@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14)
-last-updated: 2026-11-19
+last-updated: 2026-11-23
 -->
 
 Replaces the original doc 03. The major change: the tenancy model is now
@@ -13,9 +13,9 @@ Replaces the original doc 03. The major change: the tenancy model is now
 the catalog schema (one per deployment) and the tenant schema (identical across
 every tenant DB).
 
-ORM note: Prisma is the baseline, pending a Phase-0 spike comparing
-Prisma-client-per-tenant vs Drizzle on the tenant path (`00`, F10). This
-document specifies the data model; access-layer mechanics are in `02`.
+ORM note: **Drizzle** (`00` §6 F10, decided 2026-11-23 — `adr/0003`,
+measured spike). This document specifies the data model; access-layer
+mechanics are in `02`.
 
 ---
 
@@ -684,13 +684,13 @@ where the deployment supports them.
 - Enums as lookup tables where tenant-extensible (LeaveType), DB enums or
   CHECK constraints where fixed (status values).
 
-## 11. Prisma & Migration Rules for Multi-DB
+## 11. ORM & Migration Rules for Multi-DB
 
-- Two Prisma schemas: `catalog` and `tenant`. Tenant schema is identical
+- Two Drizzle schemas: `catalog` and `tenant`. Tenant schema is identical
   across every tenant DB.
-- Access layer holds a `PrismaClient` registry keyed by tenant (created from
-  the tenant resolution context, cached, pooled). Phase-0 spike validates
-  overhead vs Drizzle (F10).
+- Access layer holds a tenant-client registry keyed by tenant (Drizzle
+  `pg.Pool` per tenant DB — created from the tenant resolution context,
+  cached, pooled, LRU-evictable). Measured in the F10 spike (`adr/0003`).
 - Migrations: catalog runs once; tenant schema **fans out** via a migration
   runner that reads `Tenant.schemaVersion` and applies pending migrations
   per tenant DB, tracking success/failure — resumable by construction.
@@ -701,7 +701,7 @@ where the deployment supports them.
   IdentityStub-in-catalog) are orchestrated with reconciliation, not 2PC.
 - Unique constraints tenant-aware where appropriate; indexes compound
   `(tenantId, …)` leading with tenantId.
-- No direct Prisma calls in controllers — repositories only, per original doc.
+- No direct ORM calls in controllers — repositories only, per original doc.
 - Never destructive auto-migration in production.
 
 ## 12. Data Integrity

@@ -93,7 +93,7 @@ export default {
             allow: { to: { element: { type: "shared" } } },
           },
 
-          // AGENTS.md: "catalog/ imports only the catalog PrismaClient;
+          // AGENTS.md: "catalog/ imports only the catalog DB client;
           // never the tenant client" — no sibling buckets either.
           {
             from: { element: { type: "catalog" } },
@@ -136,7 +136,7 @@ export default {
 
           // ── Package bans — AFTER the baseline allow so they win ──────
 
-          // AGENTS.md: "catalog/ imports only the catalog PrismaClient;
+          // AGENTS.md: "catalog/ imports only the catalog DB client;
           // never the tenant client".
           {
             from: { element: { type: "catalog" } },
@@ -149,7 +149,7 @@ export default {
               },
             },
             message:
-              "AGENTS.md boundary: catalog/ may import the catalog PrismaClient only — the tenant client comes from the shared/ registry.",
+              "AGENTS.md boundary: catalog/ may import the catalog DB client only — the tenant client comes from the shared/ registry.",
           },
 
           // AGENTS.md: domain buckets + bff use the tenant client from the

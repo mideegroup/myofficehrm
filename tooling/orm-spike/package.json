@@ -1,0 +1,32 @@
+{
+  "name": "@myofficehrm/orm-spike",
+  "version": "0.0.0",
+  "private": true,
+  "description": "P0-T6 F10 ORM measurement spike — Prisma-client-per-tenant vs Drizzle-pool-per-tenant for DB-per-tenant (roadmap §4). Scratch harness; never imported by product code.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "prisma generate && tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no unit tests — measurement harness; run: pnpm spike\"",
+    "spike": "tsx src/spike.ts",
+    "spike:generate": "prisma generate"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/pg": "^8.15.6",
+    "prisma": "7.10.1",
+    "tsx": "catalog:",
+    "typescript": "catalog:"
+  },
+  "prisma": {
+    "schema": "prisma/schema.prisma"
+  }
+}

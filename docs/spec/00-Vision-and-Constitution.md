@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
-last-updated: 2026-11-22
+last-updated: 2026-11-23
 -->
 
 This is the read-first document — the product's constitution. Everything else in
@@ -149,7 +149,7 @@ must resolve by deadline.
 | F7 | Identity placement | decided | User credentials/MFA in tenant DB; catalog holds IdentityStub (email→tenant, rebuildable, non-authoritative) + PlatformUser (operators) | `02`,`03`,`07` |
 | F8 | Sessions | decided | Session/RefreshToken in tenant DB; hashed at rest, expiry+rotation, device/IP metadata; deferrable catalog-side reference index | `03`,`07` |
 | F9 | Backend framework | decided | NestJS (modules/guards/interceptors map to architecture invariants) | `02` |
-| F10 | ORM | provisional | Prisma — pending Phase-0 multi-DB spike vs Drizzle (client-per-tenant overhead) | `03` |
+| F10 | ORM | decided | Drizzle — tenant `pg.Pool` per DB + plain-SQL steps into the bespoke fan-out runner; measured Phase-0 spike (`adr/0003`, 2026-11-23) | `03`,`adr/0003` |
 | F11 | Frontend stack | decided | React + TypeScript + Vite | `02` |
 | F12 | Multi-company | decided | multiple LegalEntities inside ONE tenant DB — never multiple tenants | `03` |
 | F13 | SaaS addressing | decided | subdomain-per-tenant on hosted tier | `13`,`14` |

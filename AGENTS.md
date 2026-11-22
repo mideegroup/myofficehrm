@@ -26,14 +26,14 @@ packages/
 │                 (versioned like spec 13; breaking changes are majors)
 ├── contracts/    REST/BFF API types (spec 13 canon shapes)
 ├── types/        shared domain primitives
-├── db/{catalog,tenant}/   Prisma schemas + migration-runner library
+├── db/{catalog,tenant}/   Drizzle schemas + migration-runner library
 ├── studio-schemas/        declarative config-layer schemas
 └── packs/        statutory packs (e.g. packs/lk)
 ```
 
 ## Boundary rules (normative — violations are review blockers)
 
-- `catalog/` imports only the catalog PrismaClient; never the tenant client
+- `catalog/` imports only the catalog DB client; never the tenant client
 - `platform/`, `hrm/`, `payroll/`, `studio/` use the tenant client from the
   `shared/` registry only
 - `payroll/` never imports `hrm/` internals — inputs via published

@@ -59,7 +59,6 @@ decision time; `architecture/` explains implemented code; `roadmap/` and
 | ID | Decision | Deadline |
 |----|----------|----------|
 | D2b | Post-V1.5 premium boundary (narrowed) | before statutory pack #2 (AU) |
-| F10 | ORM (Prisma vs Drizzle) | Phase-0 spike output |
 
 ## Changelog
 
@@ -79,3 +78,4 @@ decision time; `architecture/` explains implemented code; `roadmap/` and
 | 2026-11-22 | Docs tree established: `adr/` (records; 00 §6 stays the live index — 0001/0002 backfills, 0003 = F10 pending), `architecture/` (explainer docs as code lands; theme-tokens.md imported, to become generated), `roadmap/` (development-roadmap, phase-0-backlog, v1/v1.1 trackers), `reviews/2026-11-architecture-readiness` (architecture phase declared complete, Phase-0 gates named), `spec/modules/` index. Brand assets imported to `assets/brand/`. Repo bootstrap pending (owner action — D16) |
 | 2026-11-22 | Architecture review filed to `reviews/2026-11-22-architecture-review.md` and its cleanup items executed: `17` §4 amended → v0.2 (alpha usages legitimized via enumerated exception table — scrim, status tints, ring, placeholder, disabled; hover alphas are replaced with dedicated tokens at extraction); `00` §7 doc map adds `17` + `03` title corrected (`00` → v0.2); AGENTS.md spec range → 00–17; `10` header D1 → decided (→ v0.3); `05` adds TBD-edition planning rule (→ v0.3); P0-T3 + roadmap §1.3 updated to verify §4 exception-table conformance; `adr/` index reserves 0004–0006 (tenant resolver, entitlement mechanism, auth token detail) |
 | 2026-11-22 | Phase-0 gate (partial): owner confirmed D4, D7, D9, D11, D15 → decided in `00` §6 (`00` → v0.3). D4 value updated: offline signature validation; phone-home optional + disabled by default; self-hosted/air-gapped fully supported; 30d grace retained; SaaS = catalog-managed entitlement records (`12` §4 updated → v0.2). D7 confirmation reconciles `00` §6 with ADR 0002. Remaining provisional: F10 (P0-T6 spike), D8, D13, D14, D16. `adr/` 0005 → pending |
+| 2026-11-23 | F10 decided — **Drizzle** (`adr/0003`, P0-T6 measured spike; `00` → v0.4): footprint/connection parity vs Prisma 7 (engine-free client), warm-pool p95 ~1.7× faster, `migrate deploy` unsuited to the bespoke `Tenant.schemaVersion` fan-out runner (~7× slower per DB, P3005 on non-empty DBs). Wording sweep: `03` §11 + `02` §2 + AGENTS.md + `08`/`09`/`14` Prisma references → Drizzle; spec 03 file renamed `03-Database-and-Data-Access-Design.md` |

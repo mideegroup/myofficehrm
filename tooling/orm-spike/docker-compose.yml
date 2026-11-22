@@ -1,0 +1,20 @@
+# Optional scratch Postgres for re-running the spike (P0-T6).
+# Any Postgres 16+ works; this compose file is only for the harness.
+# The benchmark needs head-room in max_connections because 200 tenant
+# DBs × ≥1 pooled connection each can exceed the stock limit of 100.
+services:
+  postgres:
+    image: postgres:18
+    command:
+      - "-p"
+      - "5432"
+      - "-c"
+      - "max_connections=600"
+    ports:
+      - "55433:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    tmpfs:
+      - /var/lib/postgresql/data # scratch — nothing survives `down`

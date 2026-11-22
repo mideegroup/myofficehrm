@@ -165,7 +165,8 @@ paths.
 - **Infra**: minimal host (e.g. Oracle ARM free tier) + **plan B: cheap VPS
   ($5-10/mo) documented** — a dead demo is worse than no demo; free-tier
   capacity is reclaimable. CI MUST build multi-arch images
-  (`linux/amd64,linux/arm64`) and Prisma MUST declare arm64 `binaryTargets`.
+  (`linux/amd64,linux/arm64`) — the Drizzle data path (`adr/0003`) ships
+  no native engine binaries, so nothing ORM-side blocks multi-arch.
 - **Bonus**: the demo URL is the mobile app's pairing target — "install the
   app, point it at demo.*" closes the mobile demo story for free (`16`).
 - **Marketing value**: "this demo runs our docker-compose on a minimal VM"
