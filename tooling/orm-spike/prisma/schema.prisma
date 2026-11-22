@@ -1,0 +1,56 @@
+// Spike tenant schema — a minimal throwaway subset of spec 03's tenant
+// model: enough for the benchmark repository call (employee JOIN
+// department + field-group grant check). NOT real schema authoring
+// (P0-T6 non-goal).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Department {
+  id        String     @id
+  tenantId  String     @map("tenant_id")
+  name      String
+  employees Employee[]
+
+  @@map("departments")
+}
+
+model Employee {
+  id           String             @id
+  tenantId     String             @map("tenant_id")
+  firstName    String             @map("first_name")
+  lastName     String             @map("last_name")
+  email        String
+  departmentId String?            @map("department_id")
+  department   Department?        @relation(fields: [departmentId], references: [id])
+  notes        EmployeeNote[]
+
+  @@map("employees")
+}
+
+model EmployeeNote {
+  id         String   @id
+  tenantId   String   @map("tenant_id")
+  employeeId String   @map("employee_id")
+  employee   Employee @relation(fields: [employeeId], references: [id])
+  body       String
+
+  @@map("employee_notes")
+}
+
+model FieldGroupGrant {
+  id         String  @id
+  tenantId   String  @map("tenant_id")
+  roleName   String  @map("role_name")
+  fieldGroup String  @map("field_group")
+  canRead    Boolean @map("can_read")
+  canWrite   Boolean @map("can_write")
+
+  @@map("field_group_grants")
+}

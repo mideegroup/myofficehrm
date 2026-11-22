@@ -16,7 +16,7 @@ utilities.
 
 ## 2. Integration Tests
 
-REST APIs · Prisma/PostgreSQL · authentication · authorization ·
+REST APIs · Drizzle/PostgreSQL · authentication · authorization ·
 tenant resolution (§4) · file access incl. quarantine flow · DB constraints ·
 entitlement gating.
 

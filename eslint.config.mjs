@@ -9,6 +9,10 @@ export default tseslint.config(
       "**/.turbo/**",
       "**/storybook-static/**",
       "**/coverage/**",
+      // ORM-spike scratch artifacts + generated client (tooling/orm-spike)
+      "tooling/orm-spike/src/generated/**",
+      "tooling/orm-spike/.scratch/**",
+      "tooling/orm-spike/results/**",
     ],
   },
   ...tseslint.configs.recommended,

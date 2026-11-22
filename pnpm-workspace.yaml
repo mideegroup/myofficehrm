@@ -27,3 +27,8 @@ catalog:
 
 allowBuilds:
   esbuild: true
+  # ORM-spike only (tooling/orm-spike) — Prisma 7 CLI/codegen needs its
+  # engine binaries at generate/migrate time. Product packages have no
+  # ORM dependency; this does not weaken the no-ORM rule.
+  "@prisma/engines": true
+  prisma: true

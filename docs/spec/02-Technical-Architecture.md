@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (two-DB model)
-last-updated: 2026-11-19
+last-updated: 2026-11-23
 -->
 
 ## 1. Architecture Principles
@@ -29,14 +29,15 @@ superseded log.
 
 - TypeScript throughout
 - REST API + OpenAPI (`@nestjs/swagger` generation, contract-first for `13`)
-- Application/service layer → repository/data-access layer → Prisma →
+- Application/service layer → repository/data-access layer → Drizzle →
   PostgreSQL
 - Validation via DTO pipes (class-validator)
 - AuthN/AuthZ as middleware + guards (`07`)
 
-**ORM** — Prisma baseline (`00` F10, provisional): Phase-0 spike compares
-client-per-tenant overhead vs Drizzle for the tenant path. Two Prisma
-schemas: `catalog`, `tenant` (`03` §11).
+**ORM** — Drizzle (`00` F10, decided 2026-11-23 — `adr/0003`): tenant
+path is one `pg.Pool` per tenant DB behind the registry; plain-SQL
+migration steps feed the bespoke fan-out runner. Two schemas:
+`catalog`, `tenant` (`03` §11).
 
 **Frontend** — React + TypeScript + Vite + React Router (`00` F11);
 Tailwind + Radix design tokens per D11 (`04`); generated OpenAPI client;
@@ -53,7 +54,7 @@ later.
 `apps/web`, shared `packages/` — `sdk` (module interface + provider
 interfaces; **versioned like `13`** — breaking changes are majors),
 `contracts` (REST/BFF API types), `types` (domain primitives),
-`db/{catalog,tenant}` (Prisma schemas + migration-runner library),
+`db/{catalog,tenant}` (Drizzle schemas + migration-runner library),
 `studio-schemas`, `packs/` (e.g. `packs/lk`). Types shared via generated
 OpenAPI client — never hand-copied. Mobile app lives in a separate closed
 repo (`00` F4).
@@ -76,7 +77,7 @@ Platform REST API    ESS/BFF API  (/bff/v1, D13 — module in the same
             v
 Application / Service Layer   (Nest modules per domain)
             v
-Tenant Resolution → PrismaClient registry (keyed by tenant DB)
+Tenant Resolution → tenant-client registry (Drizzle pool per tenant DB)
             v
 ┌───────────┴────────────┐
 catalog DB          tenant DBs
@@ -98,8 +99,9 @@ Cross-cutting services (DI-provided, module-consumed):
 - **Resolution**: request → tenant identity (SaaS subdomain / configured
   mapping / explicit tenant context) → `Tenant` row → tenant-DB connection.
   Never from browser-supplied IDs (`00` §3).
-- **Client registry**: `PrismaClient` per tenant DB, created at resolution,
-  cached, pooled; pool ceilings + PgBouncer planning for SaaS (`14`).
+- **Client registry**: Drizzle `pg.Pool` per tenant DB, created at
+  resolution, cached, pooled, LRU-evictable; pool ceilings + PgBouncer
+  planning for SaaS (`14`).
 - **Migrations**: catalog once; tenant schema fans out via the migration
   runner (`03` §11, `14` §3) — expand-contract only.
 - **Provisioning**: template-DB clone + drift migrations (`03` §11).

@@ -21,8 +21,9 @@ F-series confirmed · D9 monorepo · D11 design system. Open items may remain
 open — but every provisional default in `00` is re-confirmed by the owner.
 
 Build: monorepo (pnpm + Turborepo) · NestJS api · React+Vite web ·
-TypeScript config · PostgreSQL · Prisma (incl. F10 multi-DB spike vs
-Drizzle — output decides F10) · Docker · env config · CI (incl. SBOM) ·
+TypeScript config · PostgreSQL · ORM per F10 (`adr/0003` — Drizzle;
+decided via the P0-T6 multi-DB spike vs Prisma) · Docker · env config ·
+CI (incl. SBOM) ·
 test framework · coding standards · TZ/locale/money foundation (`02` §8) ·
 initial docs.
 
@@ -33,7 +34,7 @@ No HR business features in this phase.
 Build: catalog schema (Tenant, IdentityStub, PlatformUser, Entitlement,
 UsageRecord, ProvisioningJob, PlatformAuditLog) · tenant schema foundation
 (User/Role/Permission/UserRole/Session/ApiKey) · authentication (per-tenant)
-· sessions (F8) · **tenant resolution + PrismaClient registry** ·
+· sessions (F8) · **tenant resolution + tenant-client registry** ·
 **tenant provisioning (template clone + ProvisioningJob)** · **migration
 runner with schemaVersion tracking** · entitlement service reading catalog/
 license token → `TenantSetting` snapshot · audit foundation (hash-chained).

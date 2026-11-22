@@ -5,7 +5,7 @@ metering, platform audit (spec 02 §5, spec 03 §2).
 
 Boundary contract (AGENTS.md — normative, violations are review blockers):
 
-> `catalog/` imports only the catalog PrismaClient; never the tenant client
+> `catalog/` imports only the catalog DB client; never the tenant client
 
 - May import `shared/` and `@myofficehrm/db-catalog` — never
   `@myofficehrm/db-tenant`, never other buckets' internals.

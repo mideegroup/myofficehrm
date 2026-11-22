@@ -1,0 +1,4 @@
+# scratch Postgres data dir, logs, benchmark artifacts — never committed
+.scratch/
+results/
+src/generated/
