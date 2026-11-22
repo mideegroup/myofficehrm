@@ -1,0 +1,44 @@
+import "reflect-metadata";
+
+import { ConfigService } from "@nestjs/config";
+import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
+import type { LogLevel } from "@nestjs/common";
+
+import { AppModule } from "./app.module.js";
+import type { Env } from "./shared/config/env.schema.js";
+
+// Bootstrap-time logger levels — ConfigModule still validates LOG_LEVEL for
+// the running app; this only decides what Nest's own boot output shows.
+const LOG_LEVELS: readonly LogLevel[] = [
+  "verbose",
+  "debug",
+  "log",
+  "warn",
+  "error",
+  "fatal",
+];
+
+function logLevels(): LogLevel[] {
+  const configured = process.env["LOG_LEVEL"] ?? "log";
+  const index = LOG_LEVELS.indexOf(configured as LogLevel);
+  return index === -1 ? [...LOG_LEVELS] : LOG_LEVELS.slice(index);
+}
+
+async function bootstrap(): Promise<void> {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    logger: logLevels(),
+  });
+
+  // ConfigModule (SharedModule) already fail-fast validated env at boot.
+  const config = app.get<ConfigService<Env, true>>(ConfigService);
+  const port = config.get("API_PORT", { infer: true });
+
+  app.enableShutdownHooks();
+  await app.listen(port);
+}
+
+bootstrap().catch((error: unknown) => {
+  console.error("API bootstrap failed", error);
+  process.exit(1);
+});

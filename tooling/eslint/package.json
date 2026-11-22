@@ -1,0 +1,14 @@
+{
+  "name": "@myofficehrm/eslint-config",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shared ESLint config — AGENTS.md bucket-boundary rules enforced via eslint-plugin-boundaries (P0-T4; P0-T11 keeps prose and lint in sync).",
+  "type": "module",
+  "exports": {
+    "./api-boundaries": "./api-boundaries.mjs"
+  },
+  "dependencies": {
+    "eslint-import-resolver-typescript": "^4.3.5",
+    "eslint-plugin-boundaries": "^7.4.4"
+  }
+}
