@@ -1,0 +1,243 @@
+# myOfficeHRM — Vision & Constitution
+
+<!--
+status: normative
+version: 0.3
+owner: product owner
+last-updated: 2026-11-22
+-->
+
+This is the read-first document — the product's constitution. Everything else in
+this set is derived from it: the PRD (`01`) says what V1 does; this document says
+what the product **is**, what it **never becomes**, and which decisions are frozen
+without owner sign-off.
+
+Normative language: **MUST** = required, **SHOULD** = expected unless justified,
+**MAY** = permitted.
+
+---
+
+## 1. Identity & Vision
+
+**Product name:** "myOfficeHRM & Payroll" (F1 decided) — vendor **MiDee
+Group Pvt Ltd**, domain held. Documented name collisions accepted as known risk:
+*Myoffice HRM* (myoffice.ind.in, India) and *miOffice* (mioffice.app, Sri
+Lanka). The mark appears in docs only as the literal tokens `myOfficeHRM` /
+`myofficehrm` so any future rename stays a find-replace, never a rewrite.
+Previously drafted as generic "Open-Source HRM".
+
+**Vision:**
+
+> An open-source HR platform that can be configured to fit different organisations
+> without changing the core source code.
+
+**What the product is — four identity statements, all constitutional:**
+
+1. **Open-core.** An open-source core plus commercial premium extensions. The core
+   remaining open source is itself a non-negotiable — it is the community contract
+   the entire model depends on.
+2. **Three deployment modes.** Self-hosted · hosted multi-tenant SaaS · dedicated
+   single-tenant hosted. No part of the core MAY assume a single topology; the
+   tenancy model (§6, F6) makes all three the same code path.
+3. **One shared, closed-source mobile app.** Connects to any customer environment
+   via a configurable API base URL. The app being closed source is a commercial
+   decision; the contract it speaks is not.
+4. **An open, versioned ESS/BFF API contract.** Long-term direction: a generic
+   employee-self-service API contract (`13`) that other HRM/payroll systems can
+   implement — myOfficeHRM ships the reference implementation. The contract is the
+   product wedge and MUST be treated as a public spec, not an internal endpoint.
+
+## 2. The Three-Layer Model
+
+Every "should X be configurable?" debate resolves against this model.
+
+### Core — strongly controlled business and security capabilities
+Users · Employees · Departments · Positions · Locations · Leave · Attendance ·
+Payroll framework · Roles · Permissions · Audit · Tenancy · Authentication
+
+### Configuration — organisation-level flexibility
+Custom fields · Forms · Layouts · Dashboards · Menus · Themes · Workflows ·
+Notifications · Reports
+
+### Extensions — external, community, and commercial functionality
+Plugins · Integrations · Country/statutory modules · Providers · External
+services · **Premium modules (private packages — `myofficehrm-premium`, D17)** —
+commercial extensions live in
+this layer: they extend the product, they never modify Core's security guarantees.
+
+## 3. Non-Negotiables (frozen)
+
+These MUST NOT be weakened by configuration, plugins, or later decisions.
+Changing any of these requires amending this document with owner sign-off.
+
+**Security & tenancy**
+- Tenant isolation is infrastructural (§6, F6) and is never configurable.
+- Server-side authorization on every protected operation. Hiding UI is not
+  authorization.
+- Tenant identity/db resolution comes from authenticated server-side context —
+  never from browser-supplied identifiers.
+- No arbitrary JavaScript, SQL, HTML, or CSS execution — anywhere, including
+  admin configuration.
+- Field-level access control exists for sensitive data (compensation, bank
+  details, identity documents) — entity-level permissions alone are
+  insufficient. (Spec: `07`.)
+
+**Data & identity**
+- Relational-first data model; JSONB only for genuinely dynamic values.
+- `User` (authentication) ≠ `Employee` (HR domain). Both live in the tenant DB.
+- Credentials, MFA secrets, and sessions live in the tenant DB — a tenant's
+  database contains their complete world.
+- Seed/demo data is always fictional. Real personal data never enters the repo.
+
+**Architecture & quality**
+- Modular monolith; explicit module boundaries; no microservices until real
+  scale or organisational requirements justify them.
+- API-first; documented, versioned contracts.
+- Configuration selects and parameterises registered, developer-controlled
+  components — it never executes arbitrary code.
+- Core stays small, reliable, tested, documented. Flexibility arrives through
+  controlled configuration and extension points.
+
+## 4. Boundaries
+
+**What makes it different:** CMS-like configurability *without* becoming a CMS.
+
+Organisations can change: what information is collected · how forms look · menu
+arrangement · dashboard widgets · theme/branding · approval workflows · reports.
+
+Organisations cannot casually change: security · tenant isolation ·
+authentication · core database integrity · server-side authorization.
+
+**Good configuration is:** declarative · validated · permission-aware ·
+versionable where necessary · auditable · reversible where practical · safe.
+
+**Bad configuration is:** arbitrary code execution · arbitrary SQL ·
+unrestricted CSS/HTML injection · security rules controlled only by UI settings ·
+configuration that creates impossible data relationships · a generic
+page-builder architecture.
+
+## 5. Permanent Non-Goals
+
+Distinct from `01`'s *V1* non-goals (which are scope decisions, revisable per
+release). These are identity boundaries — amending them changes what the product
+is.
+
+- A generic CMS or website/page builder
+- An unrestricted low-code execution engine
+- A general ERP, accounting suite, or CRM — those integrate via providers,
+  they are not built
+- Closed-source core (the core's openness is the model)
+- Multiple divergent mobile apps / per-customer mobile codebases
+- Multi-tenancy implemented as application-convention filtering (§6, F6)
+
+## 6. Decision Log
+
+Status meanings: **frozen** = constitutional, amend only via this doc + owner
+sign-off · **decided** = settled, reopen with documented rationale ·
+**narrowed** = partially decided; remainder deferred to a stated deadline ·
+**provisional** = recommended default, needs owner confirmation · **open** =
+must resolve by deadline.
+
+| ID | Decision | Status | Value | Spec of record |
+|----|----------|--------|-------|----------------|
+| F1 | Product name | decided | "myOfficeHRM & Payroll" (mark); vendor MiDee Group Pvt Ltd; domain held; collisions documented + risk accepted | `00` |
+| F2 | Business model | frozen | Open-core: OSS core + commercial extensions | `12` |
+| F3 | Deployment modes | frozen | self-host / SaaS / dedicated — one code path | `14` |
+| F4 | Mobile app | frozen | one shared closed-source app, configurable base URL | `16` |
+| F5 | ESS/BFF contract | frozen | open, versioned, generic-capable public spec | `13` |
+| F6 | Tenancy model | decided | DB-per-tenant + catalog DB; supersedes shared-schema tenantId and RLS-for-isolation | `02`,`03`,`14` |
+| F7 | Identity placement | decided | User credentials/MFA in tenant DB; catalog holds IdentityStub (email→tenant, rebuildable, non-authoritative) + PlatformUser (operators) | `02`,`03`,`07` |
+| F8 | Sessions | decided | Session/RefreshToken in tenant DB; hashed at rest, expiry+rotation, device/IP metadata; deferrable catalog-side reference index | `03`,`07` |
+| F9 | Backend framework | decided | NestJS (modules/guards/interceptors map to architecture invariants) | `02` |
+| F10 | ORM | provisional | Prisma — pending Phase-0 multi-DB spike vs Drizzle (client-per-tenant overhead) | `03` |
+| F11 | Frontend stack | decided | React + TypeScript + Vite | `02` |
+| F12 | Multi-company | decided | multiple LegalEntities inside ONE tenant DB — never multiple tenants | `03` |
+| F13 | SaaS addressing | decided | subdomain-per-tenant on hosted tier | `13`,`14` |
+| F14 | tenantId columns | decided | retained on tenant entities for uniformity, events, analytics — not the isolation mechanism | `03` |
+| D1 | License | decided | AGPL-3.0 core + CLA + commercial terms on premium (private packages, D17); LICENSE+CLA text written at publication; CLA-assistant enforced before any external PR | `10`,`12` |
+| D2a | V1 edition boundary | decided | V1 ships fully free — no gated features in V1 | `12` |
+| D2b | Post-V1.5 boundary | narrowed | mobile premium committed; remaining premium boundary (per `12` §3 candidates) deferred to before statutory pack #2 | `12` |
+| D3 | Premium packaging | decided | pluggable module packaging — private packages (`myofficehrm-premium`, D17), license-gated, conditionally-registered via `packages/sdk` module interface | `02`,`12` |
+| D4 | Entitlement mechanism | decided | signed license tokens + offline signature validation; phone-home optional + disabled by default — self-hosted/air-gapped fully supported; 30d grace; SaaS = catalog-managed entitlement records | `02`,`12` |
+| D5 | Mobile monetization | decided | bundled in hosted tiers; paid entitlement for self-hosted — same binary all topologies | `12`,`16` |
+| D6 | Pricing model | decided | per-employee everywhere — hosted PEPM; self-hosted annual per-employee on gated entitlements (mobile app first); dedicated = PEPM floor + infra. Numbers deferred to pre-launch | `12` |
+| D7 | Web auth model | decided | httpOnly cookie + CSRF (web); OIDC-shaped token flow (mobile/BFF) | `07`,`13` |
+| D8 | Self-hosted push | provisional | vendor-operated push relay (instances register → relay → FCM/APNs) | `16` |
+| D9 | Repo structure | decided | pnpm + Turborepo monorepo; shared types via generated OpenAPI client | `02` |
+| D10 | Launch jurisdictions | decided | Sri Lanka = statutory pack #1 (free, V1.5): APIT, EPF 8%/12%, ETF 3%, gratuity as F&F input. Australia = pack #2 (first premium, V2): PAYG, Super Guarantee, STP, NES floors — validates the pack interface | `15` |
+| D11 | Design system | decided | Tailwind + Radix (token-native, maps to ThemeToken) | `04` |
+| D12 | Target segment | decided | SMB-land → expand mid-market (GitLab playbook): LK SMBs adopt via OSS self-serve; AU SMBs = paid expansion tier — matches pack #1/#2 split | `12` |
+| D13 | BFF deployment | provisional | embedded in core API by default; separately deployable boundary | `02`,`13` |
+| D14 | Eventing | provisional | transactional outbox; in-process dispatch now, queue later; powers webhooks | `02`,`06` |
+| D15 | Doc governance | decided | status/version/owner headers; MUST/SHOULD language; README index + changelog | `README` |
+| D16 | Docs home | provisional | planning folder now → migrate to product repo `docs/` at creation | `10` |
+| D17 | Premium distribution | decided | premium modules ship as private packages (pluggable per D3) under commercial license terms | `12` |
+
+### Superseded (kept so alternatives are never re-litigated blindly)
+
+| Was | Now | When | Why |
+|-----|-----|------|-----|
+| Shared schema + tenantId + RLS | DB-per-tenant + catalog (F6) | 2026-11 | isolation-by-construction; per-tenant compliance ops; unifies 3 topologies |
+| User/credentials in catalog | User in tenant DB (F7) | 2026-11 | tenant DB must contain the customer's complete world; catalog shrinks to derived index |
+| Express | NestJS (F9) | 2026-11 | structural discipline for module/guard/interceptor invariants |
+| "Open-Source HRM" generic name | myOfficeHRM (F1) | 2026-11 | product identity |
+| In-repo `ee/` namespace | Private packages `myofficehrm-premium` (D17) | 2026-11 | premium artifact ≠ OSS artifact — the OSS image ships zero premium code |
+
+## 7. Doc Map
+
+Read in order. Docs are **normative spec** (build to it), **strategy**
+(direction + open decisions), or **process** (how we work).
+
+| # | Doc | Class | One line |
+|---|-----|-------|----------|
+| 00 | Vision & Constitution | normative | this file |
+| 01 | Product Requirements | normative | V1 scope + non-goals |
+| 02 | Technical Architecture | normative | stack, modules, tenancy, BFF |
+| 03 | Database & Data-Access Design | normative | catalog vs tenant entities |
+| 04 | Configuration & UI Engine | normative | fields/forms/layouts/themes |
+| 05 | Modules & Feature Roadmap | strategy | sequencing incl. commercial milestones |
+| 06 | Workflow, Reporting & Integration | normative | workflow engine, reports, providers, events |
+| 07 | Security, Privacy & Compliance | normative | authz, field-level security, audit |
+| 08 | Testing & Definition of Done | process | test layers, DoD, CI |
+| 09 | Development Plan & Task Template | process | phases, task template, rules |
+| 10 | Open-Source Project Docs | process | repo files, license, CLA |
+| 12 | Commercial Model | strategy | license, editions, entitlement, pricing |
+| 13 | ESS API Contract | normative | public versioned BFF spec — the wedge |
+| 14 | Deployment & Operations | normative | self-host UX + SaaS tenancy ops |
+| 15 | Payroll Strategy | strategy | jurisdiction decision + statutory interface |
+| 16 | Mobile App | normative | app implementation on `13` |
+| 17 | Design System & Theming | normative | token taxonomy, colour schemes, theming mechanism |
+
+(`11` deleted — absorbed by this document.)
+
+## 8. Glossary
+
+| Term | Definition |
+|------|------------|
+| Tenant | One customer organisation = one tenant DB + one catalog row |
+| Catalog DB | Platform database: tenant registry, IdentityStub, PlatformUser, entitlements, metering |
+| Tenant DB | Per-organisation database containing its complete world (users, employees, config, audit) |
+| IdentityStub | Catalog index mapping email → tenants; rebuildable, non-authoritative, powers org discovery |
+| PlatformUser | Operator/admin account owned by the vendor — never a tenant user |
+| User | Authenticated account inside a tenant DB |
+| Employee | HR-domain person record; may link to a User, may exist without one |
+| Custom field | Organisation-defined field attached to a core entity |
+| Workflow | Organisation-defined trigger→condition→action/approval chain |
+| Entitlement | What a deployment is licensed/allowed to use (plan + license token) |
+| Private packages | `myofficehrm-premium` — premium modules shipped outside the public repo, entitlement-gated, registered via `packages/sdk` (D3/D17) |
+| ESS API / BFF | The versioned employee-self-service API contract (`13`) |
+| Tenant resolution | Server-side mapping of request → tenant → tenant DB connection |
+| LegalEntity | A company/legal entity inside a tenant; multi-company = several of these in ONE tenant DB |
+| Statutory pack | Country-specific payroll/leave rules module (community or premium) |
+
+## 9. Change Control
+
+- Decisions move `open → provisional → decided → frozen`, never backwards
+  silently — a regression is a new dated entry, not an edit.
+- **Frozen** entries amend only by editing this document with owner sign-off.
+- **Decided/provisional** entries reopen with documented rationale; the old
+  value moves to the Superseded table.
+- Anything an implementer or agent session is tempted to "just decide"
+  differently than this log states → stop, raise it, update the log first.
+- Document-level changes: bump `version`, update `last-updated`, note in
+  `README` changelog.

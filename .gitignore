@@ -1,0 +1,24 @@
+# Dependencies / build output
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+.turbo/
+.vite/
+coverage/
+
+# Env / secrets — never commit real values
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# OS / editor
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

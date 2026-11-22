@@ -1,0 +1,144 @@
+# myOfficeHRM — Development Plan & Task Template
+
+<!--
+status: normative
+version: 0.2
+owner: product owner
+depends-on: 00 (decision log), 05 (module map — this doc is build ORDER, not scope)
+last-updated: 2026-11-19
+-->
+
+## 1. Rule
+
+Small, reviewable phases with explicit acceptance criteria. No "build the
+HRM" tasks. `00` §9 applies: when a task is tempted to decide differently
+than the decision log — stop, raise it, update the log first.
+
+## 2. Phase 0 — Gating + Foundation
+
+**Prerequisites (decision-log gates, before code):** D1 license direction ·
+F-series confirmed · D9 monorepo · D11 design system. Open items may remain
+open — but every provisional default in `00` is re-confirmed by the owner.
+
+Build: monorepo (pnpm + Turborepo) · NestJS api · React+Vite web ·
+TypeScript config · PostgreSQL · Prisma (incl. F10 multi-DB spike vs
+Drizzle — output decides F10) · Docker · env config · CI (incl. SBOM) ·
+test framework · coding standards · TZ/locale/money foundation (`02` §8) ·
+initial docs.
+
+No HR business features in this phase.
+
+## 3. Phase 1 — Identity, Tenancy & Entitlement Foundation
+
+Build: catalog schema (Tenant, IdentityStub, PlatformUser, Entitlement,
+UsageRecord, ProvisioningJob, PlatformAuditLog) · tenant schema foundation
+(User/Role/Permission/UserRole/Session/ApiKey) · authentication (per-tenant)
+· sessions (F8) · **tenant resolution + PrismaClient registry** ·
+**tenant provisioning (template clone + ProvisioningJob)** · **migration
+runner with schemaVersion tracking** · entitlement service reading catalog/
+license token → `TenantSetting` snapshot · audit foundation (hash-chained).
+
+Acceptance: auth works per tenant · protected endpoints enforce permissions
+· **cross-tenant access is impossible by construction and the resolution
+path is attack-tested** (`07` §3) · provisioning creates a working tenant ·
+migration runner handles two tenants at different schemaVersions.
+
+*Phase 1 is deliberately heavier than the original plan — it absorbed
+provisioning + migration orchestration; that is the price and the point of
+DB-per-tenant.*
+
+## 4. Phase 2 — Employee Core
+
+Employee (+ userId link, lifecycle events, addresses, compensation records,
+bank accounts, tax identifiers) · Employment · LegalEntity · Departments ·
+Positions · Grades · CostCenters · Locations · WorkSchedule ·
+HolidayCalendar · Documents + FileObject pipeline · Notes · Contacts ·
+Dependants · Delegation · **CSV import** · field-group permissions live.
+
+## 5. Phase 3 — Leave (before full config engine — `05` sequencing)
+
+LeaveType · LeavePolicy · LeaveEntitlement · LeaveBalance · LeaveRequest ·
+LeaveAdjustment · approvals via workflow engine · calendar · holidays ·
+ESS self-service surface. The pipeline contracts (`05` §4) are stubbed:
+attendance/payroll consume the same interfaces later.
+
+## 6. Phase 4 — Configuration & UI Engine
+
+Custom fields/values · form definitions/sections/fields · validation ·
+conditional visibility · then layout/menu/dashboard/theme builders +
+component registry + `schemaVersion` handling (`04` §9).
+
+## 7. Phase 5 — Workflow + Reporting
+
+Internal workflow engine (all approvals migrate onto it) · report
+definitions → table + CSV with query governor (`06` §3) · webhooks on
+outbox events.
+
+## 8. Phase 6 — Attendance (V1.1)
+
+Clock events · timesheets · shifts basic · overtime · corrections ·
+approval — consuming leave day-status per `05` §4.
+
+## 9. Phase 7 — Commercial Track (V1.5)
+
+Entitlement enforcement end-to-end · private-package channel (D17) · SaaS provisioning/
+metering/billing (`14`) · payroll framework + statutory pack #1 (`15`) ·
+ESS contract v1 (`13`) + mobile v1 (`16`) · SSO pack if D12 says
+mid-market.
+
+## 10. Phase 8 — Extensibility
+
+Provider interfaces · plugin contracts · integration architecture ·
+developer docs.
+
+## 11. Task Template
+
+```text
+TASK TITLE:
+
+Objective:
+Describe exactly what should be achieved.
+
+Context:
+Existing architecture, relevant modules, decision-log IDs this task
+implements or must respect (e.g. "F6 tenancy", "D4 entitlement").
+
+Requirements:
+Functional requirements.
+
+Database:
+Catalog vs tenant DB, migrations (expand-contract!), entities, indexes.
+
+API:
+Endpoints, validation, authorization incl. field groups.
+
+UI:
+Screens, components, states.
+
+Security:
+AuthN, authZ, tenant-resolution requirements, sensitive-field handling.
+
+Tests:
+Unit, integration, contract/compat, security tests.
+
+Acceptance Criteria:
+Objectively verifiable.
+
+Non-Goals:
+What must NOT be changed.
+
+Before Finishing:
+- typecheck / lint / tests
+- review migration (expand-contract for tenant schema)
+- review authorization + field groups
+- review tenant resolution usage
+- update documentation + decision log if a decision changed
+```
+
+## 12. Working Rules
+
+- Inspect existing architecture before changing it · reuse abstractions ·
+  no duplicated services/components · justify new dependencies · tests with
+  features · run all checks before finishing · update docs · never weaken
+  authorization · never expose secrets · document new patterns · avoid
+  unrelated refactors · keep tasks reviewable.

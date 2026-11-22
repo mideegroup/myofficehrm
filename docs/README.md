@@ -1,0 +1,81 @@
+# myOfficeHRM — Spec & Planning Documents
+
+Canonical specification set for myOfficeHRM & Payroll (MiDee Group Pvt Ltd).
+Read `00` first; it is the constitution and the decision log every other
+doc defers to. Specs live in `spec/`; per-module detail specs go in
+`spec/modules/` as they are written.
+
+## Docs Tree
+
+```text
+docs/
+├── spec/           normative canon 00–17 (+ modules/ — per-module specs,
+│                   authored one phase ahead per roadmap §3)
+├── adr/            decision records — 00 §6 remains the live index
+├── architecture/   explainer docs — written as the code lands (10 §2)
+├── roadmap/        development-roadmap, phase backlogs, release trackers
+└── reviews/        dated gate reviews (e.g. architecture-readiness)
+```
+
+Spec docs are **normative** (build to it); `adr/` records decisions at
+decision time; `architecture/` explains implemented code; `roadmap/` and
+`reviews/` are process artifacts. Full rules in `adr/README.md` and
+`architecture/README.md`.
+
+## Reading Order & Status
+
+| # | Document | Class | Status |
+|---|----------|-------|--------|
+| 00 | Vision & Constitution | normative | normative — absorbs original 11 |
+| 01 | Product Requirements (V1) | normative | normative — rewritten |
+| 02 | Technical Architecture | normative | normative — rewritten (NestJS, multi-DB, BFF, entitlement) |
+| 03 | Database & Data-Access Design | normative | normative — rewritten (catalog/tenant split) |
+| 04 | Configuration & UI Engine | normative | normative — revised |
+| 05 | Modules & Feature Roadmap | strategy | normative — rewritten (module map + pipeline contracts) |
+| 06 | Workflow, Reporting & Integration | normative | normative — revised |
+| 07 | Security, Privacy & Compliance | normative | normative — rewritten |
+| 08 | Testing & Definition of Done | process | normative — revised |
+| 09 | Development Plan & Task Template | process | normative — rewritten (phases re-sequenced) |
+| 10 | Open-Source Project Docs | process | normative — revised (license seam) |
+| 11 | — | — | deleted, absorbed by 00 |
+| 12 | Commercial Model | strategy | normative — new |
+| 13 | ESS API Contract | normative | normative — new (public spec) |
+| 14 | Deployment & Operations | normative | normative — new |
+| 15 | Payroll Strategy | strategy | normative — new |
+| 16 | Mobile App | normative | normative — new |
+| 17 | Design System & Theming | normative | normative — new (token taxonomy authority; supersedes 04 §7 token list) |
+
+## Doc Conventions (`00` D15)
+
+- Header block: `status` (draft|normative|frozen) · `version` · `owner` ·
+  `depends-on` · `last-updated`
+- Normative language: MUST / SHOULD / MAY
+- Decisions live in `00` §6 — never inside prose of other docs
+- Open decisions are named seams (`OPEN DECISION` callouts), not hidden
+  assumptions
+
+## Open Decisions Snapshot (live copy: `00` §6)
+
+| ID | Decision | Deadline |
+|----|----------|----------|
+| D2b | Post-V1.5 premium boundary (narrowed) | before statutory pack #2 (AU) |
+| F10 | ORM (Prisma vs Drizzle) | Phase-0 spike output |
+
+## Changelog
+
+| Date | Change |
+|------|--------|
+| 2026-11-19 | Initial draft set: 00–16 authored from review of original 01–11; tenancy model changed to DB-per-tenant (catalog); NestJS adopted; ESS contract + mobile + commercial docs added; original 11 deleted into 00 |
+| 2026-11-19 | Decisions: D2 split — D2a V1 all-free decided, D2b post-V1.5 boundary narrowed (deferred to before pack #2, mobile premium committed); D3 pluggable packaging decided; D5 confirmed; D6 per-employee pricing decided, numbers deferred to pre-launch |
+| 2026-11-19 | Decisions finalized: D1 = AGPL-3.0 + CLA + commercial premium terms (private packages, D17 added); D10 = Sri Lanka pack #1 (free) + Australia pack #2 (premium, interface-validating; STP flagged as live ATO dependency, award interpretation out of scope); D12 = SMB-land → expand mid-market; F1 marked contested (name collisions found — provisional working title) |
+| 2026-11-19 | F1 decided: product mark "myOfficeHRM & Payroll", vendor MiDee Group Pvt Ltd, domain held, documented collision risk accepted |
+| 2026-11-20 | Gap fixes: AttendanceCorrection, NotificationPreference, PasswordPolicy, manager scope (team:read), ESS self-upload, HealthIncident placeholder (03); HSE/analytics/kiosk/hourly-leave/receipt-capture (05); timeout+escalate SLA nodes (06); password policy + key rotation (07); team/documents/corrections endpoints + announcements-as-notifications (13); seedContent pack point (15); WCAG AA (01/04/08); manager-scope tests (08) |
+| 2026-11-20 | Set approved & promoted to `docs/spec/`; status → normative; originals (00–11 set) archived outside the repo — superseded, not deleted |
+| 2026-11-20 | Code layout decided (02 §2/§5): apps/api/src buckets catalog/shared/platform/studio/hrm/payroll/bff; `ee/` dropped — premium ships as private packages (`myofficehrm-premium`, D17) loaded via `packages/sdk` module interface; Prisma + migration runner → `packages/db/{catalog,tenant}`; AGENTS.md boundary rules recorded |
+| 2026-11-20 | D17 sweep: all `ee/` residue removed across 00/05/07/09/10/12; D3 value + superseded row updated; 12 §1 "one binary" → "premium adds packages, never forks"; 12 §4 "compiled dormant" → "entitlement gates registration at install/boot"; LICENSE-EE dropped from 10 (license lives in the private repo); vendor corrected to MiDee Group Pvt Ltd |
+| 2026-11-20 | 14 §7 demo ops added: shared demo org, dept-scoped visitor persona, admin-script provisioning (no DEMO_MODE), nightly reset preserving users/depts, in-app notifications only, multi-arch CI + arm64 binaryTargets, VPS plan B, mobile pairing bonus |
+| 2026-11-21 | 17 added (draft): design system & theming — semantic token taxonomy, MiDee named colour schemes (5-step lt/dk scale, `default` MiDee-green default), state/step derivation + AA pairing rules, colourMap contract for mobile/charts, theme-builder boundaries wired to 03 §7 ThemeToken |
+| 2026-11-21 | 17 reviewed and promoted: status → normative |
+| 2026-11-22 | Docs tree established: `adr/` (records; 00 §6 stays the live index — 0001/0002 backfills, 0003 = F10 pending), `architecture/` (explainer docs as code lands; theme-tokens.md imported, to become generated), `roadmap/` (development-roadmap, phase-0-backlog, v1/v1.1 trackers), `reviews/2026-11-architecture-readiness` (architecture phase declared complete, Phase-0 gates named), `spec/modules/` index. Brand assets imported to `assets/brand/`. Repo bootstrap pending (owner action — D16) |
+| 2026-11-22 | Architecture review filed to `reviews/2026-11-22-architecture-review.md` and its cleanup items executed: `17` §4 amended → v0.2 (alpha usages legitimized via enumerated exception table — scrim, status tints, ring, placeholder, disabled; hover alphas are replaced with dedicated tokens at extraction); `00` §7 doc map adds `17` + `03` title corrected (`00` → v0.2); AGENTS.md spec range → 00–17; `10` header D1 → decided (→ v0.3); `05` adds TBD-edition planning rule (→ v0.3); P0-T3 + roadmap §1.3 updated to verify §4 exception-table conformance; `adr/` index reserves 0004–0006 (tenant resolver, entitlement mechanism, auth token detail) |
+| 2026-11-22 | Phase-0 gate (partial): owner confirmed D4, D7, D9, D11, D15 → decided in `00` §6 (`00` → v0.3). D4 value updated: offline signature validation; phone-home optional + disabled by default; self-hosted/air-gapped fully supported; 30d grace retained; SaaS = catalog-managed entitlement records (`12` §4 updated → v0.2). D7 confirmation reconciles `00` §6 with ADR 0002. Remaining provisional: F10 (P0-T6 spike), D8, D13, D14, D16. `adr/` 0005 → pending |

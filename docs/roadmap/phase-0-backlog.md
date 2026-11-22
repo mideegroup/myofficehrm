@@ -1,0 +1,269 @@
+# Phase-0 Backlog — Gating + Foundation
+
+<!--
+status: normative
+version: 0.3
+owner: product owner
+class: process — execution-ready task list (spec 09 §11 task template)
+depends-on: 09 (phase definition), roadmap/development-roadmap,
+            reviews/2026-11-architecture-readiness
+last-updated: 2026-11-22
+-->
+
+Spec `09` §2: "monorepo (pnpm + Turborepo) · NestJS api · React+Vite web ·
+TypeScript config · PostgreSQL · Prisma (incl. F10 multi-DB spike vs
+Drizzle — output decides F10) · Docker · env config · CI (incl. SBOM) ·
+test framework · coding standards · TZ/locale/money foundation (`02` §8) ·
+initial docs. **No HR business features in this phase.**"
+
+## Gate before task 1 — provisional re-confirmation (spec 09 §2)
+
+Owner re-confirms every `provisional` row in `00` §6. **Progress
+2026-11-22:** D4, D7, D9, D11, D15 → decided. Remaining: F10 (settles via
+P0-T6 spike, not this gate), D8, D13, D14, D16 (+ `17` §9 D-th-1..4 where
+Phase-0-relevant — D-th-4 defers to Phase 4). Confirmations recorded as
+dated `00` §6 updates; anything contested opens a discussion BEFORE code.
+
+---
+
+## Task cards
+
+### P0-T1 — Repository bootstrap
+
+**Objective:** `D:\git\myofficehrm` becomes the product repo (owner action:
+`git init` or GitHub remote creation), containing the spec canon and this
+docs tree.
+
+**Context:** D16 (docs version with code); spec `10` §1 file set; the
+docs/ tree (spec/, adr/, architecture/, roadmap/, reviews/) already
+exists as of the architecture-readiness review.
+
+**Requirements:**
+- Initial commit: `AGENTS.md` + `docs/` canon.
+- Repo governance files stubbed per `10` §1 (README, CONTRIBUTING,
+  CODE_OF_CONDUCT, SECURITY, TRADEMARK, CHANGELOG, `.env.example`) —
+  full text may iterate; LICENSE + CLA are publication-gated (`10` §5):
+  draft before the repo goes public, never "temporary MIT".
+- `.gitignore` (node, dist, env, os), `.editorconfig`, `.nvmrc`/engines.
+- Branch model per AGENTS.md gitflow: `main` protected; work on
+  `feature/*`, `bugfix/*`, `hotfix/*`; `development` created when the
+  remote exists.
+
+**Acceptance:** repo initialized; docs committed; governance stubs
+present; LICENSE/CLA tracked as publication blocker.
+
+**Non-goals:** LICENSE/CLA final text (publication gate), remote setup
+(owner), CI wiring (P0-T8).
+
+---
+
+### P0-T2 — Monorepo scaffold
+
+**Objective:** pnpm workspaces + Turborepo skeleton with the full
+`apps/` + `packages/` layout from `roadmap/development-roadmap.md` §1.2.
+
+**Requirements:** `pnpm-workspace.yaml`, `turbo.json` (build/test/lint/
+typecheck pipelines), root `package.json` + shared `tsconfig` bases in
+`tooling/`; every package/app skeleton builds (`package.json`, `src/`
+placeholder, tsconfig). Package set: `sdk`, `contracts`, `types`,
+`db/catalog`, `db/tenant`, `theme`, `ui`, `studio-schemas`, `packs/lk`
+(empty placeholder + README noting Phase-7 purpose).
+
+**Acceptance:** `pnpm install` clean; `pnpm turbo build typecheck` green
+across empty skeletons; layout matches §1.2 exactly.
+
+**Non-goals:** any implementation code; dependency choices beyond
+workspace tooling (ORM is T-spike output — do not install either yet).
+
+---
+
+### P0-T3 — Theme extraction
+
+**Objective:** design-system artifacts move from
+`myofficehrm-theme@base/app-foundation` into `packages/theme`,
+`packages/ui`, `apps/styleguide` per roadmap §1.3.
+
+**Requirements:**
+- `colourmap.json` **moves** (single source); theme repo keeps marketing
+  only — its copy retired or re-consumed (`17` §7 one-source rule).
+- `packages/theme`: JSON + `colours.ts` + `scheme-css` Vite plugin +
+  base `index.css`; exports consumable by `apps/web` and the styleguide.
+- `packages/ui`: the 20 primitives; **verify conformance with spec `17` §4
+  (v0.2, amended 2026-11-22)** — alpha usages matching the enumerated
+  exception table (scrim, status tints, ring, placeholder, disabled) are
+  legitimate as-is; replace hover alphas (`bg-primary/85`,
+  `bg-destructive/85`, `bg-muted/60`) with dedicated hover/active tokens
+  or generated step variants.
+- `apps/styleguide`: `/ui` showcase + scheme switcher running.
+- Generator: `colourmap.json → docs/architecture/theme-tokens.md`
+  (script in `packages/theme`; doc becomes generated, not mirrored).
+
+**Acceptance:** styleguide builds standalone; all schemes + dark mode
+work; every alpha usage in `packages/ui` matches a `17` §4 exception row
+and hover states resolve to steps or dedicated tokens; generated hex doc
+matches JSON.
+
+**Non-goals:** new components, marketing pages, mobile consumption
+(packaging decision at mobile build).
+
+---
+
+### P0-T4 — `apps/api` NestJS skeleton
+
+**Objective:** API app boots with the `02` §5 bucket layout and
+cross-cutting seams stubbed.
+
+**Requirements:** NestJS app at `apps/api`; `src/` buckets
+`catalog/ shared/ platform/ studio/ hrm/ payroll/ bff/` each with a
+module + README boundary note; health endpoint; config service (env-
+validated); request-ID + error-envelope interceptors (`02` §10 canon);
+boundary lint wired (`tooling/` — eslint boundaries or
+dependency-cruiser enforcing AGENTS.md import rules); vitest/jest wired.
+
+**Acceptance:** app boots; `/health` returns envelope shape; boundary
+lint fails on a deliberate cross-bucket violation (proven, not assumed);
+test runner executes a sample spec.
+
+**Non-goals:** tenancy resolution, auth, DB access (Phase 1), any domain
+endpoint.
+
+---
+
+### P0-T5 — `apps/web` React skeleton
+
+**Objective:** web app boots on the extracted theme layer.
+
+**Requirements:** Vite+React+TS at `apps/web`; consumes `packages/theme`
+(+ generated scheme CSS) and `packages/ui`; React Router; shell layout
+(sidebar/topbar placeholder); dark-mode + scheme persistence via
+`applyScheme`/`initScheme` pre-paint (`17` §6 — no theme flash);
+`02` §11 folder conventions (`app/ routes/ layouts/ components/
+features/ services/ hooks/ theme/ config/ i18n/ types/`).
+
+**Acceptance:** app boots; scheme switch + dark toggle persist and apply
+pre-paint; primitives render from `packages/ui`; lint+typecheck green.
+
+**Non-goals:** auth screens, API client wiring, ESS surfaces.
+
+---
+
+### P0-T6 — F10 ORM spike → `adr/0003`
+
+**Objective:** settle F10 with measurements, per roadmap §4.
+
+**Requirements:** scratch Postgres; template-clone N tenant DBs;
+benchmark harness comparing Prisma-client-per-tenant vs
+Drizzle-pool-per-tenant on the five metrics in roadmap §4 (RSS/connections
+at 10/50/200, p95 latency, migrate+resume, pool exhaustion, linear
+fan-out). Both candidates exercised through a thin repository wrapper —
+the abstraction the app will use.
+
+**Acceptance:** measurements recorded; `docs/adr/0003-orm-selection.md`
+written; `00` §6 F10 → decided; `02`/`03`/AGENTS.md wording updated;
+README changelog entry.
+
+**Non-goals:** productionizing the winner (Phase 1), schema authoring.
+
+---
+
+### P0-T7 — Migration-runner design + prototype
+
+**Objective:** design + working prototype of the runner per roadmap §6,
+on the F10 winner.
+
+**Requirements:** design doc (in `docs/architecture/` — first real
+explainer doc); prototype applying a versioned migration set across ≥3
+tenant DBs at different `schemaVersion`s with resumable tracking;
+template-clone provisioning proven; an N-vs-N−1 compatibility check
+sketched for CI (`08` §3).
+
+**Acceptance:** prototype converges all DBs; kill-and-resume recovers
+correctly; design doc lands `docs/architecture/multi-tenancy.md`
+migration section (or its own doc).
+
+**Non-goals:** catalog runner (same machinery — Phase 1), SaaS
+canary/fan-out orchestration (Phase 7 ops).
+
+---
+
+### P0-T8 — CI pipeline
+
+**Objective:** per `08` §8 — install → typecheck → lint → unit →
+integration → contract → build → security + SBOM → multi-arch images.
+
+**Requirements:** GitHub Actions (or chosen CI) wired on the repo;
+integration job provisions scratch Postgres (service container);
+dependency review + SBOM generation (`10` §9); image build
+`linux/amd64,linux/arm64` (`14` §7 — demo/ARM hosts).
+
+**Acceptance:** pipeline green on skeleton; SBOM artifact produced;
+failing checks block merge once branches exist.
+
+**Non-goals:** deploy/release automation (Phase 7), signed releases
+(`10` §9 — at first tagged release).
+
+---
+
+### P0-T9 — docker-compose dev + self-host shape
+
+**Objective:** one compose file + Postgres dev environment, shaped like
+the canonical self-host install (`14` §1).
+
+**Requirements:** `docker-compose.yml` with api + web + postgres (only —
+no Redis; optional deps stay optional); env template (`.env.example`);
+first-run path documented so Phase-1 provisioning can ride it.
+
+**Acceptance:** `docker compose up` serves api+web skeletons against a
+fresh Postgres; the compose file is the same shape an operator would run.
+
+**Non-goals:** production hardening, Helm (`14` §8 deferred).
+
+---
+
+### P0-T10 — TZ/locale/money foundation (`packages/types`)
+
+**Objective:** `02` §8 utilities exist before any business module needs
+them.
+
+**Requirements:** `packages/types` exports domain primitives — money
+(`amount`+`currencyCode` pair, minor-unit rules), business date w/ owner
+timezone, i18n service scaffold (translations, date/number/currency
+format), branded IDs. Unit-tested.
+
+**Acceptance:** utilities tested; conventions match `03` §10 (timestamptz,
+owner-timezone dates, amount+currencyCode invariant).
+
+---
+
+### P0-T11 — Root AGENTS.md adaptation + tooling rules
+
+**Objective:** root `AGENTS.md` updated from planning-folder text to the
+real repo; boundary rules enforced by `tooling/` lint (not just prose).
+
+**Requirements:** layout section reflects actual packages; tenancy +
+boundary rules unchanged in substance; lint config encodes each rule as
+a checkable import boundary; contributor/agent quickstart added.
+
+**Acceptance:** AGENTS.md accurate against the tree; every boundary rule
+has a lint counterpart or a documented "review-only" flag.
+
+---
+
+### P0-T12 — Initial docs + spec hygiene
+
+**Requirements:** `docs/architecture/theming.md` written (mechanism
+exists post-extraction); `docs/spec/modules/README.md` index live;
+`docs/README.md` index + changelog current; `docs/adr/README.md`
+index maintained.
+
+---
+
+## Phase-1 lookahead (not Phase 0 — listed so sequencing is visible)
+
+Catalog schema (Tenant, IdentityStub, PlatformUser, Entitlement,
+UsageRecord, ProvisioningJob, PlatformAuditLog) · tenant identity schema
+(User/Role/Permission/UserRole/Session/ApiKey/PasswordPolicy) · per-tenant
+auth + session rotation · tenant resolution + client registry ·
+provisioning job · runner productized · entitlement snapshot →
+TenantSetting · hash-chained audit · **`docs/spec/modules/employee-core.md`
+authored in the Phase-1 tail** so Phase 2 opens with a normative spec.
