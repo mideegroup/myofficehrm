@@ -1,0 +1,28 @@
+{
+  "name": "@myofficehrm/db-catalog",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Catalog DB schema + client — platform-owned data only: tenant registry, IdentityStub, entitlements, metering, platform audit (spec 03 §2). ORM pending F10 spike → ADR 0003.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no tests yet — runner wired in P0-T4\""
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

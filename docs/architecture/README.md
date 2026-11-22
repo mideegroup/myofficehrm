@@ -6,8 +6,8 @@ as built; specs describe what MUST be true.
 
 **Authoring rule:** written as the code they explain lands — never ahead
 of it. An explainer written early forks the spec and rots. Exception:
-`theming.md` may be written now (the mechanism is already implemented in
-`myofficehrm-theme` and moves into `packages/theme` at Phase 0).
+`theming.md` may be written now (the mechanism is already proven in the
+external design POC and lands in `packages/theme` at Phase 0).
 
 ## Planned docs
 

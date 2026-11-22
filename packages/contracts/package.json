@@ -1,0 +1,27 @@
+{
+  "name": "@myofficehrm/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "REST/BFF API types — spec 13 canon shapes + generated OpenAPI client (D9).",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no tests yet — runner wired in P0-T4\""
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "typescript": "catalog:"
+  }
+}

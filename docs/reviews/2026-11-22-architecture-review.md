@@ -2,13 +2,16 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 class: review record — point-in-time assessment, not living spec
-depends-on: spec 00–17 (full set), myofficehrm-theme base/app-foundation,
-            reviews/2026-11-architecture-readiness
+depends-on: spec 00–17 (full set), reviews/2026-11-architecture-readiness
 last-updated: 2026-11-22
 -->
+
+> Scoped to the spec/canon review 2026-11-22 — findings against the
+> external design-system POC were elided; the unabridged report is
+> archived outside this repo.
 
 ## Executive Summary
 
@@ -40,7 +43,7 @@ It is **not yet ready for broad feature implementation**. Several decisions are 
 - Configuration is disciplined: metadata selects validated, developer-controlled components and never executes arbitrary JS, SQL, HTML, CSS, or React.
 - ESS/BFF contract is public, versioned, capability-driven, and suitable for the shared mobile app.
 - Deployment preserves one code path across self-hosted, SaaS, and dedicated modes.
-- Theme/design-system prototype proves the core token, scheme, dark-mode, and Radix/Tailwind approach.
+- The design-system approach (token, scheme, dark-mode, Radix/Tailwind) is proven in an external POC.
 
 ### Key risks
 
@@ -48,7 +51,7 @@ It is **not yet ready for broad feature implementation**. Several decisions are 
 - Tenant resolution is the main isolation attack surface and still needs concrete implementation design.
 - Entitlement mechanism is provisional while entitlement foundations are scheduled early.
 - Config/metadata details are intentionally deferred and must be resolved before config-engine implementation.
-- Theme implementation has known spec 17 violations: several primitives use opacity modifiers on token colors.
+- The design POC violated spec 17 opacity rules (resolved — `17` §4 amended, v0.2).
 - ADR coverage is intentionally thin; several upcoming implementation-shaping decisions should become ADRs.
 - Premium package lifecycle, SDK compatibility, signing, and private-package supply-chain controls need more detail before commercial work.
 
@@ -134,7 +137,7 @@ Gap: module specs must lock down the Phase 3 minimal approval core and Phase 5 f
 
 The design system is strong: `colourmap.json` is the source of truth; Vite generates scheme CSS; CSS custom properties map to Tailwind utilities; `.dark` and `data-scheme` compose correctly; Inter is bundled; primitives provide a useful baseline.
 
-Implementation mismatches: opacity modifiers on token colors (`hover:bg-primary/85`, `bg-success/10`, `ring-destructive/30`, `hover:bg-muted/60`, `bg-foreground/40`) contradict spec 17 unless exceptions are added; README build claim does not match `package.json`; no automated token/contrast validation exists; inline swatch hex should stay styleguide-only.
+POC mismatches: opacity modifiers on token colors (`hover:bg-primary/85`, `bg-success/10`, `ring-destructive/30`, `hover:bg-muted/60`, `bg-foreground/40`) contradicted spec 17; no automated token/contrast validation exists; inline swatch hex stays workshop-only.
 
 > **Resolved 2026-11-22:** spec `17` §4 amended (v0.2) — alpha usages
 > matching the enumerated exception table (scrim, status tints, ring,
@@ -205,7 +208,7 @@ Reviewed ADRs `0001` and `0002` accurately reflect the specs. ADR `0003` for ORM
 | 6 | High | Metadata configuration needs version discipline. | Resolve `CustomFieldValue`, config migrations, component registry, and `ThemeToken` shape before Phase 4. | Prevents config compatibility debt. |
 | 7 | High | Migration fan-out is operationally complex. | Specify migration failure states, retry/resume, rollback boundary, compatibility tests, and backup guidance before Phase 1. | Lowers upgrade risk. |
 | 8 | Medium | Theme primitives violate spec 17 opacity rules. | ~~Replace opacity states with solid step tokens or add explicit exceptions~~ **Done:** spec `17` §4 amended (v0.2) — exceptions enumerated for non-hover cases; hover alphas get dedicated tokens at extraction (P0-T3). | Aligns implementation with theming contract. |
-| 9 | Medium | Theme prototype lacks validation. | Add typecheck, JSON schema validation, contrast checks, and styleguide build checks during extraction. | Prevents token regressions. |
+| 9 | Medium | Design POC lacks validation. | Add typecheck, JSON schema validation, contrast checks, and storybook build checks during extraction. | Prevents token regressions. |
 | 10 | Medium | ESS web contract choice is ambiguous. | Decide whether ESS web uses `/bff/v1` or platform REST before ESS build. | Avoids duplicate ESS semantics. |
 | 11 | Medium | Workflow split could drift. | In `modules/leave.md`, define minimal approval scope and migration path to full workflow. | Prevents parallel approval engines. |
 | 12 | Medium | Premium packages require stable SDK operations. | Define SDK semver, registration lifecycle, expired/missing package behavior, and supply-chain controls. | Reduces commercial launch risk. |
@@ -213,7 +216,7 @@ Reviewed ADRs `0001` and `0002` accurately reflect the specs. ADR `0003` for ORM
 | 14 | Medium | Cross-DB reconciliation is not detailed. | Define idempotent reconciliation for invite/user/stub, deletion, entitlement snapshots, and metering. | Makes non-2PC workflows reliable. |
 | 15 | Medium | Some documentation metadata is stale. | ~~Clean `00` map missing `17`, AGENTS `00-16`, spec `10` D1 header, and Prisma-specific notes after F10.~~ **Done (first three):** `00` §7 map + `03` title, AGENTS.md range, `10` header fixed 2026-11-22; Prisma sweep remains post-F10. | Reduces developer/agent confusion. |
 | 16 | Low | Later modules contain `TBD` edition tags. | ~~Require free/premium decisions before any TBD module enters planning.~~ **Done:** rule added to spec `05` (v0.3) — TBD rows cannot enter planning until the edition ruling lands in `00` §6. | Avoids hidden edition decisions. |
-| 17 | Low | Theme repo mixes marketing and product design-system artifacts. | Follow extraction plan: move theme/ui/styleguide; keep marketing separate or retire it. | Prevents token/brand forks. |
+| 17 | Low | Design POC mixes marketing and product design-system artifacts. | **Done (scope):** extraction boundary recorded — design artifacts port to `packages/theme`/`packages/ui`/`apps/storybook`; marketing out of scope (roadmap §1.3, P0-T3). | Prevents token/brand forks. |
 | 18 | Low | Prior readiness review is optimistic. | Treat it as a prior gate record while still executing Phase-0 gates. | Preserves governance discipline. |
 
 ---

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 class: process — build sequence + gates; scope lives in spec 05, order in spec 09
 depends-on: 00 (decision log), 02, 03, 05, 08, 09, 14, 15, 17,
@@ -55,7 +55,7 @@ myofficehrm/
 │   │       ├── bff/            ESS contract surface (13) — thin
 │   │       └── <future>/       expenses, recruitment… (siblings of hrm/)
 │   ├── web/                    React+Vite — admin + ESS surfaces, one app
-│   └── styleguide/             living /ui reference (extracted from theme repo)
+│   └── storybook/              component workshop over packages/ui (Storybook)
 ├── packages/
 │   ├── sdk/                    module interface + provider interfaces
 │   │                           THE premium seam — versioned like spec 13
@@ -80,7 +80,8 @@ JSON only; cross-domain reads via contracts/events — enforced by
 
 ### 1.3 Theme extraction plan
 
-From `myofficehrm-theme@base/app-foundation`:
+The design-system foundation exists as a proof-of-concept outside this
+repo; P0-T3 ports it into the monorepo. Source artifacts and destinations:
 
 | Artifact | Destination | Notes |
 |---|---|---|
@@ -89,9 +90,9 @@ From `myofficehrm-theme@base/app-foundation`:
 | `scheme-css` Vite plugin (`vite.config.ts`) | `packages/theme/` | emit virtual CSS; expose for consumers |
 | token CSS (`index.css`) | `packages/theme/` | role aliases, `@theme inline` map, base layer |
 | `components/ui/*` (20 primitives) | `packages/ui/` | verify conformance with amended `17` §4 exception table during extraction |
-| `pages/Ui.tsx` + scheme switcher | `apps/styleguide/` | living `/ui` reference |
+| `pages/Ui.tsx` + scheme switcher | `apps/storybook/` | seed for initial stories; switcher becomes a Storybook toolbar global covering all schemes + dark mode |
 | `components/{Logo,ThemeToggle,Layout}` | `packages/ui/` or `apps/web` | brand/header pieces — decide per fit |
-| marketing pages (Home, Demo, Nav, Footer) | stay in theme repo | `17` §1 — separate register/repo |
+| marketing pages (Home, Demo, Nav, Footer) | out of scope | `17` §1 — separate register, not part of this repo |
 
 During extraction also produce: a generator script `colourmap.json →
 docs/architecture/theme-tokens.md` so the hex reference is emitted, never

@@ -1,0 +1,27 @@
+{
+  "name": "@myofficehrm/sdk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Module interface + provider interfaces — THE premium seam; versioned like spec 13, breaking changes are majors (spec 02 §5, D3/D17).",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no tests yet — runner wired in P0-T4\""
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "typescript": "catalog:"
+  }
+}

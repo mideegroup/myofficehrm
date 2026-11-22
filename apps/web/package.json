@@ -1,0 +1,18 @@
+{
+  "name": "@myofficehrm/web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "myOfficeHRM web app — React + Vite, admin + ESS surfaces in one app (spec 02 §11). Skeleton; app lands in P0-T5.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no tests yet — runner wired in P0-T4\"",
+    "dev": "echo \"dev entry wired in P0-T5\""
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "typescript": "catalog:"
+  }
+}

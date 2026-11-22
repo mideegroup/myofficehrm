@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (§3 no arbitrary injection, D11), 03 (§7 ThemeDefinition/ThemeToken),
             04 (§7 Theme Builder — this doc refines its token list),
@@ -165,6 +165,7 @@ reference schemes and roles only.
 | — | Default scheme = `default` (brand green); teal = catalog scheme | **decided** (this doc) |
 | — | Scheme contract = accent scale + per-scheme neutral ramp (statuses global) | **decided** (this doc) |
 | — | §4 alpha exceptions enumerated (scrim, status tints, ring, placeholder, disabled); hover states use steps/dedicated tokens, never alpha | **decided** (this doc, 2026-11-22) |
+| — | Component workshop = Storybook at `apps/storybook` — isolated per-state browsing over `packages/ui`; scheme switcher is a toolbar global covering all schemes + dark mode | **decided** (this doc, 2026-11-22) |
 | D-th-1 | Scheme catalog size at launch | provisional: 3–4 vetted schemes |
 | D-th-2 | Scheme names | confirm before first tenant-facing use |
 | D-th-3 | Per-user theme overrides atop tenant theme | deferred |

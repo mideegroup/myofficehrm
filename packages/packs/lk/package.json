@@ -1,0 +1,27 @@
+{
+  "name": "@myofficehrm/pack-lk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Sri Lanka statutory pack — pack #1, free, ships V1.5 (D10, spec 15). Placeholder until Phase 7.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no tests yet — runner wired in P0-T4\""
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "typescript": "catalog:"
+  }
+}

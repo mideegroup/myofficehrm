@@ -1,0 +1,10 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "packages/db/*"
+  - "packages/packs/*"
+  - "tooling/*"
+
+catalog:
+  typescript: ^5.9.0
+  "@types/node": ^24.0.0
