@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>myOfficeHRM</title>
+    <script>
+      // Pre-paint theme restore — the inline equivalent of initScheme()
+      // (packages/theme/src/colours.ts) plus the dark-mode branch of
+      // src/theme/use-dark-mode.ts. Must run synchronously before any
+      // stylesheet paint: a visible theme flash is a defect (spec 17 §6).
+      // Keys: localStorage["scheme"] → data-scheme attribute;
+      // localStorage["mode"] = "light" | "dark" (absent →
+      // prefers-color-scheme) → .dark class. Keep in sync with those files.
+      (function () {
+        try {
+          var scheme = localStorage.getItem("scheme");
+          if (scheme)
+            document.documentElement.setAttribute("data-scheme", scheme);
+          var mode = localStorage.getItem("mode");
+          var dark =
+            mode === "dark" ||
+            (mode !== "light" &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.classList.toggle("dark", dark);
+        } catch {
+          /* storage unavailable — defaults apply */
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

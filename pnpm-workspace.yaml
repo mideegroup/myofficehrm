@@ -12,7 +12,9 @@ catalog:
   react-dom: ^19.3.1
   "@types/react": ^19.3.0
   "@types/react-dom": ^19.3.0
+  react-router: 7.18.5
   vite: ^8.3.8
+  "@vitejs/plugin-react": ^6.3.0
   "@nestjs/common": ^11.2.0
   "@nestjs/config": ^4.0.2
   "@nestjs/core": ^11.2.0
