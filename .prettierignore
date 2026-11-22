@@ -5,6 +5,9 @@ storybook-static/
 coverage/
 pnpm-lock.yaml
 
+# verbatim single source — do not reformat (spec 17 §3)
+packages/theme/colourmap.json
+
 # docs stay editorial — .editorconfig guards the basics
 docs/
 **/*.md

@@ -2,17 +2,30 @@
   "name": "@myofficehrm/storybook",
   "version": "0.0.0",
   "private": true,
-  "description": "Isolated UI component workshop — Storybook over packages/ui with scheme/dark-mode toolbar. Wired in P0-T3 (spec 17, roadmap §1.3).",
+  "description": "Isolated UI component workshop — Storybook over packages/ui with scheme/dark-mode toolbar (spec 17, roadmap §1.3).",
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "dev": "pnpm -F @myofficehrm/theme build && storybook dev -p 6006",
+    "build": "pnpm -F @myofficehrm/theme build && storybook build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "echo \"no tests yet — runner wired in P0-T4\"",
-    "dev": "echo \"dev entry wired in P0-T3\""
+    "test": "echo \"no tests yet — runner wired in P0-T4\""
   },
   "devDependencies": {
+    "@myofficehrm/theme": "workspace:*",
     "@myofficehrm/tsconfig": "workspace:*",
-    "typescript": "catalog:"
+    "@myofficehrm/ui": "workspace:*",
+    "@storybook/addon-a11y": "^10.6.8",
+    "@storybook/addon-docs": "^10.6.8",
+    "@storybook/react-vite": "^10.6.8",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "storybook": "^10.6.8",
+    "tailwindcss": "^4.3.5",
+    "typescript": "catalog:",
+    "vite": "^8.3.8"
   }
 }

@@ -1,8 +1,11 @@
 {
   "extends": "@myofficehrm/tsconfig/react.json",
   "compilerOptions": {
-    "rootDir": "src",
-    "outDir": "dist"
+    "noEmit": true
   },
-  "include": ["src"]
+  "include": [
+    ".storybook/**/*.ts",
+    ".storybook/**/*.tsx",
+    ".storybook/**/*.d.ts"
+  ]
 }

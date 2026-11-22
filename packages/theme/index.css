@@ -1,0 +1,151 @@
+@import "@fontsource-variable/inter";
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Brand tokens (spec 17). Accent scale values are NOT written here — the
+   scheme-css Vite plugin generates them from colourmap.json into
+   virtual:schemes.css (:root/.dark for `default`, [data-scheme] for the
+   rest). Retheme = swap the 5 scale steps; every alias follows. */
+:root {
+  /* Semantic roles */
+  --accent: var(--accent-50);
+  --accent-foreground: var(--accent-10);
+  --primary: var(--accent-90);
+  --primary-foreground: var(--accent-10);
+  --ring: var(--accent-50);
+
+  /* `-foreground` fallbacks only — the scheme-css plugin emits each
+     scheme's vetted pair (max-AA candidate across the fill + step-70
+     hover) into every generated block, so these aliases never decide
+     shipped contrast. */
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+
+  /* Status tokens are global — they do not re-tint per scheme (spec 17 §3). */
+  --destructive: #b4453b;
+  --destructive-foreground: #ffffff;
+  --destructive-hover: #90372f;
+  --success: #3d9b62;
+  --success-foreground: #10181a;
+  --warning: #b48442;
+  --warning-foreground: #10181a;
+
+  /* Dedicated hover tokens (spec 17 §4 — no scale step exists for these
+     surfaces). --muted-hover derives from the live scheme ramp, so it
+     re-tints with the scheme and inverts in dark mode. */
+  --muted-hover: color-mix(in oklab, var(--muted) 80%, var(--foreground));
+
+  --radius: 0.5rem;
+  --shadow-sm: 0 1px 2px 0 color-mix(in oklab, var(--primary) 8%, transparent);
+  --shadow-md: 0 4px 12px -2px
+    color-mix(in oklab, var(--primary) 10%, transparent);
+  --shadow-lg: 0 12px 32px -8px
+    color-mix(in oklab, var(--primary) 14%, transparent);
+}
+
+.dark {
+  /* Accent scale (generated, dk-inverted: same step, dark-mode role) */
+  --accent: var(--accent-50);
+  --accent-foreground: var(--accent-10);
+  --primary: var(--accent-90);
+  --primary-foreground: var(--accent-10);
+  --ring: var(--accent-50);
+
+  /* Neutral ramp generated per-scheme (see :root note) */
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+
+  --destructive: #e07a6e;
+  --destructive-foreground: #10181a;
+  --destructive-hover: #c96d62;
+  --success: #6bc489;
+  --success-foreground: #10181a;
+  --warning: #dfbe87;
+  --warning-foreground: #10181a;
+
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+  --shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.5);
+  --shadow-lg: 0 12px 32px -8px rgb(0 0 0 / 0.6);
+}
+
+@theme {
+  --font-sans:
+    "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@theme inline {
+  --color-accent-10: var(--accent-10);
+  --color-accent-30: var(--accent-30);
+  --color-accent-50: var(--accent-50);
+  --color-accent-70: var(--accent-70);
+  --color-accent-90: var(--accent-90);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-ring: var(--ring);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-hover: var(--muted-hover);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-surface-elevated: var(--surface-elevated);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-hover: var(--destructive-hover);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --shadow-sm: var(--shadow-sm);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ring;
+  }
+  ::selection {
+    background: var(--accent-30);
+  }
+}
+
+/* Scheme blocks (:root/.dark for `default`, [data-scheme="x"] and
+   [data-scheme="x"].dark for the rest) are GENERATED by the scheme-css
+   Vite plugin from colourmap.json — see @myofficehrm/theme/vite-plugin
+   and virtual:schemes.css. Per-mode blocks mean scheme selection and dark
+   mode compose freely; never write inline --accent-* overrides. */
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
