@@ -1,1 +1,1 @@
-export const name = "@myofficehrm/theme" as const;
+export * from "./colours";
