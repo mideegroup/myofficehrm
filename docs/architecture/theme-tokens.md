@@ -9,11 +9,11 @@ last-updated: 2026-11-22
 -->
 
 Machine-readable palette values, mirrored for humans. **Live source:**
-`myofficehrm-theme/src/lib/colourmap.json` today →
-`packages/theme/colourmap.json` after Phase-0 extraction. This document
-becomes a **generated artifact** at extraction (script: JSON → this file —
-see `docs/roadmap/phase-0-backlog.md` P0-T3); until then it is a manual
-mirror — if it and the JSON disagree, the JSON wins.
+`colourmap.json` — lands at `packages/theme/colourmap.json` in the
+Phase-0 extraction (mirrored here from the external POC until then). This
+document becomes a **generated artifact** at extraction (script: JSON →
+this file — see `docs/roadmap/phase-0-backlog.md` P0-T3); until then it
+is a manual mirror — if it and the JSON disagree, the JSON wins.
 
 Pattern: MiDee named colour schemes. Each scheme = a 5-step accent scale
 (10/30/50/70/90) **plus a neutral surface ramp**, in light (`lt`) and dark

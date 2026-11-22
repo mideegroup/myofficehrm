@@ -1,0 +1,27 @@
+{
+  "name": "@myofficehrm/ui",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Radix + Tailwind primitives on design tokens (spec 17, D11). Extracted in P0-T3 with spec-17 §4 conformance check.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no tests yet — runner wired in P0-T4\""
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "typescript": "catalog:"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "@myofficehrm/theme",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Design-token layer — colourmap.json + colours.ts + scheme-css Vite plugin + base tokens CSS, extracted in P0-T3 (spec 17).",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no tests yet — runner wired in P0-T4\""
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "typescript": "catalog:"
+  }
+}

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 09 (phase definition), roadmap/development-roadmap,
@@ -79,27 +79,29 @@ workspace tooling (ORM is T-spike output — do not install either yet).
 
 ### P0-T3 — Theme extraction
 
-**Objective:** design-system artifacts move from
-`myofficehrm-theme@base/app-foundation` into `packages/theme`,
-`packages/ui`, `apps/styleguide` per roadmap §1.3.
+**Objective:** design-system artifacts port from the external POC into
+`packages/theme`, `packages/ui`, `apps/storybook` per roadmap §1.3.
 
 **Requirements:**
-- `colourmap.json` **moves** (single source); theme repo keeps marketing
-  only — its copy retired or re-consumed (`17` §7 one-source rule).
+- `colourmap.json` **moves** — single source; the source copy is retired
+  or re-consumed so the one-source rule holds (`17` §7).
 - `packages/theme`: JSON + `colours.ts` + `scheme-css` Vite plugin +
-  base `index.css`; exports consumable by `apps/web` and the styleguide.
+  base `index.css`; exports consumable by `apps/web` and `apps/storybook`.
 - `packages/ui`: the 20 primitives; **verify conformance with spec `17` §4
   (v0.2, amended 2026-11-22)** — alpha usages matching the enumerated
   exception table (scrim, status tints, ring, placeholder, disabled) are
   legitimate as-is; replace hover alphas (`bg-primary/85`,
   `bg-destructive/85`, `bg-muted/60`) with dedicated hover/active tokens
   or generated step variants.
-- `apps/styleguide`: `/ui` showcase + scheme switcher running.
+- `apps/storybook`: Storybook (Vite builder) over `packages/ui` — a story
+  per primitive covering its states; the scheme switcher becomes a
+  toolbar global so every story renders across all schemes + dark mode.
 - Generator: `colourmap.json → docs/architecture/theme-tokens.md`
   (script in `packages/theme`; doc becomes generated, not mirrored).
 
-**Acceptance:** styleguide builds standalone; all schemes + dark mode
-work; every alpha usage in `packages/ui` matches a `17` §4 exception row
+**Acceptance:** storybook builds standalone; all schemes + dark mode
+selectable via the toolbar; every alpha usage in `packages/ui` matches a
+`17` §4 exception row
 and hover states resolve to steps or dedicated tokens; generated hex doc
 matches JSON.
 
@@ -194,7 +196,11 @@ integration → contract → build → security + SBOM → multi-arch images.
 **Requirements:** GitHub Actions (or chosen CI) wired on the repo;
 integration job provisions scratch Postgres (service container);
 dependency review + SBOM generation (`10` §9); image build
-`linux/amd64,linux/arm64` (`14` §7 — demo/ARM hosts).
+`linux/amd64,linux/arm64` (`14` §7 — demo/ARM hosts). (A base pipeline —
+`.github/workflows/ci.yml` + `dependabot.yml`: matrix os×node,
+install/format/lint/typecheck/test/build, visibility-gated dependency
+review — was seeded at T2 so the first PR is gated; this task expands it
+to the full pipeline.)
 
 **Acceptance:** pipeline green on skeleton; SBOM artifact produced;
 failing checks block merge once branches exist.

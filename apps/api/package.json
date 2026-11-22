@@ -1,0 +1,19 @@
+{
+  "name": "@myofficehrm/api",
+  "version": "0.0.0",
+  "private": true,
+  "description": "myOfficeHRM API — NestJS modular monolith (spec 02 §5). Skeleton; module buckets land in P0-T4.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no tests yet — runner wired in P0-T4\"",
+    "dev": "echo \"dev entry wired in P0-T4\""
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

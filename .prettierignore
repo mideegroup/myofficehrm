@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.turbo/
+storybook-static/
+coverage/
+pnpm-lock.yaml
+
+# docs stay editorial — .editorconfig guards the basics
+docs/
+**/*.md

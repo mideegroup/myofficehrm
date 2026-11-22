@@ -2,16 +2,19 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 class: review record — point-in-time gate assessment, not living spec
-depends-on: spec 00–17 (full set), myofficehrm-theme base/app-foundation
+depends-on: spec 00–17 (full set)
 last-updated: 2026-11-22
 -->
 
-Review of the complete spec set (`docs/spec/00–17`) and the implemented
-design-system foundation (`myofficehrm-theme`, branch `base/app-foundation`)
-against the question: **can the architecture phase be closed?**
+> Scoped to the spec review 2026-11-22 — findings against the external
+> design-system POC were elided; the unabridged report is archived outside
+> this repo.
+
+Review of the complete spec set (`docs/spec/00–17`) against the question:
+**can the architecture phase be closed?**
 
 ## Verdict
 
@@ -50,33 +53,16 @@ not new work invented by this review:
 | Deployment & operations | `14` | three topologies, provisioning, migration fan-out, metering, backups, demo ops | Phase 0–1 partial, SaaS Phase 7 |
 | Payroll strategy | `15` | engine model, pack contract, jurisdiction picks (LK free / AU premium) | Phase 7 |
 | Mobile | `16` | pairing, auth, offline, push relay, distribution | V1.5 (closed repo) |
-| Design system & theming | `17` | token taxonomy, scheme model, mechanism, colourMap contract | **implemented** — see below |
-
-### Theme foundation vs spec 17 (verified in code)
-
-| Spec 17 requirement | Status in `base/app-foundation` |
-|---|---|
-| Semantic token taxonomy, roles only in components | ✅ `index.css` defines full role set; `components/ui/*` reference role utilities only |
-| Schemes = named complete token sets; 5-step lt/dk scale, dk inversion | ✅ 15 schemes in `colourmap.json` (default + 14 catalog) |
-| Per-scheme neutral ramp on shared lightness ladder | ✅ every scheme carries `neutrals.lt/dk` |
-| Global status tokens | ✅ success/warning/destructive defined once, not per-scheme |
-| Single source → CSS + TS map generated, not maintained twice | ✅ `scheme-css` Vite plugin emits `virtual:schemes.css` from the JSON; `colours.ts` is the typed accessor |
-| Token-write application; attribute-driven; compose with dark | ✅ `applyScheme` sets `data-scheme`; `.dark` independent; pre-paint init in `index.html` |
-| Inter bundled, no CDN font | ✅ `@fontsource-variable/inter` |
-| Component layer + living reference | ✅ 20 Radix+Tailwind primitives; `/ui` style-guide page |
+| Design system & theming | `17` | token taxonomy, scheme model, mechanism, colourMap contract | POC-verified; ports to `packages/theme` + `packages/ui` at P0-T3 |
 
 ## Gaps & clarifications found (small; none block Phase 0)
 
-1. **Spec 17 §4 alpha-modifier violations in theme code.** §4 normatively
-   prohibits opacity-modifier states, yet present: `button.tsx` hover
-   `bg-primary/85`, `bg-destructive/85`; `badge.tsx` status tints
-   `border-*/40` + `bg-*/10`; `dialog.tsx` scrim `bg-foreground/40`;
-   `table.tsx` `hover:bg-muted/60`; input family placeholder `/70`,
-   `ring-destructive/30`. **Resolution:** during extraction to
-   `packages/ui` — filled surfaces and hover states move to step-based or
-   dedicated solid tokens; decide whether scrim/placeholder get dedicated
-   tokens or a §4 carve-out (scrim is defensible; hover states are not).
-   Either fix code or amend 17 — do not leave both.
+1. **Spec 17 §4 alpha-modifier states in the design POC.** §4 normatively
+   prohibited opacity-modifier states; the POC's primitives used them for
+   hover fills, status tints, scrim, placeholder, and rings.
+   **Resolved 2026-11-22:** spec `17` §4 amended (v0.2) — enumerated
+   exception table for non-hover cases; hover states move to step-based or
+   dedicated tokens at extraction (P0-T3).
 2. **Spec 09 Phase-3 vs Phase-5 workflow ambiguity.** Leave ships
    approvals in Phase 3; the "internal workflow engine" is Phase 5.
    Reading consistent with `06` §1 (one approval abstraction): Phase 3
@@ -93,12 +79,7 @@ not new work invented by this review:
    build); D2b post-V1.5 premium boundary (before statutory pack #2);
    D-th-1 launch picker size (provisional 3–4 vetted schemes — 15 exist
    in the catalog, picker curates).
-5. **Theme repo mixes marketing site + design system.** Extraction
-   copies `packages/theme` + `packages/ui` + the `/ui` style guide into
-   the monorepo; marketing pages stay behind per `17` §1 (separate
-   register/repo). `colourmap.json` MUST move, not fork — the theme repo
-   should consume or retire its copy.
-6. **Repo does not exist yet.** `D:\git\myofficehrm` is a docs-only
+5. **Repo does not exist yet.** `D:\git\myofficehrm` is a docs-only
    folder at review time; D16 says specs migrate into the product repo —
    resolved by converting this folder in place when the repo is created
    (owner action: `git init` / GitHub remote, first push is a deliberate
@@ -109,8 +90,9 @@ not new work invented by this review:
 - Every detail decided — module specs, the F10 call, the DSL choice, and
   the premium boundary are deliberately deferred *by the specs* to named
   gates. Completeness = nothing unowned remains.
-- Code exists — Phase 0 hasn't started. The theme foundation is the only
-  implemented artifact, and it is conformant modulo the §4 items above.
+- Code exists — Phase 0 hasn't started. The external design-system POC is
+  the only implemented artifact; its `17` §4 items resolve at extraction
+  (P0-T3).
 
 ## Recommendation
 

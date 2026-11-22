@@ -6,6 +6,7 @@ build/
 .turbo/
 .vite/
 coverage/
+storybook-static/
 
 # Env / secrets — never commit real values
 .env
