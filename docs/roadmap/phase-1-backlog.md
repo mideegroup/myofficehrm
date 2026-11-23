@@ -200,8 +200,26 @@ unit/integration level (wrong-context, stale-cache, spoofed context);
 basic context-leak smoke on reused connections green (the full
 production-pool isolation suite is P1-T3); ADR 0004 accepted.
 
-**Evidence (on completion):** commit pointer + ADR-0004 link + the
-abuse/leak test names + boundary self-test delta.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-executor-layer`;
+commit pointer lands at merge):**
+[`adr/0004`](../adr/0004-tenant-resolution-executor-layer.md) accepted;
+explainer `docs/architecture/multi-tenancy.md` written. Abuse/leak test
+names — unit: `shared/tenancy/tenant-context.spec.ts` (stale-context
+non-leakage between `run()` scopes), `tenant-resolver.spec.ts`
+(precedence, host normalization, fail-closed),
+`tenant-resolution.middleware.spec.ts` (spoofed `X-Tenant-*` headers
+ignored — server-side only, context `run()` wrapping);
+DB-gated (`BUSINESS_DATABASE_URL` + `CATALOG_DATABASE_URL`, CI
+`integration` shape): `shared/db/executor.integration.spec.ts`
+(wrong-context zero-rows via RLS; pooled-connection `SET LOCAL` →
+commit → re-checkout clean-GUC leak smoke), `catalog/tenant-directory.spec.ts`
+(platform-executor catalog read — thin proof path; business proof =
+`TenantProbeRepository` → `countTenantUsers`). Boundary self-test delta:
+28 → 40 cases — 9 new denied edges (raw-pool name + namespace-specifier,
+api-root pool, platform-executor name, `TENANT_DIRECTORY`,
+`TenantResolver`, `TENANT_EXECUTOR`-in-catalog, shared `export … from`
+re-export, package relative escape) + 3 new allowed controls (catalog
+pool seam, `TENANT_EXECUTOR`/`TenantContext` contract, root middleware).
 
 **Non-goals:** authN/authZ (P1-T4); the full pool-isolation suite +
 drift audit (P1-T3); provisioning (P1-T5); domain endpoints beyond what
@@ -659,6 +677,10 @@ RLS posture, single-DB migration apply — from the P0-T7 design doc +
 `adr/0007`); `10` §2 authoring rule — explainers describe built code,
 never run ahead of it, so this lands after P1-T2…P1-T5;
 `migration-runner.md` is the sibling explainer.
+**P1-T2 note:** the doc was written there while the executor design was
+fresh — `landed: P1-T2`, covering resolution/context/executors/RLS only.
+This card's scope becomes *extending* it: provisioning, auth/session
+context, and audit sections as P1-T4…P1-T5 land, then the index flip.
 
 **Requirements:** a mechanism-level tour of the shipped code — the
 resolution path, `withTenant()`/platform-executor construction + the

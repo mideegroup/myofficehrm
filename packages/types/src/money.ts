@@ -17,7 +17,7 @@
  * concern.
  */
 
-import type { Brand } from "./ids";
+import type { Brand } from "./ids.js";
 
 /** ISO-4217 alpha-3 currency code (e.g. `"USD"`, `"LKR"`, `"JPY"`). */
 export type CurrencyCode = string & Brand<"CurrencyCode">;

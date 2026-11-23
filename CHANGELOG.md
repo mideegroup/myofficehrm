@@ -8,6 +8,37 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T2 tenant resolution + executor layer** (2026-11-24) — the
+  structural asymmetry (AGENTS.md, `adr/0007` conds 6–8) becomes code.
+  `TenantResolutionMiddleware` + `TenantResolver`
+  (`shared/tenancy/`) resolve every tenant-scoped route server-side —
+  `TENANT_FIXED_ID` → `TENANT_HOST_MAP` → `TENANT_BASE_DOMAIN`
+  subdomain precedence, catalog `tenants` read through the
+  `TENANT_DIRECTORY` port (defined in `shared/`, implemented in
+  `catalog/` over the platform executor), `active`-only, fail-closed
+  `TENANT_UNRESOLVED` canon envelope; browser-supplied tenant headers
+  are logged as probes and ignored (`00` §3). `TenantContext` is an
+  AsyncLocalStorage store — jobs re-establish identical context via
+  `run({ tenantId, source: "job" })` (cond 11). `withTenant()` lands:
+  `createTenantExecutor` (`@myofficehrm/db-business`) issues
+  `set_config('app.current_tenant_id', …, true)` inside
+  `db.transaction()` — transaction-scoped only; `TENANT_EXECUTOR` DI
+  token is the only object repositories receive. `PLATFORM_EXECUTOR`
+  (`@myofficehrm/db-catalog`) is constructed in `catalog/`, sets no
+  tenant context, is never exported/re-exported through `shared/`.
+  `db/runtime-pool.ts` is the URL-keyed single-pool registry
+  (`app_runtime`; one `pg.Pool` when both URLs coincide) with
+  shutdown lifecycle. Query helpers live in the `db-*` packages (the
+  driver denylist bars operators from `catalog/` too). Symbol-export
+  gap closed: `no-restricted-imports` `importNames` + seam-specifier
+  bans deny pool/factory/platform-executor/tenant-internal/resolution
+  names through matrix-allowed edges incl. `export … from` and
+  `import *` escapes — self-test 28 → 40 cases. ADR 0004 written at
+  decision time; `adr/README` + `00` §6 F6/F13 index updated;
+  `docs/architecture/multi-tenancy.md` explainer landed; CI
+  `integration` runs the DB-gated executor/resolution specs
+  (`CATALOG_DATABASE_URL` added). `packages/types` internal imports
+  gained `.js` suffixes (first NodeNext consumer — enabling fix).
 - **Phase-1 backlog authored — `docs/roadmap/phase-1-backlog.md`**
   (2026-11-23). Phase 1 began without its planning doc — P1-T1 merged
   via PR #23 ahead of it — so this authors the missing backlog

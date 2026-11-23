@@ -21,11 +21,13 @@
     "test": "echo \"no tests yet — schema set only (P1-T1)\""
   },
   "dependencies": {
-    "drizzle-orm": "0.45.4"
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1"
   },
   "devDependencies": {
     "@myofficehrm/tsconfig": "workspace:*",
     "@types/node": "catalog:",
+    "@types/pg": "^8.23.1",
     "typescript": "catalog:"
   }
 }

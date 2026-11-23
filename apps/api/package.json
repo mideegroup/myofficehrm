@@ -13,10 +13,14 @@
   },
   "dependencies": {
     "@myofficehrm/contracts": "workspace:*",
+    "@myofficehrm/db-business": "workspace:*",
+    "@myofficehrm/db-catalog": "workspace:*",
+    "@myofficehrm/types": "workspace:*",
     "@nestjs/common": "catalog:",
     "@nestjs/config": "catalog:",
     "@nestjs/core": "catalog:",
     "@nestjs/platform-express": "catalog:",
+    "pg": "8.23.1",
     "reflect-metadata": "catalog:",
     "rxjs": "catalog:",
     "zod": "catalog:"
@@ -25,6 +29,8 @@
     "@myofficehrm/tsconfig": "workspace:*",
     "@types/express": "^5.0.6",
     "@types/node": "catalog:",
+    "@types/pg": "^8.23.1",
+    "drizzle-orm": "0.45.4",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

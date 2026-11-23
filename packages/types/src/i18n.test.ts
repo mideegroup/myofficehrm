@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { toLocalDate, toTimeZone } from "./business-date";
+import { toLocalDate, toTimeZone } from "./business-date.js";
 import {
   createTranslator,
   directionOf,
@@ -9,8 +9,8 @@ import {
   formatLocalDate,
   formatNumber,
   type TranslationDictionary,
-} from "./i18n";
-import { money, toCurrencyCode } from "./money";
+} from "./i18n.js";
+import { money, toCurrencyCode } from "./money.js";
 
 const NY = toTimeZone("America/New_York");
 const COLOMBO = toTimeZone("Asia/Colombo");

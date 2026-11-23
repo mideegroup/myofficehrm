@@ -13,22 +13,28 @@ WORKDIR /app
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY apps/api/package.json apps/api/
 COPY packages/contracts/package.json packages/contracts/
+COPY packages/types/package.json packages/types/
+COPY packages/db/catalog/package.json packages/db/catalog/
+COPY packages/db/business/package.json packages/db/business/
 COPY tooling/tsconfig/package.json tooling/tsconfig/
 RUN pnpm install --frozen-lockfile --filter @myofficehrm/api...
 
 COPY apps/api ./apps/api
 COPY packages/contracts ./packages/contracts
+COPY packages/types ./packages/types
+COPY packages/db/catalog ./packages/db/catalog
+COPY packages/db/business ./packages/db/business
 COPY tooling/tsconfig ./tooling/tsconfig
 RUN pnpm --filter @myofficehrm/api... run build
 
 # Prune to prod deps only; `deploy` also inlines the workspace deps.
 RUN pnpm --filter @myofficehrm/api deploy --prod /prod/api
 
-# contracts exports src/index.ts for dev (tsx/vite resolve it) and Node
-# refuses to strip types inside node_modules — point the deployed copy at
-# the built dist. Packaging seam contained to this image; a proper exports
-# condition is a Phase-1 decision, not a P0 repo change.
-RUN node -e "const fs=require('node:fs'),p='/prod/api/node_modules/@myofficehrm/contracts/package.json',j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));"
+# The workspace packages export src/index.ts for dev (tsx/vite resolve
+# it) and Node refuses to strip types inside node_modules — point the
+# deployed copies at the built dist. Packaging seam contained to this
+# image; a proper exports condition is a Phase-1 decision.
+RUN node -e "const fs=require('node:fs');for (const name of ['contracts','types','db-catalog','db-business']) {const p=`/prod/api/node_modules/@myofficehrm/${name}/package.json`,j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));}"
 
 FROM node:22-alpine AS runtime
 ENV NODE_ENV=production

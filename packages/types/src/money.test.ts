@@ -15,7 +15,7 @@ import {
   toCurrencyCode,
   toMajorString,
   zero,
-} from "./money";
+} from "./money.js";
 
 const USD = toCurrencyCode("USD");
 const EUR = toCurrencyCode("EUR");

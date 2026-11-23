@@ -48,13 +48,18 @@ const eslint = new ESLint({
   },
 });
 
-/** Lint one fixture file (cwd-relative) → boundaries messages only. */
+/** Lint one fixture file (cwd-relative) → all messages, fatal-free. */
 const lintFile = async (file) => {
   const [result] = await eslint.lintFiles([file]);
   const fatal = result.messages.find((m) => m.fatal);
   assert.equal(fatal, undefined, `parse error in ${file}: ${fatal?.message}`);
-  return result.messages.filter((m) => m.ruleId === "boundaries/dependencies");
+  return result.messages;
 };
+
+const boundaryErrors = (messages) =>
+  messages.filter((m) => m.ruleId === "boundaries/dependencies");
+const importErrors = (messages) =>
+  messages.filter((m) => m.ruleId === "no-restricted-imports");
 
 // Distinctive substring of each DISALLOW policy's authored message —
 // the assertion pins the policy, not just "some boundary error".
@@ -76,8 +81,19 @@ const noPolicy = (from, to) =>
     `no policy allowing dependencies from elements of type "${from}" to elements of type "${to}"`,
   );
 
+// Symbol bans (P1-T2) — the no-restricted-imports messages from
+// api-boundaries.mjs. Each pins the ban that must fire; a name that
+// slips through an allowed element edge fails the test.
+const SYMBOL = {
+  seam: /raw pool and executor factories never leave/,
+  platform:
+    /platform executor is constructed in catalog\/ and never re-exported/,
+  catalogTenant: /catalog\/ never goes through withTenant\(\)/,
+  resolution: /resolution runs once in middleware/,
+};
+
 const expectViolation = async (file, expected) => {
-  const errors = await lintFile(file);
+  const errors = boundaryErrors(await lintFile(file));
   assert.ok(
     errors.length > 0,
     `expected boundaries/dependencies error in ${file}, got none`,
@@ -90,12 +106,26 @@ const expectViolation = async (file, expected) => {
   );
 };
 
+const expectSymbolViolation = async (file, expected) => {
+  const errors = importErrors(await lintFile(file));
+  assert.ok(
+    errors.length > 0,
+    `expected no-restricted-imports error in ${file}, got none`,
+  );
+  assert.ok(
+    errors.some((m) => expected.test(m.message)),
+    `expected symbol ban ${expected} in ${file}, got:\n  ${errors
+      .map((m) => m.message)
+      .join("\n  ")}`,
+  );
+};
+
 const expectClean = async (file) => {
-  const errors = await lintFile(file);
+  const messages = await lintFile(file);
   assert.deepEqual(
-    errors,
+    [...boundaryErrors(messages), ...importErrors(messages)],
     [],
-    `expected no boundaries/dependencies errors in ${file}`,
+    `expected no boundary/import errors in ${file}`,
   );
 };
 
@@ -175,6 +205,70 @@ test("catalog ↛ @myofficehrm/orm-spike (spike ban covers catalog/)", () =>
 test("pkg-db-catalog ↛ @myofficehrm/migration-spike (spike ban covers db-*)", () =>
   expectViolation("packages/db/catalog/src/spike.ts", POLICY.spikes));
 
+// ── Symbol bans (P1-T2) — names denied through ALLOWED element edges ──
+// These fixtures sit on matrix-legal paths (hrm→shared, catalog→shared,
+// bff→shared, api→shared): if only no-restricted-imports fires, the
+// symbol layer is doing the work the matrix structurally cannot.
+
+test("hrm ↛ getRuntimePool via allowed shared/ edge (raw-pool seam)", () =>
+  expectSymbolViolation("apps/api/src/hrm/raw-pool.ts", SYMBOL.seam));
+
+test("hrm ↛ namespace import of the runtime-pool module (specifier ban)", () =>
+  expectSymbolViolation("apps/api/src/hrm/pool-module.ts", SYMBOL.seam));
+
+test("api root ↛ getRuntimePool (composition root is not a seam)", () =>
+  expectSymbolViolation("apps/api/src/pool.ts", SYMBOL.seam));
+
+test("payroll ↛ PLATFORM_EXECUTOR (symbol ban + matrix default-deny)", async () => {
+  await expectSymbolViolation(
+    "apps/api/src/payroll/platform-exec.ts",
+    SYMBOL.platform,
+  );
+  await expectViolation(
+    "apps/api/src/payroll/platform-exec.ts",
+    noPolicy("payroll", "catalog"),
+  );
+});
+
+test("bff ↛ TENANT_DIRECTORY via allowed shared/ edge (resolution internals)", () =>
+  expectSymbolViolation(
+    "apps/api/src/bff/tenant-directory.ts",
+    SYMBOL.resolution,
+  ));
+
+test("platform ↛ TenantResolver via allowed shared/ edge (no re-resolution)", () =>
+  expectSymbolViolation(
+    "apps/api/src/platform/resolver.ts",
+    SYMBOL.resolution,
+  ));
+
+test("catalog ↛ TENANT_EXECUTOR via allowed shared/ edge (never withTenant)", () =>
+  expectSymbolViolation(
+    "apps/api/src/catalog/with-tenant.ts",
+    SYMBOL.catalogTenant,
+  ));
+
+test("shared ↛ re-export of PLATFORM_EXECUTOR (never re-exported clause)", async () => {
+  await expectSymbolViolation(
+    "apps/api/src/shared/platform-reexport.ts",
+    SYMBOL.platform,
+  );
+  await expectViolation(
+    "apps/api/src/shared/platform-reexport.ts",
+    noPolicy("shared", "catalog"),
+  );
+});
+
+test("pkg-theme ↛ getRuntimePool via relative escape (symbol ban + matrix)", async () => {
+  await expectSymbolViolation("packages/theme/src/pool-import.ts", SYMBOL.seam);
+  // Cross-package relative escapes report as "local" origin, not the
+  // target element type — the default-deny still names the FROM element.
+  await expectViolation(
+    "packages/theme/src/pool-import.ts",
+    /no policy allowing dependencies from elements of type "pkg-theme"/,
+  );
+});
+
 // ── Controls — allowed edges must stay silent ─────────────────────────
 
 test("shared → DB driver `pg` (executor construction exception)", () =>
@@ -194,3 +288,14 @@ test("pkg-db-catalog → DB driver `pg` (driver-layer owner)", () =>
 
 test("same-bucket relative import (checkInternals skip)", () =>
   expectClean("apps/api/src/payroll/ok.ts"));
+
+// ── Symbol-ban controls — the legitimate names must stay silent ───────
+
+test("catalog → getRuntimePool (catalog IS a construction seam)", () =>
+  expectClean("apps/api/src/catalog/platform-executor.ts"));
+
+test("hrm → TENANT_EXECUTOR + TenantContext (the allowed contract)", () =>
+  expectClean("apps/api/src/hrm/tenant-work.ts"));
+
+test("api root → TenantResolutionMiddleware (consumer.apply seam)", () =>
+  expectClean("apps/api/src/app.ts"));

@@ -121,6 +121,10 @@ jobs:
       MIGRATION_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
       MIGRATION_DATABASE_URL: postgresql://app_migration@localhost:5432/postgres
       BUSINESS_DATABASE_URL: postgresql://app_runtime@localhost:5432/postgres
+      # Same physical DB + same app_runtime role as BUSINESS_DATABASE_URL
+      # — the canonical one-database deployment (adr/0007); the api's
+      # DB-gated executor/resolution specs read both.
+      CATALOG_DATABASE_URL: postgresql://app_runtime@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,6 +144,12 @@ jobs:
           pnpm --filter @myofficehrm/db-business migrate compat
       - name: db-business test suite (scanner unit + DB-gated assertions)
         run: pnpm --filter @myofficehrm/db-business test
+      # P1-T2 executor layer — the api specs run everywhere `pnpm test`
+      # does; the DB-gated ones (wrong-context / stale-context / reused-
+      # connection leak smoke / platform-executor reads) only assert
+      # here, against the migrated schema through app_runtime.
+      - name: api test suite (unit + DB-gated executor/resolution specs)
+        run: pnpm --filter @myofficehrm/api test
 
   # Self-activating placeholder — no package ships a `test:contract`
   # script yet, so the --if-present run is a no-op success today and

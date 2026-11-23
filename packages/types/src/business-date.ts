@@ -17,7 +17,7 @@
  * to map onto it.
  */
 
-import type { Brand } from "./ids";
+import type { Brand } from "./ids.js";
 
 /** ISO-8601 calendar date `"YYYY-MM-DD"` — no time, no offset. */
 export type LocalDate = string & Brand<"LocalDate">;
