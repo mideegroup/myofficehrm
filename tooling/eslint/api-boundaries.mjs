@@ -3,15 +3,20 @@ import { fileURLToPath } from "node:url";
 import boundaries from "eslint-plugin-boundaries";
 
 /**
- * AGENTS.md boundary rules as lint — the P0-T4 core deliverable.
+ * AGENTS.md boundary rules as lint — the P0-T4 core deliverable, extended
+ * by P0-T11 from `apps/api` to every app + package source tree: the
+ * DB-driver ban is exactly the bug class it exists to kill in frontend /
+ * package code too.
  *
- * Element types mirror the spec 02 §5 / AGENTS.md `apps/api/src/` buckets.
- * Every policy cites the rule it enforces; a rule that can't be expressed
- * here is flagged "review-only" in P0-T11 instead.
+ * Element types mirror the spec 02 §5 / AGENTS.md layout. Every policy
+ * cites the rule it enforces; rules that can't be expressed as import
+ * boundaries carry a "review-only" flag in AGENTS.md (the P0-T11 audit).
  *
  * `root-path` is pinned to the repo root so element patterns are
  * `apps/api/...` regardless of where `eslint` is invoked from (turbo runs
- * `eslint .` inside each package dir).
+ * `eslint .` inside each package dir). The self-test
+ * (`boundaries.test.mjs`) overrides `boundaries/root-path` to point at a
+ * fixture tree and proves every denied edge actually fires.
  */
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
@@ -26,7 +31,12 @@ const elements = [
   { type: "bff", pattern: "apps/api/src/bff" },
   // Composition root — main.ts / app.module.ts sit directly in src/.
   { type: "api", pattern: "apps/api/src" },
-  // Packages/other apps as elements — gives relative escapes
+  // Other apps — named elements so api/packaged code reaching into them
+  // via relative escapes hits a named deny, not just "unknown". Also the
+  // new coverage targets for the driver/db-* bans (P0-T11).
+  { type: "app-web", pattern: "apps/web" },
+  { type: "app-storybook", pattern: "apps/storybook" },
+  // Packages as elements — gives relative escapes
   // (`../../packages/db/business/x`, which bypass the module-source bans)
   // a named element, so the matrix denies them by default instead of
   // merely flagging them "unknown".
@@ -34,28 +44,56 @@ const elements = [
   { type: "pkg-types", pattern: "packages/types" },
   { type: "pkg-sdk", pattern: "packages/sdk" },
   { type: "pkg-studio-schemas", pattern: "packages/studio-schemas" },
+  { type: "pkg-theme", pattern: "packages/theme" },
+  { type: "pkg-ui", pattern: "packages/ui" },
   { type: "pkg-db-catalog", pattern: "packages/db/catalog" },
   { type: "pkg-db-business", pattern: "packages/db/business" },
-  { type: "app-web", pattern: "apps/web" },
+  // One element type for every statutory pack — packs/lk today, more at
+  // Phase 7.
+  { type: "pkg-packs", pattern: "packages/packs/*" },
 ];
 
 /** Domain buckets — identical rights, listed per bucket in policies below. */
 const DOMAIN = ["platform", "studio", "hrm", "payroll"];
 const BUCKETS = ["shared", "catalog", ...DOMAIN, "bff"];
 
+/** Non-api apps the DB bans reach into (P0-T11). */
+const FRONTEND_APPS = ["app-web", "app-storybook"];
+
+/**
+ * Every package element EXCEPT the db-* pair — the driver layer owners.
+ * They may import `pg`/`drizzle-orm`; nothing else may.
+ */
+const PKGS_NON_DB = [
+  "pkg-contracts",
+  "pkg-types",
+  "pkg-sdk",
+  "pkg-studio-schemas",
+  "pkg-theme",
+  "pkg-ui",
+  "pkg-packs",
+];
+
 /**
  * Closed DB-driver source set — every plausible way to reach a database
- * client/pool/ORM directly. Denied to every api element except `shared/`
- * (Phase-1 executor construction); the `db-*` packages own the driver
- * layer. The canon driver is `pg` + `drizzle-orm`; the set is closed —
- * adding a driver source requires updating this list (AGENTS.md).
+ * client/pool/ORM directly. Denied to every element except `shared/`
+ * (Phase-1 executor construction) and the `db-*` packages, which own the
+ * driver layer. The canon driver is `pg` + `drizzle-orm`; the set is
+ * closed — adding a driver source requires updating this list
+ * (AGENTS.md).
+ *
+ * NOTE on subpaths: entries match `module.source`, which the plugin
+ * normalizes to the base package name (`drizzle-orm/pg-core` →
+ * `drizzle-orm`, `pg/lib/utils` → `pg`, `@prisma/client/edge` →
+ * `@prisma/client`; the subpath lands in `internalPath`). `*` not
+ * crossing `/` is therefore not an evasion vector — no `/**` variants
+ * needed here. The self-test pins this. (Specifier-level matching DOES
+ * apply to `flag-as-external` above — hence `@myofficehrm/**` there.)
  */
 const DB_DRIVER_SOURCES = [
   "pg",
   "pg-*",
-  "pg/*",
   "postgres",
-  "postgres/*",
   "drizzle-orm*",
   "@prisma/*",
   "@myofficehrm/orm-spike",
@@ -68,20 +106,36 @@ const DB_DRIVER_SOURCES = [
 ];
 
 export default {
-  files: ["apps/api/src/**/*.ts"],
+  // Every app + package source tree. `tooling/` stays OUT on purpose —
+  // the spikes legitimately import `pg`/ORMs (that is what they exist
+  // to measure).
+  files: ["apps/**/src/**/*.{ts,tsx}", "packages/**/src/**/*.{ts,tsx}"],
   plugins: { boundaries },
   settings: {
     "boundaries/root-path": ROOT,
     "boundaries/elements": elements,
     // pnpm resolves workspace specifiers to real paths inside root-path —
     // flag them external so the module-source policies below see them.
+    // `@myofficehrm/**` (not `*`): subpath exports exist —
+    // `@myofficehrm/theme/index.css`, `…/vite-plugin` — and `*` cannot
+    // cross `/`, so subpath imports would resolve to local elements and
+    // hit the default deny (found by linting the real tree, P0-T11).
     "boundaries/flag-as-external": {
-      customSourcePatterns: ["@myofficehrm/*", "myofficehrm-premium-*"],
+      customSourcePatterns: ["@myofficehrm/**", "myofficehrm-premium-*"],
     },
     // NodeNext ESM convention: sources import "./x.js" that lives on disk
-    // as x.ts — the TS resolver maps it using this app's tsconfig.
+    // as x.ts/.tsx — the TS resolver maps it using each app's tsconfig.
     "import/resolver": {
-      typescript: { project: `${ROOT}/apps/api/tsconfig.json` },
+      typescript: {
+        project: [
+          `${ROOT}/apps/*/tsconfig.json`,
+          `${ROOT}/packages/*/tsconfig.json`,
+          `${ROOT}/packages/db/*/tsconfig.json`,
+          `${ROOT}/packages/packs/*/tsconfig.json`,
+        ],
+        // Multiple projects are the point — one per app/package.
+        noWarnOnMultipleProjects: true,
+      },
       node: true,
     },
   },
@@ -94,6 +148,10 @@ export default {
         // Deny local deps whose target matches no element (../.. escapes
         // into files with no bucket or package element).
         checkUnknownLocals: true,
+        // checkInternals stays false (default): same-element imports are
+        // skipped before policies run. The explicit per-bucket
+        // self-allows below are kept anyway — belt+braces if
+        // checkInternals ever flips, and they document the intent.
         // Anything not explicitly allowed below is a violation.
         default: "disallow",
         policies: [
@@ -181,11 +239,53 @@ export default {
               "AGENTS.md boundary: catalog/ accesses the catalog DB via the platform executor only — business data comes through the shared/ withTenant() scoped executor.",
           },
 
+          // spec 03 §2/§11: catalog and business are separate schema sets
+          // — the db-* packages never import each other, whether by
+          // package specifier or relative escape.
+          {
+            from: { element: { type: "pkg-db-catalog" } },
+            disallow: [
+              {
+                to: {
+                  module: {
+                    origin: "external",
+                    source: "@myofficehrm/db-business",
+                  },
+                },
+              },
+              { to: { element: { type: "pkg-db-business" } } },
+            ],
+            message:
+              "spec 03 §2/§11: catalog and business are separate schema sets — packages/db/catalog never imports packages/db/business.",
+          },
+          {
+            from: { element: { type: "pkg-db-business" } },
+            disallow: [
+              {
+                to: {
+                  module: {
+                    origin: "external",
+                    source: "@myofficehrm/db-catalog",
+                  },
+                },
+              },
+              { to: { element: { type: "pkg-db-catalog" } } },
+            ],
+            message:
+              "spec 03 §2/§11: catalog and business are separate schema sets — packages/db/business never imports packages/db/catalog.",
+          },
+
           // AGENTS.md: domain buckets + bff use the tenant-scoped executor
           // from the shared/ registry only — no direct packages/db/*
           // imports, and bff is the thin layer: no persistence at all.
+          // Same for frontend apps + every non-db package (P0-T11): web /
+          // storybook / packages never touch persistence packages.
           {
-            from: { element: { type: [...DOMAIN, "bff"] } },
+            from: {
+              element: {
+                type: [...DOMAIN, "bff", ...FRONTEND_APPS, ...PKGS_NON_DB],
+              },
+            },
             disallow: {
               to: {
                 module: {
@@ -200,11 +300,23 @@ export default {
 
           // AGENTS.md: business code receives executors — DB drivers are
           // importable in `shared/` executor construction and the `db-*`
-          // packages only. Default-deny for every other api element: the
+          // packages only. Default-deny for every other element: the
           // baseline external-allow would otherwise let
-          // `import { Pool } from "pg"` in a domain bucket lint clean.
+          // `import { Pool } from "pg"` in a domain bucket, a web
+          // component, or a ui package lint clean (P0-T11 coverage).
           {
-            from: { element: { type: ["api", "catalog", ...DOMAIN, "bff"] } },
+            from: {
+              element: {
+                type: [
+                  "api",
+                  "catalog",
+                  ...DOMAIN,
+                  "bff",
+                  ...FRONTEND_APPS,
+                  ...PKGS_NON_DB,
+                ],
+              },
+            },
             disallow: {
               to: {
                 module: {

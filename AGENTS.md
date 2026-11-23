@@ -11,24 +11,44 @@ absorbed into `00`).
 ## Layout
 
 ```text
-apps/api/src/
-├── catalog/      catalog-DB modules only (platform executor)
-├── shared/       infra + module registry/loader + DB executors
-├── platform/     business-DB platform services (incl. workflows)
-├── studio/       configuration layer (declarative org customization)
-├── hrm/          core HR (employees, org, leave, attendance, documents)
-├── payroll/      engine + statutory pack loader
-├── bff/          ESS contract surface (spec 13) — thin
-└── <future>/     expenses, recruitment… (siblings of hrm/)
+apps/
+├── api/src/
+│   ├── catalog/    catalog-DB modules only (platform executor)
+│   ├── shared/     infra + module registry/loader + DB executors
+│   ├── platform/   business-DB platform services (incl. workflows)
+│   ├── studio/     configuration layer (declarative org customization)
+│   ├── hrm/        core HR (employees, org, leave, attendance, documents)
+│   ├── payroll/    engine + statutory pack loader
+│   ├── bff/        ESS contract surface (spec 13) — thin
+│   └── <future>/   expenses, recruitment… (siblings of hrm/)
+├── web/            React+Vite SPA — consumes `ui`/`theme`/`contracts`
+└── storybook/      design-system preview over `packages/ui` (spec 17)
 
 packages/
-├── sdk/          module interface + provider interfaces — THE premium seam
-│                 (versioned like spec 13; breaking changes are majors)
-├── contracts/    REST/BFF API types (spec 13 canon shapes)
-├── types/        shared domain primitives
-├── db/{catalog,business}/ Drizzle schemas + migration-runner library
-├── studio-schemas/        declarative config-layer schemas
-└── packs/        statutory packs (e.g. packs/lk)
+├── sdk/            module interface + provider interfaces — THE premium seam
+│                   (versioned like spec 13; breaking changes are majors)
+├── contracts/      REST/BFF API types (spec 13 canon shapes)
+├── types/          domain primitives — money, business dates, i18n,
+│                   branded ids (02 §8 / 03 §10; P0-T10)
+├── theme/          design tokens — colourmap.json + scheme-css Vite
+│                   plugin (spec 17)
+├── ui/             Radix+Tailwind primitives on theme tokens (17 §4)
+├── studio-schemas/ declarative config-layer schemas
+├── db/{catalog,business}/  placeholder — Phase-1 home of the
+│                           Drizzle schemas + productized migration
+│                           runner
+└── packs/lk/       statutory packs — Phase-7 placeholder
+
+tooling/
+├── eslint/         AGENTS.md boundary rules as lint (api-boundaries.mjs)
+│                   + lint self-test (fixtures/ + node --test)
+├── tsconfig/       shared tsconfig bases
+└── orm-spike/ + migration-spike/   Phase-0 prototypes — never
+                                     imported by product code
+
+docker-compose.yml            canonical self-host install (spec 14 §1)
+apps/*/Dockerfile             production multi-stage images (api + web)
+.github/workflows/ci.yml      pipeline, spec 08 §8 stage order
 ```
 
 ## Boundary rules (normative — violations are review blockers)
@@ -36,31 +56,50 @@ packages/
 - `catalog/` accesses the catalog DB only — via the platform executor
   (no tenant context), never through `withTenant()`, never the
   `db/business` package
+  *(lint: element matrix + `@myofficehrm/db-business` ban — the
+  `withTenant()` clause is the symbol-level gap below)*
 - `platform/`, `hrm/`, `payroll/`, `studio/` use the tenant-scoped executor
   from the `shared/` registry only — business-DB access goes through
   `withTenant()`; the raw pool is never exported to application buckets
+  *(lint: element matrix — per-bucket allow-lists; the raw-pool export
+  clause is the symbol-level gap below)*
 - DB executors are implemented in `packages/db/{catalog,business}` with a
   structural asymmetry: `withTenant()` is constructed and exported by
   `shared/` for business code; the platform executor is constructed in
   `catalog/` from `db-catalog` and is never re-exported through `shared/`
   — no import path exists from business code to the platform executor or
   the raw pool (enforced by module existence, not convention)
+  *(lint: `db-*` package bans + driver denylist; the never-re-exported
+  clause is the symbol-level gap below)*
 - business code never imports a DB driver directly — `pg`/`postgres`/
-  `drizzle-orm` & friends are denied to every bucket except `shared/`
-  (closed source set in `tooling/eslint/api-boundaries.mjs`; adding a
-  driver requires updating it)
+  `drizzle-orm` & friends are denied to every element except `shared/`
+  and the `db-*` packages (closed source set in
+  `tooling/eslint/api-boundaries.mjs`; adding a driver requires updating
+  it)
+  *(lint: driver denylist)*
 - `payroll/` never imports `hrm/` internals — inputs via published
   interfaces/outbox events (spec 05 §4)
+  *(lint: element matrix — payroll's allow-list is `[payroll, shared]`)*
 - `bff/` contains controllers + DTO mapping only; delegates to domain modules
+  *(lint: element matrix for the import surface — bff may only reach
+  `bff`/`shared`/domain; "controllers + DTO only" is content-level —
+  review-only)*
 - `studio/` stores declarative JSON only — no executable content (spec 00 §3)
+  *(review-only — content-level, not expressible as an import boundary)*
 - premium code never lives in this repo; registered via the `packages/sdk`
   module interface (versioned — breaking it is a major)
+  *(lint: `myofficehrm-premium-*`/`@myofficehrm/premium-*` ban — the same
+  policy also denies api→web)*
 - cross-domain reads go through contracts or events, never direct table access
+  *(lint: element matrix — domain buckets cannot import each other; the
+  "through contracts/events" semantics are review-only)*
 - business-schema migrations are expand-contract only — a breaking
   business-schema migration is a defect (spec 14 §3 — instance-wide blast
   radius on the shared schema is real)
+  *(review-only — a migration's breaking-ness is content, not imports)*
 - no real personal data in seeds/fixtures — fictional demo data only
   (spec 10 §8 data policy)
+  *(review-only — content policy, not an import boundary)*
 
 Lint enforces the element/module matrix above — it cannot see export
 names. Symbol-level export granularity (shared/ exporting `withTenant`
@@ -68,20 +107,50 @@ but not `platformExecutor`) is not expressible by
 `eslint-plugin-boundaries`. This is a known gap against "isolation is
 infrastructural, never convention"; it is accepted only because the
 structural rule above reduces the review surface to near-zero. When
-executor/pool export names stabilize post-Phase-1, add
+executor/pool export names stabilize (Phase-1), add
 `no-restricted-imports` `importNames` bans.
+
+Lint coverage spans `apps/**/src/**` + `packages/**/src/**` — `tooling/`
+stays uncovered: the spikes legitimately own DB drivers (that is what
+they exist to measure). The self-test `tooling/eslint/boundaries.test.mjs`
+proves every denied edge fires and every allowed edge stays silent
+(`pnpm -F @myofficehrm/eslint-config test`; turbo `test` picks it up).
 
 ## Tenancy quick rules (shared business DB + RLS — `docs/adr/0007`)
 
 - Server-side tenant resolution only — request → `Tenant` row →
   `tenant_id` context; never trust browser-supplied tenant IDs
   (spec 00 §3, 02 §4)
+  *(runtime — enforced by executor construction + RLS, not lint)*
 - Tenant context is transaction-scoped: `withTenant()` issues `SET LOCAL
   app.current_tenant_id` inside the transaction — never session-level
   `SET`, never `tenant_id` filtering as a substitute for RLS
+  *(runtime — enforced by executor construction + RLS, not lint)*
 - Users, sessions, refresh tokens, audit — everything tenant-scoped lives
   as rows in the shared business DB under RLS + `FORCE`; catalog/platform
   tables are platform-global (no policy; `tenant_id` where present is a
   plain `Tenant` reference, never an isolation key)
+  *(runtime — enforced by executor construction + RLS, not lint)*
 - Request-time entitlement checks read the tenant-scoped `TenantSetting`
   snapshot in the business DB, never catalog
+  *(runtime — enforced by executor construction + RLS, not lint)*
+
+## Contributor/agent quickstart
+
+- **Bootstrap:** `pnpm install` → `pnpm turbo build typecheck lint` →
+  `pnpm test` → `pnpm format:check` — the full gate every change must
+  pass.
+- **Runtime:** `cp .env.example .env` → `docker compose up --build` —
+  api on `:3000` (`/health` returns the canon envelope), web on `:80`,
+  postgres loopback-only on `127.0.0.1:5432`.
+- **Spikes (`tooling/`):** `migration-spike` (single-DB runner proof) and
+  `orm-spike` (ORM decision evidence — `adr/0003`) are Phase-0 prototypes;
+  product code never imports them. Run them with
+  `pnpm -F @myofficehrm/migration-spike spike <bootstrap|apply|provision|
+  coverage|rls|compat>` / `pnpm -F @myofficehrm/orm-spike spike`.
+- **Git:** `feature/*`, `bugfix/*`, `hotfix/*` branches off `development`
+  only; `main` + `development` are PR-only protected branches; never
+  commit or push without explicit instruction.
+- **Docs:** touched specs bump the header `version` + `last-updated`;
+  every change gets a `CHANGELOG.md` row + a `docs/README.md` changelog
+  row; backlog cards get an evidence block on completion.

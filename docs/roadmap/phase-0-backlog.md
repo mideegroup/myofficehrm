@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 09 (phase definition), roadmap/development-roadmap,
             reviews/2026-11-architecture-readiness
-last-updated: 2026-11-22
+last-updated: 2026-11-23
 -->
 
 Spec `09` §2: "monorepo (pnpm + Turborepo) · NestJS api · React+Vite web ·
@@ -370,6 +370,41 @@ a checkable import boundary; contributor/agent quickstart added.
 
 **Acceptance:** AGENTS.md accurate against the tree; every boundary rule
 has a lint counterpart or a documented "review-only" flag.
+
+**Evidence (2026-11-23):** layout section rewritten to the real tree —
+apps `api`/`web`/`storybook`, all packages incl. `theme`/`ui`/
+`db/{catalog,business}`/`packs/lk` placeholders, `tooling/` (eslint +
+tsconfig + the two spikes), root `docker-compose.yml`/`apps/*/Dockerfile`/
+`ci.yml`. Rules↔lint audit: **11 boundary rules — 8 lint-covered, 3
+review-only** (studio declarative-JSON-only, expand-contract migrations,
+fictional-data-only — content-level, not import boundaries); bff's
+"controllers + DTO only" content clause stays review-only while its
+import surface is linted; the symbol-level executor-export gap kept and
+tightened ("`importNames` ban when executor names stabilize, Phase-1");
+the 4 tenancy rules tagged `*(runtime — enforced by executor construction
++ RLS, not lint)*`. `tooling/eslint/api-boundaries.mjs` coverage extended
+`apps/api/src/**/*.ts` → `apps/**/src/**/*.{ts,tsx}` +
+`packages/**/src/**/*.{ts,tsx}` — new elements `app-storybook`/
+`pkg-theme`/`pkg-ui`/`pkg-packs`; DB-driver + `@myofficehrm/db-*` bans
+now denied to `app-web`/`app-storybook`/all non-db packages; symmetric
+`pkg-db-catalog`↛`db-business` / `pkg-db-business`↛`db-catalog` bans
+(spec `03` §2/§11, module-specifier + relative-escape edges both);
+`tooling/` stays out (spikes own drivers). Self-test
+`tooling/eslint/boundaries.test.mjs` + `fixtures/` — 21 cases, `node
+--test` + ESLint Node API (zero new deps; `boundaries/root-path`
+runtime-overridden to fixtures), wired into turbo `test`. **Real-tree
+finding fixed:** `apps/web`'s `@myofficehrm/theme/index.css` subpath
+import was denied as local `pkg-theme` — `flag-as-external` pattern
+`@myofficehrm/*` cannot cross `/`; widened to `@myofficehrm/**`.
+`eslint-plugin-boundaries` pinned exact — enforcement layer must not
+float. **Review-note falsification, pinned:** a claimed `*`-glob
+subpath-evasion hole (`drizzle-orm/pg-core`, `pg/lib/utils`,
+`@myofficehrm/db-business/<sub>`, `myofficehrm-premium-*/<sub>`) does
+NOT exist — `module.source` is normalized to the base package name
+(subpath → `internalPath`); 4 fixture cases pin the deny edges anyway
+so a plugin change can't silently reopen them.
+Verified: `turbo lint` 14/14 green with zero real-tree violations,
+`turbo test` runs the self-test, `format:check` clean.
 
 ---
 
