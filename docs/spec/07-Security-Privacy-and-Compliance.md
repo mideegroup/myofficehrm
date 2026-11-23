@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 00 (non-negotiables, F6–F8, D7), 03 (§9 field groups, entities)
 last-updated: 2026-11-23
@@ -24,15 +24,19 @@ never in catalog:
 - Secure password hashing (argon2id/bcrypt cost-tuned)
 - Org-configurable `PasswordPolicy` (`03` §3): complexity, expiry, history,
   lockout attempts/duration — enforced by the auth module, tenant-admin
-  tunable
+  tunable; lockout/expiry state lives on `User` (`failedLoginAttempts`,
+  `lockedUntil`, `lastPasswordChangeAt`), reuse checks via `PasswordHistory`
 - `Session`/`RefreshToken` as tenant-scoped rows in the business DB
   (`03` §3): hashed refresh tokens at
   rest, expiry + rotation-on-use, reuse-detection revokes the session family
 - Device/IP/user-agent metadata on sessions → admin "active sessions" views,
   per-device revocation, security-event auditing
 - MFA: TOTP architecture from Phase 1; **required for privileged roles** on
-  SaaS tier; encrypted `totpSecret`
-- Password reset, rate limiting, login auditing, account protection
+  SaaS tier; encrypted `totpSecret`; `MfaRecoveryCode` one-time recovery
+  codes (`03` §3)
+- Password reset, invite and email-verification tokens via `UserToken`
+  (`03` §3); rate limiting; login auditing via `AuthenticationEvent`;
+  account protection
 - **Web**: httpOnly cookie + CSRF (D7). **Mobile/BFF**: OIDC-shaped
   auth-code + PKCE tokens (`13` §4) — the identity layer is OIDC-shaped from
   day 1 so premium SSO builds on it, not around it
