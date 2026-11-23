@@ -30,12 +30,21 @@ const elements = [
   { type: "payroll", pattern: "apps/api/src/payroll" },
   { type: "bff", pattern: "apps/api/src/bff" },
   // Composition root — main.ts / app.module.ts sit directly in src/.
-  { type: "api", pattern: "apps/api/src" },
+  // The pattern covers ALL of apps/api (not just src/) so app-root
+  // configs like vitest.config.ts are a named element, never "unknown".
+  { type: "api", pattern: "apps/api" },
   // Other apps — named elements so api/packaged code reaching into them
   // via relative escapes hits a named deny, not just "unknown". Also the
   // new coverage targets for the driver/db-* bans (P0-T11).
   { type: "app-web", pattern: "apps/web" },
-  { type: "app-storybook", pattern: "apps/storybook" },
+  {
+    type: "app-storybook",
+    // `.storybook/` is a dot-directory — micromatch patterns never
+    // descend into it unless named explicitly (same rule as the
+    // `files` glob). Trailing `/**` keeps the last segment wildcarded
+    // so the plugin's file-pattern heuristic stays quiet.
+    pattern: "apps/storybook{,/.storybook}/**",
+  },
   // Packages as elements — gives relative escapes
   // (`../../packages/db/business/x`, which bypass the module-source bans)
   // a named element, so the matrix denies them by default instead of
@@ -96,8 +105,6 @@ const DB_DRIVER_SOURCES = [
   "postgres",
   "drizzle-orm*",
   "@prisma/*",
-  "@myofficehrm/orm-spike",
-  "@myofficehrm/migration-spike",
   "typeorm*",
   "kysely*",
   "knex*",
@@ -105,11 +112,32 @@ const DB_DRIVER_SOURCES = [
   "mysql*",
 ];
 
+/**
+ * Phase-0 prototype packages — product code NEVER imports them
+ * (AGENTS.md: spikes stay inside tooling/). They sit in their own
+ * source set, NOT the driver denylist: that list deliberately exempts
+ * `shared/` + `db-*` (the driver-layer owners), and the spikes must be
+ * denied to those elements too — an executor built on spike code would
+ * bypass every check the spikes exist to measure.
+ */
+const SPIKE_SOURCES = [
+  "@myofficehrm/orm-spike",
+  "@myofficehrm/migration-spike",
+];
+
 export default {
-  // Every app + package source tree. `tooling/` stays OUT on purpose —
-  // the spikes legitimately import `pg`/ORMs (that is what they exist
-  // to measure).
-  files: ["apps/**/src/**/*.{ts,tsx}", "packages/**/src/**/*.{ts,tsx}"],
+  // Every app + package tree — including .storybook/ config and
+  // app/package-root vite/vitest configs (P0-T13): a `pg` import in
+  // storybook's .storybook/ config or web's vite.config.ts fires the
+  // same driver denylist as src/ code. Dot-directories need their own
+  // glob — minimatch `**` never descends into `.storybook/` on its own.
+  // `tooling/` stays OUT on purpose — the spikes legitimately import
+  // `pg`/ORMs (that is what they exist to measure).
+  files: [
+    "apps/**/*.{ts,tsx}",
+    "apps/**/.storybook/**/*.{ts,tsx}",
+    "packages/**/*.{ts,tsx}",
+  ],
   plugins: { boundaries },
   settings: {
     "boundaries/root-path": ROOT,
@@ -239,6 +267,24 @@ export default {
               "AGENTS.md boundary: catalog/ accesses the catalog DB via the platform executor only — business data comes through the shared/ withTenant() scoped executor.",
           },
 
+          // AGENTS.md structural asymmetry: `shared/` constructs the
+          // tenant-scoped `withTenant()` executor from db-business; the
+          // platform executor's db-catalog dependency lives in
+          // `catalog/` only — no path from shared/ to db-catalog exists.
+          {
+            from: { element: { type: "shared" } },
+            disallow: {
+              to: {
+                module: {
+                  origin: "external",
+                  source: "@myofficehrm/db-catalog",
+                },
+              },
+            },
+            message:
+              "AGENTS.md boundary: the platform executor's db-catalog dependency lives in catalog/ only — shared/ constructs the tenant-scoped executor from db-business.",
+          },
+
           // spec 03 §2/§11: catalog and business are separate schema sets
           // — the db-* packages never import each other, whether by
           // package specifier or relative escape.
@@ -327,6 +373,24 @@ export default {
             },
             message:
               "AGENTS.md boundary: DB drivers are importable in shared/ executor construction (and the db-* packages) only — application code receives executors, never drivers.",
+          },
+
+          // AGENTS.md: Phase-0 spikes are never imported by product
+          // code. EVERY element — including shared/, catalog/, and the
+          // db-* packages, which the driver denylist legitimately
+          // exempts — which is exactly why the spikes are not entries
+          // in DB_DRIVER_SOURCES.
+          {
+            disallow: {
+              to: {
+                module: {
+                  origin: "external",
+                  source: SPIKE_SOURCES,
+                },
+              },
+            },
+            message:
+              "AGENTS.md boundary: Phase-0 spikes are never imported by product code — @myofficehrm/orm-spike + @myofficehrm/migration-spike stay inside tooling/.",
           },
 
           // AGENTS.md: "premium code never lives in this repo; registered

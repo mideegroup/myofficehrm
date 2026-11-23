@@ -8,6 +8,50 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P0-T13 Phase-0 review remediation** (2026-11-23). Independent cloud
+  review of `development@ea8b389`
+  (`docs/reviews/2026-11-23-phase-0-review.md` — verdict "block Phase-0
+  sign-off": 2 blockers, 8 should-fix, 2 nits) remediated finding-by-
+  finding; the dated review file is added to `docs/reviews/` with this
+  change. **Blockers:** migration-spike bootstrap now creates
+  `catalog.schema_migrations` BEFORE the default-privileges net (plus
+  `REVOKE ALL` for pre-fix databases) and asserts post-bootstrap that
+  `app_runtime` holds no privilege on the ledger and both roles are
+  `rolsuper=false`/`rolbypassrls=false`; the decision gate is recorded —
+  `17` §9 D-th-1/2 decided (curated launch subset `default`/`teal`/
+  `ember`/`graphite` — implemented via the `LAUNCH_SCHEMES` export the
+  web picker consumes; names confirmed), D-th-3 deferred, D-th-4 → Phase
+  4, `08` §8 fan-out decided intentional (spec amended to the real
+  DAG), `08` §3 + `migration-runner.md` direction decided (old code
+  against expanded new schema), D8/D13/D14/D16 marked **pending owner**
+  (not invented). **Should-fix:** spike `rls`/`coverage` commands
+  converted from prints to hard assertions (exact per-tenant row sets,
+  closed-GUC zero, FORCE-governed owner zero; policy command + `PUBLIC`
+  role + permissive + tenant-context expressions; catalog tables
+  asserted RLS-/policy-free); `packages/types` defects fixed —
+  ambiguous-wallclock resolver now enumerates every zone offset and
+  returns the earliest instant (Berlin/Lord_Howe regressions added),
+  `isTimeZone` rejects offset strings, `directionOf` resolves script
+  via `Intl.Locale.maximize()` (`ha-NG`/`ku-TR` → ltr), bigint counts
+  pass through `createTranslator` unconverted, `formatCurrency` follows
+  the model's minor-unit table (MGA/MRU deliberate deviation); avatar
+  initials moved to `text-accent-90` on `bg-accent-10` (AA ≥ 4.5 across
+  all 30 scheme/mode pairs) and `validate-theme.mjs` gates that
+  primitive pairing; boundary lint covers `.storybook/` + app-root
+  configs, bans `shared/`→`db-catalog`, pulls spike sources into their
+  own all-elements disallow, and the self-test asserts the expected
+  policy per edge (21 → 28 cases); Compose `API_PORT` becomes the host
+  publish port, `apps/web` ships an nginx SPA fallback, and the CI
+  contract job detects `test:contract` scripts instead of echoing a
+  placeholder; dev-dependency advisories cleared via
+  `pnpm-workspace.yaml` overrides (`glob` 14, `effect` 3.22). **Nits:**
+  T2–T5 + `762306c` backfilled below; T1–T5 gained retrospective
+  evidence blocks; `v1`/`v1.1` trackers named in `docs/README.md`; ADR
+  0003 supersession note added; `theming.md` overstatements corrected.
+  Carried to Phase 1 (recorded, not implemented): pin-to-SHA/digest
+  policy (owner-deferred), pool-isolation tests, provisioning
+  concurrency, `VITE_API_URL` consumer, merge-gating verification,
+  `adr/0007` drift audit + DEK/scoped-erasure ownership.
 - **P0-T12 docs + spec hygiene — Phase 0 closed** (2026-11-23).
   `docs/architecture/theming.md` written — the explainer the
   architecture index reserved at Phase 0: the token pipeline
@@ -135,6 +179,25 @@ versioning follows SemVer once tagged releases begin.
   kill-and-resume, schema-policy coverage check (pass + rogue-table
   fail), per-role RLS isolation proof, one-tx idempotent provisioning,
   N/N−1 compat replay — session output recorded in its README.
+- **P0-T5 `apps/web` React skeleton** (2026-11-23, backfill). Vite+React
+  +TS consuming `packages/theme`/`packages/ui`; React Router + shell
+  layout; dark-mode + scheme persistence applied pre-paint (`17` §6);
+  `02` §11 folder conventions.
+- **P0-T4 `apps/api` NestJS skeleton** (2026-11-23, backfill). `02` §5
+  bucket layout with module + README boundary note per bucket;
+  env-validated config; `/health` envelope endpoint; request-ID +
+  error-envelope interceptors; boundary lint + vitest wired.
+- **P0-T3 theme extraction** (2026-11-23, backfill). `colourmap.json`
+  moved into `packages/theme` (single source) + `colours.ts` +
+  `scheme-css` Vite plugin + base `index.css`; the 20 primitives in
+  `packages/ui` verified against `17` §4 v0.2's alpha exception table;
+  `apps/storybook` with scheme/mode toolbar globals; generated
+  `theme-tokens.md` reference.
+- **P0-T2 monorepo scaffold** (2026-11-23, backfill). pnpm workspace +
+  Turborepo (`package.json`, `pnpm-workspace.yaml`, `turbo.json`) with
+  `build/typecheck/lint/test/format` tasks; `apps/`, `packages/`,
+  `tooling/` skeleton per roadmap §1.2; base pipeline seeded
+  (`ci.yml` + `dependabot.yml` — expanded at T8).
 - Repository bootstrap: spec canon under `docs/` (specs, ADRs, roadmap,
   reviews), agent rules (`AGENTS.md`), brand assets, and governance files.
 
@@ -192,3 +255,10 @@ versioning follows SemVer once tagged releases begin.
   Platform: new `NotificationTemplate` (tenant-edited,
   `(tenant_id, key, channel, locale)`-unique; studio ownership flagged
   for Phase-4 review). `07` §1 names the delivering entities → v0.4.
+
+### Fixed
+
+- **`762306c` orm-spike build ordering** (2026-11-23, backfill). CI
+  `build` runs `prisma generate` before `tsc` in `tooling/orm-spike` —
+  the generated client is a compile input, so a fresh checkout failed
+  typecheck without it.

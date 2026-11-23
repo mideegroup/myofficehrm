@@ -25,7 +25,7 @@ export function Avatar({
   return (
     <div
       className={cn(
-        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-accent-10 font-medium text-accent",
+        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-accent-10 font-medium text-accent-90",
         sizes[size],
         className,
       )}

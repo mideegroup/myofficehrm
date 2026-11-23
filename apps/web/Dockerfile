@@ -33,7 +33,8 @@ ENV VITE_API_URL=$VITE_API_URL
 RUN pnpm --filter @myofficehrm/web... run build
 
 FROM nginx:alpine AS runtime
-# Skeleton SPA — stock nginx static serving is enough for P0 (T9 adds
-# the compose shape + any API proxying/config it needs).
+# SPA fallback — stock nginx 404s direct navigation to client routes;
+# nginx.conf serves index.html for unknown paths (browser-router app).
+COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
 EXPOSE 80

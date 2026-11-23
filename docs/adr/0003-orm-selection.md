@@ -7,6 +7,15 @@ spec-of-record: 03 (data model), 02 §2 (stack), 14 §3 (fan-out)
 date: 2026-11-23
 -->
 
+> **Supersession note (ADR 0007):** the forward-looking architecture
+> prose below — a per-tenant pool registry keyed on tenant databases,
+> migrations fanning out across a fleet keyed on `Tenant.schemaVersion`
+> — predates `adr/0007` (one shared business DB + PostgreSQL RLS). Under
+> 0007 there is a single business schema at one coordinated version and
+> no fan-out; the runner model lives in
+> `docs/architecture/migration-runner.md`. The measurements and the
+> Drizzle choice stand unchanged.
+
 ## Context
 
 F10 was the last provisional row blocking Phase 1: DB-per-tenant (F6)

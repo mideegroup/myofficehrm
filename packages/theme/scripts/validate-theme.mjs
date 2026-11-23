@@ -148,6 +148,12 @@ for (const [name, scheme] of Object.entries(map)) {
 
     pair(`${at} accent-10 fill ↔ foreground`, s["10"], n["foreground"]);
     pair(`${at} accent-30 ↔ foreground`, s["30"], n["foreground"]);
+
+    // Primitive pairings — token combos shipped by packages/ui, not only
+    // vetted fill↔-foreground pairs. Avatar initials render accent-90
+    // on accent-10 ("coloured initials on tint", spec 17 §4); the
+    // earlier accent-50 pairing failed AA in 7/30 scheme/mode pairs.
+    pair(`${at} primitive avatar accent-90 ↔ accent-10`, s["90"], s["10"]);
     pair(`${at} background ↔ foreground`, n["background"], n["foreground"]);
     pair(`${at} card ↔ foreground`, n["card"], n["foreground"]);
     pair(`${at} popover ↔ foreground`, n["popover"], n["foreground"]);

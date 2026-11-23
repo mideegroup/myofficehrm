@@ -1,7 +1,7 @@
 import {
   applyScheme,
-  colourMap,
   currentScheme,
+  LAUNCH_SCHEMES,
   type ColorScheme,
 } from "@myofficehrm/theme";
 import {
@@ -13,9 +13,8 @@ import {
 } from "@myofficehrm/ui";
 import { useState } from "react";
 
-const schemes = Object.keys(colourMap) as ColorScheme[];
-
-/** Scheme picker — applyScheme() writes data-scheme + persists to
+/** Scheme picker — the curated launch subset (spec 17 §9, D-th-1);
+ *  applyScheme() writes data-scheme + persists to
  *  localStorage["scheme"]; the inline script restores it pre-paint. */
 export function SchemePicker() {
   const [scheme, setScheme] = useState<ColorScheme>(() => currentScheme());
@@ -32,7 +31,7 @@ export function SchemePicker() {
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {schemes.map((name) => (
+        {LAUNCH_SCHEMES.map((name) => (
           <SelectItem key={name} value={name}>
             {name}
           </SelectItem>

@@ -33,6 +33,22 @@ describe("formatCurrency", () => {
     const m = money(900719925474099300n, toCurrencyCode("USD"));
     expect(formatCurrency(m, "en")).toBe("$9,007,199,254,740,993.00");
   });
+
+  it("follows the MODEL minor-unit table, not ICU digits (MGA/MRU)", () => {
+    // The model holds MGA/MRU at exponent 2 (centi-units — see money.ts)
+    // while ICU reports 0 fraction digits for both, which truncated the
+    // stored amount to "MGA 1". Display obeys the model's table.
+    expect(formatCurrency(money(125n, toCurrencyCode("MGA")), "en")).toBe(
+      "MGA 1.25",
+    );
+    expect(formatCurrency(money(125n, toCurrencyCode("MRU")), "en")).toBe(
+      "MRU 1.25",
+    );
+    // ICU-correct currencies still obey their own exponents.
+    expect(formatCurrency(money(125n, toCurrencyCode("JPY")), "en")).toBe(
+      "¥125",
+    );
+  });
 });
 
 describe("formatDate / formatLocalDate / formatNumber", () => {
@@ -82,6 +98,20 @@ describe("directionOf", () => {
     expect(directionOf("ar-Latn")).toBe("ltr");
     expect(directionOf("en-Arab")).toBe("rtl");
   });
+
+  it("resolves the real script when no subtag is present (ha-NG/ku-TR)", () => {
+    // Hausa (Boko) + Kurmanji Kurdish are Latin-script in common regions —
+    // CLDR likely-subtags maximizes both to Latn. The old bare-language
+    // fallback mislabelled both rtl.
+    expect(directionOf("ha-NG")).toBe("ltr");
+    expect(directionOf("ku-TR")).toBe("ltr");
+    expect(directionOf("ha")).toBe("ltr");
+    expect(directionOf("ku")).toBe("ltr");
+    // Languages whose likely-subtags script is genuinely RTL stay rtl.
+    expect(directionOf("sd")).toBe("rtl");
+    expect(directionOf("nqo")).toBe("rtl");
+    expect(directionOf("ar-EG")).toBe("rtl");
+  });
 });
 
 describe("createTranslator", () => {
@@ -107,6 +137,17 @@ describe("createTranslator", () => {
 
   it("formats interpolated numbers locale-aware", () => {
     expect(t("inbox.count", { count: 1234 })).toBe("1,234 messages");
+  });
+
+  it("passes bigint counts through unconverted (no Number() truncation)", () => {
+    // 9,007,199,254,740,993 — past MAX_SAFE_INTEGER; `Number()` would
+    // lose the last digit and interpolate "…992".
+    expect(t("inbox.count", { count: 9007199254740993n })).toBe(
+      "9,007,199,254,740,993 messages",
+    );
+    expect(t("missing.param", { value: 9007199254740993n })).toBe(
+      "Value: 9,007,199,254,740,993",
+    );
   });
 
   it("returns the key for a missing entry and leaves missing params literal", () => {

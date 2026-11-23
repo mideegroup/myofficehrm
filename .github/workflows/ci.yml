@@ -163,8 +163,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: contract tests
         run: |
-          pnpm -r --if-present run test:contract
-          echo "contract stage: no test:contract scripts yet — activates when packages/contracts ships shapes (spec 13)"
+          # --if-present is a silent no-op when nothing defines the
+          # script — detect that explicitly so this step reports what it
+          # actually did once packages/contracts ships shapes (spec 13).
+          # Key-colon shape: "test:contract" can only be an object KEY
+          # (a JSON string value is never followed by `:`), so the grep
+          # can't false-positive on the name inside a value.
+          if grep -r -q --include='package.json' --exclude-dir=node_modules '"test:contract"[[:space:]]*:' package.json apps packages tooling 2>/dev/null; then
+            pnpm -r --if-present run test:contract
+          else
+            echo "contract stage: no test:contract scripts yet — activates when packages/contracts ships shapes (spec 13)"
+          fi
 
   # Security/dependency checks + SBOM (spec 08 §8, 10 §9).
   security-sbom:

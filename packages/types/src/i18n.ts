@@ -9,7 +9,7 @@
  */
 
 import type { LocalDate, TimeZone } from "./business-date";
-import { toMajorString, type Money } from "./money";
+import { minorUnitsOf, toMajorString, type Money } from "./money";
 
 /** BCP-47 locale tag (`"en"`, `"si-LK"`, `"ar-SA"`). */
 export type Locale = string;
@@ -69,6 +69,13 @@ export function formatCurrency(
   options?: Omit<Intl.NumberFormatOptions, "style" | "currency">,
 ): string {
   const fmt = new Intl.NumberFormat(locale, {
+    // Fraction digits default to the MODEL's minor-unit table, not
+    // ICU's currency digits: for MGA/MRU the model keeps exponent 2
+    // (see the MINOR_UNITS note in money.ts) while ICU reports 0, which
+    // truncated stored centi-units ("1.25" → "MGA 1"). Deliberate
+    // deviation from CLDR, consistent with the arithmetic model.
+    minimumFractionDigits: minorUnitsOf(m.currencyCode),
+    maximumFractionDigits: minorUnitsOf(m.currencyCode),
     ...options,
     style: "currency",
     currency: m.currencyCode,
@@ -113,17 +120,20 @@ const RTL_SCRIPTS: ReadonlySet<string> = new Set([
   "Yezi",
 ]);
 
-// Common RTL base languages consulted when the tag has no script subtag.
+// RTL base languages consulted only when the script is still
+// indeterminate after maximize(). Audited 2026-11-23: `ha`/`ku` were
+// removed — Hausa is Latin (Boko) in common regions and Kurmanji
+// Kurdish is Latin-script; CLDR likely-subtags maximizes both to
+// `Latn`, so a bare-language guess would mislabel real locales
+// (verified: `ha-NG`, `ku-TR` resolved rtl before the fix).
 const RTL_LANGUAGES: ReadonlySet<string> = new Set([
   "ar",
   "arc",
   "ckb",
   "dv",
   "fa",
-  "ha",
   "he",
   "ks",
-  "ku",
   "nqo",
   "ps",
   "sd",
@@ -134,8 +144,11 @@ const RTL_LANGUAGES: ReadonlySet<string> = new Set([
 
 /**
  * Text direction for `locale` — deterministic CLDR script/language sets
- * (spec `02` §8 "RTL-ready"). Script subtag wins when present
- * (`ar-Latn` → ltr); otherwise the base language decides.
+ * (spec `02` §8 "RTL-ready"). Script wins when present (`ar-Latn` →
+ * ltr); absent a script subtag, CLDR likely-subtags data resolves the
+ * locale's REAL script via `maximize()` (`ha-NG` → `Latn`, `sd` →
+ * `Arab`) — direction is a property of the writing system, not the
+ * bare language code.
  */
 export function directionOf(locale: Locale): TextDirection {
   let language = "";
@@ -143,7 +156,7 @@ export function directionOf(locale: Locale): TextDirection {
   try {
     const parsed = new Intl.Locale(locale);
     language = parsed.language;
-    script = parsed.script;
+    script = parsed.script ?? parsed.maximize().script;
   } catch {
     const m = /^([a-zA-Z]{2,3})(?:-([a-zA-Z]{4}))?/.exec(locale);
     language = (m?.[1] ?? "").toLowerCase();
@@ -195,7 +208,7 @@ export function createTranslator(
   const interpolate = (
     template: string,
     params: TranslateParams | undefined,
-    count?: number,
+    count?: number | bigint,
   ): string =>
     template.replace(
       /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g,
@@ -214,7 +227,19 @@ export function createTranslator(
     if (typeof count !== "number" && typeof count !== "bigint") {
       throw new TypeError(`"${key}" is a pluralized key — pass params.count`);
     }
-    const category = pluralRules.select(Number(count));
-    return interpolate(entry[category] ?? entry.other, params, Number(count));
+    // The count passes through UNCONVERTED — `select` and `format`
+    // both accept bigint (ECMA-402), so a count past 2^53 keeps its
+    // category and its exact digits (`9007199254740993n` →
+    // "9,007,199,254,740,993", not the `Number()`-truncated "…992").
+    // The `as number` cast widens the TS signature; runtimes lacking
+    // the bigint `select` overload throw and degrade to the rounded
+    // category below — interpolation stays exact either way.
+    let category: PluralCategory;
+    try {
+      category = pluralRules.select(count as number);
+    } catch {
+      category = pluralRules.select(Number(count));
+    }
+    return interpolate(entry[category] ?? entry.other, params, count);
   };
 }

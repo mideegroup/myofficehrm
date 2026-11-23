@@ -98,10 +98,19 @@ export function toLocalTime(value: string): LocalTime {
   return value;
 }
 
+/** ECMA-402 UTC-offset strings (`+05`, `+0530`, `+05:30[:ss[.fff]]`) —
+ *  the DateTimeFormat constructor accepts them on runtimes ≥ ES2024 and
+ *  `resolvedOptions().timeZone` echoes them back normalized to `±HH:MM`.
+ *  They are NOT IANA zones: spec `03` §10 stores the owning entity's
+ *  named zone (`Location.timezone` = `"Asia/Colombo"`), never an offset. */
+const RESOLVED_OFFSET_RE = /^[+-]\d{2}:\d{2}/;
+
 export function isTimeZone(value: string): value is TimeZone {
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: value });
-    return true;
+    const resolved = new Intl.DateTimeFormat("en-US", {
+      timeZone: value,
+    }).resolvedOptions().timeZone;
+    return !RESOLVED_OFFSET_RE.test(resolved);
   } catch {
     return false;
   }
@@ -217,6 +226,15 @@ const MINUTE_MS = 60_000;
 // Date-line skips reach 24h (Pacific/Apia jumped 2011-12-30 entirely).
 const MAX_GAP_SCAN_MS = 26 * 60 * MINUTE_MS;
 
+// Granularity of the offset enumeration in localDateTimeToInstant. A
+// distinct offset could hide only between two transitions inside one
+// probe step that also produces a valid candidate. No sub-30-minute
+// transition pairs exist in the domain this type serves — owner-
+// timezone business dates, i.e. modern tzdb rules (~post-1970; deep-
+// historical zones had closer-spaced LMT transitions, outside scope)
+// — so 30 min is safely exhaustive here.
+const OFFSET_PROBE_STEP_MS = 30 * MINUTE_MS;
+
 /**
  * First instant whose local reading in `zone` is ≥ `targetUtc` — the
  * resolution for a wallclock that does not exist (spring-forward gap,
@@ -283,13 +301,36 @@ export function localDateTimeToInstant(
     t.second,
     t.millisecond,
   );
-  // Multi-pass offset refinement: interpret the wallclock as UTC, sample
-  // the zone offset, refine. Three passes catch candidates on both sides
-  // of a transition.
+  // Candidate instants for a wallclock are fixed points c = target −
+  // offset(c). The multi-pass refinement below converges onto ONE of
+  // them — whichever side of a transition its samples land on — and can
+  // miss the earlier occurrence of an ambiguous wallclock entirely
+  // (verified: `('2025-10-26','Europe/Berlin','02:30')` converged to the
+  // CET instant 01:30Z and never sampled the CEST one at 00:30Z;
+  // Australia/Lord_Howe's 30-minute overlap failed the same way).
   const t1 = targetUtc - offsetMsAt(targetUtc, zone);
   const t2 = targetUtc - offsetMsAt(t1, zone);
   const t3 = targetUtc - offsetMsAt(t2, zone);
-  const valid = [t1, t2, t3].filter(
+  // So: enumerate every offset the zone carried in the ±26h window
+  // around the candidates (the same bound as the gap scan — no wider
+  // backward shift exists in tzdb), form the fixed point for each
+  // distinct offset, and keep every one that reads back as the target.
+  const scanLo = Math.min(t1, t2, t3) - MAX_GAP_SCAN_MS;
+  const scanHi = Math.max(t1, t2, t3) + MAX_GAP_SCAN_MS;
+  const offsets = new Set<number>();
+  let prev = offsetMsAt(scanLo, zone);
+  offsets.add(prev);
+  for (
+    let probe = scanLo + OFFSET_PROBE_STEP_MS;
+    probe <= scanHi;
+    probe += OFFSET_PROBE_STEP_MS
+  ) {
+    const off = offsetMsAt(probe, zone);
+    if (off !== prev) offsets.add((prev = off));
+  }
+  const candidates = new Set<number>([t1, t2, t3]);
+  for (const off of offsets) candidates.add(targetUtc - off);
+  const valid = [...candidates].filter(
     (c) => partsAsUtcMillis(zonedParts(new Date(c), zone)) === targetUtc,
   );
   if (valid.length > 0) {

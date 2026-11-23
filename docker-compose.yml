@@ -47,7 +47,6 @@ services:
       dockerfile: apps/api/Dockerfile
     environment:
       NODE_ENV: ${NODE_ENV:-production}
-      API_PORT: ${API_PORT:-3000}
       LOG_LEVEL: ${LOG_LEVEL:-log}
       # Canon (adr/0007, migration-runner.md D1/D3): ONE physical
       # database `myofficehrm` holding the `catalog` + `business`
@@ -62,7 +61,10 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "3000:3000"
+      # API_PORT is the HOST publish port only — the container always
+      # listens on 3000 (the app has no port env; same host-side
+      # mapping pattern as web's "80:80").
+      - "${API_PORT:-3000}:3000"
     restart: unless-stopped
 
   web:

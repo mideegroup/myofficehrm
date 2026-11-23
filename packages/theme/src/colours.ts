@@ -54,6 +54,21 @@ export type ColorScheme = keyof Schemes;
 
 export const DEFAULT_SCHEME: ColorScheme = "default";
 
+/**
+ * Launch picker subset (spec 17 §9, D-th-1 — decided 2026-11-23) — the
+ * curated schemes a tenant-facing picker surfaces. `colourMap` still
+ * carries all 15 (the Storybook workshop covers every scheme, and the
+ * §9 forward note's tiered packaging — Starter `default`+`teal` ·
+ * Professional additional curated · Enterprise all + custom — extends
+ * this list at Phase-4 entitlement work, not here).
+ */
+export const LAUNCH_SCHEMES: readonly ColorScheme[] = [
+  "default",
+  "teal",
+  "ember",
+  "graphite",
+];
+
 const SCHEME_KEY = "scheme";
 
 /**
@@ -97,9 +112,13 @@ export function currentScheme(el = document.documentElement): ColorScheme {
 }
 
 /**
- * Restore the persisted scheme onto the root element. Call as early as
- * possible (index.html runs an inline equivalent pre-paint to avoid a
- * scheme flash — spec 17 §6).
+ * Restore the persisted scheme onto the root element — VALIDATED
+ * (`v in colourMap`; unknown stored strings are dropped, never written
+ * to the DOM). Call as early as possible (index.html runs an inline
+ * restore pre-paint to avoid a scheme flash — spec 17 §6 — that copies
+ * any stored string unvalidated; unknown values match no generated
+ * scheme block and fall back to :root, and this call sanitizes the
+ * attribute post-hydration).
  */
 export function initScheme(el = document.documentElement) {
   try {
