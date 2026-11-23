@@ -8,6 +8,20 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P0-T8 full CI pipeline** (2026-11-23). `.github/workflows/ci.yml`
+  restructured to the spec `08` §8 stage order: `gate` (ubuntu/node 22 —
+  install → format:check → typecheck → lint) as the single fast lane all
+  expensive stages `needs`; `checks` (ubuntu+windows × node 22/24 — unit →
+  build) keeps matrix breadth; `integration` runs the P0-T7 migration-spike
+  fixture against a `postgres:18` service (bootstrap → apply → provision →
+  coverage → rls → compat); `contract` self-activating placeholder
+  (`pnpm -r --if-present test:contract`); `security-sbom` — CycloneDX via
+  `anchore/sbom-action` + advisory-only `pnpm audit`, both uploaded as the
+  `sbom` artifact; `images` — buildx multi-arch (`linux/amd64,linux/arm64`)
+  builds of the new `apps/api`/`apps/web` Dockerfiles, build-only (no
+  push/login). Dockerfiles are minimal multi-stage production shape
+  (`node:22-alpine` + `pnpm deploy --prod` for api; vite build →
+  `nginx:alpine` for web); root `.dockerignore` added.
 - **P0-T7 migration-runner design + prototype** (2026-11-23). Design doc
   `docs/architecture/migration-runner.md` (first real explainer doc):
   numbered expand-contract steps in ONE coordinated sequence over the

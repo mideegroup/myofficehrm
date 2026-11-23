@@ -229,6 +229,21 @@ to the full pipeline.)
 **Acceptance:** pipeline green on skeleton; SBOM artifact produced;
 failing checks block merge once branches exist.
 
+**Evidence (2026-11-23):** `.github/workflows/ci.yml` restructured to the
+`08` §8 stage order — `gate` (ubuntu × node 22: install → format:check →
+typecheck → lint) is the single fast lane every expensive stage hangs off;
+`checks` (ubuntu+windows × node 22/24: unit → build) keeps the old matrix
+breadth; `integration` runs the P0-T7 migration-spike end-to-end against a
+`postgres:18` service container (bootstrap → apply → provision → coverage →
+rls → compat); `contract` is a self-activating `pnpm -r --if-present
+test:contract` placeholder; `security-sbom` produces the `sbom` artifact
+(CycloneDX via `anchore/sbom-action` + advisory-only `pnpm audit` JSON);
+`images` buildx-builds `apps/api` + `apps/web` Dockerfiles for
+`linux/amd64,linux/arm64` (setup-qemu + setup-buildx; build-only — no
+push/login); `dependency-review` unchanged. Dockerfiles are minimal production-shape multi-stage builds
+(`node:22-alpine` → `pnpm deploy --prod` api runtime; vite → `nginx:alpine`
+web static); root `.dockerignore` added.
+
 **Non-goals:** deploy/release automation (Phase 7), signed releases
 (`10` §9 — at first tagged release).
 

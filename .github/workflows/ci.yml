@@ -16,9 +16,48 @@ permissions:
 env:
   TURBO_TELEMETRY_DISABLED: 1
 
+# Stage layout (spec 08 §8):
+#   install → typecheck → lint → unit → integration → contract → build →
+#   security/dependency (+ SBOM) → multi-arch images
+#
+# `gate` is the single fast lane every expensive stage hangs off:
+# ubuntu-latest × node 22 — install, format:check, typecheck, lint.
+# All downstream jobs declare `needs: gate`, so a static-check failure
+# red-lights the pipeline in ~2 minutes instead of after a full matrix.
+# `checks` keeps the old ci job's os×node breadth for unit + build and
+# itself needs gate — a broken lint/format never spawns four lanes.
+# Spec stage order across jobs is logical rather than serial: unit
+# (checks), integration, contract, security-sbom and images run in
+# parallel once gate passes; branch protection still requires all of
+# them green.
 jobs:
-  ci:
-    name: ci (${{ matrix.os }}, node ${{ matrix.node }})
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/cache@v4
+        with:
+          path: .turbo
+          key: turbo-gate-${{ github.sha }}
+          restore-keys: |
+            turbo-gate-
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm typecheck
+      - run: pnpm lint
+
+  checks:
+    name: unit+build (${{ matrix.os }}, node ${{ matrix.node }})
+    needs: gate
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -44,11 +83,153 @@ jobs:
             turbo-${{ matrix.os }}-${{ matrix.node }}-
             turbo-${{ matrix.os }}-
       - run: pnpm install --frozen-lockfile
-      - run: pnpm format:check
-      - run: pnpm lint
-      - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  # P0-T7 migration-spike as the first integration fixture — proves the
+  # runner end-to-end against a real Postgres: bootstrap (roles/schemas/
+  # ledger) → apply → provision → RLS coverage + per-role isolation →
+  # N/N−1 compat replay.
+  integration:
+    name: integration (migration-spike)
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        # postgres:18 — matches the recorded migration-spike run.
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+          # trust auth mirrors the recorded run's `initdb --auth=trust`
+          # scratch cluster — bootstrap creates app_migration/app_runtime
+          # WITHOUT passwords, so scram/md5 host auth would reject them.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # loadDotenv() in tooling/migration-spike/src/config.ts defers to
+      # real env vars — these are the only configuration the spike gets.
+      SPIKE_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      SPIKE_MIGRATION_URL: postgresql://app_migration@localhost:5432/postgres
+      SPIKE_RUNTIME_URL: postgresql://app_runtime@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: migration-spike fixture (bootstrap → apply → provision → coverage → rls → compat)
+        run: |
+          pnpm --filter @myofficehrm/migration-spike spike bootstrap
+          pnpm --filter @myofficehrm/migration-spike spike apply
+          pnpm --filter @myofficehrm/migration-spike spike provision ci-tenant "CI Tenant"
+          # the rls proof needs ≥2 tenants — isolation between tenants is
+          # what it demonstrates; one tenant would prove nothing
+          pnpm --filter @myofficehrm/migration-spike spike provision ci-tenant-2 "CI Tenant 2"
+          pnpm --filter @myofficehrm/migration-spike spike coverage
+          pnpm --filter @myofficehrm/migration-spike spike rls
+          pnpm --filter @myofficehrm/migration-spike spike compat
+
+  # Self-activating placeholder — no package ships a `test:contract`
+  # script yet, so the --if-present run is a no-op success today and
+  # picks up real contract tests when packages/contracts publishes
+  # shapes (spec 13).
+  contract:
+    name: contract
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: contract tests
+        run: |
+          pnpm -r --if-present run test:contract
+          echo "contract stage: no test:contract scripts yet — activates when packages/contracts ships shapes (spec 13)"
+
+  # Security/dependency checks + SBOM (spec 08 §8, 10 §9).
+  security-sbom:
+    name: security + SBOM
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # Advisory only — output captured + uploaded, never gates the
+      # pipeline on transient advisory noise.
+      - name: pnpm audit (advisory)
+        continue-on-error: true
+        run: mkdir -p sbom && pnpm audit --json > sbom/audit.json
+      - name: CycloneDX SBOM
+        uses: anchore/sbom-action@v0.24.3
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom/sbom.cyclonedx.json
+          # uploaded together with audit.json in one artifact below
+          upload-artifact: false
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sbom
+          path: sbom/
+
+  # Multi-arch images (spec 14 §7 — demo/ARM hosts). Build-only at P0:
+  # no registry push, no login, no deploy stage (Phase 7).
+  images:
+    name: images (amd64 + arm64)
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # registers binfmt so the arm64 leg is deterministic rather than
+      # depending on what the runner image happens to ship
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: api image
+        run: >-
+          docker buildx build
+          --platform linux/amd64,linux/arm64
+          --push=false
+          -f apps/api/Dockerfile
+          -t myofficehrm-api:ci
+          .
+      - name: web image
+        run: >-
+          docker buildx build
+          --platform linux/amd64,linux/arm64
+          --push=false
+          -f apps/web/Dockerfile
+          -t myofficehrm-web:ci
+          .
 
   # self-activates when the repo goes public — no-op while private
   # (dependency review needs GHAS on private repos; free on public)

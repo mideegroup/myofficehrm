@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1
+# myOfficeHRM web image — P0-T8 minimal production shape; T9 evolves it
+# for the dev/self-host compose (spec 14 §1). Vite build → nginx static.
+# Build context is the REPO ROOT:
+#   docker buildx build -f apps/web/Dockerfile -t myofficehrm-web .
+
+FROM node:22-alpine AS build
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN corepack enable
+WORKDIR /app
+
+# Workspace manifests only — this layer caches independently of source.
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY apps/web/package.json apps/web/
+COPY packages/theme/package.json packages/theme/
+COPY packages/ui/package.json packages/ui/
+COPY tooling/tsconfig/package.json tooling/tsconfig/
+RUN pnpm install --frozen-lockfile --filter @myofficehrm/web...
+
+# theme ships source + colourmap.json (consumed by its vite plugin and
+# generated index.css); ui is bundled from source by vite.
+COPY apps/web ./apps/web
+COPY packages/theme ./packages/theme
+COPY packages/ui ./packages/ui
+COPY tooling/tsconfig ./tooling/tsconfig
+RUN pnpm --filter @myofficehrm/web... run build
+
+FROM nginx:alpine AS runtime
+# Skeleton SPA — stock nginx static serving is enough for P0 (T9 adds
+# the compose shape + any API proxying/config it needs).
+COPY --from=build /app/apps/web/dist /usr/share/nginx/html
+EXPOSE 80
