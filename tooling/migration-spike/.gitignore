@@ -1,0 +1,2 @@
+# scratch Postgres data dir, logs, run artifacts — never committed
+.scratch/

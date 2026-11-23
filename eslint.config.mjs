@@ -13,6 +13,8 @@ export default tseslint.config(
       "tooling/orm-spike/src/generated/**",
       "tooling/orm-spike/.scratch/**",
       "tooling/orm-spike/results/**",
+      // Migration-spike scratch artifacts (tooling/migration-spike)
+      "tooling/migration-spike/.scratch/**",
     ],
   },
   ...tseslint.configs.recommended,

@@ -1,0 +1,14 @@
+# Optional scratch Postgres for re-running the spike (P0-T7).
+# Any Postgres 16+ works; this compose file is only for the harness.
+# Uses port 55434 so it can coexist with tooling/orm-spike (55433).
+services:
+  postgres:
+    image: postgres:18
+    ports:
+      - "55434:5432"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    tmpfs:
+      - /var/lib/postgresql/data # scratch — nothing survives `down`

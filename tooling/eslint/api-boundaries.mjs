@@ -59,6 +59,7 @@ const DB_DRIVER_SOURCES = [
   "drizzle-orm*",
   "@prisma/*",
   "@myofficehrm/orm-spike",
+  "@myofficehrm/migration-spike",
   "typeorm*",
   "kysely*",
   "knex*",

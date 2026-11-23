@@ -8,6 +8,20 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P0-T7 migration-runner design + prototype** (2026-11-23). Design doc
+  `docs/architecture/migration-runner.md` (first real explainer doc):
+  numbered expand-contract steps in ONE coordinated sequence over the
+  `catalog`/`business` PostgreSQL schemas in a single DB; `pg_advisory_lock`
+  apply serialization; `catalog.schema_migrations` attempts-ledger;
+  roles + schemas + ledger as a bootstrap/runbook step (not a migration);
+  `app_migration`/`app_runtime` role separation with no `BYPASSRLS` on the
+  migration role — cross-tenant data migrations iterate `set_config`
+  tenant context; provisioning = one-tx `INSERT tenants` + tenant-scoped
+  seed. Working prototype at `tooling/migration-spike/` (`pg` driver
+  isolated there): fixture migrations from spec `03` v0.5,
+  kill-and-resume, schema-policy coverage check (pass + rogue-table
+  fail), per-role RLS isolation proof, one-tx idempotent provisioning,
+  N/N−1 compat replay — session output recorded in its README.
 - Repository bootstrap: spec canon under `docs/` (specs, ADRs, roadmap,
   reviews), agent rules (`AGENTS.md`), brand assets, and governance files.
 
