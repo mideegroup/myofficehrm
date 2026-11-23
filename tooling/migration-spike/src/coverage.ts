@@ -5,12 +5,18 @@ import { connect } from "./db.js";
  * Schema-policy coverage check — adr/0007 condition 4, spec 03 §11.
  *
  * Business schema: every table is tenant-scoped unless allowlisted →
- * must carry relrowsecurity + relforcerowsecurity + a policy whose
- * expression references tenant_id and app.current_tenant_id.
+ * must carry relrowsecurity + relforcerowsecurity + a policy that is
+ * FOR ALL, bound to PUBLIC (covers app_runtime AND the FORCE-governed
+ * owner), permissive, and references tenant_id + app.current_tenant_id
+ * in both USING and WITH CHECK — structure AND expression, not a
+ * substring match alone.
  *
  * Catalog schema: enumerated by an explicit known-table list — a new
  * catalog table missing from the list fails the build (platform tables
- * are named deliberately, never inferred from column absence).
+ * are named deliberately, never inferred from column absence). Catalog
+ * tables must also be RLS-free: no relrowsecurity, no FORCE, no
+ * policies — platform-global is asserted, not merely the absence of a
+ * business check.
  *
  * The exemption mechanism for the business schema is this allowlist —
  * in the spike it is a code constant; the productized check keeps it in
@@ -39,23 +45,34 @@ export async function coverage(): Promise<boolean> {
         WHERE n.nspname = 'business' AND c.relkind = 'r'
         ORDER BY c.relname`,
     );
+    // Policy structure, not just expression text: FOR ALL command
+    // (polcmd '*'), bound to PUBLIC (polroles {0} — every role incl.
+    // app_runtime AND the FORCE-governed owner), permissive, and an
+    // expression that references the tenant column + the context GUC.
     const policies = await client.query<{
       tablename: string;
-      expr: string;
+      polname: string;
+      polcmd: string;
+      permissive: boolean;
+      public: boolean;
+      using_expr: string;
+      check_expr: string;
     }>(
-      `SELECT c.relname AS tablename,
-              coalesce(pg_get_expr(p.polqual, p.polrelid), '') || ' ' ||
-              coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') AS expr
+      `SELECT c.relname AS tablename, p.polname, p.polcmd,
+              p.polpermissive AS permissive,
+              (p.polroles = '{0}'::oid[]) AS public,
+              coalesce(pg_get_expr(p.polqual, p.polrelid), '') AS using_expr,
+              coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') AS check_expr
          FROM pg_policy p
          JOIN pg_class c ON c.oid = p.polrelid
          JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'business'`,
+        WHERE n.nspname IN ('business', 'catalog')`,
     );
-    const exprByTable = new Map<string, string[]>();
+    const polsByTable = new Map<string, typeof policies.rows>();
     for (const p of policies.rows) {
-      exprByTable.set(p.tablename, [
-        ...(exprByTable.get(p.tablename) ?? []),
-        p.expr,
+      polsByTable.set(p.tablename, [
+        ...(polsByTable.get(p.tablename) ?? []),
+        p,
       ]);
     }
 
@@ -66,14 +83,21 @@ export async function coverage(): Promise<boolean> {
         console.log(`  business.${t.relname}: exempt (allowlisted)`);
         continue;
       }
-      const hasPolicy = (exprByTable.get(t.relname) ?? []).some(
-        (e) => e.includes("tenant_id") && e.includes("app.current_tenant_id"),
+      const tenantPolicy = (polsByTable.get(t.relname) ?? []).find(
+        (p) =>
+          p.polcmd === "*" &&
+          p.public &&
+          p.permissive &&
+          p.using_expr.includes("tenant_id") &&
+          p.using_expr.includes("app.current_tenant_id") &&
+          p.check_expr.includes("tenant_id") &&
+          p.check_expr.includes("app.current_tenant_id"),
       );
-      const pass = t.rls && t.force && hasPolicy;
+      const pass = t.rls && t.force && tenantPolicy !== undefined;
       if (!pass) ok = false;
       console.log(
         `  business.${t.relname}: rls=${t.rls} force=${t.force} ` +
-          `policy=${hasPolicy ? "tenant-context" : "MISSING"} → ${pass ? "PASS" : "FAIL"}`,
+          `policy=${tenantPolicy === undefined ? "MISSING" : `${tenantPolicy.polname} FOR ALL → PUBLIC`} → ${pass ? "PASS" : "FAIL"}`,
       );
     }
     for (const e of RLS_EXEMPTIONS) {
@@ -84,9 +108,13 @@ export async function coverage(): Promise<boolean> {
       }
     }
 
-    console.log("catalog schema — explicit enumeration:");
-    const catalogTables = await client.query<{ relname: string }>(
-      `SELECT c.relname
+    console.log("catalog schema — enumerated, platform-global (NO RLS):");
+    const catalogTables = await client.query<{
+      relname: string;
+      rls: boolean;
+      force: boolean;
+    }>(
+      `SELECT c.relname, c.relrowsecurity AS rls, c.relforcerowsecurity AS force
          FROM pg_class c
          JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'catalog' AND c.relkind = 'r'
@@ -94,9 +122,15 @@ export async function coverage(): Promise<boolean> {
     );
     for (const t of catalogTables.rows) {
       const known = KNOWN_CATALOG_TABLES.includes(t.relname);
-      if (!known) ok = false;
+      const pols = polsByTable.get(t.relname) ?? [];
+      // Platform-global means NO RLS, NO FORCE, NO policy — a catalog
+      // table that merely escapes the business check isn't enough.
+      const pass = known && !t.rls && !t.force && pols.length === 0;
+      if (!pass) ok = false;
       console.log(
-        `  catalog.${t.relname}: ${known ? "known platform table" : "UNKNOWN — add to the enumerated list"} → ${known ? "PASS" : "FAIL"}`,
+        `  catalog.${t.relname}: ` +
+          `${known ? "known" : "UNKNOWN — add to the enumerated list"}, ` +
+          `rls=${t.rls} force=${t.force} policies=${pols.length} → ${pass ? "PASS" : "FAIL"}`,
       );
     }
 

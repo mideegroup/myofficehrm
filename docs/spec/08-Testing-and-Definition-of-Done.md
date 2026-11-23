@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 02 (NestJS mechanics), 03 (shared schema + RLS), 14 (single-schema migrations), 15 (golden vectors)
 last-updated: 2026-11-23
@@ -29,9 +29,9 @@ the default test path, and the shape the RLS isolation tests need.
 - **BFF contract tests** (`13` §6): Pact-style between reference
   implementation and the mobile app — contract breakage fails CI.
 - **Migration compatibility** (`14` §3): business-schema migrations must
-  be expand-contract — a test runs version N code against version N−1
-  schema (the rolling-deploy window on the shared schema is real, not
-  theoretical).
+  be expand-contract — a test runs version N−1 code against the expanded
+  version N schema (the rolling-deploy window on the shared schema is
+  real, not theoretical — expand first, old code keeps working).
 - **Capability degradation** (`13` §3): client behavior against lower
   contract versions — features hide, never crash.
 - **Config schemaVersion**: old definition versions load under new code
@@ -84,8 +84,18 @@ dependencies.
 
 ## 8. CI Pipeline
 
-Install → typecheck → lint → unit → integration → contract tests → build →
-security/dependency checks (+ SBOM generation — `10`).
+The stage list below is a TAXONOMY, not a serial chain — the pipeline's
+real shape is a fan-out DAG (decided 2026-11-23): **`gate`** is the fast
+lane every expensive lane hangs off (install → format:check → typecheck
+→ lint — ~2 minutes to red-light a static failure), and once it passes,
+five lanes run in parallel: **`checks`** (unit tests + build across the
+os×node matrix), **`integration`**, **`contract`**, **`security-sbom`**
+(security/dependency checks + SBOM generation — `10`), and **`images`**
+(multi-arch image builds). Branch protection requires every lane green.
+
+Required coverage, in taxonomy order: install → typecheck → lint → unit
+→ integration → contract tests → build → security/dependency checks
+(+ SBOM).
 
 ## 9. Seed Data
 

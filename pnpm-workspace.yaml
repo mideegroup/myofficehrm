@@ -32,3 +32,13 @@ allowBuilds:
   # ORM dependency; this does not weaken the no-ORM rule.
   "@prisma/engines": true
   prisma: true
+
+# Advisory triage (P0-T13) — both paths are dev-toolchain-only, and
+# each package has exactly ONE consumer in the tree (verified
+# `pnpm audit`/`pnpm why`), so the blanket form is equivalent to a
+# scoped one: storybook docgen's glob@^13 → 14.0.2 (GHSA-3g3m-2fjr-6pw4
+# + the transitive minimatch bump to ^11 → GHSA-g3hv-75wg-m249), and
+# prisma's pinned effect@3.20.0 → 3.22.1 (GHSA-7589-6fvf-x4pw).
+overrides:
+  glob: 14.0.2
+  effect: 3.22.1

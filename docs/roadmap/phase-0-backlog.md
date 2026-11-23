@@ -2,11 +2,12 @@
 
 <!--
 status: normative
-version: 0.6
+version: 0.7
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 09 (phase definition), roadmap/development-roadmap,
-            reviews/2026-11-architecture-readiness
+            reviews/2026-11-architecture-readiness,
+            reviews/2026-11-23-phase-0-review
 last-updated: 2026-11-23
 -->
 
@@ -28,10 +29,13 @@ initial docs. **No HR business features in this phase.**"
 ## Gate before task 1 — provisional re-confirmation (spec 09 §2)
 
 Owner re-confirms every `provisional` row in `00` §6. **Progress
-2026-11-22:** D4, D7, D9, D11, D15 → decided. Remaining: F10 (settles via
-P0-T6 spike, not this gate), D8, D13, D14, D16 (+ `17` §9 D-th-1..4 where
-Phase-0-relevant — D-th-4 defers to Phase 4). Confirmations recorded as
-dated `00` §6 updates; anything contested opens a discussion BEFORE code.
+2026-11-22:** D4, D7, D9, D11, D15 → decided. **2026-11-23:** F10 settled
+via the P0-T6 spike (`adr/0003` — Drizzle); `17` §9 theme decisions —
+D-th-1/2 → decided, D-th-3 → deferred, D-th-4 → deferred to Phase 4.
+**Pending owner (open — Phase-1 cards inherit):** D8, D13, D14, D16 —
+no values recorded; nothing may be invented for them. Confirmations are
+recorded as dated `00` §6 updates; anything contested opens a
+discussion BEFORE code.
 
 ---
 
@@ -61,6 +65,11 @@ exists as of the architecture-readiness review.
 **Acceptance:** repo initialized; docs committed; governance stubs
 present; LICENSE/CLA tracked as publication blocker.
 
+**Evidence (retrospective, added 2026-11-23):** completed before the
+evidence-block convention (first formal block is P0-T7). Verified by
+tree inspection at the P0-T13 review baseline: repo on `development`,
+docs canon + governance stubs present, `feature/*`-only history.
+
 **Non-goals:** LICENSE/CLA final text (publication gate), remote setup
 (owner), CI wiring (P0-T8).
 
@@ -80,6 +89,13 @@ placeholder, tsconfig). Package set: `sdk`, `contracts`, `types`,
 
 **Acceptance:** `pnpm install` clean; `pnpm turbo build typecheck` green
 across empty skeletons; layout matches §1.2 exactly.
+
+**Evidence (retrospective, added 2026-11-23):** completed before the
+evidence-block convention. Verified at the P0-T13 review baseline:
+`pnpm install` clean + `turbo build typecheck lint test` green across
+all workspace projects; layout matches §1.2 (plus the seeded
+`docker-compose.yml`, `ci.yml`, `eslint.config.mjs` the later cards
+expanded).
 
 **Non-goals:** any implementation code; dependency choices beyond
 workspace tooling (ORM is T-spike output — do not install either yet).
@@ -114,6 +130,13 @@ selectable via the toolbar; every alpha usage in `packages/ui` matches a
 and hover states resolve to steps or dedicated tokens; generated hex doc
 matches JSON.
 
+**Evidence (retrospective, added 2026-11-23):** completed before the
+evidence-block convention. Verified at the P0-T13 review baseline:
+`packages/theme` + `packages/ui` + `apps/storybook` present and
+green-gated (storybook builds; `validate-theme.mjs` passes — extended
+under T13 to cover the avatar pairing the review found); the
+`17` §4-conformance alpha audit holds.
+
 **Non-goals:** new components, marketing pages, mobile consumption
 (packaging decision at mobile build).
 
@@ -135,6 +158,12 @@ dependency-cruiser enforcing AGENTS.md import rules); vitest/jest wired.
 lint fails on a deliberate cross-bucket violation (proven, not assumed);
 test runner executes a sample spec.
 
+**Evidence (retrospective, added 2026-11-23):** completed before the
+evidence-block convention. Verified at the P0-T13 review baseline:
+`apps/api` boots with the `02` §5 buckets + `/health` envelope;
+boundary lint runs against the real tree (self-test grew 21 → 28 cases
+under T13 — the review's coverage findings are closed there).
+
 **Non-goals:** tenancy resolution, auth, DB access (Phase 1), any domain
 endpoint.
 
@@ -153,6 +182,12 @@ features/ services/ hooks/ theme/ config/ i18n/ types/`).
 
 **Acceptance:** app boots; scheme switch + dark toggle persist and apply
 pre-paint; primitives render from `packages/ui`; lint+typecheck green.
+
+**Evidence (retrospective, added 2026-11-23):** completed before the
+evidence-block convention. Verified at the P0-T13 review baseline:
+`apps/web` builds against `packages/theme`/`packages/ui`; scheme + mode
+persist pre-paint (the inline/`initScheme()` divergence the review
+flagged is now documented, not broken); `vite build` green.
 
 **Non-goals:** auth screens, API client wiring, ESS surfaces.
 
@@ -444,6 +479,148 @@ false positives); nothing to repair. All docs reachable from an index.
 
 ---
 
+### P0-T13 — Phase-0 review remediation
+
+**Objective:** remediate the independent cloud review of `development`
+(`docs/reviews/2026-11-23-phase-0-review.md`, baseline `ea8b389` —
+verdict "block Phase-0 sign-off" with 2 blockers, 8 should-fix, 2 nits):
+close every finding honestly, record the already-made owner decisions,
+and re-verify end-to-end.
+
+**Requirements:** as enumerated by the review — ledger ACL fix +
+post-bootstrap assertions; `rls`/`coverage` commands converted to hard
+assertions; `packages/types` defect fixes (ambiguous wallclocks, offset
+zones, `directionOf`, bigint counts, MGA display); avatar pairing +
+validator coverage; boundary-lint coverage + per-edge self-test
+assertions; Compose port contract + SPA fallback + contract-job
+message; spec `08` §8 DAG amendment + §3 direction; spec `17` §9
+dispositions; `theming.md`/`migration-runner.md`/`adr/0003` corrections;
+housekeeping backfill + advisory triage.
+
+**Pending owner (open — Phase-1 cards inherit):** gate dispositions
+D8, D13, D14, D16 (`00` §6) — the review is right that these are
+unresolved; they were NOT decided and no values are invented here.
+Marked pending-owner in this card and in the pre-task gate section.
+
+**Evidence (2026-11-23) — every finding → disposition:**
+
+*Blockers*
+
+- **B1 — decision gate lacks recorded disposition → owner-decided /
+  recorded-pending.** `17` §9: D-th-1 decided AND implemented (launch
+  picker surfaces `default`, `teal`, `ember`, `graphite` —
+  `LAUNCH_SCHEMES` export in `packages/theme` that `apps/web`'s picker
+  consumes; storybook keeps all 15; tiered-packaging forward note
+  recorded); D-th-2 decided (names confirmed); D-th-3 deferred;
+  D-th-4 deferred to Phase 4. `08` §8 fan-out decided intentional —
+  spec amended to describe the real DAG. `08` §3 direction decided —
+  OLD code against the expanded NEW schema (spike's compat replay
+  already exercises it); wording reconciled + `migration-runner.md` §7
+  states the direction unambiguously. D8/D13/D14/D16: **pending
+  owner** — not decided, not invented; open item carried in the
+  pre-task gate + this card.
+- **B2 — ledger writable by `app_runtime` → fixed.** `bootstrap.ts`:
+  ledger now created BEFORE the default-privileges net (auto-grants
+  reach only later tables) + `REVOKE ALL` heals pre-fix databases;
+  post-bootstrap assertions prove `app_runtime` holds NO privilege on
+  `catalog.schema_migrations` and both roles are
+  `rolsuper=false`/`rolbypassrls=false` — verified live on Postgres 18.
+
+*Should-fix*
+
+- **S1 — RLS/coverage/bootstrap print-only checks → fixed.** `rls`
+  asserts exact per-tenant row sets, zero rows with unset GUC,
+  FORCE-governed owner at zero, and admin seeing exactly the seeded
+  union (a regression now fails the run). `coverage` asserts policy
+  structure (`FOR ALL` + `PUBLIC` + permissive + tenant-context
+  expression in USING and WITH CHECK), not substring presence, and
+  asserts every catalog table is enumerated AND RLS-/FORCE-/policy-free;
+  rogue-table demo preserved and re-verified.
+- **S2 — boundary coverage gaps → fixed.** `files` widened to
+  `apps/**/*` + `packages/**/*` plus an explicit `.storybook/` glob
+  (dot-dirs escape `**` globs — the real preview now lints); `api`
+  element covers app-root configs. `shared/` ↛ `@myofficehrm/db-catalog`
+  banned (db-business stays allowed — `withTenant()` home). Spike
+  sources pulled out of `DB_DRIVER_SOURCES` into a dedicated
+  all-elements disallow — `shared/`/`catalog/`/`db-*` can no longer
+  reach spikes through the driver-layer exemption. Self-test now
+  asserts the expected policy per edge (authored-message anchors for
+  disallow policies; exact from→to types for default-denies) and grew
+  21 → 28 cases: shared↛db-catalog, shared→db-business control,
+  shared/catalog/db-catalog↛spike, `.storybook/`↛pg, bff↛catalog.
+- **S3 — ambiguous wallclocks + offset zones → fixed.**
+  `localDateTimeToInstant` enumerates every zone offset in a ±26h
+  window and returns the EARLIEST valid fixed point — Berlin
+  `2025-10-26 02:30` → `00:30Z` (was `01:30Z`), Lord_Howe `01:45` →
+  `14:45Z` (30-min overlap), NY fall-back + Apia skipped-date behavior
+  preserved. `isTimeZone` rejects `±HH:MM`-resolving offset strings;
+  `+05:30`/`+0530`/`+05` → false, IANA names incl. `GMT` stay true.
+- **S4 — i18n divergences → fixed.** `directionOf` resolves the real
+  script via `Intl.Locale.maximize()` (`ha-NG`/`ku-TR` → `ltr`); `ha`/
+  `ku` removed from `RTL_LANGUAGES` (Latin-dominant — audited).
+  `createTranslator` passes bigint counts unconverted to `select` +
+  interpolation (`9007199254740993n` → `9,007,199,254,740,993`).
+  `formatCurrency` defaults fraction digits to the model's minor-unit
+  table — MGA/MRU render `MGA 1.25`/`MRU 1.25` (deliberate deviation
+  from ICU digits, consistent with the centi-unit model note).
+- **S5 — avatar contrast + validator gap → fixed.** Avatar initials now
+  `text-accent-90` on `bg-accent-10` (min ratio 10.61:1 across all 30
+  scheme/mode pairs; the step-50 pairing failed 7/30). Validator gained
+  an explicit primitive-pairing check (accent-90 ↔ accent-10 × every
+  scheme/mode) — pairings primitives use are gated, not just the vetted
+  fill↔foreground set.
+- **S6 — CI DAG + contract message → owner-decided + fixed.** Fan-out
+  after `gate` confirmed intentional; spec `08` §8 amended to name the
+  real DAG (taxonomy ≠ serial order) — no workflow change needed.
+  Contract job detects `test:contract` scripts instead of echoing the
+  placeholder unconditionally. Merge-gating enforcement could not be
+  verified (GitHub 403 — plan/visibility) → **carried to Phase-1/owner**.
+- **S7 — Compose/web → fixed + one accepted carry.** `API_PORT` is now
+  the HOST publish port (`${API_PORT:-3000}:3000`); container env no
+  longer receives it (schema default keeps the app on 3000). Minimal
+  `apps/web/nginx.conf` SPA fallback (`try_files … /index.html`) copied
+  into the image — direct client-route navigation no longer 404s.
+  `VITE_API_URL` has no consumer today — **accepted**: the seam is
+  documented build-arg work for Phase-1 (the review itself marks the
+  unused seam expected at P0-T5).
+- **S8 — mutable pins + advisories → advisories fixed, pins deferred.**
+  `glob`→14.0.2 + `effect`→3.22.1 via `pnpm-workspace.yaml` overrides —
+  `pnpm audit` clean (was: 1 high + 2 moderate, all dev-toolchain-only
+  paths). Verified consumers: storybook builds, prisma generate works.
+  Actions/base-image SHA+digest pinning is **deferred per owner** —
+  Phase-1 ops governance, recorded in the lookahead.
+
+*Nits*
+
+- **N1 — docs/changelog omissions → fixed.** T2–T5 + `762306c`
+  prisma-codegen fix backfilled in `CHANGELOG.md` + `docs/README.md`;
+  T1–T5 gained retrospective evidence blocks (honest: predate the
+  convention). `v1`/`v1.1` trackers named in the docs tree. ADR 0003
+  carries a supersession note (benchmarks + Drizzle stand; the
+  pool-per-tenant/fan-out prose predates `adr/0007`).
+- **N2 — theming overstatements → fixed.** `theming.md` scopes the
+  "every colour value" claim to scheme palettes (statuses live in
+  `index.css`), documents the curated launch subset + tiered intent,
+  and states the inline-script vs `initScheme()` divergence precisely
+  (unvalidated copy → harmless `:root` fallback → sanitized
+  post-hydration); matching comments in `index.html`/`colours.ts`
+  corrected.
+
+*Verification:* `pnpm install` clean; `turbo build typecheck lint test`
+green (types 74 tests, self-test 28, all 14 lint targets); full
+migration-spike sequence green on a scratch Postgres 18 — bootstrap
+ACL assertions, apply, two provisions, coverage (+rogue FAIL), rls
+assertions, compat; `docker compose config` clean; `pnpm audit` clean;
+`format:check` clean.
+
+**Non-goals:** pin-to-SHA/digest implementation (deferred); pool-
+isolation + provisioning-concurrency implementation (lookahead only);
+`VITE_API_URL` consumer + merge-gating verification (Phase-1/owner);
+spec edits beyond `08` §8 DAG + §3 direction + `17` §9; `00` §6
+content (D8/D13/D14/D16 stay pending-owner).
+
+---
+
 ## Phase-1 lookahead (not Phase 0 — listed so sequencing is visible)
 
 Catalog schema (Tenant, IdentityStub, PlatformUser, Entitlement,
@@ -454,7 +631,19 @@ resolution → `tenant_id` context + `withTenant()` scoped executor +
 platform executor · RLS posture (`adr/0007` conditions — policies, `FORCE`,
 role separation, CI coverage test) · provisioning job (INSERT + seed) ·
 single-DB migration runner productized · entitlement snapshot →
-TenantSetting · hash-chained audit · `Money` wire/DB serialization —
+TenantSetting · hash-chained audit · runtime pool isolation —
+connection-pool reuse must not leak tenant context; asserted isolation
+tests run through the production pool, not a scratch client
+(`adr/0007` cond. 9 — the spike's single-`Client` proof is necessary
+but not sufficient) · provisioning concurrency — one tenant per slug
+under concurrent retry; jobs idempotent + retry-safe; tenant activates
+only after side effects complete (the spike marks active immediately
+and proves sequential retry only) · pin-to-SHA/digest policy —
+GitHub-Actions commit pins + image manifest digests; deferred to
+Phase-1 ops governance per owner, NOT a P0 blocker · `adr/0007`
+nightly drift audit (role/ACL/RLS posture vs. the catalog baseline) ·
+DEK/key isolation ownership · scoped-erasure owners + acceptance phase
+· `Money` wire/DB serialization —
 `bigint` minor units don't `JSON.stringify`; the contract shape (minor-
 unit string vs major decimal) and the `03` §10 column type get decided
 ONCE here (`13` canon), not improvised per surface · web e2e harness —

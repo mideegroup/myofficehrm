@@ -2,7 +2,7 @@
 
 <!--
 status: explainer
-version: 0.1
+version: 0.2
 owner: product owner
 class: explainer — how the migration mechanism works (spec 10 §2);
        normative rules live in spec 03 §11 / 14 §3, cited throughout
@@ -208,6 +208,13 @@ is enforced by:
    shipped in the same window as its expand fails that replay. The
    spike's `compat` command is the check's shape (a hand-written vN−1
    query set replayed post-expand), not the finished harness.
+
+**Direction, stated unambiguously (decided 2026-11-23):** the check runs
+*old application code against the expanded new schema*. During a rolling
+deploy the expanded schema lands first and the still-running vN−1 code
+keeps working; there is no window where vN code meets an older schema.
+"N/N−1" names the version gap between the two sides — vN−1 code, vN
+schema — never the reverse.
 
 ## 8. Data migrations under RLS — decided: iterate tenant context
 

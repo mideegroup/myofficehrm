@@ -18,6 +18,8 @@ const NY = toTimeZone("America/New_York"); // DST: EST(-5) ↔ EDT(-4)
 const COLOMBO = toTimeZone("Asia/Colombo"); // +5:30, no DST — control zone
 const UTC = toTimeZone("UTC");
 const APIA = toTimeZone("Pacific/Apia"); // skipped 2011-12-30 entirely
+const BERLIN = toTimeZone("Europe/Berlin"); // DST: CET(+1) ↔ CEST(+2)
+const LORD_HOWE = toTimeZone("Australia/Lord_Howe"); // DST: 30-minute shifts
 
 describe("validators", () => {
   it("accepts real calendar dates only", () => {
@@ -51,6 +53,18 @@ describe("validators", () => {
     expect(isTimeZone("Mars/Olympus_Mons")).toBe(false);
     expect(isTimeZone("GMT+25:00")).toBe(false);
     expect(() => toTimeZone("Not/AZone")).toThrow(RangeError);
+  });
+
+  it("rejects UTC-offset strings — they are not IANA zones", () => {
+    // Runtimes ≥ ES2024 accept offsets in the DateTimeFormat ctor, but
+    // `03` §10 stores owner IANA zones only (Location.timezone).
+    for (const offset of ["+05:30", "+0530", "+05", "-08:00", "+05:30:00"]) {
+      expect(isTimeZone(offset)).toBe(false);
+    }
+    expect(() => toTimeZone("+05:30")).toThrow(RangeError);
+    // Real IANA names — including aliases Intl canonicalizes — stay true.
+    expect(isTimeZone("Europe/Berlin")).toBe(true);
+    expect(isTimeZone("GMT")).toBe(true);
   });
 });
 
@@ -147,6 +161,30 @@ describe("localDateTimeToInstant — transition-edge wallclocks", () => {
       toLocalTime("01:30"),
     );
     expect(instant.toISOString()).toBe("2024-11-03T05:30:00.000Z");
+  });
+
+  it("resolves an ambiguous wallclock to the earliest instant — positive-offset zone", () => {
+    // 2025-10-26 02:30 in Berlin occurs twice: CEST+2 (00:30Z) then
+    // CET+1 (01:30Z). The refinement used to converge onto the later
+    // sample and never probe the earlier occurrence.
+    const instant = localDateTimeToInstant(
+      toLocalDate("2025-10-26"),
+      BERLIN,
+      toLocalTime("02:30"),
+    );
+    expect(instant.toISOString()).toBe("2025-10-26T00:30:00.000Z");
+  });
+
+  it("resolves a 30-minute overlap to the earliest instant — Lord Howe", () => {
+    // 2025-04-06: Lord Howe falls back 02:00→01:30 (+11→+10:30), so
+    // 01:45 occurs at 14:45Z then 15:15Z. Half-hour overlaps broke the
+    // same convergence path.
+    const instant = localDateTimeToInstant(
+      toLocalDate("2025-04-06"),
+      LORD_HOWE,
+      toLocalTime("01:45"),
+    );
+    expect(instant.toISOString()).toBe("2025-04-05T14:45:00.000Z");
   });
 
   it("maps an unambiguous post-transition wallclock normally", () => {

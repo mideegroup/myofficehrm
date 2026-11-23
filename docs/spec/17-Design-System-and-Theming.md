@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 00 (§3 no arbitrary injection, D11), 03 (§7 ThemeDefinition/ThemeToken),
             04 (§7 Theme Builder — this doc refines its token list),
             12 (white-label boundary), 16 (mobile colourMap sharing)
-last-updated: 2026-11-22
+last-updated: 2026-11-23
 -->
 
 ## 1. Goal & Scope
@@ -72,11 +72,12 @@ Tenants select a scheme *name*; they do not author colour values.
 - **Default scheme: `default`** — the brand green scheme (decided). It
   shares its hue family with the marketing site's editorial register and
   is what "reset to default" restores. All other schemes (`teal`, …) are
-  tenant-selectable catalog entries (§9, open).
+  tenant-selectable catalog entries (§9, D-th-1 decided).
 - Scheme names MUST be plain, standard colour words (`teal`, `indigo`,
   `plum`, `graphite`) — no brand prefixes, no invented compound names.
 - The `colourMap` catalog MAY register a generous set; the tenant-facing
-  picker SHOULD surface a curated subset (§9, D-th-1).
+  picker surfaces a curated subset — at launch: `default`, `teal`,
+  `ember`, `graphite` (§9, D-th-1 decided).
 
 ## 4. State Derivation & Contrast
 
@@ -166,7 +167,13 @@ reference schemes and roles only.
 | — | Scheme contract = accent scale + per-scheme neutral ramp (statuses global) | **decided** (this doc) |
 | — | §4 alpha exceptions enumerated (scrim, status tints, ring, placeholder, disabled); hover states use steps/dedicated tokens, never alpha | **decided** (this doc, 2026-11-22) |
 | — | Component workshop = Storybook at `apps/storybook` — isolated per-state browsing over `packages/ui`; scheme switcher is a toolbar global covering all schemes + dark mode | **decided** (this doc, 2026-11-22) |
-| D-th-1 | Scheme catalog size at launch | provisional: 3–4 vetted schemes |
-| D-th-2 | Scheme names | confirm before first tenant-facing use |
-| D-th-3 | Per-user theme overrides atop tenant theme | deferred |
-| D-th-4 | `ThemeToken` shape: scheme-name-only vs name + permitted overrides | resolve with `03` §7 entity detail |
+| D-th-1 | Launch picker surfaces a curated subset: `default`, `teal`, `ember`, `graphite` | **decided** (2026-11-23) |
+| D-th-2 | Scheme names confirmed as defined (`default`, `teal`, `ember`, `graphite`, …) | **decided** (2026-11-23) |
+| D-th-3 | Per-user theme overrides atop tenant theme | **deferred** — future phase |
+| D-th-4 | `ThemeToken` shape: scheme-name-only vs name + permitted overrides | **deferred to Phase 4** per roadmap |
+
+**Forward note — tiered scheme packaging (recorded intent, not yet a
+requirement):** the curated subset is expected to stratify by plan —
+Starter: `default` + `teal` · Professional: additional curated schemes ·
+Enterprise: all schemes + custom branding. Confirmed at entitlement
+design time (D4, Phase 4).

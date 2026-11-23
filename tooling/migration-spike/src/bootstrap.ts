@@ -11,7 +11,12 @@ import { connect } from "./db.js";
  *
  * Ledger note: `catalog.schema_migrations` is created `SET ROLE
  * app_migration` so the migration role owns it outright — platform-owned
- * metadata, no grants to app_runtime.
+ * metadata, no grants to app_runtime. It is created BEFORE the
+ * default-privileges safety net: the net auto-grants app_runtime full
+ * DML on every table app_migration creates afterwards, so a ledger
+ * created under it would silently hand the runtime role UPDATE/DELETE
+ * on the migration record (Phase-0 review blocker). The explicit REVOKE
+ * below heals databases bootstrapped before this ordering fix.
  */
 export async function bootstrap(): Promise<void> {
   const client = await connect(config.adminUrl);
@@ -50,7 +55,26 @@ export async function bootstrap(): Promise<void> {
          GRANT USAGE ON SCHEMA business TO app_runtime`,
       ],
       [
-        "default privileges safety net — every table app_migration later creates auto-grants DML to app_runtime",
+        "ledger catalog.schema_migrations (as app_migration, BEFORE the default-privileges net — owner-only)",
+        `SET ROLE app_migration;
+         CREATE TABLE IF NOT EXISTS catalog.schema_migrations (
+           version       integer     NOT NULL,
+           attempt       integer     NOT NULL,
+           name          text        NOT NULL,
+           target_schema text        NOT NULL CHECK (target_schema IN ('catalog', 'business')),
+           checksum      text        NOT NULL,
+           status        text        NOT NULL CHECK (status IN ('applied', 'failed')),
+           error         text,
+           duration_ms   numeric,
+           applied_at    timestamptz NOT NULL DEFAULT now(),
+           PRIMARY KEY (version, attempt)
+         );
+         RESET ROLE;
+         -- heals pre-fix databases where the net already granted runtime DML
+         REVOKE ALL ON catalog.schema_migrations FROM app_runtime`,
+      ],
+      [
+        "default privileges safety net — every table app_migration later creates auto-grants DML to app_runtime (the ledger predates the net and stays owner-only)",
         `ALTER DEFAULT PRIVILEGES FOR ROLE app_migration IN SCHEMA catalog
            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_runtime;
          ALTER DEFAULT PRIVILEGES FOR ROLE app_migration IN SCHEMA business
@@ -61,23 +85,51 @@ export async function bootstrap(): Promise<void> {
       console.log(`bootstrap: ${label}`);
       await client.query(sql);
     }
-    console.log(
-      "bootstrap: ledger catalog.schema_migrations (created as app_migration — owner-only, no runtime grants)",
+
+    // Post-bootstrap assertions — the role flags and ledger ACL are
+    // verified, not trusted. A role pre-created with the wrong flags, or
+    // a ledger reachable by app_runtime, fails the run.
+    const roles = await client.query<{
+      rolname: string;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+    }>(
+      `SELECT rolname, rolsuper, rolbypassrls FROM pg_roles
+        WHERE rolname IN ('app_migration', 'app_runtime') ORDER BY rolname`,
     );
-    await client.query("SET ROLE app_migration");
-    await client.query(`CREATE TABLE IF NOT EXISTS catalog.schema_migrations (
-        version       integer     NOT NULL,
-        attempt       integer     NOT NULL,
-        name          text        NOT NULL,
-        target_schema text        NOT NULL CHECK (target_schema IN ('catalog', 'business')),
-        checksum      text        NOT NULL,
-        status        text        NOT NULL CHECK (status IN ('applied', 'failed')),
-        error         text,
-        duration_ms   numeric,
-        applied_at    timestamptz NOT NULL DEFAULT now(),
-        PRIMARY KEY (version, attempt)
-      )`);
-    await client.query("RESET ROLE");
+    for (const r of roles.rows) {
+      if (r.rolsuper || r.rolbypassrls) {
+        throw new Error(
+          `bootstrap FAIL: ${r.rolname} has rolsuper=${r.rolsuper} ` +
+            `rolbypassrls=${r.rolbypassrls} — both app roles must be ` +
+            `NOSUPERUSER NOBYPASSRLS (adr/0007 cond 2)`,
+        );
+      }
+      console.log(`assert: ${r.rolname} rolsuper=false rolbypassrls=false ✓`);
+    }
+
+    const acl = await client.query<{
+      sel: boolean;
+      ins: boolean;
+      upd: boolean;
+      del: boolean;
+    }>(
+      `SELECT has_table_privilege('app_runtime', 'catalog.schema_migrations', 'SELECT') AS sel,
+              has_table_privilege('app_runtime', 'catalog.schema_migrations', 'INSERT') AS ins,
+              has_table_privilege('app_runtime', 'catalog.schema_migrations', 'UPDATE') AS upd,
+              has_table_privilege('app_runtime', 'catalog.schema_migrations', 'DELETE') AS del`,
+    );
+    const p = acl.rows[0];
+    if (p === undefined || p.sel || p.ins || p.upd || p.del) {
+      throw new Error(
+        `bootstrap FAIL: app_runtime privileges on catalog.schema_migrations ` +
+          `— SELECT=${p?.sel} INSERT=${p?.ins} UPDATE=${p?.upd} DELETE=${p?.del}; ` +
+          `the ledger is owner-only (no runtime grants)`,
+      );
+    }
+    console.log(
+      "assert: app_runtime has NO privileges on catalog.schema_migrations (owner-only ledger) ✓",
+    );
     console.log("bootstrap complete — migrations may now run as app_migration");
   } finally {
     await client.end();

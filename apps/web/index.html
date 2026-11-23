@@ -5,11 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>myOfficeHRM</title>
     <script>
-      // Pre-paint theme restore — the inline equivalent of initScheme()
+      // Pre-paint theme restore — the inline counterpart of initScheme()
       // (packages/theme/src/colours.ts) plus the dark-mode branch of
       // src/theme/use-dark-mode.ts. Must run synchronously before any
       // stylesheet paint: a visible theme flash is a defect (spec 17 §6).
-      // Keys: localStorage["scheme"] → data-scheme attribute;
+      // Keys: localStorage["scheme"] → data-scheme attribute — unlike
+      // initScheme() it copies ANY stored string unvalidated; an unknown
+      // value matches no generated CSS block and harmlessly falls back to
+      // :root, then initScheme() sanitizes it post-hydration.
       // localStorage["mode"] = "light" | "dark" (absent →
       // prefers-color-scheme) → .dark class. Keep in sync with those files.
       (function () {

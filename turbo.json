@@ -9,6 +9,18 @@
       "dependsOn": ["^build"],
       "outputs": []
     },
+    "@myofficehrm/migration-spike#build": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@myofficehrm/orm-spike#build": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@myofficehrm/ui#build": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
     "lint": {
       "outputs": []
     },

@@ -2,7 +2,7 @@
 
 <!--
 status: explainer
-version: 0.1
+version: 0.2
 owner: product owner
 class: explainer — how the theming mechanism works (spec 10 §2);
        normative rules live in spec 17, cited throughout
@@ -38,8 +38,11 @@ colourmap.json (single source — moves, never forks)
 ```
 
 - **`packages/theme/colourmap.json`** — the single source of truth for
-  every colour value. It *moved* from the POC (roadmap §1.3: "moves —
-  single source, MUST NOT fork"); nothing else may carry palette values.
+  every *scheme palette* colour value: accent scales + neutral ramps.
+  The global status tokens (`--success`/`--warning`/`--destructive`)
+  deliberately live in `index.css`, outside the JSON (§2). The file
+  *moved* from the POC (roadmap §1.3: "moves — single source, MUST NOT
+  fork"); nothing else may carry scheme palette values.
 - **`src/colours.ts`** — the typed accessor over the JSON. `SchemeEntry`
   = `{ lt, dk, neutrals: { lt, dk } }` where `lt`/`dk` are
   `Scale = Record<ScaleStep, string>`, `ScaleStep = 10|30|50|70|90`, and
@@ -49,7 +52,8 @@ colourmap.json (single source — moves, never forks)
   JSON values (the `as` cast trusts the JSON; a missing key leaves the
   scheme unreachable to typed consumers), and names stay standard
   colour words per `17` §3. Exports `colourMap`,
-  `ColorScheme`, `DEFAULT_SCHEME = "default"`, plus the runtime API
+  `ColorScheme`, `DEFAULT_SCHEME = "default"`, `LAUNCH_SCHEMES` (the
+  §2 curated picker subset), plus the runtime API
   (§3). Re-exported from `src/index.ts` — the package's `.` export.
 - **`src/scheme-css.ts`** — `schemeCss()`, a Vite plugin exported as
   `@myofficehrm/theme/vite-plugin`. It resolves `colourmap.json`
@@ -92,8 +96,12 @@ colourmap.json (single source — moves, never forks)
 `steel`, `blue`, `indigo`, `violet`, `magenta`, `plum`, `pink`,
 `crimson`, `red`, `ember`, `olive`, `graphite`. `default` is the brand
 green the app ships as and what "reset to default" restores; the rest
-are tenant-selectable catalog entries (`17` §3 — the picker SHOULD
-surface a curated subset, `17` §9 D-th-1).
+are tenant-selectable catalog entries. The launch picker surfaces a
+**curated subset — `default`, `teal`, `ember`, `graphite`** (`17` §9
+D-th-1, decided 2026-11-23); the full catalog stays reachable for
+future tiers — recorded intent: Starter `default` + `teal`,
+Professional additional curated schemes, Enterprise all schemes +
+custom branding.
 
 Each scheme is a **5-step accent scale plus a neutral ramp**, in `lt`
 and `dk` variants:
@@ -137,7 +145,7 @@ Attribute-based by design: inline `--accent-*` overrides would beat
 | `applyScheme(scheme)` | `default` removes `data-scheme` (falls back to the baked `:root`/`.dark`); any other scheme sets it. Persists `localStorage["scheme"]`; storage failures are swallowed. |
 | `resetScheme()` | Removes `data-scheme` and clears persistence — reset *is* the baked `default` scheme (`17` §3). |
 | `currentScheme()` | Reads `data-scheme`; returns `default` when unset or not a known scheme. |
-| `initScheme()` | Restores the persisted scheme; call as early as possible — `apps/web/index.html` runs the inline equivalent synchronously pre-paint (a visible theme flash is a defect, `17` §6). |
+| `initScheme()` | Restores the persisted scheme **validated against `colourMap`** (`v in colourMap` — unknown values are dropped, never written to the DOM); call as early as possible — `apps/web/index.html` runs an inline restore synchronously pre-paint (a visible theme flash is a defect, `17` §6). The inline script is *not* equivalent: it copies ANY stored string onto `data-scheme` without validating. The divergence is harmless — an unknown value matches no generated `[data-scheme]` block, so the `:root`/`default` values apply; `initScheme()` then runs post-hydration and sanitizes the attribute anyway. |
 
 Dark mode is **app-side, not packaged**: the theme layer ships the
 `.dark`/`@custom-variant` CSS but no mode helper. `apps/web` owns the
@@ -153,8 +161,8 @@ places.
   `schemeCss()`; `src/main.tsx` imports `@myofficehrm/theme/index.css`
   then `virtual:schemes.css` (order load-bearing, §1) and calls
   `initScheme()`. `index.html` carries the inline pre-paint script.
-  `components/scheme-picker.tsx` (a `Select` over
-  `Object.keys(colourMap)` via `applyScheme`/`currentScheme`) and
+  `components/scheme-picker.tsx` (a `Select` over the curated
+  `LAUNCH_SCHEMES` export via `applyScheme`/`currentScheme`) and
   `components/mode-toggle.tsx` live in the `app-shell.tsx` topbar.
   `dev`/`build` scripts run `pnpm -F @myofficehrm/theme build` first —
   the `./vite-plugin` export resolves `dist/` (Vite needs a runnable
@@ -202,8 +210,10 @@ places.
 - Freeform colour picking stays bounded (`17` §8): only with validated
   `-foreground` pairs; a scheme name can never produce a contrast
   failure — that is the validator's job to keep true.
-- Open in `17` §9: picker curation (D-th-1), per-user overrides
-  (D-th-3), `ThemeToken` shape (D-th-4).
+- `17` §9 status: picker curation decided — launch subset `default`,
+  `teal`, `ember`, `graphite` (D-th-1); names confirmed (D-th-2);
+  per-user overrides deferred (D-th-3); `ThemeToken` shape deferred to
+  Phase 4 (D-th-4).
 - Hex values live in `colourmap.json` + the generated
   `theme-tokens.md`; docs and component code reference schemes/roles
   only (`17` §7).
