@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { config } from "./config.js";
 import { connect } from "./db.js";
 import { coverage } from "./coverage.js";
+import { drift } from "./drift.js";
 import { isolation } from "./isolation.js";
 import { compat } from "./compat.js";
 
@@ -59,6 +60,32 @@ describe("schema-policy coverage (adr/0007 cond 4)", () => {
       expect(after.ok).toBe(true);
     },
   );
+
+  envIt(
+    "an enumerated catalog table MISSING from live posture FAILS the check (dropped-table direction)",
+    async () => {
+      const client = await connect(config.migrationUrl);
+      try {
+        // RENAME is metadata-only + instant — the safe way to make an
+        // enumerated table "absent" for the check.
+        await client.query(
+          "ALTER TABLE catalog.platform_settings RENAME TO drift_hidden",
+        );
+        const r = await coverage();
+        expect(r.ok).toBe(false);
+        expect(r.failures.join("\n")).toMatch(
+          /catalog\.platform_settings: enumerated but absent live/,
+        );
+      } finally {
+        await client
+          .query("ALTER TABLE catalog.drift_hidden RENAME TO platform_settings")
+          .catch(() => {});
+        await client.end().catch(() => {});
+      }
+      const after = await coverage();
+      expect(after.ok).toBe(true);
+    },
+  );
 });
 
 describe("RLS isolation (adr/0007 cond 1 + 9)", () => {
@@ -66,6 +93,97 @@ describe("RLS isolation (adr/0007 cond 1 + 9)", () => {
     "per-tenant visibility, fail-closed unset GUC, owner-under-FORCE zero, admin sees all",
     async () => {
       await expect(isolation()).resolves.toBeUndefined();
+    },
+  );
+});
+
+describe("posture drift audit (adr/0007 cond 5, spec 14 §6)", () => {
+  envIt(
+    "live posture on a migrated database matches the baseline — zero drifts",
+    async () => {
+      const r = await drift();
+      expect(r.drifts).toEqual([]);
+      expect(r.ok).toBe(true);
+    },
+  );
+
+  envIt(
+    "a hand-added policy + a ledger grant are both flagged — the audit detects the drift it guards",
+    async () => {
+      const client = await connect(config.migrationUrl);
+      try {
+        // Two drift species the card names: a manual policy on a
+        // platform-global table, and a grant on the owner-only
+        // schema_migrations ledger (the Phase-0 review's B2 mode).
+        await client.query(
+          `CREATE POLICY drift_demo ON catalog.platform_settings
+             FOR SELECT TO app_runtime USING (true)`,
+        );
+        await client.query(
+          `GRANT SELECT ON catalog.schema_migrations TO app_runtime`,
+        );
+        const r = await drift();
+        expect(r.ok).toBe(false);
+        expect(r.drifts).toContainEqual(
+          expect.objectContaining({
+            kind: "policy-unexpected",
+            object: "catalog.platform_settings",
+          }),
+        );
+        expect(r.drifts).toContainEqual(
+          expect.objectContaining({
+            kind: "grant-unexpected",
+            object: "catalog.schema_migrations",
+          }),
+        );
+      } finally {
+        await client
+          .query(
+            "DROP POLICY IF EXISTS drift_demo ON catalog.platform_settings",
+          )
+          .catch(() => {});
+        await client
+          .query("REVOKE SELECT ON catalog.schema_migrations FROM app_runtime")
+          .catch(() => {});
+        await client.end().catch(() => {});
+      }
+      const after = await drift();
+      expect(after.ok).toBe(true);
+    },
+  );
+
+  envIt(
+    "a dropped catalog table is flagged table-missing — the live→baseline blind spot closed",
+    async () => {
+      const client = await connect(config.migrationUrl);
+      try {
+        await client.query(
+          "ALTER TABLE catalog.platform_settings RENAME TO drift_hidden",
+        );
+        const r = await drift();
+        expect(r.ok).toBe(false);
+        expect(r.drifts).toContainEqual(
+          expect.objectContaining({
+            kind: "table-missing",
+            object: "catalog.platform_settings",
+          }),
+        );
+        // …and the renamed-away table shows up as unknown — both
+        // directions of the enumeration diff fire.
+        expect(r.drifts).toContainEqual(
+          expect.objectContaining({
+            kind: "table-unknown",
+            object: "catalog.drift_hidden",
+          }),
+        );
+      } finally {
+        await client
+          .query("ALTER TABLE catalog.drift_hidden RENAME TO platform_settings")
+          .catch(() => {});
+        await client.end().catch(() => {});
+      }
+      const after = await drift();
+      expect(after.ok).toBe(true);
     },
   );
 });

@@ -150,10 +150,10 @@ proves every denied edge fires and every allowed edge stays silent
   service bootstraps + migrates the schema before the api starts.
 - **Migration runner (`packages/db/business`):**
   `pnpm -F @myofficehrm/db-business migrate <bootstrap|apply|status|
-  coverage|isolation|compat>` — env-only connection strings
+  coverage|isolation|compat|drift>` — env-only connection strings
   (`MIGRATION_ADMIN_URL`, `MIGRATION_DATABASE_URL`,
   `BUSINESS_DATABASE_URL`; never exported to the api env — adr/0007
-  cond 3).
+  cond 3). `drift` is the posture-audit seam the P1-T11 scheduler wraps.
 - **Spikes (`tooling/`):** `migration-spike` (single-DB runner proof) and
   `orm-spike` (ORM decision evidence — `adr/0003`) are Phase-0 prototypes;
   product code never imports them. Run them with

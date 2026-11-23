@@ -332,8 +332,17 @@ CI `integration` job — all under the SARGABLE policy predicate
 '')::uuid`; §8's fixture note). The spike stays runnable as the dated
 proof; it is no longer the CI path.
 
-Still deferred (later Phase-1+ cards): the `withTenant()` executor
-itself and the production-pool isolation tests, tenant resolution,
-the provisioning service + concurrency, canary/rolling-deploy
-orchestration (`14` §3 ops is a Phase-7 concern), and the nightly
-`pg_policies` drift audit (`adr/0007` cond 5, `14` §6).
+Since landed (P1-T2/T3): the `withTenant()` executor + tenant
+resolution, the production-pool isolation tests
+(`apps/api/src/shared/db/pool-isolation.integration.spec.ts` —
+concurrent `withTenant()` interleave on the real-size pool as
+`app_runtime`, plus the all-connections session-SET leak sweep), and
+the posture drift-audit skeleton (`migrate drift` — diffs live
+policies/RLS flags/role attrs/table grants incl. the owner-only
+ledger ACL against `policy-coverage.json`; `posture.ts` is the shared
+introspection the coverage gate and the audit both read).
+
+Still deferred (later Phase-1+ cards): the provisioning service +
+concurrency, canary/rolling-deploy orchestration (`14` §3 ops is a
+Phase-7 concern), and the drift audit's scheduler + alerting sink +
+ops ownership (`adr/0007` cond 5's *nightly* part — P1-T11, `14` §6).
