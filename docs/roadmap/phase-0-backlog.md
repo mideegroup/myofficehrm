@@ -261,6 +261,46 @@ first-run path documented so Phase-1 provisioning can ride it.
 **Acceptance:** `docker compose up` serves api+web skeletons against a
 fresh Postgres; the compose file is the same shape an operator would run.
 
+**Evidence (2026-11-23):** root `docker-compose.yml` — `postgres:18`
+(debian, matching the T8 CI service + recorded spike run; `-alpine`
+rejected as untested surface), named volume `pgdata` at
+`/var/lib/postgresql` (the 18+ `VOLUME` path — `PGDATA` moved to
+`/var/lib/postgresql/18/docker`; the pre-18 `/var/lib/postgresql/data`
+mount would silently not persist), `pg_isready` healthcheck, loopback-only
+`127.0.0.1:5432`; `api` + `web` `build:` the T8 production Dockerfiles —
+this file IS the `14` §1 operator install, not a dev shim. One DB
+`myofficehrm`, both `CATALOG_`/`BUSINESS_DATABASE_URL` constructed at the
+`postgres` service DNS (`adr/0007` + migration-runner D1/D3 — `catalog` +
+`business` schemas in one physical DB); `.env.example` reconciled so the
+canonical single-DB URL is the default shown. `web` gains `ARG
+VITE_API_URL` + `ENV` before `vite build` (only Dockerfile change) —
+build-time bake with `http://localhost:3000` default; runtime injection
+deferred to Phase-1 config. Ports: api `3000`, web `80` (bare-URL
+install). Verified: `docker-compose config` parses clean with zero
+warnings (standalone compose v5.8.0), both bare-defaults and
+`cp .env.example .env` paths — the `.env` localhost URLs correctly do NOT
+leak into the api container; `pnpm install` clean; `turbo build
+typecheck lint` 42/42; `format:check` green. **End-to-end run (Dockup
+docker engine, WSL2):** `docker compose up --build` green — both images
+built, postgres `healthy` (`pg_isready`), api `healthy` (image
+HEALTHCHECK) serving `GET /health` canon envelope on `:3000`, web nginx
+200 on `:80`; container env confirmed both DB URLs at
+`postgresql://…@postgres:5432/myofficehrm`, `NODE_ENV=production` bare-up
+default.
+**T8 defect found + fixed here:** `.dockerignore`'s context whitelist
+(`!apps/api` et al.) resurrected whole subtrees — the earlier
+`**/node_modules` exclusion did not hold, so host `node_modules` (pnpm
+junctions → dangling backslash symlinks on Linux) entered the context and
+overwrote the image's own install links at the source COPYs → `tsc`
+missing at image-build time. Invisible to T8 CI (fresh checkout has no
+`node_modules`); breaks every local `docker build`/`compose build` on a
+dev machine. Fix: all exclusions moved after the `!` re-inclusions;
+context shrank 12.27MB → ~550kB. CI `images` job unaffected — it builds
+the Dockerfiles directly and the defaulted `ARG` needs no `--build-arg`.
+Bootstrap/migrations/provisioning deliberately unwired —
+`tooling/migration-spike/` is prototype machinery; Phase 1 productizes it
+and rides this file (seam documented in root README + compose header).
+
 **Non-goals:** production hardening, Helm (`14` §8 deferred).
 
 ---

@@ -2,7 +2,25 @@
 .git
 .github
 
-# Dependencies + build output — rebuilt inside the image
+# Context whitelist — only the packages the Dockerfiles actually COPY
+# enter the build context (covers both images: api → contracts+tsconfig,
+# web → theme+ui+tsconfig). A new COPY target needs a `!` re-inclusion
+# here; a miss fails loudly at the COPY line, never silently.
+apps/*
+!apps/api
+!apps/web
+packages/*
+!packages/contracts
+!packages/theme
+!packages/ui
+tooling/*
+!tooling/tsconfig
+
+# Exclusions — MUST come after the `!` re-inclusions above: an excepted
+# directory resurrects its whole subtree, including contents an earlier
+# pattern excluded. Host node_modules leaking in this way poisoned the
+# P0-T9 compose build — Windows pnpm junctions serialize as dangling
+# backslash symlinks that overwrite the image's own install links.
 **/node_modules
 **/dist
 **/.turbo
@@ -21,17 +39,3 @@ docs
 **/*.md
 .vscode
 .idea
-
-# Context whitelist — only the packages the Dockerfiles actually COPY
-# enter the build context (covers both images: api → contracts+tsconfig,
-# web → theme+ui+tsconfig). A new COPY target needs a `!` re-inclusion
-# here; a miss fails loudly at the COPY line, never silently.
-apps/*
-!apps/api
-!apps/web
-packages/*
-!packages/contracts
-!packages/theme
-!packages/ui
-tooling/*
-!tooling/tsconfig

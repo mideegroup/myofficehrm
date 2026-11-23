@@ -8,6 +8,27 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P0-T9 docker-compose dev + self-host shape** (2026-11-23). Root
+  `docker-compose.yml` — the canonical self-host install per spec `14`
+  §1 (one compose file + Postgres; no Redis/S3/optional deps) — builds
+  the P0-T8 production Dockerfiles: `postgres:18` (named volume at the
+  18+ `VOLUME` path `/var/lib/postgresql`, `pg_isready` healthcheck,
+  loopback-only `:5432`), `api` (env wired explicitly; both
+  `CATALOG_DATABASE_URL`/`BUSINESS_DATABASE_URL` point at the single
+  `myofficehrm` DB via the `postgres` service DNS — canon: `catalog` +
+  `business` schemas in one physical DB), `web` (nginx on `:80` —
+  bare-URL install; `VITE_API_URL` is now a Dockerfile `ARG` baked at
+  build time, runtime injection deferred to Phase-1 config work).
+  `.env.example` reconciled to the single-DB canon with a compose
+  section (service-hostname URLs vs host-run-dev localhost). Bootstrap /
+  migrations / first-tenant provisioning are intentionally NOT wired —
+  the documented Phase-1 seam. Also fixes a latent `.dockerignore`
+  defect found by the first local `compose build`: the `!apps/api`
+  whitelist re-inclusions resurrected whole package subtrees, defeating
+  the earlier `**/node_modules` exclusion — host junctions (dangling
+  backslash symlinks on Linux) entered the context and clobbered the
+  image's own install links. All exclusions now follow the whitelist;
+  invisible to T8 CI (fresh checkout, no `node_modules`).
 - **P0-T8 full CI pipeline** (2026-11-23). `.github/workflows/ci.yml`
   restructured to the spec `08` §8 stage order: `gate` (ubuntu/node 22 —
   install → format:check → typecheck → lint) as the single fast lane all
