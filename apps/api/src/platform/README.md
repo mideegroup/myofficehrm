@@ -1,11 +1,12 @@
 # platform/
 
-Tenant-DB platform services, incl. workflows (spec 02 §5).
+Business-DB platform services, incl. workflows (spec 02 §5).
 
 Boundary contract (AGENTS.md — normative, violations are review blockers):
 
-> `platform/`, `hrm/`, `payroll/`, `studio/` use the tenant client from the
-> `shared/` registry only
+> `platform/`, `hrm/`, `payroll/`, `studio/` use the tenant-scoped executor
+> from the `shared/` registry only — business-DB access goes through
+> `withTenant()`; the raw pool is never exported to application buckets
 
 > cross-domain reads go through contracts or events, never direct table
 > access

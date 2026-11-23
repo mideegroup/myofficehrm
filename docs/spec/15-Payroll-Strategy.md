@@ -2,13 +2,13 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 class: strategy (entities & contracts named here are normative for the V1.5 build;
                 jurisdiction scoring stays open until 00 D10 resolves)
 owner: product owner
 depends-on: 00 (F6, F12, D2, D10, D14), 03 (§13 deferred seam, §10 money rules),
             05 (§4 pipeline contracts), 12 (edition boundary)
-last-updated: 2026-11-19
+last-updated: 2026-11-23
 -->
 
 The "& Payroll" half of the product name. Two commitments define everything
@@ -26,7 +26,7 @@ below:
 
 ## 1. Engine Model (jurisdiction-agnostic core)
 
-### Entities (tenant DB — fills the `03` §13 seam)
+### Entities (tenant-scoped rows in the business DB — fills the `03` §13 seam)
 
 | Entity | Purpose |
 |--------|---------|
@@ -98,7 +98,7 @@ the formula DSL).
   `employeeRegistrationFields` (which `TaxIdentifier.type`s a jurisdiction
   requires — feeds `03` §5 validation) · **`seedContent`** — jurisdiction
   leave types, holiday calendar, required `PayComponent`s provisioned into
-  the tenant DB at pack install.
+  the tenant's business-schema scope at pack install.
 - **Receives from engine**: employee context — entity, compensation, YTD
   aggregates, attendance/leave aggregates, period. The engine owns inputs;
   the pack owns country knowledge.

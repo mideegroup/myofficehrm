@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 class: normative
 owner: product owner
 depends-on: 00 (F4, F5, F7, D5, D8), 13 (the ONLY contract this app speaks)
-last-updated: 2026-11-19
+last-updated: 2026-11-23
 -->
 
 One shared, closed-source mobile app (Expo / React Native) connecting to any
@@ -41,8 +41,8 @@ enterprise distributions. We cannot fully prevent a fake backend — we can
 make impersonation visible.
 
 **Sessions**: refresh rotation per `13` §4; server-side revocation works
-because sessions live in the tenant DB (F8); "sign out everywhere" revokes
-the session family.
+because sessions are tenant-scoped rows in the business DB (F8); "sign out
+everywhere" revokes the session family.
 
 ## 2. Feature Scope
 

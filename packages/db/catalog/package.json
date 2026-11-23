@@ -2,7 +2,7 @@
   "name": "@myofficehrm/db-catalog",
   "version": "0.0.0",
   "private": true,
-  "description": "Catalog DB schema + client — platform-owned data only: tenant registry, IdentityStub, entitlements, metering, platform audit (spec 03 §2). ORM pending F10 spike → ADR 0003.",
+  "description": "Catalog schema + platform executor — platform-global data only: tenant registry, IdentityStub, entitlements, metering, platform audit (spec 03 §2). No RLS; tenant_id where present is a plain Tenant reference, never an isolation key (ADR 0007). ORM = Drizzle (F10 → ADR 0003).",
   "type": "module",
   "exports": {
     ".": {

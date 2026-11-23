@@ -24,8 +24,9 @@ no merge.
 ## Dev setup
 
 _TODO during Phase 0._ Target flow: `pnpm install` → Postgres (catalog +
-tenant DBs — see `docs/spec/03` §11, **two** schema sets, this is the part
-every new contributor trips on) → seed fictional demo data → `pnpm dev`.
+business schema sets — see `docs/spec/03` §11; **two** schema sets, one
+physical DB suffices — this is the part every new contributor trips on)
+→ seed fictional demo data → `pnpm dev`.
 
 ## Branching
 
@@ -44,13 +45,13 @@ pre-push hook).
 - Repositories only in the service layer; no ORM calls in controllers.
 - Configuration is declarative data — never executable JS/SQL/HTML/CSS
   (`00` §3).
-- Tenant schema migrations are **expand-contract only** — a breaking
-  tenant migration is a defect.
+- Business-schema migrations are **expand-contract only** — a breaking
+  business-schema migration is a defect.
 
 ## Testing & PR requirements
 
-- New code ships with tests per `docs/spec/08`; tenant-resolution,
-  field-group, and auth paths carry security tests.
+- New code ships with tests per `docs/spec/08`; RLS isolation,
+  tenant-resolution, field-group, and auth paths carry security tests.
 - CI green once P0-T8 lands (typecheck → lint → unit → integration →
   contract → build → security/SBOM).
 - PRs reference the spec section or issue they implement; user-visible

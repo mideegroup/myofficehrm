@@ -2,16 +2,21 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
-depends-on: 00 (F6–F8, F12–F14)
+depends-on: 00 (F6–F8, F12–F14), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-23
 -->
 
-Replaces the original doc 03. The major change: the tenancy model is now
-**database-per-tenant with a catalog DB** (`00` §6, F6). Two schemas exist —
-the catalog schema (one per deployment) and the tenant schema (identical across
-every tenant DB).
+Replaces the original doc 03. The tenancy model is **a shared business DB
+with PostgreSQL row-level security** (`00` §6 F6, `adr/0007`). Two logical
+schema sets exist — the catalog schema (platform-global metadata, one per
+deployment) and the business schema (tenant-scoped rows, one shared schema
+for all tenants). One physical PostgreSQL database is the
+default-compatible minimum: managed tiers cap databases per instance (free
+tier = 1), so the core default must not require two physical DBs. Separate
+physical DBs for catalog and business are optional topology, never
+required.
 
 ORM note: **Drizzle** (`00` §6 F10, decided 2026-11-23 — `adr/0003`,
 measured spike). This document specifies the data model; access-layer
@@ -19,36 +24,63 @@ mechanics are in `02`.
 
 ---
 
-## 1. Two-Database Model
+## 1. Catalog + Business Model
 
 ```text
-┌─────────────────┐     ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
-│   catalog DB    │     │  tenant DB 1 │ │  tenant DB 2 │ │  tenant DB 3 │
-│  - tenants      │────▶│  - users     │ │  - users     │ │  - users     │
-│  - identity stub│     │  - employees │ │  - employees │ │  - employees │
-│  - platformuser │     │  - config    │ │  - config    │ │  - config    │
-│  - entitlements │     │  - audit     │ │  - audit     │ │  - audit     │
-│  - metering     │     │  - sessions  │ │  - sessions  │ │  - sessions  │
-└─────────────────┘     └──────────────┘ └──────────────┘ └──────────────┘
+┌────────────────────────────────────────────────────────────┐
+│  one physical PostgreSQL database (default-compatible min)  │
+│                                                            │
+│  ┌─────────────────────┐    ┌────────────────────────────┐ │
+│  │  catalog/platform   │    │  business schema           │ │
+│  │  tables             │    │  (tenant-scoped rows, RLS) │ │
+│  │  - tenants          │    │  - users                   │ │
+│  │  - identity stub    │    │  - employees               │ │
+│  │  - platformuser     │    │  - config                  │ │
+│  │  - entitlements     │    │  - audit                   │ │
+│  │  - metering         │    │  - sessions                │ │
+│  │  (platform-global:  │    │  (tenant_id NOT NULL on    │ │
+│  │   no RLS policy;    │    │   every row — RLS+FORCE)   │ │
+│  │   tenant_id is a    │    │                            │ │
+│  │   plain ref to      │    │                            │ │
+│  │   Tenant, never an │    │                            │ │
+│  │   isolation key)   │    │                            │ │
+│  └─────────────────────┘    └────────────────────────────┘ │
+└────────────────────────────────────────────────────────────┘
 ```
 
 Rules:
 
-- **No cross-database foreign keys and no cross-database JOINs.** Anything a
-  tenant query must JOIN lives in the tenant DB. Reference data (e.g. country
-  lists, statutory-pack content) is replicated into tenant DBs, not shared
-  from catalog.
-- **A tenant DB contains the tenant's complete world** — users, credentials,
-  employees, config, audit, sessions. Backup, export, restore, and delete are
-  single-database operations.
-- **Catalog data is either platform-owned or a derived index.** IdentityStub
-  can be rebuilt by scanning tenant DBs; if it drifts, direct tenant auth
-  still works (fail-open to auth, never a lockout).
-- All tenant-owned records retain a `tenantId` column (F14) — for uniform
-  repository code, self-describing domain events, and analytics exports. It is
-  not the isolation mechanism; the database is.
+- **No cross-domain foreign keys and no cross-domain JOINs.** Anything a
+  tenant query must JOIN lives in the business schema. Reference data
+  (e.g. country lists, statutory-pack content) is replicated into the
+  business schema, not shared from catalog — the boundary holds whether
+  catalog and business share one physical DB or two.
+- **The business schema contains each tenant's complete world as
+  tenant-scoped rows** — users, credentials, employees, config, audit,
+  sessions. Isolation is engine-enforced (RLS), not physical; per-tenant
+  ops are scoped row export/delete/crypto-shred (§11).
+- **Catalog/platform tables are NOT tenant-scoped** (`adr/0007`) — they
+  carry no RLS policy; a `tenant_id` column where present
+  (`IdentityStub`, `Entitlement`, `UsageRecord`, `ProvisioningJob`) is a
+  plain reference to `Tenant`, never an isolation key. They are
+  platform-global by definition. Catalog data is either platform-owned or
+  a derived index:
+  IdentityStub can be rebuilt by scanning business-schema user rows; if it
+  drifts, direct tenant auth still works (fail-open to auth, never a
+  lockout).
+- **Catalog never stores HR/payroll business data** — tenant metadata
+  only: `Tenant`, `IdentityStub`, `Entitlement`, metering/operator
+  metadata.
+- Every tenant-scoped row carries `tenant_id NOT NULL` (F14 — now the
+  mandatory isolation key, the RLS predicate column; also uniform
+  repository code, self-describing domain events, and analytics exports).
 
-## 2. Catalog DB — Entities
+## 2. Catalog Schema — Platform-Global Entities
+
+All tables here are platform-global: no RLS policy (`adr/0007`). A
+`tenant_id` column where present (`IdentityStub`, `Entitlement`,
+`UsageRecord`, `ProvisioningJob`) is a plain reference to `Tenant` —
+never an isolation key.
 
 ### Tenant
 ```text
@@ -56,9 +88,6 @@ id
 slug                    -- used for subdomain-per-tenant on SaaS
 name
 status                  -- provisioning | active | suspended | deleting
-dbName
-dbHostRef               -- which cluster/instance hosts it
-schemaVersion           -- tenant-schema migration level
 region                  -- data-residency routing for dedicated tier
 planCode
 createdAt
@@ -66,14 +95,17 @@ updatedAt
 deletedAt
 ```
 
+No `dbName`/`dbHostRef`/`schemaVersion` — there is one shared business
+schema at one version per deployment (`adr/0007`).
+
 ### IdentityStub
 Derived index for org discovery on the hosted tier (F7). Minimal PII — email
 only, no credentials.
 
 ```text
 id
-normalizedEmail         -- unique per (normalizedEmail, tenantId)
-tenantId
+normalizedEmail         -- unique per (normalizedEmail, tenant_id)
+tenant_id
 createdAt
 ```
 
@@ -84,7 +116,7 @@ own audit trail. Field shape mirrors User/Session (§3).
 ### Entitlement
 ```text
 id
-tenantId
+tenant_id
 planCode
 features                -- JSONB resolved feature flags
 licenseTokenId          -- reference to signed token where applicable
@@ -98,7 +130,7 @@ Metering for PEPM billing and plan enforcement.
 
 ```text
 id
-tenantId
+tenant_id
 period                  -- e.g. 2026-11
 metric                  -- activeEmployees | adminUsers | storageBytes | ...
 value
@@ -106,13 +138,17 @@ recordedAt
 ```
 
 ### ProvisioningJob
-Tenant provisioning is non-transactional (`CREATE DATABASE` cannot run in a
-transaction) — this table provides retry/resume semantics.
+Provisioning is `INSERT tenants` + tenant-scoped seed + retryable external
+side effects — it **never creates databases**. The job coordinates the
+tenant row, initial admin seed, `IdentityStub`, entitlement snapshot, and
+welcome flow, and provides retry/resume semantics for the steps that can
+fail outside the transaction (stub write, welcome notification,
+entitlement fan-in).
 
 ```text
 id
-tenantId
-step                    -- createDb | migrate | seed | registerStub | activate
+tenant_id
+step                    -- insertTenant | seed | registerStub | entitlement | welcome | activate
 status                  -- pending | running | done | failed
 error
 attempts
@@ -127,13 +163,13 @@ tenant-lifecycle changes. Same hash-chained shape as tenant AuditLog (§8).
 ### PlatformSetting
 Key/value platform configuration.
 
-## 3. Tenant DB — Identity & Access
+## 3. Business DB — Identity & Access (tenant-scoped)
 
 ### User
 ```text
 id
-tenantId
-email                   -- unique per tenant DB
+tenant_id
+email                   -- unique per tenant
 passwordHash
 displayName
 status                  -- invited | active | disabled
@@ -146,11 +182,11 @@ updatedAt
 
 ### Role / Permission / RolePermission / UserRole
 ```text
-Role:           id, tenantId, key, name, description, isSystem, createdAt
-Permission:     id, tenantId, key (resource:action, e.g. employee:read,
+Role:           id, tenant_id, key, name, description, isSystem, createdAt
+Permission:     id, tenant_id, key (resource:action, e.g. employee:read,
                 compensation:read, field:salary:read), description
 RolePermission: roleId, permissionId
-UserRole:       id, tenantId, userId, roleId,
+UserRole:       id, tenant_id, userId, roleId,
                 scopeDepartmentId?, scopeLocationId?, scopeManagerId?
                 -- nullable now; enables dept/location/manager-scoped roles
                 -- later without migration. scopeManagerId powers team:read —
@@ -160,7 +196,7 @@ UserRole:       id, tenantId, userId, roleId,
 ### Session
 ```text
 id
-tenantId
+tenant_id
 userId
 refreshTokenHash        -- hashed at rest; raw token never stored
 deviceInfo
@@ -178,7 +214,7 @@ Admin "active sessions" views and security-event audit read this table (`07`).
 ### ApiKey
 ```text
 id
-tenantId
+tenant_id
 name
 keyHash
 scopes                  -- JSONB permission keys
@@ -194,7 +230,7 @@ not a product constant.
 
 ```text
 id
-tenantId
+tenant_id
 minLength
 requireUppercase
 requireLowercase
@@ -207,12 +243,12 @@ lockoutDurationMinutes
 updatedAt
 ```
 
-## 4. Tenant DB — Organisation
+## 4. Business DB — Organisation (tenant-scoped)
 
 ### LegalEntity  (F12 — multi-company lives here)
 ```text
 id
-tenantId
+tenant_id
 name
 registrationNumber
 country
@@ -226,18 +262,18 @@ updatedAt
 
 ### Department / Position / Grade / CostCenter / Location
 ```text
-Department:  id, tenantId, legalEntityId?, name, code, parentDepartmentId,
+Department:  id, tenant_id, legalEntityId?, name, code, parentDepartmentId,
              managerId?, active
-Position:    id, tenantId, title, code, departmentId?, gradeId?, active
-Grade:       id, tenantId, name, rank           -- job level/band
-CostCenter:  id, tenantId, code, name, legalEntityId?
-Location:    id, tenantId, name, code, country, timezone, address
+Position:    id, tenant_id, title, code, departmentId?, gradeId?, active
+Grade:       id, tenant_id, name, rank           -- job level/band
+CostCenter:  id, tenant_id, code, name, legalEntityId?
+Location:    id, tenant_id, name, code, country, timezone, address
 ```
 
 ### WorkSchedule
 ```text
 id
-tenantId
+tenant_id
 name
 weeklyPattern           -- JSONB day-of-week → working hours
 hoursPerWeek
@@ -250,24 +286,24 @@ A dated assignment overrides the `WorkSchedule` pattern for that date —
 this is the third source in day-status resolution (`05` §4).
 
 ```text
-ShiftTemplate:   id, tenantId, name, startTime, endTime, breaks (JSONB),
+ShiftTemplate:   id, tenant_id, name, startTime, endTime, breaks (JSONB),
                  color
-ShiftAssignment: id, tenantId, employeeId (nullable = open shift), date,
+ShiftAssignment: id, tenant_id, employeeId (nullable = open shift), date,
                  shiftTemplateId, status
 ```
 
 ### HolidayCalendar / Holiday
 ```text
-HolidayCalendar: id, tenantId, name, country, region, active
-Holiday:         id, tenantId, calendarId, date, name, type
+HolidayCalendar: id, tenant_id, name, country, region, active
+Holiday:         id, tenant_id, calendarId, date, name, type
 ```
 
-## 5. Tenant DB — People
+## 5. Business DB — People (tenant-scoped)
 
 ### Employee
 ```text
 id
-tenantId
+tenant_id
 employeeNumber
 userId                  -- nullable FK → User (login optional; F7)
 legalEntityId
@@ -293,7 +329,7 @@ updatedAt
 ### Address
 ```text
 id
-tenantId
+tenant_id
 employeeId
 type                    -- home | mailing | work
 line1
@@ -307,7 +343,7 @@ country
 ### Employment  (effective-dated history, as before)
 ```text
 id
-tenantId
+tenant_id
 employeeId
 legalEntityId
 employmentType
@@ -331,7 +367,7 @@ promotion, transfer, suspension, resignation, termination, rehire.
 
 ```text
 id
-tenantId
+tenant_id
 employeeId
 type
 effectiveDate
@@ -344,7 +380,7 @@ createdAt
 ### CompensationRecord  (field-group: `compensation` — restricted + encrypted)
 ```text
 id
-tenantId
+tenant_id
 employeeId
 effectiveFrom
 effectiveTo
@@ -359,7 +395,7 @@ createdAt
 ### BankAccount  (field-group: `financial` — restricted + encrypted)
 ```text
 id
-tenantId
+tenant_id
 employeeId
 accountHolder
 accountNumber           -- encrypted at rest
@@ -374,7 +410,7 @@ updatedAt
 ### TaxIdentifier  (field-group: `identity` — restricted + encrypted)
 ```text
 id
-tenantId
+tenant_id
 employeeId
 country
 type                    -- nationalId | taxId | passport | workPermit
@@ -386,7 +422,7 @@ createdAt
 ### EmployeeDocument
 ```text
 id
-tenantId
+tenant_id
 employeeId
 fileObjectId            -- → FileObject (§8)
 documentType
@@ -411,7 +447,7 @@ Acting-approver coverage (leave/AO delegations).
 
 ```text
 id
-tenantId
+tenant_id
 delegatorId             -- employeeId
 delegateId              -- employeeId
 scope                   -- leaveApprovals | attendanceApprovals | all
@@ -420,12 +456,12 @@ toDate
 active
 ```
 
-## 6. Tenant DB — Leave
+## 6. Business DB — Leave (tenant-scoped)
 
 ### LeaveType
 ```text
 id
-tenantId
+tenant_id
 code
 name
 paid
@@ -442,7 +478,7 @@ changes don't rewrite history.
 
 ```text
 id
-tenantId
+tenant_id
 leaveTypeId
 name
 accrualRate
@@ -457,16 +493,16 @@ effectiveTo
 
 ### LeaveEntitlement / LeaveBalance / LeaveRequest / LeaveAdjustment
 ```text
-LeaveEntitlement: id, tenantId, employeeId, leaveTypeId, period, amount,
+LeaveEntitlement: id, tenant_id, employeeId, leaveTypeId, period, amount,
                   carriedOver, sourcePolicyId
-LeaveBalance:     id, tenantId, employeeId, leaveTypeId, period,
+LeaveBalance:     id, tenant_id, employeeId, leaveTypeId, period,
                   entitled, taken, pending, adjusted   -- materialized
-LeaveRequest:     id, tenantId, employeeId, leaveTypeId, startDate, endDate,
+LeaveRequest:     id, tenant_id, employeeId, leaveTypeId, startDate, endDate,
                   startHalf?, endHalf?, unit (day|hour), hours?,
                   reason, attachmentFileObjectId?,
                   status (draft|submitted|approved|rejected|cancelled),
                   workflowInstanceId, decidedBy, decidedAt
-LeaveAdjustment:  id, tenantId, employeeId, leaveTypeId, period, amount,
+LeaveAdjustment:  id, tenant_id, employeeId, leaveTypeId, period, amount,
                   reason, actorId, createdAt
 ```
 
@@ -477,7 +513,7 @@ a workflow decision, not a direct edit.
 
 ```text
 id
-tenantId
+tenant_id
 employeeId
 clockEventId / date
 requestedInAt
@@ -487,7 +523,7 @@ status
 workflowInstanceId
 ```
 
-## 7. Tenant DB — Configuration Entities
+## 7. Business DB — Configuration Entities (tenant-scoped)
 
 Carried over from the original doc — `CustomFieldDefinition`,
 `CustomFieldValue`, `FormDefinition`/`FormSection`/`FormField`, `Dashboard`/
@@ -501,13 +537,13 @@ Carried over from the original doc — `CustomFieldDefinition`,
 - `CustomFieldValue` polymorphic shape (`entityType` + `entityId`) is kept
   **provisionally** — no FK enforcement and weak indexing. Evaluate
   per-entity value tables or a JSONB column on the entity during Phase-3
-  design; whichever wins, uniqueness is `(tenantId, fieldDefinitionId,
+  design; whichever wins, uniqueness is `(tenant_id, fieldDefinitionId,
   entityId)` and the value column supports typed coercion.
 
 ### Announcement
 ```text
 id
-tenantId
+tenant_id
 title
 body
 audience                -- all | department | location | role
@@ -516,12 +552,12 @@ expiresAt
 authorId
 ```
 
-## 8. Tenant DB — Platform Entities
+## 8. Business DB — Platform Entities (tenant-scoped)
 
 ### AuditLog  (org domain)
 ```text
 id
-tenantId
+tenant_id
 actorId
 actorType               -- user | apikey | system
 action
@@ -544,7 +580,7 @@ in-process handlers now, queue later, webhooks later still.
 
 ```text
 id
-tenantId
+tenant_id
 type                    -- e.g. leave.approved, employee.created
 payload                 -- JSONB
 occurredAt
@@ -556,7 +592,7 @@ lastError
 ### Notification
 ```text
 id
-tenantId
+tenant_id
 userId
 type
 channel                 -- inapp | email | push
@@ -572,7 +608,7 @@ suppressible** — security events always deliver.
 
 ```text
 id
-tenantId
+tenant_id
 userId
 category                -- approval | leave | security | announcement | ...
 channel                 -- inapp | email | push
@@ -582,7 +618,7 @@ enabled
 ### ScheduledJob
 ```text
 id
-tenantId
+tenant_id
 type
 runAt / cronExpr
 payload
@@ -594,7 +630,7 @@ lastError
 ### WebhookSubscription
 ```text
 id
-tenantId
+tenant_id
 url
 secret                  -- encrypted at rest
 events                  -- JSONB event types
@@ -605,7 +641,7 @@ createdAt
 ### IntegrationConnection
 ```text
 id
-tenantId
+tenant_id
 provider
 credentials             -- encrypted at rest
 config                  -- JSONB
@@ -620,7 +656,7 @@ Upload pipeline state — supports AV scanning before download authorization
 
 ```text
 id
-tenantId
+tenant_id
 storageKey
 bucket
 originalName            -- display only, never trusted
@@ -635,7 +671,7 @@ createdAt
 ### ImportJob  (CSV bulk import staging)
 ```text
 id
-tenantId
+tenant_id
 type                    -- employees
 fileObjectId
 mapping                 -- JSONB column → field mapping
@@ -666,12 +702,19 @@ Field groups are permission scopes beyond entity-level RBAC (`07`):
 resolves to the holder's direct-report subtree (Employee.managerId chain) —
 powers the manager self-service `/team/*` endpoints (`13` §1).
 
-Encryption is envelope-style via a KMS provider abstraction — per-tenant keys
-where the deployment supports them.
+Encryption is envelope-style via a KMS provider abstraction with
+**per-tenant DEKs** (data-encryption keys) — a second, crypto-level
+isolation boundary under the RLS layer (`adr/0007`). Key hierarchy:
+SaaS KEK via KMS; self-hosted KEK = deployment master key,
+customer-managed, **never stored in the DB**. Crypto-shred (destroy a
+tenant's DEK) is the erasure floor for sensitive field groups (§11).
 
 ## 10. Column Conventions
 
-- `tenantId` on every tenant-DB table (F14); `NOT NULL`, indexed.
+- `tenant_id` on every tenant-scoped business table (F14 — the isolation
+  key); `NOT NULL`, indexed, and part of the RLS predicate. On catalog
+  tables a `tenant_id` column is a plain `Tenant` reference, never an
+  isolation key.
 - `createdAt`/`updatedAt` everywhere; `createdBy`/`actorId` on business records.
 - Effective dating (`effectiveFrom`/`effectiveTo`) for history entities:
   Employment, CompensationRecord, LeavePolicy.
@@ -684,23 +727,69 @@ where the deployment supports them.
 - Enums as lookup tables where tenant-extensible (LeaveType), DB enums or
   CHECK constraints where fixed (status values).
 
-## 11. ORM & Migration Rules for Multi-DB
+## 11. Data Access, RLS & Migration Rules
 
-- Two Drizzle schemas: `catalog` and `tenant`. Tenant schema is identical
-  across every tenant DB.
-- Access layer holds a tenant-client registry keyed by tenant (Drizzle
-  `pg.Pool` per tenant DB — created from the tenant resolution context,
-  cached, pooled, LRU-evictable). Measured in the F10 spike (`adr/0003`).
-- Migrations: catalog runs once; tenant schema **fans out** via a migration
-  runner that reads `Tenant.schemaVersion` and applies pending migrations
-  per tenant DB, tracking success/failure — resumable by construction.
-- New tenant provisioning clones a pre-migrated template DB
-  (`CREATE DATABASE ... WITH TEMPLATE`) then applies any drift migrations —
-  fast provisioning and a ready-made test fixture.
-- Transactions stay inside one DB. Cross-DB writes (invite → User-in-tenant +
-  IdentityStub-in-catalog) are orchestrated with reconciliation, not 2PC.
-- Unique constraints tenant-aware where appropriate; indexes compound
-  `(tenantId, …)` leading with tenantId.
+### Executors — two paths, not one (`adr/0007`)
+
+- Two Drizzle schema sets: `catalog` and `business`. Access-layer code gets
+  `drizzle(pool)` over one shared pool.
+- **Business data**: repositories receive only a **tenant-scoped
+  executor** — `withTenant(tenant_id, fn)` opens a transaction, issues
+  `SET LOCAL app.current_tenant_id` (or `set_config(..., true)`), and runs
+  `fn` inside it. Never session-level `SET` — connection reuse must not
+  leak context.
+- **Catalog/platform data**: a separate **platform executor** that sets NO
+  tenant context. A tenant-scoped executor must never be used for catalog
+  access — a policy on any platform table would silently zero its rows.
+- The raw pool is never exported to application buckets; repositories
+  cannot bypass the scoped executor.
+- Background jobs carry `tenant_id` in the payload and re-establish tenant
+  context (via `withTenant`) before any data access.
+
+### Row-level security — the isolation mechanism
+
+- Every tenant-scoped table: `ENABLE ROW LEVEL SECURITY` **and**
+  `FORCE ROW LEVEL SECURITY`; policy
+  `tenant_id = current_setting('app.current_tenant_id', true)`.
+- Catalog/platform tables: no policy — platform-global by definition. A
+  `tenant_id` column where present is a plain reference to `Tenant`,
+  never an isolation key.
+- **Roles**: runtime app role is `NOSUPERUSER NOBYPASSRLS` and is never the
+  migration/table-owner role. Migration/owner credentials are never
+  exported to runtime app code.
+- **CI coverage gate**: a schema-policy test queries
+  `pg_class.relrowsecurity`, `pg_class.relforcerowsecurity`, and
+  `pg_policies` — a new tenant-scoped table without a policy fails the
+  build. Catalog/platform tables are enumerated by an explicit domain
+  list, not by column absence — adding a new catalog table without
+  updating the list fails the build. Nightly `pg_policies` audit catches
+  drift/manual grants/policy drops (`14` §6).
+- Connection-reuse tests run through the production pool **and the
+  production runtime role** — superuser/table-owner test connections mask
+  RLS failures.
+
+### Migrations & provisioning
+
+- **One business-schema version per deployment** (replaces per-tenant
+  `Tenant.schemaVersion`): catalog and business schemas each migrate once
+  per deployment. Expand-contract is mandatory — one migration touches all
+  tenants and has instance-wide blast radius; rolling deploys may run
+  old/new code against the same shared schema (`14` §3). A breaking
+  business-schema migration is a defect.
+- **Provisioning** = `INSERT tenants` + initial tenant-scoped seed +
+  retryable external side effects via `ProvisioningJob` (§2) — never
+  `CREATE DATABASE`, never a template clone.
+- **Per-tenant ops** (replaces drop-database): scoped row export via
+  filtered `COPY`/queries (never `pg_dump` — it is whole-database); row
+  delete with `ON DELETE CASCADE` discipline; crypto-shred via the
+  per-tenant DEK (§9) for erasure. This is a recorded capability
+  regression vs drop-database (`adr/0007`).
+- Transactions stay inside one DB/one executor. Cross-domain writes
+  (invite → tenant-scoped User + IdentityStub-in-catalog) are orchestrated
+  with reconciliation, not 2PC.
+- Unique constraints are tenant-scoped: uniques include `tenant_id`;
+  composite FKs preserve tenant integrity; indexes compound
+  `(tenant_id, …)` leading with `tenant_id`.
 - No direct ORM calls in controllers — repositories only, per original doc.
 - Never destructive auto-migration in production.
 
@@ -708,9 +797,10 @@ where the deployment supports them.
 
 - DB constraints protect invariants where practical (uniques, FKs, CHECKs);
   application validation provides UX, DB provides truth.
-- One documented exception: **no cross-DB FKs** — Employee↔User works (same
-  DB); catalog references from tenant DBs are by value, enforced in
-  application code + reconciliation.
+- One documented exception: **no cross-domain FKs** — Employee↔User works
+  (same business schema, same tenant scope); catalog references from
+  business tables are by value, enforced in application code +
+  reconciliation.
 - Balance invariants (LeaveBalance = entitlements + adjustments − taken)
   maintained transactionally; verified by scheduled consistency job.
 

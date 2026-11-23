@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (F2, D1–D6, D10, D12)
-last-updated: 2026-11-22
+last-updated: 2026-11-23
 -->
 
 How myOfficeHRM makes money while the core stays open. This document is
@@ -118,8 +118,9 @@ ecosystem or creates a security-tier divide that damages trust.
     is optional and **disabled by default**; **30-day grace** applies —
     a self-hosted instance that can't reach the license server never
     hard-fails mid-month.
-  - Cached entitlement snapshot stored in the tenant DB (`TenantSetting`) —
-    entitlement checks never cross to catalog at request time.
+  - Cached entitlement snapshot stored as a tenant-scoped row in the
+    business DB (`TenantSetting`) — entitlement checks never cross to
+    catalog at request time.
 - **Metering**: `UsageRecord` in catalog (active employees per period etc.)
   feeds PEPM billing on SaaS and seat-count enforcement on self-hosted
   licenses (`03` §2, `14`).

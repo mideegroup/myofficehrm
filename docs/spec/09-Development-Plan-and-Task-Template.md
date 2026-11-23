@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (decision log), 05 (module map — this doc is build ORDER, not scope)
-last-updated: 2026-11-19
+last-updated: 2026-11-23
 -->
 
 ## 1. Rule
@@ -32,21 +32,27 @@ No HR business features in this phase.
 ## 3. Phase 1 — Identity, Tenancy & Entitlement Foundation
 
 Build: catalog schema (Tenant, IdentityStub, PlatformUser, Entitlement,
-UsageRecord, ProvisioningJob, PlatformAuditLog) · tenant schema foundation
-(User/Role/Permission/UserRole/Session/ApiKey) · authentication (per-tenant)
-· sessions (F8) · **tenant resolution + tenant-client registry** ·
-**tenant provisioning (template clone + ProvisioningJob)** · **migration
-runner with schemaVersion tracking** · entitlement service reading catalog/
+UsageRecord, ProvisioningJob, PlatformAuditLog) · business schema foundation
+(User/Role/Permission/UserRole/Session/ApiKey — tenant-scoped rows) ·
+authentication (per-tenant) · sessions (F8) · **tenant resolution →
+`tenant_id` context + the scoped executor (`withTenant` + `SET LOCAL`) and
+the platform executor** · **RLS posture: policies + `FORCE` + runtime role
+`NOSUPERUSER NOBYPASSRLS`, role separation, CI schema-policy coverage test**
+(`adr/0007` — all 13 conditions) · **tenant provisioning (INSERT +
+tenant-scoped seed + ProvisioningJob)** · **single-DB migration apply for
+catalog + business schemas** · entitlement service reading catalog/
 license token → `TenantSetting` snapshot · audit foundation (hash-chained).
 
 Acceptance: auth works per tenant · protected endpoints enforce permissions
-· **cross-tenant access is impossible by construction and the resolution
-path is attack-tested** (`07` §3) · provisioning creates a working tenant ·
-migration runner handles two tenants at different schemaVersions.
+· **cross-tenant access is denied by enforced RLS and the
+resolution + executor path is attack-tested** (`07` §3, `08` §4 — policy
+coverage, connection-reuse through the production role, deny matrix) ·
+provisioning creates a working tenant · migrations apply expand-contract
+on the shared schema.
 
-*Phase 1 is deliberately heavier than the original plan — it absorbed
-provisioning + migration orchestration; that is the price and the point of
-DB-per-tenant.*
+*Phase 1 is deliberately heavy — it absorbed the entire RLS posture
+(`adr/0007` conditions 1–9); that is the price and the point of shared
+schema done defensibly.*
 
 ## 4. Phase 2 — Employee Core
 
@@ -108,7 +114,8 @@ Requirements:
 Functional requirements.
 
 Database:
-Catalog vs tenant DB, migrations (expand-contract!), entities, indexes.
+Catalog vs business DB, tenant-scoped rows (`tenant_id` + RLS policy on
+new tables — `adr/0007`), migrations (expand-contract!), entities, indexes.
 
 API:
 Endpoints, validation, authorization incl. field groups.
@@ -130,9 +137,10 @@ What must NOT be changed.
 
 Before Finishing:
 - typecheck / lint / tests
-- review migration (expand-contract for tenant schema)
+- review migration (expand-contract for the business schema)
 - review authorization + field groups
-- review tenant resolution usage
+- review tenant resolution usage — `withTenant()` for business data,
+  platform executor for catalog, never session-level `SET`
 - update documentation + decision log if a decision changed
 ```
 

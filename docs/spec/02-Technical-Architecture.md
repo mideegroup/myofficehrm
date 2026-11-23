@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
-depends-on: 00 (all F/D entries), 03 (two-DB model)
+depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007
 last-updated: 2026-11-23
 -->
 
@@ -15,7 +15,8 @@ last-updated: 2026-11-23
 - Strong relational data model (`03`)
 - Configuration over hard-coded UI where appropriate (`04`)
 - Server-side security (`07`)
-- **DB-per-tenant by design** (`00` F6) — isolation is infrastructural
+- **Shared business DB + PostgreSQL RLS by design** (`00` F6, `adr/0007`) —
+  isolation is infrastructural
 - Domain events via transactional outbox (`00` D14)
 - Automated tests; documentation as part of development
 
@@ -34,16 +35,19 @@ superseded log.
 - Validation via DTO pipes (class-validator)
 - AuthN/AuthZ as middleware + guards (`07`)
 
-**ORM** — Drizzle (`00` F10, decided 2026-11-23 — `adr/0003`): tenant
-path is one `pg.Pool` per tenant DB behind the registry; plain-SQL
-migration steps feed the bespoke fan-out runner. Two schemas:
-`catalog`, `tenant` (`03` §11).
+**ORM** — Drizzle (`00` F10, decided 2026-11-23 — `adr/0003`): one
+`drizzle(pool)` over the shared pool; the business path is a
+transaction-scoped executor that sets `SET LOCAL app.current_tenant_id`
+inside `withTenant()`. Two schema sets: `catalog`, `business` (`03` §11).
 
 **Frontend** — React + TypeScript + Vite + React Router (`00` F11);
 Tailwind + Radix design tokens per D11 (`04`); generated OpenAPI client;
 i18n.
 
-**Database** — PostgreSQL. Catalog DB + N tenant DBs (`03`).
+**Database** — PostgreSQL. Catalog/platform tables + shared business DB —
+one physical database is the default-compatible minimum (managed tiers
+cap DBs per instance, free tier = 1); separate physical DBs are optional
+topology, never required (`03`, `adr/0007`).
 
 **Optional infrastructure** (self-hosted baseline = Postgres only, `14` §1):
 Redis/Valkey (cache/queues when present) · S3-compatible storage via
@@ -54,13 +58,15 @@ later.
 `apps/web`, shared `packages/` — `sdk` (module interface + provider
 interfaces; **versioned like `13`** — breaking changes are majors),
 `contracts` (REST/BFF API types), `types` (domain primitives),
-`db/{catalog,tenant}` (Drizzle schemas + migration-runner library),
+`db/{catalog,business}` (Drizzle schemas + migration-runner library),
 `studio-schemas`, `packs/` (e.g. `packs/lk`). Types shared via generated
 OpenAPI client — never hand-copied. Mobile app lives in a separate closed
 repo (`00` F4).
 
-`apps/api/src/` buckets: `catalog/` (catalog-DB modules only) · `shared/`
-(infra + module registry) · `platform/` (tenant-DB platform services) ·
+`apps/api/src/` buckets: `catalog/` (catalog-DB modules only — constructs
+the platform executor from `db-catalog`) · `shared/` (infra + module
+registry + `withTenant()` executor construction) · `platform/` (business-DB
+platform services) ·
 `studio/` (config layer) · `hrm/` (core HR) · `payroll/` · `bff/` (thin `13`
 surface) · future domains as siblings of `hrm/` — boundary rules in
 AGENTS.md.
@@ -77,10 +83,13 @@ Platform REST API    ESS/BFF API  (/bff/v1, D13 — module in the same
             v
 Application / Service Layer   (Nest modules per domain)
             v
-Tenant Resolution → tenant-client registry (Drizzle pool per tenant DB)
+Tenant Resolution → `tenant_id` context
             v
-┌───────────┴────────────┐
-catalog DB          tenant DBs
+Scoped executor (`withTenant`) over shared `drizzle(pool)`
+            |                      \
+            v                       v
+     business data           catalog/platform data
+     (RLS, tenant_id)        (platform executor — no tenant context)
 ```
 
 Cross-cutting services (DI-provided, module-consumed):
@@ -97,16 +106,32 @@ Cross-cutting services (DI-provided, module-consumed):
 ## 4. Tenancy Mechanics
 
 - **Resolution**: request → tenant identity (SaaS subdomain / configured
-  mapping / explicit tenant context) → `Tenant` row → tenant-DB connection.
-  Never from browser-supplied IDs (`00` §3).
-- **Client registry**: Drizzle `pg.Pool` per tenant DB, created at
-  resolution, cached, pooled, LRU-evictable; pool ceilings + PgBouncer
-  planning for SaaS (`14`).
-- **Migrations**: catalog once; tenant schema fans out via the migration
-  runner (`03` §11, `14` §3) — expand-contract only.
-- **Provisioning**: template-DB clone + drift migrations (`03` §11).
-- Isolation failure mode narrows to *this* resolution path — it is the most
-  audited, most tested code in the system (`08`).
+  mapping / explicit tenant context) → `Tenant` row → `tenant_id` context.
+  Never from browser-supplied IDs (`00` §3); no DB routing by default —
+  one shared pool serves every tenant.
+- **Two executor paths** (`adr/0007`): repositories receive only a
+  tenant-scoped executor — `withTenant(tenantId, fn)` opens a transaction
+  and issues `SET LOCAL app.current_tenant_id` (or `set_config(..., true)`)
+  inside it. Catalog/platform data uses a separate **platform executor**
+  that sets no tenant context — a tenant-scoped executor must never touch
+  catalog tables (a policy on any platform table would silently zero its
+  rows). The raw pool is never exported to application buckets. Executor
+  homes are structural (AGENTS.md): `withTenant()` is constructed/exported
+  by `shared/`; the platform executor is constructed in `catalog/` from
+  `db-catalog` and never re-exported through `shared/` — business code has
+  no import path to it or to a DB driver (lint-enforced driver denylist).
+- **RLS enforcement** (`03` §11): every tenant-scoped table carries
+  `ENABLE` + `FORCE ROW LEVEL SECURITY`; the runtime app role is
+  `NOSUPERUSER NOBYPASSRLS` and is never the migration/owner role.
+- **Pool**: one shared pool per deployment — sizing per `14`; no
+  per-tenant pools to govern.
+- **Migrations**: catalog + business schemas migrate once per deployment
+  on a single shared schema (`03` §11, `14` §3) — expand-contract only;
+  instance-wide blast radius.
+- **Provisioning**: `INSERT tenants` + tenant-scoped seed + retryable
+  external side effects (`03` §11) — never creates databases.
+- Isolation failure mode narrows to *this* resolution + executor path —
+  it is the most audited, most tested code in the system (`08`).
 
 ## 5. Backend Modules
 
@@ -126,8 +151,8 @@ installed modules when entitled; the interface lives in `packages/sdk`
 Platform primitive (`00` D4), Phase-1–adjacent, not a bolt-on:
 
 - Reads: SaaS → catalog `Entitlement`; self-hosted → signed license token.
-- Writes a cached feature snapshot into tenant `TenantSetting` — request-time
-  checks never touch catalog.
+- Writes a cached feature snapshot into the tenant-scoped `TenantSetting`
+  row in the business DB — request-time checks never touch catalog.
 - Consumed by: premium module registration, feature guards, usage-limit
   checks, push-relay authorization, mobile app license (D5).
 
@@ -156,8 +181,8 @@ Phase-0 utilities, not per-module improvisation:
 - Tenant-scoped config cache (definitions are hot reads) with
   invalidation-on-write.
 - Capability/entitlement snapshots cached per `TenantSetting`.
-- Cache keys always tenant-prefixed even though DBs are separate — defense
-  in depth against shared-cache leaks.
+- Cache keys always tenant-prefixed — all tenants share one schema and one
+  cache, so key-space isolation is mandatory, not hygiene.
 
 ## 10. API Conventions
 

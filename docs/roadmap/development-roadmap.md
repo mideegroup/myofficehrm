@@ -48,7 +48,7 @@ myofficehrm/
 │   │   └── src/
 │   │       ├── catalog/        catalog-DB modules only
 │   │       ├── shared/         infra + module registry/loader
-│   │       ├── platform/       tenant-DB platform services (workflows)
+│   │       ├── platform/       business-DB platform services (workflows)
 │   │       ├── studio/         configuration layer
 │   │       ├── hrm/            employees, org, leave, attendance, documents
 │   │       ├── payroll/        engine + statutory pack loader
@@ -61,8 +61,9 @@ myofficehrm/
 │   │                           THE premium seam — versioned like spec 13
 │   ├── contracts/              OpenAPI spec + generated client/types (13)
 │   ├── types/                  domain primitives + TZ/locale/money (02 §8)
-│   ├── db/catalog/             catalog schema + client
-│   ├── db/tenant/              tenant schema + client + migration runner
+│   ├── db/catalog/             catalog schema + platform executor
+│   ├── db/business/            business schema (tenant-scoped, RLS) +
+│   │                           scoped executor + migration runner
 │   ├── theme/                  colourmap.json + colours.ts + scheme-css
 │   │                           plugin + base tokens CSS (extracted)
 │   ├── ui/                     Radix+Tailwind primitives (components/ui)
@@ -72,8 +73,10 @@ myofficehrm/
                                 import rules), tsconfig bases
 ```
 
-Boundary rules are normative (root `AGENTS.md`): `catalog/` never imports
-the tenant client; domain modules never import each other's internals;
+Boundary rules are normative (root `AGENTS.md`): `catalog/` uses only the
+catalog DB via the platform executor; domain buckets reach business data
+only through the `withTenant()` scoped executor from `shared/` and never
+see the raw pool; domain modules never import each other's internals;
 `bff/` is controllers + DTO mapping only; `studio/` stores declarative
 JSON only; cross-domain reads via contracts/events — enforced by
 `tooling/` boundary lint from day one, not by convention.
@@ -110,7 +113,7 @@ absent from that assumption and are restored here — both are V1 scope.
 | # | Phase (spec 09) | Delivers | Version bucket | Owner assumption |
 |---|---|---|---|---|
 | 0 | Gating + foundation | repo + monorepo, skeletons, F10 spike → `adr/0003`, CI+SBOM, Docker, TZ/money, theme extraction, provisional-decision re-confirmation | — | part of "1 Platform foundation" |
-| 1 | Identity, tenancy & entitlement | catalog schema, tenant identity schema, per-tenant auth + sessions, tenant resolution + client registry, provisioning job, migration runner productized, entitlement snapshot → TenantSetting, hash-chained audit | V1 | rest of "1" · + `modules/employee-core.md` authored in tail |
+| 1 | Identity, tenancy & entitlement | catalog schema, business identity schema (tenant-scoped rows), per-tenant auth + sessions, tenant resolution → `tenant_id` context + `withTenant()` scoped executor + platform executor, RLS posture (policies/`FORCE`/roles/CI coverage — `adr/0007`), provisioning job (INSERT + seed), single-DB migration apply productized, entitlement snapshot → TenantSetting, hash-chained audit | V1 | rest of "1" · + `modules/employee-core.md` authored in tail |
 | 2 | Employee Core | employee + lifecycle + compensation/bank/tax records, org structure (entities/depts/positions/grades/locations/cost-centers/schedules/calendars), documents + AV pipeline, CSV import, field-group permissions live | V1 | "2 Employee Core" + most of "3 Workforce/Org" |
 | 3 | Leave | leave types/policies/accruals/balances/requests/adjustments, holidays, ESS self-service, **minimal WorkflowInstance/Task approval core** | V1 | "4 Leave" |
 | 4 | Config & UI engine | custom fields/values (resolves `CustomFieldValue` shape), form builder, layouts/theme presets (resolves D-th-4), component registry, schemaVersion handling | V1 | — (was missing) |
@@ -168,6 +171,14 @@ they never re-decide). Task cards continue to use spec `09` §11 template.
 ---
 
 ## 4. ORM Recommendation (F10)
+
+> **Dated spike record** — this section is preserved as the record of the
+> Phase-0 gate and its measurements. It remains **valid ORM evidence**
+> under the revised tenancy model (`adr/0007`, 2026-11-23): `drizzle(pool)`
+> + transaction-scoped `SET LOCAL` is the canonical pattern. Its
+> DB-per-tenant framing (pool-per-tenant, `Tenant.schemaVersion` fan-out)
+> is dated context — the current data-access and migration rules live in
+> §5/§6 below and `03` §11.
 
 **Recommendation: lead with Drizzle for both catalog and tenant schemas;
 the Phase-0 spike validates or vetoes.** The spike is the gate — this is
@@ -227,46 +238,61 @@ changelog entry, not a rewrite.
 ## 5. Data-Access Architecture (standard — applies regardless of ORM)
 
 - Repositories only in service layer — no ORM calls in controllers
-  (`03` §11). Repositories receive the resolved tenant client via DI
-  (Nest request-scoped providers) — never resolve tenancy themselves.
-- Every repository method asserts `tenantId` on writes (F14) even though
-  the DB is the boundary — defense in depth + uniform event payloads.
+  (`03` §11). Repositories receive only a **tenant-scoped executor** via DI
+  (Nest request-scoped providers) — `withTenant(tenantId, fn)` sets
+  `SET LOCAL app.current_tenant_id` inside the transaction; they never
+  resolve tenancy themselves and never see the raw pool.
+- Catalog/platform data uses the separate **platform executor** — no
+  tenant context, never `withTenant()`, never the business package
+  (`adr/0007`).
+- Every tenant-scoped row carries `tenant_id` (F14) — the RLS predicate
+  column and the isolation key, not a convention filter.
 - Cross-module reads via module interfaces/events (`05` §4) — a
   repository MUST NOT select from another domain's tables.
-- Transactions scoped to one DB; cross-DB flows orchestrated with
-  reconciliation (`03` §11) — invite = User-in-tenant + stub-in-catalog.
+- Transactions scoped to one executor; cross-domain flows (invite =
+  tenant-scoped User + stub-in-catalog) orchestrated with reconciliation
+  (`03` §11) — background jobs carry `tenant_id` and re-establish context.
 - Envelope encryption at the repository boundary for field-group columns
-  (`03` §9) via `KMSProvider` — never in DTOs, never in logs/audit.
+  (`03` §9) via `KMSProvider` — per-tenant DEKs; never in DTOs, never in
+  logs/audit.
 
 ## 6. Migration Runner — outline (Phase 0 design, Phase 1 productize)
 
-- **Sources:** catalog migrates once per deployment; tenant migrations
-  are a numbered directory of expand-contract SQL/TS steps
-  (`03` §11, `14` §3).
-- **Runner (in `packages/db/tenant`):** reads `Tenant.schemaVersion`,
-  applies pending steps per tenant DB, records per-tenant
-  success/failure — resumable by construction; sequential catch-up (no
-  version skipping); pause-after-N-failures for SaaS blast-radius
-  control (`14` §3).
-- **Provisioning path:** `CREATE DATABASE … WITH TEMPLATE` from a
-  pre-migrated template DB + drift migrations — template DB doubles as
-  the test fixture source (`08` §2).
+- **Sources:** catalog and business schemas each migrate once per
+  deployment on the shared schema (`adr/0007` — no fan-out, no per-tenant
+  `schemaVersion`); migrations are a numbered directory of
+  expand-contract SQL/TS steps (`03` §11, `14` §3).
+- **Runner (in `packages/db/business`):** applies pending steps to the
+  single business schema (and the catalog schema — same machinery),
+  records success/failure, resumable by construction; sequential
+  catch-up for dormant self-hosted instances (no version skipping).
+  Runs under the migration/owner role — never the runtime app role.
+- **Provisioning path:** `INSERT tenants` + tenant-scoped seed +
+  retryable external side effects — never `CREATE DATABASE`, never a
+  template clone. Seed fixtures double as the test fixture source
+  (`08` §2).
 - **Compatibility harness (CI):** version-N code against version-N−1
-  tenant schema — the fan-out window is tested, not assumed (`08` §3).
-- **Rule:** tenant migrations MUST be expand-contract; a breaking tenant
-  migration is a defect (`14` §3). Destructive steps ship a release
-  later, never in the same migration.
+  business schema — the rolling-deploy window on the shared schema is
+  tested, not assumed (`08` §3).
+- **RLS gate (CI):** schema-policy coverage test (`pg_class.relrowsecurity`,
+  `relforcerowsecurity`, `pg_policies`) — a new tenant-scoped table
+  without a policy fails the build (`adr/0007`).
+- **Rule:** business-schema migrations MUST be expand-contract; a breaking
+  business-schema migration is a defect (`14` §3 — instance-wide blast
+  radius). Destructive steps ship a release later, never in the same
+  migration.
 
 ## 7. CI/CD (Phase 0, per `08` §8 + `10` §9 + `14` §7)
 
-Pipeline: install → typecheck → lint → unit → integration (multi-DB
-fixtures via template clone) → contract tests (BFF compat, migration
-N/N−1, config schemaVersion, capability degradation) → build →
+Pipeline: install → typecheck → lint → unit → integration (shared-schema
+fixtures seeding ≥2 tenants; RLS isolation + schema-policy coverage per
+`08` §4) → contract tests (BFF compat, migration N/N−1, config
+schemaVersion, capability degradation) → build →
 security/dependency review + **SBOM** → signed artifacts → multi-arch
 images (`linux/amd64,linux/arm64`).
 
 CD: self-hosted = versioned compose bundle + upgrade command; SaaS/dedicated
-= image deploy + migration-runner orchestration (`14` §3 canary→fan-out).
+= image deploy + single-DB expand-contract migration apply (`14` §3).
 
 ## 8. Immediate Next
 
