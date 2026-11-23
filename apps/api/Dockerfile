@@ -34,7 +34,7 @@ RUN pnpm --filter @myofficehrm/api deploy --prod /prod/api
 # it) and Node refuses to strip types inside node_modules — point the
 # deployed copies at the built dist. Packaging seam contained to this
 # image; a proper exports condition is a Phase-1 decision.
-RUN node -e "const fs=require('node:fs');for (const name of ['contracts','types','db-catalog','db-business']) {const p=`/prod/api/node_modules/@myofficehrm/${name}/package.json`,j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));}"
+RUN node -e "const fs=require('node:fs');for (const name of ['contracts','types','db-catalog','db-business']) {const p='/prod/api/node_modules/@myofficehrm/'+name+'/package.json',j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));}"
 
 FROM node:22-alpine AS runtime
 ENV NODE_ENV=production
