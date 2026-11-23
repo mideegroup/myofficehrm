@@ -8,6 +8,33 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P0-T10 TZ/locale/money foundation** (2026-11-23). `packages/types`
+  becomes real — `Money` as `bigint` minor units + branded ISO-4217
+  `CurrencyCode`, the pair inseparable by construction (spec `03` §10);
+  minor-unit exceptions table (0/3/4-exponent lists + MGA/MRU non-decimal
+  specials modelled at exponent 2 with a documented 1/5-subunit
+  deviation); `add`/`sub`/`negate`/`compare`/`equals`/`isZero`/`zero`
+  with `CurrencyMismatchError` on cross-currency (conversion is a `15`
+  §1 domain decision); `fromMajor`/`toMajorString`; `rescaleMinorUnits`
+  exposing `half-up`/`half-even`/`truncate` — the per-component rounding
+  primitive `15` §1 requires. Owner-timezone business dates (`03` §10):
+  branded `LocalDate`/`LocalTime`/`TimeZone`, `localDateTimeToInstant`
+  and `businessDateToInstantRange` (half-open `[start, end)`) via
+  zero-dependency `Intl` parts-extraction — ambiguous fall-back
+  wallclocks resolve to the earliest instant, spring-forward gaps and
+  skipped dates (Apia 2011-12-30) roll forward to the first valid
+  instant; `instantToLocalDate`/`todayIn`/`addLocalDays`; Temporal is
+  documented as the migration target once stable in Node. Compile-time
+  branded ids (`Brand<Name>` + 18 `new*Id()` UUID v4 factories) — value
+  validation stays a schema-layer concern. i18n scaffold (`02` §8):
+  `formatDate` with mandatory owner `timeZone`, `formatLocalDate`,
+  `formatNumber`, `formatCurrency` (exact decimal-string operand —
+  honours the minor-unit table, no float), `createTranslator` over a
+  dictionary map (`{{param}}` interpolation + `Intl.PluralRules`
+  categories), `directionOf` on CLDR RTL script/language sets. Vitest
+  wired (`catalog:` devDep, `test: vitest run`) — first tests in
+  `packages/*`; tsconfig split (typecheck-only vs `tsconfig.build.json`)
+  so colocated `*.test.ts` never emit to `dist`.
 - **P0-T9 docker-compose dev + self-host shape** (2026-11-23). Root
   `docker-compose.yml` — the canonical self-host install per spec `14`
   §1 (one compose file + Postgres; no Redis/S3/optional deps) — builds
