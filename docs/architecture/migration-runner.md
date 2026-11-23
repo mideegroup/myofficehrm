@@ -2,7 +2,7 @@
 
 <!--
 status: explainer
-version: 0.2
+version: 0.3
 owner: product owner
 class: explainer — how the migration mechanism works (spec 10 §2);
        normative rules live in spec 03 §11 / 14 §3, cited throughout
@@ -10,18 +10,22 @@ depends-on: 03 (schema sets + RLS rules), adr/0007 (placement + role
             conditions), 14 §3 (shared-schema migration ops), 08 §3
             (compat testing), roadmap §6
 last-updated: 2026-11-23
-prototype: tooling/migration-spike/ (P0-T7 — Phase-0 proof, not the
-           productized runner, which lands in packages/db/business at
-           Phase 1)
+prototype: tooling/migration-spike/ (P0-T7 — the dated Phase-0 proof,
+           kept runnable)
+productized: packages/db/business (P1-T1 — runner + migrations/ +
+             compat/ + the schema-policy coverage + RLS isolation
+             checks; `pnpm -F @myofficehrm/db-business migrate …`)
 -->
 
 The runner applies numbered expand-contract migration steps to the
 `catalog` and `business` schema sets inside **one physical PostgreSQL
 database**, once per deployment. There is no fan-out and no per-tenant
 `Tenant.schemaVersion` — under `adr/0007` there is one shared business
-schema at one coordinated version (`03` §11, `14` §3). This doc records
-the decisions the Phase-0 prototype (`tooling/migration-spike/`) proves
-out; Phase 1 productizes the same machinery into `packages/db/business`.
+schema at one coordinated version (`03` §11, `14` §3). The Phase-0
+prototype (`tooling/migration-spike/`) proved the model; P1-T1
+productized it into `packages/db/business` — the runner, the first real
+migration set (catalog + business identity), and the asserted checks
+now ship there.
 
 ## Decisions (summary)
 
@@ -135,9 +139,12 @@ mid-migration.
 
 Non-transactional exceptions exist and are documented constraints:
 `CREATE INDEX CONCURRENTLY` cannot run inside a transaction, so index
-steps that need it are authored as their own migration flagged
-non-transactional in the productized runner (Phase 1); the spike's
-fixture set stays transactional throughout.
+steps that need it are authored as their own migration carrying a
+`-- migrate: non-transactional` header directive (implemented in the
+productized runner's scanner — `packages/db/business/src/migrate/
+migrations.ts`). A non-transactional step cannot roll back: on failure
+the run records `failed` and aborts as usual, but effects may be
+partial — such steps MUST be authored idempotent (`… IF NOT EXISTS`).
 
 ## 5. Concurrency — `pg_advisory_lock`
 
@@ -249,8 +256,9 @@ NULL-safe but **non-sargable** — casting the column defeats
 per-row cast at table scale. Production predicate with identical
 fail-closed semantics (unset GUC → `NULL` → no rows):
 `tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid`.
-Phase 1 ships the sargable form; the cast form is kept in the fixture
-for readability only.
+The productized runner ships the sargable form (P1-T1 — every
+`business.*` policy); the cast form is kept in the spike fixture for
+readability only.
 
 ## 9. Provisioning — decided shape
 
@@ -300,7 +308,7 @@ decided now so the design doesn't foreclose them:
   not cascade into business data (tenant-row deletion is lifecycle
   bookkeeping; business-row removal is the scoped-delete path above).
 
-## 11. What the prototype proves vs defers
+## 11. What the prototype proved vs what is now productized
 
 Proven (`tooling/migration-spike/` — output recorded in its README):
 apply-ordering + resume, advisory-lock serialization shape, per-migration
@@ -308,9 +316,24 @@ rollback on failure and on kill, ledger failure history, the RLS-posture
 coverage check failing on a rogue table, per-role RLS visibility, one-tx
 provisioning idempotency, and the N/N−1 replay shape.
 
-Deferred to Phase 1 deliberately (P0-T7 non-goals): the productized
-runner in `packages/db/business` (migration-file format may gain `.ts`
-steps), the `withTenant()` executor itself, canary/rolling-deploy
-orchestration (`14` §3 ops is a Phase-7 concern), non-transactional step
-handling (`CREATE INDEX CONCURRENTLY`), and the nightly `pg_policies`
-drift audit (`adr/0007` cond 5, `14` §6).
+Productized (P1-T1, `packages/db/business/`): the runner itself
+(`src/migrate/` — same apply/ledger/lock model plus the
+non-transactional step directive), bootstrap incl. the ledger-ACL fix
+and role-attribute healing + URL-derived role passwords, the first real
+migration set (`migrations/0001–0021`: catalog `tenants …
+platform_settings`, business `users … password_policies` — the §3
+identity foundation), the schema-policy coverage check as hard
+assertions driven by `migrations/policy-coverage.json` (the reviewed
+allowlist config), the RLS isolation check (self-seeding `chk-`
+fixtures; adds a WITH-CHECK write-rejection assertion), the N/N−1
+`compat/` replay, and the `migrate` CLI + one-shot compose service +
+CI `integration` job — all under the SARGABLE policy predicate
+(`tenant_id = nullif(current_setting('app.current_tenant_id', true),
+'')::uuid`; §8's fixture note). The spike stays runnable as the dated
+proof; it is no longer the CI path.
+
+Still deferred (later Phase-1+ cards): the `withTenant()` executor
+itself and the production-pool isolation tests, tenant resolution,
+the provisioning service + concurrency, canary/rolling-deploy
+orchestration (`14` §3 ops is a Phase-7 concern), and the nightly
+`pg_policies` drift audit (`adr/0007` cond 5, `14` §6).

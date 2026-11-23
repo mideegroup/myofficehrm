@@ -4,11 +4,10 @@
 # dev-container/hot-reload images. Baseline deps are Postgres only: no
 # Redis (in-process queue), no S3 (local-disk StorageProvider).
 #
-# Phase-0 scope (P0-T9): serves the api + web skeletons against a fresh
-# database. Bootstrap (roles/schemas/ledger — docs/architecture/
-# migration-runner.md D3), migrations, and first-tenant provisioning are
-# Phase-1 seams that ride this exact file; nothing below changes when
-# they land.
+# Phase-1 scope (P1-T1): the one-shot `migrate` service bootstraps roles/
+# schemas/ledger and applies the full migration set on first boot, so
+# `docker compose up` reaches a migrated schema before the api starts.
+# First-tenant provisioning is a later Phase-1 card.
 
 name: myofficehrm
 
@@ -41,6 +40,29 @@ services:
       - "127.0.0.1:5432:5432"
     restart: unless-stopped
 
+  # One-shot bootstrap + migrate — roles/schemas/ledger (infra step,
+  # migration-runner.md D3) then the full pending migration set, run as
+  # the dedicated roles. `restart: "no"`: it runs once and exits; the
+  # api waits on service_completed_successfully so the schema it serves
+  # is always migrated. MIGRATION_* envs live ONLY here — never in the
+  # api env (adr/0007 cond 3). The URLs carry the role passwords, which
+  # bootstrap derives and applies (scram auth needs them).
+  migrate:
+    build:
+      context: .
+      dockerfile: packages/db/business/Dockerfile
+    environment:
+      MIGRATION_ADMIN_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+      MIGRATION_DATABASE_URL: postgresql://app_migration:${APP_MIGRATION_DB_PASSWORD:-app_migration}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+      BUSINESS_DATABASE_URL: postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["sh", "-c"]
+    command:
+      - "node dist/migrate/cli.js bootstrap && node dist/migrate/cli.js apply"
+    restart: "no"
+
   api:
     build:
       context: .
@@ -50,16 +72,18 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-log}
       # Canon (adr/0007, migration-runner.md D1/D3): ONE physical
       # database `myofficehrm` holding the `catalog` + `business`
-      # schemas — both URLs point at it. The host is the compose service
-      # DNS name `postgres`, NOT localhost — the localhost URLs in
-      # .env.example are for host-run dev (api process outside the
-      # compose network). Phase-1 bootstrap swaps the `postgres`
-      # superuser here for the app_runtime role.
-      CATALOG_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-myofficehrm}
-      BUSINESS_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+      # schemas — both URLs point at it and connect as app_runtime
+      # (NOSUPERUSER NOBYPASSRLS — created + passworded by the migrate
+      # service above). The host is the compose service DNS name
+      # `postgres`, NOT localhost — the localhost URLs in .env.example
+      # are for host-run dev (api process outside the compose network).
+      CATALOG_DATABASE_URL: postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+      BUSINESS_DATABASE_URL: postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       # API_PORT is the HOST publish port only — the container always
       # listens on 3000 (the app has no port env; same host-side

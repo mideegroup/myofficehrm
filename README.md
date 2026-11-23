@@ -43,20 +43,20 @@ Then:
   left side of `web.ports`, e.g. `"8080:80"`)
 - **api** — http://localhost:3000 (`/health` returns the canon envelope)
 - **postgres** — `127.0.0.1:5432`, loopback-only — host-run dev tooling
-  (`pnpm dev` api, `psql`) reaches it there; in-compose, the api uses
-  the `postgres` service DNS name. (The migration spike defaults to its
-  own `:55434` scratch instance — its `SPIKE_*_URL`s don't point at this
-  postgres, which is unbootstrapped anyway; Phase 1 wires it.)
+  (`pnpm dev` api, `psql`, the `pnpm -F @myofficehrm/db-business migrate`
+  CLI) reaches it there; in-compose, services use the `postgres` service
+  DNS name. (The Phase-0 migration spike defaults to its own `:55434`
+  scratch instance — it stays runnable as the dated proof, not the
+  install path.)
 
-**Phase-0 state, honestly:** `docker compose up` today serves the api +
-web skeletons against a fresh, empty `myofficehrm` database — no
-`catalog`/`business` schemas, no `app_migration`/`app_runtime` roles, no
-tenants yet. Phase 1 runs bootstrap (roles/schemas/ledger —
-`docs/architecture/migration-runner.md` D3), the productized migration
-runner, and first-tenant provisioning against this exact compose file;
-nothing here changes when that lands. `VITE_API_URL` is baked into the
-web image at build time — a remote-api deployment rebuilds the image
-with it set until Phase-1 runtime config lands.
+**State, honestly:** `docker compose up` brings up postgres, runs the
+one-shot `migrate` service (bootstrap — roles/`catalog`+`business`
+schemas/ledger, `docs/architecture/migration-runner.md` D3 — then the
+full migration apply), then serves the api + web skeletons over the
+migrated schema. The api is still a `/health` skeleton — tenant
+provisioning, executors and auth are later Phase-1 cards.
+`VITE_API_URL` is baked into the web image at build time — a remote-api
+deployment rebuilds the image with it set until runtime config lands.
 
 Contributors: see `CONTRIBUTING.md` and `docs/spec/10` §7.
 

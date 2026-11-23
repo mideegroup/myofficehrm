@@ -2,7 +2,7 @@
   "name": "@myofficehrm/db-business",
   "version": "0.0.0",
   "private": true,
-  "description": "Shared business DB schema (tenant-scoped rows, PostgreSQL RLS) + withTenant() scoped executor + single-DB migration runner (spec 03 §11, ADR 0007). ORM = Drizzle (F10 → ADR 0003).",
+  "description": "Business schema (tenant-scoped rows under PostgreSQL RLS, spec 03 §3) — Drizzle table set + the productized single-DB migration runner owning the one coordinated `catalog`+`business` migration sequence (spec 03 §11, ADR 0007, docs/architecture/migration-runner.md).",
   "type": "module",
   "exports": {
     ".": {
@@ -12,17 +12,27 @@
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "migrations",
+    "compat"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "echo \"no tests yet — runner wired in P0-T4\""
+    "test": "vitest run",
+    "migrate": "tsx src/migrate/cli.ts"
+  },
+  "dependencies": {
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1"
   },
   "devDependencies": {
     "@myofficehrm/tsconfig": "workspace:*",
     "@types/node": "catalog:",
-    "typescript": "catalog:"
+    "@types/pg": "^8.15.6",
+    "tsx": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

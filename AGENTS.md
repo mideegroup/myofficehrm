@@ -34,9 +34,9 @@ packages/
 │                   plugin (spec 17)
 ├── ui/             Radix+Tailwind primitives on theme tokens (17 §4)
 ├── studio-schemas/ declarative config-layer schemas
-├── db/{catalog,business}/  placeholder — Phase-1 home of the
-│                           Drizzle schemas + productized migration
-│                           runner
+├── db/{catalog,business}/  Drizzle schema sets + the productized
+│                           migration runner (db/business: migrate CLI,
+│                           migrations/, compat/ — P1-T1)
 └── packs/lk/       statutory packs — Phase-7 placeholder
 
 tooling/
@@ -142,7 +142,14 @@ proves every denied edge fires and every allowed edge stays silent
   pass.
 - **Runtime:** `cp .env.example .env` → `docker compose up --build` —
   api on `:3000` (`/health` returns the canon envelope), web on `:80`,
-  postgres loopback-only on `127.0.0.1:5432`.
+  postgres loopback-only on `127.0.0.1:5432`. The one-shot `migrate`
+  service bootstraps + migrates the schema before the api starts.
+- **Migration runner (`packages/db/business`):**
+  `pnpm -F @myofficehrm/db-business migrate <bootstrap|apply|status|
+  coverage|isolation|compat>` — env-only connection strings
+  (`MIGRATION_ADMIN_URL`, `MIGRATION_DATABASE_URL`,
+  `BUSINESS_DATABASE_URL`; never exported to the api env — adr/0007
+  cond 3).
 - **Spikes (`tooling/`):** `migration-spike` (single-DB runner proof) and
   `orm-spike` (ORM decision evidence — `adr/0003`) are Phase-0 prototypes;
   product code never imports them. Run them with

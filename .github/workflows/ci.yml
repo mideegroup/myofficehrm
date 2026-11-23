@@ -86,26 +86,27 @@ jobs:
       - run: pnpm test
       - run: pnpm build
 
-  # P0-T7 migration-spike as the first integration fixture — proves the
-  # runner end-to-end against a real Postgres: bootstrap (roles/schemas/
-  # ledger) → apply → provision → RLS coverage + per-role isolation →
-  # N/N−1 compat replay.
+  # P1-T1 productized migration runner — the same proof shape the spike
+  # established, now run against the real package: bootstrap (roles/
+  # schemas/ledger + ACL assertions) → apply → coverage → isolation
+  # assertions → N/N−1 compat replay. tooling/migration-spike stays
+  # runnable as the dated Phase-0 proof; it is no longer the CI path.
   integration:
-    name: integration (migration-spike)
+    name: integration (migration-runner)
     needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
       postgres:
-        # postgres:18 — matches the recorded migration-spike run.
         image: postgres:18
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
           # trust auth mirrors the recorded run's `initdb --auth=trust`
-          # scratch cluster — bootstrap creates app_migration/app_runtime
-          # WITHOUT passwords, so scram/md5 host auth would reject them.
+          # scratch cluster — the URLs carry no passwords, so bootstrap
+          # leaves app_migration/app_runtime passwordless (scram/md5
+          # host auth would otherwise reject them).
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
@@ -115,11 +116,11 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      # loadDotenv() in tooling/migration-spike/src/config.ts defers to
-      # real env vars — these are the only configuration the spike gets.
-      SPIKE_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      SPIKE_MIGRATION_URL: postgresql://app_migration@localhost:5432/postgres
-      SPIKE_RUNTIME_URL: postgresql://app_runtime@localhost:5432/postgres
+      # Env-only connection strings (adr/0007 cond 3) — the only
+      # configuration the runner takes.
+      MIGRATION_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      MIGRATION_DATABASE_URL: postgresql://app_migration@localhost:5432/postgres
+      BUSINESS_DATABASE_URL: postgresql://app_runtime@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v4
         with:
@@ -130,17 +131,15 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: migration-spike fixture (bootstrap → apply → provision → coverage → rls → compat)
+      - name: migration runner (bootstrap → apply → coverage → isolation → compat)
         run: |
-          pnpm --filter @myofficehrm/migration-spike spike bootstrap
-          pnpm --filter @myofficehrm/migration-spike spike apply
-          pnpm --filter @myofficehrm/migration-spike spike provision ci-tenant "CI Tenant"
-          # the rls proof needs ≥2 tenants — isolation between tenants is
-          # what it demonstrates; one tenant would prove nothing
-          pnpm --filter @myofficehrm/migration-spike spike provision ci-tenant-2 "CI Tenant 2"
-          pnpm --filter @myofficehrm/migration-spike spike coverage
-          pnpm --filter @myofficehrm/migration-spike spike rls
-          pnpm --filter @myofficehrm/migration-spike spike compat
+          pnpm --filter @myofficehrm/db-business migrate bootstrap
+          pnpm --filter @myofficehrm/db-business migrate apply
+          pnpm --filter @myofficehrm/db-business migrate coverage
+          pnpm --filter @myofficehrm/db-business migrate isolation
+          pnpm --filter @myofficehrm/db-business migrate compat
+      - name: db-business test suite (scanner unit + DB-gated assertions)
+        run: pnpm --filter @myofficehrm/db-business test
 
   # Self-activating placeholder — no package ships a `test:contract`
   # script yet, so the --if-present run is a no-op success today and
