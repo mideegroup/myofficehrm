@@ -1,0 +1,16 @@
+{
+  "$comment": "adr/0007 cond 4 / spec 03 §11 — schema-policy coverage config, reviewed alongside the migration set. catalogTables: the enumerated platform-global list — a catalog table missing from it fails the check; every listed table is asserted RLS-/FORCE-/policy-free. businessRlsExemptions: business-schema tables legitimately platform-global (the spec expects none at V1) — an exemption is a visible, reviewable change, never a silent absence. Each entry needs a reason.",
+  "catalogTables": [
+    "schema_migrations",
+    "tenants",
+    "identity_stubs",
+    "platform_users",
+    "platform_sessions",
+    "entitlements",
+    "usage_records",
+    "provisioning_jobs",
+    "platform_audit_logs",
+    "platform_settings"
+  ],
+  "businessRlsExemptions": []
+}

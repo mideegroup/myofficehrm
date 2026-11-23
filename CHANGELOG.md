@@ -8,6 +8,47 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T1 migration runner productized + Phase-1 schema foundation**
+  (2026-11-23). The P0-T7 spike is ported into `packages/db/business`
+  (never imported — ported): the apply engine (one contiguous
+  `NNNN_<catalog|business>_<name>.sql` sequence, sha256 immutability
+  gate, session-scoped `pg_advisory_lock`, per-migration transaction
+  with `failed`-attempt ledger rows and resume semantics, a
+  `-- migrate: non-transactional` header directive for future
+  `CREATE INDEX CONCURRENTLY` steps), bootstrap (roles/schemas/ledger
+  created before the default-privileges net + `REVOKE` heal, role
+  `NOSUPERUSER NOBYPASSRLS` healing + assertions, owner-only-ledger ACL
+  assertion, role passwords derived from the URL credentials), and the
+  `migrate` CLI (`pnpm -F @myofficehrm/db-business migrate
+  <bootstrap|apply|status|coverage|isolation|compat|reset>`) driven by
+  env-only URLs (`MIGRATION_ADMIN_URL`/`MIGRATION_DATABASE_URL`/
+  `BUSINESS_DATABASE_URL` — never wired into the api env, adr/0007
+  cond 3). First real migration set (`migrations/0001–0021`): catalog
+  `tenants`, `identity_stubs`, `platform_users`, `platform_sessions`,
+  `entitlements`, `usage_records`, `provisioning_jobs`,
+  `platform_audit_logs` (hash-chained shape per 03 §8),
+  `platform_settings`; business identity `users` (full §3 field list +
+  `deleted_at` per 03 §10), `password_history`, `user_tokens`, `roles`,
+  `permissions`, `role_permissions`, `user_roles` (nullable scope
+  columns), `sessions`, `mfa_recovery_codes`, `api_keys`,
+  `authentication_events`, `password_policies` — every business table
+  with `PRIMARY KEY (tenant_id, id)`, composite `(tenant_id, …)` FKs
+  `ON DELETE CASCADE`, `ENABLE`+`FORCE` RLS and a `FOR ALL TO PUBLIC`
+  policy using the SARGABLE `tenant_id = nullif(current_setting(
+  'app.current_tenant_id', true), '')::uuid` predicate, plus explicit
+  `app_runtime` DML grants. Checks productized as asserted tests +
+  CLI: coverage (policy command/roles/expression structure + catalog
+  enumeration + RLS-free assertion, exemptions via
+  `migrations/policy-coverage.json`), isolation (self-seeding `chk-`
+  fixtures through `app_runtime`; per-tenant sets, WITH-CHECK write
+  rejection, unset-GUC zero, owner-under-FORCE zero, admin-sees-all),
+  N/N−1 `compat/` replay. Drizzle `pg-core` table sets mirroring the
+  SQL in `packages/db/{catalog,business}` (`drizzle-orm` + `pg` in the
+  db packages only). One-shot `migrate` compose service (+ its
+  Dockerfile) so `docker compose up` reaches a migrated schema; CI
+  `integration` job now runs the productized runner — the spike stays
+  runnable as the dated proof. No Phase-1 backlog file exists yet —
+  this card's evidence lives here pending the owner creating one.
 - **P0-T13 Phase-0 review remediation** (2026-11-23). Independent cloud
   review of `development@ea8b389`
   (`docs/reviews/2026-11-23-phase-0-review.md` — verdict "block Phase-0

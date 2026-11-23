@@ -13,6 +13,10 @@ packages/*
 !packages/contracts
 !packages/theme
 !packages/ui
+# P1-T1: the migration-runner image copies packages/db/business — the
+# `packages/db` parent must be re-included first (a child path can't be
+# resurrected while its parent is excluded).
+!packages/db
 tooling/*
 !tooling/tsconfig
 
