@@ -260,7 +260,7 @@ export const sessions = business.table(
     }).onDelete("cascade"),
     check(
       "sessions_revoked_reason_check",
-      sql`${t.revokedReason} IS NULL OR ${t.revokedReason} IN ('user-signout', 'admin-revoke', 'reuse-detected', 'expired')`,
+      sql`${t.revokedReason} IS NULL OR ${t.revokedReason} IN ('user-signout', 'admin-revoke', 'reuse-detected', 'expired', 'credential-change')`,
     ),
     index("sessions_tenant_user_idx").on(t.tenantId, t.userId),
   ],

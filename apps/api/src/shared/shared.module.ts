@@ -1,7 +1,11 @@
 import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
-import { APP_FILTER, APP_INTERCEPTOR } from "@nestjs/core";
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 
+import { AuthGuard } from "./auth/auth.guard.js";
+import { AuthRepository } from "./auth/auth.repository.js";
+import { AuthTokenService } from "./auth/auth.tokens.js";
+import { CsrfGuard } from "./auth/csrf.guard.js";
 import { validateEnv } from "./config/env.schema.js";
 import { RuntimePoolLifecycle } from "./db/runtime-pool-lifecycle.js";
 import { tenantExecutorProvider } from "./db/tenant-executor.js";
@@ -18,6 +22,13 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
  * health endpoint; plus the Phase-1 tenancy seams: the shared runtime
  * pool registry, the `TENANT_EXECUTOR` (`withTenant()`) business data
  * path, and request-scoped tenant context/resolution (P1-T2, adr/0004).
+ *
+ * P1-T4 adds the shared auth substrate: `AuthTokenService` (token
+ * mechanics, adr/0006), `AuthRepository` (the business-DB identity
+ * seam — `platform/` services can't reach `db-business` directly), and
+ * two global guards. Guard order is registration order: `CsrfGuard`
+ * runs first (cookie-bound request check) and `AuthGuard` second —
+ * fail-closed: every route requires a session unless `@Public()`.
  * Imports nothing from other src buckets (AGENTS.md).
  */
 @Module({
@@ -33,10 +44,18 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
   providers: [
     { provide: APP_INTERCEPTOR, useClass: RequestIdInterceptor },
     { provide: APP_FILTER, useClass: CanonExceptionFilter },
+    CsrfGuard,
+    AuthGuard,
+    // useExisting: the pipeline and DI share ONE instance — the same
+    // guard object the spec can pull by class (no shadow duplicate).
+    { provide: APP_GUARD, useExisting: CsrfGuard },
+    { provide: APP_GUARD, useExisting: AuthGuard },
     tenantExecutorProvider,
     RuntimePoolLifecycle,
     TenantContext,
     TenantProbeRepository,
+    AuthTokenService,
+    AuthRepository,
   ],
   // TenantResolver is deliberately NOT provided/exported here: its
   // TENANT_DIRECTORY dependency is catalog/-provided, so CatalogModule
@@ -45,6 +64,8 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     tenantExecutorProvider.provide,
     TenantContext,
     TenantProbeRepository,
+    AuthTokenService,
+    AuthRepository,
   ],
 })
 export class SharedModule {}

@@ -8,6 +8,40 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T4 per-tenant auth + session rotation** (2026-11-24) — the
+  `07` §1/§2 + `adr/0002`-as-amended model becomes code on the T1
+  identity schema, behind the T2 pipeline: resolution → `TenantContext`
+  → a fail-closed global `AuthGuard` (`@Public()` opts out;
+  `claims.tid` must equal the resolved tenant before RLS even sees the
+  query; live user/session/permissions load through `withTenant()` so a
+  revoked session kills access tokens next request). Credentials are
+  argon2id (RFC 9106 first-recommended params, dummy-verify keeps the
+  unknown-user path constant-time) under the tenant's `PasswordPolicy`
+  — complexity, expiry, history, lockout — with constant-shape
+  `INVALID_CREDENTIALS` failures (no enumeration oracle) and
+  `AuthenticationEvent` telemetry on every post-resolution attempt.
+  Sessions: opaque `<sessionId>.<secret>` refresh credentials, sha256
+  at rest, 30-day expiry, strict rotation-on-use — replaying a
+  rotated-out token revokes the family (`reuse-detected`); access JWTs
+  are HS256 (`sub`/`sid`/`tid`, 15 min) with an ephemeral-key dev
+  fallback. Web gets httpOnly `mohr_refresh` + `mohr_csrf` cookies
+  (HMAC-derived `X-CSRF-Token` guard); BFF/mobile get the OIDC-shaped
+  bearer pair. `UserToken` flows (invite/reset/verify — sha256 at
+  rest, single-use, per-type TTL) sit behind a `Mailer` port (noop
+  until delivery lands). MFA seam: RFC 6238 TOTP over AES-256-GCM-
+  encrypted secrets + single-use recovery codes. RBAC: `@RequiresPermissions(
+  "resource:action")` on the real guard, permissions loaded per request.
+  Fixed-window auth rate limiting (`RATE_LIMITED` + `Retry-After`,
+  `route × req.ip` keyed — socket address; XFF honored only under a
+  configured `TRUST_PROXY`).
+  Migration `0022` widens `sessions.revoked_reason` for
+  `credential-change` revocation (spec `03` §3 reconciled → v0.6).
+  ADR 0006 consumes its reserved slot (token formats, HS256 signing,
+  argon2id, TOTP-secret encryption); `adr/README` + `00` §6 indexed.
+  `/tenancy/context` now requires a session. DB-gated suite
+  (`auth-flows.integration.spec.ts`, 16 tests) proves login,
+  rotation, reuse-family-revoke, lockout/expiry/history, deny matrix,
+  cross-tenant `tid`+RLS denial, token flows, MFA, and hash-at-rest.
 - **P1-T2 tenant resolution + executor layer** (2026-11-24) — the
   structural asymmetry (AGENTS.md, `adr/0007` conds 6–8) becomes code.
   `TenantResolutionMiddleware` + `TenantResolver`

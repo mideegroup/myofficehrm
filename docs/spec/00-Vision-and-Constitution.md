@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5.1
+version: 0.5.2
 owner: product owner
 last-updated: 2026-11-24
 -->
@@ -151,7 +151,7 @@ must resolve by deadline.
 | F5 | ESS/BFF contract | frozen | open, versioned, generic-capable public spec | `13` |
 | F6 | Tenancy model | decided | Shared business DB + PostgreSQL RLS + mandatory `tenant_id` on every tenant-scoped row; catalog/platform tables platform-global; deployment-level isolation tiers; supersedes DB-per-tenant — a revision, not a revert (`adr/0007`) | `02`,`03`,`14`,`adr/0007`,`adr/0004` |
 | F7 | Identity placement | decided | User credentials/MFA as tenant-scoped rows in the shared business DB; catalog holds IdentityStub (email→tenant, rebuildable, non-authoritative) + PlatformUser (operators) | `02`,`03`,`07` |
-| F8 | Sessions | decided | Session/RefreshToken as tenant-scoped rows in the business DB; hashed at rest, expiry+rotation, device/IP metadata; deferrable catalog-side reference index | `03`,`07` |
+| F8 | Sessions | decided | Session/RefreshToken as tenant-scoped rows in the business DB; hashed at rest, expiry+rotation, device/IP metadata; deferrable catalog-side reference index | `03`,`07`,`adr/0006` |
 | F9 | Backend framework | decided | NestJS (modules/guards/interceptors map to architecture invariants) | `02` |
 | F10 | ORM | decided | Drizzle — `drizzle(pool)` + transaction-scoped `SET LOCAL` executor; measured Phase-0 spike (`adr/0003`, 2026-11-23) — valid ORM evidence under the revised tenancy model (`adr/0007`) | `03`,`adr/0003` |
 | F11 | Frontend stack | decided | React + TypeScript + Vite | `02` |
@@ -165,7 +165,7 @@ must resolve by deadline.
 | D4 | Entitlement mechanism | decided | signed license tokens + offline signature validation; phone-home optional + disabled by default — self-hosted/air-gapped fully supported; 30d grace; SaaS = catalog-managed entitlement records | `02`,`12` |
 | D5 | Mobile monetization | decided | bundled in hosted tiers; paid entitlement for self-hosted — same binary all topologies | `12`,`16` |
 | D6 | Pricing model | decided | per-employee everywhere — hosted PEPM; self-hosted annual per-employee on gated entitlements (mobile app first); dedicated = PEPM floor + infra. Numbers deferred to pre-launch | `12` |
-| D7 | Web auth model | decided | httpOnly cookie + CSRF (web); OIDC-shaped token flow (mobile/BFF) | `07`,`13` |
+| D7 | Web auth model | decided | httpOnly cookie + CSRF (web); OIDC-shaped token flow (mobile/BFF) | `07`,`13`,`adr/0006` |
 | D8 | Self-hosted push | provisional | vendor-operated push relay (instances register → relay → FCM/APNs) | `16` |
 | D9 | Repo structure | decided | pnpm + Turborepo monorepo; shared types via generated OpenAPI client | `02` |
 | D10 | Launch jurisdictions | decided | Sri Lanka = statutory pack #1 (free, V1.5): APIT, EPF 8%/12%, ETF 3%, gratuity as F&F input. Australia = pack #2 (first premium, V2): PAYG, Super Guarantee, STP, NES floors — validates the pack interface | `15` |

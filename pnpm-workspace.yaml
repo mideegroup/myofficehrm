@@ -26,6 +26,10 @@ catalog:
   vitest: ^5.1.1
 
 allowBuilds:
+  # argon2 (P1-T4) — native binding; ships in-tarball prebuilds for
+  # linux-x64/arm64 glibc+musl, win32, darwin (node-gyp-build resolves
+  # at require-time); the approved script covers source-build fallback.
+  argon2: true
   esbuild: true
   # ORM-spike only (tooling/orm-spike) — Prisma 7 CLI/codegen needs its
   # engine binaries at generate/migrate time. Product packages have no
