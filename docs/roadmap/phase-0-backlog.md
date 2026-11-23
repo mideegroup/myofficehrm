@@ -200,6 +200,13 @@ posture per `adr/0007`).
 correctly; design doc lands `docs/architecture/multi-tenancy.md`
 migration section (or its own doc).
 
+**Evidence (2026-11-23):** design doc `docs/architecture/migration-runner.md`
+(own doc — multi-tenancy.md stays Phase-1); prototype
+`tooling/migration-spike/` — README records the live run: bootstrap →
+staged apply → graceful-failure + failed-ledger-row → resume →
+kill-mid-tx → converge → coverage pass + rogue-table fail → per-role RLS
+isolation → one-tx idempotent provisioning → N/N−1 replay.
+
 **Non-goals:** productionizing RLS executors (Phase 1), SaaS
 canary/rolling-deploy orchestration (Phase 7 ops).
 

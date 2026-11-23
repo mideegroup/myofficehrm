@@ -1,0 +1,24 @@
+{
+  "name": "@myofficehrm/migration-spike",
+  "version": "0.0.0",
+  "private": true,
+  "description": "P0-T7 migration-runner prototype — single shared-DB expand-contract runner for catalog+business schemas under app_migration/app_runtime role separation (roadmap §6, spec 03 §11, ADR 0007). Scratch harness; never imported by product code.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"no unit tests — proof harness; run: pnpm spike\"",
+    "spike": "tsx src/spike.ts"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/pg": "^8.15.6",
+    "tsx": "catalog:",
+    "typescript": "catalog:"
+  }
+}

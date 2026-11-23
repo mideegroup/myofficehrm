@@ -13,6 +13,9 @@ tooling/orm-spike/.scratch/
 tooling/orm-spike/results/
 tooling/orm-spike/src/generated/
 
+# Migration-spike scratch artifacts
+tooling/migration-spike/.scratch/
+
 # docs stay editorial — .editorconfig guards the basics
 docs/
 **/*.md
