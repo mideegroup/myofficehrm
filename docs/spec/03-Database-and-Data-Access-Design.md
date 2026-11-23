@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-23
@@ -106,8 +106,14 @@ only, no credentials.
 id
 normalizedEmail         -- unique per (normalizedEmail, tenant_id)
 tenant_id
+userId                  -- nullable; last-known business-schema User id
 createdAt
 ```
+
+`userId` is a **value reference only — no cross-domain FK** (§12 rule): it
+exists for reconciliation precision (find stub rows by user, not just
+email). Uniqueness stays `(normalizedEmail, tenant_id)`, never `userId`;
+the rebuild path is unchanged.
 
 ### PlatformUser / PlatformSession
 Vendor operator accounts — never tenant users. Separate auth domain with its
@@ -169,16 +175,65 @@ Key/value platform configuration.
 ```text
 id
 tenant_id
-email                   -- unique per tenant
+email                   -- display form; uniqueness is on normalizedEmail
+normalizedEmail         -- unique per (tenant_id, normalizedEmail)
+emailVerifiedAt         -- null until verified
 passwordHash
 displayName
 status                  -- invited | active | disabled
+failedLoginAttempts     -- reset on success / lockout expiry
+lockedUntil             -- null while unlocked
+lastPasswordChangeAt
 mfaEnabled
 totpSecret              -- encrypted at rest
 lastLoginAt
 createdAt
 updatedAt
 ```
+
+`failedLoginAttempts`/`lockedUntil` implement
+`PasswordPolicy.lockoutAttempts`/`lockoutDurationMinutes`, and
+`lastPasswordChangeAt` implements `expiryDays` (`07` §1 — the policy knobs
+existed but the state columns to enforce them did not). `status=invited`
+is backed by `UserToken` below.
+
+### PasswordHistory
+Implements `PasswordPolicy.historyCount` (follow-on gap): the outgoing
+hash is appended on password change or reset; the last N hashes are
+checked on reuse.
+
+```text
+id
+tenant_id
+userId
+passwordHash
+createdAt
+```
+
+### UserToken
+Invitation, password-reset and email-verification tokens share one shape —
+implemented as a single entity:
+
+```text
+id
+tenant_id
+userId?                 -- an invite may precede the User row
+email?                  -- invite targeting
+employeeId?             -- invite targeting
+type                    -- invite | passwordReset | emailVerify
+tokenHash               -- hashed at rest; raw token never stored
+expiresAt
+usedAt                  -- null until used
+invitedBy?              -- invite only
+acceptedAt?             -- invite only
+status                  -- pending | used | revoked | expired
+createdAt
+```
+
+Merged deliberately — the three shapes are identical: one table, one RLS
+policy, one migration set. Per-type audit columns were considered and
+rejected as unneeded at V1. `User.status=invited` now has its backing
+store.
 
 ### Role / Permission / RolePermission / UserRole
 ```text
@@ -206,10 +261,26 @@ createdAt
 lastUsedAt
 expiresAt
 revokedAt               -- null while active
+revokedReason?          -- user-signout | admin-revoke | reuse-detected | expired
 ```
 
-Session lifecycle: expiry + rotation on use; revocation sets `revokedAt`.
-Admin "active sessions" views and security-event audit read this table (`07`).
+Session lifecycle: expiry + rotation on use; revocation sets `revokedAt` +
+`revokedReason`. Admin "active sessions" views and security-event audit read
+this table (`07`). `deviceInfo` is kept — a rename to `deviceName` was
+considered and rejected; the field may carry richer structure than a name.
+
+### MfaRecoveryCode
+`07` §1 requires MFA for privileged roles — without recovery codes the
+only path back in is platform lockout.
+
+```text
+id
+tenant_id
+userId
+codeHash                -- hashed at rest; raw code never stored
+usedAt                  -- null until consumed
+createdAt
+```
 
 ### ApiKey
 ```text
@@ -223,6 +294,26 @@ lastUsedAt
 createdBy
 createdAt
 ```
+
+### AuthenticationEvent
+Login auditing (`07` §1): auth attempts land here, success or failure.
+
+```text
+id
+tenant_id
+userId                  -- nullable: failures may not resolve to a user
+eventType               -- login | logout | mfa-challenge | token-refresh | ...
+success
+failureReason
+ip
+userAgent
+createdAt
+```
+
+Deliberately separate from `AuditLog` (§8, org domain): auth telemetry has
+a different volume/retention profile and feeds security-activity views —
+org audit is not the sink for it. Rows are written post-resolution —
+pre-tenant-resolution auth failures are platform-side telemetry.
 
 ### PasswordPolicy
 Tenant-level policy enforced by the auth module (`07` §1) — org-configurable,
@@ -250,7 +341,11 @@ updatedAt
 id
 tenant_id
 name
-registrationNumber
+code                    -- short org code; unique (tenant_id, code)
+businessRegistrationNumber
+taxNumber               -- distinct from registration no.; payroll needs
+                        -- the tax identifier
+logoFileObjectId        -- → FileObject (§8); payslip/letterhead branding
 country
 currencyCode
 timezone
@@ -259,6 +354,12 @@ active
 createdAt
 updatedAt
 ```
+
+`code` is the human-facing lookup key — `unique (tenant_id, code)` per §11
+(tenant-scoped uniques include `tenant_id`), enforced on the **normalized**
+form (uppercased + trimmed — `'hq'` and `'HQ'` are the same code).
+Normalization is a generated column or an app-layer rule — decided at
+schema authoring; the constraint itself is normative.
 
 ### Department / Position / Grade / CostCenter / Location
 ```text
@@ -304,7 +405,7 @@ Holiday:         id, tenant_id, calendarId, date, name, type
 ```text
 id
 tenant_id
-employeeNumber
+employeeNumber          -- denormalized current number (see Employment)
 userId                  -- nullable FK → User (login optional; F7)
 legalEntityId
 firstName
@@ -346,9 +447,13 @@ id
 tenant_id
 employeeId
 legalEntityId
+employeeNumber          -- unique per (tenant_id, employeeNumber)
 employmentType
+employmentBasis
 startDate
 endDate
+probationEndDate
+confirmationDate
 status
 jobTitle
 departmentId
@@ -360,6 +465,13 @@ managerId
 createdAt
 updatedAt
 ```
+
+`employeeNumber` lives per employment period (rehire = new number, same
+person); `unique (tenant_id, employeeNumber)` on Employment — number reuse
+for a *different* person is not supported. `Employee.employeeNumber` stays
+as the denormalized current number, updated on employment change (list/grid
+reads don't join). `LifecycleEvent` still logs probation/confirmation
+transitions — the dates here are queryable denormalized state.
 
 ### LifecycleEvent
 Transition log complementing Employment history — probation, confirmation,
@@ -376,6 +488,28 @@ reason
 actorId
 createdAt
 ```
+
+### Termination
+Per-employment (not per-employee) — drives payroll final settlement and
+offboarding.
+
+```text
+id
+tenant_id
+employmentId
+terminationDate
+lastWorkingDate
+reasonCode
+reason
+noticePeriodDays?
+actorId                 -- who performed the termination
+workflowInstanceId?     -- approval-workflow routing lands here later
+                        -- without migration (LeaveRequest pattern)
+createdAt
+```
+
+Termination holds the structured record; `LifecycleEvent` still logs the
+transition event — not redundant, different jobs.
 
 ### CompensationRecord  (field-group: `compensation` — restricted + encrypted)
 ```text
@@ -614,6 +748,28 @@ category                -- approval | leave | security | announcement | ...
 channel                 -- inapp | email | push
 enabled
 ```
+
+### NotificationTemplate
+Tenant-editable notification copy per channel and locale — `locale` is
+mandatory: i18n is a foundation (`02` §8).
+
+```text
+id
+tenant_id
+key                     -- e.g. leave.approved, invite.sent
+channel                 -- inapp | email | push
+locale
+subject?                -- email only
+body
+active
+createdAt
+updatedAt
+```
+
+Unique per `(tenant_id, key, channel, locale)`. Placed here (a runtime
+table) rather than `studio/` definitions — templates are tenant-edited data
+with per-channel rendering, not declarative UI config. Flag for Phase-4
+review if studio wants to own it.
 
 ### ScheduledJob
 ```text

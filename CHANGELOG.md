@@ -46,3 +46,22 @@ versioning follows SemVer once tagged releases begin.
   DB-per-tenant framing is dated context. Recorded capability
   regression: per-tenant ops are scoped row export/delete/crypto-shred,
   not drop-database.
+- **Spec 03 entity amendments → v0.5** (`docs/spec/03`, 2026-11-23) —
+  gap-fixes against `07` §1 auth requirements. Identity & access: `User`
+  gains `normalizedEmail` (the `(tenant_id, normalizedEmail)` uniqueness
+  key — `email` is display form), `emailVerifiedAt`, lockout state
+  (`failedLoginAttempts`/`lockedUntil`) and `lastPasswordChangeAt`;
+  invite/reset/email-verify tokens merge into one `UserToken` table
+  (`status=invited` gains its backing store; per-type audit columns
+  rejected at V1); new `PasswordHistory` (enforces
+  `PasswordPolicy.historyCount`), `MfaRecoveryCode`, `AuthenticationEvent`
+  (login auditing — separate from org `AuditLog`); `Session` gains
+  `revokedReason`. Catalog: `IdentityStub.userId` value reference (no
+  cross-domain FK). Org: `LegalEntity.code`/`taxNumber`/
+  `logoFileObjectId`; `registrationNumber` → `businessRegistrationNumber`.
+  People: `Employment.employeeNumber` (per-period, tenant-unique),
+  `employmentBasis`, `probationEndDate`, `confirmationDate`; new
+  `Termination` (structured record — `LifecycleEvent` keeps the event).
+  Platform: new `NotificationTemplate` (tenant-edited,
+  `(tenant_id, key, channel, locale)`-unique; studio ownership flagged
+  for Phase-4 review). `07` §1 names the delivering entities → v0.4.
