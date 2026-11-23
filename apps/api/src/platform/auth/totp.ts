@@ -218,7 +218,12 @@ export function pickRecoveryChars(
   while (chars.length < length) {
     for (const b of pool) {
       if (chars.length < length && b < RECOVERY_REJECT_FROM) {
-        chars.push(RECOVERY_ALPHABET[b % RECOVERY_ALPHABET.length]);
+        chars.push(
+          // charAt: in-range by construction (b % 31 < 31) and returns
+          // `string` — noUncheckedIndexedAccess makes `s[i]` possibly
+          // undefined.
+          RECOVERY_ALPHABET.charAt(b % RECOVERY_ALPHABET.length),
+        );
       }
     }
     if (chars.length < length) pool = more();
