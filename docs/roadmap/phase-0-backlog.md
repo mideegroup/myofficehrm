@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.6
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 09 (phase definition), roadmap/development-roadmap,
@@ -415,6 +415,33 @@ exists post-extraction); `docs/spec/modules/README.md` index live;
 `docs/README.md` index + changelog current; `docs/adr/README.md`
 index maintained.
 
+**Evidence (2026-11-23):** `docs/architecture/theming.md` written — the
+explainer `architecture/README.md` reserved at Phase 0: token pipeline
+(`colourmap.json` → `colours.ts` typed accessor → `scheme-css` Vite
+plugin → `virtual:schemes.css` → `index.css` role aliases + `@theme
+inline` map + base layer), scheme model (15 named schemes; 5-step scale
++ shared-ladder neutral ramp; `dk` inversion; state = step, never
+opacity), runtime API (`applyScheme`/`resetScheme`/`currentScheme`/
+`initScheme`; app-side mode key seam), consumers (`apps/web` ordered
+imports + pre-paint inline script, `apps/storybook` scheme+mode toolbar
+globals, `packages/ui` primitives, `colourmap.json` subpath for
+non-DOM surfaces), tooling (`validate-theme.mjs` structure + AA gate;
+`generate-theme-tokens.mjs` → generated `theme-tokens.md`). Every
+referenced path/package/script verified against the tree. **Web e2e
+harness lookahead card added** — `08` §6 scenario list is the backlog;
+runner choice + CI wiring deferred to Phase-1 decisions; lands once a
+real surface exists. **Index drift:** `spec/modules/README.md` schedule
+≡ roadmap §3 — no drift; `adr/README.md` index ≡ files on disk
+(0001/0002/0003/0007 present, 0004–0006 reserved) — no drift;
+`architecture/README.md` synced (two stale rows: `theming.md` planned →
+written, `theme-tokens.md` "becomes generated" → generated);
+`docs/README.md` tree now names the architecture docs + changelog row.
+**Stale-identifier sweep:** `db/tenant`, `TENANT_DATABASE_URL`, `ee/`,
+`DB-per-tenant`, `Prisma` — all remaining hits are decision-log /
+changelog / dated-review / ADR-record context (plus `ee/er` and `free/`
+false positives); nothing to repair. All docs reachable from an index.
+**This card closes Phase 0.**
+
 ---
 
 ## Phase-1 lookahead (not Phase 0 — listed so sequencing is visible)
@@ -430,6 +457,13 @@ single-DB migration runner productized · entitlement snapshot →
 TenantSetting · hash-chained audit · `Money` wire/DB serialization —
 `bigint` minor units don't `JSON.stringify`; the contract shape (minor-
 unit string vs major decimal) and the `03` §10 column type get decided
-ONCE here (`13` canon), not improvised per surface ·
+ONCE here (`13` canon), not improvised per surface · web e2e harness —
+spec `08` §6's scenario list is the backlog (login, employee CRUD + CSV
+import, custom field/form config, theme preset, leave submit → approve →
+balance, permission restrictions, entitlement gating on premium routes);
+runner choice (Playwright is the working assumption — decide at
+implementation) and CI wiring (`integration` stage, compose bring-up) are
+Phase-1 decisions; lands once a real surface exists (login + one flow),
+not before ·
 **`docs/spec/modules/employee-core.md` authored in the Phase-1 tail** so
 Phase 2 opens with a normative spec.

@@ -8,6 +8,34 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P0-T12 docs + spec hygiene — Phase 0 closed** (2026-11-23).
+  `docs/architecture/theming.md` written — the explainer the
+  architecture index reserved at Phase 0: the token pipeline
+  (`colourmap.json` single source → `colours.ts` typed accessor →
+  `scheme-css` Vite plugin → `virtual:schemes.css` → `index.css` role
+  aliases + `@theme inline` map + base layer), the scheme model as
+  built (15 named schemes; 5-step accent scale + shared-ladder neutral
+  ramp per lt/dk; `dk` inversion keeps step = role; state = adjacent
+  step or dedicated token, never opacity; `-foreground` pairs emitted
+  AA-by-construction), the `applyScheme`/`resetScheme`/`currentScheme`/
+  `initScheme` runtime API and the app-side `localStorage["mode"]`
+  seam, consumers (`apps/web` ordered imports + inline pre-paint
+  script; `apps/storybook` scheme + mode toolbar globals;
+  `packages/ui` primitives; the `colourmap.json` subpath export
+  serving non-DOM surfaces per `17` §7), and the tooling
+  (`validate-theme.mjs` structure + WCAG AA gate wired as the package
+  `test`; `generate-theme-tokens.mjs` emitting the generated
+  `theme-tokens.md` reference). Phase-1 lookahead gains the **web e2e
+  harness** card — spec `08` §6's scenario list is the backlog; runner
+  choice + CI wiring are Phase-1 decisions; lands once a real surface
+  exists. Index sync: `architecture/README.md` table corrected
+  (`theming.md` written, `theme-tokens.md` generated,
+  `migration-runner.md` written — its "planned" framing was stale);
+  `docs/README.md` tree + changelog row; `spec/modules/README.md` and
+  `adr/README.md` verified drift-free. Stale-identifier sweep
+  (`db/tenant`, `TENANT_DATABASE_URL`, `ee/`, `DB-per-tenant`,
+  `Prisma`) found no doc-level residue outside decision-log,
+  changelog, dated-review and ADR-record context.
 - **P0-T11 AGENTS.md sync + boundary-lint coverage** (2026-11-23).
   `AGENTS.md` layout rewritten to the real tree (apps `api`/`web`/
   `storybook`, all packages incl. `theme`/`ui`/`db`/`packs`
