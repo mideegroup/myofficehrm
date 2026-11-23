@@ -2,18 +2,20 @@
 
 <!--
 status: explainer
-version: 0.1
+version: 0.2
 owner: product owner
 class: explainer — how the tenancy mechanism works in code (spec 10 §2);
        normative rules live in spec 02 §4 / 03 §11 / adr/0007, cited
        throughout
 depends-on: adr/0007 (placement + conditions), adr/0004 (this design),
-            02 §4 (tenancy mechanics), 03 §11 (executor paths),
-            13 §5 (error envelope)
+            adr/0006 (auth token/secret mechanics), 02 §4 (tenancy
+            mechanics), 03 §11 (executor paths), 13 §5 (error envelope)
 last-updated: 2026-11-24
 landed: P1-T2 — apps/api/src/shared/{db,tenancy}/,
         apps/api/src/catalog/, packages/db/{catalog,business}/src/
-        {executor,queries}.ts
+        {executor,queries}.ts;
+        P1-T4 — the global auth guard + AuthRepository consume the
+        context (§9)
 -->
 
 P1-T2 turned the structural boundary rules into the request pipeline:
@@ -145,3 +147,23 @@ queries (package helpers vs shared/ re-exports) is Phase-2 design —
   (checkout → `SET LOCAL` → commit → re-checkout sees a clean
   `current_setting`). Same env-gate pattern as the migration-runner
   checks — no parallel fixture path.
+
+## 9. Auth rides the context (P1-T4)
+
+Authentication is the first real consumer of the pipeline: the global
+`AuthGuard` (`shared/auth/auth.guard.ts`, `APP_GUARD` fail-closed —
+`@Public()` opts out) runs **inside** `TenantContext.run()`, after
+resolution and before the handler. Every protected request verifies
+the access JWT, then asserts `claims.tid === context.tenantId` — a
+token minted for tenant A is worthless against tenant B even before
+RLS would see it — and loads the live user/session/permission set
+through `withTenant()` (`AuthRepository`), so a revoked session kills
+outstanding access tokens on the next request. `AuthenticationEvent`
+rows record the outcome in the same tenant scope — telemetry can
+never cross the boundary either.
+
+The public auth endpoints (`/auth/login`, `/auth/refresh`, the
+`UserToken` flows) are resolved-but-unauthenticated: the middleware
+still resolves the tenant first — credentials, policies, sessions, and
+events are tenant-scoped business rows — the guard just skips identity
+verification for those routes.

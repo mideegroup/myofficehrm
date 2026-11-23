@@ -1,0 +1,293 @@
+import { Inject, Injectable } from "@nestjs/common";
+
+import type { UserRow, UserTokenRow } from "../../shared/auth/rows.js";
+
+import { AuthRepository } from "../../shared/auth/auth.repository.js";
+import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
+import {
+  invalidCredentials,
+  invalidUserToken,
+  passwordPolicyViolation,
+  userExists,
+} from "../../shared/auth/errors.js";
+import {
+  checkComplexity,
+  normalizeEmail,
+  toPolicyView,
+} from "../../shared/auth/password-policy.js";
+import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import { AuthService, type RequestMeta } from "./auth.service.js";
+import { CredentialsService } from "./credentials.service.js";
+import { AUTH_MAILER, type AuthMailer } from "./mailer.js";
+import { SessionService } from "./session.service.js";
+
+/**
+ * `UserToken` flows (spec `03` §3 — one shape for invite /
+ * password-reset / email-verify): raw token is a 32-byte random value,
+ * `sha256` at rest, `expiresAt` enforced, single-use status transitions
+ * `pending → used | revoked | expired`.
+ *
+ * Delivery is out of scope — the raw token exits through the
+ * `AUTH_MAILER` port (`NoopAuthMailer` today); flows never know how the
+ * link is delivered.
+ *
+ * Token type semantics:
+ * - `invite` — `email`-addressed (User may not exist yet); consume
+ *   creates the `active` user + sets the password. Re-issue to a known
+ *   `userId` revokes older pending invites.
+ * - `passwordReset` — bound to the user; consume sets a new password
+ *   through the same policy path as change, and revokes ALL sessions
+ *   (`credential-change`) since the reset presumes the credential was
+ *   compromised.
+ * - `emailVerify` — bound to the user; consume stamps
+ *   `emailVerifiedAt`. Request is idempotent-shaped: re-request
+ *   revokes the previous pending token.
+ *
+ * `requestPasswordReset` returns ok for unknown emails — the response is
+ * never an enumeration oracle (`07` §1); the difference is only the
+ * absent `AuthenticationEvent`/`UserToken` row.
+ */
+const INVITE_TTL_HOURS = 72;
+const RESET_TTL_MINUTES = 30;
+const VERIFY_TTL_HOURS = 24;
+
+@Injectable()
+export class UserTokenService {
+  constructor(
+    @Inject(AuthRepository)
+    private readonly repository: AuthRepository,
+    @Inject(AuthTokenService)
+    private readonly tokens: AuthTokenService,
+    @Inject(CredentialsService)
+    private readonly credentials: CredentialsService,
+    @Inject(AuthService)
+    private readonly auth: AuthService,
+    @Inject(SessionService)
+    private readonly sessions: SessionService,
+    @Inject(AUTH_MAILER)
+    private readonly mailer: AuthMailer,
+  ) {}
+
+  // ── Issue (authenticated: invite + verify-request; public: reset-request) ──
+
+  /** Admin invites `email` — requires a permission-guarded caller. */
+  async invite(
+    inviter: AuthPrincipal,
+    input: { email: string; displayName: string },
+    meta: RequestMeta,
+  ): Promise<void> {
+    const normalized = normalizeEmail(input.email);
+    const existing =
+      await this.repository.findUserByNormalizedEmail(normalized);
+    if (existing !== undefined) throw userExists();
+
+    const raw = this.tokens.mintOpaqueToken();
+    await this.repository.createUserToken({
+      email: normalized,
+      type: "invite",
+      tokenHash: this.tokens.hashToken(raw),
+      expiresAt: this.hoursFromNow(INVITE_TTL_HOURS),
+      invitedBy: inviter.userId,
+    });
+    await this.mailer.sendAuthToken({
+      to: normalized,
+      type: "invite",
+      token: raw,
+      displayName: input.displayName,
+    });
+    await this.repository.recordAuthEvent({
+      eventType: "invite",
+      success: true,
+      meta,
+      userId: inviter.userId,
+    });
+  }
+
+  /** `POST /auth/password-reset/request` — public, oracle-free. */
+  async requestPasswordReset(email: string, meta: RequestMeta): Promise<void> {
+    const user = await this.repository.findUserByNormalizedEmail(
+      normalizeEmail(email),
+    );
+    if (user === undefined) return; // same response — no enumeration
+    await this.issueForUser(user, "passwordReset", RESET_TTL_MINUTES / 60);
+    await this.repository.recordAuthEvent({
+      eventType: "password-reset-request",
+      success: true,
+      meta,
+      userId: user.id,
+    });
+  }
+
+  /** Authenticated user re-requests a verification token. */
+  async requestEmailVerify(
+    principal: AuthPrincipal,
+    meta: RequestMeta,
+  ): Promise<void> {
+    const user = await this.repository.findUserById(principal.userId);
+    if (user === undefined) throw invalidCredentials();
+    await this.issueForUser(user, "emailVerify", VERIFY_TTL_HOURS);
+    await this.repository.recordAuthEvent({
+      eventType: "email-verify-request",
+      success: true,
+      meta,
+      userId: user.id,
+    });
+  }
+
+  private async issueForUser(
+    user: UserRow,
+    type: "passwordReset" | "emailVerify",
+    ttlHours: number,
+  ): Promise<void> {
+    // Re-issue semantics: older pending tokens of the type die first.
+    await this.repository.revokePendingUserTokens(user.id, type, new Date());
+    const raw = this.tokens.mintOpaqueToken();
+    await this.repository.createUserToken({
+      userId: user.id,
+      type,
+      tokenHash: this.tokens.hashToken(raw),
+      expiresAt: this.hoursFromNow(ttlHours),
+    });
+    await this.mailer.sendAuthToken({
+      to: user.email,
+      type,
+      token: raw,
+      userId: user.id,
+    });
+  }
+
+  // ── Consume (public — the token itself is the credential) ───────────
+
+  /**
+   * Consume an invite: the token creates the user row (`active`,
+   * `emailVerified` — the invite reached the inbox) with the chosen
+   * password through the policy path.
+   */
+  async acceptInvite(
+    input: { token: string; password: string; displayName: string },
+    meta: RequestMeta,
+  ): Promise<void> {
+    const token = await this.requireValid(input.token, "invite");
+    const email = token.email;
+    if (email === undefined || email === null) throw invalidUserToken();
+    const existing = await this.repository.findUserByNormalizedEmail(email);
+    if (existing !== undefined) {
+      await this.consume(token, new Date());
+      throw userExists();
+    }
+
+    const policy = toPolicyView(await this.repository.getPasswordPolicy());
+    // A fresh user has no history rows; complexity is the enforceable
+    // half — `assertPasswordAllowed` needs a row, so evaluate directly.
+    const violations = checkComplexity(input.password, policy);
+    if (violations.length > 0) throw passwordPolicyViolation(violations);
+
+    const now = new Date();
+    const passwordHash = await this.credentials.hashPassword(input.password);
+    const user = await this.repository.createUser({
+      email,
+      normalizedEmail: email,
+      passwordHash,
+      displayName: input.displayName,
+      status: "active",
+      emailVerifiedAt: now,
+    });
+    await this.consume(token, now, user.id);
+    await this.repository.recordAuthEvent({
+      eventType: "invite-accept",
+      success: true,
+      meta,
+      userId: user.id,
+    });
+  }
+
+  /** Consume a reset token — new password via the policy path. */
+  async resetPassword(
+    input: { token: string; newPassword: string },
+    meta: RequestMeta,
+  ): Promise<void> {
+    const token = await this.requireValid(input.token, "passwordReset");
+    const userId = token.userId;
+    if (userId === null) throw invalidUserToken();
+    const user = await this.repository.findUserById(userId);
+    if (user === undefined || user.status !== "active") {
+      throw invalidUserToken();
+    }
+
+    const policy = toPolicyView(await this.repository.getPasswordPolicy());
+    await this.auth.assertPasswordAllowed(user, input.newPassword, policy);
+
+    const now = new Date();
+    const newHash = await this.credentials.hashPassword(input.newPassword);
+    await this.repository.setPassword(user.id, newHash, now);
+    await this.repository.addPasswordHistory(user.id, user.passwordHash);
+    // Compromise semantics: EVERY session dies — the reset flow is the
+    // recovery path precisely when an old session may be hostile.
+    await this.sessions.revokeAllForUser(user.id, "credential-change");
+    await this.consume(token, now, user.id);
+    await this.repository.recordAuthEvent({
+      eventType: "password-reset",
+      success: true,
+      meta,
+      userId: user.id,
+    });
+  }
+
+  /** Consume a verification token — stamps `emailVerifiedAt`. */
+  async verifyEmail(token: string, meta: RequestMeta): Promise<void> {
+    const row = await this.requireValid(token, "emailVerify");
+    const userId = row.userId;
+    if (userId === null) throw invalidUserToken();
+    const now = new Date();
+    await this.repository.setEmailVerified(userId, now);
+    await this.consume(row, now, userId);
+    await this.repository.recordAuthEvent({
+      eventType: "email-verify",
+      success: true,
+      meta,
+      userId,
+    });
+  }
+
+  // ── Shared validation ────────────────────────────────────────────────
+
+  /**
+   * The single-use gate: `pending` + unexpired or the token is dead.
+   * An expired-but-still-pending row is lazily flipped to `expired`
+   * (the `03` §3 status is truthful, not just the check).
+   */
+  private async requireValid(
+    rawToken: string,
+    type: string,
+  ): Promise<UserTokenRow> {
+    const row = await this.repository.findUserTokenByHash(
+      this.tokens.hashToken(rawToken),
+    );
+    if (row === undefined || row.type !== type || row.status !== "pending") {
+      throw invalidUserToken();
+    }
+    if (row.expiresAt.getTime() <= Date.now()) {
+      await this.repository.markUserToken(row.id, { status: "expired" });
+      throw invalidUserToken();
+    }
+    return row;
+  }
+
+  private async consume(
+    token: UserTokenRow,
+    at: Date,
+    acceptedUserId?: string,
+  ): Promise<void> {
+    // Invite rows may pre-date the user — `acceptedAt` records when the
+    // address owner consumed it.
+    await this.repository.markUserToken(token.id, {
+      status: "used",
+      usedAt: at,
+      ...(acceptedUserId === undefined ? {} : { acceptedAt: at }),
+    });
+  }
+
+  private hoursFromNow(hours: number): Date {
+    return new Date(Date.now() + hours * 60 * 60 * 1000);
+  }
+}

@@ -33,6 +33,10 @@ async function bootstrap(): Promise<void> {
   // ConfigModule (SharedModule) already fail-fast validated env at boot.
   const config = app.get<ConfigService<Env, true>>(ConfigService);
   const port = config.get("API_PORT", { infer: true });
+  // `req.ip` only honors X-Forwarded-For when the deployment declares a
+  // trusted proxy — default off so self-host clients can't spoof the
+  // addresses that feed rate-limit keys + AuthenticationEvent rows.
+  app.set("trust proxy", config.get("TRUST_PROXY", { infer: true }));
 
   app.enableShutdownHooks();
   await app.listen(port);

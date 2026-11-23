@@ -20,6 +20,8 @@
     "@nestjs/config": "catalog:",
     "@nestjs/core": "catalog:",
     "@nestjs/platform-express": "catalog:",
+    "argon2": "0.45.2",
+    "jose": "6.2.17",
     "pg": "8.23.1",
     "reflect-metadata": "catalog:",
     "rxjs": "catalog:",

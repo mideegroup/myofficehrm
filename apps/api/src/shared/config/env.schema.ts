@@ -18,6 +18,18 @@ const envSchema = z.object({
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "log", "debug", "verbose"])
     .default("log"),
+  // Express `trust proxy` — when true, `req.ip` derives from
+  // X-Forwarded-For (the deployment sits behind a known reverse
+  // proxy/LB — SaaS). Default false: the canonical self-host install is
+  // a direct connection, where XFF is client-controlled and must NOT
+  // feed rate-limit keys or auth telemetry.
+  TRUST_PROXY: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((v) => v === "true"),
+  ),
   CATALOG_DATABASE_URL: z.url(),
   BUSINESS_DATABASE_URL: z.url(),
   // Self-hosted single-tenant deployment: every request resolves to this
@@ -37,6 +49,45 @@ const envSchema = z.object({
     (v) => (v === "" ? undefined : v),
     z.string().optional(),
   ),
+
+  // ── Auth (P1-T4, adr/0006) ─────────────────────────────────────────
+  // HS256 signing key for access JWTs + MFA challenges + the CSRF HMAC
+  // key. ≥32 bytes when set; when UNSET an ephemeral key is generated
+  // at boot (dev-safe — only outstanding 15-min access tokens die on
+  // restart; refresh sessions are DB-backed).
+  AUTH_TOKEN_SECRET: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(32).optional(),
+  ),
+  // AES-256-GCM key for `totpSecret` at rest — 64-char hex or base64
+  // (32 bytes either way). Unset = the MFA mechanism is unavailable;
+  // auth itself still works (07 §1 mechanism seam, not a boot gate).
+  AUTH_TOTP_ENCRYPTION_KEY: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().optional(),
+  ),
+  // Authenticator-app issuer label for otpauth:// URIs.
+  AUTH_MFA_ISSUER: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().default("myOfficeHRM"),
+  ),
+  // httpOnly auth-cookie flags. Secure follows TLS (off for the
+  // canonical http:// self-host install; SaaS sets it). Domain is the
+  // optional shared-cookie scope for multi-subdomain SaaS deployments.
+  AUTH_COOKIE_SECURE: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((v) => v === "true"),
+  ),
+  AUTH_COOKIE_DOMAIN: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().optional(),
+  ),
+  // Fixed-window auth-endpoint rate limit (route × client-ip).
+  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
+  AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).default(60),
 });
 
 export type Env = z.infer<typeof envSchema>;

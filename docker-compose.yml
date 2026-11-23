@@ -70,6 +70,10 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-log}
+      # Express `trust proxy` — the compose install is direct-connect
+      # (no trusted LB), so false is the only safe default; SaaS-style
+      # reverse-proxy deployments set it true so req.ip honors XFF.
+      TRUST_PROXY: ${TRUST_PROXY:-false}
       # Canon (adr/0007, migration-runner.md D1/D3): ONE physical
       # database `myofficehrm` holding the `catalog` + `business`
       # schemas — both URLs point at it and connect as app_runtime
@@ -85,6 +89,17 @@ services:
       TENANT_FIXED_ID: ${TENANT_FIXED_ID:-}
       TENANT_HOST_MAP: ${TENANT_HOST_MAP:-}
       TENANT_BASE_DOMAIN: ${TENANT_BASE_DOMAIN:-}
+      # Auth (P1-T4, adr/0006) — unset secrets stay ephemeral: the
+      # token-signing key regenerates at boot (dev-safe; DB-backed
+      # refresh sessions survive restarts) and MFA stays unavailable
+      # until AUTH_TOTP_ENCRYPTION_KEY is configured.
+      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET:-}
+      AUTH_TOTP_ENCRYPTION_KEY: ${AUTH_TOTP_ENCRYPTION_KEY:-}
+      AUTH_MFA_ISSUER: ${AUTH_MFA_ISSUER:-myOfficeHRM}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+      AUTH_COOKIE_DOMAIN: ${AUTH_COOKIE_DOMAIN:-}
+      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-10}
+      AUTH_RATE_LIMIT_WINDOW_SECONDS: ${AUTH_RATE_LIMIT_WINDOW_SECONDS:-60}
     depends_on:
       postgres:
         condition: service_healthy

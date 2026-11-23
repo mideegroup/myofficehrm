@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.6
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14), adr/0007 (placement + RLS conditions)
-last-updated: 2026-11-23
+last-updated: 2026-11-24
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -261,7 +261,7 @@ createdAt
 lastUsedAt
 expiresAt
 revokedAt               -- null while active
-revokedReason?          -- user-signout | admin-revoke | reuse-detected | expired
+revokedReason?          -- user-signout | admin-revoke | reuse-detected | expired | credential-change
 ```
 
 Session lifecycle: expiry + rotation on use; revocation sets `revokedAt` +

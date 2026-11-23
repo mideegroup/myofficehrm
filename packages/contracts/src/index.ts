@@ -36,3 +36,5 @@ export interface HealthData {
   service: string;
   status: "ok";
 }
+
+export * from "./auth.js";

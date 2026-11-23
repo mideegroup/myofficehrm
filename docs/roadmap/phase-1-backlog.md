@@ -421,8 +421,69 @@ evaluates tenant policy).
 per `PasswordPolicy`; `AuthenticationEvent` rows recorded; ADR 0006
 accepted + indexed.
 
-**Evidence (on completion):** commit pointer + ADR-0006 link + auth
-flow test names + session-rotation/reuse test output.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-auth`;
+commit pointer + CI run link land at merge):**
+
+ADR — `docs/adr/0006-auth-token-and-secret-mechanics.md` **accepted**
+(HS256 access/MFA-challenge JWTs, opaque rotating refresh, sha256 /
+argon2id / AES-256-GCM at rest, `AUTH_TOKEN_SECRET` +
+`AUTH_TOTP_ENCRYPTION_KEY` semantics); `adr/README` + `00` §6 (F8, D7)
+indexed.
+
+Auth-flow suite —
+`apps/api/src/platform/auth/auth-flows.integration.spec.ts` (16
+tests, DB-gated on `BUSINESS_DATABASE_URL`, boots the full
+`AppModule` + real global `AuthGuard`, `auth-` fixtures with always
+teardown). Test names:
+
+- `a seeded tenant user logs in; the refresh secret is sha256-at-rest, never the raw token`
+- `unknown user and wrong password produce the SAME INVALID_CREDENTIALS envelope; events still land`
+- `refresh rotates the stored hash; the previous credential is dead`
+- `replaying a rotated-out refresh token revokes the WHOLE session family`
+- `logout revokes the session its refresh credential names — but a forged '<sid>.<anything>' does NOT`
+- `lockoutAttempts locks the account; even the correct password 401s inside the window`
+- `password expiry — lastPasswordChangeAt older than expiryDays flags passwordChangeRequired`
+- `password history — reusing a recent password is PASSWORD_POLICY_VIOLATION`
+- `no bearer → 401; forged token → 401; valid token → principal + permission set`
+- `@RequiresPermissions — missing key → 403 PERMISSION_DENIED; granted key → pass; @Public → pass without a token`
+- `a revoked session's access token dies immediately`
+- `tenant B's context cannot see tenant A's user; A-issued access tokens die under B`
+- `invite-accept creates an active user; the token is single-use`
+- `password reset: request stores a hashed token; confirm sets the new password and kills sessions`
+- `email verify marks emailVerifiedAt; token hashes stay at rest only`
+- `enroll → confirm enables MFA; login then requires the second factor; a recovery code is single-use`
+
+Green run (local, migrated postgres:18 — same shape as CI
+`integration`; `pnpm -F @myofficehrm/api test` with
+`BUSINESS_DATABASE_URL` set — unit + DB-gated in one run):
+
+```
+Test Files  15 passed (15)
+     Tests  120 passed (120)   — auth-flows.integration.spec.ts: 16/16
+```
+
+Session rotation + reuse evidence is the second describe block:
+rotation proves the stored hash advances and the prior credential is
+dead; the replay test presents the rotated-out token and asserts the
+session row's `revoked_reason = 'reuse-detected'` — then presents the
+*current* credential and gets `UNAUTHENTICATED` (the family is dead,
+not just the replayed token). `AuthenticationEvent` writes are
+asserted per flow (`login` success/failure rows, `login.failed`,
+`mfa.verified`, `password.changed`, token-flow events — all
+tenant-scoped, `userId` nullable on unresolvable failures).
+
+Spec reconciliation (the card's "two truths" clause, exercised):
+`auth.service.ts` revokes sessions `'credential-change'` on password
+change/reset — `03` §3's CHECK knew only user-signout/admin-revoke/
+reuse-detected/expired. Reconciled at the schema: migration `0022`
+widens the constraint (expand-only), `schema.ts` + `03` §3 comment +
+header (→v0.6) updated.
+
+Unit specs (always-on): `password-policy.spec.ts` (complexity/expiry/
+history/lockout matrix + defaults), `totp.spec.ts` (RFC 6238 vectors,
+AES-256-GCM round-trip + tamper), `auth.tokens.spec.ts` (JWT sign/
+verify/claims, refresh parse/hash, CSRF HMAC), `csrf.guard.spec.ts`,
+`rate-limit.spec.ts`.
 
 **Non-goals:** SSO/SAML/SCIM (premium pack, `12`); platform-operator
 auth (`PlatformUser`/`PlatformSession` — a later ops surface); the web
