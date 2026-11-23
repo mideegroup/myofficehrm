@@ -1,0 +1,755 @@
+# Phase-1 Backlog — Identity, Tenancy & Entitlement Foundation
+
+<!--
+status: normative
+version: 0.1
+owner: product owner
+class: process — execution-ready task list (spec 09 §11 task template)
+depends-on: 00 (decision log — pending-owner items), 09 (phase definition),
+            roadmap/development-roadmap, adr/0007 (tenancy conditions),
+            reviews/2026-11-23-phase-0-review
+last-updated: 2026-11-23
+-->
+
+Spec `09` §3: "catalog schema (Tenant, IdentityStub, PlatformUser,
+Entitlement, UsageRecord, ProvisioningJob, PlatformAuditLog) · business
+schema foundation (User/Role/Permission/UserRole/Session/ApiKey —
+tenant-scoped rows) · authentication (per-tenant) · sessions (F8) ·
+tenant resolution → `tenant_id` context + the scoped executor
+(`withTenant` + `SET LOCAL`) and the platform executor · RLS posture:
+policies + `FORCE` + runtime role `NOSUPERUSER NOBYPASSRLS`, role
+separation, CI schema-policy coverage test (`adr/0007` — all 13
+conditions) · tenant provisioning (INSERT + tenant-scoped seed +
+ProvisioningJob) · single-DB migration apply for catalog + business
+schemas · entitlement service reading catalog/license token →
+`TenantSetting` snapshot · audit foundation (hash-chained)."
+
+Acceptance per `09` §3: auth works per tenant · protected endpoints
+enforce permissions · cross-tenant access is denied by enforced RLS and
+the resolution + executor path is attack-tested (`07` §3, `08` §4 —
+policy coverage, connection-reuse through the production role, deny
+matrix) · provisioning creates a working tenant · migrations apply
+expand-contract on the shared schema.
+
+> **This backlog was authored after P1-T1 merged** — the phase began
+> without its planning doc, so the first card's record below is
+> retroactive (evidence = the merge commit, not a fresh verification).
+> Every remaining card is drafted from the Phase-0 lookahead
+> (`phase-0-backlog.md` tail) + roadmap §2's Phase-1 row **minus what
+> P1-T1 already consumed** — the cards describe what is LEFT, not the
+> stale lookahead text.
+
+> **Numbering note (canonical):** earlier planning sketches used a
+> 13-card split where the schema and the migration-runner were separate
+> cards. Both shipped inside P1-T1 (PR #23), so the numbering in THIS
+> document is canonical from here — whichever number the next card's
+> conversation used, the doc wins.
+
+## Inherited gate — pending-owner items + carried verification
+
+Phase-1 cards must not silently decide these. Status per `00` §6 is
+**provisional** — no values are invented anywhere in this backlog; a card
+either follows the recorded provisional default or stops and raises per
+`00` §9.
+
+### Pending owner (`00` §6)
+
+| ID | Decision | Cards it touches | Blocking? |
+|----|----------|------------------|-----------|
+| D8 | Self-hosted push relay (vendor-operated relay → FCM/APNs) | nearest: P1-T5's `welcome` side effect — a notification send, in-app/email channels only (`14` §7 demo constraint is in-app anyway); push is a mobile-era concern (`16`, Phase 6/7) | no — decide before the first push consumer, not now |
+| D13 | BFF deployment (embedded in core api / separately deployable) | P1-T4 (the `13` §4 token-flow endpoints land inside `bff/`), P1-T9 (where auth surfaces mount) | no hard block — the provisional default (embedded) is what the monolith already assumes; confirm or date a deferral before the first `bff/` endpoint ships |
+| D14 | Eventing (transactional outbox; in-process dispatch now, queue later) | P1-T5 (side-effect dispatch — `OutboxEvent` is not yet migrated; the first consumer adds the expand migration), P1-T7 (audit enrichment per `02` §7) | no hard block — cards follow the provisional default; choosing otherwise is a `00` §9 stop-and-raise |
+| D16 | Docs home (planning folder → product repo `docs/`) | none — P0-T1 already executed the stated migration; the repo IS the docs home | no — a disposition to record (decided), not work to do |
+
+### Verification carried (owner action)
+
+- **Merge gating** (`08` §8 — "branch protection requires every lane
+  green"): the Phase-0 review could not verify `development` branch
+  protection — GitHub returned 403 for the branch-rules endpoint
+  (plan/visibility). Owner confirms the protection rules require all CI
+  lanes green; until verified, "CI green" is the enforced-but-unverified
+  merge gate. Tracked under P1-T11.
+
+---
+
+## Task cards
+
+### P1-T1 — Migration runner productized + Phase-1 schema foundation — COMPLETE (retroactive)
+
+**Objective (as executed):** productize the P0-T7 migration-spike runner
+into `packages/db/business` and land the first real migration set. This
+card folded THREE lookahead items into one: "catalog schema (Tenant,
+IdentityStub, PlatformUser, Entitlement, UsageRecord, ProvisioningJob,
+PlatformAuditLog)", "business identity schema (tenant-scoped rows)", and
+"single-DB migration runner productized" — earlier sketches kept the
+schema and the runner as separate cards.
+
+**Delivered scope (from the merge record — `09` §3, `03` §2/§3/§11,
+`adr/0007` conds 1–4, `08` §3):**
+
+- 21 migrations `0001`–`0021`, one contiguous `NNNN_<catalog|business>_
+  <name>.sql` sequence — 9 catalog (`tenants`, `identity_stubs`,
+  `platform_users`, `platform_sessions`, `entitlements`,
+  `usage_records`, `provisioning_jobs`, `platform_audit_logs`
+  (hash-chained shape per `03` §8), `platform_settings`) + 12 business
+  identity (`users`, `password_history`, `user_tokens`, `roles`,
+  `permissions`, `role_permissions`, `user_roles`, `sessions`,
+  `mfa_recovery_codes`, `api_keys`, `authentication_events`,
+  `password_policies`). Every business table: `PRIMARY KEY
+  (tenant_id, id)`, composite `(tenant_id, …)` FKs `ON DELETE CASCADE`,
+  tenant-scoped uniques, `ENABLE`+`FORCE` RLS with the SARGABLE
+  `nullif(current_setting('app.current_tenant_id', true), '')::uuid`
+  predicate in `USING` + `WITH CHECK`, explicit `app_runtime` DML
+  grants.
+- Productized runner `packages/db/business/src/migrate/` — asserted
+  `bootstrap|apply|status|coverage|isolation|compat|reset` CLI driven by
+  env-only URLs (`MIGRATION_ADMIN_URL` / `MIGRATION_DATABASE_URL` /
+  `BUSINESS_DATABASE_URL`); sha256 immutability gate, session-scoped
+  `pg_advisory_lock`, per-migration transactions with failed-attempt
+  ledger rows + resume, `-- migrate: non-transactional` directive.
+  Bootstrap asserts role flags (`NOSUPERUSER NOBYPASSRLS`) + the
+  owner-only ledger ACL and derives role passwords from the URL
+  credentials (`adr/0007` conds 2–3).
+- Asserted checks: `coverage` (policy command/roles/expression
+  structure + catalog enumeration via `policy-coverage.json` — RLS-/
+  FORCE-/policy-free asserted), `isolation` (self-seeding `chk-`
+  fixtures through `app_runtime`: per-tenant sets, WITH-CHECK write
+  rejection, unset-GUC zero, owner-under-FORCE zero, admin-sees-all),
+  `compat/` N/N−1 replay per the decided direction (`08` §3).
+- One-shot `migrate` compose service — `MIGRATION_*` envs live ONLY
+  there (never the api env, `adr/0007` cond 3); api waits on
+  `service_completed_successfully`; `docker compose up` reaches a
+  migrated schema.
+- CI `integration` runs the productized runner
+  (bootstrap → apply → coverage → isolation → compat + the package test
+  suite); `tooling/migration-spike` stays runnable as the dated Phase-0
+  proof, no longer the CI path.
+- Drizzle `pg-core` schema sets in `packages/db/{catalog,business}` —
+  DB drivers stay inside the db packages (lint denylist).
+
+**Acceptance (met):** the `09` §3 schema + single-DB-migration items
+land as shipped code — the runner is productized, asserted, wired into
+compose + CI, and the identity schema exists under enforced RLS.
+
+**Evidence (retroactive, 2026-11-23):** merged via PR #23 — merge
+commit `6d192dc` on `development` (branch commit `a25f96d`,
+`feature/p1-migration-runner-identity-schema`). The merge pointer + its
+commit message + the `CHANGELOG.md` entry are the record — this doc
+predates the backlog, so no fresh verification run is claimed here.
+
+**Non-goals (deliberately left → owning cards):** `withTenant()` +
+platform executor + pool (P1-T2); production-pool isolation suite +
+drift audit (P1-T3); identity-table consumers — auth, sessions,
+password policy (P1-T4); `ProvisioningJob` runner + slug concurrency
+(P1-T5); `tenant_settings`/`outbox_events`/`audit_logs` tables (P1-T6,
+D14 consumer, P1-T7); business `AuditLog` chain writer (P1-T7).
+
+---
+
+### P1-T2 — Tenant resolution + executor layer
+
+**Objective:** the request → `Tenant` row → `tenant_id` context path
+and the two-executor construction land in `apps/api` — the structural
+asymmetry (AGENTS.md boundary rules, `adr/0007`) becomes code, not
+prose.
+
+**Context:** `02` §4 tenancy mechanics; `03` §11 executors (two paths,
+not one); `adr/0007` conds 6–8 (single data path, raw pool never
+exported, transaction-scoped `SET LOCAL` only); `00` §3 (never
+browser-supplied tenant IDs). Structural homes per AGENTS.md:
+`withTenant()` constructed + exported by `shared/`; the platform
+executor constructed in `catalog/` from `db-catalog` and never
+re-exported — the `shared/`/`catalog/` READMEs already reserve the seam.
+P1-T1 shipped the Drizzle schema sets these wrap. `adr/README` reserves
+`0004` for exactly this design (tenant resolution & scoped-executor
+design — F6/F7/F13 mechanics).
+
+**Requirements:**
+
+- Tenant resolution: request → tenant identity (SaaS subdomain per F13 /
+  configured mapping / self-hosted fixed tenant id per `adr/0007`
+  isolation tiers) → catalog `tenants` read via the platform executor →
+  request-scoped `tenant_id` context (Nest middleware + request-scoped
+  DI). Server-side only — never browser-supplied IDs, no DB routing.
+- `withTenant(tenantId, fn)` in `shared/`: opens a transaction, issues
+  `SET LOCAL app.current_tenant_id` (or `set_config(..., true)`), runs
+  `fn` inside; transaction-scoped only — never session-level `SET`.
+  Repositories receive only this executor via DI; background jobs
+  re-establish context through it (cond 11 contract).
+- Platform executor constructed in `catalog/` — sets NO tenant context,
+  never re-exported through `shared/`; a tenant-scoped executor must
+  never touch catalog tables (a policy would silently zero them).
+- One shared `pg.Pool` per deployment connecting as `app_runtime`
+  (`02` §4); the raw pool never leaves the construction seams —
+  business code has no import path to it or to any DB driver (lint
+  denylist already enforced; keep it true).
+- **ADR 0004 written at decision time** — the reserved slot is consumed;
+  records the resolution strategy + executor construction; `adr/README`
+  + `00` §6 index updated.
+- Symbol-export gap closed: `no-restricted-imports` `importNames` ban
+  wired once executor export names stabilize (AGENTS.md records this as
+  the Phase-1 follow-up).
+- Boundary lint + self-test extended for the new modules/exports
+  (`tooling/eslint`).
+
+**Acceptance:** business reads work only through `withTenant()` and
+catalog reads only through the platform executor — cross-use is
+structurally impossible (no import path, not convention); repositories
+cannot reach the raw pool; `07` §3/`08` §4 abuse cases covered at
+unit/integration level (wrong-context, stale-cache, spoofed context);
+basic context-leak smoke on reused connections green (the full
+production-pool isolation suite is P1-T3); ADR 0004 accepted.
+
+**Evidence (on completion):** commit pointer + ADR-0004 link + the
+abuse/leak test names + boundary self-test delta.
+
+**Non-goals:** authN/authZ (P1-T4); the full pool-isolation suite +
+drift audit (P1-T3); provisioning (P1-T5); domain endpoints beyond what
+the path's proof needs.
+
+---
+
+### P1-T3 — RLS posture completion (production-pool isolation + drift-audit skeleton)
+
+**Objective:** close the `adr/0007` acceptance conditions T1's schema
+cannot prove — connection-reuse isolation through the production pool
++ the production runtime role (cond 9) and the nightly drift-audit
+skeleton (cond 5).
+
+**Context:** T1 productized asserted `coverage`/`isolation` checks as
+migrate-CLI steps — real assertions, but through the CLI's own
+connections, not the app's pool. The Phase-0 review (S1) + the
+lookahead: the spike's single-`Client` proof is necessary but
+insufficient — superuser/table-owner test connections mask RLS
+failures. `08` §4 defines the security suite; `07` §3 names the attack
+surface; `14` §6 owns the nightly audit. **Depends on P1-T2** — the
+production pool + executors exist there.
+
+**Requirements:**
+
+- Pool-isolation suite through the production `pg.Pool` as
+  `app_runtime` (`NOSUPERUSER NOBYPASSRLS`): sequential + concurrent
+  `withTenant()` calls on reused connections never leak `tenant_id`
+  context; unset-context queries see zero tenant rows; cross-tenant
+  writes rejected by `WITH CHECK`.
+- Deny-matrix cases per `08` §4 / `07` §3 executed through the real
+  executor path — not raw SQL shortcuts.
+- Deliberate-failure proof: a session-level `SET`/context leak makes
+  the suite red (the test detects the failure mode it guards — proven,
+  not assumed).
+- Nightly drift-audit skeleton (`adr/0007` cond 5, `14` §6): a
+  scheduled job shape that diffs live `pg_policies` /
+  `pg_class.relrowsecurity` / `relforcerowsecurity` + role attributes +
+  grants against the `policy-coverage.json` baseline; drift surfaces as
+  a report/alert, never silently.
+- CI wiring: the pool-isolation suite runs in the `integration` stage
+  alongside the runner checks (`08` §8 DAG).
+
+**Acceptance:** isolation suite runs under `app_runtime` through the
+production pool in CI; the deliberate-leak case fails; the drift audit
+flags a manually-added policy/grant in a scratch run; `adr/0007`
+conds 4 + 9 are asserted end-to-end in CI.
+
+**Evidence (on completion):** commit pointer + CI run link + the
+deliberate-failure run record.
+
+**Non-goals:** executor implementation (P1-T2); full observability /
+alerting stack + ops ownership of the audit (`14` §6 — P1-T11); DEK
+crypto-isolation (P1-T11 ownership, Phase-2+ implementation).
+
+---
+
+### P1-T4 — Per-tenant auth + session rotation
+
+**Objective:** tenant-user authentication on the T1 identity schema —
+login, `PasswordPolicy` enforcement, session rotation — per `07` §1 and
+`adr/0002` (as amended by `adr/0007`).
+
+**Context:** `00` F7/F8 (credentials + sessions as tenant-scoped rows);
+D7 (web = httpOnly cookie + CSRF; mobile/BFF = OIDC-shaped token flow,
+`13` §4); `03` §3 names the consuming tables (all landed in T1);
+`adr/README` reserves `0006` (auth token format & signing keys — the
+Phase-1 auth detail design). Session/token state lives behind
+`withTenant()` — depends on P1-T2 (resolution must resolve before auth
+evaluates tenant policy).
+
+**Requirements:**
+
+- Credential verification — password hash = argon2id default,
+  cost-tuned; the algorithm choice is owned by ADR 0006 (it already
+  covers token format + signing keys — hash-at-rest is the same
+  family), not left to implementer mood. Plus the `PasswordPolicy`
+  consumer: complexity, expiry (`lastPasswordChangeAt` vs
+  `expiryDays`), history (`PasswordHistory` reuse check vs
+  `historyCount`), lockout (`failedLoginAttempts`/`lockedUntil` vs
+  `lockoutAttempts`/`lockoutDurationMinutes`).
+- `Session` lifecycle: hashed refresh tokens at rest, expiry +
+  rotation-on-use, reuse-detection revokes the session family
+  (`13` §4, `03` §3 `revokedReason`); device/IP/user-agent metadata for
+  admin views + security auditing.
+- `UserToken` flows: invite, password-reset, email-verify — hashed
+  tokens at rest, expiry, single-use status transitions
+  (`pending|used|revoked|expired`).
+- `AuthenticationEvent` writes for auth attempts post-resolution —
+  `userId` nullable (failures may not resolve to a user); pre-resolution
+  failures stay platform-side telemetry (`03` §3).
+- Web auth = httpOnly cookie + CSRF (D7); the token flow is OIDC-shaped
+  so BFF/mobile build on it, not around it (`13` §4) — **ADR 0006
+  written at decision time** (token format + signing keys + the
+  credential hash-at-rest choice); `adr/README` + `00` §6 updated.
+- RBAC primitives: `Role`/`Permission`/`UserRole` resolution →
+  permission guard (`resource:action` keys; scoped-role columns honored
+  as far as Phase-1 surfaces need); server-side enforcement on every
+  protected operation (`07` §2, `00` §3).
+- MFA architecture seam: TOTP + `MfaRecoveryCode` consumption
+  (`07` §1 — required for privileged roles on SaaS); `totpSecret`
+  encrypted at rest.
+- Security tests (`08` §4): session rotation/reuse, rate limiting on
+  auth endpoints, lockout, deny matrix.
+
+**Acceptance:** a seeded tenant user logs in end-to-end; rotation-on-use
++ family revocation on reuse proven; lockout/expiry/history enforced
+per `PasswordPolicy`; `AuthenticationEvent` rows recorded; ADR 0006
+accepted + indexed.
+
+**Evidence (on completion):** commit pointer + ADR-0006 link + auth
+flow test names + session-rotation/reuse test output.
+
+**Non-goals:** SSO/SAML/SCIM (premium pack, `12`); platform-operator
+auth (`PlatformUser`/`PlatformSession` — a later ops surface); the web
+UI (P1-T9); `bff/` endpoints (post-D13 seam); `ApiKey` consumers
+(later surface); `MfaRecoveryCode` UX beyond the mechanism.
+
+---
+
+### P1-T5 — Tenant provisioning job (concurrent-retry safe)
+
+**Objective:** `ProvisioningJob`-driven provisioning — `INSERT tenants`
++ tenant-scoped seed + retryable external side effects — safe under
+concurrent retry, per `14` §2.
+
+**Context:** `catalog.tenants` (partial unique `slug WHERE deleted_at
+IS NULL`) + `catalog.provisioning_jobs` shipped in T1; the spike proved
+sequential retry + one-tx idempotent provisioning only — the review
+requires owning concurrent retry + activation-after-side-effects
+explicitly (the spike marks tenants active immediately). Step order per
+`14` §2 / `03` §2: `insertTenant → seed → registerStub → entitlement →
+welcome → activate`. Depends on P1-T2 (executors) + P1-T4 (the seeded
+admin's credential shape comes from the auth model).
+
+**Requirements:**
+
+- Job runner over `provisioning_jobs`: resumable steps, `attempts`/
+  `failed` state machine, error capture — the job table is the
+  transaction for the steps that live outside the one-tx insert+seed.
+- Slug uniqueness under concurrent retry: simultaneous provisions for
+  one slug resolve to exactly one tenant — the partial unique index is
+  the backstop; claim/retry is honest (no double-active, no hung
+  `provisioning` rows).
+- Idempotent + retry-safe: any step re-run is a no-op or a resume;
+  external side effects (welcome notification, IdentityStub sync,
+  entitlement snapshot) are at-least-once with idempotent receivers.
+- Activation discipline: `status` `provisioning → active` only after
+  the side effects land; terminal failure → `failed`, never half-active.
+  Abandoned-signup cleanup policy per `14` §2 noted.
+- `IdentityStub` write for the initial admin + the reconcile path
+  documented (derived, rebuildable index — `00` F7).
+- If side effects dispatch via outbox: `OutboxEvent` expand migration +
+  in-process dispatch — the D14 provisional default (`00` §9 applies to
+  alternatives; see the inherited gate).
+- Tests: concurrent same-slug provisions, kill-and-resume at each step
+  boundary; fictional seed only (`08` §9, `00` §3).
+
+**Acceptance:** concurrent same-slug → one tenant; kill at every step
+boundary → resume converges to `active`; no tenant reaches `active`
+with a failed side effect; provisioning works via the documented
+self-hosted first-run path (setup wizard seam, `14` §1–2) AND a
+scriptable path.
+
+**Evidence (on completion):** commit pointer + concurrency/kill-resume
+test output + a job-state trace of a resumed run.
+
+**Non-goals:** admin UI for provisioning; SaaS signup endpoint +
+wildcard edge (`14` §2 — ops/web work); tenant deletion/suspension
+flows (`14` §2 lifecycle — later); real email delivery (welcome = the
+notification seam; `14` §7 demo constraint is in-app only anyway).
+
+---
+
+### P1-T6 — Entitlement snapshot → `TenantSetting`
+
+**Objective:** the entitlement service (`02` §6) — resolves the
+entitlement source by topology and caches the feature snapshot in
+tenant-scoped `TenantSetting`; request-time checks never touch catalog
+(`03` §8, `14` §4).
+
+**Context:** D4 decided 2026-11-22 (signed license tokens + offline
+signature validation; phone-home optional + disabled by default; 30-day
+grace, never hard-fail; SaaS = catalog-managed `Entitlement` records).
+`adr/README` 0005 is pending — the ADR records the token schema at
+design. `TenantSetting` is not yet migrated — this card adds the expand
+migration. Consumers per `02` §6: premium module registration, feature
+guards, usage-limit checks, push-relay authorization, mobile license
+(D5).
+
+**Requirements:**
+
+- `tenant_settings` business migration (expand-contract) + Drizzle set
+  — tenant-scoped, RLS+FORCE, enumerated in `policy-coverage.json`.
+- Resolver: SaaS → catalog `Entitlement` read via the platform executor;
+  self-hosted → signed license token upload + offline signature verify;
+  30-day grace path; phone-home absent/disabled (D4).
+- Snapshot written into `TenantSetting` + invalidation on entitlement
+  change; request-time feature checks read `TenantSetting` only.
+- **ADR 0005 written at design time** — token schema; `adr/README`
+  pending slot consumed; `00` §6 consistent.
+- Feature-guard primitive consuming the snapshot — the check path is
+  proven here; enforcement consumers land later.
+
+**Acceptance:** request-time entitlement checks hit `TenantSetting`
+only (zero catalog reads on the hot path); self-hosted token upload
+verifies offline; snapshot refresh on entitlement change proven; ADR
+0005 accepted + indexed.
+
+**Evidence (on completion):** commit pointer + ADR-0005 link +
+snapshot-path test names.
+
+**Non-goals:** metering/`UsageRecord` aggregation + billing (`14` §4 —
+Phase 7); premium package loading mechanics (D3/D17 — Phase 7); the
+license-issuance service (vendor-side ops).
+
+---
+
+### P1-T7 — Hash-chained audit service
+
+**Objective:** the audit writer — org-domain `AuditLog` (tenant-scoped,
+hash-chained) + the `PlatformAuditLog` writer — per `03` §8 + `07` §7.
+
+**Context:** T1 shipped `catalog.platform_audit_logs` with `prev_hash`/
+`hash` chain columns — the schema shape only. **Verify first what the
+shipped column design supports** (text hashes, `timestamp` default, no
+per-tenant sequence column) — amend via an expand-contract migration if
+the writer needs ordering support. Business `audit_logs` needs its own
+migration (not in `0001`–`0021`). `07` §4 — encrypted/sensitive values
+redacted in payloads, never logged; `02` §3 — the audit-interceptor
+seam; `14` §6 — no silent operator access.
+
+**Requirements:**
+
+- `audit_logs` business migration (tenant-scoped PK `(tenant_id, id)`,
+  RLS+FORCE, `policy-coverage.json` enumeration) + Drizzle set.
+- Hash-chain writer: canonical-content hashing; `prev_hash` linkage per
+  chain scope (per-tenant for the business log, global for platform);
+  append serialization so concurrent writers cannot fork the chain
+  (advisory lock / sequence — decide and record).
+- Chain verification path — recomputation detects tamper (the tamper-
+  evidence `07` §7 requires).
+- Redaction: encrypted/sensitive field values never in
+  `previous_values`/`new_values`; `actor_id` nullable for system events.
+- Writer integration: the audit interceptor/decorator emits rows for
+  business writes (action/entity/changed_fields/request_id); the
+  `PlatformAuditLog` writer reuses the same mechanics for operator
+  actions — provisioning, entitlement changes, suspensions, support/
+  break-glass access (`14` §6).
+- Retention/export/legal-hold seams noted as premium (`12`) — the log
+  itself is always-on and free.
+
+**Acceptance:** audit rows chain correctly under concurrent writes (no
+forks); a tampered row is detected by chain verification; encrypted
+fields provably absent from payloads; a platform action lands in
+`platform_audit_logs`.
+
+**Evidence (on completion):** commit pointer + chain-verification test
+output + a concurrency run + a sample verified chain.
+
+**Non-goals:** retention tiers/export/legal hold (premium, `12`);
+`AuthenticationEvent` consumers (login telemetry — P1-T4; deliberately
+separate per `03` §3); audit query UI.
+
+---
+
+### P1-T8 — `Money` wire/DB serialization (decided once)
+
+**Objective:** the `Money` representation decided ONCE — the wire shape
++ the `03` §10 column convention — recorded in canon and enforced by
+`packages/contracts` shapes; never improvised per surface.
+
+**Context:** `packages/types` `Money` = `bigint` minor units + branded
+`CurrencyCode` (P0-T10) — `bigint` does not `JSON.stringify`, so the
+wire shape is a real decision (the lookahead + review rec 3 both flag
+it). `13` is the contract canon; `02` §10 owns API conventions; `15` §1
+owns domain rounding/conversion (out of scope here);
+`packages/contracts` is a skeleton — this card is its first real
+content.
+
+**Requirements:**
+
+- Decide + record: the `Money` JSON wire shape (minor-unit string +
+  `currencyCode` vs major decimal — pick once, in `13`/canon), and the
+  DB column convention (`numeric` precision/scale vs `bigint` minor
+  units) reconciled with `03` §10's `amount` + `currencyCode` pair
+  rule.
+- `packages/contracts` ships the canonical `Money` shape + the
+  (de)serialization helpers — `JSON.stringify`-safe,
+  precision-preserving; helper home (`contracts` vs `types`) decided +
+  recorded.
+- Spec amendments: `13` conventions (or a new section) + `02` §10 +
+  `03` §10 version bumps; a `00` §6 decision-log entry (next ID — D18)
+  records the once-decided shape — exactly the class of choice the log
+  exists for; changelog rows in both changelog files.
+- The `test:contract` seam noted — `contracts` is where `08` §3/`13` §6
+  contract tests will live; the CI `contract` job self-activates on the
+  script.
+
+**Acceptance:** one canonical `Money` JSON shape documented in canon +
+enforced by the contracts types; round-trip through JSON preserves
+minor units exactly; spec bumps + the `00` §6 entry + changelog rows
+recorded; no divergent shape exists elsewhere.
+
+**Evidence (on completion):** commit pointer + canon section refs +
+the contracts export + round-trip tests.
+
+**Non-goals:** payroll money rules (`15` §1 — domain, not wire);
+currency conversion; per-endpoint retrofit (nothing consumes yet);
+OpenAPI codegen pipeline (lands when endpoints do).
+
+---
+
+### P1-T9 — Web auth surface + `VITE_API_URL` consumer
+
+**Objective:** `apps/web` gains login + the authenticated shell — the
+first real surface — and `VITE_API_URL` gets its consumer with the
+runtime-config decision recorded.
+
+**Context:** P0-T5 shipped the skeleton; the Phase-0 review (S7)
+recorded `VITE_API_URL` has no consumer — an accepted carry into Phase
+1; the compose `ARG` bakes it at image build (`docker-compose.yml`,
+`apps/web/Dockerfile`). `13` §4 / D7 — web auth = httpOnly cookie +
+CSRF. `02` §11 folder conventions; `17` §6 pre-paint theme already
+landed; nginx SPA fallback shipped at P0-T13. Depends on P1-T4 (auth
+endpoints) + P1-T2 (tenant context).
+
+**Requirements:**
+
+- Login screen + session-aware routing (unauthenticated → login;
+  authenticated → shell) on `packages/ui` primitives.
+- API client service: reads `VITE_API_URL`; canon envelope +
+  `X-Request-Id` + error-envelope handling (`02` §10); CSRF flow per
+  D7.
+- Authenticated shell: layout + an identity read (`/bff/v1/me`-shaped
+  or the platform equivalent) proving the cookie-session path
+  end-to-end — the ESS shell skeleton, not ESS features.
+- `VITE_API_URL` decision recorded: build-time bake vs runtime
+  injection (injected config / a `/config` endpoint) — pick and
+  document; compose + Dockerfile reconciled to the decision.
+- Loading/error states + accessibility per `08` §7 DoD.
+
+**Acceptance:** `docker compose up` → web login against a seeded
+tenant user → authenticated shell; `VITE_API_URL` honored by the API
+client; direct client-route navigation works; the runtime-config
+decision is recorded; the gate stays green.
+
+**Evidence (on completion):** commit pointer + a manual run record
+(compose up → login → shell) + the decision note.
+
+**Non-goals:** the full `13` ESS surface (Phase 7/mobile); admin/config
+surfaces; the e2e harness itself (P1-T10 lands it once this surface
+exists); signup/registration (provisioning-side — P1-T5/later).
+
+---
+
+### P1-T10 — Web e2e harness
+
+**Objective:** the e2e harness per `08` §6 — runner decision + CI
+wiring + compose bring-up — landing once P1-T9's surface exists.
+
+**Context:** `08` §6's scenario list is the backlog (login · employee
+CRUD + CSV import · custom field/form config · dashboard/theme preset ·
+leave submit → approve → balance · permission restrictions ·
+entitlement gating on premium routes); P0-T12 added it to the
+lookahead; Playwright is the working assumption — decide at
+implementation. The `08` §8 DAG decides where the lane hangs.
+
+**Requirements:**
+
+- Runner decision recorded (Playwright working assumption); harness
+  home decided (own package vs app-colocation).
+- CI wiring: compose bring-up (postgres + migrate + api + web) → run →
+  teardown — inside `integration` or as its own lane per the `08` §8
+  DAG; artifacts on failure (traces/screenshots).
+- Fixture seeding: `08` §2 ≥2 tenants; fictional data only (`00` §3,
+  `08` §9).
+- Phase-1 scenario scope: login + a permission-restriction/deny case
+  runnable now; the remaining `08` §6 scenarios annotated to their
+  feature phases (employee CRUD/CSV → Phase 2; custom field/form →
+  Phase 4; leave flow → Phase 3; entitlement gating → P1-T6/later).
+- Flake hygiene: deterministic seeds, explicit retry policy.
+
+**Acceptance:** the lane runs green against compose in CI; login + the
+deny scenario pass; a failure produces debuggable artifacts; the runner
+decision is recorded; `08` §6's backlog is annotated per-phase.
+
+**Evidence (on completion):** commit pointer + CI run link + the
+scenario→phase mapping.
+
+**Non-goals:** full `08` §6 coverage (lands per-phase with the
+features); mobile e2e; visual-regression tooling; load testing.
+
+---
+
+### P1-T11 — Ops hardening (pins, drift-audit ops, deferred-condition owners)
+
+**Objective:** land the owner-deferred Phase-0 review carries — the
+pin-to-SHA/digest policy, `adr/0007` cond-5 drift audit made
+operational, and named owners + acceptance phases for the deferred
+`adr/0007` conditions.
+
+**Context:** the review's S8 deferred GitHub-Actions SHA pinning + base-
+image digest pinning to Phase-1 ops governance (advisory triage already
+landed via `pnpm-workspace.yaml` overrides); recommendation 2 requires
+the nightly drift audit, DEK/key isolation, tenant-scoped jobs and
+scoped erasure get an owner and an acceptance phase (`adr/0007` conds
+5, 10, 11, 12). P1-T3 ships the drift-audit mechanism; this card makes
+it operational. The inherited merge-gating verification lands here.
+
+**Requirements:**
+
+- Pin policy (`10` §9): GitHub Actions pinned to reviewed commit SHAs +
+  base images pinned to manifest digests — implemented, or a recorded
+  + dated owner deferral (never silent).
+- Drift audit operationalized (`14` §6): schedule, surfaced report/
+  alert path, and a runbook entry for the P1-T3 skeleton.
+- DEK/key isolation (cond 10): named owner + acceptance phase — the
+  `KMSProvider` per-tenant envelope-encryption layer (`03` §9, `07` §4)
+  must land before its first sensitive-field consumer (Phase-2
+  employee-core at latest).
+- Scoped erasure (cond 12): named owner + acceptance phase — scoped row
+  export/delete + crypto-shred before first real tenant data / first
+  DSR.
+- Tenant-scoped jobs (cond 11): the background-jobs `tenant_id`
+  contract named + owned — jobs re-establish context via `withTenant()`
+  (the P1-T2 executor contract).
+- Merge gating: owner verifies `development` branch protection requires
+  all `08` §8 lanes green (the review's 403) — recorded verified, or
+  the exception noted.
+
+**Acceptance:** pins implemented or the deferral recorded + dated; the
+drift audit runs on schedule with a surfaced report; each deferred
+`adr/0007` condition has an owner + acceptance phase on record; branch
+protection verified (or the gap documented).
+
+**Evidence (on completion):** commit pointer + the pin diff + a
+drift-audit run + the ownership record + the branch-protection check.
+
+**Non-goals:** the DEK/erasure implementations themselves (ownership +
+phase only); Helm/K8s (`14` §8); SaaS billing ops; the `UsageRecord`
+pipeline.
+
+---
+
+### P1-T12 — `docs/architecture/multi-tenancy.md` explainer
+
+**Objective:** the tenancy explainer doc — written as the code it
+explains lands (`architecture/README` rule): resolution → `tenant_id`
+context, the two executors, RLS posture, provisioning.
+
+**Context:** `architecture/README` reserves `multi-tenancy.md` as
+"planned — Phase 1" (resolution → context, scoped + platform executors,
+RLS posture, single-DB migration apply — from the P0-T7 design doc +
+`adr/0007`); `10` §2 authoring rule — explainers describe built code,
+never run ahead of it, so this lands after P1-T2…P1-T5;
+`migration-runner.md` is the sibling explainer.
+
+**Requirements:** a mechanism-level tour of the shipped code — the
+resolution path, `withTenant()`/platform-executor construction + the
+structural asymmetry, the RLS policy shape + coverage/isolation checks,
+the provisioning flow; every referenced path verified against the tree;
+the index row flipped to written.
+
+**Acceptance:** doc accurate against the shipped code;
+`architecture/README` synced; links resolve.
+
+**Evidence (on completion):** commit pointer.
+
+**Non-goals:** normative content (the specs own it); ahead-of-code
+speculation; `permissions.md`/`data-model.md` (the Phase-2 rows).
+
+---
+
+### P1-T13 — `docs/spec/modules/employee-core.md` authored — the Phase-2 gate
+
+**Objective:** the Phase-2 module spec authored in the Phase-1 tail per
+the authoring rule (roadmap §3 — a module spec is normative before its
+build phase; authored one phase ahead).
+
+**Context:** `spec/modules/README` schedule (`employee-core.md`: author
+during Phase-1 tail, gates Phase 2); the roadmap §3 row names what it
+resolves — entity detail beyond `03` §§4–5, lifecycle event taxonomy,
+CSV import mapping rules, field-group defaults; `09` §4 is the Phase-2
+scope; format = canon conventions (header block, MUST/SHOULD,
+`depends-on` → canon docs — module specs detail, they never re-decide).
+
+**Requirements:** a normative spec covering the `09` §4 scope —
+Employee (+ `userId` link, lifecycle events, addresses, compensation
+records, bank accounts, tax identifiers), Employment, org structure
+(LegalEntity/Departments/Positions/Grades/CostCenters/Locations/
+WorkSchedule/HolidayCalendar), Documents + FileObject pipeline, Notes/
+Contacts/Dependants/Delegation, CSV import, field-group permissions
+live; the modules index row flips `scheduled → authored`.
+
+**Acceptance:** `employee-core.md` is normative with the canon header +
+`depends-on`; `spec/modules/README` updated; Phase 2 opens on a spec,
+not chat memory. **This card closes Phase 1.**
+
+**Evidence (on completion):** commit pointer + the index diff.
+
+**Non-goals:** Phase-2 implementation; `leave.md` (Phase 2's tail job);
+DEK implementation (P1-T11 owns the owner + phase; the spec names the
+encrypted field groups it requires).
+
+---
+
+## Phase-1 gate — exit criteria ("Phase 1 done")
+
+Phase 1 exits when ALL of the following hold (spec `09` §3 acceptance +
+`adr/0007` conditions + the review's carries):
+
+- **Tenant resolution live** — request → `Tenant` row → `tenant_id`
+  context enforced server-side (`02` §4); never browser-supplied.
+- **Executors enforced** — `withTenant()` + platform executor
+  structural (no import path to the wrong executor or the raw pool);
+  driver denylist + `importNames` ban landed (P1-T2).
+- **Auth works per tenant** — login, `PasswordPolicy`, session
+  rotation + reuse revocation; protected endpoints enforce permissions
+  server-side (P1-T4).
+- **Isolation attack-tested** — cross-tenant access denied by enforced
+  RLS; the resolution + executor path tested per `07` §3/`08` §4;
+  pool-isolation through the production pool + production role asserted
+  in CI (P1-T3); `adr/0007` conds 1–9 asserted.
+- **Provisioning safe** — creates a working tenant; concurrent-retry
+  safe; activates only after side effects (P1-T5).
+- **Migrations expand-contract** on the shared schema — sustained as
+  new migrations land (the T1 runner + `08` §3 compat direction).
+- **Entitlement checks** read the `TenantSetting` snapshot — never
+  catalog at request time (P1-T6).
+- **Hash-chained audit live** — business `AuditLog` + platform writer,
+  chain verified (P1-T7).
+- **Contracts foundation** — `Money` wire/DB shape decided once in
+  canon + `packages/contracts` (P1-T8).
+- **Web surface real** — login + authenticated shell on `VITE_API_URL`
+  (P1-T9); e2e harness in CI (P1-T10).
+- **Ops posture** — pin policy settled; drift audit scheduled; DEK/
+  erasure/jobs owners named with acceptance phases (P1-T11).
+- **Explainers + spec ahead** — `multi-tenancy.md` written (P1-T12);
+  `employee-core.md` normative (P1-T13).
+- **Decision-log state current** — D8/D13/D14/D16 dispositions recorded
+  (decided or dated deferral — never silently invented); merge-gating
+  verified (inherited gate).
+
+## Phase-2 lookahead (not Phase 1 — listed so sequencing is visible)
+
+Employee-core build per the freshly-authored `employee-core.md` — org
+structure, Documents + FileObject pipeline, CSV import, field-group
+permissions live (`09` §4); the DEK/envelope-encryption consumer lands
+with the first sensitive field group (P1-T11's named phase); `leave.md`
+authored in the Phase-2 tail (`spec/modules/README` schedule).
