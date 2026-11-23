@@ -1,8 +1,4 @@
 {
   "extends": "@myofficehrm/tsconfig/base.json",
-  "compilerOptions": {
-    "rootDir": "src",
-    "outDir": "dist"
-  },
-  "include": ["src"]
+  "include": ["src", "vitest.config.ts"]
 }

@@ -318,6 +318,45 @@ format), branded IDs. Unit-tested.
 **Acceptance:** utilities tested; conventions match `03` §10 (timestamptz,
 owner-timezone dates, amount+currencyCode invariant).
 
+**Evidence (2026-11-23):** `packages/types` primitives landed —
+`src/money.ts` (`Money` = `bigint` minor units + branded `CurrencyCode`,
+pair inseparable by construction; ISO-4217 exceptions table — 0-exp,
+3-exp, 4-exp lists + MGA/MRU non-decimal specials modelled at exponent 2
+with the 1/5-subunit deviation documented; ISK=0 verified against SIX
+List One (Amendment 137, 2007 — pre-2007 editions list 2); `add`/`sub`/`negate`/`compare`/
+`equals`/`isZero`/`zero` throwing `CurrencyMismatchError` cross-currency;
+`fromMajor`/`toMajorString`; `rescaleMinorUnits` + `RoundingMode` exposed
+as the `15` §1 per-component rounding input), `src/business-date.ts`
+(branded `LocalDate`/`LocalTime`/`TimeZone`; `localDateTimeToInstant` via
+`Intl` parts-extraction with multi-pass offset refinement — ambiguous
+fall-back wallclocks → earliest instant, spring-forward gaps + skipped
+dates (Pacific/Apia 2011-12-30) → first valid instant at-or-after;
+`businessDateToInstantRange` half-open `[start, end)`;
+`instantToLocalDate`/`todayIn`/`addLocalDays`; `Date.UTC` year-0–99 bias
+corrected on the normalized year so day-overflow still rolls),
+`src/ids.ts` (`Brand<Name>` + 18 branded id types/`new*Id()` UUID v4
+factories — compile-time nominal only), `src/i18n.ts` (`formatDate` with
+mandatory `timeZone`, `formatLocalDate` UTC-pinned, `formatNumber`,
+`formatCurrency` via exact decimal-string operand, `createTranslator`
+with `{{param}}` interpolation + `Intl.PluralRules` categories,
+`directionOf` over CLDR RTL script/language sets). Vitest wired
+(`catalog:` devDep + `vitest.config.ts`, `test: vitest run`) — first
+test runner in `packages/*`; tsconfig split into typecheck-only vs
+`tsconfig.build.json` so colocated `*.test.ts` don't emit to `dist`.
+Verified: `pnpm install` clean; `turbo build typecheck lint test` 56/56
+(68 new tests, colocated `src/*.test.ts`); `format:check` green.
+`exports` still point at `src` — the dev-source pattern; dist-vs-src
+packaging is the api-image contracts-exports precedent, a Phase-1
+question.
+
+**Non-goals:** domain entities/schema (types + pure functions only), real
+translation catalogs (fixture dictionaries in tests only),
+Temporal/Temporal-polyfill/luxon/date-fns (zero-dep `Intl` by decision —
+Temporal is the documented migration target), zod/runtime-schema,
+cross-currency conversion (`15` §1 domain concern — rounding modes and
+the conversion point note only), api/web consumers (nothing imports this
+yet).
+
 ---
 
 ### P0-T11 — Root AGENTS.md adaptation + tooling rules
@@ -353,5 +392,9 @@ resolution → `tenant_id` context + `withTenant()` scoped executor +
 platform executor · RLS posture (`adr/0007` conditions — policies, `FORCE`,
 role separation, CI coverage test) · provisioning job (INSERT + seed) ·
 single-DB migration runner productized · entitlement snapshot →
-TenantSetting · hash-chained audit · **`docs/spec/modules/employee-core.md`
-authored in the Phase-1 tail** so Phase 2 opens with a normative spec.
+TenantSetting · hash-chained audit · `Money` wire/DB serialization —
+`bigint` minor units don't `JSON.stringify`; the contract shape (minor-
+unit string vs major decimal) and the `03` §10 column type get decided
+ONCE here (`13` canon), not improvised per surface ·
+**`docs/spec/modules/employee-core.md` authored in the Phase-1 tail** so
+Phase 2 opens with a normative spec.
