@@ -268,8 +268,99 @@ production pool in CI; the deliberate-leak case fails; the drift audit
 flags a manually-added policy/grant in a scratch run; `adr/0007`
 conds 4 + 9 are asserted end-to-end in CI.
 
-**Evidence (on completion):** commit pointer + CI run link + the
-deliberate-failure run record.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-rls-posture`;
+commit pointer + CI run link land at merge):**
+
+Pool-isolation suite —
+`apps/api/src/shared/db/pool-isolation.integration.spec.ts` (11 tests,
+DB-gated on `BUSINESS_DATABASE_URL` + `MIGRATION_ADMIN_URL`, `chk-pool-`
+fixtures, always teardown). It constructs the executor through the
+PRODUCTION path verbatim — `createTenantExecutor(getRuntimePool(
+BUSINESS_DATABASE_URL))`, the same two calls `tenantExecutorProvider`
+makes — and asserts in-suite that pooled connections are `app_runtime`
+with `rolsuper=false rolbypassrls=false` (cond 9 verbatim: the
+production pool *and* the production role). Covered: sequential
+alternating-tenant reuse; a rendezvous interleave holding two tenants'
+transactions open mid-flight (each sees only its own rows + own GUC
+before and after the other interleaves); a `max + 6` burst queuing
+onto reused connections (the concurrency T2's `max: 1` smoke could not
+cover); the `08` §4/`07` §3 deny matrix through the executor path —
+cross-tenant INSERT and UPDATE-move rejected by `WITH CHECK`, foreign
+UPDATE/DELETE touch zero rows; unset-context read/write fails closed.
+Green run (local, migrated scratch DB — same shape as CI
+`integration`):
+
+```
+Tests  11 passed (11)  — pool-isolation.integration.spec.ts
+```
+
+Deliberate-failure proof (recorded — the suite catches the thing it
+guards): the executor was patched locally to `set_config(
+'app.current_tenant_id', <id>, false)` — session-level `SET`, the
+cond-8 failure mode — and the suite run. RED output:
+
+```
+× a checked-out connection reports a clean GUC after every commit
+  → expected 'f84b2cd9-…' to be ''
+× a bare pooled query with no tenant context sees ZERO rows
+  → expected 1 to be +0   (the leaked context granted row visibility)
+× EVERY pooled connection reports a clean app.current_tenant_id
+  → expected 'f84b2cd9-…' to be ''
+Tests  3 failed | 8 passed (11)
+```
+
+Note the signature: in-transaction visibility stays green under a
+session `SET` (each `withTenant` re-sets the GUC inside its tx) — only
+the leak detectors fail, which is exactly what cond 8 demands. The
+all-connections sweep (`pool.connect()` × `pool.options.max`) is the
+kept test guarding the failure mode; the mutation was reverted after
+the run (uncommitted scratch — `git diff` clean on `executor.ts`).
+
+Drift-audit skeleton — `packages/db/business/src/migrate/drift.ts`
+exposed as `pnpm -F @myofficehrm/db-business migrate drift`: diffs
+live `pg_policy` (name/table/command/roles/expressions),
+`pg_class.relrowsecurity` + `relforcerowsecurity`, `pg_roles`
+attributes (`app_migration`/`app_runtime` NOSUPERUSER NOBYPASSRLS),
+and non-owner table grants (the `catalog.schema_migrations` ledger
+ACL — Phase-0 B2 — checked first-class) against the
+`policy-coverage.json` baseline — in BOTH directions, so a dropped
+table is `table-missing` drift (catalog via the baseline enumeration;
+business via the `src/schema.ts` table set — the baseline has no
+business enumeration by design); emits a structured `DriftReport` +
+non-zero exit. `coverage.ts` gained the same missing-catalog reverse
+check. Introspection is factored into
+`src/migrate/posture.ts` — ONE copy of the catalog/RLS/ACL queries
+shared by `coverage.ts` (unchanged external behavior — the rogue-table
+test still passes) and the audit. Kept CLI-internal, not exported
+through the package barrel: the audit runs on migrate-only
+credentials the api env never carries (cond 3) — the migrate CLI is
+the seam the P1-T11 scheduler wraps. Scratch run (postgres:18
+container, migrated 0001–0021): clean `drift: PASS`; after
+`CREATE POLICY drift_demo ON catalog.platform_settings … +
+GRANT SELECT ON catalog.schema_migrations TO app_runtime +
+ALTER ROLE app_runtime BYPASSRLS`:
+
+```
+drift: FAIL — 3 drift item(s) vs baseline:
+  [policy-unexpected] catalog.platform_settings: policy 'drift_demo' on
+    a platform-global table — catalog/exempt tables carry none
+  [grant-unexpected] catalog.schema_migrations: app_runtime holds
+    SELECT — the migration ledger is owner-only (Phase-0 review B2)
+  [role-attrs] role:app_runtime: rolsuper=false rolbypassrls=true —
+    both app roles must be NOSUPERUSER NOBYPASSRLS (adr/0007 cond 2)
+exit 1; reverted → drift: PASS
+```
+
+The same detection runs as repeatable DB-gated tests in
+`checks.test.ts` (inject policy + ledger grant → both flagged;
+`ALTER TABLE … RENAME` → `table-missing` + `table-unknown` flagged —
+cleanup → clean) — drift detection is CI-asserted, not just a manual
+record. CI: `integration` runs `migrate drift` after `compat` and the
+api suite (carrying the new spec) under the same env set — conds 4
+(existing `coverage` step) + 9 (new suite) assert end-to-end in CI.
+Spec-visible behavior: none beyond the already-normative `08` §4
+suite + `14` §6 audit — no normative doc changed, so no spec header
+bumps.
 
 **Non-goals:** executor implementation (P1-T2); full observability /
 alerting stack + ops ownership of the audit (`14` §6 — P1-T11); DEK

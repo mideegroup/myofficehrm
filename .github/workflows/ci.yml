@@ -89,8 +89,10 @@ jobs:
   # P1-T1 productized migration runner — the same proof shape the spike
   # established, now run against the real package: bootstrap (roles/
   # schemas/ledger + ACL assertions) → apply → coverage → isolation
-  # assertions → N/N−1 compat replay. tooling/migration-spike stays
-  # runnable as the dated Phase-0 proof; it is no longer the CI path.
+  # assertions → N/N−1 compat replay → P1-T3 posture drift audit
+  # (adr/0007 cond 5 — clean on a migrated DB; the drift-detection
+  # proof lives in the package's DB-gated suite). tooling/migration-spike
+  # stays runnable as the dated Phase-0 proof; it is no longer the CI path.
   integration:
     name: integration (migration-runner)
     needs: gate
@@ -135,20 +137,23 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: migration runner (bootstrap → apply → coverage → isolation → compat)
+      - name: migration runner (bootstrap → apply → coverage → isolation → compat → drift)
         run: |
           pnpm --filter @myofficehrm/db-business migrate bootstrap
           pnpm --filter @myofficehrm/db-business migrate apply
           pnpm --filter @myofficehrm/db-business migrate coverage
           pnpm --filter @myofficehrm/db-business migrate isolation
           pnpm --filter @myofficehrm/db-business migrate compat
+          pnpm --filter @myofficehrm/db-business migrate drift
       - name: db-business test suite (scanner unit + DB-gated assertions)
         run: pnpm --filter @myofficehrm/db-business test
-      # P1-T2 executor layer — the api specs run everywhere `pnpm test`
-      # does; the DB-gated ones (wrong-context / stale-context / reused-
-      # connection leak smoke / platform-executor reads) only assert
-      # here, against the migrated schema through app_runtime.
-      - name: api test suite (unit + DB-gated executor/resolution specs)
+      # P1-T2 executor layer + P1-T3 production-pool isolation — the api
+      # specs run everywhere `pnpm test` does; the DB-gated ones
+      # (wrong-context / stale-context / reused-connection leak smoke /
+      # platform-executor reads / pooled-concurrency isolation + the
+      # all-connections session-SET leak sweep) only assert here,
+      # against the migrated schema through app_runtime (adr/0007 cond 9).
+      - name: api test suite (unit + DB-gated executor/resolution/isolation specs)
         run: pnpm --filter @myofficehrm/api test
 
   # Self-activating placeholder — no package ships a `test:contract`

@@ -39,6 +39,38 @@ versioning follows SemVer once tagged releases begin.
   `integration` runs the DB-gated executor/resolution specs
   (`CATALOG_DATABASE_URL` added). `packages/types` internal imports
   gained `.js` suffixes (first NodeNext consumer — enabling fix).
+- **P1-T3 RLS posture completion — production-pool isolation + drift
+  audit** (2026-11-24). The `adr/0007` acceptance conditions T1's
+  migrate-CLI checks could not prove are now asserted end-to-end.
+  Cond 9: `shared/db/pool-isolation.integration.spec.ts` runs through
+  the production construction — `createTenantExecutor(getRuntimePool(
+  BUSINESS_DATABASE_URL))`, the same calls the `TENANT_EXECUTOR`
+  provider makes — as `app_runtime` (`NOSUPERUSER NOBYPASSRLS`,
+  asserted in-suite). Sequential alternating-tenant reuse, a
+  rendezvous interleave of two open tenant transactions, and a burst
+  larger than the pool max (queued checkouts onto reused connections —
+  the case T2's `max: 1` smoke could not cover) each assert every
+  tenant sees only its own rows; the `08` §4/`07` §3 deny matrix runs
+  through the executor path (cross-tenant INSERT + UPDATE-move
+  rejected by `WITH CHECK`, foreign UPDATE/DELETE touch zero rows);
+  unset-context read/write fails closed. A post-traffic sweep checks
+  out EVERY pooled connection and asserts clean
+  `app.current_tenant_id` + zero rows — the session-`SET` detector,
+  proven red against a deliberately session-scoped executor build
+  (`is_local=false`; recorded on the card). Cond 5: `migrate drift`
+  is the posture-audit skeleton (`14` §6) — diffs live
+  `pg_policy`/`pg_class` RLS+FORCE flags/`pg_roles` attrs/table ACLs
+  (incl. the owner-only `schema_migrations` ledger, the Phase-0 B2
+  mode) against the `policy-coverage.json` baseline — both directions,
+  so a dropped table is `table-missing` drift (catalog via the
+  enumeration, business via `src/schema.ts`); drift surfaces as a
+  structured report + non-zero exit, never silently. The
+  pg_class/pg_policy introspection is factored into
+  `src/migrate/posture.ts` — one copy shared by the coverage gate and
+  the audit, CLI-internal (never api-importable — cond 3). The
+  scheduler + alert sink stay P1-T11; CI `integration` runs
+  `migrate drift` and the api DB-gated suite (`adr/0007` conds 4 + 9
+  asserted end-to-end).
 - **Phase-1 backlog authored — `docs/roadmap/phase-1-backlog.md`**
   (2026-11-23). Phase 1 began without its planning doc — P1-T1 merged
   via PR #23 ahead of it — so this authors the missing backlog

@@ -1,6 +1,7 @@
 import { bootstrap, reset } from "./bootstrap.js";
 import { compat } from "./compat.js";
 import { assertCoverage } from "./coverage.js";
+import { assertDrift } from "./drift.js";
 import { isolation } from "./isolation.js";
 import { apply, status } from "./runner.js";
 
@@ -25,6 +26,12 @@ import { apply, status } from "./runner.js";
  *                                                      (adr/0007 cond 9)
  *   pnpm -F @myofficehrm/db-business migrate compat      N/N−1 query
  *                                                      replay
+ *   pnpm -F @myofficehrm/db-business migrate drift       posture drift
+ *                                                      audit vs the
+ *                                                      coverage baseline
+ *                                                      (adr/0007 cond 5 —
+ *                                                      the P1-T11 scheduler
+ *                                                      wraps this command)
  *   pnpm -F @myofficehrm/db-business migrate reset       drop schemas +
  *                                                      roles (needs
  *                                                      MIGRATION_RESET_OK=1)
@@ -62,9 +69,11 @@ async function main(): Promise<void> {
       return await isolation();
     case "compat":
       return await compat();
+    case "drift":
+      return await assertDrift();
     default:
       console.log(
-        "usage: migrate <bootstrap|apply|status|coverage|isolation|compat|reset>\n" +
+        "usage: migrate <bootstrap|apply|status|coverage|isolation|compat|drift|reset>\n" +
           "  apply flags: --upto N · --kill-at N · --error-at N",
       );
       process.exit(cmd ? 1 : 0);
