@@ -8,6 +8,24 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **Phase-1 backlog authored — `docs/roadmap/phase-1-backlog.md`**
+  (2026-11-23). Phase 1 began without its planning doc — P1-T1 merged
+  via PR #23 ahead of it — so this authors the missing backlog
+  retroactively: P1-T1 recorded COMPLETE (evidence = the merge pointer;
+  it folded the lookahead's catalog schema, business-identity schema,
+  and migration-runner items into one card — numbering in the new doc
+  is canonical over earlier 13-card sketches), P1-T2…P1-T13 drafted
+  from the Phase-0 lookahead minus what T1 consumed (executor layer +
+  ADR 0004, RLS-posture completion — production-pool isolation + drift
+  skeleton, per-tenant auth + session rotation + ADR 0006,
+  concurrent-retry-safe provisioning, entitlement snapshot →
+  `TenantSetting` + ADR 0005, hash-chained audit service, `Money`
+  wire/DB serialization decided once in `13`/`contracts`, web auth
+  surface + `VITE_API_URL` consumer, e2e harness, ops hardening —
+  pin policy + deferred `adr/0007` condition owners, tail docs), the
+  pending-owner items D8/D13/D14/D16 + the merge-gating verification
+  mapped onto the cards they touch, and the Phase-1 exit gate stated.
+  Docs-only change — no code touched.
 - **P1-T1 migration runner productized + Phase-1 schema foundation**
   (2026-11-23). The P0-T7 spike is ported into `packages/db/business`
   (never imported — ported): the apply engine (one contiguous
