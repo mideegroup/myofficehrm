@@ -15,6 +15,9 @@ export default tseslint.config(
       "tooling/orm-spike/results/**",
       // Migration-spike scratch artifacts (tooling/migration-spike)
       "tooling/migration-spike/.scratch/**",
+      // Boundary lint self-test fixtures — deliberate violators; the
+      // self-test lints them programmatically (tooling/eslint P0-T11)
+      "tooling/eslint/fixtures/**",
     ],
   },
   ...tseslint.configs.recommended,

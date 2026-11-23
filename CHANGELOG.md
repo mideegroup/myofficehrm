@@ -8,6 +8,29 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P0-T11 AGENTS.md sync + boundary-lint coverage** (2026-11-23).
+  `AGENTS.md` layout rewritten to the real tree (apps `api`/`web`/
+  `storybook`, all packages incl. `theme`/`ui`/`db`/`packs`
+  placeholders, `tooling/`, and the root shape — compose, Dockerfiles,
+  `ci.yml`); every boundary rule now carries an enforcement tag — 8
+  lint-covered, 3 review-only (studio declarative JSON, expand-contract
+  migrations, fictional-data-only) plus the symbol-level executor-export
+  gap kept and tightened (`importNames` ban at Phase-1); the 4 tenancy
+  rules tagged runtime (executor construction + RLS, not lint). New
+  contributor/agent quickstart section. `tooling/eslint/
+  api-boundaries.mjs` coverage extended `apps/api/src` → `apps/**/src` +
+  `packages/**/src` — the DB-driver and `db-*` package bans now reach
+  `apps/web`, `apps/storybook`, and every non-db package (new elements
+  `app-storybook`/`pkg-theme`/`pkg-ui`/`pkg-packs`; symmetric
+  `db-catalog`↛`db-business` bans per spec `03` §2/§11); `tooling/`
+  stays uncovered by design. Lint self-test
+  `tooling/eslint/boundaries.test.mjs` + `fixtures/` — 21 cases via
+  `node --test` + the ESLint Node API, zero new deps — runs inside
+  turbo `test`. `eslint-plugin-boundaries` pinned exact (7.4.4) — the
+  enforcement layer's rule semantics must not float. Fixed a real false positive the extension surfaced:
+  `apps/web` importing `@myofficehrm/theme/index.css` (subpath export)
+  was denied as local `pkg-theme` — the `flag-as-external` pattern
+  `@myofficehrm/*` cannot cross `/`; widened to `@myofficehrm/**`.
 - **P0-T10 TZ/locale/money foundation** (2026-11-23). `packages/types`
   becomes real — `Money` as `bigint` minor units + branded ISO-4217
   `CurrencyCode`, the pair inseparable by construction (spec `03` §10);
