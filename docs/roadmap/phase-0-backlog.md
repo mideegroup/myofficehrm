@@ -11,10 +11,19 @@ last-updated: 2026-11-22
 -->
 
 Spec `09` §2: "monorepo (pnpm + Turborepo) · NestJS api · React+Vite web ·
-TypeScript config · PostgreSQL · Prisma (incl. F10 multi-DB spike vs
-Drizzle — output decides F10) · Docker · env config · CI (incl. SBOM) ·
+TypeScript config · PostgreSQL · ORM per F10 (`adr/0003` — Drizzle;
+decided via the P0-T6 spike vs Prisma) · Docker · env config · CI (incl. SBOM) ·
 test framework · coding standards · TZ/locale/money foundation (`02` §8) ·
 initial docs. **No HR business features in this phase.**"
+
+> **Tenancy revision (`adr/0007`, 2026-11-23):** the target architecture is
+> now shared business DB + PostgreSQL RLS — not DB-per-tenant. P0-T6's
+> spike record stands as valid ORM evidence (Drizzle won); its
+> pool-per-tenant/template-clone framing is dated context. Phase-1 cards
+> inherit: shared business schema, `withTenant()` scoped executor +
+> platform executor, RLS posture (policies/`FORCE`/role separation/CI
+> coverage), single-DB expand-contract apply — never `CREATE DATABASE`,
+> fan-out, or `Tenant.schemaVersion`.
 
 ## Gate before task 1 — provisional re-confirmation (spec 09 §2)
 
@@ -66,7 +75,7 @@ present; LICENSE/CLA tracked as publication blocker.
 typecheck pipelines), root `package.json` + shared `tsconfig` bases in
 `tooling/`; every package/app skeleton builds (`package.json`, `src/`
 placeholder, tsconfig). Package set: `sdk`, `contracts`, `types`,
-`db/catalog`, `db/tenant`, `theme`, `ui`, `studio-schemas`, `packs/lk`
+`db/catalog`, `db/business`, `theme`, `ui`, `studio-schemas`, `packs/lk`
 (empty placeholder + README noting Phase-7 purpose).
 
 **Acceptance:** `pnpm install` clean; `pnpm turbo build typecheck` green
@@ -151,6 +160,11 @@ pre-paint; primitives render from `packages/ui`; lint+typecheck green.
 
 ### P0-T6 — F10 ORM spike → `adr/0003`
 
+> Dated record — executed 2026-11-23 under the DB-per-tenant model; the
+> measurements remain valid ORM evidence under `adr/0007` (Drizzle +
+> `drizzle(pool)` is the canonical substrate). The template-clone/N-DB
+> harness was the spike fixture, not the target architecture.
+
 **Objective:** settle F10 with measurements, per roadmap §4.
 
 **Requirements:** scratch Postgres; template-clone N tenant DBs;
@@ -170,21 +184,24 @@ README changelog entry.
 
 ### P0-T7 — Migration-runner design + prototype
 
-**Objective:** design + working prototype of the runner per roadmap §6,
-on the F10 winner.
+**Objective:** design + working prototype of the single-DB migration
+runner per roadmap §6, on the F10 winner — revised by `adr/0007`:
+shared business schema, no fan-out, no per-tenant `schemaVersion`.
 
 **Requirements:** design doc (in `docs/architecture/` — first real
-explainer doc); prototype applying a versioned migration set across ≥3
-tenant DBs at different `schemaVersion`s with resumable tracking;
-template-clone provisioning proven; an N-vs-N−1 compatibility check
-sketched for CI (`08` §3).
+explainer doc); prototype applying a versioned expand-contract migration
+set to catalog + business schemas in one database with resumable
+tracking and migration-role/runtime-role separation; `INSERT tenants` +
+tenant-scoped seed provisioning proven; an N-vs-N−1 compatibility check
+sketched for CI (`08` §3); schema-policy coverage check sketched (RLS
+posture per `adr/0007`).
 
-**Acceptance:** prototype converges all DBs; kill-and-resume recovers
+**Acceptance:** prototype converges the schema; kill-and-resume recovers
 correctly; design doc lands `docs/architecture/multi-tenancy.md`
 migration section (or its own doc).
 
-**Non-goals:** catalog runner (same machinery — Phase 1), SaaS
-canary/fan-out orchestration (Phase 7 ops).
+**Non-goals:** productionizing RLS executors (Phase 1), SaaS
+canary/rolling-deploy orchestration (Phase 7 ops).
 
 ---
 
@@ -267,9 +284,12 @@ index maintained.
 ## Phase-1 lookahead (not Phase 0 — listed so sequencing is visible)
 
 Catalog schema (Tenant, IdentityStub, PlatformUser, Entitlement,
-UsageRecord, ProvisioningJob, PlatformAuditLog) · tenant identity schema
-(User/Role/Permission/UserRole/Session/ApiKey/PasswordPolicy) · per-tenant
-auth + session rotation · tenant resolution + client registry ·
-provisioning job · runner productized · entitlement snapshot →
+UsageRecord, ProvisioningJob, PlatformAuditLog) · business identity schema
+(User/Role/Permission/UserRole/Session/ApiKey/PasswordPolicy —
+tenant-scoped rows) · per-tenant auth + session rotation · tenant
+resolution → `tenant_id` context + `withTenant()` scoped executor +
+platform executor · RLS posture (`adr/0007` conditions — policies, `FORCE`,
+role separation, CI coverage test) · provisioning job (INSERT + seed) ·
+single-DB migration runner productized · entitlement snapshot →
 TenantSetting · hash-chained audit · **`docs/spec/modules/employee-core.md`
 authored in the Phase-1 tail** so Phase 2 opens with a normative spec.

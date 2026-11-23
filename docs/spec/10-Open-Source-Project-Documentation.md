@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 00 (D1 license — decided; LICENSE+CLA text due at publication; D16 docs home)
-last-updated: 2026-11-22
+last-updated: 2026-11-23
 -->
 
 ## 1. Required Repository Files
@@ -64,10 +64,11 @@ response SLAs for triage.
 
 ## 7. Developer Quick Start
 
-Prerequisites → clone → install → env → PostgreSQL → **catalog + tenant
-migrations** (`03` §11 — two schema sets) → seed demo data → start
-frontend/backend → tests. The multi-DB step is the difference from the
-original doc — document it clearly or every new contributor trips on it.
+Prerequisites → clone → install → env → PostgreSQL → **catalog + business
+migrations** (`03` §11 — two schema sets, one physical DB suffices) → seed
+demo data → start frontend/backend → tests. The two-schema-sets +
+RLS-role step is the difference from the original doc — document it
+clearly or every new contributor trips on it.
 
 ## 8. Data Policy
 

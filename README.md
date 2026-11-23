@@ -17,12 +17,14 @@ Employees & lifecycle · org structure (entities/departments/positions/
 locations) · leave management · documents · custom fields, forms, layouts,
 dashboards & themes (declarative configuration, never code injection) ·
 approval workflows · ESS portal · reporting · multi-tenant
-(DB-per-tenant, one code path for self-hosted / SaaS / dedicated)
+(shared schema + PostgreSQL RLS, one code path, deployment-level
+isolation tiers for self-hosted / SaaS / dedicated)
 
 ## Stack
 
-NestJS · React + Vite · TypeScript · PostgreSQL (catalog DB + per-tenant
-DBs) · pnpm + Turborepo monorepo · Tailwind + Radix design system
+NestJS · React + Vite · TypeScript · PostgreSQL (catalog/platform data +
+shared business DB with RLS — one physical DB suffices) · pnpm +
+Turborepo monorepo · Tailwind + Radix design system
 
 ## Quick start
 

@@ -23,12 +23,13 @@ at the moment they are decided.
 
 | # | Decision | `00` §6 | Status | Date |
 |---|----------|---------|--------|------|
-| 0001 | Tenant strategy — DB-per-tenant + catalog | F6, F7, F12–F14 | accepted (backfill) | 2026-11-22 |
-| 0002 | Authentication model — per-tenant credentials + web/BFF flows | F7, F8, D7 | accepted (backfill) | 2026-11-22 |
+| 0001 | Tenant strategy — DB-per-tenant + catalog | F6, F7, F12–F14 | partially superseded by 0007 | 2026-11-22 |
+| 0002 | Authentication model — per-tenant credentials + web/BFF flows | F7, F8, D7 | accepted (backfill) — amended by 0007 | 2026-11-22 |
 | 0003 | ORM selection — Prisma vs Drizzle | F10 | accepted — Drizzle | 2026-11-23 |
-| 0004 | Tenant resolution & client registry | F6/F7/F13 mechanics | reserved — follows Phase-0/1 resolver design doc | — |
+| 0004 | Tenant resolution & scoped-executor design | F6/F7/F13 mechanics | reserved — follows Phase-0/1 resolver design doc | — |
 | 0005 | Entitlement mechanism | D4 | pending — D4 decided 2026-11-22; ADR records token schema at design | — |
 | 0006 | Auth token format & signing keys | D7 detail | reserved — Phase-1 auth detail design | — |
+| 0007 | Tenant data placement — shared business DB + PostgreSQL RLS | F6, F7, F13, F14 | accepted | 2026-11-23 |
 
 Later ADR slots deliberately unnumbered until their module specs exist:
 `CustomFieldValue` shape and `ThemeToken` shape (Phase-4), payroll DSL +

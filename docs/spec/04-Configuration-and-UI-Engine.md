@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
-depends-on: 00 (configuration boundaries, D11), 03 (§7 config entities + schemaVersion)
-last-updated: 2026-11-22
+depends-on: 00 (configuration boundaries, D11), 03 (§7 config entities incl. definition schemaVersion)
+last-updated: 2026-11-23
 -->
 
 ## 1. Goal
@@ -85,14 +85,16 @@ registered components — it never executes arbitrary React.
 
 - Every definition entity carries `schemaVersion` (`03` §7): product
   upgrades may need to migrate *definitions*, not just tables.
-- Definitions support export/import (env-to-env promotion, tenant cloning).
+- Definitions support export/import (env-to-env promotion, row-scoped
+  tenant copy — cloning means copying a tenant's scoped rows, never a DB).
 - Definitions are auditable (`07` §7 — config changes are audit events).
 - Invalid/orphaned references degrade gracefully: unknown component → skip
   + warn, never crash the page.
 
 ## 10. Never Configurable (unchanged)
 
-Authentication implementation · tenant isolation/resolution · authorization
+Authentication implementation · tenant isolation/resolution (the RLS
+posture of `adr/0007` is never configurable) · authorization
 enforcement · core security · arbitrary React/JavaScript · arbitrary SQL ·
 password/token handling · core API security.
 

@@ -1,11 +1,18 @@
 # 0002 — Authentication Model: Per-tenant Credentials, Two Flows
 
 <!--
-status: accepted (backfill — decided 2026-11, recorded as ADR 2026-11-22)
+status: accepted (backfill — decided 2026-11, recorded as ADR 2026-11-22;
+          amended by 0007, 2026-11-23)
 decides: 00 §6 F7 (identity placement), F8 (sessions), D7 (web auth model)
 spec-of-record: 07 §1 (authn), 03 §3 (User/Session entities), 13 §4 (BFF auth)
 date: 2026-11-22
 -->
+
+> **Amendment note (ADR 0007, 2026-11-23):** every "credentials/sessions in
+> the tenant DB" statement below now reads **tenant-scoped rows in the
+> shared business DB** — the per-tenant trust boundary is enforced by RLS,
+> not by physical separation. Token flows (cookie+CSRF web, OIDC-shaped
+> BFF) are unchanged. The body is the dated record.
 
 ## Context
 

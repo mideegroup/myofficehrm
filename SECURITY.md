@@ -36,7 +36,8 @@ Credit will be given in release notes unless you prefer otherwise.
 
 The system's trust boundaries are defined in
 `docs/spec/07-Security-Privacy-and-Compliance.md`. In summary: tenant
-isolation is infrastructural (DB-per-tenant); authorization is
+isolation is infrastructural (shared business DB + engine-enforced
+PostgreSQL RLS — `docs/adr/0007`); authorization is
 server-side on every protected operation; sensitive field groups
 (compensation, financial, identity, documents, notes) carry scoped
 permissions and column encryption. Reports that cross tenant boundaries,

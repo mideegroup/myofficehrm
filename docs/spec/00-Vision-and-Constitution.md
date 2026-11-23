@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 last-updated: 2026-11-23
 -->
@@ -71,10 +71,13 @@ These MUST NOT be weakened by configuration, plugins, or later decisions.
 Changing any of these requires amending this document with owner sign-off.
 
 **Security & tenancy**
-- Tenant isolation is infrastructural (§6, F6) and is never configurable.
+- Tenant isolation is infrastructural (§6, F6) and is never configurable —
+  it means engine-enforced **PostgreSQL RLS** on every tenant-scoped table
+  under the required role/context/test/encryption conditions of `adr/0007`,
+  never application-convention filtering (§5).
 - Server-side authorization on every protected operation. Hiding UI is not
   authorization.
-- Tenant identity/db resolution comes from authenticated server-side context —
+- Tenant identity resolution comes from authenticated server-side context —
   never from browser-supplied identifiers.
 - No arbitrary JavaScript, SQL, HTML, or CSS execution — anywhere, including
   admin configuration.
@@ -84,9 +87,10 @@ Changing any of these requires amending this document with owner sign-off.
 
 **Data & identity**
 - Relational-first data model; JSONB only for genuinely dynamic values.
-- `User` (authentication) ≠ `Employee` (HR domain). Both live in the tenant DB.
-- Credentials, MFA secrets, and sessions live in the tenant DB — a tenant's
-  database contains their complete world.
+- `User` (authentication) ≠ `Employee` (HR domain). Both live as
+  tenant-scoped rows in the shared business DB.
+- Credentials, MFA secrets, and sessions are tenant-scoped rows in the
+  business DB — a tenant's rows contain their complete world.
 - Seed/demo data is always fictional. Real personal data never enters the repo.
 
 **Architecture & quality**
@@ -145,15 +149,15 @@ must resolve by deadline.
 | F3 | Deployment modes | frozen | self-host / SaaS / dedicated — one code path | `14` |
 | F4 | Mobile app | frozen | one shared closed-source app, configurable base URL | `16` |
 | F5 | ESS/BFF contract | frozen | open, versioned, generic-capable public spec | `13` |
-| F6 | Tenancy model | decided | DB-per-tenant + catalog DB; supersedes shared-schema tenantId and RLS-for-isolation | `02`,`03`,`14` |
-| F7 | Identity placement | decided | User credentials/MFA in tenant DB; catalog holds IdentityStub (email→tenant, rebuildable, non-authoritative) + PlatformUser (operators) | `02`,`03`,`07` |
-| F8 | Sessions | decided | Session/RefreshToken in tenant DB; hashed at rest, expiry+rotation, device/IP metadata; deferrable catalog-side reference index | `03`,`07` |
+| F6 | Tenancy model | decided | Shared business DB + PostgreSQL RLS + mandatory `tenant_id` on every tenant-scoped row; catalog/platform tables platform-global; deployment-level isolation tiers; supersedes DB-per-tenant — a revision, not a revert (`adr/0007`) | `02`,`03`,`14`,`adr/0007` |
+| F7 | Identity placement | decided | User credentials/MFA as tenant-scoped rows in the shared business DB; catalog holds IdentityStub (email→tenant, rebuildable, non-authoritative) + PlatformUser (operators) | `02`,`03`,`07` |
+| F8 | Sessions | decided | Session/RefreshToken as tenant-scoped rows in the business DB; hashed at rest, expiry+rotation, device/IP metadata; deferrable catalog-side reference index | `03`,`07` |
 | F9 | Backend framework | decided | NestJS (modules/guards/interceptors map to architecture invariants) | `02` |
-| F10 | ORM | decided | Drizzle — tenant `pg.Pool` per DB + plain-SQL steps into the bespoke fan-out runner; measured Phase-0 spike (`adr/0003`, 2026-11-23) | `03`,`adr/0003` |
+| F10 | ORM | decided | Drizzle — `drizzle(pool)` + transaction-scoped `SET LOCAL` executor; measured Phase-0 spike (`adr/0003`, 2026-11-23) — valid ORM evidence under the revised tenancy model (`adr/0007`) | `03`,`adr/0003` |
 | F11 | Frontend stack | decided | React + TypeScript + Vite | `02` |
-| F12 | Multi-company | decided | multiple LegalEntities inside ONE tenant DB — never multiple tenants | `03` |
-| F13 | SaaS addressing | decided | subdomain-per-tenant on hosted tier | `13`,`14` |
-| F14 | tenantId columns | decided | retained on tenant entities for uniformity, events, analytics — not the isolation mechanism | `03` |
+| F12 | Multi-company | decided | multiple LegalEntities inside ONE tenant scope — never multiple tenants | `03` |
+| F13 | SaaS addressing | decided | subdomain-per-tenant on hosted tier; resolution yields `tenant_id` context, not DB routing | `13`,`14` |
+| F14 | `tenant_id` columns | decided | mandatory on every tenant-scoped row — THE isolation key (RLS predicate column); also uniformity, events, analytics (`adr/0007`) | `03` |
 | D1 | License | decided | AGPL-3.0 core + CLA + commercial terms on premium (private packages, D17); LICENSE+CLA text written at publication; CLA-assistant enforced before any external PR | `10`,`12` |
 | D2a | V1 edition boundary | decided | V1 ships fully free — no gated features in V1 | `12` |
 | D2b | Post-V1.5 boundary | narrowed | mobile premium committed; remaining premium boundary (per `12` §3 candidates) deferred to before statutory pack #2 | `12` |
@@ -178,7 +182,8 @@ must resolve by deadline.
 | Was | Now | When | Why |
 |-----|-----|------|-----|
 | Shared schema + tenantId + RLS | DB-per-tenant + catalog (F6) | 2026-11 | isolation-by-construction; per-tenant compliance ops; unifies 3 topologies |
-| User/credentials in catalog | User in tenant DB (F7) | 2026-11 | tenant DB must contain the customer's complete world; catalog shrinks to derived index |
+| DB-per-tenant + catalog | Shared business DB + PostgreSQL RLS (F6, `adr/0007`) | 2026-11 | managed-Postgres DB-per-instance caps (free tier = 1 DB — core default must not require two physical DBs); managed PITR is instance-scoped so per-DB ops benefits partially evaporate; fleet machinery (client registry, fan-out, template clone) is permanent cost. **Not a revert** of the row above — mandatory RLS + `FORCE`, runtime/migration role separation, single scoped-executor path, per-tenant DEK, deployment-level isolation tiers, and CI/nightly policy audit are what make shared schema defensible for payroll data |
+| User/credentials in catalog | User in tenant DB → tenant-scoped business-DB rows (F7, amended `adr/0007`) | 2026-11 | tenant data must contain the customer's complete world; catalog shrinks to derived index |
 | Express | NestJS (F9) | 2026-11 | structural discipline for module/guard/interceptor invariants |
 | "Open-Source HRM" generic name | myOfficeHRM (F1) | 2026-11 | product identity |
 | In-repo `ee/` namespace | Private packages `myofficehrm-premium` (D17) | 2026-11 | premium artifact ≠ OSS artifact — the OSS image ships zero premium code |
@@ -193,7 +198,7 @@ Read in order. Docs are **normative spec** (build to it), **strategy**
 | 00 | Vision & Constitution | normative | this file |
 | 01 | Product Requirements | normative | V1 scope + non-goals |
 | 02 | Technical Architecture | normative | stack, modules, tenancy, BFF |
-| 03 | Database & Data-Access Design | normative | catalog vs tenant entities |
+| 03 | Database & Data-Access Design | normative | catalog vs business entities; RLS + executor model |
 | 04 | Configuration & UI Engine | normative | fields/forms/layouts/themes |
 | 05 | Modules & Feature Roadmap | strategy | sequencing incl. commercial milestones |
 | 06 | Workflow, Reporting & Integration | normative | workflow engine, reports, providers, events |
@@ -214,20 +219,22 @@ Read in order. Docs are **normative spec** (build to it), **strategy**
 
 | Term | Definition |
 |------|------------|
-| Tenant | One customer organisation = one tenant DB + one catalog row |
-| Catalog DB | Platform database: tenant registry, IdentityStub, PlatformUser, entitlements, metering |
-| Tenant DB | Per-organisation database containing its complete world (users, employees, config, audit) |
+| Tenant | One customer organisation = one `Tenant` catalog row + its tenant-scoped rows in the shared business DB |
+| Catalog DB | Platform metadata — tenant registry, IdentityStub, PlatformUser, entitlements, metering. Platform-global by definition: no RLS policy; `tenant_id` where present is a plain `Tenant` reference, never an isolation key |
+| Business DB | The shared database holding every tenant's business data as tenant-scoped rows — PostgreSQL RLS enforces the boundary (`adr/0007`). May share one physical database with catalog tables; separate physical DBs are optional topology |
+| Tenant-scoped row | A business-DB row carrying mandatory `tenant_id`, covered by RLS policy — isolation enforced by the engine, not by query convention |
+| Platform/catalog table | A catalog-domain table — platform-global by definition: no RLS policy; `tenant_id` where present is a plain `Tenant` reference, never an isolation key; read via the platform executor only |
 | IdentityStub | Catalog index mapping email → tenants; rebuildable, non-authoritative, powers org discovery |
 | PlatformUser | Operator/admin account owned by the vendor — never a tenant user |
-| User | Authenticated account inside a tenant DB |
+| User | Authenticated account inside a tenant scope (tenant-scoped rows in the business DB) |
 | Employee | HR-domain person record; may link to a User, may exist without one |
 | Custom field | Organisation-defined field attached to a core entity |
 | Workflow | Organisation-defined trigger→condition→action/approval chain |
 | Entitlement | What a deployment is licensed/allowed to use (plan + license token) |
 | Private packages | `myofficehrm-premium` — premium modules shipped outside the public repo, entitlement-gated, registered via `packages/sdk` (D3/D17) |
 | ESS API / BFF | The versioned employee-self-service API contract (`13`) |
-| Tenant resolution | Server-side mapping of request → tenant → tenant DB connection |
-| LegalEntity | A company/legal entity inside a tenant; multi-company = several of these in ONE tenant DB |
+| Tenant resolution | Server-side mapping of request → `Tenant` row → `tenant_id` context (never browser-supplied, never DB routing by default) |
+| LegalEntity | A company/legal entity inside a tenant; multi-company = several of these in ONE tenant scope |
 | Statutory pack | Country-specific payroll/leave rules module (community or premium) |
 
 ## 9. Change Control

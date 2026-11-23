@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
 depends-on: 00 (F5, F7, F13, D7, D8, D13), 03 (entities it exposes)
-last-updated: 2026-11-19
+last-updated: 2026-11-23
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -85,8 +85,9 @@ Rules:
 ## 4. Authentication (D7)
 
 - **Token flow**: OIDC-shaped authorization-code + PKCE against the
-  target instance; access + rotating refresh; tokens are tenant-scoped
-  (tenant DB is the issuer — `00` F7).
+  target instance; access + rotating refresh; tokens are tenant-scoped —
+  issued against the resolved `tenant_id` context (`00` F7), with session
+  state held as tenant-scoped rows in the business DB.
 - **Tenant discovery** (hosted tier): `email → IdentityStub → org list →
   pick → auth against that tenant`. Self-hosted: base URL *is* the tenant —
   direct auth, no discovery call.

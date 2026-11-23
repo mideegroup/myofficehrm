@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
-depends-on: 02 (NestJS mechanics), 03 (multi-DB), 14 (migration fan-out), 15 (golden vectors)
-last-updated: 2026-11-19
+depends-on: 02 (NestJS mechanics), 03 (shared schema + RLS), 14 (single-schema migrations), 15 (golden vectors)
+last-updated: 2026-11-23
 -->
 
 ## 1. Unit Tests
@@ -20,16 +20,18 @@ REST APIs · Drizzle/PostgreSQL · authentication · authorization ·
 tenant resolution (§4) · file access incl. quarantine flow · DB constraints ·
 entitlement gating.
 
-**Multi-DB specifics**: tenant-DB fixtures provision via template-DB clone
-(`03` §11) — cheap enough to be the default test path.
+**Shared-schema specifics**: fixtures seed tenant-scoped rows for ≥2
+tenants in one scratch business schema (`03` §11) — cheap enough to be
+the default test path, and the shape the RLS isolation tests need.
 
 ## 3. Contract & Compatibility Tests (new — protects the seams)
 
 - **BFF contract tests** (`13` §6): Pact-style between reference
   implementation and the mobile app — contract breakage fails CI.
-- **Migration compatibility** (`14` §3): tenant migrations must be
-  expand-contract — a test runs version N code against version N−1 schema
-  (the fan-out window is real, not theoretical).
+- **Migration compatibility** (`14` §3): business-schema migrations must
+  be expand-contract — a test runs version N code against version N−1
+  schema (the rolling-deploy window on the shared schema is real, not
+  theoretical).
 - **Capability degradation** (`13` §3): client behavior against lower
   contract versions — features hide, never crash.
 - **Config schemaVersion**: old definition versions load under new code
@@ -37,8 +39,20 @@ entitlement gating.
 
 ## 4. Security Tests
 
-Cross-tenant access attempts (now: **tenant-resolution abuse** —
-wrong-DB, stale-cache, spoofed context — `07` §3) · privilege escalation ·
+Cross-tenant access attempts (**tenant-resolution/executor abuse** —
+wrong-context, stale-cache, spoofed context — `07` §3) plus the RLS
+isolation suite (`adr/0007`): **schema-policy coverage test** querying
+`pg_class.relrowsecurity`/`relforcerowsecurity`/`pg_policies` (a new
+tenant-scoped table without policy fails the build; catalog tables are
+enumerated by an explicit domain list, not column absence — a catalog
+table missing from the list fails the build too) ·
+**production-role connection-reuse test** through the production pool and
+the `NOSUPERUSER NOBYPASSRLS` runtime role — superuser/table-owner test
+connections mask failures · **authorization deny matrix** across tenant
+boundaries · **key-isolation check** (tenant A's DEK never decrypts
+tenant B's fields) · **runtime-role verification** (app role ≠
+migration/owner role; owner credentials never exported to runtime code).
+The nightly `pg_policies` drift audit is an ops check (`14` §6) · privilege escalation ·
 unauthorized APIs · **field-group bypass attempts** (`03` §9) · sensitive
 field exposure in responses/logs/audit payloads · unauthorized file access ·
 rate limiting · config abuse · session rotation/reuse · license-token
@@ -61,7 +75,7 @@ gating on premium routes.
 ## 7. Definition of Done
 
 A feature is complete only when: migration exists where required (and is
-expand-contract for tenant schema) · API exists where required · input
+expand-contract for the business schema) · API exists where required · input
 validation · authorization + field-group enforcement · tenant context
 enforced · UI complete · loading/error states · accessibility check (focus
 order, ARIA labels, contrast — WCAG AA is the product target) · tests exist · docs updated ·
@@ -76,5 +90,5 @@ security/dependency checks (+ SBOM generation — `10`).
 ## 9. Seed Data
 
 Fictional demo data only — never real personal information (`00` §3).
-Tenant template DB ships neutral seed; demo seed is optional and clearly
-marked.
+The business schema ships neutral tenant seed; demo seed is optional and
+clearly marked.

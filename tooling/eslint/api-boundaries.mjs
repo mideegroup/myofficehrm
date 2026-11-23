@@ -27,7 +27,7 @@ const elements = [
   // Composition root — main.ts / app.module.ts sit directly in src/.
   { type: "api", pattern: "apps/api/src" },
   // Packages/other apps as elements — gives relative escapes
-  // (`../../packages/db/tenant/x`, which bypass the module-source bans)
+  // (`../../packages/db/business/x`, which bypass the module-source bans)
   // a named element, so the matrix denies them by default instead of
   // merely flagging them "unknown".
   { type: "pkg-contracts", pattern: "packages/contracts" },
@@ -35,13 +35,36 @@ const elements = [
   { type: "pkg-sdk", pattern: "packages/sdk" },
   { type: "pkg-studio-schemas", pattern: "packages/studio-schemas" },
   { type: "pkg-db-catalog", pattern: "packages/db/catalog" },
-  { type: "pkg-db-tenant", pattern: "packages/db/tenant" },
+  { type: "pkg-db-business", pattern: "packages/db/business" },
   { type: "app-web", pattern: "apps/web" },
 ];
 
 /** Domain buckets — identical rights, listed per bucket in policies below. */
 const DOMAIN = ["platform", "studio", "hrm", "payroll"];
 const BUCKETS = ["shared", "catalog", ...DOMAIN, "bff"];
+
+/**
+ * Closed DB-driver source set — every plausible way to reach a database
+ * client/pool/ORM directly. Denied to every api element except `shared/`
+ * (Phase-1 executor construction); the `db-*` packages own the driver
+ * layer. The canon driver is `pg` + `drizzle-orm`; the set is closed —
+ * adding a driver source requires updating this list (AGENTS.md).
+ */
+const DB_DRIVER_SOURCES = [
+  "pg",
+  "pg-*",
+  "pg/*",
+  "postgres",
+  "postgres/*",
+  "drizzle-orm*",
+  "@prisma/*",
+  "@myofficehrm/orm-spike",
+  "typeorm*",
+  "kysely*",
+  "knex*",
+  "better-sqlite3",
+  "mysql*",
+];
 
 export default {
   files: ["apps/api/src/**/*.ts"],
@@ -85,23 +108,28 @@ export default {
           },
 
           // shared/ = foundation (infra + registry): imports nothing from
-          // other src buckets. The tenant-client registry lands here in
-          // Phase 1 — it is why AGENTS.md has the other buckets take the
-          // client "from the shared/ registry only".
+          // other src buckets. The tenant-scoped `withTenant()` executor
+          // is constructed here in Phase 1 — the only api element allowed
+          // DB drivers (see the driver denylist below). The platform
+          // executor is constructed in `catalog/` from `db-catalog` and
+          // is never re-exported through `shared/` (AGENTS.md structural
+          // rule).
           {
             from: { element: { type: "shared" } },
             allow: { to: { element: { type: "shared" } } },
           },
 
-          // AGENTS.md: "catalog/ imports only the catalog DB client;
-          // never the tenant client" — no sibling buckets either.
+          // AGENTS.md: "catalog/ accesses the catalog DB only — via the
+          // platform executor, never through `withTenant()`, never the
+          // db/business package" — no sibling buckets either.
           {
             from: { element: { type: "catalog" } },
             allow: { to: { element: { type: ["catalog", "shared"] } } },
           },
 
-          // AGENTS.md: "platform/, hrm/, payroll/, studio/ use the tenant
-          // client from the shared/ registry only" — no cross-imports
+          // AGENTS.md: "platform/, hrm/, payroll/, studio/ use the
+          // tenant-scoped executor from the shared/ registry only" — no
+          // cross-imports
           // between domain buckets (spec 05 §4: cross-domain goes via
           // contracts/events). Each bucket gets its own allow-list so
           // payroll ↛ hrm & friends stay denied.
@@ -136,25 +164,25 @@ export default {
 
           // ── Package bans — AFTER the baseline allow so they win ──────
 
-          // AGENTS.md: "catalog/ imports only the catalog DB client;
-          // never the tenant client".
+          // AGENTS.md: "catalog/ accesses the catalog DB only — via the
+          // platform executor, never the db/business package".
           {
             from: { element: { type: "catalog" } },
             disallow: {
               to: {
                 module: {
                   origin: "external",
-                  source: "@myofficehrm/db-tenant",
+                  source: "@myofficehrm/db-business",
                 },
               },
             },
             message:
-              "AGENTS.md boundary: catalog/ may import the catalog DB client only — the tenant client comes from the shared/ registry.",
+              "AGENTS.md boundary: catalog/ accesses the catalog DB via the platform executor only — business data comes through the shared/ withTenant() scoped executor.",
           },
 
-          // AGENTS.md: domain buckets + bff use the tenant client from the
-          // shared/ registry only — no direct packages/db/* imports, and
-          // bff is the thin layer: no persistence at all.
+          // AGENTS.md: domain buckets + bff use the tenant-scoped executor
+          // from the shared/ registry only — no direct packages/db/*
+          // imports, and bff is the thin layer: no persistence at all.
           {
             from: { element: { type: [...DOMAIN, "bff"] } },
             disallow: {
@@ -166,7 +194,26 @@ export default {
               },
             },
             message:
-              "AGENTS.md boundary: DB clients are obtained from the shared/ registry — never import @myofficehrm/db-* directly.",
+              "AGENTS.md boundary: DB access is obtained from the shared/ executors — never import @myofficehrm/db-* directly.",
+          },
+
+          // AGENTS.md: business code receives executors — DB drivers are
+          // importable in `shared/` executor construction and the `db-*`
+          // packages only. Default-deny for every other api element: the
+          // baseline external-allow would otherwise let
+          // `import { Pool } from "pg"` in a domain bucket lint clean.
+          {
+            from: { element: { type: ["api", "catalog", ...DOMAIN, "bff"] } },
+            disallow: {
+              to: {
+                module: {
+                  origin: "external",
+                  source: DB_DRIVER_SOURCES,
+                },
+              },
+            },
+            message:
+              "AGENTS.md boundary: DB drivers are importable in shared/ executor construction (and the db-* packages) only — application code receives executors, never drivers.",
           },
 
           // AGENTS.md: "premium code never lives in this repo; registered

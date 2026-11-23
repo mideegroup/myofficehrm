@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 00 (decisions), 12 (edition boundary), 15 (payroll detail)
-last-updated: 2026-11-22
+last-updated: 2026-11-23
 -->
 
 Two principles govern this document:
@@ -85,7 +85,7 @@ The full map — every recorded module, version, edition, key dependencies.
 
 | Module | Version | Edition | Depends on |
 |--------|---------|---------|------------|
-| Auth/users/RBAC | V1 | free | tenant DB, sessions |
+| Auth/users/RBAC | V1 | free | business-DB tenant-scoped rows, sessions |
 | Audit log | V1 | free (retention/export premium) | — |
 | Notifications (in-app/email) | V1 | free (push via relay `16`) | outbox |
 | Employees + lifecycle + comp records | V1 | free | org structure |
@@ -105,7 +105,7 @@ The full map — every recorded module, version, edition, key dependencies.
 | Contracts — employment contract mgmt, templates + e-sign | V1.1 | free | letters/doc-gen, ESignProvider |
 | Probation review | V1.1 | free | lifecycle events |
 | Payroll engine + statutory pack #1 (Sri Lanka) | V1.5 | free | comp records, attendance/leave inputs, `15` |
-| Entitlement service | V1.5 | — | catalog, TenantSetting cache |
+| Entitlement service | V1.5 | — | catalog metadata + tenant-scoped `TenantSetting` cache in business DB |
 | SaaS ops (provision/meter/bill) | V1.5 | — | catalog DB, `14` |
 | Mobile app v1 + ESS API v1 | V1.5 | bundled/paid per `12` | `13` contract |
 | SSO/SCIM | V1.5–V2 | premium | tenant identity model (F7) |

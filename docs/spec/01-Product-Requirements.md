@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (constitution — non-negotiables and permanent non-goals live there),
             05 (full module map)
-last-updated: 2026-11-19
+last-updated: 2026-11-23
 -->
 
 ## 1. Purpose
@@ -22,7 +22,7 @@ or a generic CMS.
 - Easy to install, configure, extend, and maintain — *one compose file and
   Postgres* is the self-hosted bar (`14` §1)
 - Suitable for small and larger organisations
-- DB-per-tenant foundations (`00` F6)
+- Shared business DB + PostgreSQL RLS tenancy foundations (`00` F6)
 - React + TypeScript UI; NestJS + PostgreSQL backend (`02`)
 - API-first; modular monolith; strong extension architecture
 - Internationalisation-ready (TZ/locale foundation, `02` §8)
@@ -40,7 +40,7 @@ mid-market.)
 
 ### Platform
 - Authentication (per-tenant credentials, MFA architecture, sessions — `07`)
-- Tenancy: catalog + tenant-DB provisioning (`14`)
+- Tenancy: catalog tenant row + business-DB tenant-scoped provisioning (`14`)
 - Users, roles, permissions (RBAC + field groups — `03` §9)
 - Notifications (in-app + email), audit logging (hash-chained), settings
 - Entitlement service foundation (`00` D4)
@@ -108,7 +108,7 @@ intentionally does not duplicate it.
 An administrator should be able to:
 
 1. Install the system (one compose file + Postgres).
-2. Provision an organisation (catalog + tenant DB).
+2. Provision an organisation (catalog tenant row + business-DB seed).
 3. Configure fields and forms.
 4. Apply a theme preset and select a layout.
 5. Create and manage employees — including compensation records, documents,

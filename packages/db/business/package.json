@@ -1,8 +1,8 @@
 {
-  "name": "@myofficehrm/db-tenant",
+  "name": "@myofficehrm/db-business",
   "version": "0.0.0",
   "private": true,
-  "description": "Tenant DB schema + client + migration runner — identical schema across every tenant DB; fan-out runner keyed on Tenant.schemaVersion (spec 03 §11). ORM pending F10 spike → ADR 0003.",
+  "description": "Shared business DB schema (tenant-scoped rows, PostgreSQL RLS) + withTenant() scoped executor + single-DB migration runner (spec 03 §11, ADR 0007). ORM = Drizzle (F10 → ADR 0003).",
   "type": "module",
   "exports": {
     ".": {

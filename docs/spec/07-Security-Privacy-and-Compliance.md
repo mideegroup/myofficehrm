@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (non-negotiables, F6–F8, D7), 03 (§9 field groups, entities)
-last-updated: 2026-11-19
+last-updated: 2026-11-23
 -->
 
 HR systems hold the most sensitive data a company owns — salaries, bank
@@ -18,13 +18,15 @@ credible.
 
 ## 1. Authentication (per-tenant — `00` F7/F8)
 
-Credentials live in the **tenant DB** — never in catalog:
+Credentials live as **tenant-scoped rows in the shared business DB** —
+never in catalog:
 
 - Secure password hashing (argon2id/bcrypt cost-tuned)
 - Org-configurable `PasswordPolicy` (`03` §3): complexity, expiry, history,
   lockout attempts/duration — enforced by the auth module, tenant-admin
   tunable
-- `Session`/`RefreshToken` in tenant DB (`03` §3): hashed refresh tokens at
+- `Session`/`RefreshToken` as tenant-scoped rows in the business DB
+  (`03` §3): hashed refresh tokens at
   rest, expiry + rotation-on-use, reuse-detection revokes the session family
 - Device/IP/user-agent metadata on sessions → admin "active sessions" views,
   per-device revocation, security-event auditing
@@ -35,13 +37,13 @@ Credentials live in the **tenant DB** — never in catalog:
   auth-code + PKCE tokens (`13` §4) — the identity layer is OIDC-shaped from
   day 1 so premium SSO builds on it, not around it
 - SSO/SAML/SCIM is a premium pack (`12`) — tenant-local IdP config and
-  federated identities live inside the tenant DB, no platform-level
-  federation needed
+  federated identities live as tenant-scoped rows in the business DB, no
+  platform-level federation needed
 
 ## 2. Authorization
 
-- RBAC: `Role`/`Permission`/`UserRole` in tenant DB; permission keys are
-  `resource:action` (`03` §3)
+- RBAC: `Role`/`Permission`/`UserRole` as tenant-scoped rows in the
+  business DB; permission keys are `resource:action` (`03` §3)
 - **Field-level access control is mandatory, not future scope** — `03` §9
   field groups (`compensation`, `financial`, `identity`, `documents`,
   `notes`) gate sensitive columns; entity-level permissions alone leak salary
@@ -50,21 +52,33 @@ Credentials live in the **tenant DB** — never in catalog:
 - Enforced server-side on every protected operation — hiding UI is not
   authorization (`00` §3)
 
-## 3. Tenant Isolation — Infrastructural
+## 3. Tenant Isolation — Infrastructural (RLS)
 
-Isolation is the DB-per-tenant topology itself (`00` F6): queries physically
-cannot cross databases. The remaining attack surface narrows to **tenant
-resolution** (§4 of `02`) — it gets the heaviest tests (`08`): wrong-mapping,
-stale-cache, and spoofed-context cases are mandatory. RLS is not needed for
-isolation; field/department scoping inside a tenant is §2's job.
+Isolation is engine-enforced PostgreSQL RLS on the shared business DB
+(`00` F6, `adr/0007`): every tenant-scoped table carries `ENABLE` +
+`FORCE ROW LEVEL SECURITY` with a policy on
+`tenant_id = current_setting('app.current_tenant_id', true)`; the runtime
+role is `NOSUPERUSER NOBYPASSRLS` and never the migration/owner role;
+tenant context is transaction-scoped `SET LOCAL` only — never session
+`SET`, never convention filtering (`00` §5). Catalog/platform tables are
+platform-global (no policy; `tenant_id` where present is a plain
+`Tenant` reference, never an isolation key) and are read via the platform
+executor only. Per-tenant DEK envelope encryption adds a crypto-isolation
+layer for sensitive field groups (§4). The remaining attack surface
+narrows to **tenant resolution + the scoped-executor path** (§4 of `02`)
+— it gets the heaviest tests (`08`): wrong-context, stale-cache,
+spoofed-context, policy-coverage, and connection-reuse cases are
+mandatory. Field/department scoping inside a tenant is §2's job.
 
 ## 4. Sensitive Data & Encryption
 
 - Envelope encryption for designated fields (`03` §9): `BankAccount`,
   `TaxIdentifier`, `totpSecret`, webhook secrets, `IntegrationConnection`
   credentials
-- KMS/provider abstraction — env-var keys minimum (self-host), KMS/vault
-  for SaaS (`14` §6)
+- **Per-tenant DEK envelope encryption** for sensitive field groups
+  (`adr/0007`): SaaS KEK via KMS (`14` §6); self-hosted KEK = deployment
+  master key, customer-managed, **never stored in the DB** — env-var
+  sealed minimum. Crypto-shred of a tenant's DEK is the erasure floor
 - Encrypted-field values are **redacted in audit payloads** (`03` AuditLog)
   and never logged
 - Restricted field groups get scoped permissions + read/write auditing
@@ -113,7 +127,9 @@ restricted fields.
 - **Retention vs legal hold**: a policy engine mediates "delete vs keep" —
   GDPR deletion requests meet payroll statutory retention; legal hold
   freezes deletion. Spec before first DSR, not after.
-- Per-tenant deletion/export is a DB operation by design (F6).
+- Per-tenant deletion/export is scoped row operations + crypto-shred by
+  design (F6, `adr/0007` — recorded capability regression vs
+  drop-database).
 - The software MUST NOT claim automatic legal compliance; organisations
   configure and operate per applicable law. Docs say this plainly.
 - SaaS adds: DPA, subprocessor list, data-residency option (dedicated tier),
@@ -149,8 +165,10 @@ formula DSL and report definitions (`15` §1, `06` §4).
 
 ## 12. Security Testing (unchanged + additions)
 
-All original coverage plus: tenant-resolution abuse (wrong-DB, stale-cache,
-spoofed context) · field-group bypass attempts · encrypted-field exposure in
+All original coverage plus: tenant-resolution/executor abuse
+(wrong-context, stale-cache, spoofed context, session-`SET` leaks) · RLS
+policy-coverage and connection-reuse checks (`08`) · field-group bypass
+attempts · encrypted-field exposure in
 audit/log payloads · session rotation/reuse · file quarantine flow · BFF
 capability-downgrade paths · license-token forgery · migration-window
 cross-version access (`14` §3).

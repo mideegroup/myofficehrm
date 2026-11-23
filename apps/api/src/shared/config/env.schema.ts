@@ -15,7 +15,7 @@ const envSchema = z.object({
     .enum(["fatal", "error", "warn", "log", "debug", "verbose"])
     .default("log"),
   CATALOG_DATABASE_URL: z.url().optional(),
-  TENANT_DATABASE_URL: z.url().optional(),
+  BUSINESS_DATABASE_URL: z.url().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;
