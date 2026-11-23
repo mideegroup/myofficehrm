@@ -12,9 +12,20 @@ Boundary contract (AGENTS.md — normative, violations are review blockers):
 - Owns the cross-cutting seams: env-validated config (`config/`), request-ID
   interceptor (`request-id/`), canon error-envelope filter (`errors/`),
   `/health` probe.
-- `withTenant()` is constructed and exported here (Phase 1); the platform
-  executor lives in `catalog/` via `db-catalog` and is never re-exported —
-  no import path exists from business code to it or to DB drivers.
-  `shared/` is the only bucket allowed DB drivers (closed denylist in
+- `withTenant()` is constructed and exported here (P1-T2, `adr/0004`):
+  `db/tenant-executor.ts` hands repositories the `TENANT_EXECUTOR` token —
+  the only data path business code ever sees. `db/runtime-pool.ts` owns the
+  deployment's URL-keyed `pg.Pool` registry; `catalog/` shares it for
+  platform-executor construction and nothing else reaches it
+  (`importNames` + specifier bans in `api-boundaries.mjs`).
+- `tenancy/` owns resolution policy: `TenantResolutionMiddleware` +
+  `TenantResolver` (env/host-map/subdomain sources — never browser-supplied
+  ids) → `TenantContext` (AsyncLocalStorage; jobs re-establish via
+  `run()`). The catalog read is the `TENANT_DIRECTORY` port — defined here,
+  implemented in `catalog/` through the platform executor, which is never
+  re-exported back through this bucket.
+- `shared/` is the only bucket allowed DB drivers (closed denylist in
   `api-boundaries.mjs`); the raw pool never leaves this bucket.
-- Enforced by `eslint-plugin-boundaries` (`tooling/eslint/api-boundaries.mjs`).
+- Enforced by `eslint-plugin-boundaries` + `no-restricted-imports`
+  (`tooling/eslint/api-boundaries.mjs`); docs/architecture/multi-tenancy.md
+  is the explainer.

@@ -8,8 +8,8 @@
  * it. Everything here is `Intl`-backed and zero-dependency.
  */
 
-import type { LocalDate, TimeZone } from "./business-date";
-import { minorUnitsOf, toMajorString, type Money } from "./money";
+import type { LocalDate, TimeZone } from "./business-date.js";
+import { minorUnitsOf, toMajorString, type Money } from "./money.js";
 
 /** BCP-47 locale tag (`"en"`, `"si-LK"`, `"ar-SA"`). */
 export type Locale = string;

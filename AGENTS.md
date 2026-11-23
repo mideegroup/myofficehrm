@@ -56,21 +56,21 @@ apps/*/Dockerfile             production multi-stage images (api + web)
 - `catalog/` accesses the catalog DB only — via the platform executor
   (no tenant context), never through `withTenant()`, never the
   `db/business` package
-  *(lint: element matrix + `@myofficehrm/db-business` ban — the
-  `withTenant()` clause is the symbol-level gap below)*
+  *(lint: element matrix + `@myofficehrm/db-business` ban + the
+  `withTenant()` clause via `importNames` bans on tenant-executor names)*
 - `platform/`, `hrm/`, `payroll/`, `studio/` use the tenant-scoped executor
   from the `shared/` registry only — business-DB access goes through
   `withTenant()`; the raw pool is never exported to application buckets
-  *(lint: element matrix — per-bucket allow-lists; the raw-pool export
-  clause is the symbol-level gap below)*
+  *(lint: element matrix — per-bucket allow-lists + `importNames`/specifier
+  bans deny the raw-pool + factory names through allowed edges)*
 - DB executors are implemented in `packages/db/{catalog,business}` with a
   structural asymmetry: `withTenant()` is constructed and exported by
   `shared/` for business code; the platform executor is constructed in
   `catalog/` from `db-catalog` and is never re-exported through `shared/`
   — no import path exists from business code to the platform executor or
   the raw pool (enforced by module existence, not convention)
-  *(lint: `db-*` package bans + driver denylist; the never-re-exported
-  clause is the symbol-level gap below)*
+  *(lint: `db-*` package bans + driver denylist + `importNames` bans on
+  the platform-executor names, including `export … from` re-exports)*
 - business code never imports a DB driver directly — `pg`/`postgres`/
   `drizzle-orm` & friends are denied to every element except `shared/`
   and the `db-*` packages (closed source set in
@@ -101,14 +101,18 @@ apps/*/Dockerfile             production multi-stage images (api + web)
   (spec 10 §8 data policy)
   *(review-only — content policy, not an import boundary)*
 
-Lint enforces the element/module matrix above — it cannot see export
-names. Symbol-level export granularity (shared/ exporting `withTenant`
-but not `platformExecutor`) is not expressible by
-`eslint-plugin-boundaries`. This is a known gap against "isolation is
-infrastructural, never convention"; it is accepted only because the
-structural rule above reduces the review surface to near-zero. When
-executor/pool export names stabilize (Phase-1), add
-`no-restricted-imports` `importNames` bans.
+Lint enforces the element/module matrix above plus **symbol-level
+export bans** (`no-restricted-imports` `importNames` + seam-specifier
+bans, wired in P1-T2 once the executor/pool export names stabilized):
+the raw-pool registry, executor factories/providers, the
+platform-executor family, tenant-executor internals (for `catalog/`),
+and resolution internals (for domain buckets) are denied wherever a
+matrix-allowed path could carry them — including `export … from`
+re-exports and `import *` namespace escapes (the seam specifier itself
+is banned outside its file scope). What stays importable is the
+contract: `TENANT_EXECUTOR` + `TenantExecutor`/`BusinessTx` for DI and
+tx typing, `TenantContext`/`TenantContextValue` for ambient context and
+job re-establishment (adr/0004).
 
 Lint coverage spans `apps/**/src/**` + `packages/**/src/**` — `tooling/`
 stays uncovered: the spikes legitimately own DB drivers (that is what

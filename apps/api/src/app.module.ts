@@ -1,3 +1,4 @@
+import type { MiddlewareConsumer, NestModule } from "@nestjs/common";
 import { Module } from "@nestjs/common";
 
 import { BffModule } from "./bff/bff.module.js";
@@ -6,6 +7,7 @@ import { HrmModule } from "./hrm/hrm.module.js";
 import { PayrollModule } from "./payroll/payroll.module.js";
 import { PlatformModule } from "./platform/platform.module.js";
 import { SharedModule } from "./shared/shared.module.js";
+import { TenantResolutionMiddleware } from "./shared/tenancy/tenant-resolution.middleware.js";
 import { StudioModule } from "./studio/studio.module.js";
 
 /**
@@ -24,4 +26,17 @@ import { StudioModule } from "./studio/studio.module.js";
     BffModule,
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  /**
+   * Tenant resolution runs before every tenant-scoped route — its
+   * dependencies straddle two modules (`shared/` resolver + context,
+   * `catalog/`'s TENANT_DIRECTORY), so the composition root is where it
+   * is wired. `/health` is excluded: liveness must not depend on a
+   * resolvable tenant or a reachable catalog (P1-T2). Later
+   * pre-tenant surfaces (auth discovery, platform ops) get their own
+   * exclusion or scope when they land.
+   */
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(TenantResolutionMiddleware).exclude("health").forRoutes("*");
+  }
+}

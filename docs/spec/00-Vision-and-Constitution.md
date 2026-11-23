@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.5.1
 owner: product owner
-last-updated: 2026-11-23
+last-updated: 2026-11-24
 -->
 
 This is the read-first document — the product's constitution. Everything else in
@@ -149,14 +149,14 @@ must resolve by deadline.
 | F3 | Deployment modes | frozen | self-host / SaaS / dedicated — one code path | `14` |
 | F4 | Mobile app | frozen | one shared closed-source app, configurable base URL | `16` |
 | F5 | ESS/BFF contract | frozen | open, versioned, generic-capable public spec | `13` |
-| F6 | Tenancy model | decided | Shared business DB + PostgreSQL RLS + mandatory `tenant_id` on every tenant-scoped row; catalog/platform tables platform-global; deployment-level isolation tiers; supersedes DB-per-tenant — a revision, not a revert (`adr/0007`) | `02`,`03`,`14`,`adr/0007` |
+| F6 | Tenancy model | decided | Shared business DB + PostgreSQL RLS + mandatory `tenant_id` on every tenant-scoped row; catalog/platform tables platform-global; deployment-level isolation tiers; supersedes DB-per-tenant — a revision, not a revert (`adr/0007`) | `02`,`03`,`14`,`adr/0007`,`adr/0004` |
 | F7 | Identity placement | decided | User credentials/MFA as tenant-scoped rows in the shared business DB; catalog holds IdentityStub (email→tenant, rebuildable, non-authoritative) + PlatformUser (operators) | `02`,`03`,`07` |
 | F8 | Sessions | decided | Session/RefreshToken as tenant-scoped rows in the business DB; hashed at rest, expiry+rotation, device/IP metadata; deferrable catalog-side reference index | `03`,`07` |
 | F9 | Backend framework | decided | NestJS (modules/guards/interceptors map to architecture invariants) | `02` |
 | F10 | ORM | decided | Drizzle — `drizzle(pool)` + transaction-scoped `SET LOCAL` executor; measured Phase-0 spike (`adr/0003`, 2026-11-23) — valid ORM evidence under the revised tenancy model (`adr/0007`) | `03`,`adr/0003` |
 | F11 | Frontend stack | decided | React + TypeScript + Vite | `02` |
 | F12 | Multi-company | decided | multiple LegalEntities inside ONE tenant scope — never multiple tenants | `03` |
-| F13 | SaaS addressing | decided | subdomain-per-tenant on hosted tier; resolution yields `tenant_id` context, not DB routing | `13`,`14` |
+| F13 | SaaS addressing | decided | subdomain-per-tenant on hosted tier; resolution yields `tenant_id` context, not DB routing | `13`,`14`,`adr/0004` |
 | F14 | `tenant_id` columns | decided | mandatory on every tenant-scoped row — THE isolation key (RLS predicate column); also uniformity, events, analytics (`adr/0007`) | `03` |
 | D1 | License | decided | AGPL-3.0 core + CLA + commercial terms on premium (private packages, D17); LICENSE+CLA text written at publication; CLA-assistant enforced before any external PR | `10`,`12` |
 | D2a | V1 edition boundary | decided | V1 ships fully free — no gated features in V1 | `12` |

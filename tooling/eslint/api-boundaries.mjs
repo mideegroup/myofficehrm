@@ -125,7 +125,117 @@ const SPIKE_SOURCES = [
   "@myofficehrm/migration-spike",
 ];
 
-export default {
+/**
+ * File globs for the symbol-level bans below — mirrors the element
+ * patterns so the same shapes hold in the self-test fixture tree.
+ */
+const DOMAIN_FILES =
+  "apps/api/src/{platform,studio,hrm,payroll,bff}/**/*.{ts,tsx}";
+const API_ROOT_FILES = ["apps/api/src/*.{ts,tsx}", "apps/api/*.{ts,tsx}"];
+const SHARED_FILES = "apps/api/src/shared/**/*.{ts,tsx}";
+const CATALOG_FILES = "apps/api/src/catalog/**/*.{ts,tsx}";
+const NON_API_FILES = [
+  "apps/web/**/*.{ts,tsx}",
+  "apps/storybook{,/.storybook}/**/*.{ts,tsx}",
+  "packages/**/*.{ts,tsx}",
+];
+
+/**
+ * Symbol-level export bans (P1-T2) — the AGENTS.md "symbol-export gap"
+ * follow-up, closed now that the executor/pool export names are stable.
+ * The element matrix sees files, not export names: `hrm → shared/` is
+ * an allowed edge, so `import { getRuntimePool } from "../shared/db/
+ * runtime-pool.js"` would lint clean on the matrix alone — the raw pool
+ * would ride an allowed path into business code. `no-restricted-imports`
+ * `importNames` denies the NAMES wherever a path exists.
+ *
+ * The names are the construction-seam vocabulary (adr/0004):
+ *  - RAW_POOL_SEAM — the deployment's `pg.Pool` registry; importable in
+ *    `shared/` + `catalog/` executor construction only.
+ *  - EXECUTOR_FACTORIES / EXECUTOR_PROVIDERS — repositories receive the
+ *    constructed executor via DI, never a factory or provider object.
+ *  - PLATFORM_EXECUTOR_SYMBOLS — constructed in `catalog/`, never
+ *    re-exported through `shared/`; business code has no path to it.
+ *  - TENANT_EXECUTOR_INTERNALS — `catalog/` never goes through
+ *    `withTenant()` (the mirror of the platform-executor rule).
+ *  - RESOLUTION_INTERNALS — resolution runs once in middleware; domain
+ *    code consumes the ambient `TenantContext`, never re-resolves.
+ *
+ * What stays importable is the contract: `TENANT_EXECUTOR` +
+ * `TenantExecutor`/`BusinessTx` for DI and tx typing, `TenantContext` +
+ * `TenantContextValue` for ambient context + job re-establishment.
+ */
+const RAW_POOL_SEAM = ["getRuntimePool", "closeRuntimePools"];
+const EXECUTOR_FACTORIES = ["createTenantExecutor", "createPlatformExecutor"];
+const EXECUTOR_PROVIDERS = [
+  "tenantExecutorProvider",
+  "platformExecutorProvider",
+];
+const PLATFORM_EXECUTOR_SYMBOLS = [
+  "PLATFORM_EXECUTOR",
+  "PlatformExecutor",
+  "PlatformDb",
+  "PlatformTx",
+];
+const TENANT_EXECUTOR_INTERNALS = [
+  "TENANT_EXECUTOR",
+  "TenantExecutor",
+  "BusinessTx",
+  "BusinessDb",
+  "tenantExecutorProvider",
+  "createTenantExecutor",
+];
+const RESOLUTION_INTERNALS = [
+  "TenantResolver",
+  "TENANT_DIRECTORY",
+  "TenantDirectory",
+  "TenantUnresolvedError",
+  "TENANT_UNRESOLVED_CODE",
+];
+
+const SEAM_BAN_MESSAGE =
+  "AGENTS.md boundary: the raw pool and executor factories never leave the shared//catalog/ construction seams — repositories receive executors via DI (TENANT_EXECUTOR token), never a pool or a factory.";
+const PLATFORM_BAN_MESSAGE =
+  "AGENTS.md boundary: the platform executor is constructed in catalog/ and never re-exported through shared/ — business code uses withTenant() only; no import path exists.";
+const CATALOG_TENANT_BAN_MESSAGE =
+  "AGENTS.md boundary: catalog/ never goes through withTenant() — catalog data is read via the platform executor only (spec 03 §11 structural asymmetry).";
+const RESOLUTION_BAN_MESSAGE =
+  "AGENTS.md boundary: tenant resolution runs once in middleware — domain code consumes the ambient TenantContext, never re-resolves.";
+
+/**
+ * `importNames` misses namespace imports (`import * as seam`) and `export
+ * *` smuggles, so the seam MODULES are also denied by specifier outside
+ * their file scope — a bucket has zero legitimate reasons to import
+ * runtime-pool.js / platform-executor.js / tenant-executor.js at all.
+ *
+ * NOTE on flat-config merging: multiple matching config entries REPLACE
+ * a rule's options rather than merging them — so each file scope below
+ * gets ONE `no-restricted-imports` entry carrying its full pattern set.
+ */
+const poolSpecifierBan = {
+  group: ["**/db/runtime-pool", "**/db/runtime-pool.js"],
+  message: SEAM_BAN_MESSAGE,
+};
+const seamNamesBan = {
+  group: ["**"],
+  importNames: [...RAW_POOL_SEAM, ...EXECUTOR_FACTORIES, ...EXECUTOR_PROVIDERS],
+  message: SEAM_BAN_MESSAGE,
+};
+const platformSpecifierBan = {
+  group: ["**/platform-executor", "**/platform-executor.js"],
+  message: PLATFORM_BAN_MESSAGE,
+};
+const platformNamesBan = {
+  group: ["**"],
+  importNames: [
+    ...PLATFORM_EXECUTOR_SYMBOLS,
+    "platformExecutorProvider",
+    "createPlatformExecutor",
+  ],
+  message: PLATFORM_BAN_MESSAGE,
+};
+
+const boundariesConfig = {
   // Every app + package tree — including .storybook/ config and
   // app/package-root vite/vitest configs (P0-T13): a `pg` import in
   // storybook's .storybook/ config or web's vite.config.ts fires the
@@ -418,3 +528,114 @@ export default {
     ],
   },
 };
+
+export default [
+  boundariesConfig,
+
+  // Domain buckets + bff: everything except the DI contract
+  // (TENANT_EXECUTOR + tx types + TenantContext stays importable).
+  {
+    files: [DOMAIN_FILES],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            poolSpecifierBan,
+            seamNamesBan,
+            platformSpecifierBan,
+            platformNamesBan,
+            {
+              group: ["**"],
+              importNames: [
+                ...RESOLUTION_INTERNALS,
+                "TenantResolutionMiddleware",
+              ],
+              message: RESOLUTION_BAN_MESSAGE,
+            },
+          ],
+        },
+      ],
+    },
+  },
+
+  // Api composition root (main.ts / app.module / root configs): wires
+  // modules, never a seam — TenantResolutionMiddleware stays importable
+  // here (consumer.apply), the rest of the seam vocabulary does not.
+  {
+    files: API_ROOT_FILES,
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            poolSpecifierBan,
+            seamNamesBan,
+            platformSpecifierBan,
+            platformNamesBan,
+            {
+              group: ["**"],
+              importNames: RESOLUTION_INTERNALS,
+              message: RESOLUTION_BAN_MESSAGE,
+            },
+          ],
+        },
+      ],
+    },
+  },
+
+  // shared/: the never-re-exported clause — the platform executor must
+  // not pass through it, by name or by specifier.
+  {
+    files: [SHARED_FILES],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        { patterns: [platformSpecifierBan, platformNamesBan] },
+      ],
+    },
+  },
+
+  // catalog/: never through withTenant() — the shared/ re-export path
+  // (catalog → shared is matrix-allowed) must not carry these names.
+  {
+    files: [CATALOG_FILES],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/db/tenant-executor", "**/db/tenant-executor.js"],
+              message: CATALOG_TENANT_BAN_MESSAGE,
+            },
+            {
+              group: ["**"],
+              importNames: TENANT_EXECUTOR_INTERNALS,
+              message: CATALOG_TENANT_BAN_MESSAGE,
+            },
+          ],
+        },
+      ],
+    },
+  },
+
+  // Frontend apps + all packages: the seam module specifiers are denied
+  // wherever a relative escape could reach them. importNames is NOT used
+  // here — packages legitimately `export *`/`import *` (index barrels,
+  // radix primitives), and a star import reports every banned name as
+  // potentially carried; the element matrix already denies every
+  // package→api escape, so the specifier bans are belt+braces, not a
+  // coverage loss.
+  {
+    files: NON_API_FILES,
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [poolSpecifierBan, platformSpecifierBan],
+        },
+      ],
+    },
+  },
+];

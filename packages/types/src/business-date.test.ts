@@ -12,7 +12,7 @@ import {
   toLocalTime,
   todayIn,
   toTimeZone,
-} from "./business-date";
+} from "./business-date.js";
 
 const NY = toTimeZone("America/New_York"); // DST: EST(-5) ↔ EDT(-4)
 const COLOMBO = toTimeZone("Asia/Colombo"); // +5:30, no DST — control zone

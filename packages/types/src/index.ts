@@ -8,7 +8,7 @@
  * no date library. Temporal is the intended migration path for the
  * zoned-time internals once it lands stable in Node.
  */
-export * from "./ids";
-export * from "./money";
-export * from "./business-date";
-export * from "./i18n";
+export * from "./ids.js";
+export * from "./money.js";
+export * from "./business-date.js";
+export * from "./i18n.js";
