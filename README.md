@@ -26,10 +26,39 @@ NestJS · React + Vite · TypeScript · PostgreSQL (catalog/platform data +
 shared business DB with RLS — one physical DB suffices) · pnpm +
 Turborepo monorepo · Tailwind + Radix design system
 
-## Quick start
+## Quick start — self-host / dev
 
-_TODO — Phase 0 in progress._ Dev target: `docker compose up` (api + web +
-postgres). Contributors: see `CONTRIBUTING.md` and `docs/spec/10` §7.
+The repo's `docker-compose.yml` is the canonical self-host install shape
+(spec `14` §1: one compose file + Postgres, nothing else) — and the dev
+environment is the same file.
+
+```bash
+cp .env.example .env       # dev-safe defaults — set real values for real use
+docker compose up --build  # builds api + web images, starts postgres
+```
+
+Then:
+
+- **web** — http://localhost (nginx on `:80`; if it's taken, change the
+  left side of `web.ports`, e.g. `"8080:80"`)
+- **api** — http://localhost:3000 (`/health` returns the canon envelope)
+- **postgres** — `127.0.0.1:5432`, loopback-only — host-run dev tooling
+  (`pnpm dev` api, `psql`) reaches it there; in-compose, the api uses
+  the `postgres` service DNS name. (The migration spike defaults to its
+  own `:55434` scratch instance — its `SPIKE_*_URL`s don't point at this
+  postgres, which is unbootstrapped anyway; Phase 1 wires it.)
+
+**Phase-0 state, honestly:** `docker compose up` today serves the api +
+web skeletons against a fresh, empty `myofficehrm` database — no
+`catalog`/`business` schemas, no `app_migration`/`app_runtime` roles, no
+tenants yet. Phase 1 runs bootstrap (roles/schemas/ledger —
+`docs/architecture/migration-runner.md` D3), the productized migration
+runner, and first-tenant provisioning against this exact compose file;
+nothing here changes when that lands. `VITE_API_URL` is baked into the
+web image at build time — a remote-api deployment rebuilds the image
+with it set until Phase-1 runtime config lands.
+
+Contributors: see `CONTRIBUTING.md` and `docs/spec/10` §7.
 
 ## Editions
 

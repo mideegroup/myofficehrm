@@ -23,6 +23,13 @@ COPY apps/web ./apps/web
 COPY packages/theme ./packages/theme
 COPY packages/ui ./packages/ui
 COPY tooling/tsconfig ./tooling/tsconfig
+# VITE_API_URL is baked into the bundle by `vite build` (P0-T9 — compose
+# passes it as a build arg; default keeps same-host self-host working
+# OOB). Runtime injection (envsubst / window.__ENV__) is deferred
+# Phase-1 config work — remote-api deployments rebuild the image until
+# then.
+ARG VITE_API_URL=http://localhost:3000
+ENV VITE_API_URL=$VITE_API_URL
 RUN pnpm --filter @myofficehrm/web... run build
 
 FROM nginx:alpine AS runtime

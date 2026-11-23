@@ -1,0 +1,90 @@
+# myOfficeHRM — dev + canonical self-host shape (spec 14 §1: "easy to
+# install" = one compose file and Postgres). This file IS the operator
+# install — it builds the production Dockerfiles shipped by P0-T8, not
+# dev-container/hot-reload images. Baseline deps are Postgres only: no
+# Redis (in-process queue), no S3 (local-disk StorageProvider).
+#
+# Phase-0 scope (P0-T9): serves the api + web skeletons against a fresh
+# database. Bootstrap (roles/schemas/ledger — docs/architecture/
+# migration-runner.md D3), migrations, and first-tenant provisioning are
+# Phase-1 seams that ride this exact file; nothing below changes when
+# they land.
+
+name: myofficehrm
+
+services:
+  postgres:
+    # postgres:18 (debian) — the image the T8 CI integration job and the
+    # recorded migration-spike run exercise. -alpine is untested surface;
+    # the size saving isn't worth it for the canonical install.
+    image: postgres:18
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-myofficehrm}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      # Interpolated verbatim into the api's connection URLs below — a
+      # real password containing URL-special chars (@ : /) needs
+      # URL-encoding.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      # postgres:18 moved VOLUME to /var/lib/postgresql (PGDATA is now
+      # /var/lib/postgresql/18/docker inside it) — mounting the pre-18
+      # /var/lib/postgresql/data path here would NOT persist data.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    ports:
+      # Loopback only — backs the api; nothing external should connect.
+      # Host-run dev (api via `pnpm dev`) reaches it on 127.0.0.1:5432.
+      - "127.0.0.1:5432:5432"
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      API_PORT: ${API_PORT:-3000}
+      LOG_LEVEL: ${LOG_LEVEL:-log}
+      # Canon (adr/0007, migration-runner.md D1/D3): ONE physical
+      # database `myofficehrm` holding the `catalog` + `business`
+      # schemas — both URLs point at it. The host is the compose service
+      # DNS name `postgres`, NOT localhost — the localhost URLs in
+      # .env.example are for host-run dev (api process outside the
+      # compose network). Phase-1 bootstrap swaps the `postgres`
+      # superuser here for the app_runtime role.
+      CATALOG_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+      BUSINESS_DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        # Baked into the vite bundle at image-build time — same-host
+        # self-host works out of the box. Runtime injection is deferred
+        # Phase-1 config work; remote-api deployments rebuild the image
+        # with VITE_API_URL set until then.
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:3000}
+    depends_on:
+      # Ordering only — the web container serves static files; the
+      # BROWSER calls the api, not this service.
+      - api
+    ports:
+      # Bare-URL install (http://<host>) — the "easy install" spec 14 §1
+      # promises. If :80 is taken on a dev machine, change the left side
+      # (e.g. "8080:80").
+      - "80:80"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
