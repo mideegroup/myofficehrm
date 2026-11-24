@@ -8,6 +8,43 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T10 web e2e harness** (2026-11-24) — `tooling/e2e` (new workspace
+  package — recorded decision: Playwright `@playwright/test` 1.65.x
+  exact-pinned; home under `tooling/` because the scenarios span
+  api + web + seed orchestration, and the package deliberately ships no
+  playwright `test` script so turbo's unit lane never picks it up).
+  The canonical compose install IS the fixture: a dedicated
+  `docker compose -p e2e` project (isolated `POSTGRES_DB=e2e` + volume,
+  non-default host ports) brought up with
+  `tooling/e2e/compose.env` + `tooling/e2e/compose.override.yml` —
+  the override null-unsets `TENANT_FIXED_ID`/`TENANT_BASE_DOMAIN`/
+  `AUTH_COOKIE_DOMAIN`/`ENTITLEMENT_LICENSE_PUBLIC_KEY`, the `${VAR:-}`
+  empty-string trap the card warned about (`TENANT_FIXED_ID=""` crashes
+  `selectTenantForProvisioning` — reproduced in the lane). `POSTGRES_PORT`
+  added to `docker-compose.yml` so the lane's postgres never contends
+  for 5432. `globalSetup` provisions two tenants
+  (`127.0.0.1`→`e2e-alpha`, `e2e-beta.test`→`e2e-beta` through the nginx
+  Host pass-through — a second loopback IP is Linux-only under Docker
+  Desktop's Windows forwarder, so beta rides an explicit `Host`
+  header) via `dist/provision.js` + real invite-accept; role-less
+  fixture users land through a `user_tokens` row consumed by the same
+  endpoint (canon seeds only `tenant-admin`; the Noop mailer makes an
+  issued invite unrecoverable). Six chromium specs: UI login + identity
+  + sign-out, identical generic error for wrong-password/unknown-user,
+  `PERMISSION_DENIED` on `POST /auth/invite` (+ admin contrast +
+  cross-tenant Bearer/credential refusals), the P1-T9-carried
+  expired-MFA-challenge UX fix (validly-signed `exp`-past challenge →
+  "Session expired — sign in again." + password-step reset — the
+  `UNAUTHENTICATED` `applyError` branch in `login-page.tsx`), live TOTP
+  verify to the shell, and the cross-tab CSRF heal asserted on the
+  wire (`[403, 201]` on logout + sign-out propagation). `08` §6
+  backlog annotated per-phase in the harness README; `08` §8 taxonomy
+  → six lanes (`e2e` hangs off `gate`, needs running services not just
+  a DB — its own lane, spec v0.5); flake hygiene: serial workers,
+  `CI ? 1 : 0` retries, no `waitForTimeout`, programmatic session
+  bootstrap (one UI-login spec), trace-on-retry + screenshot/video on
+  failure uploaded `if: failure()`, `down -v` under `if: always()`.
+  Local run: 6/6 green (Docker 29.10.0 / Compose v5.8.0).
 - **P1-T9 web auth surface + `VITE_API_URL` consumer** (2026-11-24) —
   `apps/web` gains its first real surface: `features/auth/` — login
   page (password → `mfaRequired` MFA step → recovery-code alternate),
