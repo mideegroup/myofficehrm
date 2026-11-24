@@ -46,6 +46,9 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "employee:read",
   "compensation:read",
   "field:salary:read",
+  // P1-T6 — the entitlement/license admin surface (POST /entitlement/*);
+  // the tenant admin manages org settings incl. the uploaded license.
+  "settings:write",
 ];
 
 /** Role → granted permission keys. The admin holds every seeded key. */

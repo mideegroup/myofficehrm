@@ -100,6 +100,18 @@ const envSchema = z.object({
   // Fixed-window auth-endpoint rate limit (route × client-ip).
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
   AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).default(60),
+
+  // ── Entitlement (P1-T6, adr/0005) ──────────────────────────────────
+  // Ed25519 public key (base64url `x` coordinate) for OFFLINE license
+  // token verification. Unset = the embedded vendor key is used — the
+  // recorded override seam for vendor issuance tests + deployments
+  // pinning a rotated key ahead of their release line. Self-hosted
+  // deployments without a verifiable key simply run the community
+  // baseline (never hard-fail).
+  ENTITLEMENT_LICENSE_PUBLIC_KEY: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(32).optional(),
+  ),
 });
 
 export type Env = z.infer<typeof envSchema>;

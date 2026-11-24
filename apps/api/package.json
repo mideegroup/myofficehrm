@@ -10,7 +10,9 @@
     "lint": "eslint .",
     "test": "vitest run",
     "dev": "tsx watch src/main.ts",
-    "provision": "tsx src/provision.ts"
+    "provision": "tsx src/provision.ts",
+    "entitlement": "tsx src/entitlement.ts",
+    "seed": "tsx src/seed.ts"
   },
   "dependencies": {
     "@myofficehrm/contracts": "workspace:*",

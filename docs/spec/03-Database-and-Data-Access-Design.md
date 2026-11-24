@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.7
+version: 0.8
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-24
@@ -842,9 +842,21 @@ createdAt
 ```
 
 ### TenantSetting
-Key/value org settings; also holds the deployment's cached entitlement token
-and feature-flag snapshot (D4) so entitlement checks never hit catalog at
-request time.
+```text
+tenant_id               -- RLS predicate column (F14)
+key                     -- setting key
+value                   -- JSONB
+createdAt
+updatedAt
+PRIMARY KEY (tenant_id, key)
+```
+Key/value org settings — one row per setting key per tenant (independent
+settings written/read independently); also holds the deployment's cached
+entitlement token and feature-flag snapshot (D4) so entitlement checks
+never hit catalog at request time. The entitlement surface owns two
+well-known keys (adr/0005): `entitlement.snapshot` (the cached feature
+snapshot every request-time check reads) and `entitlement.license`
+(the uploaded signed license token — self-hosted only).
 
 ## 9. Sensitive Data & Field Groups
 

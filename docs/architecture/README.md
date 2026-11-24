@@ -18,6 +18,7 @@ external design POC and landed in `packages/theme` at Phase 0.)
 | `migration-runner.md` | written — Phase 0 (P0-T7) | single-DB migration model — bootstrap vs migration, roles, ledger, advisory-lock apply, expand-contract, provisioning, coverage check (prototype: `tooling/migration-spike/`) |
 | `multi-tenancy.md` | written — Phase 1 (P1-T2) | resolution → `tenant_id` context, `withTenant()` + platform executors, pool registry, `importNames` seam enforcement (`adr/0004`, `adr/0007`) |
 | `provisioning.md` | written — Phase 1 (P1-T5) | `provisioning_jobs` ledger, claim/resume semantics, step bodies, setup-wizard gate, D14 recorded decision |
+| `entitlement.md` | written — Phase 1 (P1-T6) | topology resolver, `tenant_settings` snapshot, Ed25519 license verify, grace semantics, explicit refresh seams (`adr/0005`) |
 | `permissions.md` | planned — Phase 1–2 | RBAC + field groups + manager scope as implemented |
 | `data-model.md` | planned — Phase 2 | entity tour by domain (catalog vs business) |
 

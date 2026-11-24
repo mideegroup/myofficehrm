@@ -495,6 +495,75 @@ export async function insertEntitlement(
   });
 }
 
+/**
+ * Self-hosted license bookkeeping (P1-T6, adr/0005): after a license
+ * token verifies and lands in `TenantSetting`, the provision-time
+ * catalog row records its `jti`/plan/validity so ops reads stay
+ * truthful. The row is upserted — a deployment licensed before its
+ * provisioning step ran still gets a record.
+ */
+export async function updateEntitlementLicense(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  input: {
+    licenseTokenId: string;
+    planCode: string;
+    validUntil: Date | null;
+  },
+): Promise<void> {
+  const updated = await db
+    .update(entitlements)
+    .set({
+      licenseTokenId: input.licenseTokenId,
+      planCode: input.planCode,
+      validUntil: input.validUntil,
+      updatedAt: new Date(),
+    })
+    .where(eq(entitlements.tenantId, tenantId))
+    .returning({ id: entitlements.id });
+  if (updated[0] === undefined) {
+    await db.insert(entitlements).values({
+      tenantId,
+      planCode: input.planCode,
+      licenseTokenId: input.licenseTokenId,
+      validUntil: input.validUntil,
+    });
+  }
+}
+
+/**
+ * The catalog `entitlements` row-mutation primitive (P1-T6). **Do not
+ * call this from product code** — entitlement mutations write through
+ * `EntitlementService.updateCatalogEntitlement`, which refreshes the
+ * `TenantSetting` snapshot in the same call (adr/0005: no event bus —
+ * a mutation without a refresh is a silent stale snapshot, review
+ * blocker). Legitimate direct callers: the service's tx-joining path
+ * (`PlatformTx` — a caller's `platform.transaction` that must make the
+ * entitlement change atomic with sibling catalog writes), integration
+ * specs, and migration/tooling.
+ */
+export async function updateEntitlement(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  input: {
+    features?: Record<string, boolean>;
+    validUntil?: Date | null;
+    planCode?: string;
+  },
+): Promise<void> {
+  await db
+    .update(entitlements)
+    .set({
+      ...(input.features === undefined ? {} : { features: input.features }),
+      ...(input.validUntil === undefined
+        ? {}
+        : { validUntil: input.validUntil }),
+      ...(input.planCode === undefined ? {} : { planCode: input.planCode }),
+      updatedAt: new Date(),
+    })
+    .where(eq(entitlements.tenantId, tenantId));
+}
+
 // ── Fixture seams (integration specs only — mirrors deleteTenantsBySlug) ──
 
 /**

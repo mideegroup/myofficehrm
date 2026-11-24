@@ -3,6 +3,8 @@ import { Module } from "@nestjs/common";
 import { SharedModule } from "../shared/shared.module.js";
 import { TENANT_DIRECTORY } from "../shared/tenancy/tenant-directory.js";
 import { TenantResolver } from "../shared/tenancy/tenant-resolver.js";
+import { EntitlementController } from "./entitlement/entitlement.controller.js";
+import { EntitlementService } from "./entitlement/entitlement.service.js";
 import { platformExecutorProvider } from "./platform-executor.js";
 import { ProvisioningService } from "./provisioning/provisioning.service.js";
 import { SetupController } from "./provisioning/setup.controller.js";
@@ -25,10 +27,16 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
  * business-side `seed` step arrives through SharedModule's exported
  * `TenantSeedRepository` — the only executor boundary crossing the
  * matrix allows.
+ *
+ * P1-T6 adds the entitlement resolver — `EntitlementService` reads the
+ * SaaS source (`catalog.entitlements`) via the platform executor and
+ * writes the `TenantSetting` snapshot through SharedModule's
+ * `EntitlementRepository`; `EntitlementController` is the license-upload
+ * + refresh admin surface (adr/0005).
  */
 @Module({
   imports: [SharedModule],
-  controllers: [SetupController],
+  controllers: [SetupController, EntitlementController],
   providers: [
     platformExecutorProvider,
     { provide: TENANT_DIRECTORY, useClass: CatalogTenantDirectory },
@@ -36,7 +44,8 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
     ProvisioningService,
     SetupRateLimitService,
     { provide: WELCOME_MAILER, useClass: NoopWelcomeMailer },
+    EntitlementService,
   ],
-  exports: [TenantResolver, ProvisioningService],
+  exports: [TenantResolver, ProvisioningService, EntitlementService],
 })
 export class CatalogModule {}

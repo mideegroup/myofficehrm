@@ -10,6 +10,7 @@ import {
   rolePermissions,
   roles,
   sessions,
+  tenantSettings,
   userRoles,
   users,
   userTokens,
@@ -239,6 +240,48 @@ export async function ensurePasswordPolicy(
     .insert(passwordPolicies)
     .values({ tenantId, ...input })
     .onConflictDoNothing({ target: passwordPolicies.tenantId });
+}
+
+// ── TenantSetting (spec 03 §8) ────────────────────────────────────────
+
+export type TenantSettingRow = typeof tenantSettings.$inferSelect;
+
+/** One setting row by key — RLS scopes it to the context tenant. */
+export async function getTenantSetting(
+  tx: BusinessTx,
+  key: string,
+): Promise<TenantSettingRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(tenantSettings)
+    .where(eq(tenantSettings.key, key))
+    .limit(1);
+  return rows[0];
+}
+
+/**
+ * Idempotent setting write — `ON CONFLICT (tenant_id, key) DO UPDATE`
+ * so the entitlement-snapshot refresh path rewrites in place instead of
+ * delete+insert (and a re-resolve can never duplicate the row).
+ */
+export async function upsertTenantSetting(
+  tx: BusinessTx,
+  tenantId: string,
+  key: string,
+  value: unknown,
+): Promise<void> {
+  await tx
+    .insert(tenantSettings)
+    .values({ tenantId, key, value })
+    .onConflictDoUpdate({
+      target: [tenantSettings.tenantId, tenantSettings.key],
+      set: { value, updatedAt: new Date() },
+    });
+}
+
+/** Purge the context tenant's settings — fixture/retention cleanup. */
+export async function deleteTenantSettings(tx: BusinessTx): Promise<void> {
+  await tx.delete(tenantSettings);
 }
 
 // ── PasswordHistory ───────────────────────────────────────────────────

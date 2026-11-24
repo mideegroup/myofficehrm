@@ -8,6 +8,49 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T6 entitlement snapshot → `TenantSetting`** (2026-11-24) — the
+  D4 mechanism becomes code, homed per the T5 precedent:
+  `catalog/entitlement/` owns the resolver + SaaS source + admin routes
+  on `PLATFORM_EXECUTOR`; `shared/entitlement/` owns the
+  `TenantSetting` seam through `withTenant()`, the request-time
+  `EntitlementCheckService` primitive, and the offline verifier.
+  `business.tenant_settings` lands via migration `0024` — PK
+  `(tenant_id, key)`, RLS+FORCE, `app_runtime` grants (`03` §8 → v0.8).
+  Source by topology: `TENANT_FIXED_ID` set → the uploaded license
+  token (compact JWS, EdDSA/Ed25519 — `validUntil`/`validFrom` are data
+  claims evaluated under grace, not JWT gates; `sub` binds the tenant)
+  stored at `entitlement.license` and re-verified offline on each
+  resolve; unset → the catalog `Entitlement` row, its resolved
+  `features` jsonb copied verbatim (`module:<name>`/`cap:<name>`
+  vocabulary — plan→feature derivation stays upstream ops data).
+  Snapshot at `entitlement.snapshot` carries `features`/`validUntil`/
+  `graceDeadline` (`+30d`)/`fetchedAt`/`sourceVersion`; invalidation is
+  an explicit refresh seam — provision step, upload,
+  `POST /entitlement/refresh`, `pnpm api entitlement refresh`, and
+  `updateCatalogEntitlement` (mutation + refresh in one wired call —
+  the SaaS surface ops/billing paths must use) — never a lazy catalog
+  read on the business path, and no lazy TTL (determinism over
+  staleness latency). Grace semantics: features on
+  through `graceDeadline`, soft-deny after, checks always return a
+  boolean. Upload gate: `settings:write` (new seeded permission) — the
+  vendor signature is the authenticity barrier;
+  `PROVISIONING_SETUP_TOKEN` scopes provisioning, not admin ops; a bad
+  signature never writes, and catalog `licenseTokenId`/`validUntil`/
+  `plan` bookkeeping stays truthful. Phone-home is absent, not stubbed
+  — no client exists. The embedded verification key is a tracked
+  placeholder (rotate before first production issuance — P1-T6
+  follow-ups); a malformed `ENTITLEMENT_LICENSE_PUBLIC_KEY` logs loudly
+  at boot and fails canon `ENTITLEMENT_VERIFICATION_UNAVAILABLE` (503),
+  never a raw 500. `pnpm api seed refresh --tenant <id>` is the
+  upgrade path for seed-canon changes — idempotent `ensure*` re-run
+  grants pre-T6 tenants `settings:write` (and every future seed row)
+  without re-provisioning. **ADR 0005** records token format/claims/key
+  management/grace/invalidation; explainer in
+  `docs/architecture/entitlement.md`. 28 unit tests + 10 DB-gated tests
+  prove the SaaS resolve, refresh-on-change, offline verify (valid →
+  written; forged/wrong-tenant → refused, nothing written), the
+  community baseline, and the zero-catalog-read check path (a module
+  graph with no `PLATFORM_EXECUTOR` at all).
 - **P1-T5 tenant provisioning job — concurrent-retry safe**
   (2026-11-24) — the first flow spanning BOTH executors, homed per the
   T4 precedent: `catalog/provisioning/` owns the ledger + orchestrator +
@@ -402,6 +445,14 @@ versioning follows SemVer once tagged releases begin.
 
 ### Changed
 
+- **CI `images` job gated on image-relevant paths** (2026-11-24) —
+  the multi-arch buildx steps (amd64 + arm64 under QEMU) now run only
+  when the Docker layer's coverage surface changed: `**/Dockerfile`,
+  `.dockerignore`, workspace manifests + `pnpm-lock.yaml` (the
+  `pnpm deploy --prod` pruned install), and `ci.yml` itself. The job
+  still runs on every PR so the required check reports green via a
+  ~30 s filter pass instead of ~10 min of emulated arm64 time —
+  src-level compile correctness is `checks`' job, not this one's.
 - **F10 decided — ORM = Drizzle** (`docs/adr/0003-orm-selection.md`,
   2026-11-23). P0-T6 spike measured Prisma-client-per-tenant vs
   Drizzle-pool-per-tenant on the five roadmap §4 metrics across 200

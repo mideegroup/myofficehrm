@@ -162,7 +162,7 @@ must resolve by deadline.
 | D2a | V1 edition boundary | decided | V1 ships fully free — no gated features in V1 | `12` |
 | D2b | Post-V1.5 boundary | narrowed | mobile premium committed; remaining premium boundary (per `12` §3 candidates) deferred to before statutory pack #2 | `12` |
 | D3 | Premium packaging | decided | pluggable module packaging — private packages (`myofficehrm-premium`, D17), license-gated, conditionally-registered via `packages/sdk` module interface | `02`,`12` |
-| D4 | Entitlement mechanism | decided | signed license tokens + offline signature validation; phone-home optional + disabled by default — self-hosted/air-gapped fully supported; 30d grace; SaaS = catalog-managed entitlement records | `02`,`12` |
+| D4 | Entitlement mechanism | decided | signed license tokens + offline signature validation; phone-home optional + disabled by default — self-hosted/air-gapped fully supported; 30d grace; SaaS = catalog-managed entitlement records | `02`,`12`,`adr/0005` |
 | D5 | Mobile monetization | decided | bundled in hosted tiers; paid entitlement for self-hosted — same binary all topologies | `12`,`16` |
 | D6 | Pricing model | decided | per-employee everywhere — hosted PEPM; self-hosted annual per-employee on gated entitlements (mobile app first); dedicated = PEPM floor + infra. Numbers deferred to pre-launch | `12` |
 | D7 | Web auth model | decided | httpOnly cookie + CSRF (web); OIDC-shaped token flow (mobile/BFF) | `07`,`13`,`adr/0006` |

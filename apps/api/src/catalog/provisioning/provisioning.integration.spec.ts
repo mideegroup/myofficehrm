@@ -24,6 +24,9 @@ import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type { TenantId } from "@myofficehrm/types";
 
+import { EntitlementCheckService } from "../../shared/entitlement/entitlement-check.service.js";
+import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
+import { EntitlementService } from "../entitlement/entitlement.service.js";
 import {
   PLATFORM_EXECUTOR,
   platformExecutorProvider,
@@ -84,6 +87,7 @@ const SEED_PERMISSION_KEYS = [
   "employee:read",
   "compensation:read",
   "field:salary:read",
+  "settings:write",
 ];
 
 class RecordingWelcomeMailer implements WelcomeMailer {
@@ -107,6 +111,8 @@ let provisioner: ProvisioningService;
 let mailer: RecordingWelcomeMailer;
 let context: TenantContext;
 let repo: AuthRepository;
+let entitlementCheck: EntitlementCheckService;
+let entitlementRepo: EntitlementRepository;
 // Second context for the TENANT_FIXED_ID suite — shares the URL-keyed
 // runtime pool, so it stays open until the outer afterAll (closing it
 // early would end the pool the main context still uses).
@@ -124,6 +130,7 @@ async function boot(): Promise<INestApplicationContext> {
     providers: [
       platformExecutorProvider,
       ProvisioningService,
+      EntitlementService,
       { provide: WELCOME_MAILER, useClass: RecordingWelcomeMailer },
     ],
   })
@@ -206,6 +213,13 @@ async function assertConvergedOnce(
   );
   expect(entitlement?.planCode).toBe("free");
 
+  // P1-T6 — the `entitlement` step also resolves the FIRST snapshot:
+  // a converged tenant is born with its TenantSetting cache populated.
+  const snapshot = await run(tenantId, () => entitlementCheck.snapshot());
+  expect(snapshot).toBeDefined();
+  expect(snapshot!.source).toBe("catalog");
+  expect(snapshot!.planCode).toBe("free");
+
   expect(mailer.sent.filter((n) => n.tenantId === tenantId)).toHaveLength(
     options?.welcomeNotices ?? 1,
   );
@@ -228,6 +242,7 @@ async function cleanupTenant(
     }
     await repo.deletePasswordPolicy();
     await repo.deleteAllEvents();
+    await entitlementRepo.deleteAllFor(tenantId);
   });
   await platform.run((db) => deleteProvisioningFixtureRows(db, [tenantId]));
 }
@@ -242,6 +257,8 @@ beforeAll(async () => {
   mailer = app.get<RecordingWelcomeMailer>(WELCOME_MAILER);
   context = app.get(TenantContext);
   repo = app.get(AuthRepository);
+  entitlementCheck = app.get(EntitlementCheckService);
+  entitlementRepo = app.get(EntitlementRepository);
 
   // Self-healing sweep: any spec-prefixed tenant left by a crashed run
   // goes away before the gate can see it.
