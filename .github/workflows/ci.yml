@@ -224,20 +224,50 @@ jobs:
 
   # Multi-arch images (spec 14 §7 — demo/ARM hosts). Build-only at P0:
   # no registry push, no login, no deploy stage (Phase 7).
+  #
+  # The job always runs (the check is required) but the QEMU buildx
+  # steps only execute when something they uniquely verify changed —
+  # the image layer's coverage maps to a closed file set: Dockerfile
+  # COPY manifests, .dockerignore's context whitelist, workspace
+  # manifests + lockfile (the `pnpm deploy --prod` pruned install),
+  # and this workflow itself. Src-level compile correctness is already
+  # proven by `checks` before this job starts; an unconditional run
+  # would spend ~10 min of emulated arm64 time re-proving it.
   images:
     name: images (amd64 + arm64)
     needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter resolves PR diffs via the API
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0 # paths-filter diffs push events against event.before
+      - name: image-relevant change detection
+        id: img
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            img:
+              - "**/Dockerfile"
+              - ".dockerignore"
+              - "package.json"
+              - "pnpm-workspace.yaml"
+              - "pnpm-lock.yaml"
+              - "apps/**/package.json"
+              - "packages/**/package.json"
+              - ".github/workflows/ci.yml"
       # registers binfmt so the arm64 leg is deterministic rather than
       # depending on what the runner image happens to ship
       - uses: docker/setup-qemu-action@v4
+        if: steps.img.outputs.img == "true"
       - uses: docker/setup-buildx-action@v4
+        if: steps.img.outputs.img == "true"
       - name: api image
+        if: steps.img.outputs.img == "true"
         run: >-
           docker buildx build
           --platform linux/amd64,linux/arm64
@@ -246,6 +276,7 @@ jobs:
           -t myofficehrm-api:ci
           .
       - name: web image
+        if: steps.img.outputs.img == "true"
         run: >-
           docker buildx build
           --platform linux/amd64,linux/arm64
@@ -253,6 +284,11 @@ jobs:
           -f apps/web/Dockerfile
           -t myofficehrm-web:ci
           .
+      - name: skipped
+        if: steps.img.outputs.img != "true"
+        run: >-
+          echo "no image-relevant changes (Dockerfile/.dockerignore/
+          manifests/lockfile unchanged) — buildx steps skipped"
 
   # self-activates when the repo goes public — no-op while private
   # (dependency review needs GHAS on private repos; free on public)

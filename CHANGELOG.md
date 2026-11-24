@@ -445,6 +445,14 @@ versioning follows SemVer once tagged releases begin.
 
 ### Changed
 
+- **CI `images` job gated on image-relevant paths** (2026-11-24) —
+  the multi-arch buildx steps (amd64 + arm64 under QEMU) now run only
+  when the Docker layer's coverage surface changed: `**/Dockerfile`,
+  `.dockerignore`, workspace manifests + `pnpm-lock.yaml` (the
+  `pnpm deploy --prod` pruned install), and `ci.yml` itself. The job
+  still runs on every PR so the required check reports green via a
+  ~30 s filter pass instead of ~10 min of emulated arm64 time —
+  src-level compile correctness is `checks`' job, not this one's.
 - **F10 decided — ORM = Drizzle** (`docs/adr/0003-orm-selection.md`,
   2026-11-23). P0-T6 spike measured Prisma-client-per-tenant vs
   Drizzle-pool-per-tenant on the five roadmap §4 metrics across 200

@@ -190,26 +190,28 @@ describe("zero-catalog-read proof — the check path (spec 14 §4)", () => {
         { logger: false },
       );
       await isolated.init();
-      try {
-        expect(() => isolated.get(PLATFORM_EXECUTOR)).toThrow();
+      expect(() => isolated.get(PLATFORM_EXECUTOR)).toThrow();
 
-        const isolatedCheck = isolated.get(EntitlementCheckService);
-        const isolatedRepo = isolated.get(EntitlementRepository);
-        const tenantId = randomUUID(); // needs no catalog row — pure business path
-        const snap = baselineSnapshot("catalog", "pro", new Date());
-        snap.features = { "module:payroll-lk": true };
-        await isolatedRepo.writeSnapshotFor(tenantId, snap);
+      const isolatedCheck = isolated.get(EntitlementCheckService);
+      const isolatedRepo = isolated.get(EntitlementRepository);
+      const tenantId = randomUUID(); // needs no catalog row — pure business path
+      const snap = baselineSnapshot("catalog", "pro", new Date());
+      snap.features = { "module:payroll-lk": true };
+      await isolatedRepo.writeSnapshotFor(tenantId, snap);
 
-        expect(
-          await isolatedCheck.hasFeatureFor(tenantId, "module:payroll-lk"),
-        ).toBe(true);
-        expect(await isolatedCheck.hasFeatureFor(tenantId, "module:x")).toBe(
-          false,
-        );
-        await isolatedRepo.deleteAllFor(tenantId);
-      } finally {
-        await isolated.close();
-      }
+      expect(
+        await isolatedCheck.hasFeatureFor(tenantId, "module:payroll-lk"),
+      ).toBe(true);
+      expect(await isolatedCheck.hasFeatureFor(tenantId, "module:x")).toBe(
+        false,
+      );
+      await isolatedRepo.deleteAllFor(tenantId);
+      // No isolated.close(): the runtime pool registry is a
+      // process-global singleton keyed by URL, so closing this second
+      // context runs SharedModule's pool-lifecycle hook and ends the
+      // pool the parent context still needs for afterAll teardown
+      // ("Cannot use a pool after calling end"). The context holds no
+      // other real resource — it dies with the vitest worker.
     },
   );
 });
