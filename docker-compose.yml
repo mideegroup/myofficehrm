@@ -126,20 +126,25 @@ services:
       context: .
       dockerfile: apps/web/Dockerfile
       args:
-        # Baked into the vite bundle at image-build time — same-host
-        # self-host works out of the box. Runtime injection is deferred
-        # Phase-1 config work; remote-api deployments rebuild the image
-        # with VITE_API_URL set until then.
-        VITE_API_URL: ${VITE_API_URL:-http://localhost:3000}
+        # OPTIONAL browser-facing api base baked into the bundle (D19) —
+        # unset = the client calls same-origin /api/*, which the proxy
+        # below serves. A value here is a deployment with a browser-
+        # reachable api origin, never a compose-internal DNS name.
+        VITE_API_URL: ${VITE_API_URL:-}
+    environment:
+      # Upstream for the same-origin /api/ reverse proxy (D19) — envsubst
+      # into the nginx template at container start. The default is the
+      # compose service DNS name; never localhost (that's the web
+      # container itself). Point it at a reachable api origin only when
+      # the api lives outside this compose network.
+      API_UPSTREAM: ${API_UPSTREAM:-http://api:3000}
     depends_on:
-      # Ordering only — the web container serves static files; the
-      # BROWSER calls the api, not this service.
+      # Real dependency — nginx forwards /api/* to the api upstream.
       - api
     ports:
       # Bare-URL install (http://<host>) — the "easy install" spec 14 §1
-      # promises. If :80 is taken on a dev machine, change the left side
-      # (e.g. "8080:80").
-      - "80:80"
+      # promises. WEB_PORT moves the host side when :80 is taken.
+      - "${WEB_PORT:-80}:80"
     restart: unless-stopped
 
 volumes:
