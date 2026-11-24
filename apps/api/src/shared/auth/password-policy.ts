@@ -1,4 +1,7 @@
-import type { PasswordPolicyRow } from "@myofficehrm/db-business";
+import {
+  SEED_PASSWORD_POLICY,
+  type PasswordPolicyRow,
+} from "@myofficehrm/db-business";
 
 /**
  * `PasswordPolicy` consumer (spec 03 §3, `07` §1) — the pure evaluation
@@ -28,17 +31,14 @@ export interface PasswordPolicyView {
   lockoutDurationMinutes: number;
 }
 
-/** OWASP-baseline defaults — a tenant without a row still gets policy. */
+/**
+ * OWASP-baseline defaults — a tenant without a row still gets policy.
+ * Derived from SEED_PASSWORD_POLICY (packages/db/business/src/seed.ts):
+ * the value the P1-T5 seed writes IS the value an absent row falls back
+ * to — one source keeps "seeded" and "absent-but-closed" identical.
+ */
 export const DEFAULT_PASSWORD_POLICY: PasswordPolicyView = {
-  minLength: 12,
-  requireUppercase: true,
-  requireLowercase: true,
-  requireDigit: true,
-  requireSpecial: false,
-  expiryDays: 365,
-  historyCount: 5,
-  lockoutAttempts: 5,
-  lockoutDurationMinutes: 15,
+  ...SEED_PASSWORD_POLICY,
 };
 
 export function toPolicyView(

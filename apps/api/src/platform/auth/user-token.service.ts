@@ -159,9 +159,13 @@ export class UserTokenService {
   // ── Consume (public — the token itself is the credential) ───────────
 
   /**
-   * Consume an invite: the token creates the user row (`active`,
-   * `emailVerified` — the invite reached the inbox) with the chosen
-   * password through the policy path.
+   * Consume an invite — two shapes (spec 03 §3):
+   *  - email-addressed (T4): creates the user row (`active`,
+   *    `emailVerified`) with the chosen password;
+   *  - user-bound (P1-T5 provisioning): the seeded `invited` admin
+   *    already exists — the token bound to it (`userId` must equal the
+   *    row, so an email-only token can never complete a pre-created
+   *    user) flips it `invited → active` through the same policy path.
    */
   async acceptInvite(
     input: { token: string; password: string; displayName: string },
@@ -172,6 +176,9 @@ export class UserTokenService {
     if (email === undefined || email === null) throw invalidUserToken();
     const existing = await this.repository.findUserByNormalizedEmail(email);
     if (existing !== undefined) {
+      if (existing.status === "invited" && token.userId === existing.id) {
+        return await this.completeInvitedUser(existing, token, input, meta);
+      }
       await this.consume(token, new Date());
       throw userExists();
     }
@@ -192,6 +199,37 @@ export class UserTokenService {
       status: "active",
       emailVerifiedAt: now,
     });
+    await this.consume(token, now, user.id);
+    await this.repository.recordAuthEvent({
+      eventType: "invite-accept",
+      success: true,
+      meta,
+      userId: user.id,
+    });
+  }
+
+  /**
+   * The user-bound invite path (P1-T5): the provisioned admin exists as
+   * `invited` with a placeholder hash — completion sets the real
+   * credential through the policy path (`assertPasswordAllowed` handles
+   * the placeholder cleanly — it verifies `false` for every candidate),
+   * flips `invited → active`, stamps `emailVerifiedAt`, and keeps the
+   * seeded displayName (provisioning already recorded it).
+   */
+  private async completeInvitedUser(
+    user: UserRow,
+    token: UserTokenRow,
+    input: { password: string },
+    meta: RequestMeta,
+  ): Promise<void> {
+    const policy = toPolicyView(await this.repository.getPasswordPolicy());
+    await this.auth.assertPasswordAllowed(user, input.password, policy);
+
+    const now = new Date();
+    const passwordHash = await this.credentials.hashPassword(input.password);
+    await this.repository.setPassword(user.id, passwordHash, now);
+    await this.repository.setStatus(user.id, "active");
+    await this.repository.setEmailVerified(user.id, now);
     await this.consume(token, now, user.id);
     await this.repository.recordAuthEvent({
       eventType: "invite-accept",

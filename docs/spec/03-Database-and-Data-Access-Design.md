@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.6
+version: 0.7
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-24
@@ -158,8 +158,12 @@ step                    -- insertTenant | seed | registerStub | entitlement | we
 status                  -- pending | running | done | failed
 error
 attempts
-createdAt
-updatedAt
+createdAt, updatedAt
+
+UNIQUE (tenant_id, step)  -- one row per step: the claim is a
+                          -- compare-and-set UPDATE on it (P1-T5).
+                          -- `attempts` counts claims, not failures;
+                          -- stale `running` rows are reclaimable.
 ```
 
 ### PlatformAuditLog

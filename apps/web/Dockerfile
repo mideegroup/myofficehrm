@@ -4,7 +4,12 @@
 # Build context is the REPO ROOT:
 #   docker buildx build -f apps/web/Dockerfile -t myofficehrm-web .
 
-FROM node:22-alpine AS build
+# BUILDPLATFORM pin: the vite bundle is arch-agnostic static output, so
+# build it natively — running rolldown's native arm64 binding under QEMU
+# is what produced the SIGILL (illegal instruction) in the multi-arch CI
+# leg, and emulated builds are slower anyway. Only the nginx runtime
+# stage needs to be multi-arch.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 WORKDIR /app

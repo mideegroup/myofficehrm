@@ -536,8 +536,136 @@ with a failed side effect; provisioning works via the documented
 self-hosted first-run path (setup wizard seam, `14` §1–2) AND a
 scriptable path.
 
-**Evidence (on completion):** commit pointer + concurrency/kill-resume
-test output + a job-state trace of a resumed run.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-provisioning`;
+commit pointer + CI run link land at merge):**
+
+Provisioning suite —
+`apps/api/src/catalog/provisioning/provisioning.integration.spec.ts`
+(11 tests) + `provisioning.first-run.spec.ts` (2 tests — token-free
+gate mode; own file because `ConfigModule.forRoot` freezes env at
+first `SharedModule` import), DB-gated on `BUSINESS_DATABASE_URL` +
+`CATALOG_DATABASE_URL`, real `SharedModule` + real executors, only the
+`WELCOME_MAILER` port faked; per-test fixture teardown + virgin-catalog
+sweeps so a crashed run cannot wedge the first-run gate. Spec files
+run serially (`vitest.config` `fileParallelism: false`) — the
+DB-gated files share one physical DB and the gate asserts global
+catalog state. Green run (local postgres:18, same shape as CI
+`integration`):
+
+```
+Test Files  3 passed (3)
+     Tests  28 passed (28)   — unit spec 15 + integration 11 + first-run 2
+```
+
+Concurrency evidence — `two simultaneous provisions produce exactly
+one tenant and both converge honest`: `Promise.all([provision(inp),
+provision(inp)])` → both return `outcome: "active"` with the SAME
+`tenantId`; the catalog holds exactly one `tenants` row. The loser
+serialized on `pg_advisory_xact_lock` (gate recount + INSERT are one
+tx), re-read the winner by slug, and converged on its ledger — then
+`assertConvergedOnce` walks every step `done`, one invited admin, one
+pending invite, one stub, one entitlement, exactly one welcome notice.
+(The `23505`-resolve-winner path remains the backstop for writers
+outside the lock.)
+
+First-run race — `two concurrent DIFFERENT-slug provisions` via
+`Promise.all` in `provisioning.first-run.spec.ts`: exactly one
+`outcome: "active"`, the loser gets `PROVISIONING_SETUP_CLOSED` and no
+tenant row — verified failing against the pre-lock gate (both
+provisions landed) before passing under the advisory lock.
+
+Kill/resume evidence — parametrized over all six step boundaries via
+the `killAt` spec seam (throws `ProvisioningKillSignal` post-claim,
+the honest `running` row a real kill leaves). Job-state trace of a
+resumed run (kill at `registerStub`, captured from the ledger):
+
+```
+=== killed at registerStub (tenant 99211fd1-…-74065a44311e) ===
+--- after kill — ledger as abandoned (tenant.status=provisioning)
+    insertTenant   done     attempts=0
+    seed           done     attempts=1
+    registerStub   running  attempts=1
+    entitlement    pending  attempts=0
+    welcome        pending  attempts=0
+    activate       pending  attempts=0
+=== resumed → outcome=active ===
+--- after resume — converged (tenant.status=active)
+    insertTenant   done     attempts=0
+    seed           done     attempts=1
+    registerStub   done     attempts=2   ← reclaimed stale claim
+    entitlement    done     attempts=1
+    welcome        done     attempts=1
+    activate       done     attempts=1
+```
+
+Terminal failure — `welcome` throwing lands the step `failed` with the
+error text, `activate` stays `pending`, tenant stays `provisioning`
+(never half-active); the operator retry re-claims the `failed` row and
+converges — `activate`'s in-tx `countUnfinishedProvisioningSteps`
+guard is what makes "no tenant reaches `active` with a failed side
+effect" structural rather than asserted.
+
+Reclaim rule on record (service header + `claimProvisioningJob` doc):
+`pending`/`failed` always claimable (a `failed` row under the cap is
+the operator-retry path); `running` claimable only when `updated_at`
+is >30 s stale (kill-reclaim); `attempts` counts claims, cap 10 →
+`failed` + tenant stays non-`active`.
+
+Structural decisions on record:
+- **Home**: `catalog/provisioning/` (ledger + catalog steps on the
+  platform executor) + `shared/provisioning/TenantSeedRepository`
+  (the `seed` step through `withTenant()` — the only executor
+  crossing the AGENTS.md matrix permits); seed *content* in
+  `packages/db/business/src/seed.ts` as schema-domain canon —
+  `shared/auth`'s `DEFAULT_PASSWORD_POLICY` derives from
+  `SEED_PASSWORD_POLICY`.
+- **Spec-visible**: `UNIQUE (tenant_id, step)` landed as expand
+  migration `0023` (`03` §2 ProvisioningJob block gains the
+  constraint note → v0.7; §11's "never CREATE DATABASE" already held).
+  `InsertTenantInput` gained optional `id` for `TENANT_FIXED_ID`
+  pinning — an API input, no normative text change.
+- **Setup guard recorded** (tightened on review): the existence test
+  counts non-deleted tenants of ANY status excluding the request's own
+  slug — "first-run-only" means the window shuts when the first
+  provisioning job is born, not when it activates; a concurrent
+  different-slug call inside the window gets `PROVISIONING_SETUP_CLOSED`,
+  while same-slug calls converge/resume legally. That recount is the UX
+  pre-check — the invariant itself is `pg_advisory_xact_lock` on a fixed
+  key wrapping gate decision + tenant INSERT in ONE transaction
+  (`acquireProvisioningLock`, runner's `hashtextextended` convention;
+  xact-scoped so it can never leak into the pool): a second racer
+  blocks, re-counts after the winner commits, sees the `provisioning`
+  row as "other", and closes — exactly one tenant is ever born in
+  first-run mode. `PROVISIONING_SETUP_TOKEN` unset = first-run-only;
+  set = `x-setup-token` required every call (operator N+1 on non-fixed).
+  `TENANT_FIXED_ID` deployments pin `tenants.id` AND close to
+  non-converging slugs even for valid tokens. Non-`active` tenants were
+  already invisible to `TenantResolver` — a `provisioning` row fails
+  closed to `TENANT_UNRESOLVED` on real routes; only the
+  resolution-exempt `/setup/*` seam can resume it. Recorded in
+  `docs/architecture/provisioning.md` §5.
+- **D14 (`00` §9 stop-and-raise — made explicit)**: the provisional
+  default is a transactional outbox; this card records the **job
+  ledger as the side-effect mechanism** instead. `welcome` is a port
+  call (`WELCOME_MAILER`, Noop default — delivery never inlined);
+  `registerStub`/`entitlement` are tx-internal DB writes with
+  idempotent receivers. Claim-scoped at-most-once for `welcome` is the
+  honest bound until `outbox_events` migrates or a real mailer brings
+  delivery idempotency — the port is the same injection point. Full
+  rationale: `docs/architecture/provisioning.md` §6.
+- **Headless path**: `pnpm -F @myofficehrm/api provision --slug …`
+  (host) / `docker compose exec api node dist/provision.js …`
+  (compose) — boots the real module graph, same gate, same ledger.
+
+Unit spec (`provisioning.spec.ts`, 15 tests): `decideSetupAccess`
+matrix (forbidden/closed/allow incl. the fixed-tenant close), DTO
+validation, step-order + kill seam, `SetupRateLimitService`
+window/reset behaviour.
+
+Follow-ups recorded (non-goals kept): reconcile job for the derived
+stub index (`00` F7), abandoned-signup cleanup policy (`14` §2 —
+lands with the lifecycle card), real mailer or `outbox_events`
+migration (P1-T6+ era), admin UI (P1-T9).
 
 **Non-goals:** admin UI for provisioning; SaaS signup endpoint +
 wildcard edge (`14` §2 — ops/web work); tenant deletion/suspension

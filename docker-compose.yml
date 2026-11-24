@@ -89,6 +89,11 @@ services:
       TENANT_FIXED_ID: ${TENANT_FIXED_ID:-}
       TENANT_HOST_MAP: ${TENANT_HOST_MAP:-}
       TENANT_BASE_DOMAIN: ${TENANT_BASE_DOMAIN:-}
+      # Setup-wizard gate (P1-T5): unset = first-run-only (open while no
+      # tenant exists — the window shuts at the first tenant's birth,
+      # not its activation); set = every POST /setup/provision needs it
+      # in x-setup-token — the scripted/operator path.
+      PROVISIONING_SETUP_TOKEN: ${PROVISIONING_SETUP_TOKEN:-}
       # Auth (P1-T4, adr/0006) — unset secrets stay ephemeral: the
       # token-signing key regenerates at boot (dev-safe; DB-backed
       # refresh sessions survive restarts) and MFA stays unavailable

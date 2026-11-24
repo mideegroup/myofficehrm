@@ -1,5 +1,5 @@
 import type { MiddlewareConsumer, NestModule } from "@nestjs/common";
-import { Module } from "@nestjs/common";
+import { Module, RequestMethod } from "@nestjs/common";
 
 import { BffModule } from "./bff/bff.module.js";
 import { CatalogModule } from "./catalog/catalog.module.js";
@@ -37,6 +37,16 @@ export class AppModule implements NestModule {
    * exclusion or scope when they land.
    */
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(TenantResolutionMiddleware).exclude("health").forRoutes("*");
+    consumer
+      .apply(TenantResolutionMiddleware)
+      .exclude(
+        "health",
+        // The setup-wizard routes are pre-tenant by definition (spec 14
+        // §1–2): a fresh deployment has no `active` tenant to resolve —
+        // the service's own first-run/operator gate is the guard.
+        { path: "setup/status", method: RequestMethod.GET },
+        { path: "setup/provision", method: RequestMethod.POST },
+      )
+      .forRoutes("*");
   }
 }

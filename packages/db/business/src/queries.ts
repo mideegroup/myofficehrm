@@ -56,6 +56,26 @@ export async function findUserById(
   return rows[0];
 }
 
+/**
+ * `SELECT … FOR UPDATE` — the invite reissue path locks the user row so
+ * two runners converging on the same tenant serialize revoke+mint
+ * (same pattern as `lockSessionById`): the loser sees the winner's
+ * committed pending token and reissues over it — one live token, never
+ * two.
+ */
+export async function lockUserById(
+  tx: BusinessTx,
+  userId: string,
+): Promise<UserRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(users)
+    .where(eq(users.id, userId))
+    .for("update")
+    .limit(1);
+  return rows[0];
+}
+
 export interface InsertUserInput {
   email: string;
   normalizedEmail: string;
@@ -203,6 +223,22 @@ export async function insertPasswordPolicy(
   if (row === undefined)
     throw new Error("password_policies insert returned no row");
   return row;
+}
+
+/**
+ * Idempotent policy write — `ON CONFLICT DO NOTHING` on the
+ * `UNIQUE (tenant_id)` singleton so a seed re-run never duplicates the
+ * tenant's policy row.
+ */
+export async function ensurePasswordPolicy(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertPasswordPolicyInput,
+): Promise<void> {
+  await tx
+    .insert(passwordPolicies)
+    .values({ tenantId, ...input })
+    .onConflictDoNothing({ target: passwordPolicies.tenantId });
 }
 
 // ── PasswordHistory ───────────────────────────────────────────────────
@@ -598,6 +634,63 @@ export async function insertRolePermission(
   });
 }
 
+/**
+ * Idempotent grant — the seed step's re-run path. `ON CONFLICT DO
+ * NOTHING` on the (tenant, role, permission) unique makes a second seed
+ * pass a no-op instead of a unique-violation abort.
+ */
+export async function ensureRolePermission(
+  tx: BusinessTx,
+  tenantId: string,
+  input: { roleId: string; permissionId: string },
+): Promise<void> {
+  await tx
+    .insert(rolePermissions)
+    .values({
+      tenantId,
+      roleId: input.roleId,
+      permissionId: input.permissionId,
+    })
+    .onConflictDoNothing({
+      target: [
+        rolePermissions.tenantId,
+        rolePermissions.roleId,
+        rolePermissions.permissionId,
+      ],
+    });
+}
+
+/**
+ * The holder of a role key (used by the provisioner to find the seeded
+ * admin — the role binding, not the caller's current input, identifies
+ * who the admin is).
+ */
+export async function findUserByRoleKey(
+  tx: BusinessTx,
+  roleKey: string,
+): Promise<UserRow | undefined> {
+  const rows = await tx
+    .select({ user: users })
+    .from(userRoles)
+    .innerJoin(
+      roles,
+      and(
+        eq(roles.tenantId, userRoles.tenantId),
+        eq(roles.id, userRoles.roleId),
+      ),
+    )
+    .innerJoin(
+      users,
+      and(
+        eq(users.tenantId, userRoles.tenantId),
+        eq(users.id, userRoles.userId),
+      ),
+    )
+    .where(eq(roles.key, roleKey))
+    .limit(1);
+  return rows[0]?.user;
+}
+
 /** Cascades role_permissions + user_roles (FKs are ON DELETE CASCADE). */
 export async function deleteRole(
   tx: BusinessTx,
@@ -632,6 +725,43 @@ export interface InsertUserRoleInput {
   scopeDepartmentId?: string;
   scopeLocationId?: string;
   scopeManagerId?: string;
+}
+
+/**
+ * Idempotent role binding — same re-run rationale as ensureRolePermission
+ * (the unique spans the scope columns with NULLS NOT DISTINCT).
+ */
+export async function ensureUserRole(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertUserRoleInput,
+): Promise<void> {
+  await tx
+    .insert(userRoles)
+    .values({
+      tenantId,
+      userId: input.userId,
+      roleId: input.roleId,
+      ...(input.scopeDepartmentId === undefined
+        ? {}
+        : { scopeDepartmentId: input.scopeDepartmentId }),
+      ...(input.scopeLocationId === undefined
+        ? {}
+        : { scopeLocationId: input.scopeLocationId }),
+      ...(input.scopeManagerId === undefined
+        ? {}
+        : { scopeManagerId: input.scopeManagerId }),
+    })
+    .onConflictDoNothing({
+      target: [
+        userRoles.tenantId,
+        userRoles.userId,
+        userRoles.roleId,
+        userRoles.scopeDepartmentId,
+        userRoles.scopeLocationId,
+        userRoles.scopeManagerId,
+      ],
+    });
 }
 
 export async function insertUserRole(

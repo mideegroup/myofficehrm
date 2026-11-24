@@ -193,7 +193,10 @@ export const provisioningJobs = catalog.table(
       "provisioning_jobs_status_check",
       sql`${t.status} IN ('pending', 'running', 'done', 'failed')`,
     ),
-    index("provisioning_jobs_tenant_step_idx").on(t.tenantId, t.step),
+    // One row per (tenant, step) — spec 03 §2's "one step record per
+    // tenant" made structural (migration 0023) so the runner's claim
+    // UPDATE is a compare-and-set on exactly one row.
+    uniqueIndex("provisioning_jobs_tenant_step_key").on(t.tenantId, t.step),
   ],
 );
 
