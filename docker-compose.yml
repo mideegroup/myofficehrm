@@ -37,7 +37,9 @@ services:
     ports:
       # Loopback only — backs the api; nothing external should connect.
       # Host-run dev (api via `pnpm dev`) reaches it on 127.0.0.1:5432.
-      - "127.0.0.1:5432:5432"
+      # POSTGRES_PORT moves the host side when :5432 is taken — the e2e
+      # lane's parallel install uses it (P1-T10).
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     restart: unless-stopped
 
   # One-shot bootstrap + migrate — roles/schemas/ledger (infra step,

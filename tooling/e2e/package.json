@@ -1,0 +1,20 @@
+{
+  "name": "@myofficehrm/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "P1-T10 web e2e harness — Playwright specs against the canonical compose install (spec 08 §6): the lane brings up postgres + migrate + api + web + the /api/ proxy, seeds tenants via the existing provision CLI, and drives the real browser flows. Not a workspace `test` consumer — the suite needs running services; the CI `e2e` lane owns it.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "echo \"e2e specs need running services — CI lane: compose up → pnpm test:e2e\"",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@myofficehrm/tsconfig": "workspace:*",
+    "@playwright/test": "1.65.1",
+    "@types/node": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:"
+  }
+}

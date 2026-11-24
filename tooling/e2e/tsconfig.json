@@ -1,0 +1,7 @@
+{
+  "extends": "@myofficehrm/tsconfig/node.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["src", "tests", "playwright.config.ts"]
+}

@@ -1144,8 +1144,69 @@ implementation. The `08` §8 DAG decides where the lane hangs.
 deny scenario pass; a failure produces debuggable artifacts; the runner
 decision is recorded; `08` §6's backlog is annotated per-phase.
 
-**Evidence (on completion):** commit pointer + CI run link + the
-scenario→phase mapping.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-e2e`; commit
+pointer + CI run link land at merge):** **Decisions recorded** — runner
+= Playwright (`@playwright/test` 1.65.x exact pin ≥7 days per dep
+policy; the D7 session model needs real browser contexts — httpOnly
+refresh cookie + memory-only access token cannot be simulated below
+the browser, multi-context covers cross-tab, trace/screenshot/video
+make a red run debuggable); home = `tooling/e2e` (the `tooling/*`
+workspace glob; scenarios span api+web+seed orchestration, not a
+web-app unit concern; deliberately NO playwright `test` script —
+turbo's `test` lane must never pick it up without services). **Lane**
+= its own DAG lane off `gate` (`08` §8 → v0.5 names six lanes): the
+canonical compose install IS the fixture — `-p e2e` project, isolated
+`POSTGRES_DB=e2e` + volume, non-default host ports (`POSTGRES_PORT`
+added to the compose file — the lane's postgres never contends for
+5432), `compose.env` real env values + `compose.override.yml`
+null-unsets for `TENANT_FIXED_ID`/`TENANT_BASE_DOMAIN`/
+`AUTH_COOKIE_DOMAIN`/`ENTITLEMENT_LICENSE_PUBLIC_KEY`. **Empty-string
+trap hit + sidestepped** (the P1-T11 carry stays separate):
+`TENANT_FIXED_ID=""` reproduced exactly as the P1-T9 run described —
+`selectTenantForProvisioning(tx, "")` → invalid-uuid query crash; the
+override is the lane's workaround, the api-side fix stays deferred.
+**Two tenants per `08` §2**: `TENANT_HOST_MAP` —
+`127.0.0.1`→`e2e-alpha`, `e2e-beta.test`→`e2e-beta` through the nginx
+`proxy_set_header Host $host` pass-through; a second loopback IP is
+Linux-only under Docker Desktop's Windows forwarder so beta rides an
+explicit `Host` header on request contexts (uniform across CI +
+Windows local). **Seed**: `globalSetup` provisions both tenants via
+`dist/provision.js` in-container + accepts invites through the real
+endpoint; role-less member/MFA fixture users land via a `user_tokens`
+row + the same invite-accept (canon seeds only `tenant-admin` — all
+seeded permissions — so a role-less user is the only non-admin shape
+today; the Noop mailer makes a real `POST /auth/invite` token
+unrecoverable — the fixture only fakes ISSUANCE, not consumption).
+**Specs (6, chromium, serial)**: UI login → shell + `GET /auth/me`
+identity + sign-out → `/login`; wrong-password AND unknown-user render
+the byte-identical generic `INVALID_CREDENTIALS` message
+(no-enumeration); role-less member → `POST /auth/invite` → 403
+`PERMISSION_DENIED` (`details.required` = `user:invite`) + admin 201
+contrast + alpha Bearer under beta Host → 401 + beta credential under
+alpha → `INVALID_CREDENTIALS`; MFA enroll/confirm via api → expired
+validly-signed challenge (`exp` past, lane-pinned `AUTH_TOKEN_SECRET`)
+→ "Session expired — sign in again." + password-step reset (the
+P1-T9-carry `UNAUTHENTICATED` `applyError` branch in `login-page.tsx`)
+→ live TOTP verify lands the shell; cross-tab CSRF heal asserted on
+the wire — second tab's boot mint rotates the pair, first tab's logout
+reads `[403 CSRF_FAILED, 201]` + the revoked refresh credential lands
+the other tab on `/login`. **Scenario→phase mapping** (recorded in the
+harness README + here): employee CRUD/CSV → Phase 2; custom
+field/form → Phase 4; leave flow → Phase 3; entitlement gating →
+P1-T6+ / later (check primitive shipped, no entitled surface yet);
+rate-limit 429 UX → P1 follow-up (needs a low-limit second lane);
+password-reset/invite UX → P1 follow-up (api routes exist, UI
+surfaces don't). **Flake hygiene**: deterministic pinned fictional
+credentials + slugs; no `waitForTimeout` anywhere; programmatic
+`storageState` bootstrap (exactly one UI-login spec); `CI ? 1 : 0`
+retries; trace on first retry + screenshot/video on failure →
+`upload-artifact` `if: failure()`; `down -v` under `if: always()`.
+**Local run (2026-11-24, Docker 29.10.0 / Compose v5.8.0):**
+`docker compose -p e2e -f docker-compose.yml -f
+tooling/e2e/compose.override.yml --env-file tooling/e2e/compose.env
+up --build -d` → `pnpm exec playwright test` → **6/6 green** (17.9s).
+Gate: `turbo build typecheck lint` green, `pnpm test` green,
+`format:check` clean.
 
 **Non-goals:** full `08` §6 coverage (lands per-phase with the
 features); mobile e2e; visual-regression tooling; load testing.
@@ -1206,12 +1267,21 @@ it operational. The inherited merge-gating verification lands here.
   compose `${VAR:-}` injects empty strings — `""` reads as *set* for
   `PROVISIONING_SETUP_TOKEN` (first-run provisioning closed without a
   token), `TENANT_FIXED_ID` (`selectTenantForProvisioning(tx, "")` →
-  invalid-uuid query crash), and `ENTITLEMENT_LICENSE_PUBLIC_KEY`
-  (malformed-key boot error → community degradation). The canonical
-  `cp .env.example .env → compose up → provision` path hits all three.
+  invalid-uuid query crash), `ENTITLEMENT_LICENSE_PUBLIC_KEY`
+  (malformed-key boot error → community degradation), and
+  `AUTH_COOKIE_DOMAIN` (`cookies.ts` treats any non-undefined value as
+  set → `Domain=` empty attribute emitted on every auth `Set-Cookie`;
+  browser handling of an empty Domain is undefined — impact unverified,
+  P1-T10's e2e lane null-unsets it defensively). The canonical
+  `cp .env.example .env → compose up → provision` path hits all four.
   Normalize empty→unset in the api env schema, or switch compose env
   entries to list-form (`- VAR`) so unset stays unset — decide and
   record; the compose quickstart must provision with a virgin `.env`.
+  Before this item closes: verify `Domain=` (empty) on `Set-Cookie` in
+  the supported browsers (set the header, observe devtools — rejected
+  vs scoped to request host) and document benign-or-bug — benign →
+  normalize for consistency only; bug → a real auth defect that earns
+  its own test. "Impact unverified" must not survive the card.
 - Carried from P1-T9 review: the web nginx serves no security headers
   (`X-Frame-Options`/frame-ancestors, `X-Content-Type-Options`, a
   starter CSP) — add them to `default.conf.template` once the e2e

@@ -77,6 +77,16 @@ export function LoginPage() {
         }));
         return;
       }
+      if (error.is(AUTH_ERROR_CODES.UNAUTHENTICATED)) {
+        // The mfa challenge credential is dead (5-minute TTL expired or
+        // otherwise invalid) — the session isn't just unverified, it
+        // can't continue: drop back to the password step so the user
+        // signs in fresh instead of re-typing codes against a corpse.
+        setChallenge(null);
+        setMfaCode("");
+        setFormError("Session expired — sign in again.");
+        return;
+      }
       if (error.is(AUTH_ERROR_CODES.CSRF_FAILED)) {
         setFormError("Session check failed — try again.");
         return;

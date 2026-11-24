@@ -27,7 +27,7 @@ env:
 # `checks` keeps the old ci job's os×node breadth for unit + build and
 # itself needs gate — a broken lint/format never spawns four lanes.
 # Spec stage order across jobs is logical rather than serial: unit
-# (checks), integration, contract, security-sbom and images run in
+# (checks), integration, contract, e2e, security-sbom and images run in
 # parallel once gate passes; branch protection still requires all of
 # them green.
 jobs:
@@ -189,6 +189,67 @@ jobs:
           else
             echo "contract stage: no test:contract scripts yet — activates when packages/contracts ships shapes (spec 13)"
           fi
+
+  # P1-T10 web e2e (spec 08 §6/§8) — the canonical compose install IS
+  # the fixture: postgres + migrate + api + web + the /api/ proxy, in
+  # its own project (-p e2e) with an isolated POSTGRES_DB + volume so
+  # the lane shares state with nothing. tooling/e2e/compose.env carries
+  # the lane's real env values and compose.override.yml null-unsets the
+  # keys that must stay absent (the ${VAR:-} empty-string trap — an
+  # injected "" counts as set; TENANT_FIXED_ID="" crashes the tenant
+  # query). Playwright's global-setup provisions
+  # the two tenants through the same dist/provision.js operators use,
+  # then the suite drives the browser flows; down -v is unconditional.
+  e2e:
+    name: e2e (compose + playwright)
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: playwright chromium (browser + system deps)
+        run: pnpm -F @myofficehrm/e2e exec playwright install --with-deps chromium
+      - name: compose bring-up
+        run: >-
+          docker compose -p e2e
+          -f docker-compose.yml -f tooling/e2e/compose.override.yml
+          --env-file tooling/e2e/compose.env
+          up --build -d
+      # The honest readiness signal — /api/health THROUGH the web tier's
+      # proxy proves the whole chain (nginx → api → envelope), not just
+      # a container state. Bounded; on expiry the logs step below dumps.
+      - name: wait for the install
+        run: >-
+          timeout 240 bash -c
+          'until curl -sf http://127.0.0.1:18080/api/health > /dev/null;
+          do sleep 2; done'
+      - name: e2e suite
+        working-directory: tooling/e2e
+        run: pnpm exec playwright test
+      - name: compose logs (failure only)
+        if: failure()
+        run: docker compose -p e2e logs --tail 300
+      - name: traces + reports (failure only)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-results
+          path: |
+            tooling/e2e/test-results/
+            tooling/e2e/playwright-report/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: compose teardown
+        if: always()
+        run: docker compose -p e2e down -v
 
   # Security/dependency checks + SBOM (spec 08 §8, 10 §9).
   security-sbom:

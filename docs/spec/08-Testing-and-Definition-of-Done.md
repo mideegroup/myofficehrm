@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 02 (NestJS mechanics), 03 (shared schema + RLS), 14 (single-schema migrations), 15 (golden vectors)
-last-updated: 2026-11-23
+last-updated: 2026-11-24
 -->
 
 ## 1. Unit Tests
@@ -88,14 +88,17 @@ The stage list below is a TAXONOMY, not a serial chain — the pipeline's
 real shape is a fan-out DAG (decided 2026-11-23): **`gate`** is the fast
 lane every expensive lane hangs off (install → format:check → typecheck
 → lint — ~2 minutes to red-light a static failure), and once it passes,
-five lanes run in parallel: **`checks`** (unit tests + build across the
-os×node matrix), **`integration`**, **`contract`**, **`security-sbom`**
-(security/dependency checks + SBOM generation — `10`), and **`images`**
-(multi-arch image builds). Branch protection requires every lane green.
+six lanes run in parallel: **`checks`** (unit tests + build across the
+os×node matrix), **`integration`**, **`contract`**, **`e2e`** (the §6
+browser suite against the canonical compose install — it needs running
+services, not just a DB, so it is its own lane rather than a bolt-on to
+`integration`; P1-T10), **`security-sbom`** (security/dependency checks
++ SBOM generation — `10`), and **`images`** (multi-arch image builds).
+Branch protection requires every lane green.
 
 Required coverage, in taxonomy order: install → typecheck → lint → unit
-→ integration → contract tests → build → security/dependency checks
-(+ SBOM).
+→ integration → contract tests → e2e → build → security/dependency
+checks (+ SBOM).
 
 ## 9. Seed Data
 

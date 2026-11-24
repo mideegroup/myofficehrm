@@ -1,0 +1,30 @@
+# e2e lane overrides (P1-T10) — layered AFTER the canonical
+# docker-compose.yml by the lane's `-f` order:
+#   docker compose -p e2e \
+#     -f docker-compose.yml -f tooling/e2e/compose.override.yml \
+#     --env-file tooling/e2e/compose.env up --build -d
+#
+# `environment` entries with a null value are UNSET in the container —
+# the only way to keep a `${VAR:-}` key genuinely absent: the canonical
+# file materializes every unset var as "" and an empty string counts as
+# SET inside the api (the compose empty-string trap — a separate
+# follow-up card owns the api-side fix). The four keys below must be
+# absent for the lane's host-map multi-tenant shape:
+#   TENANT_FIXED_ID=""        → selectTenantForProvisioning(id="") —
+#                               the tenant query crashes (observed)
+#   TENANT_BASE_DOMAIN=""     → harmless here but dead weight — absent
+#                               is the truthful SaaS-host-map shape
+#   AUTH_COOKIE_DOMAIN=""     → emits `Domain=` (empty) on Set-Cookie —
+#                               browser handling of an empty domain is
+#                               undefined; the cookies are host-scoped
+#   ENTITLEMENT_LICENSE_PUBLIC_KEY="" → imported as a key and rejected —
+#                               the api degrades to "verification
+#                               unavailable"; absent = the embedded
+#                               vendor key, fully functional
+services:
+  api:
+    environment:
+      TENANT_FIXED_ID: null
+      TENANT_BASE_DOMAIN: null
+      AUTH_COOKIE_DOMAIN: null
+      ENTITLEMENT_LICENSE_PUBLIC_KEY: null

@@ -19,6 +19,11 @@ tooling/migration-spike/.scratch/
 # Boundary lint self-test fixtures — deliberate violators
 tooling/eslint/fixtures/
 
+# e2e run artifacts — playwright output + seeded fixture registry
+tooling/e2e/test-results/
+tooling/e2e/playwright-report/
+tooling/e2e/.auth/
+
 # docs stay editorial — .editorconfig guards the basics
 docs/
 **/*.md
