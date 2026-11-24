@@ -1,7 +1,12 @@
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 
 import type { PlatformDb, PlatformTx } from "./executor.js";
-import { tenants } from "./schema.js";
+import {
+  entitlements,
+  identityStubs,
+  provisioningJobs,
+  tenants,
+} from "./schema.js";
 
 /**
  * Catalog query functions — the ONLY place drizzle operators are composed
@@ -59,12 +64,21 @@ export interface InsertTenantInput {
   status?: string;
   region?: string;
   planCode?: string;
+  /**
+   * Optional caller-chosen id — required by the fixed-tenant self-host
+   * path (P1-T5): the provisioned row's id must equal `TENANT_FIXED_ID`
+   * or fixed-mode resolution can never see it (spec 14 §1–2). Omit for
+   * generated ids.
+   */
+  id?: string;
   deletedAt?: Date;
 }
 
 /**
  * The `INSERT tenants` primitive (spec 03 §11 — provisioning step 1).
  * Returns the new tenant id. Caller owns status/region/planCode defaults.
+ * Postgres `23505` on the partial `tenants_slug_key` index is the
+ * concurrent same-slug backstop — callers resolve the winner by slug.
  */
 export async function insertTenant(
   db: PlatformDb | PlatformTx,
@@ -73,6 +87,7 @@ export async function insertTenant(
   const rows = await db
     .insert(tenants)
     .values({
+      ...(input.id === undefined ? {} : { id: input.id }),
       slug: input.slug,
       name: input.name,
       status: input.status ?? "active",
@@ -86,6 +101,19 @@ export async function insertTenant(
     throw new Error("tenants insert returned no id");
   }
   return id;
+}
+
+/**
+ * List every tenant row (id + slug + status) — fixture teardown for the
+ * P1-T5 integration suite, which sweeps its own slug prefixes in
+ * beforeAll so a crashed run's leftovers cannot wedge the first-run gate.
+ */
+export async function listTenants(
+  db: PlatformDb | PlatformTx,
+): Promise<Pick<TenantLookup, "id" | "slug" | "status">[]> {
+  return db
+    .select({ id: tenants.id, slug: tenants.slug, status: tenants.status })
+    .from(tenants);
 }
 
 /**
@@ -113,4 +141,418 @@ export async function currentTenantSetting(
     sql`SELECT current_setting('app.current_tenant_id', true) AS v`,
   );
   return rows.rows[0]?.v ?? "";
+}
+
+// ── Provisioning job ledger (spec 03 §2 ProvisioningJob, §11) ─────────────
+//
+// The ledger is the transaction boundary for the steps that cannot share
+// the tenants INSERT's transaction (spec 14 §2: "the job table is their
+// transaction"). One row per (tenant, step) — migration 0023 makes that
+// structural so the claim UPDATE below is a compare-and-set on exactly
+// one row and `ensureProvisioningLedger` is a safe idempotent retry.
+
+/** Canonical step order — spec 14 §2 / 03 §11. Runner iterates this list. */
+export const PROVISIONING_STEPS = [
+  "insertTenant",
+  "seed",
+  "registerStub",
+  "entitlement",
+  "welcome",
+  "activate",
+] as const;
+export type ProvisioningStep = (typeof PROVISIONING_STEPS)[number];
+
+export type ProvisioningJobRow = typeof provisioningJobs.$inferSelect;
+
+/**
+ * Ensure the six-row ledger exists beside a tenant row — idempotent
+ * (`ON CONFLICT DO NOTHING` on the 0023 unique). Called inside the
+ * tenant-create transaction (atomic birth — `insertTenant` lands `done`
+ * because the INSERT itself is that step's work) and again on resume so
+ * a tenant that predates this card gains its ledger instead of dangling.
+ */
+export async function ensureProvisioningLedger(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+): Promise<void> {
+  await db
+    .insert(provisioningJobs)
+    .values(
+      PROVISIONING_STEPS.map((step) => ({
+        tenantId,
+        step,
+        status: step === "insertTenant" ? "done" : "pending",
+      })),
+    )
+    .onConflictDoNothing({
+      target: [provisioningJobs.tenantId, provisioningJobs.step],
+    });
+}
+
+/** Read one step row — the runner re-evaluates after a failed claim. */
+export async function selectProvisioningJob(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  step: ProvisioningStep,
+): Promise<ProvisioningJobRow | undefined> {
+  const rows = await db
+    .select()
+    .from(provisioningJobs)
+    .where(
+      and(
+        eq(provisioningJobs.tenantId, tenantId),
+        eq(provisioningJobs.step, step),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+/** All ledger rows for a tenant — the runner's state + the response trace. */
+export async function listProvisioningJobs(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+): Promise<ProvisioningJobRow[]> {
+  return db
+    .select()
+    .from(provisioningJobs)
+    .where(eq(provisioningJobs.tenantId, tenantId));
+}
+
+/**
+ * Atomic step claim — the compare-and-set that lets concurrent runners
+ * (and a resumer racing a dead owner's stale `running`) converge on one
+ * executor. Claimable states:
+ *   `pending`                    — never attempted;
+ *   `failed`                     — an earlier attempt terminated; a NEW
+ *                                  provision() call may retry it;
+ *   `running` && updatedAt stale — the owner died mid-step (kill); a
+ *                                  fresh `running` row belongs to a live
+ *                                  runner and is NOT claimable.
+ * `attempts` increments on every claim (run-count, not failure-count);
+ * rows at the cap are unclaimable — the runner marks them `failed` and
+ * the tenant stays non-`active`.
+ */
+export async function claimProvisioningJob(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  step: ProvisioningStep,
+  staleBefore: Date,
+  maxAttempts: number,
+): Promise<ProvisioningJobRow | undefined> {
+  const rows = await db
+    .update(provisioningJobs)
+    .set({
+      status: "running",
+      attempts: sql`${provisioningJobs.attempts} + 1`,
+      error: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(provisioningJobs.tenantId, tenantId),
+        eq(provisioningJobs.step, step),
+        lt(provisioningJobs.attempts, maxAttempts),
+        or(
+          eq(provisioningJobs.status, "pending"),
+          eq(provisioningJobs.status, "failed"),
+          and(
+            eq(provisioningJobs.status, "running"),
+            lt(provisioningJobs.updatedAt, staleBefore),
+          ),
+        ),
+      ),
+    )
+    .returning();
+  return rows[0];
+}
+
+/** Step outcome write — its own statement so a kill leaves `running`. */
+export async function markProvisioningJobDone(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  step: ProvisioningStep,
+): Promise<void> {
+  await db
+    .update(provisioningJobs)
+    .set({ status: "done", error: null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(provisioningJobs.tenantId, tenantId),
+        eq(provisioningJobs.step, step),
+      ),
+    );
+}
+
+export async function markProvisioningJobFailed(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  step: ProvisioningStep,
+  error: string,
+): Promise<void> {
+  await db
+    .update(provisioningJobs)
+    .set({ status: "failed", error, updatedAt: new Date() })
+    .where(
+      and(
+        eq(provisioningJobs.tenantId, tenantId),
+        eq(provisioningJobs.step, step),
+      ),
+    );
+}
+
+/** Steps not yet `done` — the activate guard asserts this is 0. */
+export async function countUnfinishedProvisioningSteps(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  excludingStep: ProvisioningStep,
+): Promise<number> {
+  const rows = await db
+    .select({ n: count() })
+    .from(provisioningJobs)
+    .where(
+      and(
+        eq(provisioningJobs.tenantId, tenantId),
+        sql`${provisioningJobs.step} <> ${excludingStep}`,
+        sql`${provisioningJobs.status} <> 'done'`,
+      ),
+    );
+  return rows[0]?.n ?? 0;
+}
+
+/** Full tenant row for the provisioner (planCode/region feed later steps). */
+export interface TenantProvisioningRow {
+  id: string;
+  slug: string;
+  name: string;
+  status: string;
+  region: string;
+  planCode: string;
+}
+
+export async function selectTenantForProvisioning(
+  db: PlatformDb | PlatformTx,
+  id: string,
+): Promise<TenantProvisioningRow | undefined> {
+  const rows = await db
+    .select({
+      id: tenants.id,
+      slug: tenants.slug,
+      name: tenants.name,
+      status: tenants.status,
+      region: tenants.region,
+      planCode: tenants.planCode,
+    })
+    .from(tenants)
+    .where(and(eq(tenants.id, id), isNull(tenants.deletedAt)))
+    .limit(1);
+  return rows[0];
+}
+
+/**
+ * Tenants that exist at all (any status — `provisioning` included),
+ * optionally excluding the slug a request would converge on. The
+ * first-run gate's input: "first-run-only" means the window shuts the
+ * moment the first provisioning job is born — not when it reaches
+ * `active` — so the count is non-deleted, not active-only.
+ */
+export async function countNonDeletedTenants(
+  db: PlatformDb | PlatformTx,
+  excludeSlug?: string,
+): Promise<number> {
+  const rows = await db
+    .select({ n: count() })
+    .from(tenants)
+    .where(
+      and(
+        isNull(tenants.deletedAt),
+        ...(excludeSlug === undefined ? [] : [ne(tenants.slug, excludeSlug)]),
+      ),
+    );
+  return rows[0]?.n ?? 0;
+}
+
+/**
+ * The tenant-birth mutex (P1-T5): the first-run gate's count check is a
+ * UX pre-check — THIS is the correctness layer. `provision()` wraps
+ * gate decision + tenant INSERT in one transaction holding this lock,
+ * so a second racer blocks, re-counts after the winner commits, sees the
+ * first `provisioning` row, and closes — exactly one tenant is ever born
+ * in first-run mode.
+ *
+ * `pg_advisory_xact_lock`, NOT `pg_advisory_lock`: xact-scoped releases
+ * at commit/rollback — a session-scoped advisory lock would leak into
+ * the shared `app_runtime` pool (the same reason `withTenant()` sets
+ * `app.current_tenant_id` transaction-locally). The signature is
+ * `PlatformTx`-only (not the usual `PlatformDb | PlatformTx` union):
+ * outside a transaction the lock acquires and releases in the same
+ * instant — a silent no-op the type system should not permit. Key
+ * follows the migration runner's `hashtextextended` convention.
+ */
+export async function acquireProvisioningLock(tx: PlatformTx): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended('myofficehrm-provisioning', 0))`,
+  );
+}
+
+/**
+ * Final transition — only ever `provisioning → active` (the runner proves
+ * all sibling steps `done` in the same transaction before calling). An
+ * already-`active` row returns empty: the activate step treats that as
+ * its own idempotent no-op.
+ */
+export async function activateTenant(
+  db: PlatformDb | PlatformTx,
+  id: string,
+): Promise<TenantProvisioningRow | undefined> {
+  const rows = await db
+    .update(tenants)
+    .set({ status: "active", updatedAt: new Date() })
+    .where(and(eq(tenants.id, id), eq(tenants.status, "provisioning")))
+    .returning({
+      id: tenants.id,
+      slug: tenants.slug,
+      name: tenants.name,
+      status: tenants.status,
+      region: tenants.region,
+      planCode: tenants.planCode,
+    });
+  return rows[0];
+}
+
+// ── Catalog-side provisioning steps (registerStub, entitlement) ──────────
+
+export type IdentityStubRow = typeof identityStubs.$inferSelect;
+
+/**
+ * IdentityStub upsert for the seeded admin. The stub is a DERIVED,
+ * REBUILDABLE index into catalog (spec 00 F7) — a later reconcile job
+ * may rewrite it from business rows; this upsert is the provisioning-time
+ * write. `user_id` is a value reference, never a cross-domain FK.
+ */
+export async function upsertIdentityStub(
+  db: PlatformDb | PlatformTx,
+  input: { normalizedEmail: string; tenantId: string; userId: string },
+): Promise<void> {
+  await db
+    .insert(identityStubs)
+    .values({
+      normalizedEmail: input.normalizedEmail,
+      tenantId: input.tenantId,
+      userId: input.userId,
+    })
+    .onConflictDoUpdate({
+      target: [identityStubs.normalizedEmail, identityStubs.tenantId],
+      set: { userId: input.userId },
+    });
+}
+
+export async function findIdentityStub(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  normalizedEmail: string,
+): Promise<IdentityStubRow | undefined> {
+  const rows = await db
+    .select()
+    .from(identityStubs)
+    .where(
+      and(
+        eq(identityStubs.tenantId, tenantId),
+        eq(identityStubs.normalizedEmail, normalizedEmail),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export type EntitlementRow = typeof entitlements.$inferSelect;
+
+export async function findEntitlementByTenant(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+): Promise<EntitlementRow | undefined> {
+  const rows = await db
+    .select()
+    .from(entitlements)
+    .where(eq(entitlements.tenantId, tenantId))
+    .limit(1);
+  return rows[0];
+}
+
+/**
+ * Provisioning-time entitlement write — the row the P1-T6 resolver reads
+ * later. `features` starts empty; plan-code → feature mapping is the
+ * resolver's job, not the provisioner's.
+ */
+export async function insertEntitlement(
+  db: PlatformDb | PlatformTx,
+  input: { tenantId: string; planCode: string },
+): Promise<void> {
+  await db.insert(entitlements).values({
+    tenantId: input.tenantId,
+    planCode: input.planCode,
+    features: {},
+  });
+}
+
+// ── Fixture seams (integration specs only — mirrors deleteTenantsBySlug) ──
+
+/**
+ * `pg` unique-violation check — the concurrent same-slug (or fixed-id)
+ * loser path. Walks the `cause` chain: drizzle re-throws query failures
+ * as its own error with the driver error on `cause` — the `23505` code
+ * lives down the chain.
+ */
+export function isUniqueViolation(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current !== null; depth += 1) {
+    if (typeof current !== "object") return false;
+    if ((current as { code?: string }).code === "23505") return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/**
+ * Hard-delete the catalog rows a provisioned tenant owns — fixture
+ * teardown for the P1-T5 integration suite (the lifecycle delete flow is
+ * a later card; this is the test seam, mirroring `deleteTenantsBySlug`).
+ * Order matters: ledger/stubs/entitlements reference `tenants`.
+ */
+export async function deleteProvisioningFixtureRows(
+  db: PlatformDb | PlatformTx,
+  tenantIds: string[],
+): Promise<void> {
+  if (tenantIds.length === 0) return;
+  await db
+    .delete(provisioningJobs)
+    .where(inArray(provisioningJobs.tenantId, tenantIds));
+  await db
+    .delete(identityStubs)
+    .where(inArray(identityStubs.tenantId, tenantIds));
+  await db
+    .delete(entitlements)
+    .where(inArray(entitlements.tenantId, tenantIds));
+  await db.delete(tenants).where(inArray(tenants.id, tenantIds));
+}
+
+/**
+ * Backdate a ledger row's `updated_at` — the test seam that ages an
+ * abandoned `running` claim past the stale threshold without sleeping.
+ */
+export async function backdateProvisioningJob(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  step: ProvisioningStep,
+  ageMs: number,
+): Promise<void> {
+  await db
+    .update(provisioningJobs)
+    .set({ updatedAt: new Date(Date.now() - ageMs) })
+    .where(
+      and(
+        eq(provisioningJobs.tenantId, tenantId),
+        eq(provisioningJobs.step, step),
+      ),
+    );
 }

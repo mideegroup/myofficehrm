@@ -8,6 +8,49 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T5 tenant provisioning job — concurrent-retry safe**
+  (2026-11-24) — the first flow spanning BOTH executors, homed per the
+  T4 precedent: `catalog/provisioning/` owns the ledger + orchestrator +
+  catalog-side steps on `PLATFORM_EXECUTOR`; `shared/provisioning/`'s
+  `TenantSeedRepository` runs the business `seed` through `withTenant()`
+  (the only executor crossing the matrix allows); the seed *content*
+  lives in `packages/db/business/src/seed.ts` as schema-domain canon
+  (roles/permissions/policy + the argon2id placeholder hash — never a
+  real credential). `catalog.provisioning_jobs` gains
+  `UNIQUE (tenant_id, step)` (migration `0023`; `03` §2 → v0.7) so every
+  step claim is a compare-and-set; `insertTenant` is born `done` inside
+  the create tx, `attempts` counts claims (cap 10 → `failed`), stale
+  `running` rows reclaim after 30 s, followers converge or report
+  `PROVISIONING_IN_PROGRESS`. Concurrent same-slug provisions race the
+  `tenants_slug_key` index — the loser's `23505` (unwrapped through
+  Drizzle's `cause`) resolves the winner and both converge: one tenant.
+  `activate` re-checks all-prior-`done` inside the status tx — a failed
+  side effect never half-activates. Admin credential = the T4 invite
+  model: `invited` user + sha256-at-rest invite token returned in the
+  response (the delivery seam until a real mailer); `acceptInvite`
+  gained the invited-user completion branch. Entry points:
+  `GET /setup/status` + `POST /setup/provision` (tenant-resolution
+  exempt, `@Public`, rate-limited) behind the first-run/operator gate —
+  `PROVISIONING_SETUP_TOKEN` unset = open until ANY non-deleted tenant
+  exists — a `provisioning` row counts, the window shuts at tenant
+  birth, and same-slug resumes stay legal as convergence. That count
+  check is the UX pre-check: the invariant itself is
+  `pg_advisory_xact_lock` wrapping gate recount + tenant INSERT in one
+  transaction, so a concurrent different-slug racer blocks, re-counts,
+  and gets `PROVISIONING_SETUP_CLOSED` — exactly one tenant is ever
+  born. Set =
+  `x-setup-token` always required; `TENANT_FIXED_ID` pins the tenant
+  `id` and closes the deployment to non-converging slugs. Headless path:
+  `pnpm -F @myofficehrm/api provision --slug …` /
+  `docker compose exec api node dist/provision.js`. **D14 recorded
+  decision** (`00` §9 stop-and-raise): the job ledger is the side-effect
+  mechanism — `welcome` sits behind the `WELCOME_MAILER` port (Noop
+  default, never inline delivery); no outbox migration ships (noted in
+  `docs/architecture/provisioning.md` §6 + the card evidence). 13-test
+  DB-gated suite + 15 unit tests prove concurrency, kill-resume at all
+  six boundaries, terminal failure, gate (incl. the concurrent
+  different-slug race → one tenant + one `SETUP_CLOSED`, and the
+  mid-provisioning close), fixed-tenant pin, idempotent re-invoke.
 - **P1-T4 per-tenant auth + session rotation** (2026-11-24) — the
   `07` §1/§2 + `adr/0002`-as-amended model becomes code on the T1
   identity schema, behind the T2 pipeline: resolution → `TenantContext`

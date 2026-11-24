@@ -11,6 +11,7 @@ import { RuntimePoolLifecycle } from "./db/runtime-pool-lifecycle.js";
 import { tenantExecutorProvider } from "./db/tenant-executor.js";
 import { CanonExceptionFilter } from "./errors/canon-exception.filter.js";
 import { HealthController } from "./health.controller.js";
+import { TenantSeedRepository } from "./provisioning/tenant-seed.repository.js";
 import { RequestIdInterceptor } from "./request-id/request-id.interceptor.js";
 import { TenancyController } from "./tenancy/tenancy.controller.js";
 import { TenantContext } from "./tenancy/tenant-context.js";
@@ -54,6 +55,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     RuntimePoolLifecycle,
     TenantContext,
     TenantProbeRepository,
+    TenantSeedRepository,
     AuthTokenService,
     AuthRepository,
   ],
@@ -64,6 +66,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     tenantExecutorProvider.provide,
     TenantContext,
     TenantProbeRepository,
+    TenantSeedRepository,
     AuthTokenService,
     AuthRepository,
   ],

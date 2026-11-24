@@ -50,6 +50,18 @@ const envSchema = z.object({
     z.string().optional(),
   ),
 
+  // ── Provisioning (P1-T5, spec 14 §1–2) ────────────────────────────
+  // Operator gate for POST /setup/provision. UNSET = first-run-only mode:
+  // the endpoint is open while no tenant exists and closes the moment
+  // the first provisioning job is born (a `provisioning` tenant counts —
+  // only same-slug resumes stay legal). SET = operator mode: every
+  // provision call must present the token in `x-setup-token` — the
+  // scripted/SaaS-operator path (and the only way past the first tenant).
+  PROVISIONING_SETUP_TOKEN: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(16).optional(),
+  ),
+
   // ── Auth (P1-T4, adr/0006) ─────────────────────────────────────────
   // HS256 signing key for access JWTs + MFA challenges + the CSRF HMAC
   // key. ≥32 bytes when set; when UNSET an ephemeral key is generated
