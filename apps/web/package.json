@@ -10,9 +10,10 @@
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "echo \"no tests yet — no web runner in Phase-0 scope\""
+    "test": "vitest run"
   },
   "dependencies": {
+    "@myofficehrm/contracts": "workspace:*",
     "@myofficehrm/theme": "workspace:*",
     "@myofficehrm/ui": "workspace:*",
     "react": "catalog:",
@@ -27,6 +28,7 @@
     "@vitejs/plugin-react": "catalog:",
     "tailwindcss": "^4.3.5",
     "typescript": "catalog:",
-    "vite": "catalog:"
+    "vite": "catalog:",
+    "vitest": "catalog:"
   }
 }

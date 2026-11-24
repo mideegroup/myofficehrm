@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.6
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007
 last-updated: 2026-11-24
@@ -205,6 +205,11 @@ src/
 
 Design tokens (D11) map to `ThemeToken` entities — theme builder changes
 tokens, not components (`04` §7).
+
+`services/` owns the api client — canon envelope + `X-Request-Id` + error
+mapping (§10/`13` §5), the D7 cookie+CSRF auth flow (`13` §4), and
+single-flight session refresh. The transport calls the api same-origin at
+`/api` — the serving tier proxies it (`14` §1, `00` §6 D19).
 
 ## 12. Deployment
 

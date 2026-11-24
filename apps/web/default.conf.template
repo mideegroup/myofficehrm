@@ -1,0 +1,33 @@
+# myOfficeHRM web tier — SPA static + the same-origin /api/ reverse
+# proxy (00 §6 D19, spec 14 §1). The bundle carries no api URL: it
+# calls same-origin `/api/*`; this tier forwards those calls to the
+# configured upstream (envsubst'd at container start by the official
+# image's /docker-entrypoint.d template hook — ${API_UPSTREAM} only;
+# nginx's own $-vars aren't env vars and pass through untouched).
+#
+# Cookie re-scoping is load-bearing: the api mints `mohr_refresh` at
+# Path=/auth and `mohr_csrf` at Path=/ — `proxy_cookie_path` prefixes
+# them under /api/ so the browser presents them on api calls.
+# X-Forwarded-* are forwarded for deployments that opt into TRUST_PROXY
+# on the api (honest rate-limit keys + telemetry IPs); the canonical
+# install leaves that false — forwarding is inert then.
+server {
+  listen 80;
+  root /usr/share/nginx/html;
+  index index.html;
+
+  location /api/ {
+    proxy_pass ${API_UPSTREAM}/;
+    proxy_cookie_path / /api/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  # SPA fallback — direct navigation / refresh on a client route serves
+  # index.html, not nginx's stock 404 (browser-router app).
+  location / {
+    try_files $uri $uri/ /index.html;
+  }
+}

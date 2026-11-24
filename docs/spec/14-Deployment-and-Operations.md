@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 class: normative
 owner: product owner
-depends-on: 00 (F3, F6–F8, F13, D4, D8), 03 (catalog schema, §11 RLS/migration rules),
+depends-on: 00 (F3, F6–F8, F13, D4, D8, D19), 03 (catalog schema, §11 RLS/migration rules),
             adr/0007 (placement + isolation tiers), 12 (procurement assets)
-last-updated: 2026-11-23
+last-updated: 2026-11-24
 -->
 
 Deployment topology and the operations layer for all three modes. One
@@ -32,6 +32,19 @@ invariant up front:
 The self-hosted row is the differentiator — `01`'s "easy to install" means
 *one compose file and Postgres*. Every optional dependency is exactly that:
 optional, behind a provider interface, degrading cleanly when absent.
+
+**Web tier (`00` §6 D19).** The compose `web` service is more than static
+hosting: it terminates the browser's origin and reverse-proxies `/api/*` to
+the api — the bundle carries no api URL, and the cookie-authenticated flow
+stays same-origin so the api needs no CORS surface at all (the absent CORS
+policy is itself a CSRF defence layer). `API_UPSTREAM` selects the proxy
+upstream (`http://api:3000` in-compose; the `vite dev` proxy uses the same
+variable, default `http://localhost:3000`); api-minted cookie paths are
+re-scoped under `/api/` by the proxy so the browser presents them on api
+calls. `VITE_API_URL` remains the optional escape hatch — a browser-facing
+api base baked into the bundle for direct-call deployments, which require
+an api CORS allowlist + cross-site cookies that are deliberately absent
+today (deferred until a consumer exists).
 
 ## 2. Tenant Provisioning
 

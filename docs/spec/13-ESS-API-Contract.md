@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
-depends-on: 00 (F5, F7, F13, D7, D8, D13, D18), 03 (entities it exposes)
+depends-on: 00 (F5, F7, F13, D7, D8, D13, D18, D19), 03 (entities it exposes)
 last-updated: 2026-11-24
 -->
 
@@ -92,7 +92,10 @@ Rules:
   pick → auth against that tenant`. Self-hosted: base URL *is* the tenant —
   direct auth, no discovery call.
 - **Web clients** of the platform use httpOnly cookie + CSRF instead — this
-  doc covers the token flow that BFF clients use.
+  doc covers the token flow that BFF clients use. Web is deployed
+  same-origin: the web tier reverse-proxies `/api/` to the api (`14` §1,
+  `00` §6 D19), so the web surface needs no CORS policy and the
+  cookie-scoped paths are re-prefixed at the proxy, never in the bundle.
 - **TLS only.** Clients MUST refuse `http://` base URLs (localhost/dev
   exception allowed).
 - Revocation: refresh rotation detects reuse → session family revoked

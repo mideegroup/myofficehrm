@@ -1058,8 +1058,46 @@ tenant user → authenticated shell; `VITE_API_URL` honored by the API
 client; direct client-route navigation works; the runtime-config
 decision is recorded; the gate stays green.
 
-**Evidence (on completion):** commit pointer + a manual run record
-(compose up → login → shell) + the decision note.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-web-auth`;
+commit pointer lands at merge):** **D19 recorded** (`00` §6 → v0.5.4):
+same-origin `/api/` reverse proxy at every web serving tier — vite
+`server.proxy` in dev, the image's nginx in compose — so the bundle
+carries no api URL and no CORS surface exists; `VITE_API_URL` remains
+the honored build-time override (absolute browser-facing base — needs
+CORS + cross-site cookies, absent today); `API_UPSTREAM` introduced as
+the per-tier upstream knob (`14` §1 →, `02` §11 →, `13` §4 → bumps).
+Cookie re-scoping is load-bearing + implemented at both tiers
+(`proxy_cookie_path / /api/` + the vite `proxyRes` equivalent):
+`mohr_refresh` `/auth` → `/api/auth`, `mohr_csrf` `/` → `/api/`.
+Client (`apps/web/src/services/api.ts`): envelope unwrap, `ApiError`
+with `CLIENT_ERROR_CODES`, `credentials:"include"`, `X-CSRF-Token` on
+mutations, memory-only access token, single-flight refresh (shared
+in-flight promise + one retry), boot-time `/auth/refresh` hydrate.
+Surface: login + MFA-step page, `AuthProvider`/`RequireAuth` guards
+(deep-link `location.state.from` preserved), boot screen (no
+unauthenticated shell flash), `AppShell` identity via `GET /auth/me`
++ logout. **Manual run
+(2026-11-24, compose v5.8.0):** `docker compose up --build` →
+`provision` (tenant `acme` → `active`, id pinned to `TENANT_FIXED_ID`)
+→ `POST /api/auth/invite/accept` (201) → `login` (201, `mfaRequired:false`,
+both cookies correctly re-scoped) → `refresh` (403 `CSRF_FAILED` sans
+token; 201 + rotated cookie/csrf/access with `X-CSRF-Token`) →
+`GET /api/auth/me` Bearer (user + session + permissions) → `logout`
+(201); wrong-password and nonexistent-user both answer the identical
+generic `INVALID_CREDENTIALS` 401; `/employees` deep link serves
+`index.html`. Exercised path: nginx `/api/` proxy, `VITE_API_URL`
+unset. **Run caveat found + worked around (pre-existing, not this
+card's diff):** compose `${VAR:-}` injects empty strings — `""` counts
+as *set* for `PROVISIONING_SETUP_TOKEN` (first-run provisioning closed
+without a token), `TENANT_FIXED_ID` (invalid-uuid query crash), and
+`ENTITLEMENT_LICENSE_PUBLIC_KEY` (malformed-key boot error → community
+degradation); run used explicit values; an empty→unset normalization
+fix belongs to a follow-up. Gate: `turbo build typecheck lint` 42/42,
+`pnpm test` 29/29 (new web vitest suite 15/15 — envelope, error map,
+CSRF, refresh dedup/rotation), `format:check` clean. Shipped
+limitation (review nit, accepted): `state.from` carries
+pathname+search only — `location.hash` drops (`/employees#top` lands
+on `/employees`).
 
 **Non-goals:** the full `13` ESS surface (Phase 7/mobile); admin/config
 surfaces; the e2e harness itself (P1-T10 lands it once this surface
@@ -1093,6 +1131,14 @@ implementation. The `08` §8 DAG decides where the lane hangs.
   feature phases (employee CRUD/CSV → Phase 2; custom field/form →
   Phase 4; leave flow → Phase 3; entitlement gating → P1-T6/later).
 - Flake hygiene: deterministic seeds, explicit retry policy.
+- Carried from P1-T9 review: an expired/stale MFA challenge answers
+  `UNAUTHENTICATED`, and `verifyMfa` correctly opts out of refresh —
+  but the login page then maps it to the generic "something went
+  wrong" while the user sits on the MFA step. Map `UNAUTHENTICATED`
+  on the verify step to "session expired — sign in again" (reset
+  `challenge` to null); the `mfaRequired:true` branch itself was
+  code-verified but never exercised end-to-end (the seed user has
+  MFA off + `AUTH_TOTP_ENCRYPTION_KEY` unset on the dev install).
 
 **Acceptance:** the lane runs green against compose in CI; login + the
 deny scenario pass; a failure produces debuggable artifacts; the runner
@@ -1156,6 +1202,20 @@ it operational. The inherited merge-gating verification lands here.
   if the flake survives serialization it is a different root cause
   (cache, lock file), recorded instead. Runner is turbo everywhere —
   no `ci.yml` change.
+- Carried from P1-T9's manual run (pre-existing, install foot-gun):
+  compose `${VAR:-}` injects empty strings — `""` reads as *set* for
+  `PROVISIONING_SETUP_TOKEN` (first-run provisioning closed without a
+  token), `TENANT_FIXED_ID` (`selectTenantForProvisioning(tx, "")` →
+  invalid-uuid query crash), and `ENTITLEMENT_LICENSE_PUBLIC_KEY`
+  (malformed-key boot error → community degradation). The canonical
+  `cp .env.example .env → compose up → provision` path hits all three.
+  Normalize empty→unset in the api env schema, or switch compose env
+  entries to list-form (`- VAR`) so unset stays unset — decide and
+  record; the compose quickstart must provision with a virgin `.env`.
+- Carried from P1-T9 review: the web nginx serves no security headers
+  (`X-Frame-Options`/frame-ancestors, `X-Content-Type-Options`, a
+  starter CSP) — add them to `default.conf.template` once the e2e
+  lane (P1-T10) can verify no regression on the real surface.
 
 **Acceptance:** pins implemented or the deferral recorded + dated; the
 drift audit runs on schedule with a surfaced report; each deferred

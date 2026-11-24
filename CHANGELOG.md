@@ -8,6 +8,42 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T9 web auth surface + `VITE_API_URL` consumer** (2026-11-24) —
+  `apps/web` gains its first real surface: `features/auth/` — login
+  page (password → `mfaRequired` MFA step → recovery-code alternate),
+  `AuthProvider` (bootstrap refresh probe → BootScreen; no shell flash
+  on an unauthenticated first paint), `RequireAuth` (deep links
+  preserved via `state.from`), and the `UserBadge` identity read
+  (`GET /auth/me` proves the cookie session end-to-end) + sign-out in
+  the topbar. `services/api.ts` is the canon transport (`02` §10 /
+  `13` §5): `DataEnvelope`/`ErrorEnvelope` unwrap, `X-Request-Id`
+  surfacing, `AUTH_ERROR_CODES`-aware `ApiError` with `Retry-After`
+  extraction, `credentials:"include"` + `X-CSRF-Token` on mutations,
+  `Idempotency-Key`, the memory-held access token (never persisted —
+  it dies with the tab), CSRF re-mint + retry on `CSRF_FAILED`, and a
+  **single-flight refresh** concurrent 401s share (parallel refreshes
+  race the rotating credential — reuse detection kills the session
+  family; adr/0006). `INVALID_CREDENTIALS` renders ONE generic error —
+  the no-enumeration contract stays honest client-side too.
+  **D19 recorded** (`00` §6 → v0.5.4): web↔api reachability is a
+  same-origin `/api/` reverse proxy in every serving tier — no api URL
+  in the bundle, no api CORS surface. `API_UPSTREAM` names the proxy
+  target per tier (`vite dev` `server.proxy` default
+  `http://localhost:3000`; the web image's envsubst'd nginx template
+  default `http://api:3000`, `proxy_cookie_path / /api/` re-scoping
+  `mohr_refresh`/`mohr_csrf`); `VITE_API_URL` survives as the optional
+  browser-facing base baked at build (browser-direct needs api-side
+  CORS + cross-site cookies — deferred, no consumer). Rejected:
+  build-time-only bake and runtime `config.js`/`window.__config`
+  injection. Normative text in `14` §1 (→ v0.3), `02` §11 (→ v0.6),
+  `13` §4 (→ v0.4). `docker-compose.yml` web service: `API_UPSTREAM`
+  env + `WEB_PORT` wired (was dead), build arg now optional;
+  `apps/web/Dockerfile` drops the bake-only default, copies
+  contracts/types, ships the nginx template; `.env.example` web block
+  rewritten. First real `apps/web` test runner — vitest mirroring
+  `packages/contracts`: 15 transport tests (envelope, error mapping,
+  429, network/protocol errors, credential posture, CSRF re-mint,
+  single-flight dedup, cold bootstrap mint, `VITE_API_URL` honored).
 - **P1-T8 `Money` wire/DB serialization — decided once** (2026-11-24) —
   **D18 recorded** (`00` §6 → v0.5.3): the wire shape is
   `{ "amountMinor": "<int-string>", "currencyCode": "<ISO-4217>" }` —

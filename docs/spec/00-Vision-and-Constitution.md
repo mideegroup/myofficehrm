@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5.3
+version: 0.5.4
 owner: product owner
 last-updated: 2026-11-24
 -->
@@ -177,6 +177,7 @@ must resolve by deadline.
 | D16 | Docs home | provisional | planning folder now → migrate to product repo `docs/` at creation | `10` |
 | D17 | Premium distribution | decided | premium modules ship as private packages (pluggable per D3) under commercial license terms | `12` |
 | D18 | `Money` serialization | decided | wire: `{ "amountMinor": "<int-string>", "currencyCode": "<ISO-4217>" }` — decimal-string integer minor units, scale-blind + lossless past 2^53 (`13` §5); DB: `amountMinor bigint` + `currencyCode` (`03` §10); one integer-minor-unit model end-to-end — domain `bigint`, column `bigint`, wire string; float/major-decimal wire forms rejected; `packages/contracts` owns `MoneyDto` + helpers, `types` never imports `contracts` | `02`,`03`,`13` |
+| D19 | Web↔api reachability | decided | same-origin `/api/` reverse proxy in every web serving tier — the bundle carries no api URL and calls `/api/*`; `vite dev` proxies to `API_UPSTREAM` (default `http://localhost:3000`), the web image's nginx envsubsts `API_UPSTREAM` (default `http://api:3000`) with `proxy_cookie_path / /api/` re-scoping the auth cookies; `VITE_API_URL` = optional bundle-baked **browser-facing** api base — browser-direct needs api-side CORS + cross-site cookies, deliberately absent (deferred, no consumer). Rejected: build-time bake (URL married to the image; still honored as the escape hatch), runtime `config.js` injection (machinery for a value the proxy already knows), `enableCors` allowlist (widens surface — the absent CORS policy is itself a csrf-guard defence) | `02`,`13`,`14` |
 
 ### Superseded (kept so alternatives are never re-litigated blindly)
 

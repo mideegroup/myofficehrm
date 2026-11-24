@@ -3,6 +3,7 @@ import { NavLink, Outlet } from "react-router";
 import { ModeToggle } from "../components/mode-toggle";
 import { SchemePicker } from "../components/scheme-picker";
 import { NAV_ITEMS } from "../config/nav";
+import { UserBadge } from "../features/auth/user-badge";
 
 /** App shell — sidebar + topbar placeholders; routed pages render in
  *  <Outlet/>. Theme controls live in the topbar (P0-T5). */
@@ -35,6 +36,7 @@ export function AppShell() {
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center justify-end gap-3 border-b border-border px-4">
+          <UserBadge />
           <SchemePicker />
           <ModeToggle />
         </header>

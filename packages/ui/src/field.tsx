@@ -4,9 +4,9 @@ import { Label } from "./label";
 
 type FieldProps = HTMLAttributes<HTMLDivElement> & {
   label: string;
-  htmlFor?: string;
-  description?: string;
-  error?: string;
+  htmlFor?: string | undefined;
+  description?: string | undefined;
+  error?: string | undefined;
   required?: boolean;
   children: ReactNode;
 };
