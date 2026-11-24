@@ -20,6 +20,7 @@ external design POC and landed in `packages/theme` at Phase 0.)
 | `provisioning.md` | written — Phase 1 (P1-T5) | `provisioning_jobs` ledger, claim/resume semantics, step bodies, setup-wizard gate, D14 recorded decision |
 | `entitlement.md` | written — Phase 1 (P1-T6) | topology resolver, `tenant_settings` snapshot, Ed25519 license verify, grace semantics, explicit refresh seams (`adr/0005`) |
 | `audit.md` | written — Phase 1 (P1-T7) | hash-chain mechanics, canonical serialization contract, advisory-lock appends, redaction, verify CLI, tamper-evidence bound |
+| `drift-audit.md` | written — Phase 1 (P1-T11) | posture-drift audit ops — the scheduled workflow, alert path, red-run triage runbook (`adr/0007` cond 5, `14` §6) |
 | `permissions.md` | planned — Phase 1–2 | RBAC + field groups + manager scope as implemented |
 | `data-model.md` | planned — Phase 2 | entity tour by domain (catalog vs business) |
 

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 class: normative
 owner: product owner
 depends-on: 00 (F3, F6–F8, F13, D4, D8, D19), 03 (catalog schema, §11 RLS/migration rules),
@@ -45,6 +45,17 @@ calls. `VITE_API_URL` remains the optional escape hatch — a browser-facing
 api base baked into the bundle for direct-call deployments, which require
 an api CORS allowlist + cross-site cookies that are deliberately absent
 today (deferred until a consumer exists).
+
+**Env semantics (`""` = unset).** The api normalizes empty-string values
+of its env keys to absent at boot (`apps/api` `env.schema.ts`
+`validateEnv`), so injectors that materialize unset optionals as `""` —
+compose map-form `${VAR:-}`, `docker run -e KEY=`, k8s `env: value: ""` —
+cannot poison optional config (`TENANT_FIXED_ID=""` crashed the virgin
+install's tenant query). The contract for env-file authors and injector
+writers: omit unset keys entirely rather than setting them empty — the
+canonical compose file uses pass-through list-form `environment:` for
+that reason; a literal `KEY=` still yields the documented unset behavior
+at the api. (P1-T11)
 
 ## 2. Tenant Provisioning
 
@@ -151,6 +162,9 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
   diffs live `pg_policies`/`pg_class.relrowsecurity`/
   `relforcerowsecurity` state against expected policy coverage —
   catches drift, manual grants, and policy drops between CI runs.
+  Implemented as `pnpm -F @myofficehrm/db-business migrate drift` on the
+  nightly `.github/workflows/drift-audit.yml` schedule — a red run IS
+  the alert; runbook: `docs/architecture/drift-audit.md` (P1-T11).
 - **`PlatformAuditLog`** (`03` §2) covers all operator actions — provisioning,
   entitlement changes, suspensions, support access.
 - **Support/break-glass access** (F7 consequence): platform staff have no

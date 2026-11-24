@@ -12,3 +12,25 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+
+  # Digest-pinned base images (spec 10 §9) — one entry per Dockerfile
+  # dir; dependabot rewrites the tag+digest together.
+  - package-ecosystem: docker
+    directories:
+      - /apps/api
+      - /apps/web
+      - /packages/db/business
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  # Digest-pinned service images in compose files — the canonical
+  # install's postgres + the two spike fixtures.
+  - package-ecosystem: docker-compose
+    directories:
+      - /
+      - /tooling/orm-spike
+      - /tooling/migration-spike
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

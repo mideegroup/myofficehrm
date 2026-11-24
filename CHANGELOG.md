@@ -8,6 +8,62 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T11 ops hardening** (2026-11-24) — supply-chain pins, scheduled
+  drift audit, the empty-string env trap closed, nginx security
+  headers, and the orm-spike codegen race serialized. **Pins (`10` §9
+  → v0.5):** all `uses:` in `ci.yml` pinned to commit SHAs (`# vX`
+  comment kept); all base/service images pinned to manifest digests
+  (`node:22-alpine`, `nginx:alpine`, `postgres:18` across Dockerfiles,
+  compose, CI services, spike fixtures); dependabot gains `docker` +
+  `docker-compose` ecosystems. `dependency-review-action@v4` was a
+  moving branch, not a tag — pinned to its head (v4.9.0); compose's
+  postgres treated as a shipped fixture (pinned, not exempted).
+  **Drift audit (`14` §6 → v0.4, adr/0007 cond 5):** nightly
+  `.github/workflows/drift-audit.yml` (cron `37 2 * * *` +
+  `workflow_dispatch`, digest-pinned postgres:18 service, `migrate
+  bootstrap → apply → drift`) — a red run IS the alert, the step log
+  names the drifted object; runbook `docs/architecture/drift-audit.md`.
+  **Empty-string env trap — real root cause + two-layer fix:** the
+  leak is `ConfigService.get`'s `process.env` hop (injected `""`
+  survives `assignVariablesToProcess`, wins every lookup, the
+  `z.preprocess` guarded only the validated view — verified against
+  @nestjs/config 4.0.4 internals). `validateEnv` now deletes `""`
+  schema keys from the merged config AND `process.env` before parse;
+  compose api `environment:` switched to list form (unset stays unset
+  — `docker compose config` renders `null`, verified); `seed.ts`
+  reads `TENANT_FIXED_ID` post-boot; `env.schema.spec.ts` (7 tests)
+  proves `config.get` → `undefined` with `""` injected. The `""` =
+  unset rule is canonized in `14` §1 + `.env.example`'s header —
+  injectors omit unset keys; a literal `KEY=` still yields unset at
+  the api.
+  **`Domain=` verdict: BENIGN** — `cookie@0.7.2` drops falsy domains
+  entirely, no `Domain=` attribute reaches the wire (wire-verified:
+  `Set-Cookie` carries no Domain); `AUTH_COOKIE_DOMAIN` schema gained
+  a cookie-domain regex so malformed values fail at boot, not request
+  time. **Virgin-install acceptance:** virgin `.env.example` shape →
+  `docker compose up --build` → migrate converged → api healthy →
+  `node dist/provision.js` → tenant `active`, trap keys proven ABSENT
+  (not `""`) in-container; second provision correctly refused.
+  **nginx:** `default.conf.template` gains `X-Frame-Options DENY` +
+  `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy`,
+  `Permissions-Policy`, and a starter CSP (`script-src`/`style-src
+  'unsafe-inline'` for the pre-paint theme script — recorded
+  trade-off); wire-verified live; **e2e re-run 6/6 green** — no
+  SPA/proxy/font/inline-script regression. **orm-spike:** shared
+  `@myofficehrm/orm-spike#spike:generate` turbo task
+  (`outputs: ["src/generated/**"]`) — `build`/`typecheck` depend on
+  it, `prisma generate` stripped from scripts (5× `--force` runs
+  couldn't repro the flake; the structural hole is closed anyway).
+  **Deferred `adr/0007` conditions — owner + phase recorded** (owner:
+  product owner each): cond 10 DEK → Phase-2 employee-core (before
+  first sensitive-field consumer); cond 12 scoped erasure → before
+  first real tenant data / first DSR; cond 11 tenant-scoped jobs →
+  before the first background job ships. **Merge gating — verified
+  ABSENT:** the free private plan exposes no branch protection
+  (`protected:false`, `enforcement_level:"off"`, protection 404,
+  rulesets → plan-upgrade 403) — exception recorded; the six-lane
+  `development` requirement lands when the plan upgrades or the repo
+  goes public.
 - **P1-T10 web e2e harness** (2026-11-24) — `tooling/e2e` (new workspace
   package — recorded decision: Playwright `@playwright/test` 1.65.x
   exact-pinned; home under `tooling/` because the scenarios span

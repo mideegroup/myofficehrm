@@ -4,8 +4,10 @@
 # migration-runner.md D3) then apply, so `docker compose up` reaches a
 # migrated schema before the api starts. Build context is the REPO ROOT:
 #   docker buildx build -f packages/db/business/Dockerfile -t myofficehrm-migrate .
+# FROM lines pin the manifest-list digest (spec 10 §9) — the tag stays
+# inline for readability; bumps ride dependabot's docker watcher.
 
-FROM node:22-alpine AS build
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 WORKDIR /app
@@ -23,7 +25,7 @@ RUN pnpm --filter @myofficehrm/db-business... run build
 # Prune to prod deps only; `deploy` also inlines the workspace deps.
 RUN pnpm --filter @myofficehrm/db-business deploy --prod /prod/db-business
 
-FROM node:22-alpine AS runtime
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 # migrations/ + compat/ already arrive inside this COPY — `pnpm deploy`

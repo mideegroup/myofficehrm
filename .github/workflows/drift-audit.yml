@@ -1,0 +1,80 @@
+name: Drift audit
+
+on:
+  # Nightly posture audit (adr/0007 cond 5, spec 14 §6) — catches drift
+  # BETWEEN builds: hand-added policies, manual GRANTs/REVOKEs, ALTER
+  # ROLE … BYPASSRLS, dropped tables. `workflow_dispatch` is the
+  # manual/post-incident re-run.
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+
+# A stray scheduled run must never collide with a dispatch on the same
+# ref — one audit at a time, latest wins.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TURBO_TELEMETRY_DISABLED: 1
+
+# The red scheduled run IS the alert (runbook:
+# docs/architecture/drift-audit.md). GitHub mails the schedule's actor
+# on failure; the step log lists every drift item as
+# `[kind] schema.object: detail` — the drifted object is visible in the
+# run view without opening artifacts.
+jobs:
+  drift-audit:
+    name: drift audit — live posture vs policy-coverage.json baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        # Pinned to the postgres:18 manifest-list digest (spec 10 §9) —
+        # the same image the canonical compose install + CI pull.
+        image: postgres:18@sha256:eece53c7c4410fb9c6556a19b8e0f2d61708a5893e2aa0a1e3c716661374ab18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+          # trust auth mirrors the integration lane — the URLs carry no
+          # passwords, so bootstrap leaves app_migration/app_runtime
+          # passwordless.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # Env-only connection strings (adr/0007 cond 3) — the audit runs
+      # as app_migration, inside the runner's own credential set.
+      MIGRATION_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      MIGRATION_DATABASE_URL: postgresql://app_migration@localhost:5432/postgres
+      BUSINESS_DATABASE_URL: postgresql://app_runtime@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The audit needs the REAL posture to diff against — bootstrap
+      # (roles/schemas/ledger + ACL assertions) then the full migration
+      # set, exactly as the integration lane builds its fixture. A green
+      # run asserts shipped posture stayed shipped; a red run means
+      # something changed the live DB outside the runner.
+      - name: migrate bootstrap + apply (fixture posture)
+        run: |
+          pnpm --filter @myofficehrm/db-business migrate bootstrap
+          pnpm --filter @myofficehrm/db-business migrate apply
+      - name: drift audit (adr/0007 cond 5) — fails on any drift item
+        run: pnpm --filter @myofficehrm/db-business migrate drift
