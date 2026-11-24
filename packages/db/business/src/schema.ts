@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   foreignKey,
@@ -12,6 +13,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -392,5 +394,48 @@ export const passwordPolicies = business.table(
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
     unique("password_policies_tenant_id_key").on(t.tenantId),
+  ],
+);
+
+/**
+ * `audit_logs` — spec 03 §8 AuditLog (org domain, P1-T7): the tenant-
+ * scoped, hash-chained audit table. `prevHash`/`hash` link each row to
+ * its predecessor inside the PER-TENANT chain; `seq` is the chain
+ * order — writer-supplied under the append advisory lock, structurally
+ * unique per tenant so a lock-skipping writer collides rather than
+ * forking. `timestamp` is writer-supplied too (no DEFAULT — a hashed
+ * value must be reproducible by the verifier). Append-only posture:
+ * migration 0025 grants app_runtime SELECT+INSERT only (UPDATE/DELETE
+ * are the tamper vectors — policy-coverage.json grantExceptions).
+ */
+export const auditLogs = business.table(
+  "audit_logs",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    seq: bigint("seq", { mode: "number" }).notNull(),
+    actorId: uuid("actor_id"),
+    actorType: text("actor_type").notNull(),
+    action: text("action").notNull(),
+    entityType: text("entity_type"),
+    entityId: uuid("entity_id"),
+    timestamp: timestamp("timestamp", { withTimezone: true }).notNull(),
+    changedFields: jsonb("changed_fields"),
+    previousValues: jsonb("previous_values"),
+    newValues: jsonb("new_values"),
+    requestId: text("request_id"),
+    ip: inet("ip"),
+    userAgent: text("user_agent"),
+    prevHash: text("prev_hash"),
+    hash: text("hash").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    uniqueIndex("audit_logs_tenant_seq_key").on(t.tenantId, t.seq),
+    check(
+      "audit_logs_actor_type_check",
+      sql`${t.actorType} IN ('user', 'apikey', 'system')`,
+    ),
+    index("audit_logs_tenant_timestamp_idx").on(t.tenantId, t.timestamp),
   ],
 );

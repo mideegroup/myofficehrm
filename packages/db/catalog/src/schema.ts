@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   index,
@@ -204,6 +205,11 @@ export const platformAuditLogs = catalog.table(
   "platform_audit_logs",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    // Per-chain sequence (P1-T7, migration 0026). Nullable: the table
+    // shipped at 0008 with no writer — a pre-chain row is the one case
+    // expand-contract must not break. The writer always supplies it;
+    // NULLs are unique-exempt and verifiers flag them as divergence.
+    seq: bigint("seq", { mode: "number" }),
     actorId: uuid("actor_id"),
     actorType: text("actor_type").notNull(),
     action: text("action").notNull(),
@@ -226,6 +232,7 @@ export const platformAuditLogs = catalog.table(
       "platform_audit_logs_actor_type_check",
       sql`${t.actorType} IN ('user', 'apikey', 'system')`,
     ),
+    uniqueIndex("platform_audit_logs_seq_key").on(t.seq),
     index("platform_audit_logs_timestamp_idx").on(t.timestamp),
   ],
 );

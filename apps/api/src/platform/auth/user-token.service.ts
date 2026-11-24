@@ -16,7 +16,7 @@ import {
   toPolicyView,
 } from "../../shared/auth/password-policy.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
-import { AuthService, type RequestMeta } from "./auth.service.js";
+import { auditMeta, AuthService, type RequestMeta } from "./auth.service.js";
 import { CredentialsService } from "./credentials.service.js";
 import { AUTH_MAILER, type AuthMailer } from "./mailer.js";
 import { SessionService } from "./session.service.js";
@@ -82,13 +82,24 @@ export class UserTokenService {
     if (existing !== undefined) throw userExists();
 
     const raw = this.tokens.mintOpaqueToken();
-    await this.repository.createUserToken({
-      email: normalized,
-      type: "invite",
-      tokenHash: this.tokens.hashToken(raw),
-      expiresAt: this.hoursFromNow(INVITE_TTL_HOURS),
-      invitedBy: inviter.userId,
-    });
+    await this.repository.issueUserToken(
+      {
+        email: normalized,
+        type: "invite",
+        tokenHash: this.tokens.hashToken(raw),
+        expiresAt: this.hoursFromNow(INVITE_TTL_HOURS),
+        invitedBy: inviter.userId,
+      },
+      {
+        action: "user.invite.issue",
+        actorId: inviter.userId,
+        actorType: "user",
+        entityType: "userToken",
+        changedFields: ["status"],
+        newValues: { email: normalized, type: "invite", status: "pending" },
+        ...auditMeta(meta),
+      },
+    );
     await this.mailer.sendAuthToken({
       to: normalized,
       type: "invite",
@@ -109,7 +120,25 @@ export class UserTokenService {
       normalizeEmail(email),
     );
     if (user === undefined) return; // same response — no enumeration
-    await this.issueForUser(user, "passwordReset", RESET_TTL_MINUTES / 60);
+    await this.issueForUser(
+      user,
+      "passwordReset",
+      RESET_TTL_MINUTES / 60,
+      // An anonymous requester has no principal — the subject is the
+      // audit trail's anchor instead (`system` actor, user entity).
+      {
+        action: "user.password-reset.requested",
+        actorType: "system",
+        entityType: "userToken",
+        changedFields: ["status"],
+        newValues: {
+          userId: user.id,
+          type: "passwordReset",
+          status: "pending",
+        },
+        ...auditMeta(meta),
+      },
+    );
     await this.repository.recordAuthEvent({
       eventType: "password-reset-request",
       success: true,
@@ -125,7 +154,19 @@ export class UserTokenService {
   ): Promise<void> {
     const user = await this.repository.findUserById(principal.userId);
     if (user === undefined) throw invalidCredentials();
-    await this.issueForUser(user, "emailVerify", VERIFY_TTL_HOURS);
+    await this.issueForUser(user, "emailVerify", VERIFY_TTL_HOURS, {
+      action: "user.email-verify.requested",
+      actorId: principal.userId,
+      actorType: "user",
+      entityType: "userToken",
+      changedFields: ["status"],
+      newValues: {
+        userId: user.id,
+        type: "emailVerify",
+        status: "pending",
+      },
+      ...auditMeta(meta),
+    });
     await this.repository.recordAuthEvent({
       eventType: "email-verify-request",
       success: true,
@@ -138,16 +179,21 @@ export class UserTokenService {
     user: UserRow,
     type: "passwordReset" | "emailVerify",
     ttlHours: number,
+    audit: Parameters<AuthRepository["issueUserToken"]>[1],
   ): Promise<void> {
-    // Re-issue semantics: older pending tokens of the type die first.
-    await this.repository.revokePendingUserTokens(user.id, type, new Date());
+    // Re-issue semantics: older pending tokens of the type die first —
+    // in the SAME transaction (revoke+insert+audit is one unit).
     const raw = this.tokens.mintOpaqueToken();
-    await this.repository.createUserToken({
-      userId: user.id,
-      type,
-      tokenHash: this.tokens.hashToken(raw),
-      expiresAt: this.hoursFromNow(ttlHours),
-    });
+    await this.repository.issueUserToken(
+      {
+        userId: user.id,
+        type,
+        tokenHash: this.tokens.hashToken(raw),
+        expiresAt: this.hoursFromNow(ttlHours),
+      },
+      audit,
+      { userId: user.id, type, at: new Date() },
+    );
     await this.mailer.sendAuthToken({
       to: user.email,
       type,
@@ -179,7 +225,7 @@ export class UserTokenService {
       if (existing.status === "invited" && token.userId === existing.id) {
         return await this.completeInvitedUser(existing, token, input, meta);
       }
-      await this.consume(token, new Date());
+      await this.consume(token, new Date(), meta);
       throw userExists();
     }
 
@@ -191,15 +237,34 @@ export class UserTokenService {
 
     const now = new Date();
     const passwordHash = await this.credentials.hashPassword(input.password);
-    const user = await this.repository.createUser({
-      email,
-      normalizedEmail: email,
-      passwordHash,
-      displayName: input.displayName,
-      status: "active",
-      emailVerifiedAt: now,
-    });
-    await this.consume(token, now, user.id);
+    // User row + invite consume + audit row — one commit: the new user
+    // and the token's use can never split across two transactions.
+    const user = await this.repository.createUserFromInvite(
+      {
+        email,
+        normalizedEmail: email,
+        passwordHash,
+        displayName: input.displayName,
+        status: "active",
+        emailVerifiedAt: now,
+      },
+      { tokenId: token.id, at: now },
+      {
+        action: "user.invite.accept",
+        actorType: "system", // the accepting party is unauthenticated
+        entityType: "user",
+        changedFields: ["status"],
+        previousValues: null,
+        newValues: {
+          email,
+          displayName: input.displayName,
+          status: "active",
+          emailVerified: true,
+          passwordHash,
+        },
+        ...auditMeta(meta),
+      },
+    );
     await this.repository.recordAuthEvent({
       eventType: "invite-accept",
       success: true,
@@ -227,10 +292,32 @@ export class UserTokenService {
 
     const now = new Date();
     const passwordHash = await this.credentials.hashPassword(input.password);
-    await this.repository.setPassword(user.id, passwordHash, now);
-    await this.repository.setStatus(user.id, "active");
-    await this.repository.setEmailVerified(user.id, now);
-    await this.consume(token, now, user.id);
+    await this.repository.applyInvitedUserActivation({
+      userId: user.id,
+      newPasswordHash: passwordHash,
+      at: now,
+      consumeToken: { tokenId: token.id, acceptedAt: now },
+      audit: {
+        action: "user.invite.accept",
+        actorId: user.id,
+        actorType: "user",
+        entityType: "user",
+        entityId: user.id,
+        changedFields: [
+          "emailVerifiedAt",
+          "lastPasswordChangeAt",
+          "passwordHash",
+          "status",
+        ],
+        previousValues: { status: "invited", passwordHash: user.passwordHash },
+        newValues: {
+          status: "active",
+          passwordHash,
+          emailVerifiedAt: now,
+        },
+        ...auditMeta(meta),
+      },
+    });
     await this.repository.recordAuthEvent({
       eventType: "invite-accept",
       success: true,
@@ -257,12 +344,27 @@ export class UserTokenService {
 
     const now = new Date();
     const newHash = await this.credentials.hashPassword(input.newPassword);
-    await this.repository.setPassword(user.id, newHash, now);
-    await this.repository.addPasswordHistory(user.id, user.passwordHash);
-    // Compromise semantics: EVERY session dies — the reset flow is the
-    // recovery path precisely when an old session may be hostile.
-    await this.sessions.revokeAllForUser(user.id, "credential-change");
-    await this.consume(token, now, user.id);
+    // Compromise semantics: EVERY session dies — and the token consume
+    // rides the SAME commit (a token left pending after the rotation
+    // would be replayable). One atomic unit, one audit row (P1-T7).
+    await this.repository.applyCredentialChange({
+      userId: user.id,
+      newPasswordHash: newHash,
+      previousPasswordHash: user.passwordHash,
+      at: now,
+      consumeToken: { tokenId: token.id },
+      audit: {
+        action: "user.password.reset",
+        actorId: user.id,
+        actorType: "user",
+        entityType: "user",
+        entityId: user.id,
+        changedFields: ["lastPasswordChangeAt", "passwordHash"],
+        previousValues: { passwordHash: user.passwordHash },
+        newValues: { passwordHash: newHash, lastPasswordChangeAt: now },
+        ...auditMeta(meta),
+      },
+    });
     await this.repository.recordAuthEvent({
       eventType: "password-reset",
       success: true,
@@ -277,8 +379,22 @@ export class UserTokenService {
     const userId = row.userId;
     if (userId === null) throw invalidUserToken();
     const now = new Date();
-    await this.repository.setEmailVerified(userId, now);
-    await this.consume(row, now, userId);
+    await this.repository.applyEmailVerified({
+      userId,
+      at: now,
+      consumeTokenId: row.id,
+      audit: {
+        action: "user.email.verified",
+        actorId: userId,
+        actorType: "user",
+        entityType: "user",
+        entityId: userId,
+        changedFields: ["emailVerifiedAt"],
+        previousValues: { emailVerifiedAt: null },
+        newValues: { emailVerifiedAt: now },
+        ...auditMeta(meta),
+      },
+    });
     await this.repository.recordAuthEvent({
       eventType: "email-verify",
       success: true,
@@ -314,15 +430,29 @@ export class UserTokenService {
   private async consume(
     token: UserTokenRow,
     at: Date,
+    meta: RequestMeta,
     acceptedUserId?: string,
   ): Promise<void> {
     // Invite rows may pre-date the user — `acceptedAt` records when the
-    // address owner consumed it.
-    await this.repository.markUserToken(token.id, {
-      status: "used",
-      usedAt: at,
-      ...(acceptedUserId === undefined ? {} : { acceptedAt: at }),
-    });
+    // address owner consumed it. The state flip is audited: a burned
+    // invite is a security-relevant write, not a bookkeeping detail.
+    await this.repository.markUserToken(
+      token.id,
+      {
+        status: "used",
+        usedAt: at,
+        ...(acceptedUserId === undefined ? {} : { acceptedAt: at }),
+      },
+      {
+        action: "user.invite.consumed",
+        actorType: "system",
+        entityType: "userToken",
+        changedFields: ["status"],
+        previousValues: { status: "pending" },
+        newValues: { status: "used" },
+        ...auditMeta(meta),
+      },
+    );
   }
 
   private hoursFromNow(hours: number): Date {

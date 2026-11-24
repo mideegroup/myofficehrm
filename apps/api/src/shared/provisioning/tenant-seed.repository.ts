@@ -23,6 +23,7 @@ import {
 } from "@myofficehrm/db-business";
 
 import { AuthTokenService } from "../auth/auth.tokens.js";
+import { AuditWriter } from "../audit/audit-writer.js";
 import {
   TENANT_EXECUTOR,
   type BusinessTx,
@@ -64,6 +65,7 @@ export class TenantSeedRepository {
   constructor(
     @Inject(TENANT_EXECUTOR) private readonly executor: TenantExecutor,
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
   ) {}
 
   /**
@@ -115,6 +117,7 @@ export class TenantSeedRepository {
       //    invite token; the admin sets the real password through
       //    /auth/invite/accept.
       let admin = await findUserByNormalizedEmail(tx, spec.normalizedEmail);
+      const adminCreated = admin === undefined;
       admin ??= await insertUser(tx, tenantId, {
         email: spec.email,
         normalizedEmail: spec.normalizedEmail,
@@ -130,6 +133,25 @@ export class TenantSeedRepository {
         userId: admin.id,
         roleId: adminRoleId,
       });
+
+      // The seed is a tenant-defining write — audited once, when the
+      // admin row is actually created (a claimed-but-killed re-run that
+      // finds the admin already seeded must not re-record the same
+      // fact; the chain records what HAPPENED, not what was attempted).
+      if (adminCreated) {
+        await this.audit.append(tx, tenantId, {
+          action: "tenant.seeded",
+          actorType: "system",
+          entityType: "tenant",
+          entityId: tenantId,
+          newValues: {
+            adminUserId: admin.id,
+            adminEmail: spec.normalizedEmail,
+            roles: SEED_ROLES.length,
+            permissions: SEED_PERMISSIONS.length,
+          },
+        });
+      }
 
       // 4. The invite — only while the admin is still `invited`.
       if (admin.status !== "invited") {
@@ -189,12 +211,30 @@ export class TenantSeedRepository {
     await revokePendingUserTokens(tx, user.id, "invite", now);
     const raw = this.tokens.mintOpaqueToken();
     const expiresAt = new Date(now.getTime() + INVITE_TTL_HOURS * 3_600_000);
-    await insertUserToken(tx, tenantId, {
+    const row = await insertUserToken(tx, tenantId, {
       userId: user.id,
       email,
       type: "invite",
       tokenHash: this.tokens.hashToken(raw),
       expiresAt,
+    });
+    // Invite issuance is a credential-bearing write — audited in the
+    // same commit (revoke+mint+audit; the raw value is NEVER recorded —
+    // the row carries only the sha256 the token table already holds,
+    // and `*tokenHash` is denylisted anyway).
+    await this.audit.append(tx, tenantId, {
+      action: "user.invite.issue",
+      actorType: "system",
+      entityType: "userToken",
+      entityId: row.id,
+      changedFields: ["status"],
+      newValues: {
+        userId: user.id,
+        email,
+        type: "invite",
+        status: "pending",
+        expiresAt,
+      },
     });
     return { raw, expiresAt };
   }

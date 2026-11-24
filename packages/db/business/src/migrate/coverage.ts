@@ -29,15 +29,25 @@ import { inspectPosture } from "./posture.js";
  * via `posture.ts` — one copy of the pg_class/pg_policy queries, never
  * a forked second version.
  */
-interface CoverageConfig {
+export interface CoverageConfig {
   catalogTables: string[];
   businessRlsExemptions: { table: string; reason: string }[];
+  /**
+   * Per-table app_runtime privilege sets replacing the uniform DML
+   * default — the per-table exception the T3 posture review anticipated
+   * (P1-T7: append-only audit chains — UPDATE is the tamper vector the
+   * hash chain exists to detect; a tail DELETE is the one it cannot
+   * prove). Keyed `schema.table`; both coverage (build gate) and drift
+   * assert app_runtime holds exactly the listed privileges.
+   */
+  grantExceptions: Record<string, { privileges: string[]; reason: string }>;
 }
 
 export function loadCoverageConfig(): CoverageConfig {
   const raw = JSON.parse(readFileSync(COVERAGE_CONFIG_PATH, "utf8")) as {
     catalogTables?: unknown;
     businessRlsExemptions?: unknown;
+    grantExceptions?: unknown;
   };
   if (!Array.isArray(raw.catalogTables)) {
     throw new Error("policy-coverage.json: catalogTables must be an array");
@@ -55,9 +65,38 @@ export function loadCoverageConfig(): CoverageConfig {
       );
     }
   }
+  const grantExceptions = raw.grantExceptions ?? {};
+  if (
+    typeof grantExceptions !== "object" ||
+    grantExceptions === null ||
+    Array.isArray(grantExceptions)
+  ) {
+    throw new Error(
+      "policy-coverage.json: grantExceptions must be an object keyed " +
+        "'schema.table'",
+    );
+  }
+  for (const [table, e] of Object.entries(
+    grantExceptions as Record<
+      string,
+      { privileges?: unknown; reason?: unknown }
+    >,
+  )) {
+    if (
+      !Array.isArray(e.privileges) ||
+      !e.privileges.every((p) => typeof p === "string") ||
+      typeof e.reason !== "string"
+    ) {
+      throw new Error(
+        `policy-coverage.json: grantExceptions['${table}'] needs ` +
+          `{ privileges: string[], reason }`,
+      );
+    }
+  }
   return {
     catalogTables: raw.catalogTables as string[],
     businessRlsExemptions: exemptions as { table: string; reason: string }[],
+    grantExceptions: grantExceptions as CoverageConfig["grantExceptions"],
   };
 }
 

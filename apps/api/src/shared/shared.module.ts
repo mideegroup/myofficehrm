@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 
+import { AuditWriter } from "./audit/audit-writer.js";
 import { AuthGuard } from "./auth/auth.guard.js";
 import { AuthRepository } from "./auth/auth.repository.js";
 import { AuthTokenService } from "./auth/auth.tokens.js";
@@ -66,6 +67,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     TenantSeedRepository,
     AuthTokenService,
     AuthRepository,
+    AuditWriter,
     EntitlementRepository,
     EntitlementCheckService,
     licenseVerificationKeyProvider,
@@ -80,6 +82,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     TenantSeedRepository,
     AuthTokenService,
     AuthRepository,
+    AuditWriter,
     EntitlementRepository,
     EntitlementCheckService,
     licenseVerificationKeyProvider.provide,

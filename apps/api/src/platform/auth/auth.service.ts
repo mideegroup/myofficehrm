@@ -51,6 +51,8 @@ export interface RequestMeta {
   ip?: string;
   userAgent?: string;
   deviceInfo?: string;
+  /** The request-id interceptor's value — lands on the audit row. */
+  requestId?: string;
 }
 
 /**
@@ -62,6 +64,23 @@ export interface IssuedTokens {
   tokens: AuthTokensData;
   refreshToken: string;
   csrfCookieValue: string;
+}
+
+/**
+ * RequestMeta → the audit row's request context (`requestId`/`ip`/
+ * `userAgent`) — the three auth services share the mapping so every
+ * audited flow lands the same metadata shape.
+ */
+export function auditMeta(meta: RequestMeta): {
+  requestId?: string;
+  ip?: string;
+  userAgent?: string;
+} {
+  return {
+    ...(meta.requestId === undefined ? {} : { requestId: meta.requestId }),
+    ...(meta.ip === undefined ? {} : { ip: meta.ip }),
+    ...(meta.userAgent === undefined ? {} : { userAgent: meta.userAgent }),
+  };
 }
 
 export type LoginOutcome =
@@ -296,11 +315,26 @@ export class AuthService {
 
     const now = new Date();
     const newHash = await this.credentials.hashPassword(input.newPassword);
-    await this.repository.setPassword(user.id, newHash, now);
-    await this.repository.addPasswordHistory(user.id, user.passwordHash);
-    // Every OTHER session dies — a stolen one can't survive the rotation.
-    await this.sessions.revokeAllForUser(user.id, "credential-change", {
+    // The credential-change unit: password + history + session revoke +
+    // the audit row in ONE commit (P1-T7) — every OTHER session dies so
+    // a stolen one can't survive the rotation.
+    await this.repository.applyCredentialChange({
+      userId: user.id,
+      newPasswordHash: newHash,
+      previousPasswordHash: user.passwordHash,
+      at: now,
       exceptSessionId: principal.sessionId,
+      audit: {
+        action: "user.password.change",
+        actorId: user.id,
+        actorType: "user",
+        entityType: "user",
+        entityId: user.id,
+        changedFields: ["lastPasswordChangeAt", "passwordHash"],
+        previousValues: { passwordHash: user.passwordHash },
+        newValues: { passwordHash: newHash, lastPasswordChangeAt: now },
+        ...auditMeta(meta),
+      },
     });
     await this.repository.recordAuthEvent({
       eventType: "password-change",

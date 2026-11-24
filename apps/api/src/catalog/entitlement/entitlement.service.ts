@@ -13,6 +13,7 @@ import {
 
 import type { Env } from "../../shared/config/env.schema.js";
 import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
+import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import {
   importLicensePublicKey,
   LICENSE_VERIFICATION_KEY,
@@ -74,6 +75,8 @@ export class EntitlementService implements OnModuleInit {
     private readonly settings: EntitlementRepository,
     @Inject(LICENSE_VERIFICATION_KEY) private readonly licenseKeyX: string,
     @Inject(ConfigService) private readonly config: ConfigService<Env, true>,
+    @Inject(PlatformAuditWriter)
+    private readonly audit: PlatformAuditWriter,
   ) {}
 
   /**
@@ -149,7 +152,29 @@ export class EntitlementService implements OnModuleInit {
       throw entitlementSourceMismatch();
     }
     if (tx !== undefined) {
+      const before = await findEntitlementByTenant(tx, tenantId);
       await updateEntitlement(tx, tenantId, input);
+      // The audit row joins the CALLER's tx — the entitlement change
+      // and its record commit or roll back together (spec 14 §6: no
+      // silent operator access).
+      await this.audit.append(tx, {
+        action: "entitlement.updated",
+        actorType: "system",
+        entityType: "tenant",
+        entityId: tenantId,
+        changedFields: Object.keys(input).filter(
+          (k) => (input as Record<string, unknown>)[k] !== undefined,
+        ),
+        previousValues:
+          before === undefined
+            ? null
+            : {
+                features: before.features,
+                planCode: before.planCode,
+                validUntil: before.validUntil,
+              },
+        newValues: input,
+      });
       // Re-read INSIDE the caller's tx — the snapshot must reflect the
       // state that will commit, not the pre-mutation committed row.
       const row = await findEntitlementByTenant(tx, tenantId);
@@ -157,7 +182,28 @@ export class EntitlementService implements OnModuleInit {
       await this.settings.writeSnapshotFor(tenantId, snapshot);
       return snapshot;
     }
-    await this.platform.run((db) => updateEntitlement(db, tenantId, input));
+    await this.platform.transaction(async (tx) => {
+      const before = await findEntitlementByTenant(tx, tenantId);
+      await updateEntitlement(tx, tenantId, input);
+      await this.audit.append(tx, {
+        action: "entitlement.updated",
+        actorType: "system",
+        entityType: "tenant",
+        entityId: tenantId,
+        changedFields: Object.keys(input).filter(
+          (k) => (input as Record<string, unknown>)[k] !== undefined,
+        ),
+        previousValues:
+          before === undefined
+            ? null
+            : {
+                features: before.features,
+                planCode: before.planCode,
+                validUntil: before.validUntil,
+              },
+        newValues: input,
+      });
+    });
     return this.resolveFromCatalog(tenantId);
   }
 
@@ -198,15 +244,40 @@ export class EntitlementService implements OnModuleInit {
 
     // Catalog bookkeeping — `licenseTokenId`/`validUntil`/`planCode` on
     // the provision-time row stay truthful for ops + audit (the snapshot
-    // remains what checks read; spec 03 §2).
-    await this.platform.run((db) =>
-      updateEntitlementLicense(db, tenantId, {
+    // remains what checks read; spec 03 §2). The audit row joins the
+    // same commit: a license change is exactly the operator action a
+    // tenant must be able to prove happened (spec 14 §6) — and the raw
+    // token itself never lands (`*token` is denylisted; only the
+    // non-secret `licenseTokenId` jti is recorded).
+    await this.platform.transaction(async (tx) => {
+      const before = await findEntitlementByTenant(tx, tenantId);
+      await updateEntitlementLicense(tx, tenantId, {
         licenseTokenId: claims.jti,
         planCode: claims.plan,
         validUntil:
           claims.validUntil === null ? null : new Date(claims.validUntil),
-      }),
-    );
+      });
+      await this.audit.append(tx, {
+        action: "license.uploaded",
+        actorType: "system",
+        entityType: "tenant",
+        entityId: tenantId,
+        changedFields: ["licenseTokenId", "planCode", "validUntil"],
+        previousValues:
+          before === undefined
+            ? null
+            : {
+                licenseTokenId: before.licenseTokenId,
+                planCode: before.planCode,
+                validUntil: before.validUntil,
+              },
+        newValues: {
+          licenseTokenId: claims.jti,
+          planCode: claims.plan,
+          validUntil: claims.validUntil,
+        },
+      });
+    });
     return snapshot;
   }
 

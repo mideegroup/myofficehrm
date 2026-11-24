@@ -377,9 +377,11 @@ function requestMeta(request: Request): RequestMeta {
   // telemetry records the socket address rather than attacker-chosen
   // header bytes on direct-connect installs.
   const ip = request.ip;
+  const requestId = requestIdOf(request);
   return {
     ...(ip === undefined || ip === "" ? {} : { ip }),
     ...(ua === undefined ? {} : { userAgent: ua }),
+    requestId,
   };
 }
 

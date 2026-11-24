@@ -59,6 +59,8 @@ import {
   type UserTokenRow,
 } from "@myofficehrm/db-business";
 
+import type { AuditEntryInput } from "../audit/audit-writer.js";
+import { AuditWriter } from "../audit/audit-writer.js";
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
 import { isPasswordExpired, toPolicyView } from "./password-policy.js";
@@ -84,6 +86,7 @@ export class AuthRepository {
   constructor(
     @Inject(TENANT_EXECUTOR) private readonly executor: TenantExecutor,
     @Inject(TenantContext) private readonly context: TenantContext,
+    @Inject(AuditWriter) private readonly audit: AuditWriter,
   ) {}
 
   private tenantId(): string {
@@ -317,6 +320,219 @@ export class AuthRepository {
     });
   }
 
+  // ── Audited compound units (P1-T7) ────────────────────────────────────
+  // The audit row commits or rolls back WITH the state change it
+  // records — post-commit emission would leave kill-window gaps:
+  // writes that succeeded but were never audited. Each method here is
+  // the FULL atomic unit for its flow (password+history+revoke+consume
+  // + audit) — the audit param is required precisely so an unaudited
+  // credential path cannot be assembled by omission.
+
+  /**
+   * The credential-change unit — `changePassword`/`resetPassword`: new
+   * password + prior hash into history + every session revoked
+   * (`credential-change`; `exceptSessionId` keeps the changing session
+   * alive on user-initiated change) + the single-use token consumed +
+   * the `user.password.*` audit row. A token consumed outside this tx
+   * would be replayable; a session revoked in a second commit would be
+   * an orphan window.
+   */
+  applyCredentialChange(input: {
+    userId: string;
+    newPasswordHash: string;
+    previousPasswordHash: string;
+    at: Date;
+    exceptSessionId?: string;
+    consumeToken?: { tokenId: string; acceptedAt?: Date };
+    audit: AuditEntryInput;
+  }): Promise<void> {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await setUserPassword(tx, input.userId, input.newPasswordHash, input.at);
+      await insertPasswordHistory(
+        tx,
+        tenantId,
+        input.userId,
+        input.previousPasswordHash,
+      );
+      await revokeSessionsForUser(
+        tx,
+        input.userId,
+        "credential-change",
+        input.at,
+        input.exceptSessionId === undefined
+          ? undefined
+          : { exceptSessionId: input.exceptSessionId },
+      );
+      if (input.consumeToken !== undefined) {
+        await markUserToken(tx, input.consumeToken.tokenId, {
+          status: "used",
+          usedAt: input.at,
+          ...(input.consumeToken.acceptedAt === undefined
+            ? {}
+            : { acceptedAt: input.consumeToken.acceptedAt }),
+        });
+      }
+      await this.audit.append(tx, tenantId, input.audit);
+    });
+  }
+
+  /**
+   * The seeded-admin completion unit (`completeInvitedUser`): real
+   * credential + `invited → active` + `emailVerifiedAt` + every session
+   * revoked + the bound invite consumed + the `user.invite.accept`
+   * audit row. The placeholder hash is NOT written to history — it was
+   * never a real credential.
+   */
+  applyInvitedUserActivation(input: {
+    userId: string;
+    newPasswordHash: string;
+    at: Date;
+    consumeToken: { tokenId: string; acceptedAt?: Date };
+    audit: AuditEntryInput;
+  }): Promise<void> {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await setUserPassword(tx, input.userId, input.newPasswordHash, input.at);
+      await setUserStatus(tx, input.userId, "active");
+      await setUserEmailVerified(tx, input.userId, input.at);
+      await revokeSessionsForUser(
+        tx,
+        input.userId,
+        "credential-change",
+        input.at,
+      );
+      await markUserToken(tx, input.consumeToken.tokenId, {
+        status: "used",
+        usedAt: input.at,
+        ...(input.consumeToken.acceptedAt === undefined
+          ? {}
+          : { acceptedAt: input.consumeToken.acceptedAt }),
+      });
+      await this.audit.append(tx, tenantId, input.audit);
+    });
+  }
+
+  /**
+   * The email-addressed invite-accept unit: the new `active` user row +
+   * the invite consumed + the `user.invite.accept` audit row — the user
+   * and the token use land in one commit or neither does.
+   */
+  createUserFromInvite(
+    input: InsertUserInput,
+    consumeToken: { tokenId: string; at: Date },
+    audit: AuditEntryInput,
+  ): Promise<UserRow> {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, async (tx) => {
+      const user = await insertUser(tx, tenantId, input);
+      await markUserToken(tx, consumeToken.tokenId, {
+        status: "used",
+        usedAt: consumeToken.at,
+        acceptedAt: consumeToken.at,
+      });
+      await this.audit.append(tx, tenantId, {
+        ...audit,
+        entityId: user.id,
+      });
+      return user;
+    });
+  }
+
+  /**
+   * The email-verify unit: `emailVerifiedAt` + the token consumed +
+   * the `user.email.verified` audit row.
+   */
+  applyEmailVerified(input: {
+    userId: string;
+    at: Date;
+    consumeTokenId: string;
+    audit: AuditEntryInput;
+  }): Promise<void> {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await setUserEmailVerified(tx, input.userId, input.at);
+      await markUserToken(tx, input.consumeTokenId, {
+        status: "used",
+        usedAt: input.at,
+      });
+      await this.audit.append(tx, tenantId, input.audit);
+    });
+  }
+
+  /**
+   * The MFA-enrollment unit: encrypted secret on the user row + the
+   * recovery-code set replaced + the `user.mfa.enrolled` audit row —
+   * an enrollment that commits without its codes (or its audit) is a
+   * lockout waiting to happen.
+   */
+  applyMfaEnrollment(input: {
+    userId: string;
+    totpSecret: string;
+    codeHashes: string[];
+    audit: AuditEntryInput;
+  }): Promise<void> {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await setUserMfa(tx, input.userId, {
+        mfaEnabled: false,
+        totpSecret: input.totpSecret,
+      });
+      await deleteRecoveryCodesForUser(tx, input.userId);
+      await insertMfaRecoveryCodes(
+        tx,
+        tenantId,
+        input.userId,
+        input.codeHashes,
+      );
+      await this.audit.append(tx, tenantId, input.audit);
+    });
+  }
+
+  /**
+   * The MFA-confirm unit: `mfaEnabled` flips + the `user.mfa.enabled`
+   * audit row.
+   */
+  applyMfaEnabled(
+    userId: string,
+    totpSecret: string | null,
+    audit: AuditEntryInput,
+  ): Promise<void> {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await setUserMfa(tx, userId, { mfaEnabled: true, totpSecret });
+      await this.audit.append(tx, tenantId, audit);
+    });
+  }
+
+  /**
+   * Token issuance — revoke pending same-type tokens + insert + audit
+   * in one tx (the re-issue rule can't split from the issuance it
+   * supersedes). `revokeFor` scopes the revoke: `{userId, type}` for
+   * user-bound flows; omit for the email-addressed admin invite
+   * (nothing pending can exist for a user that isn't created yet).
+   */
+  issueUserToken(
+    input: InsertUserTokenInput,
+    audit: AuditEntryInput,
+    revokeFor?: { userId: string; type: string; at: Date },
+  ): Promise<UserTokenRow> {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, async (tx) => {
+      if (revokeFor !== undefined) {
+        await revokePendingUserTokens(
+          tx,
+          revokeFor.userId,
+          revokeFor.type,
+          revokeFor.at,
+        );
+      }
+      const row = await insertUserToken(tx, tenantId, input);
+      await this.audit.append(tx, tenantId, { ...audit, entityId: row.id });
+      return row;
+    });
+  }
+
   // ── UserTokens ──────────────────────────────────────────────────────
 
   createUserToken(input: InsertUserTokenInput): Promise<UserTokenRow> {
@@ -347,11 +563,15 @@ export class AuthRepository {
   markUserToken(
     tokenId: string,
     patch: { status: string; usedAt?: Date; acceptedAt?: Date },
+    audit?: AuditEntryInput,
   ): Promise<void> {
     const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) =>
-      markUserToken(tx, tokenId, patch),
-    );
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await markUserToken(tx, tokenId, patch);
+      if (audit !== undefined) {
+        await this.audit.append(tx, tenantId, { ...audit, entityId: tokenId });
+      }
+    });
   }
 
   revokePendingUserTokens(
@@ -432,15 +652,22 @@ export class AuthRepository {
     return this.executor.withTenant(tenantId, (tx) => findRoleByKey(tx, key));
   }
 
-  createRole(input: {
-    key: string;
-    name: string;
-    isSystem?: boolean;
-  }): Promise<RoleRow> {
+  createRole(
+    input: {
+      key: string;
+      name: string;
+      isSystem?: boolean;
+    },
+    audit?: AuditEntryInput,
+  ): Promise<RoleRow> {
     const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) =>
-      insertRole(tx, tenantId, input),
-    );
+    return this.executor.withTenant(tenantId, async (tx) => {
+      const row = await insertRole(tx, tenantId, input);
+      if (audit !== undefined) {
+        await this.audit.append(tx, tenantId, { ...audit, entityId: row.id });
+      }
+      return row;
+    });
   }
 
   findPermissionByKey(key: string): Promise<PermissionRow | undefined> {
@@ -450,42 +677,77 @@ export class AuthRepository {
     );
   }
 
-  createPermission(input: {
-    key: string;
-    description?: string;
-  }): Promise<PermissionRow> {
+  createPermission(
+    input: {
+      key: string;
+      description?: string;
+    },
+    audit?: AuditEntryInput,
+  ): Promise<PermissionRow> {
     const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) =>
-      insertPermission(tx, tenantId, input),
-    );
+    return this.executor.withTenant(tenantId, async (tx) => {
+      const row = await insertPermission(tx, tenantId, input);
+      if (audit !== undefined) {
+        await this.audit.append(tx, tenantId, { ...audit, entityId: row.id });
+      }
+      return row;
+    });
   }
 
-  grantPermissionToRole(roleId: string, permissionId: string): Promise<void> {
+  grantPermissionToRole(
+    roleId: string,
+    permissionId: string,
+    audit?: AuditEntryInput,
+  ): Promise<void> {
     const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) =>
-      insertRolePermission(tx, tenantId, { roleId, permissionId }),
-    );
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await insertRolePermission(tx, tenantId, { roleId, permissionId });
+      if (audit !== undefined) {
+        await this.audit.append(tx, tenantId, { ...audit, entityId: roleId });
+      }
+    });
   }
 
-  assignUserRole(input: InsertUserRoleInput): Promise<UserRoleRow> {
+  assignUserRole(
+    input: InsertUserRoleInput,
+    audit?: AuditEntryInput,
+  ): Promise<UserRoleRow> {
     const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) =>
-      insertUserRole(tx, tenantId, input),
-    );
+    return this.executor.withTenant(tenantId, async (tx) => {
+      const row = await insertUserRole(tx, tenantId, input);
+      if (audit !== undefined) {
+        await this.audit.append(tx, tenantId, { ...audit, entityId: row.id });
+      }
+      return row;
+    });
   }
 
   /** Cascades role_permissions + user_roles. */
-  deleteRole(roleId: string): Promise<void> {
+  deleteRole(roleId: string, audit?: AuditEntryInput): Promise<void> {
     const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) => deleteRole(tx, roleId));
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await deleteRole(tx, roleId);
+      if (audit !== undefined) {
+        await this.audit.append(tx, tenantId, { ...audit, entityId: roleId });
+      }
+    });
   }
 
   /** Cascades role_permissions. */
-  deletePermission(permissionId: string): Promise<void> {
+  deletePermission(
+    permissionId: string,
+    audit?: AuditEntryInput,
+  ): Promise<void> {
     const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) =>
-      deletePermission(tx, permissionId),
-    );
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await deletePermission(tx, permissionId);
+      if (audit !== undefined) {
+        await this.audit.append(tx, tenantId, {
+          ...audit,
+          entityId: permissionId,
+        });
+      }
+    });
   }
 
   // ── MfaRecoveryCode ─────────────────────────────────────────────────

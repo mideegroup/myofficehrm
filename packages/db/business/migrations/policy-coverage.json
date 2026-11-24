@@ -1,5 +1,5 @@
 {
-  "$comment": "adr/0007 cond 4 / spec 03 §11 — schema-policy coverage config, reviewed alongside the migration set. catalogTables: the enumerated platform-global list — a catalog table missing from it fails the check; every listed table is asserted RLS-/FORCE-/policy-free. businessRlsExemptions: business-schema tables legitimately platform-global (the spec expects none at V1) — an exemption is a visible, reviewable change, never a silent absence. Each entry needs a reason.",
+  "$comment": "adr/0007 cond 4 / spec 03 §11 — schema-policy coverage config, reviewed alongside the migration set. catalogTables: the enumerated platform-global list — a catalog table missing from it fails the check; every listed table is asserted RLS-/FORCE-/policy-free. businessRlsExemptions: business-schema tables legitimately platform-global (the spec expects none at V1) — an exemption is a visible, reviewable change, never a silent absence. Each entry needs a reason. grantExceptions: per-table app_runtime privilege sets replacing the uniform DML default — the per-table exception the T3 posture review anticipated. Each entry names the exact expected privilege list + a reason; both `coverage` (build gate) and `drift` (posture audit) assert app_runtime holds exactly that set — no more, no less.",
   "catalogTables": [
     "schema_migrations",
     "tenants",
@@ -12,5 +12,15 @@
     "platform_audit_logs",
     "platform_settings"
   ],
-  "businessRlsExemptions": []
+  "businessRlsExemptions": [],
+  "grantExceptions": {
+    "business.audit_logs": {
+      "privileges": ["SELECT", "INSERT"],
+      "reason": "append-only audit chain (P1-T7) — UPDATE is the tamper vector the hash chain exists to detect; a tail DELETE is the one tamper it cannot prove, so the runtime role holds neither"
+    },
+    "catalog.platform_audit_logs": {
+      "privileges": ["SELECT", "INSERT"],
+      "reason": "append-only audit chain (P1-T7) — UPDATE is the tamper vector the hash chain exists to detect; a tail DELETE is the one tamper it cannot prove, so the runtime role holds neither"
+    }
+  }
 }
