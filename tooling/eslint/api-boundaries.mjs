@@ -431,6 +431,28 @@ const boundariesConfig = {
               "spec 03 §2/§11: catalog and business are separate schema sets — packages/db/business never imports packages/db/catalog.",
           },
 
+          // 00 §6 D18: the Money wire helpers live in contracts and
+          // convert to/from the domain type — types never imports
+          // contracts; domain primitives do not know the wire. The
+          // allowed direction (contracts → types) rides the baseline
+          // external allow like every other workspace dep.
+          {
+            from: { element: { type: "pkg-types" } },
+            disallow: [
+              {
+                to: {
+                  module: {
+                    origin: "external",
+                    source: "@myofficehrm/contracts",
+                  },
+                },
+              },
+              { to: { element: { type: "pkg-contracts" } } },
+            ],
+            message:
+              "00 §6 D18: packages/types never imports contracts — domain primitives do not know the wire; wire helpers live in packages/contracts and convert to/from the domain Money.",
+          },
+
           // AGENTS.md: domain buckets + bff use the tenant-scoped executor
           // from the shared/ registry only — no direct packages/db/*
           // imports, and bff is the thin layer: no persistence at all.

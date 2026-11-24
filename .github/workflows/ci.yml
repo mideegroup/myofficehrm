@@ -156,10 +156,11 @@ jobs:
       - name: api test suite (unit + DB-gated executor/resolution/isolation specs)
         run: pnpm --filter @myofficehrm/api test
 
-  # Self-activating placeholder — no package ships a `test:contract`
-  # script yet, so the --if-present run is a no-op success today and
-  # picks up real contract tests when packages/contracts publishes
-  # shapes (spec 13).
+  # Self-activating — packages/contracts ships `test:contract`
+  # (spec 13 canon shapes, P1-T8): the grep detects the script key and
+  # the --if-present run executes the real suite; packages without the
+  # key are skipped. New contract-test packages activate by adding the
+  # same script name.
   contract:
     name: contract
     needs: gate
