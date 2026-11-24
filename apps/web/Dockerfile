@@ -3,13 +3,15 @@
 # /api/ reverse proxy (P1-T9, `00` §6 D19, spec 14 §1). Build context
 # is the REPO ROOT:
 #   docker buildx build -f apps/web/Dockerfile -t myofficehrm-web .
+# FROM lines pin the manifest-list digest (spec 10 §9) — the tag stays
+# inline for readability; bumps ride dependabot's docker watcher.
 
 # BUILDPLATFORM pin: the vite bundle is arch-agnostic static output, so
 # build it natively — running rolldown's native arm64 binding under QEMU
 # is what produced the SIGILL (illegal instruction) in the multi-arch CI
 # leg, and emulated builds are slower anyway. Only the nginx runtime
 # stage needs to be multi-arch.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS build
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 WORKDIR /app
@@ -40,7 +42,7 @@ ARG VITE_API_URL=
 ENV VITE_API_URL=$VITE_API_URL
 RUN pnpm --filter @myofficehrm/web... run build
 
-FROM nginx:alpine AS runtime
+FROM nginx:alpine@sha256:b50897d5c7b1aa08067c3d90c5e8b3e47ec4e3c91c91446f67820228f7b41e34 AS runtime
 # The api upstream for the /api/ reverse proxy — envsubst'd into
 # /etc/nginx/templates/default.conf.template at container start
 # (official-image /docker-entrypoint.d template hook). Compose sets it

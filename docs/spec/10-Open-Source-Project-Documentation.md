@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 00 (D1 license — decided; LICENSE+CLA text due at publication; D16 docs home)
-last-updated: 2026-11-23
+last-updated: 2026-11-24
 -->
 
 ## 1. Required Repository Files
@@ -80,6 +80,12 @@ fictional demo data only (`00` §3, `08` §9).
 - SBOM generated in CI · signed release artifacts · dependency review in CI
   (`08` §8) — enterprise self-hosted procurement increasingly requires these
   (`12` §8).
+- **Pin policy** — every GitHub Actions `uses:` pins the reviewed commit
+  SHA of its referenced tag (the tag stays as a trailing `# vX` comment so
+  diffs stay readable); every base/service image — Dockerfile `FROM`,
+  compose `image:`, CI service containers — pins its manifest digest
+  (`name:tag@sha256:`). Pin bumps ride the dependabot watchers
+  (`.github/dependabot.yml`), never manual tag edits. (P1-T11)
 - Release tags + changelog discipline; version compat documented (`14` §3's
   expand-contract rule applies to releases).
 

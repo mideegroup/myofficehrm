@@ -1294,8 +1294,116 @@ protection verified (or the gap documented); the orm-spike generate
 race serialized under the shared turbo task (or a different root cause
 recorded).
 
-**Evidence (on completion):** commit pointer + the pin diff + a
-drift-audit run + the ownership record + the branch-protection check.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-ops-hardening`;
+commit pointer + CI run links land at merge):** **Pins (`10` §9 →
+v0.5)** — all 29 `uses:` in `ci.yml` pinned to the resolved commit SHA
+of their referenced tag (`# vX` comment kept so diffs stay readable);
+every base/service image pinned to its manifest digest —
+`node:22-alpine` ×5 (`apps/api` ×2, `apps/web`, `db/business` ×2),
+`nginx:alpine`, `postgres:18` in `docker-compose.yml` + the
+`integration`/`drift-audit` CI services + both spike fixtures.
+Watchers: dependabot gains `docker` (per-Dockerfile-dir) +
+`docker-compose` ecosystems — pin bumps ride the existing weekly
+cadence, never manual tag edits. **Recorded findings:**
+`actions/dependency-review-action`'s `@v4` is a moving *branch*, not a
+tag — pinned to its head (`2031cfc`, = v4.9.0) so the latent 404 can
+never fire (the job is also public-repo-gated — it never runs while
+private; both facts recorded). **Compose postgres decision:** pinned
+like the built images — the service IS a shipped install fixture
+(community installs pull it), the dev-fixture exemption rejected.
+**Drift audit (`14` §6 → v0.4, adr/0007 cond 5 operationalized)** —
+`.github/workflows/drift-audit.yml`: nightly cron `37 2 * * *` +
+`workflow_dispatch`, per-ref concurrency, `postgres:18` digest-pinned
+service, `migrate bootstrap → apply → drift` mirroring the
+`integration` lane's fixture posture, `timeout-minutes: 10`. The red
+scheduled run IS the alert — the step log's `[kind] schema.object:
+detail` lines name the drifted object without opening artifacts.
+Runbook: `docs/architecture/drift-audit.md` (what a red run means,
+who fixes, local reproduction); `architecture/README` indexed.
+**Empty-string env trap — root cause refined + fixed** — the card's
+assumed mechanism is NOT the leak: `ConfigService.get` resolves
+`internalConfig` → `validatedEnv` → `process.env`, but the raw env
+merge passed to `validate` is discarded — `internalConfig` only ever
+holds `_PROCESS_ENV_VALIDATED` (verified against @nestjs/config 4.0.4
+dist). The real leak is the `process.env` hop: `process.env.KEY=""`
+survives `assignVariablesToProcess` (writes absent keys only), so an
+injected `""` wins `config.get` AND direct `process.env` reads while
+the `z.preprocess` healed only the validated view. **Two-layer fix:**
+(1) `validateEnv` deletes `""` values for all schema keys from the
+merged config object AND `process.env` before parse — every injector
+(`docker run -e`, k8s) and every consumer is covered;
+`seed.ts`'s `process.env.TENANT_FIXED_ID` read moved post-context-boot
+so normalization has run. (2) `docker-compose.yml` api `environment:`
+→ list form (`- VAR` pass-through-or-omit) — the canonical injector
+now omits unset keys entirely; `tooling/e2e/compose.override.yml`
+keeps its null-unsets as defense over the new base. (`skipProcessEnv`
+rejected — it narrows only `config.get` reads to the validated view;
+direct `process.env` readers — `seed.ts`, the pg driver's own env
+surface — still see the injected `""`, and it rewrites every `get`
+consumer's semantics module-wide.) Spec: `env.schema.spec.ts` (7
+tests) proves `config.get("TENANT_FIXED_ID")` → `undefined` with `""`
+injected. `AUTH_COOKIE_DOMAIN` schema gained a cookie-domain regex
+(malformed non-empty domains previously threw at request time → 500).
+**`Domain=` verdict: BENIGN** — `cookie@0.7.2`
+(Express 5.2.1's serializer) skips falsy `opt.domain`: no `Domain=`
+attribute is ever emitted — nothing reaches the wire to reject or
+scope (browser-observation moot); normalization + schema-gating still
+landed for consistency. Wire-verified: `Set-Cookie: mohr_csrf=…;
+HttpOnly; SameSite=Lax` on the live stack — no Domain attribute.
+**Virgin-install acceptance:** virgin `.env.example`-equivalent env
+file (all optionals commented — port/db-name overrides only for local
+collisions) → `docker compose -p p1t11v up --build` → postgres healthy
+→ migrate converged (26 migrations) → api healthy → `node
+dist/provision.js --slug acme …` → tenant `active`; `printenv` shows
+every trap key ABSENT (not `""`); boot WARNs confirm genuine unset
+("AUTH_TOKEN_SECRET unset — ephemeral"); second provision correctly
+refused (`Tenant provisioning is closed`, rc=1 — first-run gate
+intact). **nginx security headers** — `default.conf.template`
+rewritten: `X-Frame-Options DENY` + `frame-ancestors 'none'`,
+`X-Content-Type-Options nosniff`, `Referrer-Policy
+strict-origin-when-cross-origin`, `Permissions-Policy` (camera/mic/
+geo/payment/usb `()`), starter CSP `default-src 'self'` +
+`script-src`/`style-src 'unsafe-inline'` (the index.html pre-paint
+theme script — the recorded trade-off), `img-src`/`font-src 'self'
+data:`, `connect-src 'self'` (the `/api` proxy is same-origin),
+`object-src 'none'`, `base-uri`/`form-action 'self'` — wire-verified
+live on 200 + 404 responses. **e2e re-run: 6/6 green** (18.4s) —
+login/MFA/csrf-tabs/deny all pass under the headers; no SPA-fallback,
+`/api/` proxy, font, or inline-script regression. **orm-spike race** —
+5× `turbo --force` runs at default concurrency clean (no repro — the
+wipe window is narrow; observed once upstream, recorded as such);
+structural fix landed anyway per the card: `turbo.json` adds
+`@myofficehrm/orm-spike#spike:generate` (`outputs:
+["src/generated/**"]`); spike `build`/`typecheck` `dependsOn:
+["^build","spike:generate"]`; `prisma generate` stripped from scripts
+— generate runs once cached, build+typecheck fan out after (DAG
+dry-run verified); the `pnpm -F`-skips-codegen caveat documented in
+the spike README. **Deferred `adr/0007` conditions — owners +
+acceptance phases (record, not implement):** cond 10 DEK/key isolation
+(`KMSProvider`, `03` §9/`07` §4) — owner: product owner; acceptance:
+Phase-2 employee-core, before the first sensitive-field consumer. cond
+12 scoped erasure (filtered export/delete + crypto-shred) — owner:
+product owner; acceptance: before first real tenant data / first DSR.
+cond 11 tenant-scoped jobs (`tenant_id` payload + `withTenant()`
+re-establishment — the P1-T2 contract) — owner: product owner;
+acceptance: before the first background job ships (the
+re-establishment contract already exists — first job surface inherits
+it). **Merge gating — verified ABSENT (exception recorded)** —
+GitHub API 2026-11-24 (stored credential `cmirihane`, repo
+`mideegroup/myofficehrm`): `GET /branches/development` →
+`protected:false`, `required_status_checks.enforcement_level:"off"`;
+`GET /branches/development/protection` → 404; the rulesets endpoint →
+plan-upgrade 403 — the free private plan cannot enforce server-side
+protection at all, so no required-check list exists to extend to the
+six `08` §8 lanes; enforcement remains the local `pre-push` hook + PR
+convention. Recorded exception: when the plan upgrades or the repo
+goes public, `development` protection must require all six lanes green
+(gate → unit+build checks, integration, contract, e2e, security-sbom,
+images). **Verification** — `turbo build typecheck lint` 45/45;
+`pnpm test` 31/31 tasks (api 151 pass / 77 DB-gated skip);
+`format:check` clean; `docker compose config` renders unset optionals
+`null` under list-form (canonical + e2e merge both verified); all YAML
+parse-validated; image builds green against the digest pins.
 
 **Non-goals:** the DEK/erasure implementations themselves (ownership +
 phase only); Helm/K8s (`14` §8); SaaS billing ops; the `UsageRecord`

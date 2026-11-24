@@ -46,12 +46,15 @@ function usage(): never {
 
 async function main(): Promise<void> {
   if (process.argv[2] !== "refresh") usage();
-  const tenantId = flagValue("--tenant") ?? process.env.TENANT_FIXED_ID;
-  if (tenantId === undefined) usage();
 
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: [...LOG_LEVELS],
   });
+  // Read AFTER the context boot — ConfigModule.forRoot ran validateEnv,
+  // which normalizes an injected "" to absent (the empty-string env
+  // trap); a pre-boot read would still see the raw "".
+  const tenantId = flagValue("--tenant") ?? process.env.TENANT_FIXED_ID;
+  if (tenantId === undefined) usage();
   try {
     const seeds = app.get(TenantSeedRepository);
     const existing = await seeds.findAdminUser(tenantId);

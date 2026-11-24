@@ -15,8 +15,11 @@ services:
   postgres:
     # postgres:18 (debian) — the image the T8 CI integration job and the
     # recorded migration-spike run exercise. -alpine is untested surface;
-    # the size saving isn't worth it for the canonical install.
-    image: postgres:18
+    # the size saving isn't worth it for the canonical install. Pinned to
+    # the manifest digest (spec 10 §9) — pulled upstream bits are the same
+    # supply-chain surface as built FROM lines; bumps ride dependabot's
+    # docker-compose watcher.
+    image: postgres:18@sha256:eece53c7c4410fb9c6556a19b8e0f2d61708a5893e2aa0a1e3c716661374ab18
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-myofficehrm}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
@@ -69,13 +72,21 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+    # List-form `environment:` (P1-T11): a bare `- VAR` passes the value
+    # through when set and OMITS the key when unset — the old map form's
+    # `${VAR:-}` materialized every unset var as "" and an injected empty
+    # string reads as SET inside the api (the empty-string env trap).
+    # The api also normalizes ""→unset at boot (env.schema.ts), so this
+    # is belt-and-suspenders for the canonical install's own injector;
+    # the optional keys stay bare-pass-through, keys with real defaults
+    # keep their interpolation.
     environment:
-      NODE_ENV: ${NODE_ENV:-production}
-      LOG_LEVEL: ${LOG_LEVEL:-log}
+      - NODE_ENV=${NODE_ENV:-production}
+      - LOG_LEVEL=${LOG_LEVEL:-log}
       # Express `trust proxy` — the compose install is direct-connect
       # (no trusted LB), so false is the only safe default; SaaS-style
       # reverse-proxy deployments set it true so req.ip honors XFF.
-      TRUST_PROXY: ${TRUST_PROXY:-false}
+      - TRUST_PROXY=${TRUST_PROXY:-false}
       # Canon (adr/0007, migration-runner.md D1/D3): ONE physical
       # database `myofficehrm` holding the `catalog` + `business`
       # schemas — both URLs point at it and connect as app_runtime
@@ -83,34 +94,34 @@ services:
       # service above). The host is the compose service DNS name
       # `postgres`, NOT localhost — the localhost URLs in .env.example
       # are for host-run dev (api process outside the compose network).
-      CATALOG_DATABASE_URL: postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
-      BUSINESS_DATABASE_URL: postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
-      # Server-side tenant resolution (adr/0004) — empty = unset. The
+      - CATALOG_DATABASE_URL=postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+      - BUSINESS_DATABASE_URL=postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+      # Server-side tenant resolution (adr/0004) — absent = unset. The
       # self-host install pins TENANT_FIXED_ID after first-tenant
       # provisioning (P1-T5); SaaS shapes use the host map/base domain.
-      TENANT_FIXED_ID: ${TENANT_FIXED_ID:-}
-      TENANT_HOST_MAP: ${TENANT_HOST_MAP:-}
-      TENANT_BASE_DOMAIN: ${TENANT_BASE_DOMAIN:-}
+      - TENANT_FIXED_ID
+      - TENANT_HOST_MAP
+      - TENANT_BASE_DOMAIN
       # Setup-wizard gate (P1-T5): unset = first-run-only (open while no
       # tenant exists — the window shuts at the first tenant's birth,
       # not its activation); set = every POST /setup/provision needs it
       # in x-setup-token — the scripted/operator path.
-      PROVISIONING_SETUP_TOKEN: ${PROVISIONING_SETUP_TOKEN:-}
+      - PROVISIONING_SETUP_TOKEN
       # Auth (P1-T4, adr/0006) — unset secrets stay ephemeral: the
       # token-signing key regenerates at boot (dev-safe; DB-backed
       # refresh sessions survive restarts) and MFA stays unavailable
       # until AUTH_TOTP_ENCRYPTION_KEY is configured.
-      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET:-}
-      AUTH_TOTP_ENCRYPTION_KEY: ${AUTH_TOTP_ENCRYPTION_KEY:-}
-      AUTH_MFA_ISSUER: ${AUTH_MFA_ISSUER:-myOfficeHRM}
-      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
-      AUTH_COOKIE_DOMAIN: ${AUTH_COOKIE_DOMAIN:-}
-      AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-10}
-      AUTH_RATE_LIMIT_WINDOW_SECONDS: ${AUTH_RATE_LIMIT_WINDOW_SECONDS:-60}
-      # Entitlement (P1-T6, adr/0005) — empty = the embedded vendor
+      - AUTH_TOKEN_SECRET
+      - AUTH_TOTP_ENCRYPTION_KEY
+      - AUTH_MFA_ISSUER=${AUTH_MFA_ISSUER:-myOfficeHRM}
+      - AUTH_COOKIE_SECURE=${AUTH_COOKIE_SECURE:-false}
+      - AUTH_COOKIE_DOMAIN
+      - AUTH_RATE_LIMIT_MAX=${AUTH_RATE_LIMIT_MAX:-10}
+      - AUTH_RATE_LIMIT_WINDOW_SECONDS=${AUTH_RATE_LIMIT_WINDOW_SECONDS:-60}
+      # Entitlement (P1-T6, adr/0005) — absent = the embedded vendor
       # Ed25519 key verifies uploaded licenses; set only for vendor
       # issuance tests or to pin a rotated key ahead of the release line.
-      ENTITLEMENT_LICENSE_PUBLIC_KEY: ${ENTITLEMENT_LICENSE_PUBLIC_KEY:-}
+      - ENTITLEMENT_LICENSE_PUBLIC_KEY
     depends_on:
       postgres:
         condition: service_healthy

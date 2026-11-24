@@ -16,6 +16,32 @@ server {
   root /usr/share/nginx/html;
   index index.html;
 
+  # Security headers (P1-T11) — `always` so error responses carry them
+  # too. Server-level: they apply to the SPA static surface AND the
+  # /api/ proxied responses (harmless on JSON — browsers only enforce
+  # CSP/XFO on documents).
+  #
+  # CSP shape, and the trade-offs it records:
+  #  - script-src 'unsafe-inline' — index.html's pre-paint theme boot
+  #    script is inline by design (a visible theme flash is a defect,
+  #    17 §6); a hash pin would silently break the page on every boot
+  #    script edit, so the recorded trade-off is inline-permitted
+  #    scripts, NOT dropping CSP.
+  #  - style-src 'unsafe-inline' — Radix/ui primitives position via
+  #    style attributes.
+  #  - img/font allow data: — vite inlines small assets as data URIs.
+  #  - connect-src 'self' — the bundle calls same-origin /api/* only;
+  #    a VITE_API_URL deployment points the browser at another origin
+  #    and MUST serve its own widened CSP there (D19's caveat).
+  #  - Deliberately absent: upgrade-insecure-requests + HSTS — the
+  #    canonical install is plain http://; TLS deployments set both at
+  #    their own proxy, not here.
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header X-Frame-Options "DENY" always;
+  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+  add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()" always;
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" always;
+
   location /api/ {
     proxy_pass ${API_UPSTREAM}/;
     proxy_cookie_path / /api/;

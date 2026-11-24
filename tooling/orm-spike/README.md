@@ -56,6 +56,11 @@ auth — no credentials exist to commit.
 ```bash
 pnpm install                    # workspace root
 pnpm -F @myofficehrm/orm-spike spike:generate   # prisma codegen → src/generated (gitignored)
+# Inside turbo, generate is a shared task orm-spike#spike:generate that
+# build + typecheck depend on (P1-T11 — the inline `prisma generate`
+# each script used to run could wipe src/generated mid-tsc under
+# concurrency). `pnpm -F` scripts run OUTSIDE turbo and no longer
+# generate — run spike:generate explicitly first, as above.
 pnpm -F @myofficehrm/orm-spike spike provision  # templates + catalog + 200 tenant clones (CREATE DATABASE … WITH TEMPLATE)
 pnpm -F @myofficehrm/orm-spike spike all        # or a single suite name
 pnpm -F @myofficehrm/orm-spike spike teardown   # drop all spike_* DBs

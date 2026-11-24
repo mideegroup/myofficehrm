@@ -9,6 +9,13 @@ import { z } from "zod";
  * TENANT_* keys are the resolution sources in precedence order
  * (adr/0004): fixed id → host map → base-domain subdomain. Tenant
  * identity is NEVER browser-supplied (`00` §3).
+ *
+ * Empty string = unset (P1-T11): the `z.preprocess "" → undefined`
+ * pattern below normalizes only the VALIDATED view — an injected ""
+ * still reads as set on `config.get`'s `process.env` hop and for
+ * direct `process.env` readers. `validateEnv` therefore deletes
+ * empty-string schema keys from BOTH the merged config object and
+ * `process.env` itself — see its docstring for the verified mechanics.
  */
 const envSchema = z.object({
   NODE_ENV: z
@@ -93,9 +100,19 @@ const envSchema = z.object({
       .default("false")
       .transform((v) => v === "true"),
   ),
+  // Domain must be a valid RFC 6265 domain-value when set: the cookie
+  // serializer silently drops "" (no Domain attribute is ever emitted)
+  // but THROWS TypeError on a malformed value — an invalid domain would
+  // 500 every auth Set-Cookie at request time instead of failing here.
   AUTH_COOKIE_DOMAIN: z.preprocess(
     (v) => (v === "" ? undefined : v),
-    z.string().optional(),
+    z
+      .string()
+      .regex(
+        /^([.]?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i,
+        "AUTH_COOKIE_DOMAIN must be a valid cookie domain (e.g. example.com or .example.com)",
+      )
+      .optional(),
   ),
   // Fixed-window auth-endpoint rate limit (route × client-ip).
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
@@ -116,6 +133,43 @@ const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
+/** Every key this schema owns — the "" = unset normalization surface. */
+export const ENV_SCHEMA_KEYS = Object.keys(envSchema.shape) as (keyof Env)[];
+
+/**
+ * Boot validation — and the "" = unset boundary (P1-T11).
+ *
+ * The trap: injectors that materialize unset optional vars as empty
+ * strings — compose map-form `environment:` `${VAR:-}`, `docker run
+ * -e VAR=`, k8s `env: value: ""`. An injected "" reads as SET, which
+ * poisoned four keys on the virgin-install path (`PROVISIONING_SETUP_
+ * TOKEN` — the first-run window shut without a token; `TENANT_FIXED_ID`
+ * — `selectTenantForProvisioning(tx, "")` invalid-uuid crash;
+ * `ENTITLEMENT_LICENSE_PUBLIC_KEY` — malformed-key degradation;
+ * `AUTH_COOKIE_DOMAIN`).
+ *
+ * Why the z.preprocess guards could not close it (verified against
+ * @nestjs/config 4.x): `ConfigService.get` resolves
+ * internalConfig → validatedEnv → `process.env` — and the merged raw
+ * object passed here is NOT what becomes internalConfig (the host is a
+ * separate object carrying only `_PROCESS_ENV_VALIDATED`). So the
+ * preprocess healed the validated view while `process.env[key] === ""`
+ * still won the third lookup hop — and `assignVariablesToProcess` never
+ * repairs it (it only writes keys ABSENT from process.env).
+ *
+ * The fix is therefore at this boundary: delete empty-string schema
+ * keys from `config` (the object the module parsed — keeps the parse
+ * input honest and defends against a future version that merges it)
+ * AND from `process.env` itself — the injector's real target, which
+ * also covers direct `process.env` readers (seed/entitlement scripts,
+ * post-boot). Safe by construction: "" satisfies no rule in this
+ * schema, so a required key still fails validation — with the honest
+ * "required" error instead of a misleading "invalid url".
+ */
 export function validateEnv(config: Record<string, unknown>): Env {
+  for (const key of ENV_SCHEMA_KEYS) {
+    if (config[key] === "") delete config[key];
+    if (process.env[key] === "") delete process.env[key];
+  }
   return envSchema.parse(config);
 }

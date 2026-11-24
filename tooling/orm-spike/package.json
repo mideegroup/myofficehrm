@@ -5,8 +5,8 @@
   "description": "P0-T6 F10 ORM measurement spike — Prisma-client-per-tenant vs Drizzle-pool-per-tenant for DB-per-tenant (roadmap §4). Scratch harness; never imported by product code.",
   "type": "module",
   "scripts": {
-    "build": "prisma generate && tsc -p tsconfig.json",
-    "typecheck": "prisma generate && tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "test": "echo \"no unit tests — measurement harness; run: pnpm spike\"",
     "spike": "tsx src/spike.ts",

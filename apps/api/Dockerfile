@@ -3,8 +3,10 @@
 # for the dev/self-host compose (spec 14 §1).
 # Build context is the REPO ROOT:
 #   docker buildx build -f apps/api/Dockerfile -t myofficehrm-api .
+# FROM lines pin the manifest-list digest (spec 10 §9) — the tag stays
+# inline for readability; bumps ride dependabot's docker watcher.
 
-FROM node:22-alpine AS build
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 WORKDIR /app
@@ -36,7 +38,7 @@ RUN pnpm --filter @myofficehrm/api deploy --prod /prod/api
 # image; a proper exports condition is a Phase-1 decision.
 RUN node -e "const fs=require('node:fs');for (const name of ['contracts','types','db-catalog','db-business']) {const p='/prod/api/node_modules/@myofficehrm/'+name+'/package.json',j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));}"
 
-FROM node:22-alpine AS runtime
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /prod/api ./
