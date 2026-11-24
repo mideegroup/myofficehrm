@@ -1,7 +1,7 @@
 import { getTableName } from "drizzle-orm";
 
 import { config } from "./config.js";
-import { loadCoverageConfig } from "./coverage.js";
+import { loadCoverageConfig, type CoverageConfig } from "./coverage.js";
 import { connect } from "./db.js";
 import { inspectPosture, type Posture } from "./posture.js";
 import * as businessSchema from "../schema.js";
@@ -90,6 +90,7 @@ function driftTable(
   cfg: {
     catalogTables: string[];
     exempt: Set<string>;
+    grantExceptions: CoverageConfig["grantExceptions"];
   },
   drifts: DriftItem[],
   posture: Posture,
@@ -201,11 +202,19 @@ function driftTable(
     }
   }
 
-  // Grants: app_runtime holds exactly the DML set on every
-  // non-ledger table; the ledger stays owner-only; no other grantee
-  // anywhere. aclexplode already excludes owner-self entries.
+  // Grants: app_runtime holds exactly the expected privilege set on
+  // every non-ledger table — the uniform DML baseline, or the table's
+  // reviewed grantExceptions set (P1-T7: append-only audit chains drop
+  // UPDATE/DELETE deliberately — UPDATE is the tamper vector the chain
+  // exists to detect, a tail DELETE is the one it cannot prove). The
+  // ledger stays owner-only; no other grantee anywhere. aclexplode
+  // already excludes owner-self entries.
   const grants = posture.grants.filter(
     (g) => g.schema === t.schema && g.table === t.table,
+  );
+  const exception = cfg.grantExceptions[obj];
+  const expectedPrivileges = new Set(
+    (exception?.privileges ?? [...EXPECTED_DML]).map((p) => p.toUpperCase()),
   );
   if (isLedger) {
     for (const g of grants) {
@@ -218,7 +227,7 @@ function driftTable(
       });
     }
   } else {
-    for (const priv of EXPECTED_DML) {
+    for (const priv of expectedPrivileges) {
       if (
         !grants.some((g) => g.grantee === RUNTIME_ROLE && g.privilege === priv)
       ) {
@@ -232,7 +241,7 @@ function driftTable(
     for (const g of grants) {
       if (
         g.grantee !== RUNTIME_ROLE ||
-        !EXPECTED_DML.has(g.privilege) ||
+        !expectedPrivileges.has(g.privilege) ||
         g.grantable
       ) {
         drifts.push({
@@ -254,6 +263,7 @@ export async function drift(): Promise<DriftReport> {
     const ctx = {
       catalogTables: cfg.catalogTables,
       exempt: new Set(cfg.businessRlsExemptions.map((e) => e.table)),
+      grantExceptions: cfg.grantExceptions,
     };
     for (const t of posture.tables) {
       driftTable(t, ctx, drifts, posture);

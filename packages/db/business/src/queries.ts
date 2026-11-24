@@ -1,7 +1,8 @@
-import { and, count, desc, eq, isNull, ne } from "drizzle-orm";
+import { and, count, desc, eq, isNull, ne, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import {
+  auditLogs,
   authenticationEvents,
   mfaRecoveryCodes,
   passwordHistory,
@@ -881,4 +882,147 @@ export async function deleteRecoveryCodesForUser(
   userId: string,
 ): Promise<void> {
   await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userId, userId));
+}
+
+// ── Audit chain (P1-T7) ─────────────────────────────────────────────────
+// The hash-chained append primitives. The AuditWriter composes these
+// inside the caller's withTenant() transaction: lock the chain head,
+// read it, append the linked row — all before the state change commits.
+// spec 03 §8; the canonical-hash contract lives in shared/audit.
+
+export type AuditLogRow = typeof auditLogs.$inferSelect;
+
+/**
+ * The chain-head mutex: `pg_advisory_xact_lock`, NOT `pg_advisory_lock`
+ * — xact-scoped releases at commit/rollback; a session-scoped advisory
+ * lock would leak into the shared `app_runtime` pool (the same reason
+ * `withTenant()` sets `app.current_tenant_id` transaction-locally —
+ * the T5 provisioning lock documents the pool-leak lesson). Keyed by
+ * chain scope: one lock per tenant chain (the chain's prev_hash links
+ * are per-tenant, so two tenants appending never contend).
+ *
+ * `BusinessTx`-only by signature: outside a transaction the lock
+ * acquires and releases in the same instant — a silent no-op the type
+ * system should not permit.
+ */
+export async function acquireAuditChainLock(
+  tx: BusinessTx,
+  tenantId: string,
+): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${"myofficehrm-audit-business:" + tenantId}, 0))`,
+  );
+}
+
+/** The current chain head (RLS scopes the read to the tx's tenant). */
+export async function selectAuditChainHead(
+  tx: BusinessTx,
+): Promise<{ seq: number; hash: string } | undefined> {
+  const rows = await tx
+    .select({ seq: auditLogs.seq, hash: auditLogs.hash })
+    .from(auditLogs)
+    .orderBy(desc(auditLogs.seq))
+    .limit(1);
+  return rows[0];
+}
+
+/**
+ * The canonical inet text for hashing. `host($1::inet)` runs the
+ * input through Postgres's own canonicalization (lowercase, compressed
+ * IPv6, mask stripped) so the hashed bytes match exactly what a
+ * verifier reads back from the stored `inet` column. An unparseable
+ * input raises — a failed audit append fails the transaction, which is
+ * the posture the chain exists for (never a silent skip).
+ *
+ * This fail-closed posture makes correct `TRUST_PROXY` configuration
+ * load-bearing: a misconfigured proxy yields garbage X-Forwarded-For →
+ * unparseable `request.ip` → FAILED WRITES, not silent skips. If you
+ * are debugging a failed request that traces here, check the proxy
+ * chain before weakening this — the strictness is deliberate.
+ */
+export async function canonicalInet(
+  tx: BusinessTx,
+  ip: string,
+): Promise<string> {
+  const rows = await tx.execute<{ ip: string }>(
+    sql`SELECT host(${ip}::inet) AS ip`,
+  );
+  return rows.rows[0]!.ip;
+}
+
+export interface InsertAuditLogInput {
+  /** Writer-supplied — the hash binds it, so it must NOT default. */
+  id: string;
+  seq: number;
+  actorId: string | null;
+  actorType: "user" | "apikey" | "system";
+  action: string;
+  entityType: string | null;
+  entityId: string | null;
+  timestamp: Date;
+  changedFields: unknown;
+  previousValues: unknown;
+  newValues: unknown;
+  requestId: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  prevHash: string | null;
+  hash: string;
+}
+
+export async function insertAuditLog(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertAuditLogInput,
+): Promise<AuditLogRow> {
+  const rows = await tx
+    .insert(auditLogs)
+    .values({
+      tenantId,
+      id: input.id,
+      seq: input.seq,
+      actorId: input.actorId,
+      actorType: input.actorType,
+      action: input.action,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      timestamp: input.timestamp,
+      changedFields: input.changedFields,
+      previousValues: input.previousValues,
+      newValues: input.newValues,
+      requestId: input.requestId,
+      ip: input.ip,
+      userAgent: input.userAgent,
+      prevHash: input.prevHash,
+      hash: input.hash,
+    })
+    .returning();
+  return rows[0]!;
+}
+
+/** Every chain row for the tx's tenant, oldest first (verifier order). */
+export async function listAuditLogs(tx: BusinessTx): Promise<AuditLogRow[]> {
+  return tx.select().from(auditLogs).orderBy(auditLogs.seq);
+}
+
+/**
+ * Fixture seams (integration specs only — mirrors the catalog package's
+ * deleteTenantsBySlug/backdateProvisioningJob convention). Product code
+ * never calls these: they exist so specs can ATTEMPT the mutations the
+ * append-only grant posture forbids — as app_runtime both throw
+ * insufficient-privilege (42501), which IS the assertion.
+ */
+export async function attemptAuditRowUpdate(
+  tx: BusinessTx,
+  id: string,
+  newValues: unknown,
+): Promise<void> {
+  await tx.update(auditLogs).set({ newValues }).where(eq(auditLogs.id, id));
+}
+
+export async function attemptAuditRowDelete(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx.delete(auditLogs).where(eq(auditLogs.id, id));
 }

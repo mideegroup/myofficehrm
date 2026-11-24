@@ -21,6 +21,7 @@ import {
   LICENSE_ISSUER,
   LICENSE_VERIFICATION_KEY,
 } from "../../shared/entitlement/license-token.js";
+import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import {
   PLATFORM_EXECUTOR,
   platformExecutorProvider,
@@ -79,6 +80,7 @@ beforeAll(async () => {
     imports: [SharedModule],
     providers: [
       platformExecutorProvider,
+      PlatformAuditWriter,
       EntitlementService,
       { provide: LICENSE_VERIFICATION_KEY, useValue: jwk.x as string },
     ],

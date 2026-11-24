@@ -26,6 +26,7 @@ import type { TenantId } from "@myofficehrm/types";
 
 import { EntitlementCheckService } from "../../shared/entitlement/entitlement-check.service.js";
 import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
+import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import { EntitlementService } from "../entitlement/entitlement.service.js";
 import {
   PLATFORM_EXECUTOR,
@@ -129,6 +130,7 @@ async function boot(): Promise<INestApplicationContext> {
     imports: [SharedModule],
     providers: [
       platformExecutorProvider,
+      PlatformAuditWriter,
       ProvisioningService,
       EntitlementService,
       { provide: WELCOME_MAILER, useClass: RecordingWelcomeMailer },

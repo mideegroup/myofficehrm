@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.8
+version: 0.9
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-24
@@ -168,7 +168,11 @@ UNIQUE (tenant_id, step)  -- one row per step: the claim is a
 
 ### PlatformAuditLog
 Platform-domain audit: operator logins, provisioning actions, entitlement and
-tenant-lifecycle changes. Same hash-chained shape as tenant AuditLog (§8).
+tenant-lifecycle changes. Same hash-chained shape as tenant AuditLog (§8)
+minus `tenant_id` — the chain is **global**: one `seq` sequence
+(`UNIQUE (seq)`) and one `prev_hash` linkage across the whole table, one
+advisory-lock key for appends. Same append-only grant posture
+(`SELECT, INSERT` for `app_runtime`).
 
 ### PlatformSetting
 Key/value platform configuration.
@@ -696,7 +700,8 @@ authorId
 ```text
 id
 tenant_id
-actorId
+seq                     -- chain position; UNIQUE (tenant_id, seq)
+actorId                 -- nullable: system events have no actor
 actorType               -- user | apikey | system
 action
 entityType
@@ -706,11 +711,29 @@ changedFields
 previousValues          -- JSONB, redacted for encrypted fields
 newValues               -- JSONB, redacted for encrypted fields
 requestId
-ip
+ip                      -- inet
 userAgent
 prevHash                -- hash-chain for tamper evidence
-hash
+hash                    -- NOT NULL
 ```
+
+Chain mechanics (P1-T7): the hash chain is **per-tenant** — `prev_hash`
+links within `tenant_id` only, and `seq` is the tenant's contiguous
+chain position. Appends serialize on a transaction-scoped advisory lock
+keyed by chain scope (`pg_advisory_xact_lock` on a hash of the scope);
+`UNIQUE (tenant_id, seq)` is the structural backstop if the lock is
+skipped. The audit row commits in the SAME transaction as the state
+change it records — a post-commit emitter would leave unaudited writes.
+
+Grant posture: `app_runtime` holds `SELECT, INSERT` only — **not**
+UPDATE/DELETE. Row mutation is the very vector the chain exists to
+detect, so the runtime role cannot reach it; the per-table grant
+exception is declared in `policy-coverage.json` (`grantExceptions`) and
+enforced by `migrate drift`. `PlatformAuditLog` carries the same
+posture. The honest bound: a DB-level attacker (owner/superuser)
+rewriting the whole tail can re-chain — the mechanism is
+tamper-EVIDENCE against ordinary edits, not tamper-proof against a
+database owner (docs/architecture/audit.md).
 
 ### OutboxEvent  (D14 — transactional outbox)
 Written in the same transaction as the state change; dispatcher drains to

@@ -12,6 +12,7 @@
     "dev": "tsx watch src/main.ts",
     "provision": "tsx src/provision.ts",
     "entitlement": "tsx src/entitlement.ts",
+    "audit": "tsx src/audit.ts",
     "seed": "tsx src/seed.ts"
   },
   "dependencies": {

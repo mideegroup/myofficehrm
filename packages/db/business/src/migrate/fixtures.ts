@@ -85,11 +85,15 @@ export async function dropTenantFixtures(
   if (ids.length === 0) return;
   // Deletion list covers exactly what fixtures can seed transitively:
   // user children cascade from users, authentication_events has no FK
-  // by design (listed explicitly — telemetry would otherwise survive).
+  // by design (listed explicitly — telemetry would otherwise survive),
+  // and audit_logs — append-only for app_runtime but the ADMIN-owned
+  // teardown path keeps full rights, so fixture chain rows still die
+  // with their tenant.
   // When a fixture seeds more entity types (roles, permissions,
   // password_policies…), extend this list — omitting a table silently
   // leaks its rows past teardown.
   for (const table of [
+    "audit_logs",
     "authentication_events",
     "password_history",
     "user_tokens",

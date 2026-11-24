@@ -40,6 +40,10 @@ export class AuthGuard implements CanActivate {
   private readonly logger = new Logger(AuthGuard.name);
 
   constructor(
+    // Explicit token — the codebase's DI style is @Inject everywhere;
+    // design-metadata params break under esbuild-driven entrypoints
+    // (tsx CLIs — `pnpm api audit`) where emitDecoratorMetadata is absent.
+    @Inject(Reflector)
     private readonly reflector: Reflector,
     @Inject(AuthTokenService)
     private readonly tokens: AuthTokenService,

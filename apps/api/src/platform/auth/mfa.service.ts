@@ -9,7 +9,7 @@ import type { Env } from "../../shared/config/env.schema.js";
 import { mfaFailed, unauthenticated } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
-import { AuthService, type RequestMeta } from "./auth.service.js";
+import { auditMeta, AuthService, type RequestMeta } from "./auth.service.js";
 import {
   base32Decode,
   decryptTotpSecret,
@@ -89,16 +89,32 @@ export class MfaService {
     const secret = generateTotpSecret();
     const encrypted = encryptTotpSecret(secret.base32, key);
     const codes = generateRecoveryCodes();
+    const previous = await this.repository.findUserById(principal.userId);
 
-    await this.repository.setMfa(principal.userId, {
-      mfaEnabled: false,
+    // Secret + recovery-code replacement + audit row — ONE commit: an
+    // enrollment that committed without its codes (or its audit row)
+    // would be a lockout waiting to happen (P1-T7).
+    await this.repository.applyMfaEnrollment({
+      userId: principal.userId,
       totpSecret: encrypted,
+      codeHashes: codes.map((code) =>
+        this.tokens.hashToken(normalizeRecoveryCode(code)),
+      ),
+      audit: {
+        action: "user.mfa.enrolled",
+        actorId: principal.userId,
+        actorType: "user",
+        entityType: "user",
+        entityId: principal.userId,
+        changedFields: ["mfaEnabled", "totpSecret"],
+        previousValues: {
+          mfaEnabled: previous?.mfaEnabled ?? false,
+          totpSecret: previous?.totpSecret ?? null,
+        },
+        newValues: { mfaEnabled: false, totpSecret: encrypted },
+        ...auditMeta(meta),
+      },
     });
-    await this.repository.deleteRecoveryCodes(principal.userId);
-    await this.repository.insertRecoveryCodes(
-      principal.userId,
-      codes.map((code) => this.tokens.hashToken(normalizeRecoveryCode(code))),
-    );
     await this.repository.recordAuthEvent({
       eventType: "mfa-enroll",
       success: true,
@@ -135,10 +151,21 @@ export class MfaService {
       throw mfaFailed();
     }
     const user = await this.repository.findUserById(principal.userId);
-    await this.repository.setMfa(principal.userId, {
-      mfaEnabled: true,
-      totpSecret: user?.totpSecret ?? null,
-    });
+    await this.repository.applyMfaEnabled(
+      principal.userId,
+      user?.totpSecret ?? null,
+      {
+        action: "user.mfa.enabled",
+        actorId: principal.userId,
+        actorType: "user",
+        entityType: "user",
+        entityId: principal.userId,
+        changedFields: ["mfaEnabled"],
+        previousValues: { mfaEnabled: false },
+        newValues: { mfaEnabled: true },
+        ...auditMeta(meta),
+      },
+    );
     await this.repository.recordAuthEvent({
       eventType: "mfa-confirm",
       success: true,

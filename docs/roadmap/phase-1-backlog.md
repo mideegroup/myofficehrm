@@ -867,8 +867,92 @@ forks); a tampered row is detected by chain verification; encrypted
 fields provably absent from payloads; a platform action lands in
 `platform_audit_logs`.
 
-**Evidence (on completion):** commit pointer + chain-verification test
-output + a concurrency run + a sample verified chain.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-audit`;
+commit pointer + CI run link land at merge):**
+
+Decisions on record (`03` §8 → v0.9, `docs/architecture/audit.md`):
+- **Ordering**: `seq bigint` on both tables — `UNIQUE (tenant_id, seq)`
+  business / `UNIQUE (seq)` platform; `0026` backfills the T1-era
+  platform table. Appends serialize on
+  `pg_advisory_xact_lock(hashtextextended(…, scope))` — xact-scoped
+  (T5 pool-leak precedent); the unique index is the fork backstop.
+- **Grant posture**: `app_runtime` = `SELECT, INSERT` only on both
+  tables — UPDATE/DELETE is the tamper vector. The T3-foreseen
+  per-table exception landed as `grantExceptions` in
+  `policy-coverage.json` (coverage loads, drift asserts; verified in
+  psql: only `SELECT, INSERT` held).
+- **Chain scope**: per-tenant `business.audit_logs`; global
+  `catalog.platform_audit_logs`. Same-tx append always — audited units
+  live in repositories, never post-commit emitters.
+- **Canonical contract** (`canonical.ts`, reproduced by independent
+  verifiers): SHA-256 hex of sorted-key `canonicalJson(envelope)` —
+  `v:1` + `chain` discriminator, lowercase uuids, ms ISO-8601,
+  `host(ip::inet)`, sorted `changedFields`, redacted payloads.
+- **Verification**: `pnpm -F @myofficehrm/api run audit verify
+  [--tenant <id>|--platform]` → JSON `ChainVerifyResult`, exit 1 on
+  first divergence (`run` required — `audit` is a pnpm builtin).
+  Tamper-EVIDENCE bound recorded in `docs/architecture/audit.md`.
+
+Concurrency run (the serialization proof — `vitest -t concurrent`
+across both chain suites):
+
+```
+✓ src/shared/audit/audit.integration.spec.ts — concurrent same-tenant
+  appends serialize into one contiguous per-tenant chain (8 rows)
+✓ src/catalog/audit/platform-audit.integration.spec.ts — concurrent
+  appends serialize into one contiguous global chain (6 rows)
+Test Files  2 passed (2)   Tests  2 passed | 11 skipped (13)
+```
+
+Chain verification — `pnpm -F @myofficehrm/api run audit verify`
+against the migrated schema (real CLI output, exit 0):
+
+```
+{"chain":"catalog.platform_audit_logs","ok":true,"rows":6,"head":"35820d69b63b0fb292cee3bc70f9b990fe3d4796b2a55d561530230940357f41"}
+{"chain":"business.audit_logs","ok":true,"rows":8,"head":"6e641fb1647b0ef42f442a94f173234228acf7af9596213f624107c2e1d7b2b0"}   -- --tenant <id>
+```
+
+Tamper detection — a forged seq-7 row (`hash = 'f'×64`) inserted
+out-of-band; `audit verify --platform` exits 1 at exactly that row:
+
+```
+{"chain":"catalog.platform_audit_logs","ok":false,"rows":6,
+ "divergence":{"seq":7,"id":"23030707-40ae-48d8-bccf-b5945827c333",
+ "reason":"hash — stored hash ≠ recomputed canonical hash (edited row)"}}
+```
+
+A sample verified chain (`business.audit_logs`, psql — prev = prior
+row's hash, contiguous seq):
+
+```
+ tenant_id | seq | action | hash | prev
+ 1956a776… |  1  | spec.concurrent | be37a6fa… | —
+ 1956a776… |  2  | spec.concurrent | df0d6d96… | be37a6fa…
+   …       | …   |       …         |     …     |    …
+ 1956a776… |  8  | spec.concurrent | 6e641fb1… | 77c1c3ab…
+```
+
+Suite totals (DB-gated run, `BUSINESS_`/`CATALOG_DATABASE_URL` set):
+`Test Files 23 passed | 2 skipped (25) — Tests 201 passed | 19 skipped`
+— the audit specs contribute 32: `canonical.spec.ts` 19 unit tests
+(envelope contract: sorted keys, chain binding, uuid/inet/ISO
+normalization, hash determinism, redaction incl. the unknown-
+`fooSecret` suffix proof); `audit.integration.spec.ts` 9
+(concurrency, rollback atomicity, grant-posture 42501 ×2, fork
+backstop 23505, tamper flagged at position ×3 divergence classes,
+tenant scoping, request-meta normalization, a real wired write —
+`changePassword` chains a redacted row); `platform-audit.integration.
+spec.ts` 4 (global concurrency, `updateCatalogEntitlement` lands a
+chained row, grant posture, forged row flagged at position). Full
+gate: `turbo build typecheck lint` 42/42, `format:check` clean,
+`migrate status|coverage|isolation|compat|drift` PASS on `0025`+`0026`.
+
+One latent fix the card surfaced, recorded here: `AuthGuard`'s
+`reflector` param gained explicit `@Inject(Reflector)` — design-
+metadata params resolve to `undefined` under esbuild-driven
+entrypoints (tsx CLIs), and `audit verify` is the first such
+entrypoint to boot `AppModule`. Every other provider was already
+explicit-`@Inject` — the comment on the param records why.
 
 **Non-goals:** retention tiers/export/legal hold (premium, `12`);
 `AuthenticationEvent` consumers (login telemetry — P1-T4; deliberately

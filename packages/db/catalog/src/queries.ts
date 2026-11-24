@@ -1,9 +1,22 @@
-import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import type { PlatformDb, PlatformTx } from "./executor.js";
 import {
   entitlements,
   identityStubs,
+  platformAuditLogs,
   provisioningJobs,
   tenants,
 } from "./schema.js";
@@ -624,4 +637,140 @@ export async function backdateProvisioningJob(
         eq(provisioningJobs.step, step),
       ),
     );
+}
+
+// ── Platform audit chain (P1-T7) ────────────────────────────────────────
+// The global (non-tenant) hash-chain append primitives. The
+// PlatformAuditWriter composes these inside a platform transaction:
+// lock the chain, read the head, append the linked row — before the
+// audited platform write commits. spec 03 §8.
+
+export type PlatformAuditLogRow = typeof platformAuditLogs.$inferSelect;
+
+/**
+ * The chain-head mutex — `pg_advisory_xact_lock`, NOT
+ * `pg_advisory_lock`: xact-scoped releases at commit/rollback (a
+ * session-scoped lock would leak into the shared `app_runtime` pool —
+ * the T5 provisioning lock documents the lesson). One global lock:
+ * platform_audit_logs' prev_hash links span the whole table, so every
+ * platform append serializes on the same key. `PlatformTx`-only: the
+ * lock is a no-op outside a transaction.
+ */
+export async function acquirePlatformAuditLock(tx: PlatformTx): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended('myofficehrm-audit-platform', 0))`,
+  );
+}
+
+/** The current chain head — the newest seq-bearing row. */
+export async function selectPlatformAuditHead(
+  tx: PlatformTx,
+): Promise<{ seq: number; hash: string } | undefined> {
+  const rows = await tx
+    .select({ seq: platformAuditLogs.seq, hash: platformAuditLogs.hash })
+    .from(platformAuditLogs)
+    .where(isNotNull(platformAuditLogs.seq))
+    .orderBy(desc(platformAuditLogs.seq))
+    .limit(1);
+  const head = rows[0];
+  return head === undefined || head.seq === null
+    ? undefined
+    : { seq: head.seq, hash: head.hash };
+}
+
+/**
+ * The canonical inet text for hashing — `host($1::inet)` runs the input
+ * through Postgres's own canonicalization so the hashed bytes match
+ * what a verifier reads back from the stored column. Unparseable input
+ * raises: a failed audit append fails the transaction (never a silent
+ * skip).
+ */
+export async function canonicalPlatformInet(
+  tx: PlatformTx,
+  ip: string,
+): Promise<string> {
+  const rows = await tx.execute<{ ip: string }>(
+    sql`SELECT host(${ip}::inet) AS ip`,
+  );
+  return rows.rows[0]!.ip;
+}
+
+export interface InsertPlatformAuditLogInput {
+  /** Writer-supplied — the hash binds it, so it must NOT default. */
+  id: string;
+  seq: number;
+  actorId: string | null;
+  actorType: "user" | "apikey" | "system";
+  action: string;
+  entityType: string | null;
+  entityId: string | null;
+  timestamp: Date;
+  changedFields: unknown;
+  previousValues: unknown;
+  newValues: unknown;
+  requestId: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  prevHash: string | null;
+  hash: string;
+}
+
+export async function insertPlatformAuditLog(
+  tx: PlatformTx,
+  input: InsertPlatformAuditLogInput,
+): Promise<PlatformAuditLogRow> {
+  const rows = await tx
+    .insert(platformAuditLogs)
+    .values({
+      id: input.id,
+      seq: input.seq,
+      actorId: input.actorId,
+      actorType: input.actorType,
+      action: input.action,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      timestamp: input.timestamp,
+      changedFields: input.changedFields,
+      previousValues: input.previousValues,
+      newValues: input.newValues,
+      requestId: input.requestId,
+      ip: input.ip,
+      userAgent: input.userAgent,
+      prevHash: input.prevHash,
+      hash: input.hash,
+    })
+    .returning();
+  return rows[0]!;
+}
+
+/** Every chain row, oldest first — NULL seq (pre-chain rows) sorts last. */
+export async function listPlatformAuditLogs(
+  db: PlatformDb,
+): Promise<PlatformAuditLogRow[]> {
+  return db.select().from(platformAuditLogs).orderBy(platformAuditLogs.seq);
+}
+
+/**
+ * Fixture seams (integration specs only — the updateEntitlement fixture
+ * convention). Product code never calls these: they exist so specs can
+ * ATTEMPT the mutations the append-only grant posture forbids — as
+ * app_runtime both throw insufficient-privilege (42501), which IS the
+ * assertion.
+ */
+export async function attemptPlatformAuditRowUpdate(
+  db: PlatformDb | PlatformTx,
+  id: string,
+  newValues: unknown,
+): Promise<void> {
+  await db
+    .update(platformAuditLogs)
+    .set({ newValues })
+    .where(eq(platformAuditLogs.id, id));
+}
+
+export async function attemptPlatformAuditRowDelete(
+  db: PlatformDb | PlatformTx,
+  id: string,
+): Promise<void> {
+  await db.delete(platformAuditLogs).where(eq(platformAuditLogs.id, id));
 }

@@ -18,6 +18,7 @@ import {
 import { EntitlementCheckService } from "../../shared/entitlement/entitlement-check.service.js";
 import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
 import { baselineSnapshot } from "../../shared/entitlement/snapshot.js";
+import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import {
   PLATFORM_EXECUTOR,
   platformExecutorProvider,
@@ -51,7 +52,11 @@ beforeAll(async () => {
   const { SharedModule } = await import("../../shared/shared.module.js");
   @Module({
     imports: [SharedModule],
-    providers: [platformExecutorProvider, EntitlementService],
+    providers: [
+      platformExecutorProvider,
+      PlatformAuditWriter,
+      EntitlementService,
+    ],
   })
   class TestEntitlementModule {}
   app = await NestFactory.createApplicationContext(TestEntitlementModule, {

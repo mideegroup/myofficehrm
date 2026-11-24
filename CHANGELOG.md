@@ -8,6 +8,58 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T7 hash-chained audit service** (2026-11-24) — the `03` §8
+  tamper-evidence model becomes code (`03` → v0.9: `seq` + the
+  append-only grant posture are now normative). `business.audit_logs`
+  lands via migration `0025` — PK `(tenant_id, id)`, `seq` with
+  `UNIQUE (tenant_id, seq)`, nullable `actor_id` (system events),
+  `actor_type` CHECK `user|apikey|system`, the jsonb triple
+  (`changed_fields`/`previous_values`/`new_values`), `request_id`,
+  `ip` inet, `user_agent`, `prev_hash`, `hash NOT NULL`, ENABLE+FORCE
+  RLS + the canonical tenant predicate; migration `0026` backfills
+  `seq` on `catalog.platform_audit_logs` (shipped T1 as shape-only).
+  **Grant posture decided:** `app_runtime` holds `SELECT, INSERT` on
+  both tables — never UPDATE/DELETE; row mutation is the vector the
+  chain exists to detect, so the runtime role cannot reach it. The
+  drift baseline's uniform-DML assumption gained the per-table
+  exception the T3 review foresaw: `grantExceptions` in
+  `policy-coverage.json`, loaded by `coverage.ts`, consumed by
+  `drift.ts`. **Chain mechanics:** SHA-256 over a canonical envelope
+  (`v:1`, `chain` binds a row to its table's chain, sorted-key
+  canonicalJson, ms-precision ISO timestamps, `host(ip::inet)`
+  normalization — reproducible byte-for-byte by an independent
+  verifier; spec'd in `canonical.ts` and `docs/architecture/audit.md`).
+  Scope: per-tenant for business, global for platform. Appends
+  serialize on `pg_advisory_xact_lock(hashtextextended(…))` keyed by
+  chain scope — transaction-scoped only (the T5 pool-leak reason is
+  on record); `UNIQUE (…, seq)` is the 23505 backstop if the lock is
+  skipped. The row commits in the SAME tx as the state change — the
+  audited unit-of-work lives in the repository, never a post-commit
+  emitter. **Redaction:** a reviewed denylist + suffix rules
+  (`*hash`/`*secret`/`*token`/`*password`/`*credential`/`*salt` +
+  credential-`*key` compounds — bare `*key` deliberately unmatched so
+  `roleKey`/`permissionKey` stay audit substance
+  + the `07` §4/`03` §9 encrypted-group columns) replace values at
+  any depth with `"[REDACTED]"` — never the value, never a hash of
+  the value (a digest oracle on a low-entropy field is still a leak);
+  the hash binds the post-redaction payload. **Writers wired:**
+  `shared/audit/AuditWriter` (invite-accept + completion, password
+  change/reset, email verify, MFA enroll/confirm, role/permission
+  mutations, tenant seed); `catalog/audit/PlatformAuditWriter`
+  (tenant.created/activated, entitlement.created/updated,
+  license.uploaded — spec `14` §6's operator surface); `requestId`
+  rides `RequestMeta` into rows. **Verification:** `pnpm -F
+  @myofficehrm/api run audit verify [--tenant <id>|--platform]`
+  recomputes every chain and reports the first divergence with row id
+  (JSON out, exit 1 on tamper; `run` required — `audit` is a pnpm
+  builtin). The honest bound is recorded: whole-tail rewrite
+  by a DB owner re-chains — tamper-EVIDENCE, not tamper-proof.
+  13 DB-gated tests prove concurrent appends land one contiguous
+  chain, rollback leaves no row, forged rows are flagged at exactly
+  their position (three divergence classes), app_runtime UPDATE/DELETE
+  fails 42501, sensitive keys never land, and a real platform write
+  chains; 19 unit tests pin the canonical contract (incl. the
+  unknown-`fooSecret` suffix proof).
 - **P1-T6 entitlement snapshot → `TenantSetting`** (2026-11-24) — the
   D4 mechanism becomes code, homed per the T5 precedent:
   `catalog/entitlement/` owns the resolver + SaaS source + admin routes

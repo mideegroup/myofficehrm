@@ -30,6 +30,7 @@ import {
 import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import type { Env } from "../../shared/config/env.schema.js";
 import { TenantSeedRepository } from "../../shared/provisioning/tenant-seed.repository.js";
+import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import { EntitlementService } from "../entitlement/entitlement.service.js";
 import { PLATFORM_EXECUTOR } from "../platform-executor.js";
 import {
@@ -196,6 +197,8 @@ export class ProvisioningService {
     @Inject(ConfigService) private readonly config: ConfigService<Env, true>,
     @Inject(EntitlementService)
     private readonly entitlement: EntitlementService,
+    @Inject(PlatformAuditWriter)
+    private readonly audit: PlatformAuditWriter,
   ) {}
 
   /** Setup-wizard discovery — whether provisioning is open + how to call. */
@@ -386,6 +389,23 @@ export class ProvisioningService {
       ...(input.region === undefined ? {} : { region: input.region }),
       ...(input.planCode === undefined ? {} : { planCode: input.planCode }),
     });
+    // A tenant's birth is THE platform-domain fact — hash-chained in
+    // the same commit that creates it (spec 14 §6: no silent operator
+    // access; a tenant that appears without an audit row is proof a
+    // write happened outside the audited path).
+    await this.audit.append(tx, {
+      action: "tenant.created",
+      actorType: "system",
+      entityType: "tenant",
+      entityId: id,
+      newValues: {
+        slug: input.slug,
+        name: input.name,
+        status: "provisioning",
+        ...(input.region === undefined ? {} : { region: input.region }),
+        ...(input.planCode === undefined ? {} : { planCode: input.planCode }),
+      },
+    });
     await ensureProvisioningLedger(tx, id);
     const row = await selectTenantForProvisioning(tx, id);
     if (row === undefined) {
@@ -567,11 +587,20 @@ export class ProvisioningService {
         // tenant's plan; features stay resolved-flags-empty) + the first
         // TenantSetting snapshot — the P1-T6 resolver fans the source by
         // topology into the business DB here (adr/0005).
-        await this.platform.run(async (db) => {
-          if ((await findEntitlementByTenant(db, tenant.id)) === undefined) {
-            await insertEntitlement(db, {
+        await this.platform.transaction(async (tx) => {
+          if ((await findEntitlementByTenant(tx, tenant.id)) === undefined) {
+            await insertEntitlement(tx, {
               tenantId: tenant.id,
               planCode: tenant.planCode,
+            });
+            // The entitlement row's birth is part of the same audited
+            // provisioning narrative (spec 14 §6).
+            await this.audit.append(tx, {
+              action: "entitlement.created",
+              actorType: "system",
+              entityType: "tenant",
+              entityId: tenant.id,
+              newValues: { planCode: tenant.planCode },
             });
           }
         });
@@ -617,6 +646,18 @@ export class ProvisioningService {
               );
             }
             // already active — the step's idempotent no-op.
+          } else {
+            // The status flip is a tenant-lifecycle fact — chained in
+            // the same commit it lands in.
+            await this.audit.append(tx, {
+              action: "tenant.activated",
+              actorType: "system",
+              entityType: "tenant",
+              entityId: tenant.id,
+              changedFields: ["status"],
+              previousValues: { status: "provisioning" },
+              newValues: { status: "active" },
+            });
           }
         });
         return;

@@ -21,6 +21,7 @@ import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type { TenantId } from "@myofficehrm/types";
 
 import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
+import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import { EntitlementService } from "../entitlement/entitlement.service.js";
 import {
   PLATFORM_EXECUTOR,
@@ -141,6 +142,7 @@ beforeAll(async () => {
     imports: [SharedModule],
     providers: [
       platformExecutorProvider,
+      PlatformAuditWriter,
       ProvisioningService,
       EntitlementService,
       { provide: WELCOME_MAILER, useClass: RecordingWelcomeMailer },

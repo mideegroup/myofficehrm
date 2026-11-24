@@ -3,6 +3,7 @@ import { Module } from "@nestjs/common";
 import { SharedModule } from "../shared/shared.module.js";
 import { TENANT_DIRECTORY } from "../shared/tenancy/tenant-directory.js";
 import { TenantResolver } from "../shared/tenancy/tenant-resolver.js";
+import { PlatformAuditWriter } from "./audit/platform-audit-writer.js";
 import { EntitlementController } from "./entitlement/entitlement.controller.js";
 import { EntitlementService } from "./entitlement/entitlement.service.js";
 import { platformExecutorProvider } from "./platform-executor.js";
@@ -45,7 +46,13 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
     SetupRateLimitService,
     { provide: WELCOME_MAILER, useClass: NoopWelcomeMailer },
     EntitlementService,
+    PlatformAuditWriter,
   ],
-  exports: [TenantResolver, ProvisioningService, EntitlementService],
+  exports: [
+    TenantResolver,
+    ProvisioningService,
+    EntitlementService,
+    PlatformAuditWriter,
+  ],
 })
 export class CatalogModule {}
