@@ -9,6 +9,9 @@ import { CsrfGuard } from "./auth/csrf.guard.js";
 import { validateEnv } from "./config/env.schema.js";
 import { RuntimePoolLifecycle } from "./db/runtime-pool-lifecycle.js";
 import { tenantExecutorProvider } from "./db/tenant-executor.js";
+import { EntitlementCheckService } from "./entitlement/entitlement-check.service.js";
+import { EntitlementRepository } from "./entitlement/entitlement.repository.js";
+import { licenseVerificationKeyProvider } from "./entitlement/license-token.js";
 import { CanonExceptionFilter } from "./errors/canon-exception.filter.js";
 import { HealthController } from "./health.controller.js";
 import { TenantSeedRepository } from "./provisioning/tenant-seed.repository.js";
@@ -30,7 +33,12 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
  * two global guards. Guard order is registration order: `CsrfGuard`
  * runs first (cookie-bound request check) and `AuthGuard` second —
  * fail-closed: every route requires a session unless `@Public()`.
- * Imports nothing from other src buckets (AGENTS.md).
+ * P1-T6 adds the entitlement half: `EntitlementRepository` (the
+ * `TenantSetting` seam — snapshot + stored license token through
+ * `withTenant()`), `EntitlementCheckService` (the request-time
+ * feature-check primitive domain buckets consume), and the license
+ * verification-key seam (adr/0005). Imports nothing from other src
+ * buckets (AGENTS.md).
  */
 @Module({
   imports: [
@@ -58,6 +66,9 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     TenantSeedRepository,
     AuthTokenService,
     AuthRepository,
+    EntitlementRepository,
+    EntitlementCheckService,
+    licenseVerificationKeyProvider,
   ],
   // TenantResolver is deliberately NOT provided/exported here: its
   // TENANT_DIRECTORY dependency is catalog/-provided, so CatalogModule
@@ -69,6 +80,9 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     TenantSeedRepository,
     AuthTokenService,
     AuthRepository,
+    EntitlementRepository,
+    EntitlementCheckService,
+    licenseVerificationKeyProvider.provide,
   ],
 })
 export class SharedModule {}

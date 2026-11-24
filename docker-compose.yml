@@ -105,6 +105,10 @@ services:
       AUTH_COOKIE_DOMAIN: ${AUTH_COOKIE_DOMAIN:-}
       AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-10}
       AUTH_RATE_LIMIT_WINDOW_SECONDS: ${AUTH_RATE_LIMIT_WINDOW_SECONDS:-60}
+      # Entitlement (P1-T6, adr/0005) — empty = the embedded vendor
+      # Ed25519 key verifies uploaded licenses; set only for vendor
+      # issuance tests or to pin a rotated key ahead of the release line.
+      ENTITLEMENT_LICENSE_PUBLIC_KEY: ${ENTITLEMENT_LICENSE_PUBLIC_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy

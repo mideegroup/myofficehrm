@@ -342,6 +342,30 @@ export const authenticationEvents = business.table(
   ],
 );
 
+/**
+ * spec 03 §8 TenantSetting — tenant-scoped key/value org settings; also
+ * holds the deployment's cached entitlement token + feature-flag
+ * snapshot (D4) — request-time entitlement checks read this, never
+ * catalog. `PRIMARY KEY (tenant_id, key)` — one row per setting key;
+ * unlike the (tenant_id, id) tables the natural key IS the setting
+ * name, so no surrogate id column exists.
+ */
+export const tenantSettings = business.table(
+  "tenant_settings",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    key: text("key").notNull(),
+    value: jsonb("value").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.key] })],
+);
+
 // spec 03 §3 models this as THE tenant-level policy — a singleton per
 // tenant (UNIQUE (tenant_id)); a second row would be ambiguous config.
 export const passwordPolicies = business.table(

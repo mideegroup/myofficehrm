@@ -30,6 +30,7 @@ import {
 import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import type { Env } from "../../shared/config/env.schema.js";
 import { TenantSeedRepository } from "../../shared/provisioning/tenant-seed.repository.js";
+import { EntitlementService } from "../entitlement/entitlement.service.js";
 import { PLATFORM_EXECUTOR } from "../platform-executor.js";
 import {
   provisioningConflict,
@@ -193,6 +194,8 @@ export class ProvisioningService {
     @Inject(TenantSeedRepository) private readonly seed: TenantSeedRepository,
     @Inject(WELCOME_MAILER) private readonly welcomeMailer: WelcomeMailer,
     @Inject(ConfigService) private readonly config: ConfigService<Env, true>,
+    @Inject(EntitlementService)
+    private readonly entitlement: EntitlementService,
   ) {}
 
   /** Setup-wizard discovery — whether provisioning is open + how to call. */
@@ -560,9 +563,10 @@ export class ProvisioningService {
         return;
       }
       case "entitlement": {
-        // The row the P1-T6 resolver will read — written verbatim from
-        // the tenant's plan; features stay empty (mapping is the
-        // resolver's job, not the provisioner's).
+        // The catalog row (the SaaS source — written verbatim from the
+        // tenant's plan; features stay resolved-flags-empty) + the first
+        // TenantSetting snapshot — the P1-T6 resolver fans the source by
+        // topology into the business DB here (adr/0005).
         await this.platform.run(async (db) => {
           if ((await findEntitlementByTenant(db, tenant.id)) === undefined) {
             await insertEntitlement(db, {
@@ -571,6 +575,7 @@ export class ProvisioningService {
             });
           }
         });
+        await this.entitlement.refreshSnapshot(tenant.id);
         return;
       }
       case "welcome": {

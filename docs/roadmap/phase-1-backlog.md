@@ -709,8 +709,118 @@ only (zero catalog reads on the hot path); self-hosted token upload
 verifies offline; snapshot refresh on entitlement change proven; ADR
 0005 accepted + indexed.
 
-**Evidence (on completion):** commit pointer + ADR-0005 link +
-snapshot-path test names.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-entitlement`;
+commit pointer + CI run link land at merge):**
+
+ADR link: `docs/adr/0005-entitlement-mechanism.md` (accepted — token
+format/claims/key management/grace/invalidation/upload gate);
+`adr/README` slot consumed, `00` §6 D4 indexed. Explainer:
+`docs/architecture/entitlement.md`.
+
+Snapshot-path test names —
+`apps/api/src/catalog/entitlement/entitlement.integration.spec.ts`
+(SaaS topology, DB-gated): `refreshSnapshot writes the snapshot the
+check path answers`; `a catalog Entitlement change propagates through
+updateCatalogEntitlement — mutation + refresh are one wired call`;
+`a raw catalog change followed by refreshSnapshot propagates — the
+explicit seam works below the wired surface`; `a tenant with no
+Entitlement row resolves the free baseline`;
+`EntitlementCheckService answers from a module graph with NO platform
+executor at all` (the zero-catalog-read proof — `spec 14 §4`).
+`apps/api/src/catalog/entitlement/entitlement.self-hosted.spec.ts`
+(fixed topology — own file: `TENANT_FIXED_ID` must precede the frozen
+`SharedModule` env, the first-run.spec pattern; spec-minted Ed25519
+pair via `LICENSE_VERIFICATION_KEY` override): `refresh with no stored
+token writes the community baseline`; `a correctly-signed license
+stores + snapshots + turns features on`; `a license bound to another
+tenant is refused — nothing is written`; `a forged token is rejected —
+signature gate, nothing written`; `a refresh re-verifies the stored
+token offline and renews the snapshot`. Provision-side assertion lives
+in `provisioning.integration.spec.ts` — `assertConvergedOnce` now
+verifies the `entitlement` step's first snapshot write.
+
+Unit suites — `shared/entitlement/snapshot.spec.ts` (17 tests: catalog/
+license mappings, missing-row baseline, grace-window status, the
+never-hard-fail check table, stored-jsonb round-trip) +
+`shared/entitlement/license-token.spec.ts` (11 tests: offline verify —
+correct sig + expired-but-verifiable + perpetual pass; different key,
+tampered payload, wrong issuer, tenant-mismatch, malformed, non-boolean
+features, not-yet-valid rejected). Green run:
+
+```
+Test Files  14 passed | 8 skipped (22)
+     Tests  125 passed | 63 skipped (188)   — skips are DB-gated specs w/o env
+```
+
+Structural decisions on record (adr/0005):
+- **Home**: `catalog/entitlement/` (resolver + SaaS source + admin
+  routes) + `shared/entitlement/` (`TenantSetting` seam through
+  `withTenant()`, `EntitlementCheckService`, the verifier) — the T5
+  executor-split precedent.
+- **`tenant_settings` shape**: PK `(tenant_id, key)` — per-key rows
+  match `03` §8 key/value semantics (→ v0.8); RLS+FORCE + SARGABLE
+  predicate + `app_runtime` grants per the `0021` canon.
+- **Upload gate**: `settings:write` (new seeded permission) — the
+  vendor signature is the authenticity barrier;
+  `PROVISIONING_SETUP_TOKEN` scopes provisioning's birth gate, not
+  admin ops. Scriptable path: `pnpm api entitlement upload --file …`.
+- **Invalidation**: explicit refresh (provision step, upload,
+  `POST /entitlement/refresh`, CLI) — no event bus, no lazy TTL on the
+  check path.
+- **Grace**: `graceDeadline = validUntil + 30d` stamped at resolve;
+  features on through it, soft-deny after, checks always boolean.
+- **Phone-home absent, not stubbed** — no client code exists.
+- **`features` vocabulary**: `module:<name>` / `cap:<name>`, resolved
+  upstream — plan→feature derivation is ops data resolved before the
+  token is minted; the app consumes resolved flags and has no plan
+  catalog (an in-app catalog would couple license semantics to release
+  lines and smuggle commercial data into the AGPL codebase).
+- **Seam list is the contract**: provision step, upload,
+  `POST /entitlement/refresh` + CLI, `updateCatalogEntitlement`
+  (mutation + refresh in one call — the SaaS surface future ops/
+  billing paths must use). At merge the only mutation call sites are
+  the provisioner's `entitlement` step and `uploadLicense` — both
+  refresh in the same call path; the raw `updateEntitlement`/
+  `insertEntitlement` queries are the service's tx-joining path,
+  specs, and tooling only (a direct product caller = review blocker).
+  A caller holding a `platform.transaction` that owns the change
+  (billing) MUST pass it — never wrap the call in a second tx
+  (rollback after the snapshot write is the irreducible cross-DB
+  straddle). Any new entitlement-mutating path must land on a wired
+  seam; "no lazy TTL" is a decision — determinism over staleness
+  latency (adr/0005).
+
+**Follow-ups recorded (tracked, with triggers):**
+
+- **Rotate the embedded vendor public key** —
+  `VENDOR_LICENSE_PUBLIC_KEY` in `shared/entitlement/license-token.ts`
+  is a P1-T6 placeholder (private half discarded). **Trigger: before
+  the first production license-token issuance / first paid customer** —
+  mint the real vendor keypair (vendor-side ops), rotate the constant
+  to its public half, and drop the placeholder from the distribution.
+  Until then the placeholder verifies only spec/vendor-test tokens by
+  construction.
+- **Plan bill-of-material** — the ops-side data that resolves
+  plan→features for both sources. Trigger: first plan needing
+  non-trivial feature differentiation (post-V1.5 boundary, `00` D2b).
+- **Batch check / snapshot memo** — `EntitlementCheckService.hasFeature`
+  pays one `withTenant` transaction per call; a consumer checking N
+  features pays N. Trigger: first real enforcement consumer — add
+  `hasFeatures(keys)` or a per-request snapshot memo then (the snapshot
+  read is the unit of work, not the key lookup).
+- **Seed-canon re-apply** — `pnpm api seed refresh --tenant <id>`
+  (`src/seed.ts`, compose `node dist/seed.js`) re-runs the idempotent
+  `ensure*` seed pass on an existing tenant — the upgrade path when a
+  later card adds `SEED_PERMISSIONS`/`SEED_ROLES`/policy rows (landed
+  here for `settings:write` on pre-T6 tenants: without it their
+  tenant-admin has no grant and the `/entitlement/*` surface is dead).
+  Re-run on an `active` admin is a no-op — no invite re-issues; pass
+  `--email`/`--display-name` only when the tenant has no seeded admin.
+  Reuse for every future seed-canon addition (the missing snapshot on
+  the same tenants converges via `pnpm api entitlement refresh`).
+- Enforcement consumers per `02` §6 (module registration, guards,
+  usage ceilings, push relay, mobile license) — land against
+  `EntitlementCheckService` as their cards arrive.
 
 **Non-goals:** metering/`UsageRecord` aggregation + billing (`14` §4 —
 Phase 7); premium package loading mechanics (D3/D17 — Phase 7); the

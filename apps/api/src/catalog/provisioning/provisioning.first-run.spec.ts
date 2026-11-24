@@ -20,6 +20,8 @@ import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type { TenantId } from "@myofficehrm/types";
 
+import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
+import { EntitlementService } from "../entitlement/entitlement.service.js";
 import {
   PLATFORM_EXECUTOR,
   platformExecutorProvider,
@@ -73,6 +75,7 @@ let platform: PlatformExecutor;
 let provisioner: ProvisioningService;
 let context: TenantContext;
 let repo: AuthRepository;
+let entitlementRepo: EntitlementRepository;
 
 const fixtureTenants: { tenantId: string; adminEmail: string }[] = [];
 
@@ -113,12 +116,14 @@ async function cleanupTenant(
         "employee:read",
         "compensation:read",
         "field:salary:read",
+        "settings:write",
       ]) {
         const perm = await repo.findPermissionByKey(key);
         if (perm !== undefined) await repo.deletePermission(perm.id);
       }
       await repo.deletePasswordPolicy();
       await repo.deleteAllEvents();
+      await entitlementRepo.deleteAllFor(tenantId);
     },
   );
   await platform.run((db) => deleteProvisioningFixtureRows(db, [tenantId]));
@@ -137,6 +142,7 @@ beforeAll(async () => {
     providers: [
       platformExecutorProvider,
       ProvisioningService,
+      EntitlementService,
       { provide: WELCOME_MAILER, useClass: RecordingWelcomeMailer },
     ],
   })
@@ -149,6 +155,7 @@ beforeAll(async () => {
   provisioner = app.get(ProvisioningService);
   context = app.get(TenantContext);
   repo = app.get(AuthRepository);
+  entitlementRepo = app.get(EntitlementRepository);
 
   // Virgin catalog required — the gate counts EVERY non-deleted tenant.
   // Files run serially, so sweeping all leftovers here is safe; business
