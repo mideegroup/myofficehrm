@@ -263,11 +263,11 @@ jobs:
       # registers binfmt so the arm64 leg is deterministic rather than
       # depending on what the runner image happens to ship
       - uses: docker/setup-qemu-action@v4
-        if: steps.img.outputs.img == "true"
+        if: steps.img.outputs.img == 'true'
       - uses: docker/setup-buildx-action@v4
-        if: steps.img.outputs.img == "true"
+        if: steps.img.outputs.img == 'true'
       - name: api image
-        if: steps.img.outputs.img == "true"
+        if: steps.img.outputs.img == 'true'
         run: >-
           docker buildx build
           --platform linux/amd64,linux/arm64
@@ -276,7 +276,7 @@ jobs:
           -t myofficehrm-api:ci
           .
       - name: web image
-        if: steps.img.outputs.img == "true"
+        if: steps.img.outputs.img == 'true'
         run: >-
           docker buildx build
           --platform linux/amd64,linux/arm64
@@ -285,7 +285,7 @@ jobs:
           -t myofficehrm-web:ci
           .
       - name: skipped
-        if: steps.img.outputs.img != "true"
+        if: steps.img.outputs.img != 'true'
         run: >-
           echo "no image-relevant changes (Dockerfile/.dockerignore/
           manifests/lockfile unchanged) — buildx steps skipped"
