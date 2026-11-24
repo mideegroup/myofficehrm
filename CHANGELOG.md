@@ -8,6 +8,30 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T8 `Money` wire/DB serialization — decided once** (2026-11-24) —
+  **D18 recorded** (`00` §6 → v0.5.3): the wire shape is
+  `{ "amountMinor": "<int-string>", "currencyCode": "<ISO-4217>" }` —
+  decimal-string integer minor units, lossless past 2^53 and
+  scale-blind (JPY=0 / BHD=3 / CLF=4 / MGA·MRU non-decimal all
+  serialize without the consumer knowing the exponent table); the DB
+  convention reconciles to `amountMinor bigint` + `currencyCode
+  char(3)` (`03` §10 → v1.0, CompensationRecord field renamed) — one
+  integer-minor-unit model end-to-end: domain `bigint` ↔ column ↔
+  wire. Canon home `13` §5 (→ v0.3) with the rejection rules;
+  shared-conventions pointer in `02` §8/§10 (→ v0.5).
+  `packages/contracts` ships its first real content: `MoneyDto` +
+  `serializeMoney`/`parseMoney`/`isMoneyDto` + `MoneyParseError` —
+  the parser is STRICT (JSON numbers, float/exponent strings,
+  non-integer minor units, empty/whitespace, non-alpha-3 codes all
+  rejected — malformed money is a 422-class input error, never a
+  truncated amount; no `Number()` anywhere in the wire path). Helper
+  home decided + lint-enforced: `contracts` imports the domain
+  `Money` from `@myofficehrm/types`, `types` never imports
+  `contracts` (`pkg-types` ↛ `@myofficehrm/contracts` + relative
+  escapes; boundary self-test 40 → 42). Real `test` + `test:contract`
+  scripts wired — the CI `contract` job's self-activation seam is
+  live. 55 tests: >2^53 exact, negatives, zero, every minor-unit
+  class, the full reject suite.
 - **P1-T7 hash-chained audit service** (2026-11-24) — the `03` §8
   tamper-evidence model becomes code (`03` → v0.9: `seq` + the
   append-only grant posture are now normative). `business.audit_logs`

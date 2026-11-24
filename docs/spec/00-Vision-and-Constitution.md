@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5.2
+version: 0.5.3
 owner: product owner
 last-updated: 2026-11-24
 -->
@@ -176,6 +176,7 @@ must resolve by deadline.
 | D15 | Doc governance | decided | status/version/owner headers; MUST/SHOULD language; README index + changelog | `README` |
 | D16 | Docs home | provisional | planning folder now → migrate to product repo `docs/` at creation | `10` |
 | D17 | Premium distribution | decided | premium modules ship as private packages (pluggable per D3) under commercial license terms | `12` |
+| D18 | `Money` serialization | decided | wire: `{ "amountMinor": "<int-string>", "currencyCode": "<ISO-4217>" }` — decimal-string integer minor units, scale-blind + lossless past 2^53 (`13` §5); DB: `amountMinor bigint` + `currencyCode` (`03` §10); one integer-minor-unit model end-to-end — domain `bigint`, column `bigint`, wire string; float/major-decimal wire forms rejected; `packages/contracts` owns `MoneyDto` + helpers, `types` never imports `contracts` | `02`,`03`,`13` |
 
 ### Superseded (kept so alternatives are never re-litigated blindly)
 

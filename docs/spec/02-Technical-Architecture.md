@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007
-last-updated: 2026-11-23
+last-updated: 2026-11-24
 -->
 
 ## 1. Architecture Principles
@@ -172,8 +172,9 @@ Phase-0 utilities, not per-module improvisation:
 - All timestamps `timestamptz`; business dates carry owner timezone
   (Location/LegalEntity.timezone — `03` §10). Attendance/leave/payroll are
   timezone-sensitive by nature.
-- Money: `amount` + `currencyCode` always together; rounding/conversion
-  rules per `15` §1.
+- Money: integer minor units + `currencyCode` always together —
+  `amountMinor`/`currencyCode` (columns `03` §10, wire `13` §5, `00`
+  §6 D18); rounding/conversion rules per `15` §1.
 - i18n service: translations, date/number/currency formatting, RTL-ready.
 
 ## 9. Caching
@@ -189,7 +190,10 @@ Phase-0 utilities, not per-module improvisation:
 Platform REST API (admin/config/reporting) and ESS/BFF contract (`13`) share
 canon: consistent error envelope · cursor pagination · idempotency keys on
 mutations · request IDs · rate-limit headers · server-side authorization on
-every protected operation · OpenAPI documentation.
+every protected operation · OpenAPI documentation. Shared primitive wire
+shapes are decided once (`00` §6 D18): `Money` serializes as
+`{ "amountMinor": "<int-string>", "currencyCode": "<ISO-4217>" }` —
+`13` §5 is the canonical definition, `packages/contracts` enforces it.
 
 ## 11. Frontend Structure
 

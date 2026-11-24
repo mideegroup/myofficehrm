@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.9
+version: 1.0
 owner: product owner
-depends-on: 00 (F6–F8, F12–F14), adr/0007 (placement + RLS conditions)
+depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-24
 -->
 
@@ -526,7 +526,7 @@ tenant_id
 employeeId
 effectiveFrom
 effectiveTo
-amount
+amountMinor
 currencyCode
 payFrequency            -- hourly | monthly | annual
 reason                  -- hire | review | promotion | correction
@@ -915,8 +915,14 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   Employment, CompensationRecord, LeavePolicy.
 - Soft delete (`deletedAt`) on: Employee, User, Department, Position,
   Location, EmployeeDocument — hard delete only via retention jobs (`07`).
-- Money: `amount` (numeric) + `currencyCode` (ISO-4217) always together;
-  multi-currency conversion is a payroll-domain concern (`15`).
+- Money: `amountMinor` (`bigint` — a count of ISO-4217 minor units) +
+  `currencyCode` (`char(3)`) always together; multi-currency conversion
+  is a payroll-domain concern (`15`). The domain `Money` ↔ column
+  mapping is fixed by `00` §6 D18 — one integer-minor-unit model
+  end-to-end (domain `bigint`, column `bigint`, wire decimal string
+  per `13` §5); the scale ambiguity a `numeric` major-unit column
+  would need per-currency (JPY=0, BHD=3, CLF=4, MGA/MRU non-decimal)
+  disappears into the minor-unit convention.
 - All timestamps `timestamptz`; all business dates carry the owning
   entity's timezone context (Location/LegalEntity.timezone).
 - Enums as lookup tables where tenant-extensible (LeaveType), DB enums or

@@ -90,6 +90,11 @@ apps/*/Dockerfile             production multi-stage images (api + web)
   module interface (versioned — breaking it is a major)
   *(lint: `myofficehrm-premium-*`/`@myofficehrm/premium-*` ban — the same
   policy also denies api→web)*
+- `packages/types` never imports `packages/contracts` — the `Money` wire
+  helpers live in `contracts` and convert to/from the domain type
+  (`00` §6 D18); domain primitives do not know the wire
+  *(lint: element matrix — `pkg-types` ↛ `@myofficehrm/contracts` +
+  `pkg-contracts` relative escapes)*
 - cross-domain reads go through contracts or events, never direct table access
   *(lint: element matrix — domain buckets cannot import each other; the
   "through contracts/events" semantics are review-only)*

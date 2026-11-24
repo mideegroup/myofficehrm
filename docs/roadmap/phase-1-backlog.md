@@ -998,8 +998,25 @@ enforced by the contracts types; round-trip through JSON preserves
 minor units exactly; spec bumps + the `00` §6 entry + changelog rows
 recorded; no divergent shape exists elsewhere.
 
-**Evidence (on completion):** commit pointer + canon section refs +
-the contracts export + round-trip tests.
+**Evidence (2026-11-24 — awaiting review on `feature/p1-money-wire`;
+commit pointer lands at merge):** **D18 recorded** (`00` §6 → v0.5.3):
+wire `{ "amountMinor": "<int-string>", "currencyCode": "<ISO-4217>" }`
+in `13` §5 (→ v0.3 — the single canon home, incl. the rejection rules);
+DB `amountMinor bigint` + `currencyCode char(3)` in `03` §10 (→ v1.0 —
+`amount (numeric)` reconciled to the integer-minor-unit model,
+CompensationRecord field renamed); `02` §8/§10 pointer (→ v0.5).
+Contracts export: `MoneyDto` + `serializeMoney`/`parseMoney`/
+`isMoneyDto` + `MoneyParseError` (`src/money.ts`, re-exported from
+index). Helper home recorded in the file docstring + AGENTS.md —
+`contracts` imports the domain `Money` from `@myofficehrm/types`;
+`types` never imports `contracts`, lint-enforced (new `pkg-types`
+policy + fixture pair; boundary self-test 40 → 42). Round-trip +
+reject suite green — `Tests 55 passed (55)`: >2^53 exact, negatives,
+zero, every minor-unit class (0/2/3/4 + MGA/MRU), the full
+malformed-input reject set; real `test` + `test:contract` scripts satisfy the CI
+`contract` job's grep-the-key self-activation. Sweep: the only
+`amount`/`currencyCode` serialization in the tree is this path (grep
+clean — no divergent shape).
 
 **Non-goals:** payroll money rules (`15` §1 — domain, not wire);
 currency conversion; per-endpoint retrofit (nothing consumes yet);
@@ -1124,11 +1141,28 @@ it operational. The inherited merge-gating verification lands here.
 - Merge gating: owner verifies `development` branch protection requires
   all `08` §8 lanes green (the review's 403) — recorded verified, or
   the exception noted.
+- orm-spike pipeline race (carried from P1-T8 review — pre-existing,
+  unrelated to the card): `build`/`typecheck` each embed
+  `prisma generate` into the shared `src/generated/` output with no
+  turbo ordering edge (`typecheck`'s `^build` dependsOn is a no-op —
+  the spike has no workspace deps), so a concurrent generate wipes the
+  tree mid-`tsc` read (ENOENT on `prismaNamespace.ts`, observed once).
+  Serialize via a shared `"@myofficehrm/orm-spike#spike:generate"` turbo
+  task (`outputs: ["src/generated/**"]`) that both task overrides
+  `dependsOn` — generate runs once, cached; caveat: `pnpm -F` outside
+  turbo then skips codegen (`spike:generate` is already the documented
+  explicit step, `src/generated` persists). Prove the race first:
+  repeated `--force` runs at default concurrency vs `--concurrency=1` —
+  if the flake survives serialization it is a different root cause
+  (cache, lock file), recorded instead. Runner is turbo everywhere —
+  no `ci.yml` change.
 
 **Acceptance:** pins implemented or the deferral recorded + dated; the
 drift audit runs on schedule with a surfaced report; each deferred
 `adr/0007` condition has an owner + acceptance phase on record; branch
-protection verified (or the gap documented).
+protection verified (or the gap documented); the orm-spike generate
+race serialized under the shared turbo task (or a different root cause
+recorded).
 
 **Evidence (on completion):** commit pointer + the pin diff + a
 drift-audit run + the ownership record + the branch-protection check.

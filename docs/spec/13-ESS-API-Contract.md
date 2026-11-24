@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
-depends-on: 00 (F5, F7, F13, D7, D8, D13), 03 (entities it exposes)
-last-updated: 2026-11-23
+depends-on: 00 (F5, F7, F13, D7, D8, D13, D18), 03 (entities it exposes)
+last-updated: 2026-11-24
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -112,6 +112,33 @@ Rules:
 - **Vendor extension namespacing**: implementation-specific fields under
   `x-<vendor>-*` so third-party backends can add data without polluting the
   contract.
+- **Primitives**: shared value shapes are decided once (`00` §6 D18) —
+  `Money` below; every money field on the contract uses exactly this
+  shape, never improvised per endpoint.
+
+**`Money` (D18)** — the one wire shape for monetary amounts:
+
+```json
+{ "amountMinor": "12345", "currencyCode": "USD" }
+```
+
+- `amountMinor` — the count of the currency's minor units as a decimal
+  integer **string**. Never a JSON number (domain `amountMinor` is
+  `bigint`; `JSON.parse` already rounds integers past 2^53 before any
+  consumer can see them), never a decimal-point or exponent form —
+  those are 422-class input errors, not amounts to truncate. Integer
+  minor units keep the shape scale-blind: JPY (0), BHD (3), CLF (4),
+  and the MGA/MRU non-decimal subunits all serialize without the
+  consumer knowing the ISO-4217 exponent table.
+- `currencyCode` — ISO-4217 alpha-3, uppercase.
+- Serialization is canonical (minimal digits; `-` only on real
+  negatives). Parsers MUST reject non-integer and non-string forms —
+  `"1.5"`, `"1e3"`, whitespace-padded, empty — rather than round or
+  truncate; a malformed money field fails validation loudly.
+- The pair is inseparable (`03` §10): `amountMinor` MUST NOT appear
+  without `currencyCode`.
+- `packages/contracts` ships `MoneyDto` + `serializeMoney`/`parseMoney` —
+  implementations import them, never redefine (`00` §6 D18).
 
 ## 6. Governance
 

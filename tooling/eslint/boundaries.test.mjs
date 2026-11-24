@@ -69,6 +69,7 @@ const POLICY = {
   catalogDbBusiness:
     /catalog\/ accesses the catalog DB via the platform executor only/,
   schemaSetSplit: /separate schema sets — packages\/db\//,
+  typesNoContracts: /packages\/types never imports contracts/,
   sharedDbCatalog: /db-catalog dependency lives in catalog\/ only/,
   spikes: /Phase-0 spikes are never imported by product code/,
   premium: /premium modules register via packages\/sdk only/,
@@ -192,6 +193,22 @@ test("pkg-db-catalog ↛ @myofficehrm/db-business (schema-set split)", () =>
 
 test("pkg-db-business ↛ @myofficehrm/db-catalog (schema-set split)", () =>
   expectViolation("packages/db/business/src/x.ts", POLICY.schemaSetSplit));
+
+test("pkg-types ↛ @myofficehrm/contracts (D18 — wire helpers live in contracts)", () =>
+  expectViolation(
+    "packages/types/src/contracts-import.ts",
+    POLICY.typesNoContracts,
+  ));
+
+test("pkg-types ↛ relative escape into packages/contracts (D18)", () =>
+  expectViolation(
+    "packages/types/src/contracts-escape.ts",
+    // Cross-package relative escapes may report the target as a "local"
+    // origin rather than its element type — pin the denied edge either way.
+    new RegExp(
+      `${POLICY.typesNoContracts.source}|no policy allowing dependencies from elements of type "pkg-types"`,
+    ),
+  ));
 
 test("shared ↛ @myofficehrm/db-catalog (platform executor lives in catalog/ only)", () =>
   expectViolation("apps/api/src/shared/dbcat.ts", POLICY.sharedDbCatalog));
