@@ -8,6 +8,47 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T3 — Screen-pattern substrate** (2026-11-25) — the
+  `myofficehrm-theme` `feature/portal-ui` shared screen layer ported
+  into `packages/ui` (awaiting review on `feature/p2-screen-patterns`,
+  uncommitted): `StatusPill` + the `statusTints`/`statusTone` registry
+  (`lib/status.ts` — the prototype's `--status-*` ramp does not exist
+  here; tones resolve to the canon roles — `success`/`warning`/`danger`
+  ride the `17` §4 enumerated status-tint fills on the global
+  `--success`/`--warning`/`--destructive` tokens, `info` →
+  `bg-accent-10 text-accent`, `neutral` → `bg-muted
+  text-muted-foreground`), `EmptyState`, `SortableHead` (aria-sort on
+  the `th`), `Pagination` (incl. loading skeleton variant),
+  `TableSkeleton`, `Sheet` (Radix Dialog side panel — the prototype's
+  `animate-drawer-in` keyframe ported as the Tailwind `starting:`
+  variant, no bespoke CSS), `ConfirmDialog`, `UnsavedChangesDialog`,
+  `NotificationList` (mock `DEMO_NOTIFICATIONS` dropped → honest
+  `EmptyState`; the router `Link` footer became a `footer` slot — no
+  router import in the package), `PageIntro`, `Stepper`
+  (`aria-current="step"`), `DatePicker` (Popover + in-package
+  month-grid calendar, Monday-first, en-AU), `FileUpload` (dropzone +
+  file list; oversize rejects through `sonner` — `<Toaster/>` now
+  mounts at the app root), `SettingsCard` (the demo `settingsMeta`
+  registry → controlled `options`/`values`; reset `ConfirmDialog`
+  stays built-in). `lib/tints.ts` `decorativeTints`/`avatarTintCycle`
+  resolve to token classes only — the prototype's raw palette hues
+  are not portable (`17` §2); `chartSwatches` is deliberately NOT
+  ported (inline hex fills — `17` §7 `colourMap` is the canon for
+  non-CSS surfaces). `navigationGuard` splits pure/registry
+  (`apps/web/src/lib/navigation-guard.ts`) vs react-router bindings
+  (`use-guarded-navigate`, `use-unsaved-changes-guard`), consultative
+  per prototype semantics — `useBlocker` would trap the
+  session-death `/login` redirect; consult points wired: ⌘K palette
+  `run()`, sidebar `NavLink`s, the module rail + mobile section
+  select. Real mounts: the header bell → `NotificationList`'s honest
+  empty feed; the dashboard → `PageIntro` header, a session-gated
+  nav-model table driving sort/pager/skeleton/empty branches, `Sheet`
+  hosting `FileUpload`, `SettingsCard` on the one real client
+  preference (`localStorage["mode"]` — the `ModeToggle` mechanism),
+  and the dirty-field guard check. One story set per pattern (14
+  `UI/<Name>` stories, `autodocs`). e2e
+  `screen-patterns.spec.ts` asserts every pattern in place —
+  15/15 lane green with all pre-existing specs unmodified.
 - **P2-T2 — Auth surface reskin** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` auth pages ported onto the live P1-T9 flow
   (awaiting review on `feature/p2-auth-reskin`, uncommitted):

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 
 import type { AppNavGroup } from "../../config/nav";
+import { guardedLeave } from "../../lib/navigation-guard";
 
 interface Command {
   label: string;
@@ -19,10 +20,11 @@ interface Command {
  * Items without a `to` are unshipped modules — not commands.
  *
  * Opens on ⌘K / Ctrl-K and on the `moh:command-palette` window event
- * the header search affordance dispatches (one open path). The
- * prototype's `guardedLeave` hook is dropped — nothing in the app
- * registers navigation guards yet; a no-op guard port would be dead
- * code. Arrow keys + Enter navigate; Radix Dialog owns focus/Escape.
+ * the header search affordance dispatches (one open path). Commands
+ * run through `guardedLeave` (P2-T3): a dirty screen's unsaved-changes
+ * dialog intercepts the leave instead of the palette silently
+ * discarding state. Arrow keys + Enter navigate; Radix Dialog owns
+ * focus/Escape.
  */
 export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
   const [open, setOpen] = useState(false);
@@ -53,8 +55,13 @@ export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
   const run = useCallback(
     (cmd: Command | undefined) => {
       if (cmd === undefined) return;
-      setOpen(false);
-      navigate(cmd.to);
+      // Route-level navigation consults the screen's dirty guard —
+      // a registered leave-guard defers the nav to the screen's own
+      // unsaved-changes dialog (palette stays open behind it).
+      guardedLeave(() => {
+        setOpen(false);
+        navigate(cmd.to);
+      });
     },
     [navigate],
   );

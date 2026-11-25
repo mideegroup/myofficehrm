@@ -1,9 +1,9 @@
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuTrigger,
+  NotificationList,
 } from "@myofficehrm/ui";
 import { Bell, ChevronRight, Menu, Search } from "lucide-react";
 import { useLocation } from "react-router";
@@ -99,12 +99,9 @@ export function AppHeader({
             <DropdownMenuLabel className="text-sm font-semibold text-foreground">
               Notifications
             </DropdownMenuLabel>
-            <DropdownMenuItem
-              disabled
-              className="justify-center text-xs text-muted-foreground"
-            >
-              No notifications yet.
-            </DropdownMenuItem>
+            {/* No notifications feed exists yet — the ported list
+                renders its honest EmptyState, never mock rows. */}
+            <NotificationList notifications={[]} />
           </DropdownMenuContent>
         </DropdownMenu>
 

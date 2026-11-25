@@ -1,0 +1,212 @@
+import { expect, test } from "@playwright/test";
+
+import { login } from "../src/api.js";
+import { TENANTS } from "../src/e2e-env.js";
+
+/**
+ * `08` §6 screen-pattern substrate (P2-T3) — every ported pattern
+ * asserted in a REAL mount on the live shell (a gallery nobody mounts
+ * is dead code). The mounts this card owns:
+ *
+ * - `PageIntro` — the dashboard's own header;
+ * - `NotificationList` + `EmptyState` — the header bell's honest empty
+ *   feed (no feed exists yet — mock rows would be fake data);
+ * - `StatusPill` + the status map, `Stepper`, `DatePicker` — the
+ *   dashboard's pattern-check section (the substrate surface P0-T5
+ *   established for exactly this purpose);
+ * - `SortableHead` + `TableSkeleton` + `Pagination` + in-table
+ *   `EmptyState` — the session-gated nav-model table: real session
+ *   reads give the skeleton a genuine window (the spec gates
+ *   `/api/tenancy/context` deterministically — a held request, never
+ *   a sleep);
+ * - `Sheet` — the side-panel check, hosting the `FileUpload` selection
+ *   check (upload destinations are P2-T7's FileObject pipeline — the
+ *   only recorded pattern deferral, named on the mount itself);
+ * - `SettingsCard` + `ConfirmDialog` — the Preferences card drives the
+ *   one real client preference (dark mode, localStorage["mode"]);
+ * - `navigationGuard` + `UnsavedChangesDialog` — the guard-check field
+ *   arms the registered guard; the ⌘K palette's command run consults
+ *   it, so the dialog must intercept the leave both ways (discard AND
+ *   keep-editing).
+ */
+const alpha = TENANTS.alpha;
+
+test("the ported screen patterns mount in place on the real shell", async ({
+  browser,
+}) => {
+  const session = await login(alpha, alpha.adminEmail, alpha.adminPassword);
+  const context = await browser.newContext({
+    storageState: await session.request.storageState(),
+  });
+  await session.request.dispose();
+  const page = await context.newPage();
+  await page.goto(`${alpha.origin}/`);
+
+  // ── PageIntro — the page's own header (h1, distinct from the
+  //    breadcrumb's "Dashboard" text). ─────────────────────────────
+  await expect(
+    page.getByRole("heading", { name: "Dashboard", level: 1 }),
+  ).toBeVisible();
+
+  // ── NotificationList + EmptyState — the bell's honest empty feed. ──
+  await page.getByRole("button", { name: "Notifications" }).click();
+  await expect(page.getByText("No notifications yet")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // ── StatusPill — the canonical map renders through the tone
+  //    registry (these labels exist nowhere else on the page). ──────
+  for (const status of ["On leave", "Probation", "Rejected", "Disabled"]) {
+    await expect(page.getByText(status, { exact: true })).toBeVisible();
+  }
+
+  // ── Stepper — steps render with the current-step affordance. ─────
+  await expect(page.getByText("Details", { exact: true })).toBeVisible();
+  await expect(page.getByText("Review", { exact: true })).toBeVisible();
+  const currentStep = page.locator("[aria-current='step']");
+  await expect(currentStep).toBeVisible();
+  await expect(currentStep).toHaveText("2");
+
+  // ── Nav-model table — real session data, real sort + pager. ──────
+  const table = page.getByTestId("nav-pattern-table");
+  await expect(table.getByText("Dashboard", { exact: true })).toBeVisible();
+  await expect(table.getByText("Showing 1–5 of 10 nav items")).toBeVisible();
+  // SortableHead — aria-sort tracks the active column both directions.
+  const sectionHead = table.getByRole("button", { name: "Section" });
+  await sectionHead.click();
+  await expect(table.locator("th[aria-sort='ascending']")).toContainText(
+    "Section",
+  );
+  await sectionHead.click();
+  await expect(table.locator("th[aria-sort='descending']")).toContainText(
+    "Section",
+  );
+  // Pagination — page 2 renders the rest; the filter's empty branch is
+  // the in-table EmptyState.
+  await table.getByRole("button", { name: "Next page" }).click();
+  await expect(table.getByText("Showing 6–10 of 10 nav items")).toBeVisible();
+  await table.getByLabel("Filter nav rows").fill("zzz-no-match");
+  await expect(table.getByText("No items match")).toBeVisible();
+  await table.getByLabel("Filter nav rows").fill("");
+
+  // ── DatePicker — pick a day; the trigger's label becomes the date.
+  //    The accessible name changes on select ("Pick a date" →
+  //    "15 Mar 2026"), so the locator is a name regex covering both. ──
+  const dateField = page.getByRole("button", {
+    name: /Pick a date|\d{1,2} \w{3} \d{4}/,
+  });
+  await dateField.click();
+  await page.getByRole("button", { name: "15", exact: true }).first().click();
+  await expect(dateField).toContainText("15");
+
+  // ── Sheet + FileUpload — the panel slides open; file selection is
+  //    the component's real contract (upload = P2-T7). ─────────────
+  await page.getByRole("button", { name: "Open panel" }).click();
+  const panel = page.getByRole("dialog", { name: "PANEL" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText("Drag files here, or browse")).toBeVisible();
+  const fileInput = page.locator("input[type='file']");
+  await fileInput.setInputFiles({
+    name: "report.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("pdf-bytes"),
+  });
+  await expect(panel.getByText("report.pdf")).toBeVisible();
+  // Oversize rejects through the toast surface (Toaster is mounted at
+  // the app root — the feedback taxonomy works end-to-end).
+  await fileInput.setInputFiles({
+    name: "oversize.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.alloc(6 * 1024 * 1024),
+  });
+  await expect(page.getByText("oversize.pdf is too large")).toBeVisible();
+  await panel.getByRole("button", { name: "Remove report.pdf" }).click();
+  await expect(panel.getByText("report.pdf")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+
+  // ── SettingsCard + ConfirmDialog — a REAL client preference: the
+  //    toggle stages, Save applies `.dark`, Reset confirms through the
+  //    canonical dialog and restores light. ─────────────────────────
+  const darkSwitch = page.getByRole("switch", { name: /Dark mode/ });
+  await darkSwitch.click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("Changes saved")).toBeVisible();
+  await expect(page.locator("html")).toHaveClass(/dark/);
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  const resetDialog = page.getByRole("dialog", {
+    name: "Reset preferences?",
+  });
+  await expect(resetDialog).toBeVisible();
+  await resetDialog.getByRole("button", { name: "Reset" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+
+  // ── navigationGuard + UnsavedChangesDialog — a dirty field arms the
+  //    registered guard; the palette's command run consults it. The
+  //    palette stays open BEHIND the guard dialog (the deferred nav
+  //    never ran), so the second leave attempt clicks the still-open
+  //    palette directly. ────────────────────────────────────────────
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  const guardDialog = page.getByRole("dialog", {
+    name: "You have unsaved changes",
+  });
+  const guardNote = page.getByLabel("Guard check note");
+  await guardNote.fill("unsaved draft");
+
+  await page.keyboard.press("Control+k");
+  await expect(palette).toBeVisible();
+  await palette.getByRole("option", { name: /Dashboard/ }).click();
+  await expect(guardDialog).toBeVisible();
+  await guardDialog.getByRole("button", { name: "Keep editing" }).click();
+  await expect(guardDialog).toHaveCount(0);
+  // The palette remained open — the second consult re-fires the guard;
+  // Discard runs the deferred leave and both dialogs close.
+  await palette.getByRole("option", { name: /Dashboard/ }).click();
+  await expect(guardDialog).toBeVisible();
+  await guardDialog.getByRole("button", { name: "Discard" }).click();
+  await expect(guardDialog).toHaveCount(0);
+  await expect(palette).toHaveCount(0);
+
+  // A clean surface consults straight through — no dialog.
+  await guardNote.fill("");
+  await page.keyboard.press("Control+k");
+  await expect(palette).toBeVisible();
+  await palette.getByRole("option", { name: /Dashboard/ }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await context.close();
+});
+
+test("the nav table's skeleton holds while its session read is in flight", async ({
+  browser,
+}) => {
+  const session = await login(alpha, alpha.adminEmail, alpha.adminPassword);
+  const context = await browser.newContext({
+    storageState: await session.request.storageState(),
+  });
+  await session.request.dispose();
+  const page = await context.newPage();
+
+  // Hold /api/tenancy/context until the spec releases it — the table's
+  // TableSkeleton must cover the window; rows appear on release. A held
+  // REQUEST, not a sleep — deterministic in both directions.
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/tenancy/context", async (route) => {
+    await gate;
+    await route.continue();
+  });
+
+  await page.goto(`${alpha.origin}/`);
+  const table = page.getByTestId("nav-pattern-table");
+  await expect(table.locator(".animate-pulse").first()).toBeVisible();
+  // The loading pager shows its skeleton variant too — no "Showing" yet.
+  await expect(table.getByText("Showing")).toHaveCount(0);
+
+  release();
+  await expect(table.getByText("Showing 1–5 of 10 nav items")).toBeVisible();
+  await expect(table.locator(".animate-pulse")).toHaveCount(0);
+
+  await context.close();
+});
