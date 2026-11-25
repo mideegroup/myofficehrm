@@ -1437,7 +1437,41 @@ the index row flipped to written.
 **Acceptance:** doc accurate against the shipped code;
 `architecture/README` synced; links resolve.
 
-**Evidence (on completion):** commit pointer.
+**Evidence (2026-11-25 — awaiting review on
+`feature/p1-tenancy-explainer`; commit pointer lands at merge):**
+`docs/architecture/multi-tenancy.md` → v0.3 — an extension, not a
+rewrite. New **§10** tours provisioning on the executor split:
+`catalog/provisioning/` orchestrates on `PLATFORM_EXECUTOR`,
+`shared/provisioning/TenantSeedRepository` is the only `withTenant()`
+crossing; `/setup/*` is resolution-exempt (`app.module` exclusion
+verified); the `decideSetupAccess` gate (first-run vs
+`PROVISIONING_SETUP_TOKEN` operator mode — the window shuts at tenant
+*birth*); the `pg_advisory_xact_lock` birth invariant
+(`acquireProvisioningLock`); `UNIQUE (tenant_id, step)` claims,
+30 s stale reclaim, same-slug `23505` → `selectTenantForProvisioning`
+winner resolution; `TENANT_FIXED_ID` pins `tenants.id` at insert, and
+the self-host pin lands post-provisioning (`.env.example` + compose
+comment). New **§11** records both audit writers —
+`PlatformAuditWriter` (global chain inside `platform.transaction()`)
+vs `AuditWriter` (per-tenant chain inside the caller's `withTenant()`
+tx — ordering inherits the tx scope); normative rules cited to `03`
+§8/`07` §7, mechanics deferred to `docs/architecture/audit.md`. A **§4
+note** lands the P1-T6 `TenantSetting` read path —
+`EntitlementCheckService` → `getTenantSetting` under `withTenant()`,
+zero catalog read structural (no `PLATFORM_EXECUTOR` edge exists).
+**§2** documents the P1-T11 `""` = unset normalization:
+`TENANT_FIXED_ID=""` reads absent at boot (`validateEnv`), precedence
+falls through. **§8** refreshed — the P1-T3 production-pool isolation
+suite + the P1-T10 e2e wire evidence: `e2e-alpha` on `127.0.0.1`,
+`e2e-beta` on the `e2e-beta.test` host map through the nginx `Host`
+pass-through; `deny.spec.ts` asserts alpha-Bearer-under-beta → 401
+`UNAUTHENTICATED`, beta-credential-under-alpha → 401
+`INVALID_CREDENTIALS`, role-less member → 403 `PERMISSION_DENIED`.
+Header `landed:` records P1-T4…T7 + T10 + T11. Every referenced path,
+function, and env var grep-verified against the tree;
+`docs/architecture/README.md` row flipped to the completed scope;
+`CHANGELOG.md` + `docs/README.md` rows landed. Docs-only diff —
+`format:check` green.
 
 **Non-goals:** normative content (the specs own it); ahead-of-code
 speculation; `permissions.md`/`data-model.md` (the Phase-2 rows).
