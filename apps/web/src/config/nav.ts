@@ -207,14 +207,16 @@ export const pageTitles: Record<string, string> = {
   "/employees": "Employee Directory",
 };
 
-/** Resolve a breadcrumb title for any registered route — top-level
- *  items first, then module children (sub-pages), else the app root
- *  title. */
-export function pageTitleFor(pathname: string): string {
-  if (pageTitles[pathname] !== undefined) return pageTitles[pathname];
-  for (const group of appNavGroups) {
+/** Resolve a breadcrumb title against the SESSION-filtered nav — a
+ *  gated-out member never gets a title for a route they can't reach
+ *  (a forward-registered `/employees` must not title the NotFound
+ *  surface). `pageTitles` overrides apply once the route proves
+ *  reachable in the session's groups; unlisted paths fall back to the
+ *  app root title. */
+export function pageTitleFor(pathname: string, session: NavSession): string {
+  for (const group of visibleNavGroups(session)) {
     for (const item of group.items) {
-      if (item.to === pathname) return item.label;
+      if (item.to === pathname) return pageTitles[pathname] ?? item.label;
       for (const child of item.children ?? []) {
         if (child.to === pathname) return child.label;
       }

@@ -28,6 +28,11 @@
       "dependsOn": ["^build"],
       "outputs": []
     },
+    "@myofficehrm/web#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "../../.env"],
+      "outputs": ["dist/**"]
+    },
     "lint": {
       "outputs": []
     },

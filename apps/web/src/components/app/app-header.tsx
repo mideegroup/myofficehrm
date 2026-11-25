@@ -45,7 +45,7 @@ export function AppHeader({
   onToggleMenu: () => void;
 }) {
   const { pathname } = useLocation();
-  const title = pageTitleFor(pathname);
+  const title = pageTitleFor(pathname, session.nav);
   const tenantLabel = session.tenant?.name ?? session.tenant?.slug;
 
   return (

@@ -1,5 +1,5 @@
 import { EnvBanner } from "@myofficehrm/ui";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Outlet } from "react-router";
 
 import { AppHeader } from "../components/app/app-header";
@@ -28,17 +28,30 @@ export function AppShell() {
   const session = useShellSession();
   const groups = visibleNavGroups(session.nav);
 
-  const [collapsed, setCollapsed] = useState(
-    () => window.localStorage.getItem(COLLAPSED_KEY) === "1",
-  );
+  // Web Storage is optional — a browser policy can deny it while
+  // session cookies still pass, and an unguarded read/write would
+  // crash the shell. The read is guarded (default expanded); the
+  // write rides a guarded effect so the state updater stays pure.
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return window.localStorage.getItem(COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [mobileOpen, setMobileOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
+    } catch {
+      /* storage unavailable — the preference lives in memory */
+    }
+  }, [collapsed]);
+
   const toggleCollapsed = useCallback(() => {
-    setCollapsed((v) => {
-      window.localStorage.setItem(COLLAPSED_KEY, v ? "0" : "1");
-      return !v;
-    });
+    setCollapsed((v) => !v);
   }, []);
 
   const closeMobile = useCallback(() => setMobileOpen(false), []);

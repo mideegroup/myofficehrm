@@ -104,7 +104,6 @@ export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent
         className="top-[18%] -translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl"
-        onKeyDown={onListKey}
         aria-label="Command palette"
       >
         <DialogTitle className="sr-only">Command palette</DialogTitle>
@@ -112,6 +111,7 @@ export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
           <Search size={16} className="shrink-0 text-muted-foreground" />
           <input
             autoFocus
+            onKeyDown={onListKey}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Jump to a page…"

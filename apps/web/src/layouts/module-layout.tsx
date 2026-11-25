@@ -55,27 +55,48 @@ export function ModuleLayout({
                   {section.name}
                 </small>
               )}
-              {section.items.map((item) => (
-                <NavLink
-                  key={item.label}
-                  to={item.to as string}
-                  className={({ isActive }) =>
-                    cn(
-                      "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors",
-                      isActive
-                        ? "bg-accent-10 font-semibold text-accent"
-                        : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                    )
-                  }
-                >
-                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                  {item.badge == null ? null : (
-                    <b className="grid size-[18px] place-items-center rounded-md bg-muted text-[9px] font-bold text-accent">
-                      {item.badge}
-                    </b>
-                  )}
-                </NavLink>
-              ))}
+              {section.items.map((item) =>
+                // A `to`-less child is an unshipped sub-page — the same
+                // disabled affordance the sidebar renders, never a link.
+                item.to === undefined ? (
+                  <span
+                    key={item.label}
+                    aria-disabled="true"
+                    className="flex h-9 cursor-default items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium text-muted-foreground opacity-50"
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {item.label}
+                    </span>
+                    {item.badge == null ? null : (
+                      <b className="grid size-[18px] place-items-center rounded-md bg-muted text-[9px] font-bold text-accent">
+                        {item.badge}
+                      </b>
+                    )}
+                  </span>
+                ) : (
+                  <NavLink
+                    key={item.label}
+                    to={item.to}
+                    className={({ isActive }) =>
+                      cn(
+                        "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors",
+                        isActive
+                          ? "bg-accent-10 font-semibold text-accent"
+                          : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                      )
+                    }
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {item.label}
+                    </span>
+                    {item.badge == null ? null : (
+                      <b className="grid size-[18px] place-items-center rounded-md bg-muted text-[9px] font-bold text-accent">
+                        {item.badge}
+                      </b>
+                    )}
+                  </NavLink>
+                ),
+              )}
             </div>
           ))}
         </nav>
@@ -90,7 +111,11 @@ export function ModuleLayout({
             className="h-10 w-full rounded-lg border border-input bg-card px-3 text-sm text-foreground"
           >
             {items.map((item) => (
-              <option key={item.label} value={item.to}>
+              <option
+                key={item.label}
+                value={item.to}
+                disabled={item.to === undefined}
+              >
                 {item.section ? `${item.section} — ` : ""}
                 {item.label}
               </option>

@@ -114,6 +114,11 @@ test("the role-less member: permission-gated nav items are absent, not styled aw
     name: "Application navigation",
   });
   await expect(nav).toBeVisible();
+  // Hydration anchor — the identity/tenant/permission reads resolve in
+  // one batch, so the org name proving on screen means the member
+  // session loaded; without this wait the zero-count checks could pass
+  // against the initial EMPTY permission set and never test the member.
+  await expect(page.getByTestId("tenant-name")).toHaveText(alpha.name);
   // Ungated surfaces stay (a member still lands on the workspace) —
   // the gated entries are ABSENT from the DOM entirely.
   await expect(nav.getByText("Dashboard", { exact: true })).toBeVisible();
@@ -151,10 +156,10 @@ test("sign out through the user menu returns to /login", async ({
   await page.goto(`${alpha.origin}/`);
 
   await page.getByRole("button", { name: "User menu" }).click();
-  // Identity block — the real `me` + the resolved tenant slug line.
+  // Identity block — the real `me` + the resolved tenant name line.
   await expect(page.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
   await expect(page.getByText(alpha.adminEmail)).toBeVisible();
-  await expect(page.getByText(`Workspace: ${alpha.slug}`)).toBeVisible();
+  await expect(page.getByText(`Workspace: ${alpha.name}`)).toBeVisible();
 
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await page.waitForURL("**/login");

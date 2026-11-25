@@ -19,7 +19,11 @@ export function EnvBanner({
     <div
       role="status"
       className={cn(
-        "flex h-8 flex-none items-center justify-center gap-2 border-b border-warning/40 bg-warning/10 px-4 text-xs font-medium text-warning",
+        // warning-foreground is the vetted on-warning pair — `text-warning`
+        // on the /10 tint fails the 4.5:1 small-text bar in light mode
+        // (3.32:1); dark mode needs the light warning glyph on the dark
+        // tint, so the pair flips per mode.
+        "flex h-8 flex-none items-center justify-center gap-2 border-b border-warning/40 bg-warning/10 px-4 text-xs font-medium text-warning-foreground dark:text-warning",
         className,
       )}
       {...props}

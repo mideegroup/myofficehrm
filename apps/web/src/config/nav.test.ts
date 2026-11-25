@@ -84,8 +84,17 @@ describe("visibleNavGroups", () => {
 });
 
 describe("pageTitleFor", () => {
-  it("resolves page titles from routes and nav labels", () => {
-    expect(pageTitleFor("/")).toBe("Dashboard");
-    expect(pageTitleFor("/unregistered")).toBe("Dashboard");
+  it("resolves page titles from the session-reachable nav", () => {
+    expect(pageTitleFor("/", member)).toBe("Dashboard");
+    expect(pageTitleFor("/", admin)).toBe("Dashboard");
+    expect(pageTitleFor("/unregistered", admin)).toBe("Dashboard");
+  });
+
+  it("never titles a route outside the session-filtered nav", () => {
+    // `/employees` is forward-registered in `pageTitles` but its nav
+    // item has no `to` yet — unreachable, so no override leaks (and a
+    // gated-out member is equally title-less once it ships).
+    expect(pageTitleFor("/employees", member)).toBe("Dashboard");
+    expect(pageTitleFor("/employees", admin)).toBe("Dashboard");
   });
 });

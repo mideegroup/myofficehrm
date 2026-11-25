@@ -117,7 +117,9 @@ export function AppSidebar({
       className={cn(
         "fixed inset-y-0 left-0 z-30 flex h-screen flex-none flex-col border-r border-border bg-card transition-all duration-200 lg:sticky lg:translate-x-0",
         collapsed ? "w-[72px]" : "w-[248px]",
-        mobileOpen ? "max-lg:translate-x-0" : "max-lg:-translate-x-full",
+        mobileOpen
+          ? "max-lg:translate-x-0"
+          : "max-lg:invisible max-lg:-translate-x-full",
       )}
     >
       <div
