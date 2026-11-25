@@ -19,6 +19,7 @@ import { ApiError, CLIENT_ERROR_CODES } from "../../services/api";
 import { usePinLight } from "../../theme/use-pin-light";
 import { useAuth } from "./auth-context";
 import { BrandPanel } from "./brand-panel";
+import { mfaSecondsLeft } from "./mfa-countdown";
 
 /**
  * Sign-in surface (P1-T9, reskinned in P2-T2 — the `feature/portal-ui`
@@ -90,7 +91,7 @@ export function LoginPage() {
   useEffect(() => {
     if (challenge === null) return;
     const tick = () => {
-      const left = Math.ceil((challengeExpiresAt - Date.now()) / 1000);
+      const left = mfaSecondsLeft(challengeExpiresAt);
       if (left <= 0) {
         resetToCredentials(SESSION_EXPIRED_MESSAGE);
         return;

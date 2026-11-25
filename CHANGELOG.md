@@ -62,7 +62,12 @@ versioning follows SemVer once tagged releases begin.
   binding (delivery provider = separate provisioning seam, shared
   with invite/welcome), and the `PASSWORD_POLICY_VIOLATION`
   envelope carries bare rule ids (no params — the min-length count
-  can't be named client-side).
+  can't be named client-side). Second-round findings: the opaque
+  gradient's `accent-50` center dropped `accent-30` microcopy to
+  3.53:1 — bloom center now `accent-70` (≥5.6:1 everywhere); the
+  countdown deadline math is extracted to `mfa-countdown.ts` and
+  unit-tested (ceil, at-deadline, suspended-resume — the reset it
+  triggers is the `mfa.spec.ts`-covered shared path).
 
 - **P2-T1 — App shell + chrome** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` shell ported onto the real session: `AppSidebar`/

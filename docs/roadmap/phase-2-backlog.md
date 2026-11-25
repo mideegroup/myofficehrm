@@ -314,7 +314,9 @@ reskin; forgot-password + error pages live; no transport diff.
   went opaque too); `required` on every required input. No-change
   replies recorded on the PR: `NoopAuthMailer` binding (P1-T4 port —
   delivery is a separate seam), `violations` bare-ids (no params to
-  name the count).
+  name the count). Second round: bloom center `accent-50`→`accent-70`
+  (3.53:1 → ≥5.6:1 for the `accent-30` microcopy); countdown math →
+  `mfa-countdown.ts` + unit tests.
 
 **Non-goals:** auth flow logic; `adr/0006` mechanics; signup/registration
 (provisioning-side surface).
