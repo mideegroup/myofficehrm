@@ -1,0 +1,596 @@
+# Phase-2 Backlog — Employee Core
+
+<!--
+status: normative
+version: 0.1
+owner: product owner
+class: process — execution-ready task list (spec 09 §11 task template)
+depends-on: 00 (decision log — pending-owner items), 09 (§4 phase
+            definition), spec/modules/employee-core (the build spec),
+            adr/0007 (deferred conditions 10–12), roadmap/development-roadmap,
+            roadmap/phase-1-backlog (gate carries + seed/provenance)
+last-updated: 2026-11-25
+-->
+
+Spec `09` §4: "Employee (+ userId link, lifecycle events, addresses,
+compensation records, bank accounts, tax identifiers) · Employment ·
+LegalEntity · Departments · Positions · Grades · CostCenters · Locations ·
+WorkSchedule · HolidayCalendar · Documents + FileObject pipeline · Notes ·
+Contacts · Dependants · Delegation · **CSV import** · field-group
+permissions live."
+
+The normative build spec is `docs/spec/modules/employee-core.md`
+(P1-T13 — authored per the roadmap §3 spec-one-phase-ahead rule). Cards
+reference its section numbers (`spec §N` below) rather than re-deciding
+scope here.
+
+> **Cards describe what is LEFT** — the convention carries over from
+> `phase-1-backlog`: each card is drafted from `09` §4 + the module spec
+> minus what earlier phases already consumed (identity schema, executors,
+> auth, audit, outbox schema gap, e2e lane).
+>
+> **Card format** (per `09` §11 + the Phase-1 convention): Objective /
+> Context / Requirements / Acceptance / Evidence-on-completion /
+> Non-goals. Evidence blocks land on completion in the awaiting-review
+> posture (`feature/*` branch + PR; `development` is PR-only).
+>
+> **UI-port convention:** P2-T1–T3 are ports of *existing* prototype
+> patterns, not new design work — the design prototype lives in the
+> external repo `myofficehrm-theme` (`D:\git\myofficehrm-theme`), branch
+> `feature/portal-ui`. Port = adapt onto `packages/ui`/`packages/theme`
+> canon (`17` tokens; the prototype's `colourmap.json`/`colours.ts` are
+> stale copies — `packages/theme` is the single source, roadmap §1.3),
+> never a merge and never net-new design scope.
+
+## Inherited gate — carried from Phase 1
+
+Phase-2 cards must not silently decide these. Status per `00` §6 —
+provisional items follow the recorded default or stop and raise per
+`00` §9.
+
+### `adr/0007` deferred conditions (owners + acceptance phases recorded in P1-T11)
+
+| Cond | Gate | Where it bites in Phase 2 | Ordering constraint |
+|------|------|---------------------------|---------------------|
+| 10 | Per-tenant DEK envelope encryption (`KMSProvider`, `03` §9/`07` §4) — acceptance: before the first sensitive-field consumer | employee-core's `BankAccount`/`TaxIdentifier` **are** the recorded first consumer (spec §2.3) | **HARD ORDER — P2-T4 MUST land before P2-T10** (the bank/tax write card); compensation gates on `compensation` keys only (`03` §9 — scoped + audited, not encrypted) |
+| 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context — acceptance: before the first background job ships | CSV import is the recorded likely first job (spec §7.4); lifecycle future-event sweep (spec §3.3), `document.expiring` sweep + quarantine purge (spec §5.2), consistency check (spec §11) ride the same runner | The runner + contract land with the first card to ship a `ScheduledJob` consumer — P2-T9 as ordered; if an earlier card ships a job first, cond 11 moves there (recorded, not silent) |
+| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | employee-core is the first real-data module — tenants' actual staff records land here | Phase-exit gate (below): the erasure path (filtered export + cascade delete + DEK shred, `03` §11/`14` §5) must exist before Phase 2 serves real tenant data; a DSR arriving earlier accelerates it, never relaxes it |
+| 5 | Nightly `pg_policies` drift audit — DONE in P1-T11 (`drift-audit.yml` + runbook) | regression-watch only: new employee-core tables enter `policy-coverage.json` enumeration as they migrate (spec §9) | every card adding a tenant-scoped table updates the baseline in the same change |
+
+### Pending owner (`00` §6)
+
+| ID | Decision | Cards it touches | Blocking? |
+|----|----------|------------------|-----------|
+| D8 | Self-hosted push relay | none — push is a mobile-era concern (`16`, Phase 7); Phase-2 notifications are in-app/email | no — decide before the first push consumer |
+| D13 | BFF deployment (embedded / separately deployable) | P2-T11 (the `13` §1 subset mounts inside the api per the provisional default) | no hard block — embedded is what the monolith assumes; confirm or date a deferral before the first `bff/` endpoint ships |
+| D14 | Eventing (transactional outbox; in-process dispatch now, queue later) | P2-T6 — lifecycle events are the **first real outbox consumer** (spec §3.4): `OutboxEvent` gets its expand migration + dispatcher here | no hard block — cards follow the provisional default; choosing otherwise is a `00` §9 stop-and-raise |
+| D16 | Docs home | none — recorded decided in Phase 1; this repo IS the docs home | no |
+
+### Verification carried (owner action)
+
+- **Merge gating** (`08` §8 — six lanes must gate merges): verified
+  **absent** in P1-T11 — the free private plan cannot enforce server-side
+  branch protection (`protected:false`, protection 404, rulesets
+  plan-upgrade 403). Recorded exception stands: when the plan upgrades or
+  the repo goes public, `development` protection must require all six
+  lanes green (gate → checks, integration, contract, e2e, security-sbom,
+  images). Until then enforcement = local `pre-push` hook + PR convention.
+
+---
+
+## Task cards
+
+### P2-T1 — App shell + chrome (port from `myofficehrm-theme` `feature/portal-ui`)
+
+**Objective:** port `AppShell`/`AppSidebar`/`AppHeader`/`ModuleLayout` +
+nav-as-data from the design prototype into `apps/web`; tenant name/plan +
+user menu + logout wired to the real session; nav gating by
+`TenantSetting`/permissions; env banner config-driven; ⌘K palette
+skeleton or a dated deferral.
+
+**Context:** prototype sources — `src/layouts/AppShell.tsx`,
+`src/layouts/ModuleLayout.tsx`, `src/components/app/{AppHeader,
+AppSidebar, CommandPalette}.tsx`, `src/lib/nav.ts`. The P1-T9 surface
+already ships `AuthProvider`/`RequireAuth`/`UserBadge` (`GET /auth/me`
+identity + logout) — this card replaces the placeholder chrome, not the
+session machinery (D19 `/api` proxy + cookies unchanged). Nav items are
+data: route/label/icon + required permission key + required
+`TenantSetting` feature flag (`02` §6, `03` §8) — gated, never hidden
+only (`00` §3: hiding UI is not authorization).
+
+**Requirements:**
+
+- Adapt the four shell components + `nav.ts`-style nav definition onto
+  `packages/ui` primitives + `packages/theme` tokens (`17` §§2–4) — no
+  prototype token/colourmap re-import.
+- User menu: identity from `GET /auth/me` + tenant name/plan line +
+  logout → the existing sign-out path.
+- Env banner (dev/staging/demo) driven by config, not code branches.
+- ⌘K palette: skeleton wired to the nav data (or a recorded + dated
+  deferral — a dead keybinding is a defect).
+- e2e: a nav-chrome spec in `tooling/e2e` (shell renders, gated items
+  hide, logout round-trips).
+- Storybook coverage for ported chrome pieces rides where they land
+  (package-level parts → `apps/storybook`; app-composed shell → the e2e
+  spec is its coverage).
+
+**Acceptance:** post-login shell = prototype chrome on real session;
+nav reflects permission + feature flags; env banner config-driven; ⌘K
+skeleton works or deferral recorded; e2e lane green incl. the nav spec.
+
+**Evidence (on completion):** commit pointer + e2e run + Storybook/e2e
+coverage notes.
+
+**Non-goals:** net-new design work; business pages; theme/token changes;
+`services/api.ts` transport changes.
+
+---
+
+### P2-T2 — Auth surface reskin
+
+**Objective:** apply the prototype's `BrandPanel` + form language to the
+P1-T9 login; MFA challenge step (the prototype's corrected session-TTL
+semantics); `/forgot-password`; 403/404/500 error pages. Real
+csrf/refresh/MFA flow unchanged — pure reskin.
+
+**Context:** prototype `src/pages/{Login,TwoFactor,ForgotPassword,
+ErrorPage}.tsx` + `src/lib/brand.ts`. P1-T9's live flow (httpOnly
+cookies, HMAC CSRF, memory-only access token, single-flight refresh,
+`mfaRequired` challenge JWT per `adr/0006`) is load-bearing and stays.
+P1-T10's carried fix — expired challenge → "Session expired — sign in
+again." — is already merged; preserve it. Carried Phase-1 follow-up:
+password-reset/invite UX (the `UserToken` api routes shipped in P1-T4;
+the UI surfaces didn't) — `forgot-password` lands it.
+
+**Requirements:**
+
+- Visual port only — `services/api.ts`, guards, cookie/CSRF/refresh
+  mechanics untouched.
+- `forgot-password` request/confirm against `POST /auth/password-reset/*`
+  (hashed `UserToken` — display nothing enumerable).
+- Error pages 403/404/500 wired at the router level.
+- MFA step semantics per the prototype (challenge is a short-TTL
+  credential per `adr/0006`, not a session); expired-challenge branch
+  kept.
+- Accessibility per `08` §7 (focus order, labels, contrast AA).
+
+**Acceptance:** all existing auth e2e specs stay green against the
+reskin; forgot-password + error pages live; no transport diff.
+
+**Evidence (on completion):** commit pointer + e2e run.
+
+**Non-goals:** auth flow logic; `adr/0006` mechanics; signup/registration
+(provisioning-side surface).
+
+---
+
+### P2-T3 — Screen-pattern substrate (port)
+
+**Objective:** port the prototype's shared screen layer — `StatusPill`/
+status tints, `EmptyState`, `SortableHead`, `Pagination`,
+`TableSkeleton`, `Sheet`, `UnsavedChangesDialog` + `navigationGuard`,
+`Stepper`, `DatePicker`, `FileUpload`, the decorative-tint exception,
+the feedback taxonomy — into **`packages/ui`** (decided + recorded
+below); Storybook stories ride along; the e2e lane asserts one of each
+pattern in-place.
+
+**Context:** prototype `src/components/app/{StatusPill,EmptyState,
+SortableHead,Pagination,TableSkeleton,Stepper,UnsavedChangesDialog,
+ConfirmDialog,NotificationList,PageIntro,SettingsCard}.tsx`,
+`src/components/ui/{sheet,date-picker,file-upload}.tsx`,
+`src/lib/{status,tints,navigationGuard}.ts`. `17` §4's alpha exception
+table governs where decorative tints are legal. `apps/storybook` is the
+design-system preview over `packages/ui` (AGENTS) — shared components
+belong there.
+
+**Requirements:**
+
+- **Home decision recorded: `packages/ui`** — storybook consumes it,
+  every app surface inherits it; `apps/web` keeps only the
+  router/session-bound wrappers (`navigationGuard` binds to
+  react-router, `UnsavedChangesDialog` stays pure).
+- Token conformance: tints/status map to `17` token roles; decorative
+  tint stays inside the `17` §4 exception table; no hex in components
+  (`17` §2).
+- Stories for every ported pattern (states incl. loading/empty/error).
+- e2e: assert one in-place use of each pattern on the real shell
+  (P2-T1) — a gallery nobody mounts is dead code.
+- No duplicated primitives between `packages/ui` and `apps/web`
+  (`09` §12 — no duplicated components).
+
+**Acceptance:** ported patterns in `packages/ui` + stories; guard wired
+in `apps/web`; e2e pattern assertions green.
+
+**Evidence (on completion):** commit pointer + storybook coverage list
++ e2e run.
+
+**Non-goals:** new component invention; marketing-site components;
+`17` token changes.
+
+---
+
+### P2-T4 — DEK / `KMSProvider` (adr/0007 cond 10)
+
+**Objective:** the per-tenant-DEK envelope-encryption layer (`03` §9,
+`07` §4, roadmap §5 `KMSProvider`) — lands **before the first
+sensitive-field consumer** (P2-T10's bank accounts + tax identifiers).
+
+**Context:** cond 10: "Per-tenant DEK envelope encryption for sensitive
+field groups. SaaS KEK via KMS; self-hosted KEK = deployment master key,
+customer-managed, never stored in the DB." `06` §5 lists `KMSProvider`
+as a provider interface; `07` §4 sets the rotation + redaction rules;
+P1-T7's audit redaction denylist is already live; crypto-shred is the
+cond-12/`14` §5 erasure floor.
+
+**Requirements:**
+
+- Provider seam (`KMSProvider` — `06` §5) + default implementations:
+  self-hosted = env-sealed deployment master key (`07` §4 — never stored
+  in the DB); SaaS adapter boundary recorded (KMS impl may be a seam
+  until the hosted tier ships).
+- Per-tenant DEK: generation, wrap/unwrap, storage model; encrypt/
+  decrypt at the **repository boundary** (roadmap §5 — never in DTOs,
+  logs, or audit payloads).
+- Key-isolation proof per `08` §4: tenant A's DEK never decrypts tenant
+  B's ciphertext — asserted in the security suite.
+- Rotation path documented (re-encrypt path per `07` §4); crypto-shred
+  proven: destroy a tenant's DEK → its ciphertext unrecoverable (the
+  cond-12 erasure primitive).
+- Encrypted fields stay absent from audit payloads/logs — P1-T7
+  redaction verified against real ciphertext columns.
+
+**Acceptance:** per-tenant DEK round-trips; A↛B isolation test green;
+rotation + shred documented and tested; no ciphertext/key material in
+logs or audit; the encrypt/decrypt contract is the surface P2-T10
+consumes.
+
+**Evidence (on completion):** commit pointer + security-suite run +
+rotation/shred proof.
+
+**Non-goals:** the sensitive-field write paths themselves (P2-T10);
+HSM/KMS vendor implementations beyond the seam; crypto-shred
+*operations* (cond 12's export/delete suite — the shred primitive here,
+the DSR flow at the phase gate).
+
+---
+
+### P2-T5 — Org structure (spec §4)
+
+**Objective:** LegalEntity / Department / Position / Grade / CostCenter /
+Location / WorkSchedule / HolidayCalendar (+Holiday) — migrations,
+repositories, REST (`org:*`), and the spec §4 invariants.
+
+**Context:** `03` §4 canon shapes; spec §§4.1–4.4 decisions (forest
+dept trees, acyclicity, entity-consistent ancestry, normalized `code`
+uniques, retirement-over-deletion); seed/demo fictional data only
+(`08` §9).
+
+**Requirements:**
+
+- Business-schema migrations + Drizzle sets — `(tenant_id, id)` PKs,
+  composite FKs, RLS+FORCE, `policy-coverage.json` enumeration
+  (spec §9); normalized-code uniques per spec §§4.1–4.3.
+- Invariant enforcement at write time: acyclic parent chains (entity +
+  dept), dept ancestry entity-consistency, referenced-entity retirement
+  (deactivate vs delete rules per spec §4.3), `WorkSchedule` pattern
+  validation + `hoursPerWeek` consistency warning.
+- REST per spec §10 (`org:read`/`org:write` seeded keys — the
+  seed-refresh upgrade path `phase-1-backlog` P1-T6).
+- Reference surfaces the employee card (P2-T6) needs: entity/dept/
+  position/grade/location pickers read through `org:read`.
+
+**Acceptance:** CRUD + every spec §4 invariant enforced server-side;
+deny matrix on `org:*`; new tables in coverage + drift baselines; e2e
+exercises at least the dept tree.
+
+**Evidence (on completion):** commit pointer + suite runs.
+
+**Non-goals:** org-chart visualisation (V1.1); employees themselves
+(P2-T6); ShiftTemplate/ShiftAssignment (V1.1 seam).
+
+---
+
+### P2-T6 — Employee + Employment + lifecycle events (spec §§2–3; D14)
+
+**Objective:** employee CRUD, employment records, the `userId` link, and
+the lifecycle-event write path — the first real `OutboxEvent` consumer.
+
+**Context:** spec §2 (link semantics, employeeNumber rules, employment
+invariants) + §3 (event taxonomy, write map, append-only, dating
+semantics, outbox types); `03` §5 canon shapes; `07` §4/`03` §8 audit
+rules. D14 provisional default stands — transactional outbox, in-process
+dispatch (`02` §7).
+
+**Requirements:**
+
+- Migrations: `employees`, `addresses`, `employments`,
+  `lifecycle_events`, `terminations`, `outbox_events` (the D14 expand —
+  `03` §8) + `policy-coverage.json`; uniques per spec §9 (incl. the
+  partial `userId` link unique).
+- CRUD + the §2 invariants: one active employment, number rules
+  (normalize-compare uniqueness, never reuse cross-person), denormalized
+  mirrors updated same-tx.
+- Lifecycle write path per spec §3.2 — every event type's state
+  mutation + event row + outbox event + audit in ONE transaction;
+  append-only grant posture (§3.1); manager-cycle check (§4.4) incl.
+  separation report-reassignment; backdated semantics per §3.3;
+  future-dated recorded pending (application = the P2-T9 sweep).
+- Outbox dispatcher per `02` §7 — in-process handlers now; event types
+  per spec §3.4.
+- REST per spec §10 (`employees` + `employments` + lifecycle-events);
+  permission keys per spec §8.1.
+
+**Acceptance:** every §3.2 event type lands correct state + payload;
+`employee.*` outbox events write + dispatch in-process; audit rows
+chained; mirrors drift-free; deny matrix + field filtering per §8.2.
+
+**Evidence (on completion):** commit pointer + suite runs + event/
+audit inspection proof.
+
+**Non-goals:** the future-event application sweep + consistency job
+(P2-T9 runner); documents (P2-T7); sensitive records (P2-T10); ESS
+surfaces (P2-T11); compensation writes via promotion events beyond
+the §3.2 seam (lands with P2-T10's store).
+
+---
+
+### P2-T7 — Documents + FileObject pipeline (spec §5)
+
+**Objective:** `FileObject` upload → scan → serve pipeline +
+`EmployeeDocument` — the AV seam, type/size gates, signed downloads,
+download audit.
+
+**Context:** `03` §8 FileObject state machine + §5 EmployeeDocument;
+`07` §5 (AV in the upload pipeline is mandatory, not optional);
+`StorageProvider` (`02` §2 — local disk default, `14` §1 self-host
+baseline stays Postgres-only; S3 is a provider impl); spec §5 decisions
+(allowed types, 25 MB cap, detected-MIME governs, quarantine
+disposition, starter `documentType` vocabulary).
+
+**Requirements:**
+
+- `FileObject` + `EmployeeDocument` migrations + repositories;
+  `StorageProvider` local-disk impl + the S3-compatible seam.
+- Scan state machine `uploaded → scanning → clean | quarantined`;
+  `AvScanner` provider port + ONE working adapter — decide and record
+  (ClamAV-class compose service is the working assumption; the
+  Postgres-only baseline claim survives because the adapter is an
+  additive compose service, not a datastore).
+- Download authorization: signed issuance, `clean`-only, `documents`
+  group + sensitive flag enforced, every issuance audited (spec §8.2).
+- `documentType` starter vocab + `sensitive`/`employeeSubmittable`
+  flags; `expiryDate` stored (the sweep lands in P2-T9).
+
+**Acceptance:** upload→scan→serve flow end-to-end; quarantined bytes
+unreachable (403 at issuance); clean-file signed download audited;
+type/size gates enforced; e2e exercises upload + download.
+
+**Evidence (on completion):** commit pointer + suite/e2e runs + a
+quarantine-flow proof.
+
+**Non-goals:** `document.expiring` + quarantine-purge sweeps (P2-T9);
+ESS self-upload surface (P2-T11); letters/doc-gen + e-sign (V1.1).
+
+---
+
+### P2-T8 — Field-group permissions live + notes/contacts/dependants/delegation (spec §§6, 8)
+
+**Objective:** make `03` §9 field groups real — seeded keys, server-side
+group filtering, the §8.3 default matrix — plus the spec §6 row set
+(notes, contacts, dependants, skills, qualifications, delegation).
+
+**Context:** `07` §2 (field-level control mandatory); spec §8.1 key
+list + §8.2 semantics (omit-on-read vs 403-on-write; `team:read` subtree
+intersection; download audit); spec §6 delegation rules; `UserRole`
+scope columns already exist (`03` §3). Seed canon: new permission keys
+land in `packages/db/business/src/seed.ts` + the `seed refresh`
+re-apply path for pre-existing tenants (P1-T6 recorded precedent).
+
+**Requirements:**
+
+- Seed `org:*`, `employee:*` (create/import/delete), per-group
+  `<group>:read|write`, `documents:download`; `tenant-admin` holds all
+  (spec §8.1).
+- Enforcement: grouped columns omitted on unauthorized reads, writes
+  403 `PERMISSION_DENIED`; `team:read` resolves the §4.4 subtree and
+  intersects with granted groups (never widens).
+- §6 entities migrated + CRUD + the recorded rules (single-primary
+  contact, dependent window, delegation non-overlap + expiry +
+  delegation ≠ permission grant).
+- Default matrix per spec §8.3 — verified in tests (admin/manager/self
+  × each group).
+
+**Acceptance:** field-group bypass attempts fail (`08` §4); the §8.3
+matrix asserted row-by-row; §6 rules enforced; manager-scope tests
+(`/team/*`-class reads never leak outside the reporting line).
+
+**Evidence (on completion):** commit pointer + security-suite run +
+matrix assertion proof.
+
+**Non-goals:** the ESS surface exercising self grants (P2-T11);
+custom-field group assignment (Phase 4, `04` §2's seam noted); report-
+level field filtering (`06` §3 — Phase 5).
+
+---
+
+### P2-T9 — Tenant-scoped job runner + CSV import (spec §7; cond 11)
+
+**Objective:** the `ScheduledJob` consumer — jobs carry `tenant_id` and
+re-establish `withTenant()` context (`adr/0007` cond 11, the P1-T2
+contract) — landed with its first real workloads: CSV employee import
++ the recorded sweeps.
+
+**Context:** cond 11's acceptance = before the first background job
+ships; this card is ordered to be it. Spec §7 decides all import
+semantics (AV gate, normalization, registry, anchors, partial commit,
+empty-cell rule, dry-run, caps, single-active-job). Sweep consumers
+waiting on the runner: lifecycle future-event application (spec §3.3),
+`document.expiring` emission (spec §5.2 / `06` §4), quarantine purge
+(spec §5.2), consistency check (spec §11).
+
+**Requirements:**
+
+- Job runner over `scheduled_jobs` (`03` §8): payload carries
+  `tenant_id`; every job re-establishes context via `withTenant()`
+  before data access; claim/heartbeat/retry semantics recorded;
+  fictional-collision proof — a job running under tenant A's context
+  cannot see B's rows (the cond-11 test, asserted).
+- CSV import per spec §§7.1–7.4 verbatim — FileObject AV gate, header
+  normalization + registry, anchor matching + conflicting-keys +
+  in-file dupes, update-vs-insert + empty-cells-never-clear,
+  per-row-atomic partial commit, dry-run preview + confirm step,
+  caps + single-active-job, `sendInvite` → `UserToken` seam.
+- The four sweeps above land as the runner's other consumers (they
+  share the contract — no per-sweep re-invention).
+
+**Acceptance:** import end-to-end incl. preview + partial-commit error
+report; cond-11 isolation test green; sweeps apply on schedule;
+`import` rows audited + `employee.hired` events emitted per inserted
+row (spec §7.3).
+
+**Evidence (on completion):** commit pointer + suite runs + a real
+import's summary artifact.
+
+**Non-goals:** sensitive-column import (spec §7.2 — deliberate);
+all-or-nothing mode (decided against — spec §7.3); UI polish beyond
+mapping + preview.
+
+---
+
+### P2-T10 — Sensitive records: compensation + bank accounts + tax identifiers (spec §2.3 — post-P2-T4)
+
+**Objective:** `CompensationRecord`, `BankAccount`, `TaxIdentifier`
+write/read paths — the DEK layer's first consumers.
+
+**Context:** **HARD GATE — P2-T4 (DEK) MUST land before this card's
+write paths** (`adr/0007` cond 10; the phase's named ordering
+constraint). `compensation` is scoped+audited (no encryption); bank/
+tax columns encrypt via `KMSProvider` (`03` §9). Spec §2.3 rules:
+no-overlap windows, single-primary, `(country,type)` uniqueness,
+append-only comp history.
+
+**Requirements:**
+
+- Migrations + repositories writing encrypted columns through
+  `KMSProvider` only — ciphertext never in DTOs/logs/audit (`07` §4,
+  roadmap §5).
+- §2.3 invariants enforced; promotion-triggered comp writes consume
+  the §3.2 seam from P2-T6.
+- Read paths honour §8.3 grants (admin rw; self masked-read for bank);
+  writes audited with redacted payloads.
+
+**Acceptance:** bank/tax columns are ciphertext at rest (proven at the
+DB, not the DTO); A↛B DEK isolation holds on real rows; masked self-
+read shape verified; audit payloads carry redaction markers.
+
+**Evidence (on completion):** commit pointer + DB-level ciphertext
+proof + suite runs.
+
+**Non-goals:** payroll consumption (`15`/`03` §13); multi-bank payout
+splitting; crypto-shred ops (phase gate).
+
+---
+
+### P2-T11 — ESS surface (employee-core subset, spec §10)
+
+**Objective:** the `13` §1 Phase-2 subset on the real employee data —
+own-record self-service.
+
+**Context:** `13` §1/§5 canon; D13 embedded default; spec §10 subset
++ §8.3 self column; `02` §11 web structure — ESS rides the same
+`apps/web` shell (P2-T1 chrome) — no second app.
+
+**Requirements:**
+
+- `GET /bff/v1/me` (+linked employee resolution via the §2.1 `userId`
+  chain — unlinked employees have no ESS surface) · `GET/PATCH
+  /me/profile` (Phase-2 non-grouped fields + own contacts/dependants —
+  grouped self-writes await the Phase-3 approval core, spec §10) ·
+  `GET /documents` + `…/{id}/content` + `POST /documents`
+  (employeeSubmittable only, §5) · `GET /directory` (base fields only)
+  · `GET /team` (manager subtree).
+- `capabilities` advertises exactly what exists (`13` §3 — clients
+  feature-degrade on the rest).
+- ESS reads apply the §8.3 self column — sensitive docs + notes absent
+  from own-record views by default.
+
+**Acceptance:** a linked user reads own profile/documents/directory/
+team within grants; unlinked user gets a clean no-employee response;
+capabilities honest; e2e covers the own-record deny cases (another
+employee's doc → 403).
+
+**Evidence (on completion):** commit pointer + e2e run + capabilities
+response capture.
+
+**Non-goals:** approval-gated self-writes (Phase-3 core); leave/
+attendance/payslip endpoints; the mobile client (`16`).
+
+---
+
+### P2-T12 — `docs/spec/modules/leave.md` authored (the Phase-3 gate)
+
+**Objective:** the Phase-3 module spec authored in the Phase-2 tail —
+the same authoring rule that produced this backlog's spec (roadmap §3).
+
+**Context:** `spec/modules/README` schedule (`leave.md`: author during
+Phase 2, gates Phase 3); roadmap §3 row names what it resolves —
+Phase-3 approval-core scope, accrual/proration math, hourly-leave unit,
+ESS leave surface detail; `03` §6 canon shapes; `09` §5 phase scope;
+mirrors P1-T13's mandate.
+
+**Requirements:** normative spec covering `09` §5 (LeaveType/
+LeavePolicy/LeaveEntitlement/LeaveBalance/LeaveRequest/LeaveAdjustment,
+holidays consumption, ESS leave surface, the minimal
+`WorkflowInstance/Task` approval core per roadmap §2's Phase-3/5
+split note + `06` §1); `spec/modules/README` row flips
+`scheduled → authored`.
+
+**Acceptance:** `leave.md` normative with canon header + `depends-on`;
+the Phase-3 backlog seeded; Phase 3 opens on spec + backlog, not chat
+memory. **This card closes Phase 2.**
+
+**Evidence (on completion):** commit pointer + the index diff.
+
+**Non-goals:** Phase-3 implementation; `03`/`06`/`09` canon edits
+(findings, not edits).
+
+---
+
+## Phase-2 gate — exit criteria ("Phase 2 done")
+
+Phase 2 exits when ALL of the following hold (`09` §4 scope + the
+inherited gates):
+
+- **Org structure live** — entities/depts/positions/grades/cost-centers/
+  locations/schedules/calendars with the spec §4 invariants (P2-T5).
+- **Employee core live** — CRUD, `userId` link, employeeNumber rules,
+  lifecycle events append-only + same-tx mirrors (P2-T6).
+- **Outbox real** — `employee.*` types emitted + dispatched in-process
+  (P2-T6; D14 default confirmed or `00` §9'd).
+- **Documents through AV** — FileObject state machine, clean-only
+  downloads, issuance audited (P2-T7).
+- **Field groups enforced** — §8.3 default matrix asserted; bypass
+  attempts fail (P2-T8).
+- **CSV import shipped** — spec §7 semantics: preview, partial commit,
+  per-row errors (P2-T9) + **cond 11's jobs contract landed** (jobs
+  carry `tenant_id`, re-establish `withTenant()`).
+- **DEK consumed** — bank/tax columns encrypted via per-tenant DEK
+  (P2-T10; **cond 10 discharged** — ordering P2-T4 → P2-T10 held).
+- **ESS subset real** — the spec §10 surface on linked users (P2-T11).
+- **Spec ahead again** — `leave.md` normative (P2-T12).
+- **cond 12 discharged at the gate** — scoped export/delete +
+  crypto-shred exercised before real tenant data / first DSR (the
+  erasure card is the gate's own work if no earlier card covered it —
+  recorded, never silent).
+- **Decision-log state current** — D13/D14 dispositions recorded;
+  merge-gating exception still accurate (or re-verified on plan change).
+
+## Phase-3 lookahead (not Phase 2 — listed so sequencing is visible)
+
+Leave build per `modules/leave.md` — types, policies + effective-dated
+accrual rules, entitlements/balances, requests + adjustments, the
+minimal `WorkflowInstance/Task` approval core (roadmap §2 note —
+Phase 5 generalizes it), holidays + calendar consumption, ESS leave
+surface (`09` §5); pipeline contracts stubbed for attendance/payroll
+(`05` §4); `config-engine.md` authored in the Phase-3 tail
+(`spec/modules/README` schedule).

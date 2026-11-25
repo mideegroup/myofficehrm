@@ -1,0 +1,697 @@
+# myOfficeHRM — Module Spec: Employee Core (Phase 2)
+
+<!--
+status: normative
+version: 0.1
+owner: product owner
+depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
+            D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
+            conventions), 03 (§3 identity entities, §4–§5 organisation +
+            people canon, §8 platform entities, §9 field groups, §10
+            conventions, §11 access rules), 05 (§4 pipeline contracts),
+            06 (§1 approvals, §2 events, §4 notifications), 07 (§2
+            authorization, §4 encryption, §5 file security, §8 privacy),
+            08 (§4 security tests, §7 DoD), 09 (§4 phase scope),
+            13 (§1 ESS surface, §5 conventions), 14 (§4 metering, §5
+            portability), adr/0007 (conditions 10–12)
+last-updated: 2026-11-25
+-->
+
+Phase-2 build spec per `09` §4. Entity shapes live in `03` §§4–5 — they are
+**canon**; this document details semantics, invariants, and the decisions the
+roadmap §3 row named for it (entity detail beyond `03` §§4–5, lifecycle event
+taxonomy, CSV import mapping rules, field-group defaults). Module specs
+**detail, they never re-decide**: nothing here amends `03`'s shapes or `00`
+§6's decisions, and anything that needs a new ruling is a `00` §9
+stop-and-raise, not a spec edit. Where this spec deliberately resolves an
+ambiguity `03` leaves open, the resolution is marked **[DECIDED]** so a later
+reader can tell authored canon from card-level rulings.
+
+Scope (`09` §4): Employee (+ `userId` link, lifecycle events, addresses,
+compensation records, bank accounts, tax identifiers) · Employment ·
+LegalEntity · Departments · Positions · Grades · CostCenters · Locations ·
+WorkSchedule · HolidayCalendar · Documents + FileObject pipeline · Notes ·
+Contacts · Dependants · Delegation · CSV import · field-group permissions live.
+
+Normative language: **MUST** = required, **SHOULD** = expected unless
+justified, **MAY** = permitted.
+
+---
+
+## 1. Canon Relationship & Module Boundaries
+
+- Every entity in this module is a **tenant-scoped row** in the shared
+  business DB — `tenant_id NOT NULL`, RLS + `FORCE`, composite
+  `(tenant_id, …)` keys per `03` §§10–11. Repositories receive only the
+  `withTenant()` executor (`03` §11, `adr/0007` conds 6–8); this module never
+  touches the platform executor or the raw pool.
+- Module home: `apps/api/src/hrm/` (`02` §2 bucket). Cross-domain reads go
+  through module interfaces or outbox events — never direct table reads
+  (`05` §4).
+- `Employee` (HR domain) ≠ `User` (authentication) — `00` §3. Both are
+  tenant-scoped business rows; the link is a nullable same-schema FK
+  (`03` §12's documented exception permits it: same schema, same tenant).
+- Deferred shapes already in `03` that this phase does NOT build:
+  `ShiftTemplate`/`ShiftAssignment` (roster seam — V1.1, `03` §4),
+  `AttendanceCorrection` (V1.1), leave entities (Phase 3, `03` §6),
+  config entities (`03` §7 — Phase 4). Employee is a `CustomFieldValue`
+  host *candidate*; nothing in Phase 2 implements custom fields.
+- Open `00` §6 items this module touches: **D14** (transactional outbox —
+  lifecycle events are the first real outbox consumer; the provisional
+  default stands), **D13** (BFF embedded — the §10 ESS surface mounts
+  accordingly). Any deviation is a `00` §9 stop-and-raise.
+
+## 2. Employee & Employment
+
+### 2.1 Employee (`03` §5 — canon fields stand)
+
+`id, tenant_id, employeeNumber, userId?, legalEntityId, firstName,
+middleName, lastName, preferredName, workEmail, personalEmail, phone,
+dateOfBirth, status, departmentId, positionId, locationId, managerId,
+workScheduleId, holidayCalendarId, createdAt, updatedAt` — soft delete
+(`deletedAt`) per `03` §10.
+
+**Denormalized pointers.** `employeeNumber`, `legalEntityId`,
+`departmentId`, `positionId`, `locationId`, `managerId`, `workScheduleId`,
+`holidayCalendarId`, `status` on `Employee` are the **current** values —
+mirrors of the active `Employment` row, updated in the same transaction as
+the employment/lifecycle write that changes them (`03` §5: list/grid reads
+don't join). A write that changes the active employment MUST update the
+mirrors atomically; a drift between `Employee` mirrors and the active
+`Employment` row is a defect (asserted by the consistency job, §11).
+
+**`status` transitions.** `active | onLeave | suspended | separated`
+(`03` §5). Lifecycle events drive `active ↔ suspended` and
+`→ separated` (§3); `onLeave` is set by the leave module from approved
+leave, never by a lifecycle event (Phase-3 consumer — recorded so no
+employee-core UI offers it as a manual transition).
+
+**`userId` link semantics — [DECIDED]**
+
+- An Employee MAY link at most one `User`; a User MAY be linked from at
+  most one Employee — enforced by `UNIQUE (tenant_id, userId) WHERE
+  user_id IS NOT NULL` on Employee (partial unique — `userId` is
+  nullable and the `WHERE` predicate is the whole trick: the constraint
+  binds only linked rows, so multiple unlinked employees stay legal).
+- A User needs no Employee (pure admin/operator accounts); an Employee
+  needs no User (records-only staff). **Self-service requires the link** —
+  every `13` §1 `/me/*`, `/documents`, `/team/*` read resolves
+  `Employee` through the authenticated user's `userId` chain; an
+  unlinked employee simply has no ESS surface.
+- Linking happens (a) at invite creation — `UserToken.employeeId` is the
+  canon targeting seam (`03` §3); the created `User` binds
+  `Employee.userId` immediately and the employee activates on
+  invite-accept — or (b) by admin link/relink on an existing User.
+- Unlink/relink is an admin operation, audited both directions
+  (`07` §2 — it is an authorization-relevant change). Relinking to a
+  different User does not rewrite history: `actorId` columns and audit
+  payloads keep the original actor.
+
+**`employeeNumber` assignment — [DECIDED]**
+
+- Canon (`03` §5): unique per `(tenant_id, employeeNumber)` on
+  `Employment`; rehire = new number per employment period; reuse for a
+  *different* person is never allowed; `Employee.employeeNumber` is the
+  denormalized current number.
+- **Who allocates:** the creating actor (HR/admin) supplies the number at
+  employment creation — it is a tenant-chosen business identifier, not a
+  sequence. An auto-suggest counter MAY exist (per-tenant
+  `TenantSetting`-keyed next-value, a convenience never a constraint);
+  suggestion output still passes the same uniqueness gate.
+- **Gaps are meaningless** — no contiguity guarantee, no reuse to fill
+  gaps. **Reuse:** a number once bound to an Employment is permanently
+  retired for other persons (canon); a rehired *same* person gets a new
+  number on the new Employment row (canon), never the old one.
+- Normalization: stored/displayed verbatim; uniqueness compares the
+  trimmed, case-folded form — `EMP-01` and ` emp-01 ` collide.
+
+**Employment invariants — [DECIDED]**
+
+- Exactly **one active Employment** per Employee — an open-ended row
+  (`endDate IS NULL`) whose `startDate` is not future. A second
+  overlapping active row is a write-time 422-class rejection; a future
+  row (`startDate > today`, e.g. a pre-dated rehire) MAY coexist and
+  becomes active on its start date (§3.3 application rules).
+- `Employment.status` — canon names the column, not the values;
+  **[DECIDED]** `active | future | ended` (derivation: `future` while
+  `startDate` is ahead, `ended` once `endDate` lands or a
+  resignation/termination event writes it).
+- `startDate`/`endDate` form half-open intervals `[startDate, endDate)`;
+  `endDate` NULL = open-ended. Back-to-back periods SHOULD be adjacent;
+  gaps between periods are legal (sabbatical-type breaks need no row).
+- `Termination` (`03` §5) is the structured end-of-employment record —
+  per-Employment, written by `resignation`/`termination` events (§3.2);
+  `workflowInstanceId` stays null until approvals route there (Phase 3+,
+  canon comment stands).
+- `probationEndDate`/`confirmationDate` are denormalized query state;
+  `LifecycleEvent` keeps the transition events (canon — different jobs).
+
+### 2.2 Addresses
+
+`Address` (`03` §5): `type = home | mailing | work`; at most **one row per
+`(tenant_id, employeeId, type)`** — [DECIDED] (a second row of the same
+type replaces via update, never appends). `identity` field group applies
+to all addresses (`03` §9 table rows `identity` covers `Address`).
+
+### 2.3 Compensation, Bank, Tax — the sensitive trio
+
+`CompensationRecord`, `BankAccount`, `TaxIdentifier` (`03` §5 — canon
+fields + field-group tags stand):
+
+- `CompensationRecord` — effective-dated (`effectiveFrom`/`effectiveTo`,
+  `03` §10). **[DECIDED]** windows for one employee MUST NOT overlap;
+  exactly one open-ended (`effectiveTo IS NULL`) row = the current
+  compensation. `reason` `hire|review|promotion|correction`; `correction`
+  supersedes, never edits, a prior row (append-only — audit needs the
+  trail). `amountMinor bigint` + `currencyCode char(3)` per `03` §10 /
+  `00` D18 — wire shape per `13` §5, never major-unit floats.
+- `BankAccount` — `accountNumber`/`routingCode` encrypted at rest
+  (`03` §5/§9). **[DECIDED]** at most one `isPrimary = true` per
+  employee — setting a new primary clears the old in the same
+  transaction.
+- `TaxIdentifier` — `value` encrypted at rest (`03` §5/§9).
+  **[DECIDED]** `UNIQUE (tenant_id, employeeId, country, type)` — one row
+  per (country, type) per employee.
+- **Encryption gate (adr/0007 cond 10 — the phase's hardest ordering
+  constraint):** `financial` and `identity` column encryption rides the
+  per-tenant-DEK `KMSProvider` layer (`03` §9, `07` §4, roadmap §5). The
+  DEK provider MUST land before the first write path for these columns
+  ships — bank accounts and tax identifiers are the recorded first
+  consumers (`phase-1-backlog` P1-T11). `compensation` is scoped +
+  audited but not column-encrypted (`03` §9 table) — it gates on
+  permissions only.
+- Writes to all three tables are audited with redacted payloads
+  (`03` §8, `07` §4/§7) and carry `actorId` (`03` §10).
+
+## 3. Lifecycle Events
+
+`LifecycleEvent` (`03` §5): `id, tenant_id, employeeId, type,
+effectiveDate, payload (JSONB from/to), reason, actorId, createdAt` —
+a transition log complementing `Employment` history. Canon comment lists
+probation, confirmation, promotion, transfer, suspension, resignation,
+termination, rehire; `hire` and `reinstatement` are added here
+**[DECIDED]** so consumers read one event stream for the whole
+employment arc (the Employment row itself remains the hire's record of
+state, and a suspension needs a recorded return path — a suspended
+employee has no other way back to `active`).
+
+### 3.1 Rows are append-only — [DECIDED]
+
+- `LifecycleEvent` rows are **append-only**: no update, no delete, no
+  `updatedAt` (canon shape has none). A mistake is corrected by a new
+  event whose `payload.correctsEventId` names the row it supersedes —
+  the log is the truth, edits would destroy it.
+- Grant posture mirrors `AuditLog`'s append-only stance where the
+  migration lands it (`03` §8): `SELECT, INSERT` for `app_runtime`.
+
+### 3.2 What each event writes — [DECIDED]
+
+Every lifecycle write is ONE transaction: the event row + the state
+mutation + the outbox event + audit rows commit together or not at all
+(`03` §8's same-transaction rule applies to audit and outbox alike).
+
+| `type` | State mutation | `payload` (from → to) |
+|---|---|---|
+| `hire` | creates `Employee` + `Employment` (startDate, employeeNumber, org pointers); `status=active` | initial employment snapshot |
+| `probation` | `Employment.probationEndDate` | `{ probationEndDate }` |
+| `confirmation` | `Employment.confirmationDate` | `{ confirmationDate }` |
+| `promotion` | `Employment.positionId/gradeId/jobTitle` + `Employee` mirrors; MAY also write a `CompensationRecord` (`reason=promotion`) in the same tx | from/to for each changed field (+ comp ref) |
+| `transfer` | `Employment.departmentId/locationId/legalEntityId/managerId` + `Employee` mirrors | from/to for each moved field |
+| `suspension` | `Employee.status = suspended`; `Employment.status` stays `active` (the employment continues) | `{ fromDate, toDate? }` (indefinite allowed) |
+| `reinstatement` | `Employee.status = active` — returns from suspension only (a `separated` employee returns via `rehire`, never this) | `{ suspensionEventId }` |
+| `resignation` | `Employment.endDate` + `status=ended`; `Employee.status=separated`; `Termination` row (voluntary class) | `{ noticeDate?, lastWorkingDate, reason }` |
+| `termination` | `Termination` row (terminationDate, lastWorkingDate, reasonCode, noticePeriodDays?); `Employment.endDate` + `status=ended`; `Employee.status=separated` | `{ reasonCode, noticePeriodDays? }` |
+| `rehire` | NEW `Employment` row — new `employeeNumber`, new period; `Employee.status=active`; mirrors updated | new employment snapshot + `priorEmploymentId` |
+
+- `managerId` writes through `promotion`/`transfer`/`hire`/`rehire` run
+  the §4.4 cycle check in the same transaction.
+- Separating an employee who has **active direct reports** MUST resolve
+  them in the same flow — reports' `managerId` reassigns to the departed
+  manager's own manager (skip-level default, per-report override
+  allowed); the resolution lands in the event `payload`
+  (`reportsReassigned: [{employeeId, toManagerId}]`).
+- `endDate` on the terminating Employment and `lastWorkingDate` on
+  Termination MAY differ (garden-leave class); the Employment interval
+  is the canonical period.
+
+### 3.3 Actor & effective-date semantics — [DECIDED]
+
+- `actorId` = the User who performed the transition (nullable only for
+  system-originated writes, same convention as `AuditLog.actorId`,
+  `03` §8). `createdAt` = when the system recorded it; `effectiveDate` =
+  when the business change takes effect — the two are deliberately
+  distinct.
+- **Backdated events are allowed.** The state mutation applies at write
+  time with `effectiveDate` as recorded; a backdated event does NOT
+  rewrite later rows — if a newer event already moved the same field,
+  the service inserts/adjusts `Employment` segments by explicit date
+  math rather than clobbering (e.g. a backdated promotion splits the
+  interval, it does not renumber history).
+- **Future-dated events are allowed** and stored pending — recorded
+  immediately (audit + outbox at write time), with the state mutation
+  applied on/after `effectiveDate` by a `ScheduledJob` consumer (`03`
+  §8). Pending events MUST NOT self-apply at read time — reads of
+  "current" state reflect only events whose application ran. (The sweep
+  ships with the tenant-scoped job runner — see `phase-2-backlog`
+  ordering; `adr/0007` cond 11's `withTenant()` re-establishment
+  contract applies.)
+- Derived "status as of date" reads project the event log — they do not
+  mutate mirrors.
+
+### 3.4 Domain events — [DECIDED] (D14 first real consumer)
+
+Outbox event types, written same-transaction (`03` §8 `OutboxEvent`,
+`00` D14 provisional default — in-process dispatch now, queue later;
+this spec names types, not transport). **Every lifecycle event emits its
+own outbox event** — the rule is uniform so consumers never special-case:
+
+`employee.hired` · `employee.probation-set` · `employee.confirmed` ·
+`employee.promoted` · `employee.transferred` · `employee.suspended` ·
+`employee.reinstated` · `employee.resigned` · `employee.terminated` ·
+`employee.rehired`
+
+Outside the lifecycle stream but on the same outbox: the entity-level
+`employee.created` (canon example, `03` §8) · `employee.updated` ·
+`employee.deleted`, and `document.expiring` (`06` §4 — a §5.2 scheduled
+sweep emission, not a lifecycle event and not the document write).
+
+Consumers (`06` §2/§4): notifications derive from these types; the
+metering pipeline counts `activeEmployees` from the employment arc
+(`14` §4); Phase-3+ workflow triggers subscribe to them. Every event
+payload carries `employeeId`, `employmentId` where applicable,
+`effectiveDate`, `actorId`, `tenant_id` (F14 — self-describing rows).
+
+## 4. Org Structure
+
+`03` §4 shapes are canon: `LegalEntity`, `Department`, `Position`,
+`Grade`, `CostCenter`, `Location`, `WorkSchedule`, `HolidayCalendar` +
+`Holiday`. This section details the invariants `03` leaves open.
+
+### 4.1 LegalEntity (F12 — multi-company lives here)
+
+- Several LegalEntities exist inside ONE tenant scope — never multiple
+  tenants (`00` F12). `parentEntityId` builds entity groups: the parent
+  chain MUST be acyclic (write-time check, §4.4).
+- `code` uniqueness: `UNIQUE (tenant_id, code)` on the normalized form —
+  uppercased + trimmed (`03` §4 — the constraint is normative; generated
+  column vs app-layer rule is decided at schema authoring, canon already
+  records that latitude).
+- `currencyCode`, `timezone` seed the `02` §8 primitives their employees
+  inherit (money: `00` D18; business dates carry owner timezone,
+  `03` §10).
+
+### 4.2 Department tree — [DECIDED]
+
+- **Forest, not single-root.** `parentDepartmentId` nullable stays;
+  multiple roots are legal (typically one per LegalEntity, but the
+  invariant is acyclicity, not rootedness).
+- A department's ancestor chain MUST be acyclic (§4.4 write check).
+- If `legalEntityId` is set, every ancestor MUST carry the same
+  `legalEntityId` — a dept tree never straddles entities.
+- `code` uniqueness `[DECIDED]`: `UNIQUE (tenant_id, code)` on
+  normalized (upper + trimmed) — same convention as `LegalEntity.code`.
+- `managerId` points at an `Employee` (dept head); it is informational —
+  authorization scoping runs through `UserRole.scopeDepartmentId` and
+  `Employee.managerId` (`03` §3/§9), not this field.
+
+### 4.3 Position / Grade / CostCenter / Location / calendars
+
+- `Position` MAY reference `departmentId`/`gradeId`; references must
+  resolve inside the same tenant (composite FKs, `03` §11).
+- `Grade.rank` orders levels — strictly increasing means senior; gaps
+  allowed (bands inserted later without renumbering).
+- `CostCenter.code`, `Location.code` — `[DECIDED]` same normalized
+  `(tenant_id, code)` uniqueness convention.
+- `WorkSchedule.weeklyPattern` JSONB day→hours shape is data, not code —
+  validated at write (day keys `0–6` or named; non-negative hours);
+  `hoursPerWeek` SHOULD equal the pattern's sum (consistency check
+  warning, not a hard constraint — pattern fractions like half-days are
+  legal).
+- `HolidayCalendar` + `Holiday` — `type` is a tenant-meaningful label
+  (public/company/regional…); leave consumes these in Phase 3.
+- **Retirement over deletion — [DECIDED]:** org entities carry `active`
+  flags for a reason — an entity referenced by any Employee/Employment
+  MUST NOT be deleted; it is deactivated (`active=false`) or soft-deleted
+  per `03` §10 (soft delete exists on Department/Position/Location only —
+  other org entities deactivate). Deactivation of a still-referenced
+  entity is allowed but flagged: active employments pointing at it keep
+  working (the reference stays valid history); new writes to it reject.
+
+### 4.4 Manager chain & cycle prevention — [DECIDED]
+
+`Employee.managerId` powers `team:read` manager scope — the
+direct-report subtree (`03` §9 Manager scope; `UserRole.scopeManagerId`,
+`03` §3; `13` §1 `/team/*`). The subtree must be a DAG:
+
+- Any write to `Employee.managerId` (direct or via §3 event) MUST walk
+  the upward chain in the same transaction; a cycle — the chain reaching
+  the employee being written — rejects the write (422-class).
+- Chain depth is sanity-bounded: >25 hops rejects as a probable data bug
+  (real hierarchies don't go deeper; keeps the walk honest even without
+  cycles).
+- Self-assignment (`managerId = own id`) is a cycle and rejects.
+- Resolution termination: `team:read` subtree expansion walks
+  `managerId` edges downward; the cycle-free write invariant is what
+  makes it finite — this is the load-bearing reason the check is
+  mandatory, not hygiene.
+
+## 5. Documents & the FileObject Pipeline
+
+`EmployeeDocument` + `FileObject` (`03` §§5, 8) and `07` §5 file
+security are canon. Detail:
+
+### 5.1 Upload → scan → serve
+
+- **Every upload passes the AV pipeline** (`07` §5): status `uploaded →
+  scanning → clean | quarantined`. No code path serves a file that is
+  not `clean` — signed-download authorization checks `status='clean'`
+  at issue time; `scanning`/`uploaded` show pending UX, `quarantined`
+  shows blocked UX — never bytes. CSV import files are FileObjects too
+  and pass the same gate before parsing (§7.1).
+- `mimeDeclared` is client-supplied, `mimeDetected` is sniffed — both
+  recorded (`03` §8). **[DECIDED]** mismatch disposition: detected MIME
+  governs; a declared/detected disagreement rejects the upload at
+  `scanning` (the declaration is untrusted input, `07` §5's
+  "originalName display-only" rule extends to the declared type).
+- `originalName` is display-only — storage keys are generated
+  (`storageKey`, `03` §8); no path segment ever derives from it.
+- **[DECIDED] allowed types** (V1): `application/pdf`, `image/jpeg`,
+  `image/png`, `image/webp`, `text/csv` (imports), and Office documents
+  (`docx`, `xlsx`). The allowlist is code + per-deployment override via
+  config, not tenant-editable data — widening it is a code change
+  (arbitrary-upload expansion is a security surface, `07` §5).
+- **[DECIDED] size caps**: 25 MB per file default, deployment-adjustable
+  via env; SaaS fair-use storage quotas meter at `FileObject` level
+  (`14` §4). Imports cap tighter (§7.4).
+
+### 5.2 EmployeeDocument semantics — [DECIDED]
+
+- `documentType` starter vocabulary: `contract` · `idCopy` · `visa` ·
+  `certification` · `policy` · `other`. Tenant-extensible via the config
+  layer later (Phase-4 `04` entities) — the Phase-2 column is plain text
+  against the starter enum.
+- `sensitive = true` ⇒ `documents` field group required (`03` §9) and
+  excluded from the own-record ESS read by default (§8.3).
+- `employeeSubmittable` per documentType — ESS `POST /documents` creates
+  `FileObject` → same pipeline → `EmployeeDocument` (`13` §1, canon).
+- `expiryDate` drives `document.expiring` notifications (`06` §4) — a
+  `ScheduledJob` sweep emits the outbox event at configured lead times
+  (job-runner ordering per backlog; §3.4).
+- **Quarantined disposition — [DECIDED]:** the `FileObject` row +
+  `EmployeeDocument` row stay (audit-visible state), bytes are never
+  served, the owning employee's doc list shows blocked; a retention job
+  hard-purges quarantined storage objects after 30 days (`07` §8 — the
+  retention policy engine's first concrete rule; the sweep rides the
+  job-runner ordering).
+- Download audit: every signed-content issuance on a `documents`-group
+  file writes an `AuditLog` row (`03` §9 "download audit", `07` §5).
+
+## 6. Notes, Contacts, Dependants, Skills, Qualifications, Delegation
+
+`03` §5 names `EmployeeNote`/`EmergencyContact`/`EmployeeDependent`/
+`EmployeeSkill`/`EmployeeQualification` — "shapes as in the original
+doc"; the detail lands here **[DECIDED]** (all tenant-scoped, all carry
+`employeeId` + `createdAt`; `updatedAt` where editable). None of these
+sit inside a `03` §9 field group — base `employee:read`/`employee:write`
+cover them, except `EmployeeNote` which is `notes`-restricted by default
+(canon). Recorded consideration, not a ruling: contacts/dependants hold
+*other people's* PII — if review wants them inside `identity`, that is
+a `03` §9 amendment (canon change), not a spec edit.
+
+- `EmployeeNote` — `id, tenant_id, employeeId, authorId, body, pinned,
+  createdAt, updatedAt`. `notes` field group (`03` §9): content is
+  restricted by default — own-record ESS never sees notes (§8.3).
+- `EmergencyContact` — `id, tenant_id, employeeId, name, relationship,
+  phone, altPhone?, email?, isPrimary, createdAt, updatedAt`; at most
+  one `isPrimary` per employee (same single-primary rule as
+  BankAccount).
+- `EmployeeDependent` — `id, tenant_id, employeeId, name, relationship,
+  dateOfBirth, coversFrom?, coversTo?, createdAt, updatedAt` (coverage
+  window feeds benefits/eligibility queries later).
+- `EmployeeSkill` — `id, tenant_id, employeeId, name, level,
+  yearsOfExperience?, createdAt, updatedAt`; `level` ∈
+  `beginner | intermediate | advanced | expert`.
+- `EmployeeQualification` — `id, tenant_id, employeeId, title,
+  institution, field?, completedAt?, expiryDate?,
+  attachmentFileObjectId?` — the attachment rides the §5 pipeline;
+  `expiryDate` joins the `document.expiring` sweep's scope for
+  credential-expiry notices.
+- `Delegation` (`03` §5 — canon shape): acting-approver coverage.
+  **[DECIDED] rules:**
+  - `delegatorId`/`delegateId` are `employeeId`s; both MUST be active
+    employees at creation. Who may create: the delegator (self-service)
+    or an admin acting for them — recorded `actorId` distinguishes.
+  - `scope` = `leaveApprovals | attendanceApprovals | all` (canon enum);
+    Phase-2 consumers are task-resolution reads only — approval routing
+    itself lands with workflows (Phase 3/5, `06` §1).
+  - At most ONE active delegation per `(tenant_id, delegatorId, scope)`
+    overlapping in `[fromDate, toDate]` — overlaps reject (same
+    no-overlapping-window rule as compensation).
+  - `toDate` inclusive; expired rows never resolve (resolution reads
+    `active AND fromDate <= today <= toDate`).
+  - Delegation routes approval *tasks*; it never grants permissions —
+    the delegate acts "on behalf of" and their own `actorId` is still
+    recorded (`07` §2 — authority widens nowhere outside the delegated
+    scope).
+
+## 7. CSV Import — the mapping rules (named resolution)
+
+`ImportJob` (`03` §8): `id, tenant_id, type='employees', fileObjectId,
+mapping (JSONB column→field), status (staged | validating | importing |
+done | failed), summary (JSONB counts + error report), actorId,
+createdAt`. Import is **adoption-critical** (`01` §4); the ambiguities
+below are decided now, not at implementation — these are the card's
+named deliverable.
+
+### 7.1 Pipeline & file handling — [DECIDED]
+
+- Upload lands a `FileObject` and MUST pass §5's AV gate (`clean`)
+  before any parse — imports are not a pipeline bypass.
+- Encoding UTF-8; BOM tolerated; delimiter comma (RFC 4180 quoting);
+  header row mandatory; other delimiters/encodings reject at
+  `validating` as file-level errors (not row errors).
+- `mapping` records the confirmed `column → field` binding; `summary`
+  carries `{ rowsTotal, rowsInserted, rowsUpdated, rowsSkipped,
+  rowErrors: [{row, field?, code, message}] }` — per-row truth survives
+  the job (the error report is data, not a log line).
+
+### 7.2 Header normalization & column registry — [DECIDED]
+
+- Header normalization: case-insensitive, trimmed, internal whitespace
+  collapsed, `_`/`-`/space interchangeable — `First Name`, `first_name`,
+  `FIRST-NAME` all resolve `firstName`.
+- The importable column set is a **fixed registry** (person fields +
+  primary employment + one home-address block): `firstName`,
+  `middleName`, `lastName`, `preferredName`, `workEmail`, `phone`,
+  `employeeNumber`, `legalEntity` (code), `department` (code or name),
+  `position`, `grade`, `costCenter`, `location`, `manager`
+  (employeeNumber or workEmail), `workSchedule`, `holidayCalendar`,
+  `jobTitle`, `employmentType`, `employmentBasis`, `startDate`,
+  `sendInvite`.
+- **`identity`-group columns import only under `identity:write`** —
+  `personalEmail`, `dateOfBirth`, `address.line1/2`, `address.city`,
+  `address.state`, `address.postalCode`, `address.country`: a mapped
+  identity column while the import actor lacks `identity:write`
+  rejects at `validating`. These carry scoped permissions, not column
+  encryption (`07` §4's designated-encrypted list covers
+  `BankAccount`/`TaxIdentifier`, not the group's Employee fields).
+- **The §2.3 sensitive records are NOT importable in V1** — no
+  compensation/bank/tax columns; a mapped column resolving to one
+  rejects at `validating`. The encrypted write path stays
+  single-surface (§2.3's DEK gate + `07` §10 audit discipline);
+  bulk-encrypt import is a future spec, not a Phase-2 flag.
+- Unknown columns are ignored with a `column-ignored` warning in
+  `summary` — never errors (wide HR exports should import without
+  surgery); the mapping UI lists them for explicit binding.
+- Org references resolve by normalized `code` (§4.2/4.3) then exact
+  name; an unresolvable reference is a row error, never an auto-create
+  (imports must not silently mint org structure).
+- Cell formats are strict: dates are ISO-8601 `YYYY-MM-DD` only (the
+  `02` §8 business-date primitives — display locale never leaks into
+  stored data); booleans accept `true/yes/1` vs `false/no/0`
+  case-insensitively; anything else in a typed cell is a row error,
+  never a silent coercion.
+
+### 7.3 Required columns, duplicates, update-vs-insert — [DECIDED]
+
+- **Required:** `firstName`, `lastName`; plus at least one identity
+  anchor column — `employeeNumber` or `workEmail`. `startDate` +
+  `legalEntity` are required for insert rows (a new Employment needs
+  them); they MAY be absent on pure-update rows.
+- **Duplicate detection:** match `employeeNumber` (normalized, §2.1)
+  first, then normalized `workEmail`. If both anchors appear, they MUST
+  resolve to the same employee or the row errors `conflicting-keys`.
+  Two rows inside one file sharing an anchor: the later row errors
+  `duplicate-in-file` (first wins — predictable, no merge lottery).
+- **Update-vs-insert on re-import: matched rows UPDATE; unmatched
+  INSERT.** Update writes only columns present AND non-empty —
+  **an empty cell never clears a field** (a partial spreadsheet must
+  not wipe data; deliberate clearing is an API operation, not an import
+  side-effect). Required-field columns error on empty rather than
+  write null.
+- **Partial commit, per-row atomic:** each row commits or fails
+  independently; valid rows land, invalid rows are reported — never an
+  all-or-nothing batch (an adoption import that rolls back 4,000 good
+  rows for one bad one is the failure mode this rule exists to kill).
+  `failed` status is reserved for file/infrastructure-level failure
+  (unreadable file, parse blowup, crash); a job with row errors still
+  ends `done` — `summary` is the truth-teller. Each row's writes carry
+  their own same-tx audit + `employee.hired` outbox event on insert —
+  imported hires are real hires (§3.4), the job emits no parallel
+  event.
+- **Dry-run preview:** `validating` produces the full per-row
+  would-insert/would-update/would-error report with NO writes; the
+  `importing` step is a separate actor-confirmed action on the stored
+  `mapping`. UI SHOULD gate commit on the preview.
+- `sendInvite`: when true (job-level flag or column), insert also
+  creates `User(status=invited)` + `UserToken` targeted at the employee
+  (`03` §3) and binds `userId` — the §2.1 link path (a); the no-mailer
+  deployments deliver tokens via the admin-visible invite record (the
+  P1-T5/WELCOME_MAILER precedent).
+
+### 7.4 Caps & the job contract — [DECIDED]
+
+- ≤5,000 data rows and ≤10 MB per job; larger files split (batching is
+  the operator's move, not silent truncation). One active import per
+  tenant — `staged|validating|importing` statuses serialize; a second
+  upload queues as a new job or rejects while one is mid-flight.
+- The import worker is a **background job** — `adr/0007` cond 11: it
+  carries `tenant_id` in the payload and re-establishes context through
+  `withTenant()` before any data access (the P1-T2 contract, named +
+  owned in P1-T11). It is the phase's first real job surface; the
+  runner it lands on serves §3.3's lifecycle sweep and §5.2's sweeps
+  too.
+
+## 8. Field-Group Permissions — live + the DEFAULT grants
+
+Field groups are `03` §9 canon; `07` §2 makes field-level control
+mandatory. Phase 2 makes them **live**: server-side enforcement on every
+read/write of grouped entities and on Employee's grouped columns
+(`personalEmail`, `dateOfBirth`).
+
+### 8.1 Permission keys — [DECIDED] (module specs name their keys)
+
+`employee:read` · `employee:write` · `employee:create` ·
+`employee:import` · `employee:delete` · `org:read` · `org:write` ·
+`team:read` (manager subtree — `03` §9) · per-group
+`<group>:read`/`<group>:write` for `compensation`, `financial`,
+`identity`, `notes` · `documents:read` / `documents:write` /
+`documents:download` (the audit-triggering issuance act). Seed-canon
+additions land via the `seed refresh` upgrade path (`phase-1-backlog`
+P1-T6 recorded it); `tenant-admin` holds all seeded keys as today.
+
+### 8.2 Semantics
+
+- Group permissions gate the **columns/entities**, not the routes —
+  `employee:read` without `financial:read` returns the employee minus
+  financial data (omitted, not error, on list/detail reads; a direct
+  financial write without the key is 403 `PERMISSION_DENIED`).
+- `team:read` scope = the manager's direct-report subtree (§4.4); it
+  widens nothing — a scoped read still intersects with the holder's
+  granted groups.
+- Download audit: `documents:download` issuance writes an `AuditLog`
+  row (`03` §9); sensitive-doc reads by non-owners are likewise
+  audited.
+
+### 8.3 Default grant matrix — [DECIDED]
+
+Defaults exist so a fresh tenant is *operable*, not open — anything a
+role doesn't get here it earns by explicit tenant grant.
+
+| Field group / surface | tenant-admin | manager (subtree) | self-service (own record, `userId` linked) |
+|---|---|---|---|
+| Base profile (`employee:*` non-grouped fields) | read+write+create+import+delete | `team:read` subtree read | read (self-edit via `13` §1 approval-gated PATCH — Phase-3 mechanism) |
+| Org structure (`org:*`) | read+write | read | read (directory subset) |
+| `compensation` | read+write | — | read own |
+| `financial` | read+write | — | read own **masked** (last-4-class), write via approval-gated PATCH (Phase-3) |
+| `identity` | read+write | — | read own, write via approval-gated PATCH (Phase-3) |
+| `documents` | read+write+download | — | own non-sensitive read+download + `employeeSubmittable` upload; `sensitive` docs need explicit grant |
+| `notes` | read+write | — | — |
+
+Rationale recorded: managers get *presence* (who reports to them, where,
+schedule) not *secrets* — compensation/financial/identity/documents/
+notes stay HR-grouped by default; self-service gets own-record
+transparency except `notes` (notes are about the employee, not for
+them) and sensitive documents. Deviating from this table is tenant
+configuration — the defaults are the floor, not the ceiling.
+
+Timing note on the self-service write column: `13` §1's approval-gated
+PATCH is the *grant target* — the approval mechanism itself rides the
+Phase-3 `WorkflowInstance/Task` core (`06` §1, roadmap §2 sequencing
+note). Phase-2 ESS writes cover non-grouped own fields only (§10);
+grouped self-writes stay admin-side until that core lands.
+
+## 9. Import → Database Notes (migration-shaping detail)
+
+- New tenant-scoped tables carry `(tenant_id, id)` PKs, composite FKs,
+  RLS+`FORCE` and `policy-coverage.json` enumeration — the `adr/0007`
+  canon of the P1-T1 identity set (`phase-1-backlog` P1-T1).
+- Unique indexes: `Employment (tenant_id, employeeNumber)` · `Employee
+  (tenant_id, userId)` partial · `TaxIdentifier (tenant_id, employeeId,
+  country, type)` · `Address (tenant_id, employeeId, type)` ·
+  normalized `(tenant_id, code)` on `LegalEntity` (canon) +
+  `Department`/`CostCenter`/`Location` (§4.2/4.3 [DECIDED]) ·
+  `Delegation` overlap guard is app-enforced (no clean exclusion
+  constraint without an extension — recorded, not demanded).
+- `LifecycleEvent` append-only grant posture per §3.1.
+
+## 10. API & ESS Surface
+
+- Platform REST (`02` §10 conventions — envelope, cursor, idempotency,
+  request IDs): `employees` CRUD + `employments` +
+  `employees/{id}/lifecycle-events` (the §3 write path) · `org/*`
+  (entities/departments/positions/grades/cost-centers/locations/
+  work-schedules/holiday-calendars) · `employees/{id}/documents` +
+  `files/{id}/content` (signed issuance) · `imports` (upload → mapping
+  → validate → import → summary) · the §6 row set ·
+  `employees/{id}/{compensation,bank-accounts,tax-identifiers}`.
+- ESS (`13` §1 — canon contract, embedded deploy per D13 default):
+  Phase-2 subset = `GET /bff/v1/me` (+linked employee) ·
+  `GET/PATCH /me/profile` — Phase-2 PATCH covers non-grouped own fields
+  (`preferredName`, `phone`) + own contacts/dependants rows; `identity`/
+  `financial` self-writes route through `13` §1's approval-gated PATCH,
+  which lands with the Phase-3 approval core (`06` §1) — until then
+  they are admin-side writes · `GET /documents` +
+  `GET …/{id}/content` + `POST /documents` (employeeSubmittable only) ·
+  `GET /directory` (org-scoped subset — base profile fields only, never
+  grouped data) · `GET /team` (manager subtree via `team:read`).
+  Leave/attendance/payslip/approval endpoints are their own phases —
+  `capabilities` advertisement reflects it (`13` §3).
+- Permission keys per §8.1 enforced server-side on every route
+  (`07` §2 — hiding UI is not authorization).
+
+## 11. Cross-Cutting Rules
+
+- **Audit**: every state write lands a same-tx `AuditLog` row
+  (`03` §8); encrypted/grouped values are redacted in payloads
+  (`07` §4); `documents` downloads audited (§8.2); auth telemetry stays
+  in `AuthenticationEvent`, never here (`03` §3).
+- **Consistency job**: Employee↔active-Employment mirror drift,
+  dangling org references, primary-flag violations surface via a
+  scheduled consistency check (`03` §12's balance-invariant pattern) —
+  rides the same job runner (§7.4).
+- **Erasure**: employee rows are tenant-scoped — cond-12 scoped
+  erasure/export covers them; crypto-shred of the tenant DEK takes
+  `financial`/`identity` ciphertext with it (`03` §9/§11, `14` §5).
+  Retention/legal-hold spec precedes the first DSR (`07` §8 — carried
+  gate).
+- **Seeds/fixtures**: fictional only (`00` §3, `08` §9) — demo
+  employees are invented people.
+
+## 12. Non-Goals (Phase 2)
+
+- Payroll-domain fields and entities (`03` §13, `15`) — comp records
+  are payroll's *plugs*, not its engine.
+- Leave/attendance/shifts — `03` §§4–6 placeholders consumed by later
+  phases; `status=onLeave` transitions are leave-driven (§2.1).
+- Approval routing of lifecycle events — `Termination.workflowInstanceId`
+  is the seam (`03` §5); workflows land Phase 3/5 (`06` §1).
+- Custom fields on employee entities — Phase-4 `04` scope.
+- Org-chart visualisation, letters/doc-gen, probation review — V1.1
+  (`05` §1).
+- Sensitive-column CSV import (§7.2), approval-gated ESS self-writes on
+  grouped fields (Phase-3 approval core, §10), marketplace/premium
+  employees modules (`12`), ESS contract endpoints outside the §10
+  subset.
+- Contradicting `00` §6 — open items stay open; deviations are
+  stop-and-raise (`00` §9), not edits here.
