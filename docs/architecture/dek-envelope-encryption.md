@@ -105,14 +105,38 @@ vocabulary and the `listDecryptable` read path already implement it.
 
 `users.totp_secret` previously held `v1.` envelopes under
 `AUTH_TOTP_ENCRYPTION_KEY` (adr/0006's recorded interim — its version
-marker exists precisely for this). Now: `enroll` writes `dek1.`;
-`loadSecret` reads `dek1.` directly, and a `v1.` row decrypts under the
-interim key then **re-seals + persists under the tenant DEK on that
-same read** — every legacy touch self-heals, the write is best-effort
-(a DEK outage defers the migration, never the login). The interim key
-stays configured only until the last `v1.` row migrates; deployments
-need `KMS_MASTER_KEY` for new enrollment. Retirement of the legacy key
-path is the follow-up once a deployment sweeps to zero `v1.` rows.
+marker exists precisely for this). Reads now accept BOTH formats
+unconditionally; `dek1.` writes activate through the
+`AUTH_MFA_DEK_WRITE` gate below. When on: `enroll` writes `dek1.`, and
+a `v1.` row decrypts under the interim key then **re-seals + persists
+under the tenant DEK on that same read** — every legacy touch
+self-heals, the write is best-effort (a DEK outage defers the
+migration, never the login). The interim key stays configured only
+until the last `v1.` row migrates; deployments need `KMS_MASTER_KEY`
+for new enrollment. Retirement of the legacy key path is the follow-up
+once a deployment sweeps to zero `v1.` rows.
+
+**The write gate (spec 14 §3 expand-contract).** Adjacent api versions
+share the business schema, and a replica of the previous release reads
+`v1.` only — a `dek1.` row written mid-rollout would lock out that
+user's second factor on the old replica (TOTP AND recovery codes, since
+the verifier loads the secret first). `AUTH_MFA_DEK_WRITE` defaults
+`false` so a fleet rolls out readers-first: deploy this build
+everywhere, then flip the flag to activate `dek1.` enrollment +
+migration. The canonical single-container compose sets it `true`
+because a one-replica install has no mixed-version window. Flipping the
+flag back off is the rollback boundary: reads keep accepting `dek1.`
+rows either way.
+
+**The migration write is a compare-and-set.** `loadSecret` re-seals via
+`UPDATE users SET totp_secret = ? WHERE totp_secret = <the legacy value
+just read>` — it touches ONLY the ciphertext column (never
+`mfa_enabled`, never the recovery codes) and only while the row still
+holds the legacy value. A concurrent re-enrollment or confirm wins the
+write and the migration defers; the read then re-fetches the current
+row once before verifying, so a replaced secret is never validated
+against stale material. (`confirm`'s own commit likewise writes ONLY
+`mfa_enabled` — no ciphertext write-back exists on that path either.)
 
 ## The proofs (`08` §4)
 

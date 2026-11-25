@@ -556,12 +556,14 @@ recorded permanent-deployment-key exception.
   bucket→catalog import ban (the same reason ConfigModule is global);
   the platform executor stays sealed in-module so the store is
   unreachable except through the seam.
-- **TOTP disposition = MIGRATE, implemented** (S3): `enroll` writes
-  `dek1.`; `loadSecret` reads `dek1.` direct, `v1.` via the interim
-  key → re-seals + persists under the tenant DEK on that read
-  (best-effort — a DEK outage defers migration, never the login);
-  interim key needed only for unmigrated rows. `auth-flows` plants a
-  real `v1.` row → verify → stored `dek1.` → verify again DEK-only.
+- **TOTP disposition = MIGRATE, implemented** (S3): `dek1.` writes
+  (enroll + lazy migration) activate via `AUTH_MFA_DEK_WRITE`; reads
+  accept BOTH formats always. `loadSecret` reads `dek1.` direct, `v1.`
+  via the interim key → re-seals + persists under the tenant DEK on
+  that read via a ciphertext-only compare-and-set (best-effort — a DEK
+  outage defers migration, never the login); interim key needed only
+  for unmigrated rows. `auth-flows` plants a real `v1.` row → verify →
+  stored `dek1.` → verify again DEK-only + CAS primitive on real rows.
 - Proofs on real DB: A↛B isolation on real `users.totp_secret` rows +
   through real `tenant_deks`; crypto-shred → ciphertext dead
   (DekNotFound, re-provision can't reopen it — cond-12 primitive); FK
@@ -585,6 +587,34 @@ recorded permanent-deployment-key exception.
   the recorded fail-closed state; DEK provisioning-on-demand
   (`ensureDek` at provisioning time) is a lazy-ensure seam —
   `provisioning.service` hook recorded as follow-up, not wired.
+- **PR-49 review round (7 findings, all addressed):**
+  - Dockerfile missed `packages/sdk` (manifest COPY, source COPY, the
+    `dist/index.js` export rewrite, AND the `.dockerignore` whitelist
+    re-inclusion — it failed loudly at the COPY line as designed) —
+    clean Compose builds could not resolve the new workspace dep. All
+    four seams fixed; image build verified locally.
+  - Lazy migration wrote the whole MFA patch (`setUserMfa`) — a
+    concurrent re-enroll/confirm could be overwritten with the stale
+    secret AND stale `mfaEnabled`. Now a ciphertext-only
+    compare-and-set (`setUserTotpSecretIfMatch`) that lands only while
+    the stored value still equals what was decrypted; a lost CAS
+    re-reads the row once so a replaced secret is never verified
+    against stale material. `confirm` likewise commits `mfa_enabled`
+    ONLY (`setUserMfaEnabled` — no ciphertext write-back).
+  - Shared-schema rollout (spec 14 §3): `dek1.` writes are gated on
+    `AUTH_MFA_DEK_WRITE` (schema default `false`; compose `true` —
+    single replica has no mixed-version window). Reads accept BOTH
+    formats unconditionally; the flag is the rollback boundary.
+  - `listTenantDeksForRewrap` covered `active` only — a `retired`
+    straggler under the old KEK would pin it as a decryption
+    dependency. Worklist now spans both decryptable statuses.
+  - Rotation spec snapshotted/restores every wrap the catalog-global
+    sweep touches — no half-rotated state on a reused test DB.
+  - `openGcm` rejected empty-ct envelopes that `sealGcm("")` emits —
+    now a strict 4-segment parse that accepts an empty ciphertext
+    segment (empty plaintext round-trips; unit-tested).
+  - The defer-log interpolated the Drizzle error object — failed-write
+    params carry the ciphertext. Now logs the error NAME only.
 
 **Non-goals:** the sensitive-field write paths themselves (P2-T10);
 HSM/KMS vendor implementations beyond the seam; crypto-shred

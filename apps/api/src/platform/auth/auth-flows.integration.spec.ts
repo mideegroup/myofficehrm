@@ -219,6 +219,9 @@ beforeAll(async () => {
   // The spec KEK is deliberately DIFFERENT from the legacy TOTP key —
   // dek1 envelopes can never collide with v1 ones.
   process.env.KMS_MASTER_KEY ??= "cd".repeat(32);
+  // dek1 WRITES are explicit-activation (spec 14 §3 rollout gate) —
+  // the schema default leaves them off, so the spec turns them on.
+  process.env.AUTH_MFA_DEK_WRITE ??= "true";
   app = await bootAuthContext();
   context = app.get(TenantContext);
   repo = app.get(AuthRepository);
@@ -961,6 +964,16 @@ describe("MFA — TOTP enrollment, challenge verify, recovery codes (07 §1)", (
       expect(migrated!.totpSecret).not.toBe(legacyCt);
       expect(migrated!.totpSecret).not.toContain(secret.base32);
       expect(migrated!.mfaEnabled).toBe(true);
+
+      // The CAS primitive on real rows: a stale expected value loses
+      // and leaves the row untouched — a concurrent enrollment/confirm
+      // always wins the write (PR-49 review).
+      const lost = await run(tenantA, () =>
+        repo.migrateTotpSecret(user.id, "v1.stale", "dek1.stale"),
+      );
+      expect(lost).toBe(false);
+      const untouched = await run(tenantA, () => repo.findUserById(user.id));
+      expect(untouched!.totpSecret).toBe(migrated!.totpSecret);
 
       // Post-migration verify still works — under the DEK alone (the
       // interim key is no longer needed for this row).

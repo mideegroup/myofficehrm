@@ -18,6 +18,7 @@ import { auditMeta, AuthService, type RequestMeta } from "./auth.service.js";
 import {
   base32Decode,
   decryptTotpSecret,
+  encryptTotpSecret,
   generateRecoveryCodes,
   generateTotpSecret,
   normalizeRecoveryCode,
@@ -49,8 +50,19 @@ import {
  * successor): `dek1.` reads decrypt under the tenant DEK; legacy `v1.`
  * reads decrypt under `AUTH_TOTP_ENCRYPTION_KEY` then re-seal under the
  * DEK and persist — every legacy touch self-heals. The legacy key stays
- * required ONLY until the last `v1.` row migrates; enrollment now needs
+ * required ONLY until the last `v1.` row migrates; enrollment then needs
  * `KMS_MASTER_KEY` instead.
+ *
+ * `dek1.` WRITES are gated on `AUTH_MFA_DEK_WRITE` (spec 14 §3
+ * expand-contract): adjacent api versions share the business schema,
+ * and a replica of the previous release reads `v1.` only — flipping
+ * writes on while it still serves would lock out every migrated second
+ * factor. Reads accept BOTH formats unconditionally; the flag is the
+ * explicit rollback boundary for activating enrollment + migration.
+ * The migration write itself is a ciphertext-only compare-and-set: it
+ * lands only while the row still holds the legacy value just decrypted,
+ * so a concurrent re-enrollment/confirm always wins and the stale
+ * secret (or a stale `mfaEnabled`) is never restored.
  *
  * When no DEK/KEK is configured the MFA routes fail
  * `UNAUTHENTICATED`-family 503-equivalent — surfacing "not configured"
@@ -61,6 +73,7 @@ import {
 export class MfaService {
   private readonly logger = new Logger(MfaService.name);
   private readonly encKey: Buffer | undefined;
+  private readonly dekWrites: boolean;
   private readonly issuer: string;
 
   constructor(
@@ -87,6 +100,7 @@ export class MfaService {
           "needs only KMS_MASTER_KEY (per-tenant DEK, adr/0007 cond 10)",
       );
     }
+    this.dekWrites = config.get("AUTH_MFA_DEK_WRITE", { infer: true });
     this.issuer = config.get("AUTH_MFA_ISSUER", { infer: true });
   }
 
@@ -102,19 +116,31 @@ export class MfaService {
   ): Promise<MfaEnrollData> {
     const secret = generateTotpSecret();
     let encrypted: string;
-    try {
-      encrypted = await this.dek.encryptField({
-        tenantId: this.context.require().tenantId,
-        field: "users.totp_secret",
-        plaintext: secret.base32,
-      });
-    } catch (err) {
-      if (err instanceof KmsUnavailableError) {
+    if (this.dekWrites) {
+      try {
+        encrypted = await this.dek.encryptField({
+          tenantId: this.context.require().tenantId,
+          field: "users.totp_secret",
+          plaintext: secret.base32,
+        });
+      } catch (err) {
+        if (err instanceof KmsUnavailableError) {
+          throw unauthenticated(
+            "MFA is not configured on this deployment (KMS_MASTER_KEY unset)",
+          );
+        }
+        throw err;
+      }
+    } else {
+      // Rollout window (AUTH_MFA_DEK_WRITE=false): keep writing the
+      // format every live replica can read.
+      const key = this.encKey;
+      if (key === undefined) {
         throw unauthenticated(
-          "MFA is not configured on this deployment (KMS_MASTER_KEY unset)",
+          "MFA is not configured on this deployment (AUTH_TOTP_ENCRYPTION_KEY unset)",
         );
       }
-      throw err;
+      encrypted = encryptTotpSecret(secret.base32, key);
     }
     const codes = generateRecoveryCodes();
     const previous = await this.repository.findUserById(principal.userId);
@@ -178,22 +204,17 @@ export class MfaService {
       });
       throw mfaFailed();
     }
-    const user = await this.repository.findUserById(principal.userId);
-    await this.repository.applyMfaEnabled(
-      principal.userId,
-      user?.totpSecret ?? null,
-      {
-        action: "user.mfa.enabled",
-        actorId: principal.userId,
-        actorType: "user",
-        entityType: "user",
-        entityId: principal.userId,
-        changedFields: ["mfaEnabled"],
-        previousValues: { mfaEnabled: false },
-        newValues: { mfaEnabled: true },
-        ...auditMeta(meta),
-      },
-    );
+    await this.repository.applyMfaEnabled(principal.userId, {
+      action: "user.mfa.enabled",
+      actorId: principal.userId,
+      actorType: "user",
+      entityType: "user",
+      entityId: principal.userId,
+      changedFields: ["mfaEnabled"],
+      previousValues: { mfaEnabled: false },
+      newValues: { mfaEnabled: true },
+      ...auditMeta(meta),
+    });
     await this.repository.recordAuthEvent({
       eventType: "mfa-confirm",
       success: true,
@@ -307,57 +328,78 @@ export class MfaService {
    * The stored secret → usable key bytes, by envelope version:
    *  - `dek1.` — the tenant-DEK envelope (`07` §4 designated field).
    *  - `v1.` — the adr/0006 interim deployment-key envelope: decrypt,
-   *    then re-seal + persist under the tenant DEK (the migrate
-   *    disposition — every legacy read self-heals). The re-seal is
-   *    best-effort: a DEK outage defers the migration, never the login.
-   * `undefined` = unreadable (no key material for the envelope's scheme).
+   *    then (when `AUTH_MFA_DEK_WRITE` is on) re-seal + persist under
+   *    the tenant DEK via a ciphertext-only compare-and-set — every
+   *    legacy read self-heals without ever touching `mfaEnabled` or the
+   *    recovery codes. The re-seal is best-effort: a DEK outage defers
+   *    the migration, never the login; a lost compare-and-set re-reads
+   *    the row once so a concurrently replaced secret is never verified
+   *    against stale material.
+   * `undefined` = unreadable (no key material for the envelope's scheme,
+   * or the row changed under both read passes).
    */
   private async loadSecret(userId: string): Promise<Buffer | undefined> {
-    const user = await this.repository.findUserById(userId);
-    const stored = user?.totpSecret;
-    if (user === undefined || stored === undefined || stored === null) {
-      return undefined;
-    }
     const tenantId = this.context.require().tenantId;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const user = await this.repository.findUserById(userId);
+      const stored = user?.totpSecret;
+      if (user === undefined || stored === undefined || stored === null) {
+        return undefined;
+      }
 
-    if (stored.startsWith(`${DEK_FIELD_VERSION}.`)) {
+      if (stored.startsWith(`${DEK_FIELD_VERSION}.`)) {
+        try {
+          const plaintext = await this.dek.decryptField({
+            tenantId,
+            field: "users.totp_secret",
+            ciphertext: stored,
+          });
+          return base32Decode(plaintext);
+        } catch (err) {
+          if (
+            err instanceof DekNotFoundError ||
+            err instanceof KmsUnavailableError
+          ) {
+            return undefined;
+          }
+          throw err;
+        }
+      }
+
+      const key = this.encKey;
+      if (key === undefined) return undefined;
+      const plaintext = decryptTotpSecret(stored, key);
+      // Rollout gate: while adjacent api versions share the schema,
+      // legacy rows stay put — only reads span both formats.
+      if (!this.dekWrites) return base32Decode(plaintext);
       try {
-        const plaintext = await this.dek.decryptField({
+        const migrated = await this.dek.encryptField({
           tenantId,
           field: "users.totp_secret",
-          ciphertext: stored,
+          plaintext,
         });
-        return base32Decode(plaintext);
+        const swapped = await this.repository.migrateTotpSecret(
+          userId,
+          stored,
+          migrated,
+        );
+        if (swapped) return base32Decode(plaintext);
+        // CAS lost — a concurrent enrollment/confirm rewrote the row;
+        // the loop re-reads the CURRENT value rather than verify
+        // against a secret that may have been replaced.
       } catch (err) {
-        if (
-          err instanceof DekNotFoundError ||
-          err instanceof KmsUnavailableError
-        ) {
-          return undefined;
-        }
-        throw err;
+        // Never interpolate the error object — a failed Drizzle write
+        // carries the ciphertext in its query parameters.
+        this.logger.warn(
+          `totpSecret DEK migration deferred for user ${userId} — the ` +
+            `legacy row stays readable while the DEK is unavailable ` +
+            `(${err instanceof Error ? err.name : "unknown error"})`,
+        );
+        return base32Decode(plaintext);
       }
     }
-
-    const key = this.encKey;
-    if (key === undefined) return undefined;
-    const plaintext = decryptTotpSecret(stored, key);
-    try {
-      const migrated = await this.dek.encryptField({
-        tenantId,
-        field: "users.totp_secret",
-        plaintext,
-      });
-      await this.repository.setMfa(userId, {
-        mfaEnabled: user.mfaEnabled,
-        totpSecret: migrated,
-      });
-    } catch (err) {
-      this.logger.warn(
-        `totpSecret DEK migration deferred for user ${userId} — the ` +
-          `legacy row stays readable while the DEK is unavailable: ${err}`,
-      );
-    }
-    return base32Decode(plaintext);
+    // Back-to-back compare-and-set losses mean the row is being actively
+    // rewritten — soft-fail; the next request reads a settled value.
+    return undefined;
   }
 }

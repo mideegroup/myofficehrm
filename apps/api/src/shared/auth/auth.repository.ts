@@ -40,8 +40,10 @@ import {
   rotateSessionToken,
   setUserEmailVerified,
   setUserMfa,
+  setUserMfaEnabled,
   setUserPassword,
   setUserStatus,
+  setUserTotpSecretIfMatch,
   updateUserLoginState,
   type AuthenticationEventRow,
   type InsertAuthEventInput,
@@ -164,6 +166,26 @@ export class AuthRepository {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, (tx) =>
       setUserMfa(tx, userId, patch),
+    );
+  }
+
+  /**
+   * The lazy v1→dek1 ciphertext migration write (P2-T4). Compare-and-
+   * set on `totpSecret` ONLY — the flag/recovery codes are never
+   * touched, and the update lands only while the stored ciphertext is
+   * still the legacy value the caller decrypted. `false` = a concurrent
+   * enrollment/confirm rewrote the row; the migration defers (the row
+   * may already be dek1 or a brand-new enrollment — either way the
+   * caller must re-read before trusting its plaintext).
+   */
+  migrateTotpSecret(
+    userId: string,
+    expected: string,
+    next: string,
+  ): Promise<boolean> {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, (tx) =>
+      setUserTotpSecretIfMatch(tx, userId, expected, next),
     );
   }
 
@@ -491,16 +513,14 @@ export class AuthRepository {
 
   /**
    * The MFA-confirm unit: `mfaEnabled` flips + the `user.mfa.enabled`
-   * audit row.
+   * audit row. The write touches ONLY the flag — the ciphertext column
+   * is never part of this commit, so a confirm can never resurrect a
+   * stale secret over a concurrent re-enrollment/migration.
    */
-  applyMfaEnabled(
-    userId: string,
-    totpSecret: string | null,
-    audit: AuditEntryInput,
-  ): Promise<void> {
+  applyMfaEnabled(userId: string, audit: AuditEntryInput): Promise<void> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      await setUserMfa(tx, userId, { mfaEnabled: true, totpSecret });
+      await setUserMfaEnabled(tx, userId, true);
       await this.audit.append(tx, tenantId, audit);
     });
   }

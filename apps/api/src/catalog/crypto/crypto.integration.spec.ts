@@ -256,25 +256,43 @@ describe("P2-T4 — per-tenant DEKs on real catalog.tenant_deks rows", () => {
         new CatalogTenantKeyStore(executor),
         rotatedKms,
       );
-      expect(await rotatedService.rewrapStaleDeks()).toBeGreaterThanOrEqual(1);
-      expect(await rotatedService.rewrapStaleDeks()).toBe(0);
+      // The sweep is catalog-global by design — snapshot every row it
+      // can touch and restore them afterwards so a reused test DB isn't
+      // left half-rotated by this spec.
+      const staleBefore = await store.listForRewrap(rotatedKms.keyId);
+      try {
+        expect(await rotatedService.rewrapStaleDeks()).toBeGreaterThanOrEqual(
+          1,
+        );
+        expect(await rotatedService.rewrapStaleDeks()).toBe(0);
 
-      const after = (await store.findActive(t, DEK_PURPOSE_FIELDS))!;
-      expect(after.kekId).toBe(rotatedKms.keyId);
-      // The blob is re-sealed — a provider holding ONLY the old KEK
-      // cannot unwrap it.
-      const oldOnly = new EnvKmsProvider(parseKmsMasterKey(KEK_HEX));
-      await expect(
-        oldOnly.unwrap(after.wrappedDek, dekWrapContext(t, DEK_PURPOSE_FIELDS)),
-      ).rejects.toBeInstanceOf(KmsCryptoError);
-      // The field ciphertext is untouched — the DEK never changed.
-      await expect(
-        rotatedService.decryptField({
-          tenantId: t,
-          field: FIELD,
-          ciphertext: ct,
-        }),
-      ).resolves.toBe("survives-kek-rotation");
+        const after = (await store.findActive(t, DEK_PURPOSE_FIELDS))!;
+        expect(after.kekId).toBe(rotatedKms.keyId);
+        // The blob is re-sealed — a provider holding ONLY the old KEK
+        // cannot unwrap it.
+        const oldOnly = new EnvKmsProvider(parseKmsMasterKey(KEK_HEX));
+        await expect(
+          oldOnly.unwrap(
+            after.wrappedDek,
+            dekWrapContext(t, DEK_PURPOSE_FIELDS),
+          ),
+        ).rejects.toBeInstanceOf(KmsCryptoError);
+        // The field ciphertext is untouched — the DEK never changed.
+        await expect(
+          rotatedService.decryptField({
+            tenantId: t,
+            field: FIELD,
+            ciphertext: ct,
+          }),
+        ).resolves.toBe("survives-kek-rotation");
+      } finally {
+        for (const row of staleBefore) {
+          await store.updateWrap(row.id, {
+            wrappedDek: row.wrappedDek,
+            kekId: row.kekId,
+          });
+        }
+      }
     },
     TEST_TIMEOUT,
   );

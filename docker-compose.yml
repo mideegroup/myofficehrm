@@ -113,6 +113,11 @@ services:
       # until the encryption layer is configured.
       - AUTH_TOKEN_SECRET
       - AUTH_TOTP_ENCRYPTION_KEY
+      # dek1 totpSecret writes gate (spec 14 §3): the canonical install
+      # runs ONE api container — no mixed-version window exists, so the
+      # writes are on here. Fleet/multi-replica deployments must leave
+      # this false until every replica reads both envelope formats.
+      - AUTH_MFA_DEK_WRITE=${AUTH_MFA_DEK_WRITE:-true}
       - AUTH_MFA_ISSUER=${AUTH_MFA_ISSUER:-myOfficeHRM}
       - AUTH_COOKIE_SECURE=${AUTH_COOKIE_SECURE:-false}
       - AUTH_COOKIE_DOMAIN

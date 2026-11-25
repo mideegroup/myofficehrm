@@ -183,6 +183,43 @@ export async function setUserMfa(
 }
 
 /**
+ * `mfa_enabled` flip ONLY — never writes the ciphertext, so a confirm
+ * commit can never clobber a concurrent re-enrollment (or the lazy
+ * migration's compare-and-set) with a stale secret value.
+ */
+export async function setUserMfaEnabled(
+  tx: BusinessTx,
+  userId: string,
+  mfaEnabled: boolean,
+): Promise<void> {
+  await tx
+    .update(users)
+    .set({ mfaEnabled, updatedAt: new Date() })
+    .where(eq(users.id, userId));
+}
+
+/**
+ * Compare-and-set for the lazy v1→dek1 ciphertext migration (P2-T4):
+ * updates ONLY `totpSecret` — never `mfaEnabled` — and ONLY while the
+ * stored value still equals what the caller decrypted. Returns whether
+ * the swap landed; `false` means a concurrent enrollment/confirm rewrote
+ * the row and the migration must defer rather than overwrite it.
+ */
+export async function setUserTotpSecretIfMatch(
+  tx: BusinessTx,
+  userId: string,
+  expected: string,
+  next: string,
+): Promise<boolean> {
+  const rows = await tx
+    .update(users)
+    .set({ totpSecret: next, updatedAt: new Date() })
+    .where(and(eq(users.id, userId), eq(users.totpSecret, expected)))
+    .returning({ id: users.id });
+  return rows.length > 0;
+}
+
+/**
  * Row delete — user-scoped children (sessions, history, tokens,
  * role assignments, recovery codes, api keys) cascade. Deliberately
  * leaves `authentication_events`: the schema keeps its `userId` as a

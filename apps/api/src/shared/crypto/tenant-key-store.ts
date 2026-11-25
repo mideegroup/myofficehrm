@@ -54,7 +54,12 @@ export interface TenantKeyStore {
     status?: string;
   }): Promise<TenantDekRecord | undefined>;
 
-  /** Active rows stamped with a DIFFERENT `kekId` — the KEK-rotation sweep's worklist. */
+  /**
+   * Every DECRYPTABLE row (active + 'retired' stragglers) stamped with
+   * a DIFFERENT `kekId` — the KEK-rotation sweep's worklist. A retired
+   * DEK still protects ciphertext, so omitting it would pin the old KEK
+   * as a decryption dependency.
+   */
   listForRewrap(currentKekId: string): Promise<TenantDekRecord[]>;
 
   /** Persist a re-wrapped blob + the KEK id it was sealed under. */
@@ -157,7 +162,9 @@ export class InMemoryTenantKeyStore implements TenantKeyStore {
   listForRewrap(currentKekId: string): Promise<TenantDekRecord[]> {
     return Promise.resolve(
       [...this.rows.values()].filter(
-        (r) => r.status === "active" && r.kekId !== currentKekId,
+        (r) =>
+          (r.status === "active" || r.status === "retired") &&
+          r.kekId !== currentKekId,
       ),
     );
   }

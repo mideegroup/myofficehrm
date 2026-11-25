@@ -860,9 +860,13 @@ export async function insertTenantDek(
 }
 
 /**
- * Every active DEK row stamped with a DIFFERENT `kekId` — the KEK
- * rotation sweep's worklist (07 §4). Rotation means `rewrap` under the
- * live KEK then {@link updateTenantDekWrap}.
+ * Every DECRYPTABLE DEK row stamped with a DIFFERENT `kekId` — the KEK
+ * rotation sweep's worklist (07 §4). 'retired' stragglers are included
+ * deliberately: a retired DEK still opens its straggler ciphertext, so
+ * excluding it would keep the old KEK alive as a decryption dependency
+ * forever (or orphan the stragglers the moment it was dropped).
+ * Rotation means `rewrap` under the live KEK then
+ * {@link updateTenantDekWrap}.
  */
 export async function listTenantDeksForRewrap(
   db: PlatformDb | PlatformTx,
@@ -871,7 +875,12 @@ export async function listTenantDeksForRewrap(
   return db
     .select()
     .from(tenantDeks)
-    .where(and(eq(tenantDeks.status, "active"), ne(tenantDeks.kekId, kekId)));
+    .where(
+      and(
+        inArray(tenantDeks.status, ["active", "retired"]),
+        ne(tenantDeks.kekId, kekId),
+      ),
+    );
 }
 
 /** Re-wrap outcome: new wrapped blob + the KEK it was sealed under. */

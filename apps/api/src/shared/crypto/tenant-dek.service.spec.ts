@@ -8,7 +8,7 @@ import {
   UnconfiguredKmsProvider,
 } from "./env-kms.provider.js";
 import { DekNotFoundError, FieldCipherError } from "./errors.js";
-import { InMemoryTenantKeyStore } from "./tenant-key-store.js";
+import { dekWrapContext, InMemoryTenantKeyStore } from "./tenant-key-store.js";
 import { TenantDekService } from "./tenant-dek.service.js";
 
 /**
@@ -122,6 +122,19 @@ describe("TenantDekService — DEK lifecycle", () => {
     await expect(
       service.decryptField({ tenantId: "t-a", field: FIELD, ciphertext: ct }),
     ).resolves.toBe("JBSWY3DPEHPK3PXP");
+  });
+
+  it("empty plaintext round-trips — the field contract accepts zero-length values", async () => {
+    const { service } = rig();
+    const ct = await service.encryptField({
+      tenantId: "t-a",
+      field: FIELD,
+      plaintext: "",
+    });
+    expect(ct.startsWith("dek1.")).toBe(true);
+    await expect(
+      service.decryptField({ tenantId: "t-a", field: FIELD, ciphertext: ct }),
+    ).resolves.toBe("");
   });
 
   it("fresh IV per seal — identical plaintext never repeats ciphertext", async () => {
@@ -280,6 +293,38 @@ describe("TenantDekService — DEK lifecycle", () => {
         purpose: "fields",
         tenant: "t-a",
       }),
+    ).rejects.toBeInstanceOf(KmsCryptoError);
+  });
+
+  it("KEK rotation — rewrapStaleDeks also re-seals RETIRED stragglers", async () => {
+    const store = new InMemoryTenantKeyStore();
+    const oldKms = new EnvKmsProvider(parseKmsMasterKey(KEK_HEX));
+    const before = new TenantDekService(store, oldKms);
+    await before.ensureDek("t-a");
+    // A retired straggler sealed under the same OLD kek — it still
+    // protects ciphertext, so the worklist must cover it.
+    const retiredWrapped = await oldKms.wrap(
+      new Uint8Array(32).fill(9),
+      dekWrapContext("t-a", "fields"),
+    );
+    const retired = await store.insert({
+      tenantId: "t-a",
+      purpose: "fields",
+      wrappedDek: retiredWrapped,
+      kekId: oldKms.keyId,
+      status: "retired",
+    });
+    const newKms = new EnvKmsProvider(parseKmsMasterKey(OTHER_KEK_HEX), [
+      parseKmsMasterKey(KEK_HEX),
+    ]);
+    const after = new TenantDekService(store, newKms);
+    expect(await after.rewrapStaleDeks()).toBe(2);
+    const rows = await store.listDecryptable("t-a", "fields");
+    const resealed = rows.find((r) => r.id === retired!.id)!;
+    expect(resealed.kekId).toBe(newKms.keyId);
+    // Old-KEK-only provider can no longer unwrap the retired row either.
+    await expect(
+      oldKms.unwrap(resealed.wrappedDek, dekWrapContext("t-a", "fields")),
     ).rejects.toBeInstanceOf(KmsCryptoError);
   });
 });

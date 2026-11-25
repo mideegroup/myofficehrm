@@ -62,15 +62,18 @@ export function openGcm(
   aad: Buffer,
   stored: string,
 ): Buffer {
-  const [version, ivB64, tagB64, ctB64] = stored.split(".");
+  const parts = stored.split(".");
+  if (parts.length !== 4) {
+    throw new Error(`unrecognized ${expectedVersion} envelope`);
+  }
+  const [version, ivB64, tagB64, ctB64] = parts;
   if (
     version !== expectedVersion ||
     ivB64 === undefined ||
     ivB64 === "" ||
     tagB64 === undefined ||
     tagB64 === "" ||
-    ctB64 === undefined ||
-    ctB64 === ""
+    ctB64 === undefined
   ) {
     throw new Error(`unrecognized ${expectedVersion} envelope`);
   }
