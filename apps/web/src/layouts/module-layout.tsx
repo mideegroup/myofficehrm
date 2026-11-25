@@ -79,7 +79,19 @@ export function ModuleLayout({
                     key={item.label}
                     to={item.to}
                     onClick={(e) => {
-                      if (e.metaKey || e.ctrlKey) return;
+                      // Same consult contract as the sidebar — plain
+                      // primary clicks only; modifiers/non-primary
+                      // buttons keep native behaviour.
+                      if (
+                        e.defaultPrevented ||
+                        e.button !== 0 ||
+                        e.metaKey ||
+                        e.ctrlKey ||
+                        e.shiftKey ||
+                        e.altKey
+                      ) {
+                        return;
+                      }
                       e.preventDefault();
                       guardedNav(item.to as string);
                     }}

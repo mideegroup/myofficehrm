@@ -39,6 +39,7 @@ import { useEffect, useMemo, useState } from "react";
 import { visibleNavGroups } from "../../config/nav";
 import { useShellSession } from "../../hooks/use-shell-session";
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
+import { guardedLeave } from "../../lib/navigation-guard";
 import { useDarkMode } from "../../theme/use-dark-mode";
 
 const PAGE_SIZE = 5;
@@ -225,15 +226,34 @@ export function DashboardPage() {
             </div>
             <div className="min-w-60 flex-1">
               <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
-                Leave-guard check — type, then navigate: the unsaved-changes
-                dialog intercepts the leave
+                Leave-guard check — type, then leave: the unsaved-changes dialog
+                intercepts the consult
               </h3>
-              <Input
-                aria-label="Guard check note"
-                placeholder="Draft text — leave this field non-empty to arm the guard"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-              />
+              <div className="flex flex-wrap items-center gap-3">
+                <Input
+                  aria-label="Guard check note"
+                  placeholder="Draft text — leave this field non-empty to arm the guard"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  className="min-w-0 flex-1"
+                />
+                {/* A real consult through the registry: the deferred
+                    action runs only after Discard (or straight through
+                    while clean). Same-route navs are NOT leaves — they
+                    bypass the guard by design, so the check drives its
+                    own deferred action rather than pretending a
+                    destination. */}
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    guardedLeave(() =>
+                      toast.success("Leave ran — the deferred action fired"),
+                    )
+                  }
+                >
+                  Simulate a leave
+                </Button>
+              </div>
             </div>
           </section>
 
@@ -292,7 +312,16 @@ export function DashboardPage() {
                         <EmptyState
                           icon={Inbox}
                           title="Couldn't load your nav"
-                          description="The session read failed — retry from the header."
+                          description="The session read failed — this table keeps its own retry."
+                          action={
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={session.retry}
+                            >
+                              Try again
+                            </Button>
+                          }
                         />
                       </TableCell>
                     </TableRow>

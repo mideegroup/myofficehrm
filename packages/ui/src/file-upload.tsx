@@ -46,9 +46,32 @@ export function FileUpload({
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
+  // `accept` is enforced in the shared path, not just handed to the
+  // native picker — a dropped file never passes through the picker's
+  // filter. Handles `.ext`, exact MIME, and `type/*` wildcards.
+  const accepted = (f: File): boolean => {
+    if (!accept) return true;
+    return accept
+      .split(",")
+      .map((a) => a.trim().toLowerCase())
+      .filter((a) => a !== "")
+      .some((a) => {
+        if (a.startsWith(".")) return f.name.toLowerCase().endsWith(a);
+        if (a.endsWith("/*"))
+          return f.type.toLowerCase().startsWith(a.slice(0, -1));
+        return f.type.toLowerCase() === a;
+      });
+  };
+
   const add = (incoming: FileList | File[]) => {
     const next = [...files];
     for (const f of Array.from(incoming)) {
+      if (!accepted(f)) {
+        toast.error(`${f.name} isn't a supported file type`, {
+          description: `Accepted: ${accept}.`,
+        });
+        continue;
+      }
       if (maxSizeMB && f.size > maxSizeMB * 1024 * 1024) {
         toast.error(`${f.name} is too large`, {
           description: `Maximum size is ${maxSizeMB} MB.`,

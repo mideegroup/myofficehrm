@@ -61,9 +61,19 @@ function NavEntry({
       title={title}
       onClick={(e) => {
         // Leave-guard (P2-T3): the dirty screen's dialog consults via
-        // guardedLeave. Modifier clicks keep native new-tab behaviour —
-        // a guard can't follow a navigation it never sees.
-        if (e.metaKey || e.ctrlKey) return;
+        // guardedLeave. Only a plain primary click is ours to consult —
+        // modifier clicks (new tab/window), non-primary buttons and
+        // already-handled events keep native behaviour.
+        if (
+          e.defaultPrevented ||
+          e.button !== 0 ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.shiftKey ||
+          e.altKey
+        ) {
+          return;
+        }
         e.preventDefault();
         guardedNav(item.to as string, onNavigate);
       }}

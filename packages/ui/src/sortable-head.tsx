@@ -46,7 +46,7 @@ export function SortableHead({
         <Icon
           size={12}
           aria-hidden="true"
-          className={active ? "text-accent" : "opacity-60"}
+          className={cn(active && "text-accent")}
         />
       </button>
     </TableHead>

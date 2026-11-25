@@ -92,7 +92,7 @@ test("the ported screen patterns mount in place on the real shell", async ({
   //    The accessible name changes on select ("Pick a date" →
   //    "15 Mar 2026"), so the locator is a name regex covering both. ──
   const dateField = page.getByRole("button", {
-    name: /Pick a date|\d{1,2} \w{3} \d{4}/,
+    name: /Pick a date|\d{1,2} \w+ \d{4}/,
   });
   await dateField.click();
   await page.getByRole("button", { name: "15", exact: true }).first().click();
@@ -119,6 +119,17 @@ test("the ported screen patterns mount in place on the real shell", async ({
     buffer: Buffer.alloc(6 * 1024 * 1024),
   });
   await expect(page.getByText("oversize.pdf is too large")).toBeVisible();
+  // `accept` is enforced in the shared selection path — a `.png`
+  // dropped through the same channel a native picker would filter
+  // is rejected with feedback too.
+  await fileInput.setInputFiles({
+    name: "photo.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("png-bytes"),
+  });
+  await expect(
+    page.getByText("photo.png isn't a supported file type"),
+  ).toBeVisible();
   await panel.getByRole("button", { name: "Remove report.pdf" }).click();
   await expect(panel.getByText("report.pdf")).toHaveCount(0);
   await page.keyboard.press("Escape");
@@ -140,38 +151,50 @@ test("the ported screen patterns mount in place on the real shell", async ({
   await resetDialog.getByRole("button", { name: "Reset" }).click();
   await expect(page.locator("html")).not.toHaveClass(/dark/);
 
-  // ── navigationGuard + UnsavedChangesDialog — a dirty field arms the
-  //    registered guard; the palette's command run consults it. The
-  //    palette stays open BEHIND the guard dialog (the deferred nav
-  //    never ran), so the second leave attempt clicks the still-open
-  //    palette directly. ────────────────────────────────────────────
+  // ── navigationGuard + UnsavedChangesDialog — the guard-check field
+  //    arms the registered guard. "Simulate a leave" is a REAL consult
+  //    through the registry whose deferred action reports via toast;
+  //    same-route navs (palette → Dashboard on /) are NOT leaves and
+  //    bypass the guard by design — both semantics asserted. ─────────
   const palette = page.getByRole("dialog", { name: "Command palette" });
   const guardDialog = page.getByRole("dialog", {
     name: "You have unsaved changes",
   });
   const guardNote = page.getByLabel("Guard check note");
+  const simulateLeave = page.getByRole("button", {
+    name: "Simulate a leave",
+  });
+  const leaveToast = page.getByText("Leave ran — the deferred action fired");
   await guardNote.fill("unsaved draft");
 
-  await page.keyboard.press("Control+k");
-  await expect(palette).toBeVisible();
-  await palette.getByRole("option", { name: /Dashboard/ }).click();
+  // Dirty consult — the deferred action is held behind the dialog.
+  await simulateLeave.click();
   await expect(guardDialog).toBeVisible();
   await guardDialog.getByRole("button", { name: "Keep editing" }).click();
   await expect(guardDialog).toHaveCount(0);
-  // The palette remained open — the second consult re-fires the guard;
-  // Discard runs the deferred leave and both dialogs close.
-  await palette.getByRole("option", { name: /Dashboard/ }).click();
+  await expect(leaveToast).toHaveCount(0);
+  // Second consult — Discard runs the deferred action.
+  await simulateLeave.click();
   await expect(guardDialog).toBeVisible();
   await guardDialog.getByRole("button", { name: "Discard" }).click();
   await expect(guardDialog).toHaveCount(0);
-  await expect(palette).toHaveCount(0);
+  await expect(leaveToast.first()).toBeVisible();
 
-  // A clean surface consults straight through — no dialog.
-  await guardNote.fill("");
+  // Still dirty: a same-route consult is not a leave — the palette
+  // closes silently, no dialog, and the draft survives untouched.
   await page.keyboard.press("Control+k");
   await expect(palette).toBeVisible();
   await palette.getByRole("option", { name: /Dashboard/ }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(palette).toHaveCount(0);
+  await expect(guardDialog).toHaveCount(0);
+  await expect(guardNote).toHaveValue("unsaved draft");
+
+  // A clean surface consults straight through — the deferred action
+  // runs with no dialog.
+  await guardNote.fill("");
+  await simulateLeave.click();
+  await expect(leaveToast.first()).toBeVisible();
+  await expect(guardDialog).toHaveCount(0);
 
   await context.close();
 });

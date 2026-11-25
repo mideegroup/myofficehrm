@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 
 import { guardedLeave } from "../lib/navigation-guard";
 
@@ -11,19 +11,29 @@ import { guardedLeave } from "../lib/navigation-guard";
  * unsaved-changes dialog intercepts the leave instead of the link
  * silently discarding state.
  *
+ * A navigation to the CURRENT path is not a leave — nothing unmounts,
+ * nothing is discarded — so it bypasses the guard and runs straight
+ * through (the caller's extras, e.g. closing a drawer, still fire).
+ *
  * `extras` runs inside the guarded callback — side effects that belong
  * to the navigation itself (closing a mobile menu) so they don't fire
  * when the guard defers the leave.
  */
 export function useGuardedNavigate() {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   return useCallback(
     (to: string, extras?: () => void) => {
+      if (to === pathname) {
+        extras?.();
+        navigate(to);
+        return;
+      }
       guardedLeave(() => {
         extras?.();
         navigate(to);
       });
     },
-    [navigate],
+    [navigate, pathname],
   );
 }

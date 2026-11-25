@@ -49,6 +49,31 @@ versioning follows SemVer once tagged releases begin.
   `UI/<Name>` stories, `autodocs`). e2e
   `screen-patterns.spec.ts` asserts every pattern in place —
   15/15 lane green with all pre-existing specs unmodified.
+- **P2-T3 review pass** (2026-11-25, PR #48) — Devin Review
+  remediation: `monthGrid` builds each calendar cell by day offset
+  (`new Date(year, month, 1 - lead + i)`) — ms arithmetic broke the
+  grid across a DST fall-back; `useDarkMode` is now a module-level
+  store consumed via `useSyncExternalStore` (per-hook `useState`
+  copies let the Preferences card and the header `ModeToggle`
+  diverge and write stale values back); `FileUpload` enforces
+  `accept` inside the shared selection path — `.ext`, exact MIME,
+  `type/*` — so drops can no longer bypass the picker filter;
+  same-path navigations bypass the leave guard (a nav to the
+  current path is not a leave — `useGuardedNavigate` + the palette
+  `run()` skip the consult, sidebar/rail consult clicks are
+  primary-button/no-modifier only); the nav table's failed branch
+  owns its retry (`EmptyState.action` → the dashboard's own
+  `session.retry`); `StatusPill` status tones pair
+  `bg-<status>/10` with the card `foreground` — the status colour
+  itself was ~3:1 on tint (fails §4's AA floor at 11px) and the
+  `-foreground` tokens are dark in both schemes — the solid colour
+  survives as the dot; `SortableHead`'s unlisted `opacity-60`
+  dropped; the e2e month-name regex accepts any word length (en-AU
+  `June`/`July`/`Sept`); the guard spec reworked — same-route
+  consults close silently with the draft intact, the intercept
+  path is exercised by a "Simulate a leave" check whose deferred
+  action reports via toast; `navigation-guard.test.ts` pins the
+  registry semantics in vitest. e2e 15/15 green after the pass.
 - **P2-T2 — Auth surface reskin** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` auth pages ported onto the live P1-T9 flow
   (awaiting review on `feature/p2-auth-reskin`, uncommitted):

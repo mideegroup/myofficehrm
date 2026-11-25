@@ -447,6 +447,21 @@ uncommitted):**
     react-router imports inside `packages/ui`; zero hex/palette
     classes — the only alpha uses are the `17` §4 exception-table
     fills (`bg-<status>/10`, scrim, focus ring).
+- Review pass (PR #48, Devin Review) — calendar grid now builds by
+  calendar-day offset (DST fall-back duplicated cells); `useDarkMode`
+  is one module-level store via `useSyncExternalStore` (per-hook
+  copies let header/preference surfaces diverge); `FileUpload`
+  enforces `accept` in the shared selection path (`.ext`/exact
+  MIME/`type/*` — drops bypassed the picker); same-path navs bypass
+  the guard (a nav to the current path is not a leave) and consult
+  clicks are primary-button/no-modifier only; the nav table's failed
+  branch owns its retry; `StatusPill` status chips pair
+  `bg-<status>/10` + card `foreground` (status colour ~3:1 on tint —
+  the solid colour survives as the dot); `SortableHead` `opacity-60`
+  dropped (unlisted alpha); e2e month regex accepts any word length
+  and the guard spec covers both consult semantics via a
+  deferred-action "Simulate a leave" check; `navigation-guard.test.ts`
+  pins the registry. e2e 15/15 green post-pass.
 
 **Non-goals:** new component invention; marketing-site components;
 `17` token changes.

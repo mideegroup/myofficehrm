@@ -1,7 +1,7 @@
 import { Dialog, DialogContent, DialogTitle, cn } from "@myofficehrm/ui";
 import { ArrowRight, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 
 import type { AppNavGroup } from "../../config/nav";
 import { guardedLeave } from "../../lib/navigation-guard";
@@ -31,6 +31,7 @@ export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   const commands = useMemo<Command[]>(
     () =>
@@ -55,15 +56,22 @@ export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
   const run = useCallback(
     (cmd: Command | undefined) => {
       if (cmd === undefined) return;
-      // Route-level navigation consults the screen's dirty guard —
-      // a registered leave-guard defers the nav to the screen's own
-      // unsaved-changes dialog (palette stays open behind it).
+      // A command for the current path is not a leave — nothing
+      // unmounts — so it never consults the dirty guard; the palette
+      // just closes. Anything else does: a registered leave-guard
+      // defers the nav to the screen's own unsaved-changes dialog
+      // (palette stays open behind it).
+      if (cmd.to === pathname) {
+        setOpen(false);
+        navigate(cmd.to);
+        return;
+      }
       guardedLeave(() => {
         setOpen(false);
         navigate(cmd.to);
       });
     },
-    [navigate],
+    [navigate, pathname],
   );
 
   useEffect(() => {

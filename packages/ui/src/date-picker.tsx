@@ -3,15 +3,19 @@ import { useState } from "react";
 import { cn } from "./lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 
-const DAY_MS = 86_400_000;
 const WEEKDAYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 
 function monthGrid(year: number, month: number): Date[] {
   const first = new Date(year, month, 1);
   // Monday-first offset (getDay: Sun=0 … Sat=6)
   const lead = (first.getDay() + 6) % 7;
-  const start = first.getTime() - lead * DAY_MS;
-  return Array.from({ length: 42 }, (_, i) => new Date(start + i * DAY_MS));
+  // Calendar-day construction, never elapsed-ms arithmetic — a local
+  // day is 23/25h across a DST transition, so `start + i*86400e3`
+  // lands a day late after fall-back.
+  return Array.from(
+    { length: 42 },
+    (_, i) => new Date(year, month, 1 - lead + i),
+  );
 }
 
 const sameDay = (a?: Date, b?: Date) =>
