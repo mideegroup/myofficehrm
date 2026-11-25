@@ -24,10 +24,13 @@ test("password login reaches the shell, identity resolves, sign out returns to /
 
   await page.waitForURL(`${alpha.origin}/`);
   // The identity read is the cookie-session proof — assert the envelope
-  // AND its rendered surface.
+  // AND its rendered surface (the display name rides the header; the
+  // email + tenant line live in the user menu, P2-T1).
   expect((await meResponse).status()).toBe(200);
   await expect(page.getByText(alpha.adminDisplayName)).toBeVisible();
+  await page.getByRole("button", { name: "User menu" }).click();
   await expect(page.getByText(alpha.adminEmail)).toBeVisible();
+  await page.keyboard.press("Escape");
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.waitForURL("**/login");

@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  appNavGroups,
+  type NavSession,
+  navItemVisible,
+  pageTitleFor,
+  visibleNavGroups,
+} from "./nav";
+
+/**
+ * Nav-gate tests (P2-T1, `08` §7): gating is authorization-mirroring
+ * data — a permission the session lacks, or a `TenantSetting` flag not
+ * enabled, drops the item entirely; a group with no survivors drops
+ * with it. The flags map is empty by default today (no client-visible
+ * read — recorded in the card evidence), so every `feature`-keyed item
+ * fails closed until the surface lands.
+ */
+
+const member: NavSession = { permissions: new Set(), features: {} };
+const admin: NavSession = {
+  permissions: new Set(["employee:read", "settings:write", "user:invite"]),
+  features: {},
+};
+
+describe("navItemVisible", () => {
+  it("shows ungated items to every session", () => {
+    const dashboard = appNavGroups[0]!.items[0]!;
+    expect(dashboard.label).toBe("Dashboard");
+    expect(navItemVisible(dashboard, member)).toBe(true);
+    expect(navItemVisible(dashboard, admin)).toBe(true);
+  });
+
+  it("hides permission-gated items the session lacks", () => {
+    const employee = appNavGroups
+      .flatMap((g) => g.items)
+      .find((i) => i.label === "Employee")!;
+    expect(navItemVisible(employee, member)).toBe(false);
+    expect(navItemVisible(employee, admin)).toBe(true);
+  });
+
+  it("fails closed on a feature flag that is not enabled", () => {
+    const item = {
+      label: "X",
+      icon: appNavGroups[0]!.items[0]!.icon,
+      feature: "module:x",
+    };
+    expect(navItemVisible(item, member)).toBe(false);
+    expect(
+      navItemVisible(item, { ...member, features: { "module:x": true } }),
+    ).toBe(true);
+    expect(
+      navItemVisible(item, { ...member, features: { "module:x": false } }),
+    ).toBe(false);
+  });
+});
+
+describe("visibleNavGroups", () => {
+  it("returns the gated nav for a role-less member", () => {
+    const groups = visibleNavGroups(member);
+    const labels = groups.flatMap((g) => g.items.map((i) => i.label));
+    expect(labels).toContain("Dashboard");
+    expect(labels).not.toContain("Employee");
+    expect(labels).not.toContain("Organization");
+    expect(labels).not.toContain("User Management");
+    expect(labels).not.toContain("Security");
+    // The whole ADMINISTRATION group gated out — no empty heading.
+    expect(groups.map((g) => g.title)).not.toContain("ADMINISTRATION");
+  });
+
+  it("shows every seeded nav item to a full-permission session", () => {
+    const groups = visibleNavGroups(admin);
+    const labels = groups.flatMap((g) => g.items.map((i) => i.label));
+    for (const expected of [
+      "Dashboard",
+      "Employee",
+      "Organization",
+      "User Management",
+      "Security",
+    ]) {
+      expect(labels).toContain(expected);
+    }
+  });
+});
+
+describe("pageTitleFor", () => {
+  it("resolves page titles from routes and nav labels", () => {
+    expect(pageTitleFor("/")).toBe("Dashboard");
+    expect(pageTitleFor("/unregistered")).toBe("Dashboard");
+  });
+});

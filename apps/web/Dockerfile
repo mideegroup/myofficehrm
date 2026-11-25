@@ -40,6 +40,11 @@ COPY tooling/tsconfig ./tooling/tsconfig
 # Unset/empty = same-origin /api (what compose + every shipped tier use).
 ARG VITE_API_URL=
 ENV VITE_API_URL=$VITE_API_URL
+# OPTIONAL environment label baked into the bundle (P2-T1): the shell's
+# env banner shows for non-production values (dev/staging/demo/…).
+# Unset/empty/production = no banner — the default for shipped tiers.
+ARG VITE_APP_ENV=
+ENV VITE_APP_ENV=$VITE_APP_ENV
 RUN pnpm --filter @myofficehrm/web... run build
 
 FROM nginx:alpine@sha256:b50897d5c7b1aa08067c3d90c5e8b3e47ec4e3c91c91446f67820228f7b41e34 AS runtime

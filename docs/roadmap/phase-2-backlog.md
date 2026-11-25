@@ -137,8 +137,65 @@ only (`00` §3: hiding UI is not authorization).
 nav reflects permission + feature flags; env banner config-driven; ⌘K
 skeleton works or deferral recorded; e2e lane green incl. the nav spec.
 
-**Evidence (on completion):** commit pointer + e2e run + Storybook/e2e
-coverage notes.
+**Evidence (awaiting review — `feature/p2-app-shell`, uncommitted):**
+
+- Gate: `pnpm turbo build typecheck lint` 45/45; `pnpm test` 31/31
+  (incl. `config/nav.test.ts` — 6 gate cases: ungated-shows-all,
+  permission absence drops, `feature` fail-closed both directions,
+  empty-group drop, `pageTitleFor`); `pnpm
+  format:check` clean. Prototype-token grep: zero
+  colourmap/`colours.ts` references in the diff.
+- e2e: `tests/nav-chrome.spec.ts` — alpha + beta shells in real
+  browsers (beta via the `localhost` host-map alias — see below), the
+  config-baked `VITE_APP_ENV=demo` banner asserted, role-less member's
+  gated items absent (DOM-absent, not styled), palette command run,
+  sign-out through BOTH shell paths; `login.spec.ts` tracks the
+  identity moving into the user menu. Local lane run: **10/10 green**
+  (4 nav-chrome + the untouched deny/mfa/csrf/login specs).
+- Storybook coverage: the one package-landing piece — `EnvBanner`
+  (`packages/ui` + `env-banner.stories.tsx`); the app-composed shell's
+  coverage is the e2e spec per the card.
+- Recorded decisions:
+  - **Tenant name/plan line** — `/auth/me` carries no tenant fields and
+    `/tenancy/context` exposes `slug` only; the display name/plan live
+    in `13` §1's `/bff/v1/me`, which is P2-T11 scope (no api/contracts
+    diff allowed here). The menu + breadcrumb render the resolved
+    `slug` — real session data, honest absence of the plan line.
+  - **`TenantSetting` flag surface** — no authenticated read exposes
+    feature flags to the client today. Nav data carries the `feature`
+    key (canon `module:<name>`/`cap:<name>` vocabulary) and the session
+    flags map is empty → `feature`-gated items fail closed, matching
+    `isFeatureEnabled` (unlisted = not entitled). When a flags read
+    lands (P2-T11-era), the seam is `NavSession.features`.
+  - **`VITE_APP_ENV`** mirrors the `VITE_API_URL` surface — `.env.example`
+    + `apps/web/Dockerfile` `ARG` + the compose build-arg passthrough
+    (the one-line `docker-compose.yml` touch is recorded as the config
+    seam; `vite dev` defaults to "development" so the strip shows
+    locally with zero config; unset/`production` = no banner).
+  - **Prototype drops** — workspace-switcher dropdown → static tenant
+    card (multi-tenant fan-in is a `13` non-goal; a dead switcher is a
+    dead control); `guardedLeave`/`navigationGuard` not ported (nothing
+    registers guards; the file isn't in the port list — a no-op port
+    would be dead code; P2-T3 lands `navigationGuard` for real);
+    mock `NotificationList` → honest "No notifications yet" empty
+    state; dead header help button omitted (the sidebar footer's
+    disabled "Help & support" affordance keeps the prototype's own
+    treatment); the "Exit demo" footer became the real sign-out.
+  - **Beta browser access** — a browser can't send an explicit `Host`
+    header and a fictional hostname isn't a secure context
+    (`crypto.randomUUID` dies — the bootstrap refresh builds
+    `Idempotency-Key` headers; observed: session never hydrates).
+    `TENANT_HOST_MAP` gains `"localhost":"e2e-beta"` — a real,
+    trustworthy loopback host that exercises the SAME Host-keyed
+    resolution with zero shims (cookies mint naturally; the api-level
+    `e2e-beta.test` Host-header path stays for the request-context
+    specs).
+  - **`UserBadge` superseded** by `UserMenu` (the retry affordance and
+    `name="Sign out"` role carry forward — `csrf-tabs`/`login` specs
+    unchanged except the menu-bound email assertion).
+- ⌘K: implemented (commands derive from the SESSION-GATED groups, so
+  the palette can't surface an unauthorized route) — no deferral
+  needed.
 
 **Non-goals:** net-new design work; business pages; theme/token changes;
 `services/api.ts` transport changes.

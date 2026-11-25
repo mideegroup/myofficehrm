@@ -1,49 +1,89 @@
-import { cn, Separator } from "@myofficehrm/ui";
-import { NavLink, Outlet } from "react-router";
-import { ModeToggle } from "../components/mode-toggle";
-import { SchemePicker } from "../components/scheme-picker";
-import { NAV_ITEMS } from "../config/nav";
-import { UserBadge } from "../features/auth/user-badge";
+import { EnvBanner } from "@myofficehrm/ui";
+import { useCallback, useState } from "react";
+import { Outlet } from "react-router";
 
-/** App shell — sidebar + topbar placeholders; routed pages render in
- *  <Outlet/>. Theme controls live in the topbar (P0-T5). */
+import { AppHeader } from "../components/app/app-header";
+import { AppSidebar } from "../components/app/app-sidebar";
+import { CommandPalette } from "../components/app/command-palette";
+import { ENV_BANNER_LABEL } from "../config/env";
+import { visibleNavGroups } from "../config/nav";
+import { useAuth } from "../features/auth/auth-context";
+import { useShellSession } from "../hooks/use-shell-session";
+
+const COLLAPSED_KEY = "mo.sidebar.collapsed";
+
+/**
+ * App shell (P2-T1 — ported from the `myofficehrm-theme` portal-ui
+ * prototype onto the real session): left menu + topbar + content
+ * column, with the ⌘K palette and the config-driven env banner.
+ *
+ * Session wiring: `useShellSession` runs the identity + tenant reads
+ * once; `visibleNavGroups` gates the nav data by the session's
+ * resolved permissions (and the `TenantSetting` flag map — empty
+ * today, fail-closed) — every chrome surface (sidebar, palette,
+ * breadcrumbs) reads the SAME gated groups.
+ */
 export function AppShell() {
+  const { signOut } = useAuth();
+  const session = useShellSession();
+  const groups = visibleNavGroups(session.nav);
+
+  const [collapsed, setCollapsed] = useState(
+    () => window.localStorage.getItem(COLLAPSED_KEY) === "1",
+  );
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const toggleCollapsed = useCallback(() => {
+    setCollapsed((v) => {
+      window.localStorage.setItem(COLLAPSED_KEY, v ? "0" : "1");
+      return !v;
+    });
+  }, []);
+
+  const closeMobile = useCallback(() => setMobileOpen(false), []);
+
+  const onSignOut = useCallback(() => {
+    setSigningOut(true);
+    void signOut().catch(() => setSigningOut(false));
+  }, [signOut]);
+
   return (
-    <div className="flex min-h-screen bg-background text-foreground">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-card">
-        <div className="flex h-14 items-center px-4 font-semibold">
-          myOfficeHRM
+    <div className="flex h-screen flex-col bg-background text-foreground">
+      {ENV_BANNER_LABEL === undefined ? null : (
+        <EnvBanner label={ENV_BANNER_LABEL} />
+      )}
+      <div className="flex min-h-0 flex-1">
+        <AppSidebar
+          groups={groups}
+          tenantSlug={session.tenant?.slug}
+          collapsed={collapsed}
+          onToggleCollapsed={toggleCollapsed}
+          mobileOpen={mobileOpen}
+          onNavigate={closeMobile}
+          onSignOut={onSignOut}
+          signingOut={signingOut}
+        />
+        {mobileOpen ? (
+          <button
+            aria-label="Close navigation"
+            onClick={closeMobile}
+            className="fixed inset-0 z-20 bg-foreground/40 lg:hidden"
+          />
+        ) : null}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <AppHeader
+            session={session}
+            onToggleMenu={() => setMobileOpen((v) => !v)}
+          />
+          <main className="flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-10">
+              <Outlet />
+            </div>
+          </main>
         </div>
-        <Separator />
-        <nav className="flex-1 space-y-1 p-2">
-          {NAV_ITEMS.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              className={({ isActive }) =>
-                cn(
-                  "block rounded-lg px-3 py-2 text-sm",
-                  isActive
-                    ? "bg-accent-10 font-medium text-foreground"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                )
-              }
-            >
-              {item.label}
-            </NavLink>
-          ))}
-        </nav>
-      </aside>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-end gap-3 border-b border-border px-4">
-          <UserBadge />
-          <SchemePicker />
-          <ModeToggle />
-        </header>
-        <main className="flex-1 p-6">
-          <Outlet />
-        </main>
       </div>
+      <CommandPalette groups={groups} />
     </div>
   );
 }

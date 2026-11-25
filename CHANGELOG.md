@@ -8,6 +8,34 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T1 — App shell + chrome** (2026-11-25) — the `myofficehrm-theme`
+  `feature/portal-ui` shell ported onto the real session: `AppSidebar`/
+  `AppHeader`/`ModuleLayout`/`AppShell` + the ⌘K palette adapted to
+  `packages/ui` primitives + `packages/theme` tokens (zero prototype
+  colourmap/token imports; the prototype's `/60` alphas became solid
+  token steps and its status fills ride the `17` §4 tint exception).
+  Nav-as-data in `config/nav.ts` — label/icon/route plus `permission`
+  (`resource:action`) and `feature` (`TenantSetting`) gates;
+  `visibleNavGroups` drops gated items AND empty groups (absent, never
+  styled away — `00` §3) and the sidebar, palette, and breadcrumbs all
+  read the same gated groups so they can't drift. User menu = real
+  `GET /auth/me` identity + tenant line from `GET /tenancy/context`
+  (the `slug` — tenant display name/plan have no client read until
+  `13` §1's `/bff/v1/me`; recorded in the card evidence) + the existing
+  sign-out path; the placeholder `UserBadge` is superseded. Env banner
+  is config-driven off `VITE_APP_ENV` — the `VITE_API_URL` surface
+  mirrored (`.env.example` + Dockerfile ARG + compose build arg);
+  `vite dev` defaults to "development", unset/production renders none;
+  `EnvBanner` lands in `packages/ui` with stories. The ⌘K palette
+  works (commands derive from the gated nav data — no deferral); the
+  prototype's workspace-switcher became a static tenant card,
+  `guardedLeave` was dropped, and the mock notifications became an
+  honest empty state — all recorded in the card evidence. e2e gains
+  `nav-chrome.spec.ts` (alpha + beta browser shells — beta via the new
+  `localhost` host-map alias, member gating, banner, palette, both
+  sign-out paths — 10/10 lane green) and `login.spec.ts` tracks the
+  menu-bound identity; `nav.test.ts` covers the gate (6 tests).
+
 - **P1-T14 — Phase-1 review disposition** (2026-11-25) — the cloud
   review of `development` @ `9aa7391` landed at
   `docs/reviews/2026-11-25-phase-1-review.md`; every finding maps to a

@@ -32,3 +32,10 @@ services:
       TENANT_BASE_DOMAIN: null
       AUTH_COOKIE_DOMAIN: null
       ENTITLEMENT_LICENSE_PUBLIC_KEY: null
+
+  web:
+    build:
+      args:
+        # Bake the demo banner into the lane's web image (P2-T1) — the
+        # nav-chrome spec asserts the config-driven strip is live.
+        VITE_APP_ENV: demo
