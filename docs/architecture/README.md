@@ -16,7 +16,7 @@ external design POC and landed in `packages/theme` at Phase 0.)
 | `theming.md` | written — Phase 0 (P0-T3 mechanism, P0-T12 doc) | token pipeline, scheme model, packages/theme usage |
 | `theme-tokens.md` | **generated** — `packages/theme/scripts/generate-theme-tokens.mjs` | hex reference emitted from `colourmap.json` |
 | `migration-runner.md` | written — Phase 0 (P0-T7) | single-DB migration model — bootstrap vs migration, roles, ledger, advisory-lock apply, expand-contract, provisioning, coverage check (prototype: `tooling/migration-spike/`) |
-| `multi-tenancy.md` | written — Phase 1 (P1-T2) | resolution → `tenant_id` context, `withTenant()` + platform executors, pool registry, `importNames` seam enforcement (`adr/0004`, `adr/0007`) |
+| `multi-tenancy.md` | written — Phase 1 (P1-T2, extended P1-T12) | resolution → `tenant_id` context, `withTenant()` + platform executors, pool registry, seam enforcement, provisioning + audit on the split, entitlement check path, auth context, e2e wire evidence (`adr/0004`, `adr/0007`) |
 | `provisioning.md` | written — Phase 1 (P1-T5) | `provisioning_jobs` ledger, claim/resume semantics, step bodies, setup-wizard gate, D14 recorded decision |
 | `entitlement.md` | written — Phase 1 (P1-T6) | topology resolver, `tenant_settings` snapshot, Ed25519 license verify, grace semantics, explicit refresh seams (`adr/0005`) |
 | `audit.md` | written — Phase 1 (P1-T7) | hash-chain mechanics, canonical serialization contract, advisory-lock appends, redaction, verify CLI, tamper-evidence bound |

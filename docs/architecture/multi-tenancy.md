@@ -2,20 +2,27 @@
 
 <!--
 status: explainer
-version: 0.2
+version: 0.3
 owner: product owner
 class: explainer — how the tenancy mechanism works in code (spec 10 §2);
        normative rules live in spec 02 §4 / 03 §11 / adr/0007, cited
        throughout
 depends-on: adr/0007 (placement + conditions), adr/0004 (this design),
-            adr/0006 (auth token/secret mechanics), 02 §4 (tenancy
-            mechanics), 03 §11 (executor paths), 13 §5 (error envelope)
-last-updated: 2026-11-24
+            adr/0006 (auth token/secret mechanics), adr/0005 (entitlement
+            snapshot), 02 §4 (tenancy mechanics), 03 §11 (executor
+            paths), 03 §8 (audit chains), 13 §5 (error envelope),
+            14 §1–2 (setup/provisioning flow), 08 §6 (e2e evidence)
+last-updated: 2026-11-25
 landed: P1-T2 — apps/api/src/shared/{db,tenancy}/,
         apps/api/src/catalog/, packages/db/{catalog,business}/src/
         {executor,queries}.ts;
         P1-T4 — the global auth guard + AuthRepository consume the
-        context (§9)
+        context (§9);
+        P1-T5 — catalog/provisioning/ + shared/provisioning/ (§10);
+        P1-T6 — the TenantSetting check path (§4 note);
+        P1-T7 — both audit writers ride the split (§11);
+        P1-T10 — e2e wire-level isolation evidence (§8);
+        P1-T11 — `""` = unset env normalization (§2)
 -->
 
 P1-T2 turned the structural boundary rules into the request pipeline:
@@ -57,6 +64,18 @@ type-level and lint-enforced (`adr/0004`).
 | host-map | `TENANT_HOST_MAP` | JSON `{"host":"slug"}` | deployment-level overrides |
 | subdomain | `TENANT_BASE_DOMAIN` | `<slug>.<base>` → slug (minimal parse) | SaaS addressing (F13) |
 
+Since P1-T11 an empty-string value is deleted at boot before any
+consumer reads it: `validateEnv` (`shared/config/env.schema.ts`)
+removes `""` schema keys from the merged config **and** `process.env`
+(the `ConfigService.get` hop an injected `""` would otherwise win).
+`TENANT_FIXED_ID=""` therefore reads as *absent* and precedence falls
+through to the next configured source — previously `""` counted as set
+and poisoned the fixed tier (`selectTenantForProvisioning(tx, "")` →
+invalid-uuid crash, hit on the virgin install). The rule covers every
+schema key (`14` §1 canonized `""` = unset — injectors omit unset
+keys rather than setting them empty; the canonical compose file uses
+pass-through list-form `environment:`).
+
 Every candidate must hit an `active` catalog `tenants` row — anything
 else is `TENANT_UNRESOLVED` in the canon envelope (`13 §5`).
 Browser-supplied identity (`X-Tenant-*` headers, query/body fields) is
@@ -97,6 +116,21 @@ A tenant-scoped executor must never touch catalog tables: catalog rows
 are platform-global, and any future policy would silently zero them.
 The inverse is banned by `importNames` (`catalog/` cannot name
 `TENANT_EXECUTOR`/`BusinessTx`).
+
+P1-T6 is where the split pays off visibly: request-time entitlement
+checks read the tenant-scoped `tenant_settings` snapshot —
+`EntitlementCheckService` → `EntitlementRepository` → `getTenantSetting`
+(the `entitlement.snapshot` key), always through `withTenant()` under
+the ambient context (`shared/entitlement/`). The check path has no
+`PLATFORM_EXECUTOR` edge to inject, so "checks never read catalog" is
+structural — the spec proves it by booting the service in a module
+graph where the platform executor does not exist. Source reads and
+snapshot refresh live on the catalog side (`catalog/entitlement/`,
+`docs/architecture/entitlement.md`, `adr/0005`); this doc's point is
+that the split makes the zero-catalog-read hot path free, not
+disciplined — the AGENTS.md tenancy rule ("request-time entitlement
+checks read `TenantSetting`, never catalog") is enforced by
+construction.
 
 ## 5. Pool topology — one `pg.Pool` per deployment
 
@@ -146,7 +180,33 @@ queries (package helpers vs shared/ re-exports) is Phase-2 design —
   platform-executor catalog read, pooled-connection GUC leak smoke
   (checkout → `SET LOCAL` → commit → re-checkout sees a clean
   `current_setting`). Same env-gate pattern as the migration-runner
-  checks — no parallel fixture path.
+  checks — no parallel fixture path. P1-T3 added
+  `shared/db/pool-isolation.integration.spec.ts`: the production
+  construction (`createTenantExecutor(getRuntimePool(
+  BUSINESS_DATABASE_URL))`) asserted in-suite as `app_runtime`
+  `NOSUPERUSER NOBYPASSRLS` — alternating-tenant reuse, a rendezvous
+  interleave of two open tenant transactions, a >`max` burst, the
+  `08` §4 deny matrix through the executor path, and a post-traffic
+  sweep of EVERY pooled connection for residual context (proven red
+  against a session-scoped `SET` — the leak detector catches the
+  failure mode it guards).
+- **Wire-level e2e** (`tooling/e2e` — Playwright, its own `08` §8 lane
+  off `gate`; the canonical compose install is the fixture): two
+  tenants seeded per `08` §2 — `e2e-alpha` reached as `127.0.0.1`,
+  `e2e-beta` as the fictional `e2e-beta.test` Host header — both
+  resolved through the web nginx `proxy_set_header Host $host`
+  pass-through into `TENANT_HOST_MAP`. `tests/deny.spec.ts` asserts
+  isolation on the wire in both directions: alpha's Bearer under
+  beta's host → 401 `UNAUTHENTICATED` (the `claims.tid` guard fires
+  before RLS would see the query), and beta's admin credential under
+  alpha's host → 401 `INVALID_CREDENTIALS` (the no-enumeration shape —
+  RLS hides the foreign user row); a role-less member posting to
+  `/auth/invite` gets 403 `PERMISSION_DENIED` (`details.required`
+  names `user:invite`) while the admin gets 201 — permission-scoped
+  denial,
+  not a dead route. So "isolation is proven" rests on three evidence
+  levels — unit (resolver/middleware), DB-gated (RLS + pool reuse),
+  wire (e2e deny) — each at the layer the threat actually lives.
 
 ## 9. Auth rides the context (P1-T4)
 
@@ -167,3 +227,102 @@ The public auth endpoints (`/auth/login`, `/auth/refresh`, the
 still resolves the tenant first — credentials, policies, sessions, and
 events are tenant-scoped business rows — the guard just skips identity
 verification for those routes.
+
+## 10. Provisioning — the first flow spanning both executors (P1-T5)
+
+`catalog/provisioning/` is the first module that must write to BOTH
+schemas in one flow: `ProvisioningService` orchestrates the canon step
+order `insertTenant → seed → registerStub → entitlement → welcome →
+activate` over the `catalog.provisioning_jobs` ledger on
+`PLATFORM_EXECUTOR`, and delegates the business half — the `seed` step —
+to `shared/provisioning/TenantSeedRepository`, the only `withTenant()`
+crossing the matrix permits (the T4 `AuthRepository` pattern; the seed
+*content* is schema canon in `packages/db/business/src/seed.ts`). The
+deep tour is `docs/architecture/provisioning.md`; this section is how
+provisioning sits on the tenancy mechanism.
+
+- **Entry points** — `GET /setup/status` + `POST /setup/provision`
+  (`setup.controller.ts`), tenant-resolution-EXEMPT (`app.module`
+  excludes them — a fresh deployment has no tenant to resolve),
+  `@Public()` + the `SetupRateLimitService` fixed-window limiter. The
+  headless twin `apps/api/src/provision.ts` (`pnpm -F @myofficehrm/api
+  provision`, `node dist/provision.js`) boots the same service with no
+  HTTP listener — identical gate, identical ledger.
+- **The gate** — `decideSetupAccess`: `PROVISIONING_SETUP_TOKEN` unset
+  = first-run-only mode — open until a tenant exists the request
+  cannot converge on; the window shuts at the first tenant's *birth*
+  (`provisioning` counts — `countNonDeletedTenants` is status-blind
+  but excludes the request's own slug, so resume/converge stays
+  legal). Token set = operator mode: a valid `x-setup-token` is
+  required every call and N+1 tenants are allowed — except on a
+  `TENANT_FIXED_ID` deployment, which stays closed to any
+  non-converging slug (`PROVISIONING_SETUP_CLOSED` /
+  `PROVISIONING_SETUP_FORBIDDEN` in the canon envelope).
+- **Concurrent-retry safety** — the existence count is the UX
+  pre-check; the invariant is `acquireProvisioningLock`
+  (`pg_advisory_xact_lock`, the migration runner's `hashtextextended`
+  convention — xact-scoped so it can never leak into the shared pool)
+  wrapping gate recount + tenant INSERT in ONE transaction: a second
+  racer blocks, re-counts after the winner commits, sees the first
+  `provisioning` row as "other", and closes — exactly one tenant is
+  ever born in first-run mode. Step claims are compare-and-set on the
+  `UNIQUE (tenant_id, step)` ledger row (`claimProvisioningJob` —
+  `attempts` counts claims, cap 10 → `failed`; stale `running` rows
+  reclaim after 30 s); followers converge or report
+  `PROVISIONING_IN_PROGRESS`. Concurrent same-slug births race the
+  partial `tenants_slug_key` index: the loser's `23505` resolves the
+  winner (`selectTenantBySlug` → `selectTenantForProvisioning` — which
+  reads non-deleted rows of any status, so a `provisioning` tenant is
+  visible to the flow that owns it even though `TenantResolver`'s
+  `active`-only path fails it closed to `TENANT_UNRESOLVED`) and both
+  converge on one ledger. `activate` re-checks all-prior-`done` inside
+  the status transaction — a failed side effect can never leave a
+  half-active tenant.
+- **Fixed-id pinning** — `resolveOrCreateTenant` reads
+  `TENANT_FIXED_ID` through config; when set, `insertTenant` writes
+  that exact `tenants.id` (fixed-tier resolution must find the row it
+  pins) and a pinned row whose slug disagrees is a
+  `PROVISIONING_CONFLICT` backstop under the gate's closed verdict.
+  On self-host the pin lands *after* first-tenant provisioning: the
+  operator sets `TENANT_FIXED_ID` to the provisioned tenant's id
+  (`.env.example`, the compose api `environment:` comment) — from then
+  on every request resolves the fixed tier and the gate refuses
+  further slugs. Since P1-T11 an injected `""` no longer impersonates
+  a pin (§2).
+
+## 11. Audit rides the split (P1-T7)
+
+The audit service ships one writer per executor — the cleanest proof
+in the tree that the asymmetry is load-bearing:
+
+- **`PlatformAuditWriter`** (`catalog/audit/platform-audit-writer.ts`)
+  appends to `catalog.platform_audit_logs` inside a
+  `platform.transaction()` — one GLOBAL chain: a constant lock key and
+  a single `prev_hash` linkage across the table (provisioning
+  lifecycle, entitlement/license changes — the `14` §6 "no silent
+  operator access" surface).
+- **`AuditWriter`** (`shared/audit/audit-writer.ts`) appends to
+  `business.audit_logs` inside the caller's `withTenant()` tx — the
+  chain scope is per-tenant: `acquireAuditChainLock(tx, tenantId)` and
+  `selectAuditChainHead(tx)` run RLS-scoped, so the "head" a writer
+  reads can only ever be the ambient tenant's. `withAudit()` is the
+  same-tx emit seam (`02` §3); `record`/`recordFor` are the own-tx
+  convenience forms — jobs carry the tenant id (`adr/0007` cond 11).
+
+Both serialize appends on `pg_advisory_xact_lock` keyed by chain scope
+with the `UNIQUE` backstop — `(tenant_id, seq)` business, `(seq)`
+platform — and both commit the audit row in the SAME transaction as
+the state change it records, so the business chain's ordering
+guarantee literally inherits `withTenant()`'s transaction scope:
+rollback leaves no audit row, and a pooled connection never carries a
+half-written chain. The normative rules — per-tenant chain scope,
+advisory-lock serialization, `app_runtime` = `SELECT, INSERT` only —
+live in `03` §8 (tamper-evidence requirement `07` §7); the mechanics,
+redaction, and the `audit verify` CLI (`apps/api/src/audit.ts`) are
+toured in `docs/architecture/audit.md`.
+
+Neither writer could sit on the other executor: a platform audit row
+has no tenant to scope `withTenant()` to, and a business audit row
+under FORCE'd RLS is unreachable from the platform executor. Each
+lands on the only executor it is allowed to hold — the same argument
+§4 makes for the entitlement read path.

@@ -8,6 +8,29 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T12 tenancy explainer extension** (2026-11-25) —
+  `docs/architecture/multi-tenancy.md` → v0.3, extending the P1-T2 doc
+  over what landed since (extension, not rewrite): new §10 tours
+  provisioning on the executor split — `catalog/provisioning/` on
+  `PLATFORM_EXECUTOR` + `shared/provisioning/TenantSeedRepository` as
+  the only legal `withTenant()` crossing; the resolution-exempt
+  `/setup/*` seam; first-run vs `PROVISIONING_SETUP_TOKEN` operator
+  gate (`decideSetupAccess` — window shuts at tenant *birth*);
+  `pg_advisory_xact_lock` birth invariant; `UNIQUE (tenant_id, step)`
+  claim/reclaim/converge ledger; `TENANT_FIXED_ID` insert-time pin +
+  the self-host post-install pin step. New §11 records both audit
+  writers riding the split — `PlatformAuditWriter` global chain on
+  `platform.transaction()` vs `AuditWriter` per-tenant chain inside
+  `withTenant()` (ordering inherits the tx scope; `03` §8 canon). A §4
+  note lands the `EntitlementCheckService` → `TenantSetting`
+  zero-catalog-read check path (structural — no `PLATFORM_EXECUTOR`
+  edge exists); §2 documents the P1-T11 `""` = unset normalization
+  (`TENANT_FIXED_ID=""` reads absent → precedence falls through); §8
+  refreshed with the P1-T3 pool-isolation suite + the `tooling/e2e`
+  wire evidence (two-tenant host-map fixtures, cross-tenant denial
+  both directions, role-less member → `PERMISSION_DENIED`). Header
+  `landed:` records P1-T4…T7/T10/T11; `architecture/README` row
+  flipped to the completed scope.
 - **P1-T11 ops hardening** (2026-11-24) — supply-chain pins, scheduled
   drift audit, the empty-string env trap closed, nginx security
   headers, and the orm-spike codegen race serialized. **Pins (`10` §9
