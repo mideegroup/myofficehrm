@@ -128,6 +128,14 @@ because a one-replica install has no mixed-version window. Flipping the
 flag back off is the rollback boundary: reads keep accepting `dek1.`
 rows either way.
 
+The rollback boundary is the FLAG, not the image. `dek1.` rows already
+written remain readable only on a build that still parses both formats
+— an image rollback must stop at THIS build (flag off), never at a
+pre-DEK image: the legacy build cannot parse `dek1.` at all, so every
+migrated or newly-enrolled user loses the second factor until they
+re-enroll. Disabling the flag buys back write-behaviour, it does not
+unwrite rows.
+
 **The migration write is a compare-and-set.** `loadSecret` re-seals via
 `UPDATE users SET totp_secret = ? WHERE totp_secret = <the legacy value
 just read>` — it touches ONLY the ciphertext column (never

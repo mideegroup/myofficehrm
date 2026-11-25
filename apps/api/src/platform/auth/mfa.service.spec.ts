@@ -24,6 +24,7 @@ import {
   generateTotpSecret,
   parseTotpEncryptionKey,
   totpCode,
+  type TotpSecret,
 } from "./totp.js";
 
 /**
@@ -88,6 +89,33 @@ function stubRepo(row: MutableUser): AuthRepository {
     listUnusedRecoveryCodes: async () => [],
     markRecoveryCodeUsed: async (): Promise<void> => {},
   } as unknown as AuthRepository;
+}
+
+/**
+ * A code `current` provably cannot accept right now: start from the
+ * stale secret's real code, then nudge it out of every candidate the
+ * current secret accepts. Two random secrets produce the same 6-digit
+ * code ~3/1e6 of the time, and verifyTotp's ±1-step window plus a step
+ * boundary between generation here and the service-side verify widens
+ * the accepted set — candidates are checked across ±2 steps so the
+ * rejection assertion below is deterministic, not probabilistic.
+ */
+function unverifiableCode(
+  stale: TotpSecret,
+  current: TotpSecret,
+  atMs: number,
+): string {
+  const STEP_MS = 30_000;
+  const accepted = new Set(
+    [-2, -1, 0, 1, 2].map((k) =>
+      totpCode(base32Decode(current.base32), atMs + k * STEP_MS),
+    ),
+  );
+  let code = totpCode(base32Decode(stale.base32), atMs);
+  while (accepted.has(code)) {
+    code = String((Number(code) + 1) % 1_000_000).padStart(6, "0");
+  }
+  return code;
 }
 
 function rig(opts: { row: MutableUser; dekWrites: boolean }) {
@@ -211,7 +239,7 @@ describe("MfaService — totpSecret writes under AUTH_MFA_DEK_WRITE", () => {
     await expect(
       service.confirm(
         principal,
-        totpCode(base32Decode(secretA.base32), Date.now()),
+        unverifiableCode(secretA, secretB, Date.now()),
         META,
       ),
     ).rejects.toThrow();

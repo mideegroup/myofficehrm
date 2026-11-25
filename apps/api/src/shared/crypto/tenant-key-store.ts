@@ -62,10 +62,14 @@ export interface TenantKeyStore {
    */
   listForRewrap(currentKekId: string): Promise<TenantDekRecord[]>;
 
-  /** Persist a re-wrapped blob + the KEK id it was sealed under. */
+  /**
+   * Persist a re-wrapped blob + the KEK id it was sealed under.
+   * `rotatedAt` omitted → stamped now; an explicit value restores a
+   * prior stamp (spec restore paths only — sweeps always re-stamp).
+   */
   updateWrap(
     id: string,
-    input: { wrappedDek: string; kekId: string },
+    input: { wrappedDek: string; kekId: string; rotatedAt?: Date | null },
   ): Promise<void>;
 
   /**
@@ -171,7 +175,7 @@ export class InMemoryTenantKeyStore implements TenantKeyStore {
 
   updateWrap(
     id: string,
-    input: { wrappedDek: string; kekId: string },
+    input: { wrappedDek: string; kekId: string; rotatedAt?: Date | null },
   ): Promise<void> {
     const row = this.rows.get(id);
     if (row !== undefined) {
@@ -179,7 +183,7 @@ export class InMemoryTenantKeyStore implements TenantKeyStore {
         ...row,
         wrappedDek: input.wrappedDek,
         kekId: input.kekId,
-        rotatedAt: new Date(),
+        rotatedAt: input.rotatedAt === undefined ? new Date() : input.rotatedAt,
       });
     }
     return Promise.resolve();

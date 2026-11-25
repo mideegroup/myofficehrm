@@ -286,10 +286,14 @@ describe("P2-T4 — per-tenant DEKs on real catalog.tenant_deks rows", () => {
           }),
         ).resolves.toBe("survives-kek-rotation");
       } finally {
+        // Restore the snapshot verbatim — wrappedDek + kekId AND the
+        // original rotatedAt stamp (updateWrap re-stamps by default, so
+        // restore passes the snapshotted value explicitly, incl. null).
         for (const row of staleBefore) {
           await store.updateWrap(row.id, {
             wrappedDek: row.wrappedDek,
             kekId: row.kekId,
+            rotatedAt: row.rotatedAt,
           });
         }
       }

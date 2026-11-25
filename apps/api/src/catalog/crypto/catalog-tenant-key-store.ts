@@ -67,7 +67,7 @@ export class CatalogTenantKeyStore implements TenantKeyStore {
 
   updateWrap(
     id: string,
-    input: { wrappedDek: string; kekId: string },
+    input: { wrappedDek: string; kekId: string; rotatedAt?: Date | null },
   ): Promise<void> {
     return this.executor.run((db) => updateTenantDekWrap(db, id, input));
   }

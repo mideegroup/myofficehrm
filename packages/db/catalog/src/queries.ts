@@ -883,18 +883,22 @@ export async function listTenantDeksForRewrap(
     );
 }
 
-/** Re-wrap outcome: new wrapped blob + the KEK it was sealed under. */
+/**
+ * Re-wrap outcome: new wrapped blob + the KEK it was sealed under.
+ * `rotatedAt` omitted → stamped now (every real rewrap); an explicit
+ * value (incl. `null`) restores a prior stamp — the test-restore path.
+ */
 export async function updateTenantDekWrap(
   db: PlatformDb | PlatformTx,
   id: string,
-  input: { wrappedDek: string; kekId: string },
+  input: { wrappedDek: string; kekId: string; rotatedAt?: Date | null },
 ): Promise<void> {
   await db
     .update(tenantDeks)
     .set({
       wrappedDek: input.wrappedDek,
       kekId: input.kekId,
-      rotatedAt: new Date(),
+      rotatedAt: input.rotatedAt === undefined ? new Date() : input.rotatedAt,
     })
     .where(eq(tenantDeks.id, id));
 }
