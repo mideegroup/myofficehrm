@@ -526,7 +526,17 @@ export class OrgService {
     meta: OrgRequestMeta,
   ): Promise<OrgResult<LegalEntityDto>> {
     const tenantId = this.tenantId();
+    const reparent = patch.parentEntityId != null;
     return this.repo.withTx(async (tx) => {
+      // Lock ORDER kills the concurrent-move deadlock: the forest lock
+      // BEFORE this row's FOR UPDATE. A reparent's UPDATE also takes a
+      // key-share lock on the new parent (FK enforcement) — holding our
+      // row lock while another tx holds that parent's and waits on the
+      // forest is a guaranteed abort. The walk's own lock call stays
+      // (idempotent; covers the create path).
+      if (reparent) {
+        await this.repo.acquireHierarchyLock(tx, HIERARCHY_LOCK_LEGAL_ENTITIES);
+      }
       const existing = await this.repo.findLegalEntityById(tx, id, true);
       if (existing === undefined) throw orgNotFound("LegalEntity");
       this.guardPatchable("LegalEntity", existing, patch);
@@ -671,14 +681,21 @@ export class OrgService {
     meta: OrgRequestMeta,
   ): Promise<OrgResult<DepartmentDto>> {
     const tenantId = this.tenantId();
+    const placementTouched =
+      patch.parentDepartmentId !== undefined ||
+      patch.legalEntityId !== undefined;
     return this.repo.withTx(async (tx) => {
+      // Same lock-order rule as legal entities: the forest lock BEFORE
+      // this row's FOR UPDATE — the reparent UPDATE's key-share on the
+      // new parent must never wait while we hold a row lock another
+      // placement tx is queueing behind the forest for.
+      if (placementTouched) {
+        await this.repo.acquireHierarchyLock(tx, HIERARCHY_LOCK_DEPARTMENTS);
+      }
       const existing = await this.repo.findDepartmentById(tx, id, true);
       if (existing === undefined) throw orgNotFound("Department");
       this.guardPatchable("Department", existing, patch);
 
-      const placementTouched =
-        patch.parentDepartmentId !== undefined ||
-        patch.legalEntityId !== undefined;
       if (placementTouched) {
         await this.checkDepartmentPlacement(tx, {
           deptId: id,
@@ -1023,16 +1040,27 @@ export class OrgService {
     const ops = this.lifecycleOps(collection);
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
-      const items: LifecycleDto[] = [];
-      // Sorted lock order — concurrent bulk restores grabbing the same
-      // rows in different orders must not deadlock each other.
+      // Two phases keep lock acquisition monotone: phase 1 takes every
+      // row lock in sorted order (consistent across overlapping bulks);
+      // phase 2 writes + audits — the only remaining lock taken is the
+      // tenant audit chain's, and it's only ever held by a tx that
+      // needs nothing else. Interleaving row-locks and audit-lock in
+      // one loop was a real deadlock shape (row held vs audit held).
+      const targets: LifecycleRow[] = [];
       for (const id of [...ids].sort()) {
         const existing = await ops.find(tx, id);
         if (existing === undefined) throw orgNotFound(ops.entity);
         if (existing.deletedAt === null || existing.purgedAt !== null) {
           throw orgInvalidTransition(ops.entity, "restore", stateOf(existing));
         }
-        const row = await ops.write(tx, id, { deletedAt: null, active });
+        targets.push(existing);
+      }
+      const items: LifecycleDto[] = [];
+      for (const existing of targets) {
+        const row = await ops.write(tx, existing.id, {
+          deletedAt: null,
+          active,
+        });
         if (row === undefined) throw orgNotFound(ops.entity);
         await this.audit.append(
           tx,
@@ -1040,7 +1068,7 @@ export class OrgService {
           this.auditEntry(
             `org.${ops.entityType}.restored`,
             ops.entityType,
-            id,
+            existing.id,
             actor,
             meta,
             {

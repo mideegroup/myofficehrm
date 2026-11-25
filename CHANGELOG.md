@@ -111,6 +111,19 @@ versioning follows SemVer once tagged releases begin.
   reads live with identity queries). Spec → 33 tests (+4 regressions:
   archived-child closure, corrupted-cycle bound, mixed-case cycles,
   DTO gates, >500 tree, deterministic bulk-rollback).
+  Review hardening round 2 (PR #50 — lock-order deadlocks):
+  placement PATCHes now take the forest advisory lock BEFORE the moved
+  row's `FOR UPDATE` in both forests — a reparent's FK key-share on the
+  new parent can never wait while a row lock is held (the abort cycle
+  is gone; the walks' own lock calls stay as the create-path backstop);
+  `restoreRows` is two-phase — all sorted row locks + validation first,
+  then writes + audits, so the tenant audit-chain lock is only ever
+  held by a tx that needs nothing else (row-lock ↔ audit-lock
+  interleave removed); the seed-refresh `tenant.seed.role-granted`
+  append is reordered to the acceptance path's token-write →
+  audit-lock order for a still-invited admin (no
+  audit-lock × invite-row cycle). Spec → 34 (+1: concurrent valid
+  reparents both commit across two real transactions).
 - **P2-T4 — Per-tenant DEK envelope encryption / `KMSProvider`**
   (2026-11-25) — the cond-10 encryption layer (awaiting review on
   `feature/p2-dek-kms`, uncommitted): `KMSProvider` seam in

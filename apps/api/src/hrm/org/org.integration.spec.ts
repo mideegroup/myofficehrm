@@ -702,6 +702,48 @@ describe("departments — §4.2 forest + entity-consistent ancestry + §4.3 reti
   );
 
   envIt(
+    "concurrent valid reparents BOTH commit — forest-lock-before-row-lock ordering kills the deadlock",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const deptA = await seedDepartment(tenantA);
+      const deptB = await seedDepartment(tenantA);
+      const deptC = await seedDepartment(tenantA);
+      // Two real transactions (separate withTx commits): A→B while
+      // B→C. Row-lock-first ordering deadlocked this — a reparent's
+      // UPDATE takes a key-share on the new parent while the other tx
+      // holds that parent's FOR UPDATE and queues on the forest lock.
+      // Forest-first serializes the pair; both commits land.
+      await Promise.all([
+        run(tenantA, () =>
+          org.updateDepartment(
+            deptA.id,
+            { parentDepartmentId: deptB.id },
+            a,
+            META,
+          ),
+        ),
+        run(tenantA, () =>
+          org.updateDepartment(
+            deptB.id,
+            { parentDepartmentId: deptC.id },
+            a,
+            META,
+          ),
+        ),
+      ]);
+      expect(
+        (await run(tenantA, () => org.getDepartment(deptA.id)))
+          .parentDepartmentId,
+      ).toBe(deptB.id);
+      expect(
+        (await run(tenantA, () => org.getDepartment(deptB.id)))
+          .parentDepartmentId,
+      ).toBe(deptC.id);
+    },
+  );
+
+  envIt(
     "§10: hard-deleting a referenced dept rejects ORG_REFERENCED (child + position + role-scope); the unreferenced row is physically gone",
     { timeout: TEST_TIMEOUT },
     async () => {

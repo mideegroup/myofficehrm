@@ -180,18 +180,12 @@ export class TenantSeedRepository {
             permissions: SEED_PERMISSIONS.length,
           },
         });
-      } else if (grantedKeys.length > 0) {
-        // A refresh that binds NEW roles to an existing admin is a real
-        // privilege change — it must land its own audit row (the
+      } else if (grantedKeys.length > 0 && admin.status !== "invited") {
+        // A refresh that binds NEW roles to an existing ACTIVE admin is
+        // a real privilege change — it must land its own audit row (the
         // tenant.seeded branch above only runs when the user was
         // created, so a convergent grant would otherwise be silent).
-        await this.audit.append(tx, tenantId, {
-          action: "tenant.seed.role-granted",
-          actorType: "system",
-          entityType: "user",
-          entityId: admin.id,
-          newValues: { roleKeys: grantedKeys },
-        });
+        await this.appendRoleGrant(tx, tenantId, admin.id, grantedKeys);
       }
 
       // 4. The invite — only while the admin is still `invited`.
@@ -199,6 +193,14 @@ export class TenantSeedRepository {
         return { adminUserId: admin.id };
       }
       const invite = await this.mintInvite(tx, tenantId, admin, spec.email);
+      if (!adminCreated && grantedKeys.length > 0) {
+        // Still-invited refresh: audit the grant AFTER the invite-token
+        // writes. Invite acceptance orders its own tx token-write →
+        // audit-lock; auditing the grant before minting would hold the
+        // audit lock while waiting on a token row acceptance holds —
+        // the cross-order deadlock PostgreSQL then aborts.
+        await this.appendRoleGrant(tx, tenantId, admin.id, grantedKeys);
+      }
       return {
         adminUserId: admin.id,
         inviteToken: invite.raw,
@@ -436,6 +438,27 @@ export class TenantSeedRepository {
         });
       }
       return { created };
+    });
+  }
+
+  /**
+   * The role-grant audit row for a convergent refresh — a privilege
+   * change that must never be silent. Callers order it: after the
+   * invite-token writes for a still-invited admin (the acceptance
+   * path's token-write → audit-lock order), directly for an active one.
+   */
+  private appendRoleGrant(
+    tx: BusinessTx,
+    tenantId: string,
+    adminId: string,
+    roleKeys: string[],
+  ): Promise<unknown> {
+    return this.audit.append(tx, tenantId, {
+      action: "tenant.seed.role-granted",
+      actorType: "system",
+      entityType: "user",
+      entityId: adminId,
+      newValues: { roleKeys },
     });
   }
 
