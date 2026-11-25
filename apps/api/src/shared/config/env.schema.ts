@@ -118,6 +118,31 @@ const envSchema = z.object({
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
   AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).default(60),
 
+  // ── Envelope encryption (P2-T4, adr/0007 cond 10, 07 §4) ───────────
+  // The KEK source for the per-tenant DEK layer. `selfhosted` = the
+  // deployment master key below; `saas` = the hosted-tier KMS adapter
+  // (seam recorded, adapter lands with the tier).
+  KMS_PROVIDER: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.enum(["selfhosted", "saas"]).default("selfhosted"),
+  ),
+  // Deployment master key (KEK) — 64-char hex or base64, 32 bytes
+  // either way; env/sealed-config only, NEVER a DB row (07 §4). Unset =
+  // envelope encryption fail-closed unavailable; format is checked at
+  // provider binding, not here — a typo'd key degrades the crypto seam,
+  // it must not boot-kill a deployment that never encrypts.
+  KMS_MASTER_KEY: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().optional(),
+  ),
+  // Retired KEKs, comma-separated in the same grammar — what a KEK
+  // rotation can still unwrap while `rewrapStaleDeks` re-seals rows
+  // under the new key. Drop once the sweep reports zero stale rows.
+  KMS_MASTER_KEY_PREVIOUS: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().optional(),
+  ),
+
   // ── Entitlement (P1-T6, adr/0005) ──────────────────────────────────
   // Ed25519 public key (base64url `x` coordinate) for OFFLINE license
   // token verification. Unset = the embedded vendor key is used — the

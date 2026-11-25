@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 1.1
+version: 1.2
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-25
@@ -79,8 +79,8 @@ Rules:
 
 All tables here are platform-global: no RLS policy (`adr/0007`). A
 `tenant_id` column where present (`IdentityStub`, `Entitlement`,
-`UsageRecord`, `ProvisioningJob`) is a plain reference to `Tenant` —
-never an isolation key.
+`UsageRecord`, `ProvisioningJob`, `TenantDek`) is a plain reference
+to `Tenant` — never an isolation key.
 
 ### Tenant
 ```text
@@ -176,6 +176,39 @@ advisory-lock key for appends. Same append-only grant posture
 
 ### PlatformSetting
 Key/value platform configuration.
+
+### TenantDek
+```text
+id
+tenant_id               -- FK → Tenant ON DELETE CASCADE: tenant
+                        -- deletion shreds key material by construction
+                        -- (crypto-shred primitive, §11/14 §5, adr/0007
+                        -- conds 10+12). Plain Tenant reference — never
+                        -- an isolation key.
+purpose                 -- 'fields' = the §9 sensitive-field DEK;
+                        -- leaves room for later key kinds
+wrapped_dek             -- 'kek1.<iv>.<tag>.<ct>' — the DEK sealed under
+                        -- the KEK; the ONLY DEK form that may persist
+kek_id                  -- the provider's key id for the seal — a
+                        -- mismatch vs the live KEK = rotate-me (07 §4)
+status                  -- 'active' | 'retired' (mid-rotation
+                        -- stragglers; decrypt may still read them)
+created_at, rotated_at
+
+UNIQUE (tenant_id, purpose) WHERE status='active'
+                        -- exactly one write DEK per tenant+purpose;
+                        -- the claim primitive concurrent provision
+                        -- resolves on
+```
+
+Wrapped per-tenant DEKs for envelope encryption (§9, `adr/0007` cond
+10). Catalog placement is deliberate by the §2 rule: these rows are
+platform-operated key material — generated, wrapped, rotated and
+shredded under the deployment's KEK — not data the tenant's
+application logic owns. The KEK itself is NEVER a row (`07` §4:
+env/sealed config). Placement is also the isolation bound: business
+code has no path to the platform executor, so the store is reachable
+only through the `KMSProvider`/`TenantDekService` seam.
 
 ## 3. Business DB — Identity & Access (tenant-scoped)
 

@@ -19,6 +19,7 @@
     "@myofficehrm/contracts": "workspace:*",
     "@myofficehrm/db-business": "workspace:*",
     "@myofficehrm/db-catalog": "workspace:*",
+    "@myofficehrm/sdk": "workspace:*",
     "@myofficehrm/types": "workspace:*",
     "@nestjs/common": "catalog:",
     "@nestjs/config": "catalog:",

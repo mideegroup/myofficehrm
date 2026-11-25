@@ -525,8 +525,66 @@ consumes; the TOTP disposition is decided and covered — migrated under
 `KMSProvider` (legacy read → re-encrypt → interim-key retired) or the
 recorded permanent-deployment-key exception.
 
-**Evidence (on completion):** commit pointer + security-suite run +
-rotation/shred proof.
+**Evidence (awaiting review — `feature/p2-dek-kms`, uncommitted):**
+
+- Gate: `pnpm turbo build typecheck lint` 45/45; `pnpm format:check`
+  clean; `pnpm -F @myofficehrm/api vitest run` **235 passed** against a
+  bootstrapped postgres (bootstrap → apply 0001–0027 → coverage →
+  drift, all PASS — `tenant_deks` enumerated platform-global in
+  `policy-coverage.json`). 25 crypto tests green incl. 9 DB-gated.
+- The layer: `KMSProvider` seam in `packages/sdk` (06 §5 provider
+  conventions — `generateDataKey`/`wrap`/`unwrap`/`rewrap` + `keyId`,
+  `KmsEncryptionContext` → AAD). `EnvKmsProvider` = the self-hosted
+  deployment master key (`KMS_MASTER_KEY`, env-only, 64-hex/base64;
+  `KMS_MASTER_KEY_PREVIOUS` = retired KEKs for rotation reads);
+  `SaasKmsProvider` = the recorded fail-closed stub;
+  `UnconfiguredKmsProvider` = unset-key fail-closed (adr/0006 posture —
+  degrade, never boot-kill). `catalog.tenant_deks` via migration
+  `0027` — platform-global wrapped-DEK store (`03` §2 TenantDek
+  added, `03` → v1.2 — the one canon touch the card required, additive:
+  §2 gained the entity the placement decision needed); FK→tenants
+  ON DELETE CASCADE = structural shred; partial unique
+  `(tenant_id,purpose) WHERE active` = the claim primitive.
+- `TenantDekService` — the repository-boundary surface P2-T10 consumes:
+  `encryptField`/`decryptField` over `dek1.<iv>.<tag>.<ct>` envelopes
+  (fresh random 12-byte IV per seal — the GCM nonce rule; `{tenant,
+  field}` bound in AAD); `EncryptedField` closed union = the `07` §4
+  designated columns; decrypt never provisions (post-shred reads fail
+  `DekNotFoundError`, not resurrect); plaintext DEKs process-local
+  cache-only, purged on shred. DI: `@Global() CryptoModule` in
+  `catalog/crypto` — the ONLY way the service crosses the
+  bucket→catalog import ban (the same reason ConfigModule is global);
+  the platform executor stays sealed in-module so the store is
+  unreachable except through the seam.
+- **TOTP disposition = MIGRATE, implemented** (S3): `enroll` writes
+  `dek1.`; `loadSecret` reads `dek1.` direct, `v1.` via the interim
+  key → re-seals + persists under the tenant DEK on that read
+  (best-effort — a DEK outage defers migration, never the login);
+  interim key needed only for unmigrated rows. `auth-flows` plants a
+  real `v1.` row → verify → stored `dek1.` → verify again DEK-only.
+- Proofs on real DB: A↛B isolation on real `users.totp_secret` rows +
+  through real `tenant_deks`; crypto-shred → ciphertext dead
+  (DekNotFound, re-provision can't reopen it — cond-12 primitive); FK
+  cascade shred; KEK rotation `rewrapStaleDeks` re-seals a live row
+  (old-KEK-only unwrap then fails); concurrent claim → one active row;
+  tamper → FieldCipherError; redaction — real `dek1.` payloads through
+  `AuditWriter` store `[REDACTED]` markers, zero ciphertext bytes in
+  the serialized row.
+- Rotation: KEK rotation implemented (`rewrapStaleDeks` + previous-key
+  env list, runbook in `dek-envelope-encryption.md`); DEK-value
+  rotation recorded as protocol — status='retired' stragglers +
+  `listDecryptable` already support it; the re-encryption sweep needs
+  P2-T10's columns to exist.
+- Env plumbing: `KMS_PROVIDER`(selfhosted|saas)/`KMS_MASTER_KEY`/
+  `KMS_MASTER_KEY_PREVIOUS` in env.schema, `.env.example`,
+  docker-compose, e2e compose.env (pinned). No ciphertext/key material
+  in logs — grep-verified: crypto layer logs are static strings, the
+  one `${err}` is a static KmsUnavailableError; enroll's audit entry
+  carries the envelope under the `totpSecret` deny key → marker.
+- Flagged for owner: `KMS_PROVIDER=saas` selecting the stub today is
+  the recorded fail-closed state; DEK provisioning-on-demand
+  (`ensureDek` at provisioning time) is a lazy-ensure seam —
+  `provisioning.service` hook recorded as follow-up, not wired.
 
 **Non-goals:** the sensitive-field write paths themselves (P2-T10);
 HSM/KMS vendor implementations beyond the seam; crypto-shred

@@ -18,6 +18,7 @@ import {
   identityStubs,
   platformAuditLogs,
   provisioningJobs,
+  tenantDeks,
   tenants,
 } from "./schema.js";
 
@@ -773,4 +774,134 @@ export async function attemptPlatformAuditRowDelete(
   id: string,
 ): Promise<void> {
   await db.delete(platformAuditLogs).where(eq(platformAuditLogs.id, id));
+}
+
+// ── TenantDek (spec 03 §2 — adr/0007 cond 10) ───────────────────────
+
+export type TenantDekRow = typeof tenantDeks.$inferSelect;
+
+/**
+ * The tenant's active DEK row for `purpose`, if provisioned. Callers
+ * must NOT conjure keys on the read path — a missing row after shred
+ * means the ciphertext is dead, which is the cond-12 contract.
+ */
+export async function findActiveTenantDek(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  purpose: string,
+): Promise<TenantDekRow | undefined> {
+  const [row] = await db
+    .select()
+    .from(tenantDeks)
+    .where(
+      and(
+        eq(tenantDeks.tenantId, tenantId),
+        eq(tenantDeks.purpose, purpose),
+        eq(tenantDeks.status, "active"),
+      ),
+    );
+  return row;
+}
+
+/**
+ * Every row that may still decrypt for this tenant+purpose — active
+ * first, then 'retired' rows so a mid-rotation DEK keeps opening its
+ * stragglers until the re-encryption sweep deletes them.
+ */
+export async function listDecryptableTenantDeks(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+  purpose: string,
+): Promise<TenantDekRow[]> {
+  const rows = await db
+    .select()
+    .from(tenantDeks)
+    .where(
+      and(
+        eq(tenantDeks.tenantId, tenantId),
+        eq(tenantDeks.purpose, purpose),
+        inArray(tenantDeks.status, ["active", "retired"]),
+      ),
+    )
+    .orderBy(tenantDeks.createdAt);
+  return rows.sort((a, b) =>
+    a.status === b.status ? 0 : a.status === "active" ? -1 : 1,
+  );
+}
+
+/**
+ * Claim-insert a wrapped DEK. The partial unique index
+ * `tenant_deks_active_key` is the race arbiter: the loser of a
+ * concurrent provision gets `undefined` here and re-reads the winner
+ * via {@link findActiveTenantDek} — never a second active row.
+ */
+export async function insertTenantDek(
+  db: PlatformDb | PlatformTx,
+  input: {
+    tenantId: string;
+    purpose: string;
+    wrappedDek: string;
+    kekId: string;
+    status?: string;
+  },
+): Promise<TenantDekRow | undefined> {
+  const [row] = await db
+    .insert(tenantDeks)
+    .values({
+      tenantId: input.tenantId,
+      purpose: input.purpose,
+      wrappedDek: input.wrappedDek,
+      kekId: input.kekId,
+      status: input.status ?? "active",
+    })
+    .onConflictDoNothing()
+    .returning();
+  return row;
+}
+
+/**
+ * Every active DEK row stamped with a DIFFERENT `kekId` — the KEK
+ * rotation sweep's worklist (07 §4). Rotation means `rewrap` under the
+ * live KEK then {@link updateTenantDekWrap}.
+ */
+export async function listTenantDeksForRewrap(
+  db: PlatformDb | PlatformTx,
+  kekId: string,
+): Promise<TenantDekRow[]> {
+  return db
+    .select()
+    .from(tenantDeks)
+    .where(and(eq(tenantDeks.status, "active"), ne(tenantDeks.kekId, kekId)));
+}
+
+/** Re-wrap outcome: new wrapped blob + the KEK it was sealed under. */
+export async function updateTenantDekWrap(
+  db: PlatformDb | PlatformTx,
+  id: string,
+  input: { wrappedDek: string; kekId: string },
+): Promise<void> {
+  await db
+    .update(tenantDeks)
+    .set({
+      wrappedDek: input.wrappedDek,
+      kekId: input.kekId,
+      rotatedAt: new Date(),
+    })
+    .where(eq(tenantDeks.id, id));
+}
+
+/**
+ * Crypto-shred (adr/0007 cond 12 primitive): hard DELETE every DEK row
+ * the tenant owns — no tombstone, so no wrapped key material survives
+ * anywhere. Returns the deleted count.
+ */
+export async function deleteTenantDeks(
+  db: PlatformDb | PlatformTx,
+  tenantId: string,
+): Promise<number> {
+  const rows = await db
+    .delete(tenantDeks)
+    .where(eq(tenantDeks.tenantId, tenantId))
+    .returning({ id: tenantDeks.id });
+  return rows.length;
 }
