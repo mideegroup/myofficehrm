@@ -45,6 +45,25 @@ versioning follows SemVer once tagged releases begin.
   recently-used history rule can't collide on re-runs) — 13/13 lane
   green.
 
+- **P2-T2 review pass** (2026-11-25, PR #47) — Devin Review
+  dispositions: MFA challenge countdown is wall-clock derived
+  (`challengeExpiresAt` — a backgrounded tab's suspended timers
+  can't overstate the credential's remaining life); all `17` §4
+  alpha violations on `BrandPanel` converted to solid steps
+  (`accent-30`/`accent-10` text, `border-border` card edge,
+  `accent-50` footer divider) and `theme/brand.ts`'s gradient washes
+  rewritten as opaque `accent-*` stops with the dot texture on solid
+  `accent-70` (the `opacity-30` dropped) — the enumerated status-tint
+  exceptions remain the only alphas; `required` added to
+  `login-email`/`login-password`/`reset-token`/`reset-password`/
+  `reset-confirm` inputs (matching the mfa/forgot inputs — `Field`'s
+  `*` is `aria-hidden`, the attribute is what AT sees). No-change
+  replies: `NoopAuthMailer` is the recorded P1-T4 mailer-port
+  binding (delivery provider = separate provisioning seam, shared
+  with invite/welcome), and the `PASSWORD_POLICY_VIOLATION`
+  envelope carries bare rule ids (no params — the min-length count
+  can't be named client-side).
+
 - **P2-T1 — App shell + chrome** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` shell ported onto the real session: `AppSidebar`/
   `AppHeader`/`ModuleLayout`/`AppShell` + the ⌘K palette adapted to

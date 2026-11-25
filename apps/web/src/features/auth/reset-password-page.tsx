@@ -242,6 +242,7 @@ export function ResetPasswordPage() {
                   type="text"
                   autoFocus
                   autoComplete="off"
+                  required
                   value={token}
                   onChange={(event) => setToken(event.target.value)}
                   className="h-12 font-mono"
@@ -277,6 +278,7 @@ export function ResetPasswordPage() {
                   type={showPassword ? "text" : "password"}
                   autoFocus={urlToken !== ""}
                   autoComplete="new-password"
+                  required
                   placeholder="Enter a new password"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
@@ -314,6 +316,7 @@ export function ResetPasswordPage() {
                 id="reset-confirm"
                 type={showPassword ? "text" : "password"}
                 autoComplete="new-password"
+                required
                 placeholder="Re-enter the new password"
                 value={confirm}
                 onChange={(event) => setConfirm(event.target.value)}

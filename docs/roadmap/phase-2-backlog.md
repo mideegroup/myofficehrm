@@ -309,6 +309,12 @@ reskin; forgot-password + error pages live; no transport diff.
   `#login-mfa`, "Sign in"/"Verify" accessible names, `role="alert"`
   for errors, the `07` §3 no-enumeration copy — the existing specs
   needed zero edits.
+- Review pass (PR #47, Devin Review) — countdown → wall-clock
+  deadline; all `17` §4 alphas → solid `accent-*` steps (gradients
+  went opaque too); `required` on every required input. No-change
+  replies recorded on the PR: `NoopAuthMailer` binding (P1-T4 port —
+  delivery is a separate seam), `violations` bare-ids (no params to
+  name the count).
 
 **Non-goals:** auth flow logic; `adr/0006` mechanics; signup/registration
 (provisioning-side surface).

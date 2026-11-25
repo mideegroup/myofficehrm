@@ -51,6 +51,7 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [challenge, setChallenge] = useState<string | null>(null);
+  const [challengeExpiresAt, setChallengeExpiresAt] = useState(0);
   const [mfaMode, setMfaMode] = useState<"totp" | "recovery">("totp");
   const [mfaCode, setMfaCode] = useState("");
   const [challengeSecondsLeft, setChallengeSecondsLeft] = useState(0);
@@ -81,19 +82,25 @@ export function LoginPage() {
   // Challenge TTL countdown — `mfaChallengeExpiresIn` from the login
   // response is the credential's real life. Reaching zero IS an
   // expired-challenge event, so it takes the same reset the api's
-  // `UNAUTHENTICATED` answer takes (same copy, same step).
+  // `UNAUTHENTICATED` answer takes (same copy, same step). Each tick
+  // recomputes from the wall-clock deadline rather than decrementing:
+  // a backgrounded tab's timers suspend, and a tick counter would show
+  // time the credential no longer has — on resume the first tick
+  // either shows the true remainder or fires the reset.
   useEffect(() => {
     if (challenge === null) return;
-    if (challengeSecondsLeft <= 0) {
-      resetToCredentials(SESSION_EXPIRED_MESSAGE);
-      return;
-    }
-    const timer = setTimeout(
-      () => setChallengeSecondsLeft((seconds) => seconds - 1),
-      1000,
-    );
-    return () => clearTimeout(timer);
-  }, [challenge, challengeSecondsLeft, resetToCredentials]);
+    const tick = () => {
+      const left = Math.ceil((challengeExpiresAt - Date.now()) / 1000);
+      if (left <= 0) {
+        resetToCredentials(SESSION_EXPIRED_MESSAGE);
+        return;
+      }
+      setChallengeSecondsLeft(left);
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [challenge, challengeExpiresAt, resetToCredentials]);
 
   // Rate-limit countdown — a `429 RATE_LIMITED` locks the submit for
   // `Retry-After` seconds (envelope details + header both surface it).
@@ -173,6 +180,7 @@ export function LoginPage() {
       const result = await signIn(trimmedEmail, password);
       if (result.mfaRequired) {
         setChallenge(result.mfaChallenge);
+        setChallengeExpiresAt(Date.now() + result.mfaChallengeExpiresIn * 1000);
         setChallengeSecondsLeft(result.mfaChallengeExpiresIn);
         setMfaMode("totp");
         setMfaCode("");
@@ -278,6 +286,7 @@ export function LoginPage() {
                       type="email"
                       autoComplete="username"
                       autoFocus
+                      required
                       placeholder="Enter your email"
                       value={email}
                       onChange={(event) => setEmail(event.target.value)}
@@ -308,6 +317,7 @@ export function LoginPage() {
                       id="login-password"
                       type={showPassword ? "text" : "password"}
                       autoComplete="current-password"
+                      required
                       placeholder="Enter your password"
                       value={password}
                       onChange={(event) => setPassword(event.target.value)}

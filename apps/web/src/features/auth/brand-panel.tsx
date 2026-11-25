@@ -31,7 +31,7 @@ export function BrandPanel() {
       />
       <div className="relative flex items-center justify-between">
         <LogoWordmark inverse />
-        <span className="text-[10px] font-bold tracking-[0.14em] text-primary-foreground/70">
+        <span className="text-[10px] font-bold tracking-[0.14em] text-accent-30">
           PEOPLE OPERATIONS, IN SYNC
         </span>
       </div>
@@ -43,7 +43,7 @@ export function BrandPanel() {
         >
           <span className="text-accent-30">m</span>
           <b className="text-accent-10">O</b>
-          <small className="mt-2.5 block text-center text-[8px] font-bold tracking-[0.16em] text-accent-30/80">
+          <small className="mt-2.5 block text-center text-[8px] font-bold tracking-[0.16em] text-accent-30">
             YOUR PEOPLE. YOUR PLATFORM.
           </small>
         </div>
@@ -53,15 +53,15 @@ export function BrandPanel() {
           <span className="text-4xl font-medium text-accent-30">
             &amp; payroll
           </span>
-          <span className="ml-2.5 text-sm font-normal text-primary-foreground/50">
+          <span className="ml-2.5 text-sm font-normal text-accent-30">
             by MiDee
           </span>
         </h1>
-        <p className="mt-4 max-w-md text-sm leading-relaxed text-primary-foreground/75">
+        <p className="mt-4 max-w-md text-sm leading-relaxed text-accent-30">
           Clarity for your people operations. Confidence in every process.
         </p>
 
-        <div className="mt-7 grid grid-cols-2 gap-x-6 gap-y-3 text-[13px] text-primary-foreground/85">
+        <div className="mt-7 grid grid-cols-2 gap-x-6 gap-y-3 text-[13px] text-accent-10">
           {FEATURES.map((feature) => (
             <span key={feature} className="flex items-center gap-2">
               <Check size={15} className="text-accent-30" aria-hidden="true" />
@@ -72,7 +72,7 @@ export function BrandPanel() {
 
         <div
           aria-hidden="true"
-          className="mt-9 hidden overflow-hidden rounded-[10px] border border-white/20 bg-card text-card-foreground shadow-lg sm:block"
+          className="mt-9 hidden overflow-hidden rounded-[10px] border border-border bg-card text-card-foreground shadow-lg sm:block"
         >
           <div className="flex h-9 items-center justify-between border-b border-border px-3.5 text-[10px] font-bold tracking-[0.12em] text-muted-foreground">
             <span>WORKFORCE OVERVIEW</span>
@@ -111,7 +111,7 @@ export function BrandPanel() {
         </div>
       </div>
 
-      <div className="relative flex justify-between border-t border-primary-foreground/20 pt-4 text-[9px] font-bold tracking-[0.14em] text-primary-foreground/60">
+      <div className="relative flex justify-between border-t border-accent-50 pt-4 text-[9px] font-bold tracking-[0.14em] text-accent-30">
         <span>SECURE PEOPLE MANAGEMENT</span>
         <span>EST. FOR BETTER WORK</span>
       </div>
