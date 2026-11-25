@@ -20,7 +20,7 @@ import { inet } from "drizzle-orm/pg-core";
  * Catalog schema set — platform-global entities (spec 03 §2). No RLS:
  * a `tenant_id` column where present is a plain reference to `tenants`,
  * never an isolation key (adr/0007). Mirrors the applied SQL in
- * packages/db/business/migrations/0001–0009 — the executor card
+ * packages/db/business/migrations/ — the executor card
  * consumes these; the migration ledger `schema_migrations` is
  * deliberately absent (platform-internal, owner-only, never queried by
  * app code).
@@ -248,3 +248,37 @@ export const platformSettings = catalog.table("platform_settings", {
     .notNull()
     .defaultNow(),
 });
+
+/**
+ * `tenant_deks` — spec 03 §2 TenantDek (adr/0007 cond 10): wrapped
+ * per-tenant DEKs. Catalog-global by placement rule: platform-operated
+ * key material, not tenant-owned data. `wrappedDek` is the only DEK
+ * form that may persist — the KEK lives in env-sealed config, never a
+ * row (07 §4). `tenantId` cascades on tenant delete = crypto-shred.
+ */
+export const tenantDeks = catalog.table(
+  "tenant_deks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    purpose: text("purpose").notNull(),
+    wrappedDek: text("wrapped_dek").notNull(),
+    kekId: text("kek_id").notNull(),
+    status: text("status").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+  },
+  (t) => [
+    check(
+      "tenant_deks_status_check",
+      sql`${t.status} IN ('active', 'retired')`,
+    ),
+    uniqueIndex("tenant_deks_active_key")
+      .on(t.tenantId, t.purpose)
+      .where(sql`${t.status} = 'active'`),
+  ],
+);

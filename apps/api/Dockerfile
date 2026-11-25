@@ -16,6 +16,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY apps/api/package.json apps/api/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/types/package.json packages/types/
+COPY packages/sdk/package.json packages/sdk/
 COPY packages/db/catalog/package.json packages/db/catalog/
 COPY packages/db/business/package.json packages/db/business/
 COPY tooling/tsconfig/package.json tooling/tsconfig/
@@ -24,6 +25,7 @@ RUN pnpm install --frozen-lockfile --filter @myofficehrm/api...
 COPY apps/api ./apps/api
 COPY packages/contracts ./packages/contracts
 COPY packages/types ./packages/types
+COPY packages/sdk ./packages/sdk
 COPY packages/db/catalog ./packages/db/catalog
 COPY packages/db/business ./packages/db/business
 COPY tooling/tsconfig ./tooling/tsconfig
@@ -36,7 +38,7 @@ RUN pnpm --filter @myofficehrm/api deploy --prod /prod/api
 # it) and Node refuses to strip types inside node_modules — point the
 # deployed copies at the built dist. Packaging seam contained to this
 # image; a proper exports condition is a Phase-1 decision.
-RUN node -e "const fs=require('node:fs');for (const name of ['contracts','types','db-catalog','db-business']) {const p='/prod/api/node_modules/@myofficehrm/'+name+'/package.json',j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));}"
+RUN node -e "const fs=require('node:fs');for (const name of ['contracts','types','sdk','db-catalog','db-business']) {const p='/prod/api/node_modules/@myofficehrm/'+name+'/package.json',j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));}"
 
 FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runtime
 ENV NODE_ENV=production

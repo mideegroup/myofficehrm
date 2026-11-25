@@ -110,14 +110,28 @@ services:
       # Auth (P1-T4, adr/0006) — unset secrets stay ephemeral: the
       # token-signing key regenerates at boot (dev-safe; DB-backed
       # refresh sessions survive restarts) and MFA stays unavailable
-      # until AUTH_TOTP_ENCRYPTION_KEY is configured.
+      # until the encryption layer is configured.
       - AUTH_TOKEN_SECRET
       - AUTH_TOTP_ENCRYPTION_KEY
+      # dek1 totpSecret writes gate (spec 14 §3): the canonical install
+      # runs ONE api container — no mixed-version window exists, so the
+      # writes are on here. Fleet/multi-replica deployments must leave
+      # this false until every replica reads both envelope formats —
+      # and image rollback must stop at a dual-format build: flag-off
+      # does not unwrite dek1 rows, a pre-DEK image locks them out.
+      - AUTH_MFA_DEK_WRITE=${AUTH_MFA_DEK_WRITE:-true}
       - AUTH_MFA_ISSUER=${AUTH_MFA_ISSUER:-myOfficeHRM}
       - AUTH_COOKIE_SECURE=${AUTH_COOKIE_SECURE:-false}
       - AUTH_COOKIE_DOMAIN
       - AUTH_RATE_LIMIT_MAX=${AUTH_RATE_LIMIT_MAX:-10}
       - AUTH_RATE_LIMIT_WINDOW_SECONDS=${AUTH_RATE_LIMIT_WINDOW_SECONDS:-60}
+      # Envelope encryption (P2-T4, adr/0007 cond 10) — the deployment
+      # master key (KEK) is env-sealed, NEVER a DB row (07 §4); absent =
+      # DEK ops fail closed. KMS_MASTER_KEY_PREVIOUS exists only
+      # mid-rotation (see .env.example).
+      - KMS_PROVIDER=${KMS_PROVIDER:-selfhosted}
+      - KMS_MASTER_KEY
+      - KMS_MASTER_KEY_PREVIOUS
       # Entitlement (P1-T6, adr/0005) — absent = the embedded vendor
       # Ed25519 key verifies uploaded licenses; set only for vendor
       # issuance tests or to pin a rotated key ahead of the release line.

@@ -40,6 +40,8 @@ const TRAP_KEYS = [
   "PROVISIONING_SETUP_TOKEN",
   "AUTH_TOKEN_SECRET",
   "AUTH_TOTP_ENCRYPTION_KEY",
+  "KMS_MASTER_KEY",
+  "KMS_MASTER_KEY_PREVIOUS",
   "AUTH_COOKIE_DOMAIN",
   "ENTITLEMENT_LICENSE_PUBLIC_KEY",
 ] as const;
@@ -110,9 +112,11 @@ describe("empty-string normalization (the injector trap)", () => {
   it('still applies defaults after a "" is deleted (defaulted keys heal to their default)', async () => {
     process.env.AUTH_MFA_ISSUER = "";
     process.env.AUTH_COOKIE_SECURE = "";
+    process.env.AUTH_MFA_DEK_WRITE = "";
     const config = await bootConfig();
     expect(config.get("AUTH_MFA_ISSUER")).toBe("myOfficeHRM");
     expect(config.get("AUTH_COOKIE_SECURE")).toBe(false);
+    expect(config.get("AUTH_MFA_DEK_WRITE")).toBe(false);
   });
 
   it('still fails required keys — the honest "required" error, not a misleading url error', () => {

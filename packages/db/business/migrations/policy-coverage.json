@@ -10,7 +10,8 @@
     "usage_records",
     "provisioning_jobs",
     "platform_audit_logs",
-    "platform_settings"
+    "platform_settings",
+    "tenant_deks"
   ],
   "businessRlsExemptions": [],
   "grantExceptions": {

@@ -3,7 +3,7 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 
 import type { ExecutionContext, INestApplicationContext } from "@nestjs/common";
-import { HttpException, Module } from "@nestjs/common";
+import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -19,11 +19,23 @@ import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import type { UserRow } from "../../shared/auth/rows.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type { TenantId } from "@myofficehrm/types";
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "../../shared/crypto/env-kms.provider.js";
+import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
+import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
 import { AuthService, type IssuedTokens } from "./auth.service.js";
 import { CredentialsService } from "./credentials.service.js";
 import { MfaService } from "./mfa.service.js";
 import { SessionService } from "./session.service.js";
-import { base32Decode, totpCode } from "./totp.js";
+import {
+  base32Decode,
+  encryptTotpSecret,
+  generateTotpSecret,
+  parseTotpEncryptionKey,
+  totpCode,
+} from "./totp.js";
 import { UserTokenService } from "./user-token.service.js";
 
 /**
@@ -84,6 +96,12 @@ let policySeededB = false;
  * TenantContext.run({source:"job"}) and never resolves a host (AppModule
  * is also unreachable — element-type `api` — from a platform/ spec).
  *
+ * `TenantDekService` is bound HERE, not via CryptoModule — the element
+ * matrix denies platform/ → catalog/ imports, so the suite composes the
+ * service over the in-memory key store with the REAL env KEK provider:
+ * every `dek1.` envelope below is real crypto; the catalog-row side of
+ * the same path is proven in `catalog/crypto/crypto.integration.spec.ts`.
+ *
  * Built lazily inside beforeAll: `ConfigModule.forRoot` runs
  * `validateEnv` at MODULE-EVAL time, so a static import of the module
  * tree throws on env-free runs (plain `pnpm test`) instead of gating.
@@ -93,7 +111,28 @@ async function bootAuthContext(): Promise<INestApplicationContext> {
     import("../../shared/shared.module.js"),
     import("../platform.module.js"),
   ]);
-  @Module({ imports: [SharedModule, PlatformModule] })
+  // Global like the prod CryptoModule — providers in a plain test
+  // module are invisible inside PlatformModule's DI scope, so
+  // MfaService's TenantDekService dep would resolve only through the
+  // same global-registration path prod uses.
+  @Global()
+  @Module({
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: (): TenantDekService =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({
+    imports: [SharedModule, PlatformModule, SpecCryptoModule],
+  })
   class TestAuthModule {}
   const ctx = await NestFactory.createApplicationContext(TestAuthModule, {
     logger: false,
@@ -177,6 +216,12 @@ beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
+  // The spec KEK is deliberately DIFFERENT from the legacy TOTP key —
+  // dek1 envelopes can never collide with v1 ones.
+  process.env.KMS_MASTER_KEY ??= "cd".repeat(32);
+  // dek1 WRITES are explicit-activation (spec 14 §3 rollout gate) —
+  // the schema default leaves them off, so the spec turns them on.
+  process.env.AUTH_MFA_DEK_WRITE ??= "true";
   app = await bootAuthContext();
   context = app.get(TenantContext);
   repo = app.get(AuthRepository);
@@ -815,11 +860,12 @@ describe("MFA — TOTP enrollment, challenge verify, recovery codes (07 §1)", (
       expect(enrollData.recoveryCodes.length).toBe(8);
       expect(enrollData.otpauthUrl).toContain("otpauth://totp/");
 
-      // Secret at rest is the AES-GCM envelope — not the base32 secret.
+      // Secret at rest is the per-tenant-DEK envelope (P2-T4) — never
+      // the base32 secret, never the legacy v1 deployment-key scheme.
       const stored = await run(tenantA, () => repo.findUserById(user.id));
       expect(stored!.totpSecret).not.toBeNull();
       expect(stored!.totpSecret).not.toContain(enrollData.secret);
-      expect(stored!.totpSecret!.startsWith("v1.")).toBe(true);
+      expect(stored!.totpSecret!.startsWith("dek1.")).toBe(true);
       expect(stored!.mfaEnabled).toBe(false); // pending until confirm
 
       const code = totpCode(base32Decode(enrollData.secret), Date.now());
@@ -876,6 +922,73 @@ describe("MFA — TOTP enrollment, challenge verify, recovery codes (07 §1)", (
           .catch((e: unknown) => e),
       );
       expect(errorCode(err)).toBe("MFA_FAILED");
+    },
+  );
+
+  envIt(
+    "legacy v1. ciphertext migrates: a verify under the interim key re-seals under the tenant DEK (P2-T4 disposition)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      // Plant a pre-P2-T4 row: secret sealed under the adr/0006 interim
+      // deployment key — the ONLY thing the legacy path can read.
+      const email = `u-${randomUUID()}@spec.invalid`;
+      const user = await seedUser(tenantA, email);
+      const secret = generateTotpSecret();
+      const legacyKey = parseTotpEncryptionKey(
+        process.env.AUTH_TOTP_ENCRYPTION_KEY,
+      )!;
+      const legacyCt = encryptTotpSecret(secret.base32, legacyKey);
+      await run(tenantA, () =>
+        repo.setMfa(user.id, {
+          mfaEnabled: true,
+          totpSecret: legacyCt,
+        }),
+      );
+      const planted = await run(tenantA, () => repo.findUserById(user.id));
+      expect(planted!.totpSecret!.startsWith("v1.")).toBe(true);
+
+      // The login+challenge path reads the legacy row — and the read
+      // itself must re-seal it under the tenant DEK.
+      const outcome = await run(tenantA, () =>
+        auth.login({ email, password: PASSWORD }, META),
+      );
+      if (!outcome.mfaRequired) throw new Error("expected MFA challenge");
+      const code = totpCode(base32Decode(secret.base32), Date.now());
+      const issued = await run(tenantA, () =>
+        mfa.verifyChallenge({ challenge: outcome.mfaChallenge, code }, META),
+      );
+      expect(issued.tokens.accessToken).toBeDefined();
+
+      const migrated = await run(tenantA, () => repo.findUserById(user.id));
+      expect(migrated!.totpSecret!.startsWith("dek1.")).toBe(true);
+      expect(migrated!.totpSecret).not.toBe(legacyCt);
+      expect(migrated!.totpSecret).not.toContain(secret.base32);
+      expect(migrated!.mfaEnabled).toBe(true);
+
+      // The CAS primitive on real rows: a stale expected value loses
+      // and leaves the row untouched — a concurrent enrollment/confirm
+      // always wins the write (PR-49 review).
+      const lost = await run(tenantA, () =>
+        repo.migrateTotpSecret(user.id, "v1.stale", "dek1.stale"),
+      );
+      expect(lost).toBe(false);
+      const untouched = await run(tenantA, () => repo.findUserById(user.id));
+      expect(untouched!.totpSecret).toBe(migrated!.totpSecret);
+
+      // Post-migration verify still works — under the DEK alone (the
+      // interim key is no longer needed for this row).
+      const outcome2 = await run(tenantA, () =>
+        auth.login({ email, password: PASSWORD }, META),
+      );
+      if (!outcome2.mfaRequired) throw new Error("expected MFA challenge");
+      const code2 = totpCode(base32Decode(secret.base32), Date.now());
+      const issued2 = await run(tenantA, () =>
+        mfa.verifyChallenge(
+          { challenge: outcome2.mfaChallenge, code: code2 },
+          META,
+        ),
+      );
+      expect(issued2.tokens.accessToken).toBeDefined();
     },
   );
 });

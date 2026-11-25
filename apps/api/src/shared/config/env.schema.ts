@@ -85,6 +85,23 @@ const envSchema = z.object({
     (v) => (v === "" ? undefined : v),
     z.string().optional(),
   ),
+  // Expand-contract gate for `totpSecret` writes (P2-T4, spec 14 §3):
+  // `dek1.` writes — enrollment AND the lazy v1→dek1 migration —
+  // activate only when true. Adjacent api versions share the business
+  // schema and the previous release reads `v1.` only, so writes must
+  // stay off until every live replica runs a build that reads both
+  // formats (a premature dek1 row locks out that user's second factor
+  // on the old replica). Reads accept BOTH envelopes regardless — the
+  // flag is the explicit rollback boundary for activating the writes.
+  // Default false = fleet-safe; the canonical single-container compose
+  // sets it true (no mixed-version window exists there).
+  AUTH_MFA_DEK_WRITE: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((v) => v === "true"),
+  ),
   // Authenticator-app issuer label for otpauth:// URIs.
   AUTH_MFA_ISSUER: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -117,6 +134,31 @@ const envSchema = z.object({
   // Fixed-window auth-endpoint rate limit (route × client-ip).
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(10),
   AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).default(60),
+
+  // ── Envelope encryption (P2-T4, adr/0007 cond 10, 07 §4) ───────────
+  // The KEK source for the per-tenant DEK layer. `selfhosted` = the
+  // deployment master key below; `saas` = the hosted-tier KMS adapter
+  // (seam recorded, adapter lands with the tier).
+  KMS_PROVIDER: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.enum(["selfhosted", "saas"]).default("selfhosted"),
+  ),
+  // Deployment master key (KEK) — 64-char hex or base64, 32 bytes
+  // either way; env/sealed-config only, NEVER a DB row (07 §4). Unset =
+  // envelope encryption fail-closed unavailable; format is checked at
+  // provider binding, not here — a typo'd key degrades the crypto seam,
+  // it must not boot-kill a deployment that never encrypts.
+  KMS_MASTER_KEY: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().optional(),
+  ),
+  // Retired KEKs, comma-separated in the same grammar — what a KEK
+  // rotation can still unwrap while `rewrapStaleDeks` re-seals rows
+  // under the new key. Drop once the sweep reports zero stale rows.
+  KMS_MASTER_KEY_PREVIOUS: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().optional(),
+  ),
 
   // ── Entitlement (P1-T6, adr/0005) ──────────────────────────────────
   // Ed25519 public key (base64url `x` coordinate) for OFFLINE license

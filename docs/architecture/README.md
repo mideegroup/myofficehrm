@@ -21,6 +21,7 @@ external design POC and landed in `packages/theme` at Phase 0.)
 | `entitlement.md` | written — Phase 1 (P1-T6) | topology resolver, `tenant_settings` snapshot, Ed25519 license verify, grace semantics, explicit refresh seams (`adr/0005`) |
 | `audit.md` | written — Phase 1 (P1-T7) | hash-chain mechanics, canonical serialization contract, advisory-lock appends, redaction, verify CLI, tamper-evidence bound |
 | `drift-audit.md` | written — Phase 1 (P1-T11) | posture-drift audit ops — the scheduled workflow, alert path, red-run triage runbook (`adr/0007` cond 5, `14` §6) |
+| `dek-envelope-encryption.md` | written — Phase 2 (P2-T4) | KEK→DEK→field hierarchy, `KMSProvider` seam, `tenant_deks` store, the `TenantDekService` contract, KEK/DEK rotation protocols, crypto-shred, TOTP migration, security-proof map (`adr/0007` cond 10, `07` §4) |
 | `permissions.md` | planned — Phase 1–2 | RBAC + field groups + manager scope as implemented |
 | `data-model.md` | planned — Phase 2 | entity tour by domain (catalog vs business) |
 

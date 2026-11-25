@@ -8,6 +8,38 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T4 — Per-tenant DEK envelope encryption / `KMSProvider`**
+  (2026-11-25) — the cond-10 encryption layer (awaiting review on
+  `feature/p2-dek-kms`, uncommitted): `KMSProvider` seam in
+  `packages/sdk` (`06` §5 — generate/wrap/unwrap/rewrap + `keyId`,
+  context → AAD); `EnvKmsProvider` self-hosted deployment master key
+  (`KMS_MASTER_KEY` env-sealed, never a row — `07` §4) +
+  `KMS_MASTER_KEY_PREVIOUS` retired-KEK list for rotation +
+  `SaasKmsProvider`/`UnconfiguredKmsProvider` fail-closed seams;
+  `catalog.tenant_deks` (migration `0027`) — wrapped-DEK store, FK
+  `ON DELETE CASCADE` = structural crypto-shred, partial unique
+  `(tenant_id, purpose) WHERE active` claim primitive (`03` §2 +
+  `TenantDek`, `03` → v1.2); `TenantDekService` — the
+  repository-boundary `encryptField`/`decryptField` contract P2-T10
+  consumes (`dek1.` envelopes, fresh random IV per seal, tenant+field
+  AAD, `EncryptedField` closed union over the `07` §4 designated
+  columns; decrypt never conjures keys — `DekNotFoundError`, all cipher
+  failures collapse to `FieldCipherError`); `TENANT_KEY_STORE` port +
+  `CatalogTenantKeyStore` impl sealed behind the platform executor via
+  `@Global() CryptoModule` (the only path across the bucket→catalog
+  import ban). KEK rotation implemented (`rewrapStaleDeks` sweep);
+  crypto-shred is `shred(tenant)` hard-delete + cache purge — the
+  cond-12 primitive; DEK-value rotation recorded as protocol
+  (`status='retired'` stragglers supported). **TOTP disposition =
+  MIGRATE** (Phase-1 review S3): `enroll` writes `dek1.`, `v1.` reads
+  lazily re-seal + persist under the tenant DEK — the `adr/0006`
+  interim-key path is read-legacy-only until the last `v1.` row
+  migrates. Security proofs on real rows: A↛B isolation,
+  crypto-shred, FK-cascade shred, KEK rewrap, claim race, tamper,
+  P1-T7 redaction storing `[REDACTED]` for real ciphertext —
+  `shared/crypto` + `catalog/crypto` spec suites +
+  `tenant-dek.service.spec.ts` unit coverage;
+  `docs/architecture/dek-envelope-encryption.md` is the explainer.
 - **P2-T3 — Screen-pattern substrate** (2026-11-25) — the
   `myofficehrm-theme` `feature/portal-ui` shared screen layer ported
   into `packages/ui` (awaiting review on `feature/p2-screen-patterns`,

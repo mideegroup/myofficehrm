@@ -4,6 +4,7 @@ import { SharedModule } from "../shared/shared.module.js";
 import { TENANT_DIRECTORY } from "../shared/tenancy/tenant-directory.js";
 import { TenantResolver } from "../shared/tenancy/tenant-resolver.js";
 import { PlatformAuditWriter } from "./audit/platform-audit-writer.js";
+import { CryptoModule } from "./crypto/crypto.module.js";
 import { EntitlementController } from "./entitlement/entitlement.controller.js";
 import { EntitlementService } from "./entitlement/entitlement.service.js";
 import { platformExecutorProvider } from "./platform-executor.js";
@@ -34,9 +35,14 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
  * writes the `TenantSetting` snapshot through SharedModule's
  * `EntitlementRepository`; `EntitlementController` is the license-upload
  * + refresh admin surface (adr/0005).
+ *
+ * P2-T4 adds `CryptoModule` — the per-tenant DEK envelope-encryption
+ * seam (adr/0007 cond 10). It is `@Global()` so business buckets can
+ * inject `TenantDekService` despite the bucket → catalog import ban;
+ * the platform executor powering its store stays sealed in-module.
  */
 @Module({
-  imports: [SharedModule],
+  imports: [SharedModule, CryptoModule],
   controllers: [SetupController, EntitlementController],
   providers: [
     platformExecutorProvider,
