@@ -157,6 +157,11 @@ export class TenantResolver {
       );
       throw new TenantUnresolvedError();
     }
-    return { tenantId: record.id, slug: record.slug, source };
+    return {
+      tenantId: record.id,
+      slug: record.slug,
+      name: record.name,
+      source,
+    };
   }
 }

@@ -20,8 +20,9 @@ versioning follows SemVer once tagged releases begin.
   styled away — `00` §3) and the sidebar, palette, and breadcrumbs all
   read the same gated groups so they can't drift. User menu = real
   `GET /auth/me` identity + tenant line from `GET /tenancy/context`
-  (the `slug` — tenant display name/plan have no client read until
-  `13` §1's `/bff/v1/me`; recorded in the card evidence) + the existing
+  (extended to carry the catalog `name` alongside `slug` — a recorded
+  api extension; the plan line still awaits `13` §1's `/bff/v1/me`) +
+  the existing
   sign-out path; the placeholder `UserBadge` is superseded. Env banner
   is config-driven off `VITE_APP_ENV` — the `VITE_API_URL` surface
   mirrored (`.env.example` + Dockerfile ARG + compose build arg);
@@ -777,6 +778,19 @@ versioning follows SemVer once tagged releases begin.
 
 ### Changed
 
+- **P2-T1 review pass** (2026-11-25) — `SchemePicker` removed from
+  header chrome: org colour scheme is admin-set per-tenant (`17` §9
+  ThemeToken/config-as-data), not a per-user control — no reachable
+  switcher until the Organization → Colour scheme card. `ModeToggle`
+  re-landed as the prototype index page's icon button (Sun/Moon over
+  the same `useDarkMode`/`localStorage["mode"]` mechanism — the
+  Switch + "Dark" label version is gone). `TenantContextValue` +
+  `GET /tenancy/context` extended to carry the catalog `name`
+  alongside `slug` (the resolution read already selects it — the
+  context just stopped dropping it; `job` contexts keep re-
+  establishing by id only): the sidebar tenant card, breadcrumb, and
+  menu workspace line render the organization display name (`slug`
+  fallback), `data-testid` `tenant-slug` → `tenant-name`.
 - **CI `images` job gated on image-relevant paths** (2026-11-24) —
   the multi-arch buildx steps (amd64 + arm64 under QEMU) now run only
   when the Docker layer's coverage surface changed: `**/Dockerfile`,
@@ -840,6 +854,18 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Tailwind v4 `@source` gap — `packages/ui` was never scanned**
+  (2026-11-25). v4 auto-detection covers only the importing
+  project's root (`apps/web`), so every ui-only utility
+  (`bg-popover`, `select-none`, `min-w-40`, `inline-flex`,
+  `focus:`/`data-[disabled]` variants, status tints incl.
+  `bg-warning/10`) was silently absent from built bundles — dropdowns
+  rendered transparent, and the avatar's `items-center`/
+  `justify-center` were inert (`display:block` → initials pinned
+  top-left). Registered `@source "../ui/src"` in
+  `packages/theme/index.css` — the single CSS entry every app imports;
+  the avatar's initials span also gained `leading-none` for optical
+  centering (verified dx/dy ≈ 0 at sm/md/lg).
 - **`762306c` orm-spike build ordering** (2026-11-23, backfill). CI
   `build` runs `prisma generate` before `tsc` in `tooling/orm-spike` —
   the generated client is a compile input, so a fresh checkout failed

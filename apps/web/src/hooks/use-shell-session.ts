@@ -8,8 +8,8 @@ import { tenancyApi, type TenancyContextData } from "../services/tenancy";
 export interface ShellSession {
   /** `GET /auth/me` — identity + resolved `resource:action` keys. */
   me: MeData | null;
-  /** `GET /tenancy/context` — the resolved tenant (name/plan are not
-   *  client-visible today; `slug` is the tenant's addressing name). */
+  /** `GET /tenancy/context` — the resolved tenant (`name` is the
+   *  catalog display name; plan is still not client-visible). */
   tenant: TenancyContextData["tenant"] | null;
   /** The nav-gating surface derived from `me` — empty permission set
    *  until the identity read lands, so gated items fail closed. */

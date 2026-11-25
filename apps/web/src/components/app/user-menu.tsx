@@ -25,18 +25,22 @@ function initialsOf(displayName: string): string {
 
 /**
  * Header user menu (P2-T1) — identity from `GET /auth/me` (name +
- * email), the resolved tenant line (`/tenancy/context` `slug` — the
- * tenant display name/plan are not client-visible until `13` §1's
- * `/bff/v1/me` lands; recorded in the card evidence), and sign-out
+ * email), the resolved tenant line (`/tenancy/context` `name`,
+ * `slug` fallback — the plan line is not client-visible until `13`
+ * §1's `/bff/v1/me` lands; recorded in the card evidence), and sign-out
  * through the existing `useAuth().signOut` path — RequireAuth takes
  * the /login redirect from the context transition.
+ *
+ * There is no per-user scheme control by design — org colour scheme
+ * is admin-set per-tenant (`17` §9), administered by the Organization →
+ * Colour scheme card; light/dark stays in header chrome (`ModeToggle`).
  */
 export function UserMenu({
   me,
-  tenantSlug,
+  tenantName,
 }: {
   me: MeData;
-  tenantSlug: string | undefined;
+  tenantName: string | undefined;
 }) {
   const { signOut } = useAuth();
   const name = me.user.displayName;
@@ -64,9 +68,9 @@ export function UserMenu({
           <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
             {me.user.email}
           </span>
-          {tenantSlug === undefined ? null : (
+          {tenantName === undefined ? null : (
             <span className="mt-0.5 block text-xs font-normal text-muted-foreground">
-              Workspace: {tenantSlug}
+              Workspace: {tenantName}
             </span>
           )}
         </DropdownMenuLabel>

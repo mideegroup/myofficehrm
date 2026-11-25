@@ -156,11 +156,15 @@ skeleton works or deferral recorded; e2e lane green incl. the nav spec.
   (`packages/ui` + `env-banner.stories.tsx`); the app-composed shell's
   coverage is the e2e spec per the card.
 - Recorded decisions:
-  - **Tenant name/plan line** — `/auth/me` carries no tenant fields and
-    `/tenancy/context` exposes `slug` only; the display name/plan live
-    in `13` §1's `/bff/v1/me`, which is P2-T11 scope (no api/contracts
-    diff allowed here). The menu + breadcrumb render the resolved
-    `slug` — real session data, honest absence of the plan line.
+  - **Tenant name/plan line** — `/auth/me` carries no tenant fields.
+    `TenantContextValue` + `/tenancy/context` were extended to carry
+    the catalog row's `name` alongside `slug` (recorded api extension,
+    canon-consistent — the resolution read already selects `name`, the
+    context just stopped dropping it; `job` contexts re-establish by
+    id with no catalog read, so `name` stays optional like `slug`).
+    The sidebar card, breadcrumb, and menu workspace line render
+    `name ?? slug` — the plan line still waits for `13` §1's
+    `/bff/v1/me` (P2-T11).
   - **`TenantSetting` flag surface** — no authenticated read exposes
     feature flags to the client today. Nav data carries the `feature`
     key (canon `module:<name>`/`cap:<name>` vocabulary) and the session

@@ -89,12 +89,13 @@ function NavEntry({
  * multi-tenant fan-in is a non-goal), so the prototype's workspace-
  * switcher dropdown became a static card; a switcher affordance with
  * no api behind it would be a dead control. The card shows the
- * resolved `slug` — the tenant's addressing name and the only
- * client-visible tenant name until the `/bff/v1/me` surface lands.
+ * resolved tenant display name (catalog `name`, `slug` fallback —
+ * the only client-visible tenant label until the `/bff/v1/me`
+ * surface lands).
  */
 export function AppSidebar({
   groups,
-  tenantSlug,
+  tenantName,
   collapsed,
   onToggleCollapsed,
   mobileOpen,
@@ -103,7 +104,7 @@ export function AppSidebar({
   signingOut,
 }: {
   groups: AppNavGroup[];
-  tenantSlug: string | undefined;
+  tenantName: string | undefined;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   mobileOpen: boolean;
@@ -155,18 +156,18 @@ export function AppSidebar({
           "mx-3 mb-1 mt-3 flex h-[52px] items-center gap-2.5 rounded-lg border border-border bg-background px-2.5 text-left text-foreground",
           collapsed ? "justify-center px-0" : "",
         )}
-        title={collapsed ? tenantSlug : undefined}
+        title={collapsed ? tenantName : undefined}
       >
         <span
           aria-hidden="true"
           className="grid size-8 shrink-0 place-items-center rounded-md bg-accent-10 text-xs font-extrabold text-accent"
         >
-          {(tenantSlug ?? "·").charAt(0).toUpperCase()}
+          {(tenantName ?? "·").charAt(0).toUpperCase()}
         </span>
         {!collapsed && (
           <span className="min-w-0 flex-1 text-[13px] font-semibold leading-tight">
-            <span className="block truncate" data-testid="tenant-slug">
-              {tenantSlug ?? "…"}
+            <span className="block truncate" data-testid="tenant-name">
+              {tenantName ?? "…"}
             </span>
           </span>
         )}

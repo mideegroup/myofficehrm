@@ -38,9 +38,9 @@ test("alpha admin: shell chrome renders, gated nav is present, palette runs, sig
     name: "Application navigation",
   });
   await expect(nav).toBeVisible();
-  await expect(page.getByTestId("tenant-slug")).toHaveText(alpha.slug);
+  await expect(page.getByTestId("tenant-name")).toHaveText(alpha.name);
   const breadcrumb = page.getByRole("navigation", { name: "Breadcrumb" });
-  await expect(breadcrumb).toContainText(alpha.slug);
+  await expect(breadcrumb).toContainText(alpha.name);
   await expect(breadcrumb).toContainText("Dashboard");
   await expect(page.getByRole("button", { name: "User menu" })).toBeVisible();
 
@@ -93,7 +93,7 @@ test("beta admin: the same shell renders under the host-mapped tenant", async ({
   await expect(
     page.getByRole("navigation", { name: "Application navigation" }),
   ).toBeVisible();
-  await expect(page.getByTestId("tenant-slug")).toHaveText(beta.slug);
+  await expect(page.getByTestId("tenant-name")).toHaveText(beta.name);
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
 
   await context.close();

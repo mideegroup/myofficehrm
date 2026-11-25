@@ -56,7 +56,7 @@ export function AppShell() {
       <div className="flex min-h-0 flex-1">
         <AppSidebar
           groups={groups}
-          tenantSlug={session.tenant?.slug}
+          tenantName={session.tenant?.name ?? session.tenant?.slug}
           collapsed={collapsed}
           onToggleCollapsed={toggleCollapsed}
           mobileOpen={mobileOpen}

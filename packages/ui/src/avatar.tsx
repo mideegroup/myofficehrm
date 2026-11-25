@@ -34,7 +34,9 @@ export function Avatar({
       {src ? (
         <img src={src} alt={alt} className="size-full object-cover" />
       ) : (
-        initials
+        // leading-none keeps the glyphs optically centred — the font's
+        // default line box sits them high inside the circle.
+        <span className="leading-none">{initials}</span>
       )}
     </div>
   );

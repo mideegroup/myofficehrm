@@ -73,6 +73,7 @@ describe("TenantResolver — source precedence (spec 02 §4, adr/0004)", () => {
     expect(ctx).toEqual({
       tenantId: TENANT_A.id,
       slug: "acme",
+      name: "Acme Corp",
       source: "fixed",
     });
     expect(directory.findTenantById).toHaveBeenCalledWith(FIXED_ID);
@@ -111,6 +112,7 @@ describe("TenantResolver — source precedence (spec 02 §4, adr/0004)", () => {
     expect(ctx).toEqual({
       tenantId: TENANT_B.id,
       slug: "beta",
+      name: "Beta LLC",
       source: "host-map",
     });
     expect(directory.findTenantBySlug).toHaveBeenCalledWith("beta");
@@ -129,6 +131,7 @@ describe("TenantResolver — source precedence (spec 02 §4, adr/0004)", () => {
     expect(ctx).toEqual({
       tenantId: TENANT_A.id,
       slug: "acme",
+      name: "Acme Corp",
       source: "subdomain",
     });
     expect(directory.findTenantBySlug).toHaveBeenCalledWith("acme");
