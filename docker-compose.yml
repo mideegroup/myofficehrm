@@ -116,7 +116,9 @@ services:
       # dek1 totpSecret writes gate (spec 14 §3): the canonical install
       # runs ONE api container — no mixed-version window exists, so the
       # writes are on here. Fleet/multi-replica deployments must leave
-      # this false until every replica reads both envelope formats.
+      # this false until every replica reads both envelope formats —
+      # and image rollback must stop at a dual-format build: flag-off
+      # does not unwrite dek1 rows, a pre-DEK image locks them out.
       - AUTH_MFA_DEK_WRITE=${AUTH_MFA_DEK_WRITE:-true}
       - AUTH_MFA_ISSUER=${AUTH_MFA_ISSUER:-myOfficeHRM}
       - AUTH_COOKIE_SECURE=${AUTH_COOKIE_SECURE:-false}
