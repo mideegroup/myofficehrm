@@ -88,4 +88,37 @@ export const authApi = {
     const { data } = await api<MeData>("/auth/me");
     return data;
   },
+
+  /**
+   * `POST /auth/password-reset/request` (P2-T2) — oracle-free by
+   * contract: the api answers `{ ok: true }` whether or not the email
+   * resolves to a user (`07` §1), so the UI's post-submit state is
+   * identical either way. The reset link itself exits through the
+   * `AUTH_MAILER` port — never the response.
+   */
+  async requestPasswordReset(input: { email: string }): Promise<void> {
+    await api("/auth/password-reset/request", {
+      method: "POST",
+      body: { email: input.email },
+      refreshOnUnauthenticated: false,
+    });
+  },
+
+  /**
+   * `POST /auth/password-reset/confirm` (P2-T2) — the `UserToken`
+   * from the emailed link (`/reset-password?token=…`) plus the new
+   * password. `INVALID_USER_TOKEN` = dead link; the api's policy +
+   * history rules are enforced server-side (`PASSWORD_POLICY_VIOLATION`
+   * carries `details.violations` rule ids).
+   */
+  async confirmPasswordReset(input: {
+    token: string;
+    newPassword: string;
+  }): Promise<void> {
+    await api("/auth/password-reset/confirm", {
+      method: "POST",
+      body: { token: input.token, newPassword: input.newPassword },
+      refreshOnUnauthenticated: false,
+    });
+  },
 };

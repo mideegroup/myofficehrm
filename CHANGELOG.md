@@ -8,6 +8,71 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T2 — Auth surface reskin** (2026-11-25) — the `myofficehrm-theme`
+  `feature/portal-ui` auth pages ported onto the live P1-T9 flow
+  (awaiting review on `feature/p2-auth-reskin`, uncommitted):
+  `BrandPanel` split-layout — the radial `accent-*` washes + dot
+  texture expressed as Tailwind arbitrary classes on theme tokens,
+  no prototype CSS — and the prototype's form language (field sizing,
+  label/button hierarchy, error placement) applied to login + the
+  `mfaRequired` challenge step (TOTP ↔ recovery-code toggle, NO
+  resend affordance; the P1-T10 expired-challenge → "Session expired
+  — sign in again." reset preserved verbatim). `/forgot-password`
+  closes the carried Phase-1 gap — request → `POST
+  /auth/password-reset/request` with the oracle-free sent state
+  identical for real and ghost emails — and `/reset-password?token=`
+  confirms against `POST /auth/password-reset/confirm`
+  (`PASSWORD_POLICY_VIOLATION` `details.violations` rule ids surface
+  verbatim; `INVALID_USER_TOKEN` renders the dead-link state).
+  `ErrorPage` 403/404/500 variants wire at the router — `*`
+  catch-all 404 + explicit `/403` inside the shell, `RouteError`
+  boundaries standalone on auth routes and in-shell via a pathless
+  boundary route so chrome survives render failures. Auth surfaces
+  pin LIGHT via `usePinLight` (the prototype's `6abb4ff` direction —
+  dark brand panel + light form independent of scheme/OS); panel copy
+  lives in `theme/brand.ts`; `LogoWordmark` gains an `inverse`
+  variant. Recorded additive extension: `authApi` gains
+  `requestPasswordReset`/`confirmPasswordReset` (additions only —
+  zero diff in `services/api.ts`, `auth-context.tsx`,
+  `require-auth.tsx`, `apps/api/src/platform/auth/`, grep-verified).
+  e2e: existing specs green UNMODIFIED (`login`/`deny`/`mfa`/
+  `csrf-tabs`/`nav-chrome` — the transport-diff proof) plus new
+  `error-pages.spec.ts` (catch-all 404 inside the shell + `/403`) and
+  `password-reset.spec.ts` (oracle-free request asserted for a real
+  user AND a ghost; a psql-planted `user_tokens` `passwordReset` row
+  — the global-setup seam, sha256(raw) — drives the confirm
+  round-trip; the reset target is unique per run so the
+  recently-used history rule can't collide on re-runs) — 13/13 lane
+  green.
+
+- **P2-T2 review pass** (2026-11-25, PR #47) — Devin Review
+  dispositions: MFA challenge countdown is wall-clock derived
+  (`challengeExpiresAt` — a backgrounded tab's suspended timers
+  can't overstate the credential's remaining life); all `17` §4
+  alpha violations on `BrandPanel` converted to solid steps
+  (`accent-30`/`accent-10` text, `border-border` card edge,
+  `accent-50` footer divider) and `theme/brand.ts`'s gradient washes
+  rewritten as opaque `accent-*` stops with the dot texture on solid
+  `accent-70` (the `opacity-30` dropped) — the enumerated status-tint
+  exceptions remain the only alphas; `required` added to
+  `login-email`/`login-password`/`reset-token`/`reset-password`/
+  `reset-confirm` inputs (matching the mfa/forgot inputs — `Field`'s
+  `*` is `aria-hidden`, the attribute is what AT sees). No-change
+  replies: `NoopAuthMailer` is the recorded P1-T4 mailer-port
+  binding (delivery provider = separate provisioning seam, shared
+  with invite/welcome), and the `PASSWORD_POLICY_VIOLATION`
+  envelope carries bare rule ids (no params — the min-length count
+  can't be named client-side). Second-round findings: the opaque
+  gradient's `accent-50` center dropped `accent-30` microcopy to
+  3.53:1 — bloom center now `accent-70` (≥5.6:1 everywhere); the
+  countdown deadline math is extracted to `mfa-countdown.ts` and
+  unit-tested (ceil, at-deadline, suspended-resume — the reset it
+  triggers is the `mfa.spec.ts`-covered shared path). Third round:
+  `accent-30`-on-`accent-70` is only 4.35:1 in the pink palette —
+  all small panel text moved to `accent-10` (≥6.71:1 in every
+  palette); `accent-30` survives only at display scale (headline,
+  icons) where the 3:1 threshold applies.
+
 - **P2-T1 — App shell + chrome** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` shell ported onto the real session: `AppSidebar`/
   `AppHeader`/`ModuleLayout`/`AppShell` + the ⌘K palette adapted to
