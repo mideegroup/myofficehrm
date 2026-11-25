@@ -471,7 +471,9 @@ uncommitted):**
   live preference, no snapshot to go stale against the `storage`
   sync); a two-tab e2e regression holds a workspace through theme
   writes while a pinned `/forgot-password` tab rides its session to
-  the shell. e2e 16/16 green post-pass.
+  the shell — writes sequenced so each event is a proven transition
+  (unsequenced writes can both re-read the final value and
+  early-return). e2e 16/16 green post-pass.
 
 **Non-goals:** new component invention; marketing-site components;
 `17` token changes.

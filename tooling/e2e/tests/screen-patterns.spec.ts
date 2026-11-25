@@ -288,8 +288,17 @@ test("a pinned auth page tracks a cross-tab theme change without a stale restore
     });
   });
 
-  // A dark-mode write while pinned must not override the pin.
+  // A dark-mode write while pinned must not override the pin. The
+  // writes are SEQUENCED — the listener re-reads the CURRENT
+  // localStorage value (not e.newValue), so two rapid writes could
+  // both be delivered after the second commits: each would read
+  // "dark", hit the `next === mode` early-return, and assert
+  // nothing. Waiting for each event's dispatch before the next
+  // write keeps every step a real transition on the pinned tab.
   await workspace.getByRole("button", { name: "Switch to light mode" }).click();
+  await recovery.waitForFunction(
+    () => (globalThis as unknown as ProbeWindow).__modeWrites >= 1,
+  );
   await workspace.getByRole("button", { name: "Switch to dark mode" }).click();
   await recovery.waitForFunction(
     () => (globalThis as unknown as ProbeWindow).__modeWrites >= 2,

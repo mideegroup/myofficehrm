@@ -86,7 +86,10 @@ versioning follows SemVer once tagged releases begin.
   mode; a mount-time snapshot could be clobbered by the new
   `storage` listener or clobber it back); a two-tab e2e test holds a
   workspace through theme writes while a pinned recovery tab signs
-  in. e2e 16/16 green after the pass.
+  in — its writes sequenced so each event is a proven transition on
+  the pinned tab (unsequenced, coalesced delivery can re-read the
+  final value and early-return, asserting nothing). e2e 16/16 green
+  after the pass.
 - **P2-T2 — Auth surface reskin** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` auth pages ported onto the live P1-T9 flow
   (awaiting review on `feature/p2-auth-reskin`, uncommitted):
