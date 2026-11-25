@@ -22,7 +22,14 @@ import {
 } from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import { OrgController } from "./org.controller.js";
-import { parseBody, workScheduleCreateBody } from "./org.dto.js";
+import {
+  holidayCreateBody,
+  parseBody,
+  purgeBody,
+  uuidParam,
+  workScheduleCreateBody,
+  workSchedulePatchBody,
+} from "./org.dto.js";
 import { ORG_ERROR_CODES } from "./org.errors.js";
 import { OrgService, type OrgRequestMeta } from "./org.service.js";
 
@@ -432,6 +439,33 @@ describe("legal entities — CRUD + §4.1 code unique + ancestry cycles", () => 
         422,
         ORG_ERROR_CODES.ORG_CYCLE,
       );
+      // Mixed-case spellings are the same uuid to PostgreSQL — they must
+      // not evade the string-compare cycle guards (the DTO layer
+      // canonicalizes; the service compares case-free regardless).
+      await expectHttpError(
+        run(tenantA, () =>
+          org.updateLegalEntity(
+            parent.id.toUpperCase(),
+            { parentEntityId: parent.id.toLowerCase() },
+            a,
+            META,
+          ),
+        ),
+        422,
+        ORG_ERROR_CODES.ORG_CYCLE,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          org.updateLegalEntity(
+            parent.id,
+            { parentEntityId: grandchild.id.toUpperCase() },
+            a,
+            META,
+          ),
+        ),
+        422,
+        ORG_ERROR_CODES.ORG_CYCLE,
+      );
       // The rejected tx rolled back — the chain is still parent→child.
       expect(
         (await run(tenantA, () => org.getLegalEntity(child.id))).parentEntityId,
@@ -533,6 +567,39 @@ describe("departments — §4.2 forest + entity-consistent ancestry + §4.3 reti
   );
 
   envIt(
+    "descendant closure sees ARCHIVED children: a restorable child's entity claim still binds the parent's placement",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const entityX = await seedEntity(tenantA);
+      const entityY = await seedEntity(tenantA);
+      const root = await seedDepartment(tenantA, {
+        legalEntityId: entityX.id,
+      });
+      const child = await seedDepartment(tenantA, {
+        legalEntityId: entityX.id,
+        parentDepartmentId: root.id,
+      });
+      await seedDepartment(tenantA, {
+        legalEntityId: entityX.id,
+        parentDepartmentId: child.id,
+      });
+      // Archive the middle row — restorable, so its (and its live
+      // grandchild's) X-claim still constrains the root's placement.
+      await run(tenantA, () => org.archive("departments", child.id, a, META));
+      // If the walk hid archived children, both the child and the live
+      // grandchild behind it vanish and this write commits — the bug.
+      await expectHttpError(
+        run(tenantA, () =>
+          org.updateDepartment(root.id, { legalEntityId: entityY.id }, a, META),
+        ),
+        422,
+        ORG_ERROR_CODES.ORG_ANCESTRY_MISMATCH,
+      );
+    },
+  );
+
+  envIt(
     "dept forest cycle: reparent under own descendant + self-parent reject ORG_CYCLE",
     { timeout: TEST_TIMEOUT },
     async () => {
@@ -562,6 +629,68 @@ describe("departments — §4.2 forest + entity-consistent ancestry + §4.3 reti
           org.updateDepartment(
             root.id,
             { parentDepartmentId: grandchild.id },
+            a,
+            META,
+          ),
+        ),
+        422,
+        ORG_ERROR_CODES.ORG_CYCLE,
+      );
+      // Mixed-case spellings must not evade the walk either — PG
+      // resolves both to the same uuid.
+      await expectHttpError(
+        run(tenantA, () =>
+          org.updateDepartment(
+            root.id.toUpperCase(),
+            { parentDepartmentId: root.id.toLowerCase() },
+            a,
+            META,
+          ),
+        ),
+        422,
+        ORG_ERROR_CODES.ORG_CYCLE,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          org.updateDepartment(
+            root.id,
+            { parentDepartmentId: grandchild.id.toUpperCase() },
+            a,
+            META,
+          ),
+        ),
+        422,
+        ORG_ERROR_CODES.ORG_CYCLE,
+      );
+    },
+  );
+
+  envIt(
+    "a corrupted cycle in stored data rejects BOUNDED — the ancestor walk's visited set can't loop",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const parent = await seedDepartment(tenantA);
+      const child = await seedDepartment(tenantA, {
+        parentDepartmentId: parent.id,
+      });
+      // Service guards can never write a cycle — corrupt the edge at
+      // the repo seam directly (models data drift / manual surgery).
+      await run(tenantA, () =>
+        orgRepo.withTx((tx) =>
+          orgRepo.updateDepartment(tx, parent.id, {
+            parentDepartmentId: child.id,
+          }),
+        ),
+      );
+      // A reparent that walks INTO the corrupted component must reject
+      // via the visited set — not hang on unbounded reads.
+      const stray = await seedDepartment(tenantA);
+      await expectHttpError(
+        run(tenantA, () =>
+          org.updateDepartment(
+            stray.id,
+            { parentDepartmentId: child.id },
             a,
             META,
           ),
@@ -703,6 +832,28 @@ describe("departments — §4.2 forest + entity-consistent ancestry + §4.3 reti
       expect(leafNode!.path).toContain(root.name);
       expect(leafNode!.path).toContain(child.name);
       expect(leafNode!.path).toContain(leaf.name);
+    },
+  );
+
+  envIt(
+    "the tree reads the WHOLE live forest — 500+ rows lose nothing to the internal page size",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      // 505 direct repo inserts (no service overhead, one tx) — enough
+      // to cross the internal read batch. Tenant B so the flood can't
+      // push A's seeded rows off its 100-row list pages.
+      await run(tenantB, () =>
+        orgRepo.withTx(async (tx) => {
+          for (let i = 0; i < 505; i += 1) {
+            await orgRepo.insertDepartment(tx, {
+              name: `Bulk ${i}`,
+              code: `BULK-${i}-${randomUUID().slice(0, 6)}`,
+            });
+          }
+        }),
+      );
+      const tree = await run(tenantB, () => org.departmentTree({}));
+      expect(tree.filter((n) => n.code.startsWith("BULK-"))).toHaveLength(505);
     },
   );
 });
@@ -1002,6 +1153,27 @@ describe("work schedules — §4.4 pattern validation + consistency warning", ()
         )
         .catch((e: unknown) => e);
       expect(errorCode(badHours)).toBe("VALIDATION_FAILED");
+
+      // Aliased duplicate — '1' and 'mon' resolve to the same weekday;
+      // normalization would silently overwrite one entry's hours.
+      for (const schema of [workScheduleCreateBody, workSchedulePatchBody]) {
+        const dupDay = await Promise.resolve()
+          .then(() =>
+            parseBody(schema, {
+              name: "Dup",
+              weeklyPattern: { "1": 8, mon: 4 },
+              hoursPerWeek: 4,
+              timezone: "Asia/Colombo",
+            }),
+          )
+          .catch((e: unknown) => e);
+        expect(errorCode(dupDay)).toBe("VALIDATION_FAILED");
+      }
+
+      // UUIDs canonicalize at the boundary — a mixed-case spelling
+      // parses to its lowercase form so service compares can't evade.
+      const upperId = randomUUID().toUpperCase();
+      expect(parseBody(uuidParam, upperId)).toBe(upperId.toLowerCase());
     },
   );
 });
@@ -1068,6 +1240,26 @@ describe("holiday calendars + holidays", () => {
         404,
         ORG_ERROR_CODES.NOT_FOUND,
       );
+    },
+  );
+
+  envIt(
+    "the DTO gate rejects impossible dates (non-leap 02-29, year 0) as VALIDATION_FAILED — never a driver 500",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      for (const date of ["2023-02-29", "0000-04-01"]) {
+        const err = await Promise.resolve()
+          .then(() =>
+            parseBody(holidayCreateBody, {
+              calendarId: randomUUID(),
+              date,
+              name: "Bad Day",
+              type: "public",
+            }),
+          )
+          .catch((e: unknown) => e);
+        expect(errorCode(err)).toBe("VALIDATION_FAILED");
+      }
     },
   );
 });
@@ -1186,7 +1378,13 @@ describe("lifecycle — §10 four-state transition matrix", () => {
 
       await run(tenantA, () => org.archive("departments", dept.id, a, META));
 
-      // §10: purge REQUIRES a reason — blank/whitespace rejects.
+      // §10: purge REQUIRES a reason — blank/whitespace rejects. The
+      // route schema only demands the field be PRESENT; the non-empty
+      // rule is the domain check, so HTTP callers get this same code
+      // (not a shape VALIDATION_FAILED).
+      expect(parseBody(purgeBody, { reason: "   " })).toEqual({
+        reason: "",
+      });
       await expectHttpError(
         run(tenantA, () => org.purge("departments", dept.id, "   ", a, META)),
         422,
@@ -1294,14 +1492,23 @@ describe("lifecycle — §10 four-state transition matrix", () => {
       const list = await run(tenantA, () => org.listDepartments({}, a));
       expect(list.items.some((d) => d.id === second.id)).toBe(true);
 
-      // Mixed-state bulk is all-or-nothing: one live row poisons the tx.
-      const fourth = await seedDepartment(tenantA);
-      await run(tenantA, () => org.archive("departments", fourth.id, a, META));
+      // Mixed-state bulk is all-or-nothing: one live row poisons the
+      // tx. The engine iterates in sorted id order (deadlock-safe lock
+      // order), so archive whichever seeds FIRST — its in-tx restore
+      // write lands before the live row rejects, which makes the final
+      // assertion a real rollback check, not a no-write pass.
+      const bulkA = await seedDepartment(tenantA);
+      const bulkB = await seedDepartment(tenantA);
+      const [archivedFirst, liveInvalid] =
+        bulkA.id < bulkB.id ? [bulkA, bulkB] : [bulkB, bulkA];
+      await run(tenantA, () =>
+        org.archive("departments", archivedFirst.id, a, META),
+      );
       await expectHttpError(
         run(tenantA, () =>
           org.restoreBulk(
             "departments",
-            [first.id, fourth.id], // first is live → invalid
+            [archivedFirst.id, liveInvalid.id],
             true,
             a,
             META,
@@ -1310,9 +1517,10 @@ describe("lifecycle — §10 four-state transition matrix", () => {
         409,
         ORG_ERROR_CODES.ORG_INVALID_TRANSITION,
       );
-      // Rollback kept fourth archived.
+      // archivedFirst's in-tx restore rolled back with the poisoned tx.
       expect(
-        (await run(tenantA, () => org.getDepartment(fourth.id))).deletedAt,
+        (await run(tenantA, () => org.getDepartment(archivedFirst.id)))
+          .deletedAt,
       ).not.toBeNull();
     },
   );

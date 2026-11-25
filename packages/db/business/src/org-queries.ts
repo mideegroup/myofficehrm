@@ -6,6 +6,7 @@ import {
   gt,
   isNotNull,
   isNull,
+  sql,
   type Column,
   type SQL,
 } from "drizzle-orm";
@@ -20,7 +21,6 @@ import {
   legalEntities,
   locations,
   positions,
-  userRoles,
   workSchedules,
 } from "./schema.js";
 
@@ -102,12 +102,15 @@ const codeNorm = (code: string): string => code.trim().toUpperCase();
 export async function findLegalEntityById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<LegalEntityRow | undefined> {
-  const rows = await tx
+  const q = tx
     .select()
     .from(legalEntities)
     .where(eq(legalEntities.id, id))
-    .limit(1);
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
 }
 
@@ -192,12 +195,15 @@ export async function updateLegalEntity(
 export async function findDepartmentById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<DepartmentRow | undefined> {
-  const rows = await tx
+  const q = tx
     .select()
     .from(departments)
     .where(eq(departments.id, id))
-    .limit(1);
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
 }
 
@@ -236,7 +242,10 @@ export async function listDepartments(
     .limit(opts.limit);
 }
 
-/** All live children of a parent (or all roots when parentId is null). */
+/** ALL children of a parent in EVERY lifecycle state (or all roots
+ *  when parentId is null) — the descendant-closure walk must see
+ *  archived children too: an archived row can be restored, so hiding
+ *  it here would let a re-entity strand it under the wrong entity. */
 export async function listDepartmentChildren(
   tx: BusinessTx,
   parentId: string | null,
@@ -245,12 +254,9 @@ export async function listDepartmentChildren(
     .select()
     .from(departments)
     .where(
-      and(
-        parentId === null
-          ? isNull(departments.parentDepartmentId)
-          : eq(departments.parentDepartmentId, parentId),
-        isNull(departments.deletedAt),
-      ),
+      parentId === null
+        ? isNull(departments.parentDepartmentId)
+        : eq(departments.parentDepartmentId, parentId),
     );
 }
 
@@ -296,8 +302,15 @@ export async function updateDepartment(
 export async function findGradeById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<GradeRow | undefined> {
-  const rows = await tx.select().from(grades).where(eq(grades.id, id)).limit(1);
+  const q = tx
+    .select()
+    .from(grades)
+    .where(eq(grades.id, id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
 }
 
@@ -370,12 +383,15 @@ export async function updateGrade(
 export async function findPositionById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<PositionRow | undefined> {
-  const rows = await tx
+  const q = tx
     .select()
     .from(positions)
     .where(eq(positions.id, id))
-    .limit(1);
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
 }
 
@@ -443,12 +459,15 @@ export async function updatePosition(
 export async function findCostCenterById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<CostCenterRow | undefined> {
-  const rows = await tx
+  const q = tx
     .select()
     .from(costCenters)
     .where(eq(costCenters.id, id))
-    .limit(1);
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
 }
 
@@ -524,12 +543,15 @@ export async function updateCostCenter(
 export async function findLocationById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<LocationRow | undefined> {
-  const rows = await tx
+  const q = tx
     .select()
     .from(locations)
     .where(eq(locations.id, id))
-    .limit(1);
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
 }
 
@@ -608,12 +630,15 @@ export async function updateLocation(
 export async function findWorkScheduleById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<WorkScheduleRow | undefined> {
-  const rows = await tx
+  const q = tx
     .select()
     .from(workSchedules)
     .where(eq(workSchedules.id, id))
-    .limit(1);
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
 }
 
@@ -693,12 +718,15 @@ export async function updateWorkSchedule(
 export async function findHolidayCalendarById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<HolidayCalendarRow | undefined> {
-  const rows = await tx
+  const q = tx
     .select()
     .from(holidayCalendars)
     .where(eq(holidayCalendars.id, id))
-    .limit(1);
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
 }
 
@@ -775,12 +803,15 @@ export async function updateHolidayCalendar(
 export async function findHolidayById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<HolidayRow | undefined> {
-  const rows = await tx
+  const q = tx
     .select()
     .from(holidays)
     .where(eq(holidays.id, id))
-    .limit(1);
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
 }
 
@@ -841,6 +872,71 @@ export async function updateHoliday(
     .where(eq(holidays.id, id))
     .returning();
   return rows[0];
+}
+
+// ── Natural-key existence (seed/idempotency — NOT the route surface) ─
+//
+// Lifecycle-UNFILTERED point lookups: an archived/purged fixture row
+// still owns its natural key, so a re-run that only saw live rows
+// would insert a duplicate. Same posture as the `find*ByCode` holders.
+
+export async function positionExists(
+  tx: BusinessTx,
+  key: { code: string; title: string; departmentId?: string | undefined },
+): Promise<boolean> {
+  const rows = await tx
+    .select({ id: positions.id })
+    .from(positions)
+    .where(
+      where(
+        eq(positions.code, key.code),
+        eq(positions.title, key.title),
+        key.departmentId === undefined
+          ? undefined
+          : eq(positions.departmentId, key.departmentId),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+export async function holidayExists(
+  tx: BusinessTx,
+  key: { calendarId: string; date: string; type: string },
+): Promise<boolean> {
+  const rows = await tx
+    .select({ id: holidays.id })
+    .from(holidays)
+    .where(
+      and(
+        eq(holidays.calendarId, key.calendarId),
+        eq(holidays.date, key.date),
+        eq(holidays.type, key.type),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+// ── Hierarchy write serialization ───────────────────────────────────
+//
+// Ancestry checks read the graph before writing the moved row; under
+// Read Committed two concurrent reparents can each validate the OLD
+// graph and both commit a cycle (A→B while B→A). A single advisory
+// lock per (tenant, hierarchy) serializes placement writes so the
+// second check sees the first's result. `pg_advisory_xact_lock` is
+// transaction-scoped — released on commit/rollback, nothing leaks.
+export const HIERARCHY_LOCK_DEPARTMENTS = 1;
+export const HIERARCHY_LOCK_LEGAL_ENTITIES = 2;
+
+export async function acquireHierarchyLock(
+  tx: BusinessTx,
+  tenantId: string,
+  domain: number,
+): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${tenantId}), ${domain})`,
+  );
 }
 
 // ── Hard deletes (§10 — the gated terminal path) ────────────────────
@@ -989,30 +1085,6 @@ export async function countPositionsByGrade(
     .select({ n: count() })
     .from(positions)
     .where(eq(positions.gradeId, gradeId));
-  return rows[0]?.n ?? 0;
-}
-
-/** user_roles scope bindings — a retired dept/location must not leave a
- *  role scope pointing at it (03 §3 scope columns are value refs). */
-export async function countUserRolesScopedToDepartment(
-  tx: BusinessTx,
-  departmentId: string,
-): Promise<number> {
-  const rows = await tx
-    .select({ n: count() })
-    .from(userRoles)
-    .where(eq(userRoles.scopeDepartmentId, departmentId));
-  return rows[0]?.n ?? 0;
-}
-
-export async function countUserRolesScopedToLocation(
-  tx: BusinessTx,
-  locationId: string,
-): Promise<number> {
-  const rows = await tx
-    .select({ n: count() })
-    .from(userRoles)
-    .where(eq(userRoles.scopeLocationId, locationId));
   return rows[0]?.n ?? 0;
 }
 

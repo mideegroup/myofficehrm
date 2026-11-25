@@ -5,6 +5,8 @@ import { AuditWriter } from "../../shared/audit/audit-writer.js";
 import { permissionDenied } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import {
+  HIERARCHY_LOCK_DEPARTMENTS,
+  HIERARCHY_LOCK_LEGAL_ENTITIES,
   isUniqueViolation,
   OrgRepository,
   SEED_SYSADMIN_ROLE_KEY,
@@ -258,14 +260,28 @@ export class OrgService {
    * shape ("Executive Office / Engineering / Platform").
    */
   async departmentTree(q: ListQuery): Promise<DepartmentTreeNode[]> {
-    const rows = await this.repo.withTx((tx) =>
-      this.repo.listDepartments(
-        tx,
-        // Hard-coded to the live view — this is a picker surface;
-        // archived/purged rows are not valid assignment targets (§10).
-        listOpts({ ...q, view: undefined, limit: 500 } satisfies ListQuery),
-      ),
-    );
+    const rows = await this.repo.withTx(async (tx) => {
+      // Read EVERY matching row — the endpoint returns no cursor, so a
+      // capped read would silently drop departments and orphan subtrees
+      // whose truncated parent never arrives. Keyset-paginate until the
+      // (hard-forced live — this is a picker surface; archived/purged
+      // rows are not valid assignment targets, §10) view is exhausted.
+      const all: DepartmentRow[] = [];
+      const filter = {
+        limit: 500,
+        ...(q.active === undefined ? {} : { active: q.active === "true" }),
+      };
+      let cursor: string | undefined;
+      for (;;) {
+        const pageRows = await this.repo.listDepartments(tx, {
+          ...filter,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        all.push(...pageRows);
+        if (pageRows.length < filter.limit) return all;
+        cursor = pageRows.at(-1)!.id;
+      }
+    });
     const byParent = new Map<string | null, DepartmentRow[]>();
     for (const row of rows) {
       const key = row.parentDepartmentId;
@@ -451,7 +467,9 @@ export class OrgService {
     excludeId?: string,
   ): Promise<void> {
     const holder = await findByCode(tx, code);
-    if (holder === undefined || holder.id === excludeId) return;
+    if (holder === undefined || holder.id === excludeId?.toLowerCase()) {
+      return;
+    }
     const holderState =
       holder.purgedAt != null
         ? "purged"
@@ -509,7 +527,7 @@ export class OrgService {
   ): Promise<OrgResult<LegalEntityDto>> {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
-      const existing = await this.repo.findLegalEntityById(tx, id);
+      const existing = await this.repo.findLegalEntityById(tx, id, true);
       if (existing === undefined) throw orgNotFound("LegalEntity");
       this.guardPatchable("LegalEntity", existing, patch);
 
@@ -517,7 +535,9 @@ export class OrgService {
         if (patch.parentEntityId === null) {
           // Clearing the parent is always legal — a root needs no checks.
         } else {
-          if (patch.parentEntityId === id) throw orgCycle("LegalEntity");
+          if (patch.parentEntityId.toLowerCase() === id.toLowerCase()) {
+            throw orgCycle("LegalEntity");
+          }
           await this.requireActiveLegalEntity(tx, patch.parentEntityId);
           await this.walkLegalEntityAncestors(tx, patch.parentEntityId, id);
         }
@@ -576,10 +596,15 @@ export class OrgService {
     parentId: string,
     selfId: string | null,
   ): Promise<void> {
+    // Same concurrency story as the department forest — serialize the
+    // check+write unit per (tenant, entity-forest) so concurrent
+    // reparents can't both validate a stale graph and commit a cycle.
+    await this.repo.acquireHierarchyLock(tx, HIERARCHY_LOCK_LEGAL_ENTITIES);
+    const self = selfId?.toLowerCase();
     const seen = new Set<string>();
-    let cursor: string | null = parentId;
+    let cursor: string | null = parentId.toLowerCase();
     while (cursor !== null) {
-      if (cursor === selfId || seen.has(cursor)) {
+      if (cursor === self || seen.has(cursor)) {
         throw orgCycle("LegalEntity");
       }
       seen.add(cursor);
@@ -647,7 +672,7 @@ export class OrgService {
   ): Promise<OrgResult<DepartmentDto>> {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
-      const existing = await this.repo.findDepartmentById(tx, id);
+      const existing = await this.repo.findDepartmentById(tx, id, true);
       if (existing === undefined) throw orgNotFound("Department");
       this.guardPatchable("Department", existing, patch);
 
@@ -775,7 +800,7 @@ export class OrgService {
         return {
           entity: "LegalEntity",
           entityType: "legalEntity",
-          find: (tx, id) => this.repo.findLegalEntityById(tx, id),
+          find: (tx, id) => this.repo.findLegalEntityById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateLegalEntity(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteLegalEntity(tx, id),
           references: (tx, id) => this.legalEntityReferences(tx, id),
@@ -785,7 +810,7 @@ export class OrgService {
         return {
           entity: "Department",
           entityType: "department",
-          find: (tx, id) => this.repo.findDepartmentById(tx, id),
+          find: (tx, id) => this.repo.findDepartmentById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateDepartment(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteDepartment(tx, id),
           references: (tx, id) => this.departmentReferences(tx, id),
@@ -795,7 +820,7 @@ export class OrgService {
         return {
           entity: "Position",
           entityType: "position",
-          find: (tx, id) => this.repo.findPositionById(tx, id),
+          find: (tx, id) => this.repo.findPositionById(tx, id, true),
           write: (tx, id, patch) => this.repo.updatePosition(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeletePosition(tx, id),
           // TODO(P2-T6): wire employee refs — Employee/Employment
@@ -807,7 +832,7 @@ export class OrgService {
         return {
           entity: "Grade",
           entityType: "grade",
-          find: (tx, id) => this.repo.findGradeById(tx, id),
+          find: (tx, id) => this.repo.findGradeById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateGrade(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteGrade(tx, id),
           references: async (tx, id) => {
@@ -820,7 +845,7 @@ export class OrgService {
         return {
           entity: "CostCenter",
           entityType: "costCenter",
-          find: (tx, id) => this.repo.findCostCenterById(tx, id),
+          find: (tx, id) => this.repo.findCostCenterById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateCostCenter(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteCostCenter(tx, id),
           // TODO(P2-T6): wire employee refs — Employee/Employment
@@ -832,7 +857,7 @@ export class OrgService {
         return {
           entity: "Location",
           entityType: "location",
-          find: (tx, id) => this.repo.findLocationById(tx, id),
+          find: (tx, id) => this.repo.findLocationById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateLocation(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteLocation(tx, id),
           references: async (tx, id) => {
@@ -845,7 +870,7 @@ export class OrgService {
         return {
           entity: "WorkSchedule",
           entityType: "workSchedule",
-          find: (tx, id) => this.repo.findWorkScheduleById(tx, id),
+          find: (tx, id) => this.repo.findWorkScheduleById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateWorkSchedule(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteWorkSchedule(tx, id),
           // TODO(P2-T6): wire employee refs — Employee/Employment
@@ -857,7 +882,7 @@ export class OrgService {
         return {
           entity: "HolidayCalendar",
           entityType: "holidayCalendar",
-          find: (tx, id) => this.repo.findHolidayCalendarById(tx, id),
+          find: (tx, id) => this.repo.findHolidayCalendarById(tx, id, true),
           write: (tx, id, patch) =>
             this.repo.updateHolidayCalendar(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteHolidayCalendar(tx, id),
@@ -871,7 +896,7 @@ export class OrgService {
         return {
           entity: "Holiday",
           entityType: "holiday",
-          find: (tx, id) => this.repo.findHolidayById(tx, id),
+          find: (tx, id) => this.repo.findHolidayById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateHoliday(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteHoliday(tx, id),
           references: async () => [], // leaf row — nothing references it
@@ -999,7 +1024,9 @@ export class OrgService {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       const items: LifecycleDto[] = [];
-      for (const id of ids) {
+      // Sorted lock order — concurrent bulk restores grabbing the same
+      // rows in different orders must not deadlock each other.
+      for (const id of [...ids].sort()) {
         const existing = await ops.find(tx, id);
         if (existing === undefined) throw orgNotFound(ops.entity);
         if (existing.deletedAt === null || existing.purgedAt !== null) {
@@ -1137,12 +1164,20 @@ export class OrgService {
       legalEntityId: string | null;
     },
   ): Promise<void> {
+    // Serialize placement writes per (tenant, dept-forest): under Read
+    // Committed two concurrent reparents could each validate the OLD
+    // graph and both commit a cycle — the advisory lock orders every
+    // check+write unit so the second sees the first's result.
+    await this.repo.acquireHierarchyLock(tx, HIERARCHY_LOCK_DEPARTMENTS);
+    // Caller-supplied ids may arrive in any case; PG canonicalizes uuid
+    // spellings, so the JS-side string compares must too.
+    const selfId = opts.deptId?.toLowerCase();
     const ancestors: { id: string; legalEntityId: string | null }[] = [];
     if (opts.parentId !== null) {
       const seen = new Set<string>();
-      let cursor: string | null = opts.parentId;
+      let cursor: string | null = opts.parentId.toLowerCase();
       while (cursor !== null) {
-        if (cursor === opts.deptId || seen.has(cursor)) {
+        if (cursor === selfId || seen.has(cursor)) {
           throw orgCycle("Department");
         }
         seen.add(cursor);
@@ -1201,17 +1236,25 @@ export class OrgService {
     }
   }
 
-  /** Live descendants of `deptId`, breadth-first (roots → leaves). */
+  /** Descendants of `deptId` in EVERY lifecycle state, breadth-first —
+   *  archived/purged children still carry `legalEntityId` and can be
+   *  restored, so the closure check must see them. The visited set +
+   *  restored, so the closure check must see them. The visited set
+   *  keeps a corrupted (cyclic) graph from looping this walk forever —
+   *  a revisit rejects like the ancestor walk does. */
   private async collectDescendants(
     tx: BusinessTx,
     deptId: string,
   ): Promise<DepartmentRow[]> {
     const out: DepartmentRow[] = [];
+    const seen = new Set<string>([deptId]);
     const queue: string[] = [deptId];
     while (queue.length > 0) {
       const parentId = queue.shift()!;
       const children = await this.repo.listDepartmentChildren(tx, parentId);
       for (const child of children) {
+        if (seen.has(child.id)) throw orgCycle("Department");
+        seen.add(child.id);
         out.push(child);
         queue.push(child.id);
       }
@@ -1254,7 +1297,7 @@ export class OrgService {
       entityType: "grade",
       id,
       patch,
-      find: (tx) => this.repo.findGradeById(tx, id),
+      find: (tx) => this.repo.findGradeById(tx, id, true),
       update: (tx) => this.repo.updateGrade(tx, id, patch),
       toDto: toGradeDto,
       references: async (tx) => {
@@ -1304,7 +1347,7 @@ export class OrgService {
   ): Promise<OrgResult<PositionDto>> {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
-      const existing = await this.repo.findPositionById(tx, id);
+      const existing = await this.repo.findPositionById(tx, id, true);
       if (existing === undefined) throw orgNotFound("Position");
       this.guardPatchable("Position", existing, patch);
       if (patch.departmentId !== undefined || patch.gradeId !== undefined) {
@@ -1405,7 +1448,7 @@ export class OrgService {
   ): Promise<OrgResult<CostCenterDto>> {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
-      const existing = await this.repo.findCostCenterById(tx, id);
+      const existing = await this.repo.findCostCenterById(tx, id, true);
       if (existing === undefined) throw orgNotFound("CostCenter");
       this.guardPatchable("CostCenter", existing, patch);
       if (patch.legalEntityId != null) {
@@ -1497,7 +1540,7 @@ export class OrgService {
   ): Promise<OrgResult<LocationDto>> {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
-      const existing = await this.repo.findLocationById(tx, id);
+      const existing = await this.repo.findLocationById(tx, id, true);
       if (existing === undefined) throw orgNotFound("Location");
       this.guardPatchable("Location", existing, patch);
       if (patch.code !== undefined) {
@@ -1588,7 +1631,7 @@ export class OrgService {
   ): Promise<OrgResult<WorkScheduleDto>> {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
-      const existing = await this.repo.findWorkScheduleById(tx, id);
+      const existing = await this.repo.findWorkScheduleById(tx, id, true);
       if (existing === undefined) throw orgNotFound("WorkSchedule");
       this.guardPatchable("WorkSchedule", existing, patch);
       const pattern =
@@ -1687,7 +1730,7 @@ export class OrgService {
       entityType: "holidayCalendar",
       id,
       patch,
-      find: (tx) => this.repo.findHolidayCalendarById(tx, id),
+      find: (tx) => this.repo.findHolidayCalendarById(tx, id, true),
       update: (tx) => this.repo.updateHolidayCalendar(tx, id, patch),
       toDto: toHolidayCalendarDto,
       references: async (tx) => {
@@ -1735,7 +1778,7 @@ export class OrgService {
   ): Promise<OrgResult<HolidayDto>> {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
-      const existing = await this.repo.findHolidayById(tx, id);
+      const existing = await this.repo.findHolidayById(tx, id, true);
       if (existing === undefined) throw orgNotFound("Holiday");
       this.guardPatchable("Holiday", existing, patch);
       const row = await this.repo.updateHoliday(tx, id, patch);

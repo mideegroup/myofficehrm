@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
+  acquireHierarchyLock,
   countCostCentersByLegalEntity,
   countDepartmentChildren,
   countDepartmentsByLegalEntity,
@@ -35,6 +36,7 @@ import {
   hardDeleteLocation,
   hardDeletePosition,
   hardDeleteWorkSchedule,
+  holidayExists,
   insertCostCenter,
   insertDepartment,
   insertGrade,
@@ -55,6 +57,7 @@ import {
   listLocations,
   listPositions,
   listWorkSchedules,
+  positionExists,
   purgeOrgData,
   updateCostCenter,
   updateDepartment,
@@ -131,8 +134,8 @@ export class OrgRepository {
 
   // ── Legal entities ────────────────────────────────────────────────
 
-  findLegalEntityById(tx: BusinessTx, id: string) {
-    return findLegalEntityById(tx, id);
+  findLegalEntityById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findLegalEntityById(tx, id, forUpdate);
   }
   findLegalEntityByCode(tx: BusinessTx, code: string) {
     return findLegalEntityByCode(tx, code);
@@ -159,8 +162,8 @@ export class OrgRepository {
 
   // ── Departments ───────────────────────────────────────────────────
 
-  findDepartmentById(tx: BusinessTx, id: string) {
-    return findDepartmentById(tx, id);
+  findDepartmentById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findDepartmentById(tx, id, forUpdate);
   }
   findDepartmentByCode(tx: BusinessTx, code: string) {
     return findDepartmentByCode(tx, code);
@@ -196,8 +199,8 @@ export class OrgRepository {
 
   // ── Grades ────────────────────────────────────────────────────────
 
-  findGradeById(tx: BusinessTx, id: string) {
-    return findGradeById(tx, id);
+  findGradeById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findGradeById(tx, id, forUpdate);
   }
   findGradeByName(tx: BusinessTx, name: string) {
     return findGradeByName(tx, name);
@@ -224,8 +227,8 @@ export class OrgRepository {
 
   // ── Positions ─────────────────────────────────────────────────────
 
-  findPositionById(tx: BusinessTx, id: string) {
-    return findPositionById(tx, id);
+  findPositionById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findPositionById(tx, id, forUpdate);
   }
   listPositions(tx: BusinessTx, opts: ListOptions & { departmentId?: string }) {
     return listPositions(tx, opts);
@@ -249,8 +252,8 @@ export class OrgRepository {
 
   // ── Cost centers ──────────────────────────────────────────────────
 
-  findCostCenterById(tx: BusinessTx, id: string) {
-    return findCostCenterById(tx, id);
+  findCostCenterById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findCostCenterById(tx, id, forUpdate);
   }
   findCostCenterByCode(tx: BusinessTx, code: string) {
     return findCostCenterByCode(tx, code);
@@ -277,8 +280,8 @@ export class OrgRepository {
 
   // ── Locations ─────────────────────────────────────────────────────
 
-  findLocationById(tx: BusinessTx, id: string) {
-    return findLocationById(tx, id);
+  findLocationById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findLocationById(tx, id, forUpdate);
   }
   findLocationByCode(tx: BusinessTx, code: string) {
     return findLocationByCode(tx, code);
@@ -305,8 +308,8 @@ export class OrgRepository {
 
   // ── Work schedules ────────────────────────────────────────────────
 
-  findWorkScheduleById(tx: BusinessTx, id: string) {
-    return findWorkScheduleById(tx, id);
+  findWorkScheduleById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findWorkScheduleById(tx, id, forUpdate);
   }
   findWorkScheduleByName(tx: BusinessTx, name: string) {
     return findWorkScheduleByName(tx, name);
@@ -330,8 +333,8 @@ export class OrgRepository {
 
   // ── Holiday calendars + holidays ──────────────────────────────────
 
-  findHolidayCalendarById(tx: BusinessTx, id: string) {
-    return findHolidayCalendarById(tx, id);
+  findHolidayCalendarById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findHolidayCalendarById(tx, id, forUpdate);
   }
   findHolidayCalendarByName(tx: BusinessTx, name: string) {
     return findHolidayCalendarByName(tx, name);
@@ -356,8 +359,8 @@ export class OrgRepository {
     return hardDeleteHolidayCalendar(tx, id);
   }
 
-  findHolidayById(tx: BusinessTx, id: string) {
-    return findHolidayById(tx, id);
+  findHolidayById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findHolidayById(tx, id, forUpdate);
   }
   listHolidays(tx: BusinessTx, opts: ListOptions & { calendarId?: string }) {
     return listHolidays(tx, opts);
@@ -374,6 +377,33 @@ export class OrgRepository {
   }
   hardDeleteHoliday(tx: BusinessTx, id: string) {
     return hardDeleteHoliday(tx, id);
+  }
+
+  // ── Cross-cutting helpers ─────────────────────────────────────────
+
+  /** Serializes (tenant, hierarchy) placement writes — ancestry checks
+   *  read the graph before writing, so concurrent reparents need one
+   *  ordering point or both can validate a stale graph and commit a
+   *  cycle. `domain` is the org-queries `HIERARCHY_LOCK_*` constant. */
+  acquireHierarchyLock(tx: BusinessTx, domain: number) {
+    return acquireHierarchyLock(tx, this.tenantId(), domain);
+  }
+
+  /** Natural-key existence — lifecycle-unfiltered, for idempotent
+   *  ensure passes (the demo seed); an archived row still owns its
+   *  natural key. */
+  positionExists(
+    tx: BusinessTx,
+    key: { code: string; title: string; departmentId?: string | undefined },
+  ) {
+    return positionExists(tx, key);
+  }
+
+  holidayExists(
+    tx: BusinessTx,
+    key: { calendarId: string; date: string; type: string },
+  ) {
+    return holidayExists(tx, key);
   }
 
   // ── Fixture seams (specs only — never wired to a route) ───────────
@@ -396,6 +426,8 @@ export class OrgRepository {
  * drizzle's `cause` chain.
  */
 export {
+  HIERARCHY_LOCK_DEPARTMENTS,
+  HIERARCHY_LOCK_LEGAL_ENTITIES,
   isUniqueViolation,
   SEED_SYSADMIN_ROLE_KEY,
 } from "@myofficehrm/db-business";

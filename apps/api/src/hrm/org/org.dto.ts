@@ -11,7 +11,14 @@ import { validationFailed } from "../../shared/auth/errors.js";
  * unique lives in the schema (generated column) — bodies carry the
  * verbatim `code`; the DB binds the normal form.
  */
-const uuid = z.string().uuid();
+// UUIDs canonicalize to lowercase — PostgreSQL resolves every spelling
+// to the same value, so keeping the caller's casing would let
+// mixed-case ids evade the service's string-compare invariant checks
+// (self-parent, cycle walks, code-holder exclusion).
+const uuid = z
+  .string()
+  .uuid()
+  .transform((value) => value.toLowerCase());
 const codeField = z.string().trim().min(1).max(64);
 const nameField = z.string().trim().min(1).max(200);
 const countryField = z.string().trim().min(2).max(64);
@@ -29,7 +36,7 @@ export const listQuery = z.object({
 });
 export type ListQuery = z.infer<typeof listQuery>;
 
-export const uuidParam = z.string().uuid();
+export const uuidParam = uuid;
 
 // ── Lifecycle transitions (03 §10 — the four-state model) ───────────
 //
@@ -58,9 +65,12 @@ export const bulkRestoreBody = z.object({
 });
 export type BulkRestoreBody = z.infer<typeof bulkRestoreBody>;
 
-/** §10: purge carries a REASON — audit payload, never a column. */
+/** §10: purge carries a REASON — audit payload, never a column. The
+ *  field must be PRESENT (a missing key is a shape failure), but blank
+ *  passes through to the service: the domain rule is "non-empty
+ *  reason" → ORG_PURGE_REASON_REQUIRED, not a shape rejection. */
 export const purgeBody = z.object({
-  reason: z.string().trim().min(1).max(500),
+  reason: z.string().trim().max(500),
 });
 export type PurgeBody = z.infer<typeof purgeBody>;
 
@@ -149,13 +159,30 @@ export const locationPatchBody = locationCreateBody.partial();
 export const weeklyPattern = z
   .record(z.string().min(1).max(9), z.number().min(0).max(24))
   .superRefine((pattern, ctx) => {
+    const resolved = new Map<number, string>();
     for (const key of Object.keys(pattern)) {
-      if (dayIndex(key) === undefined) {
+      const idx = dayIndex(key);
+      if (idx === undefined) {
         ctx.addIssue({
           code: "custom",
           message: `invalid day key '${key}' — 0–6 or a day name`,
           path: [key],
         });
+        continue;
+      }
+      const prior = resolved.get(idx);
+      if (prior !== undefined) {
+        // `'1'` + `'mon'` name the same weekday — normalization would
+        // overwrite one entry and silently discard the other's hours.
+        ctx.addIssue({
+          code: "custom",
+          message:
+            `'${key}' duplicates '${prior}' — one key per weekday ` +
+            `(0–6 or a day name)`,
+          path: [key],
+        });
+      } else {
+        resolved.set(idx, key);
       }
     }
   });
@@ -227,7 +254,14 @@ export const holidayCalendarPatchBody = holidayCalendarCreateBody.partial();
 
 export const holidayCreateBody = z.object({
   calendarId: uuid,
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "ISO date YYYY-MM-DD"),
+  // A REAL calendar date — format-only regexes let 02-29 non-leap
+  // through to a driver-level 500; iso.date validates the calendar.
+  date: z.iso
+    .date()
+    .refine(
+      (value) => !value.startsWith("0000-"),
+      "Year must be greater than zero",
+    ),
   name: nameField,
   type: z.string().trim().min(1).max(64),
   active: z.boolean().optional(),

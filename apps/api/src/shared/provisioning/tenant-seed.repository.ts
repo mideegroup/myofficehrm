@@ -14,6 +14,7 @@ import {
   findUserByNormalizedEmail,
   findUserByRoleKey,
   findWorkScheduleByName,
+  holidayExists,
   insertCostCenter,
   insertDepartment,
   insertGrade,
@@ -27,9 +28,8 @@ import {
   insertUser,
   insertUserToken,
   insertWorkSchedule,
-  listHolidays,
-  listPositions,
   lockUserById,
+  positionExists,
   revokePendingUserTokens,
   SEED_ADMIN_ROLE_KEY,
   SEED_SYSADMIN_ROLE_KEY,
@@ -153,11 +153,14 @@ export class TenantSeedRepository {
       // The initial admin binds BOTH seeded roles — without the
       // sysadmin binding nobody could reach §10's purged surface or
       // unpurge on a fresh tenant.
-      for (const roleId of [adminRoleId, sysadminRoleId]) {
-        await ensureUserRole(tx, tenantId, {
-          userId: admin.id,
-          roleId,
-        });
+      const grantedKeys: string[] = [];
+      for (const [key, roleId] of [
+        [SEED_ADMIN_ROLE_KEY, adminRoleId],
+        [SEED_SYSADMIN_ROLE_KEY, sysadminRoleId],
+      ] as const) {
+        if (await ensureUserRole(tx, tenantId, { userId: admin.id, roleId })) {
+          grantedKeys.push(key);
+        }
       }
 
       // The seed is a tenant-defining write — audited once, when the
@@ -176,6 +179,18 @@ export class TenantSeedRepository {
             roles: SEED_ROLES.length,
             permissions: SEED_PERMISSIONS.length,
           },
+        });
+      } else if (grantedKeys.length > 0) {
+        // A refresh that binds NEW roles to an existing admin is a real
+        // privilege change — it must land its own audit row (the
+        // tenant.seeded branch above only runs when the user was
+        // created, so a convergent grant would otherwise be silent).
+        await this.audit.append(tx, tenantId, {
+          action: "tenant.seed.role-granted",
+          actorType: "system",
+          entityType: "user",
+          entityId: admin.id,
+          newValues: { roleKeys: grantedKeys },
         });
       }
 
@@ -307,17 +322,18 @@ export class TenantSeedRepository {
       }
 
       for (const p of SEED_DEMO_ORG.positions) {
-        // Positions carry no unique — idempotency keys on code within
-        // the dept. A find-first-against-list keeps the ensure cheap.
-        const existing = (
-          await listPositions(tx, {
-            ...(p.departmentCode === undefined
-              ? {}
-              : { departmentId: departmentIds.get(p.departmentCode) }),
-            limit: 500,
-          })
-        ).find((row) => row.code === p.code && row.title === p.title);
-        if (existing === undefined) {
+        // Positions carry no unique — idempotency keys on (code, title)
+        // within the dept. The natural-key existence check sees every
+        // lifecycle state: an archived fixture row still owns its key,
+        // so a live-view lookup would silently duplicate it on re-run.
+        const existing = await positionExists(tx, {
+          code: p.code,
+          title: p.title,
+          ...(p.departmentCode === undefined
+            ? {}
+            : { departmentId: departmentIds.get(p.departmentCode) }),
+        });
+        if (!existing) {
           await insertPosition(tx, tenantId, {
             code: p.code,
             title: p.title,
@@ -386,13 +402,15 @@ export class TenantSeedRepository {
             ...(cal.region === undefined ? {} : { region: cal.region }),
           }));
         if (existingCal === undefined) bump("holidayCalendars");
-        const existing = await listHolidays(tx, {
-          calendarId: calendar.id,
-          limit: 500,
-        });
         for (const h of SEED_DEMO_ORG.holidays) {
+          // Same all-states natural-key rule as positions — an archived
+          // demo holiday must not be re-created as an active duplicate.
           if (
-            existing.some((row) => row.date === h.date && row.type === h.type)
+            await holidayExists(tx, {
+              calendarId: calendar.id,
+              date: h.date,
+              type: h.type,
+            })
           )
             continue;
           await insertHoliday(tx, tenantId, {

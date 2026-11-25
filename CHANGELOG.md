@@ -89,6 +89,28 @@ versioning follows SemVer once tagged releases begin.
   1.2→1.3 (§10 four-state rewrite + §4 lifecycle note), `07`
   0.4→0.5 (retention sweeps `deleted_at`, `purged_at` is UI-state),
   employee-core 0.2→0.3 (§4.3 retirement bullet reconciled).
+  Review hardening (PR #50): lifecycle transitions + PATCH guards now
+  read the target `FOR UPDATE` (purge-overlapping-restore can't corrupt
+  state; bulk restore iterates in sorted lock order); placement writes
+  serialize on `pg_advisory_xact_lock` per (tenant, forest) so
+  concurrent reparents can't both validate a stale graph and commit a
+  cycle; descendant closure walks ALL lifecycle states (an archived
+  child's entity claim still binds — restorable); UUIDs canonicalize
+  at the DTO boundary + service compares case-free (mixed-case spellings
+  can't evade cycle/self checks); `departmentTree` reads the whole
+  forest via internal keyset paging (>500 rows nothing dropped);
+  descendant walk carries a visited set (corrupted graphs reject
+  bounded); `weeklyPattern` rejects two keys resolving to the same
+  weekday; `holidayCreateBody.date` is `z.iso.date()` + year-0 refine
+  (impossible dates are VALIDATION_FAILED, not driver 500s); blank
+  purge reasons reach the domain check (`ORG_PURGE_REASON_REQUIRED`,
+  not VALIDATION_FAILED); demo seed dedupes on lifecycle-unfiltered
+  natural-key existence (archived fixtures don't duplicate); refresh
+  grants to an existing admin audit `tenant.seed.role-granted`;
+  `countUserRolesScopedTo*` moved into `queries.ts` (identity-side
+  reads live with identity queries). Spec → 33 tests (+4 regressions:
+  archived-child closure, corrupted-cycle bound, mixed-case cycles,
+  DTO gates, >500 tree, deterministic bulk-rollback).
 - **P2-T4 — Per-tenant DEK envelope encryption / `KMSProvider`**
   (2026-11-25) — the cond-10 encryption layer (awaiting review on
   `feature/p2-dek-kms`, uncommitted): `KMSProvider` seam in
