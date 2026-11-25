@@ -1503,7 +1503,32 @@ live; the modules index row flips `scheduled → authored`.
 `depends-on`; `spec/modules/README` updated; Phase 2 opens on a spec,
 not chat memory. **This card closes Phase 1.**
 
-**Evidence (on completion):** commit pointer + the index diff.
+**Evidence (2026-11-25 — awaiting review on
+`feature/p1-employee-core-spec`; commit pointer lands at merge):**
+`docs/spec/modules/employee-core.md` authored → v0.1 — normative header
+(status/version/owner/`depends-on` → 00–03/05–09/13/14/adr-0007),
+`09` §4 scope fully sectioned; the four roadmap-§3 resolutions land:
+entity detail (§§2, 4–6 — userId link semantics + employeeNumber
+assignment marked `[DECIDED]`), lifecycle taxonomy (§3 — nine event
+types with a per-type write map, append-only posture, backdated/
+future-dated rules, `employee.*` outbox types as D14's first
+consumer), CSV import mapping rules (§7 — normalization, fixed column
+registry, anchor matching + conflicting-keys + in-file dupes,
+update-vs-insert with empty-cells-never-clear, per-row-atomic partial
+commit, dry-run preview, caps, `sendInvite` → `UserToken` seam),
+field-group defaults (§8 — permission key list + §8.3 group ×
+admin/manager/self grant matrix). `docs/spec/modules/README` row
+flipped `scheduled → authored`. Second deliverable:
+`docs/roadmap/phase-2-backlog.md` — inherited gates carried
+(adr/0007 conds 10/11/12 with the cond-10 → P2-T4-before-P2-T10 hard
+order explicit, D8/D13/D14/D16 pending-owner table, the six-lane
+merge-gating exception), ordered card set P2-T1…P2-T12 (three
+`myofficehrm-theme` `feature/portal-ui` port cards → DEK → org →
+employee+lifecycle → documents → field groups → job runner + CSV
+import → sensitive records → ESS subset → `leave.md` tail),
+Phase-2 exit gate + Phase-3 lookahead. Canon citations spot-verified
+against `03` §§4–5/§8–§11, `07` §§2/4/5/8, `09` §4, `13` §1/§5,
+`adr/0007`, `00` §6/§9; docs-only diff, `format:check` clean.
 
 **Non-goals:** Phase-2 implementation; `leave.md` (Phase 2's tail job);
 DEK implementation (P1-T11 owns the owner + phase; the spec names the

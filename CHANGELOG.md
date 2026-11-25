@@ -8,6 +8,37 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T13 — `docs/spec/modules/employee-core.md` authored** (2026-11-25)
+  — the Phase-2 gate, closing Phase 1 per the roadmap §3
+  spec-one-phase-ahead rule. Normative module spec (v0.1) detailing the
+  `09` §4 scope over `03` §§4–5 canon: userId link semantics (one User
+  ↔ one Employee, invite-targeted via `UserToken.employeeId`),
+  employeeNumber assignment rules (actor-assigned, normalized
+  uniqueness, never reused cross-person), employment invariants, the
+  lifecycle-event taxonomy (append-only rows, per-type write map,
+  backdated/future-dated semantics, `employee.*` outbox types — D14's
+  first real consumer), org-structure invariants (forest dept trees,
+  acyclicity, entity-consistent ancestry, normalized code uniques,
+  retirement-over-deletion, managerId cycle prevention powering
+  `team:read`), the FileObject/AV pipeline rules (detected-MIME
+  governs, allowlist, caps, quarantine disposition, download audit),
+  notes/contacts/dependants/skills/qualifications/delegation detail,
+  the CSV import mapping rules (normalization, fixed registry,
+  anchor-key duplicate detection, update-vs-insert +
+  empty-cells-never-clear, per-row-atomic partial commit, dry-run
+  preview, caps, `sendInvite` seam — sensitive field groups excluded),
+  and the field-group default grant matrix (group × admin/manager/self).
+  Card rulings marked `[DECIDED]`; `00` §6 untouched — deviations are
+  `00` §9 stop-and-raise. `spec/modules/README` row flipped
+  `scheduled → authored`. Second deliverable:
+  `docs/roadmap/phase-2-backlog.md` — inherited gates (adr/0007 conds
+  10/11/12 with the cond-10 P2-T4→P2-T10 ordering constraint explicit,
+  pending-owner D8/D13/D14/D16, the six-lane merge-gating exception),
+  card set P2-T1…P2-T12 (chrome/auth/substrate ports from
+  `myofficehrm-theme` `feature/portal-ui` → DEK → org → employee +
+  lifecycle → documents → field groups → job runner + CSV import →
+  sensitive records → ESS subset → `leave.md` tail), Phase-2 exit gate,
+  Phase-3 lookahead.
 - **P1-T12 tenancy explainer extension** (2026-11-25) —
   `docs/architecture/multi-tenancy.md` → v0.3, extending the P1-T2 doc
   over what landed since (extension, not rewrite): new §10 tours
