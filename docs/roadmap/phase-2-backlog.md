@@ -237,7 +237,78 @@ the UI surfaces didn't) — `forgot-password` lands it.
 **Acceptance:** all existing auth e2e specs stay green against the
 reskin; forgot-password + error pages live; no transport diff.
 
-**Evidence (on completion):** commit pointer + e2e run.
+**Evidence (awaiting review — `feature/p2-auth-reskin`, uncommitted):**
+
+- Gate: `pnpm turbo build typecheck lint` green; `pnpm test` 151
+  passed (integration specs DB-gated as usual); `pnpm format:check`
+  clean. Prototype-token grep: zero colourmap/`colours.ts`/hex
+  references in the diff — `BrandPanel`'s radial washes + dot
+  texture are Tailwind arbitrary classes on `accent-*`/`primary-*`
+  theme tokens (bundle CSS verified to contain the generated
+  utilities).
+- e2e (`docker compose -p e2e … up --build -d` + `pnpm exec
+  playwright test`): **13/13 green** — every pre-existing spec
+  (`login` ×2, `deny` ×2, `mfa`, `csrf-tabs`, `nav-chrome` ×4)
+  green UNMODIFIED against the reskin (the transport-diff proof),
+  plus new `error-pages.spec.ts` (route catch-all renders the ported
+  404 inside the shell + navigates home; `/403` renders the
+  permission-denied page in-shell) and `password-reset.spec.ts`
+  (request step's sent state byte-identical for a real user AND a
+  ghost — no enumeration asserted in one UI session; the mailed
+  token's seam is `NoopAuthMailer` so the spec plants a
+  `user_tokens` `passwordReset` row, sha256(raw), exactly the
+  global-setup pattern — then the confirm UI round-trips to a real
+  login; the consumed token's old credential dies with it).
+- Recorded decisions:
+  - **`services/auth.ts` additive extension** — `authApi` gains
+    `requestPasswordReset`/`confirmPasswordReset` (the reset surface
+    needs an api seam; `authApi` is the canonical wrapper, matching
+    `signIn`/`verifyMfa`). Additions only — `git diff` on
+    `services/api.ts`, `auth-context.tsx`, `require-auth.tsx`, and
+    `apps/api/src/platform/auth/` is EMPTY (grep-verified); the two
+    wrappers pass `refreshOnUnauthenticated: false` so a
+    dead-token/policy failure surfaces verbatim instead of racing
+    the single-flight refresh.
+  - **Light pin kept** — the prototype's latest commit `6abb4ff`
+    pins auth surfaces to light ("dark marketing panel + light
+    form — independent of app/OS theme"); `usePinLight` strips
+    `.dark` while the page mounts. Confirmed with the requester over
+    the alternative reading ("auth = dark").
+  - **Error-boundary shape** — React Router `errorElement`s are
+    per-route: auth routes carry `RouteError standalone` (no shell),
+    the app root carries `standalone` too (shell itself may be the
+    failure), and a pathless boundary-only inner route gives
+    children an in-shell `RouteError` so page-level render failures
+    keep chrome. `/403` is an explicit in-shell route (future
+    permission guards navigate there); `*` is the 404 catch-all;
+    `not-found.tsx` is superseded by `error-page.tsx`.
+  - **MFA semantics per `adr/0006`** — TOTP ↔ recovery-code toggle
+    on ONE verify flow; NO "resend"/"send again" affordance
+    anywhere on the challenge step (nothing is sent); an
+    `UNAUTHENTICATED` challenge expiry resets to the credentials
+    step with the P1-T10 copy verbatim.
+  - **No-enumeration** — the request step's post-submit surface is
+    one shape ("Check your inbox / If an account exists for that
+    address…"); no code path branches on whether the email resolved
+    — the spec asserts it for a real user and a ghost.
+  - **e2e fixture idempotence** — the reset target password is
+    unique per run (`Date.now().toString(36)` suffix): the
+    password-history rule (`PASSWORD_POLICY_VIOLATION` /
+    `recently-used`) would collide with a fixed `NEW_PASSWORD` on
+    re-runs of a live lane; `ensureResetUser` converges by probing
+    the seed password, then an existence SELECT (a prior run's
+    unique target is unrecoverable and unneeded), then the invite
+    seam. Proven: two consecutive lane runs green.
+  - **CSRF self-heal wire shape** — the first mutating call on a
+    freshly booted page answers 403 `CSRF_FAILED` then the client's
+    re-mint + retry (the cookie survives `clearTokens`, the memory
+    token doesn't) — the same `[403, 201]` wire `csrf-tabs.spec`
+    asserts; the reset spec waits for the healed 201 rather than
+    the first response.
+- Selector contract preserved — `#login-email`, `#login-password`,
+  `#login-mfa`, "Sign in"/"Verify" accessible names, `role="alert"`
+  for errors, the `07` §3 no-enumeration copy — the existing specs
+  needed zero edits.
 
 **Non-goals:** auth flow logic; `adr/0006` mechanics; signup/registration
 (provisioning-side surface).

@@ -1,39 +1,59 @@
 import { AUTH_ERROR_CODES } from "@myofficehrm/contracts";
+import { Button, Field, Input } from "@myofficehrm/ui";
 import {
-  Button,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Field,
-  Input,
-} from "@myofficehrm/ui";
-import { useEffect, useState } from "react";
+  ArrowLeft,
+  ArrowRight,
+  Eye,
+  EyeOff,
+  KeyRound,
+  LockKeyhole,
+  ShieldCheck,
+  UserRound,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { Navigate, useLocation } from "react-router";
+import { Link, Navigate, useLocation } from "react-router";
 
 import { ApiError, CLIENT_ERROR_CODES } from "../../services/api";
+import { usePinLight } from "../../theme/use-pin-light";
 import { useAuth } from "./auth-context";
+import { BrandPanel } from "./brand-panel";
 
 /**
- * Sign-in surface (P1-T9) — the `13` §4/D7 response union drives a
- * two-step page: password → optional MFA challenge. Error mapping keeps
- * the api's contracts honest: `INVALID_CREDENTIALS` renders ONE generic
- * message for every credential failure (unknown user, wrong password,
- * locked, non-active — the no-enumeration oracle is the contract), and
- * `429` surfaces its `Retry-After` as a submit-lock countdown.
+ * Sign-in surface (P1-T9, reskinned in P2-T2 — the `feature/portal-ui`
+ * prototype's `Login.tsx`/`TwoFactor.tsx` language adapted onto the
+ * live flow): `BrandPanel` split layout, h-12 icon-led fields, the
+ * boxed form-error alert, and the MFA challenge step's corrected
+ * semantics — the challenge is a short-TTL credential (`adr/0006`,
+ * `mfaChallengeExpiresIn` drives the countdown), not a session, so
+ * expiry resets to the credentials step and nothing is ever "resent"
+ * (there is no code to resend).
+ *
+ * The `13` §4/D7 response union drives the two-step page: password →
+ * optional MFA challenge. Error mapping keeps the api's contracts
+ * honest: `INVALID_CREDENTIALS` renders ONE generic message for every
+ * credential failure (unknown user, wrong password, locked, non-active
+ * — the no-enumeration oracle is the contract), `429` surfaces its
+ * `Retry-After` as a submit-lock countdown, and a dead challenge
+ * (`UNAUTHENTICATED` on verify) resets to the credentials step with
+ * the P1-T10 copy — the same path the local TTL countdown takes.
  */
+const SESSION_EXPIRED_MESSAGE = "Session expired — sign in again.";
+
 export function LoginPage() {
+  usePinLight();
   const { status, signIn, verifyMfa } = useAuth();
   const location = useLocation();
   const destination = redirectTarget(location.state);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [challenge, setChallenge] = useState<string | null>(null);
   const [mfaMode, setMfaMode] = useState<"totp" | "recovery">("totp");
   const [mfaCode, setMfaCode] = useState("");
+  const [challengeSecondsLeft, setChallengeSecondsLeft] = useState(0);
 
   const [pending, setPending] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -43,6 +63,37 @@ export function LoginPage() {
     mfa?: string | undefined;
   }>({});
   const [retryIn, setRetryIn] = useState(0);
+
+  /**
+   * Back to the credentials step — the P1-T10 reset: a dead challenge
+   * (api-side `UNAUTHENTICATED`, or the local TTL countdown reaching
+   * zero — the api would reject the next verify anyway) drops every
+   * second-factor input so nothing can be submitted against a corpse.
+   */
+  const resetToCredentials = useCallback((message?: string) => {
+    setChallenge(null);
+    setMfaMode("totp");
+    setMfaCode("");
+    setFieldErrors({});
+    setFormError(message ?? null);
+  }, []);
+
+  // Challenge TTL countdown — `mfaChallengeExpiresIn` from the login
+  // response is the credential's real life. Reaching zero IS an
+  // expired-challenge event, so it takes the same reset the api's
+  // `UNAUTHENTICATED` answer takes (same copy, same step).
+  useEffect(() => {
+    if (challenge === null) return;
+    if (challengeSecondsLeft <= 0) {
+      resetToCredentials(SESSION_EXPIRED_MESSAGE);
+      return;
+    }
+    const timer = setTimeout(
+      () => setChallengeSecondsLeft((seconds) => seconds - 1),
+      1000,
+    );
+    return () => clearTimeout(timer);
+  }, [challenge, challengeSecondsLeft, resetToCredentials]);
 
   // Rate-limit countdown — a `429 RATE_LIMITED` locks the submit for
   // `Retry-After` seconds (envelope details + header both surface it).
@@ -82,9 +133,7 @@ export function LoginPage() {
         // otherwise invalid) — the session isn't just unverified, it
         // can't continue: drop back to the password step so the user
         // signs in fresh instead of re-typing codes against a corpse.
-        setChallenge(null);
-        setMfaCode("");
-        setFormError("Session expired — sign in again.");
+        resetToCredentials(SESSION_EXPIRED_MESSAGE);
         return;
       }
       if (error.is(AUTH_ERROR_CODES.CSRF_FAILED)) {
@@ -124,6 +173,8 @@ export function LoginPage() {
       const result = await signIn(trimmedEmail, password);
       if (result.mfaRequired) {
         setChallenge(result.mfaChallenge);
+        setChallengeSecondsLeft(result.mfaChallengeExpiresIn);
+        setMfaMode("totp");
         setMfaCode("");
         setPassword("");
       }
@@ -177,141 +228,304 @@ export function LoginPage() {
         ? "Signing in…"
         : "Sign in";
 
+  const challengeClock = `${Math.floor(challengeSecondsLeft / 60)}:${String(
+    challengeSecondsLeft % 60,
+  ).padStart(2, "0")}`;
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
-      <Card className="w-full max-w-sm">
-        <CardHeader>
-          <CardTitle className="text-xl">myOfficeHRM</CardTitle>
-          <CardDescription>
-            {challenge === null
-              ? "Sign in to your workspace"
-              : "Two-factor verification"}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+    <main className="grid min-h-screen lg:grid-cols-[minmax(460px,45%)_1fr]">
+      <BrandPanel />
+
+      <section className="flex items-center justify-center bg-background px-6 py-10">
+        <div className="w-full max-w-[400px]">
           {challenge === null ? (
-            <form
-              className="grid gap-4"
-              onSubmit={submitCredentials}
-              noValidate
-            >
-              <Field
-                label="Email"
-                htmlFor="login-email"
-                error={fieldErrors.email}
-                required
-              >
-                <Input
-                  id="login-email"
-                  type="email"
-                  autoComplete="email"
-                  autoFocus
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                  aria-invalid={fieldErrors.email !== undefined}
-                  aria-describedby={
-                    fieldErrors.email === undefined
-                      ? undefined
-                      : "login-email-err"
-                  }
-                />
-              </Field>
-              <Field
-                label="Password"
-                htmlFor="login-password"
-                error={fieldErrors.password}
-                required
-              >
-                <Input
-                  id="login-password"
-                  type="password"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  aria-invalid={fieldErrors.password !== undefined}
-                  aria-describedby={
-                    fieldErrors.password === undefined
-                      ? undefined
-                      : "login-password-err"
-                  }
-                />
-              </Field>
-              {formError !== null && (
-                <p role="alert" className="text-sm text-destructive">
-                  {formError}
+            <>
+              <div>
+                <span className="flex items-center gap-2 text-[11px] font-bold tracking-[0.1em] text-accent">
+                  <i
+                    className="size-1.5 rounded-full bg-accent"
+                    aria-hidden="true"
+                  />
+                  YOUR WORKSPACE
+                </span>
+                <h1 className="mt-3 text-3xl font-semibold tracking-tight">
+                  Welcome back
+                </h1>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  Please enter your details to sign in.
                 </p>
-              )}
-              <Button
-                type="submit"
-                disabled={pending || retryIn > 0}
-                aria-busy={pending}
-                className="w-full"
+              </div>
+
+              <form
+                onSubmit={submitCredentials}
+                className="mt-8 space-y-5"
+                noValidate
               >
-                {submitLabel}
-              </Button>
-            </form>
-          ) : (
-            <form className="grid gap-4" onSubmit={submitMfa} noValidate>
-              <Field
-                label={
-                  mfaMode === "totp" ? "Authenticator code" : "Recovery code"
-                }
-                htmlFor="login-mfa"
-                error={fieldErrors.mfa}
-                description={
-                  mfaMode === "totp"
-                    ? "Enter the 6-digit code from your authenticator app."
-                    : "Enter one of your one-time recovery codes."
-                }
-                required
-              >
-                <Input
-                  id="login-mfa"
-                  type="text"
-                  inputMode={mfaMode === "totp" ? "numeric" : "text"}
-                  autoComplete="one-time-code"
-                  autoFocus
-                  {...(mfaMode === "totp" ? { maxLength: 6 } : {})}
-                  value={mfaCode}
-                  onChange={(event) => setMfaCode(event.target.value)}
-                  aria-invalid={fieldErrors.mfa !== undefined}
-                  aria-describedby={
-                    fieldErrors.mfa === undefined ? undefined : "login-mfa-err"
-                  }
-                />
-              </Field>
-              {formError !== null && (
-                <p role="alert" className="text-sm text-destructive">
-                  {formError}
-                </p>
-              )}
-              <Button
-                type="submit"
-                disabled={pending || retryIn > 0}
-                aria-busy={pending}
-                className="w-full"
-              >
-                {retryIn > 0
-                  ? `Try again in ${retryIn}s`
-                  : pending
-                    ? "Verifying…"
-                    : "Verify"}
-              </Button>
-              <div className="flex items-center justify-between text-sm">
-                <button
-                  type="button"
-                  className="text-muted-foreground underline-offset-4 hover:underline"
-                  onClick={() => {
-                    setChallenge(null);
-                    setMfaCode("");
-                    setFormError(null);
-                  }}
+                <Field
+                  label="Email address"
+                  htmlFor="login-email"
+                  error={fieldErrors.email}
+                  required
                 >
-                  Back to sign in
-                </button>
+                  <span className="relative block">
+                    <UserRound
+                      size={17}
+                      aria-hidden="true"
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                    />
+                    <Input
+                      id="login-email"
+                      type="email"
+                      autoComplete="username"
+                      autoFocus
+                      placeholder="Enter your email"
+                      value={email}
+                      onChange={(event) => setEmail(event.target.value)}
+                      className="h-12 pl-10"
+                      aria-invalid={fieldErrors.email !== undefined}
+                      aria-describedby={
+                        fieldErrors.email === undefined
+                          ? undefined
+                          : "login-email-err"
+                      }
+                    />
+                  </span>
+                </Field>
+
+                <Field
+                  label="Password"
+                  htmlFor="login-password"
+                  error={fieldErrors.password}
+                  required
+                >
+                  <span className="relative block">
+                    <LockKeyhole
+                      size={17}
+                      aria-hidden="true"
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                    />
+                    <Input
+                      id="login-password"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="current-password"
+                      placeholder="Enter your password"
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      className="h-12 pl-10 pr-11"
+                      aria-invalid={fieldErrors.password !== undefined}
+                      aria-describedby={
+                        fieldErrors.password === undefined
+                          ? undefined
+                          : "login-password-err"
+                      }
+                    />
+                    <button
+                      type="button"
+                      aria-label={
+                        showPassword ? "Hide password" : "Show password"
+                      }
+                      aria-pressed={showPassword}
+                      onClick={() => setShowPassword((show) => !show)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      {showPassword ? (
+                        <EyeOff size={17} aria-hidden="true" />
+                      ) : (
+                        <Eye size={17} aria-hidden="true" />
+                      )}
+                    </button>
+                  </span>
+                </Field>
+
+                <div className="flex justify-end">
+                  <Link
+                    to="/forgot-password"
+                    className="text-sm font-medium text-accent hover:underline"
+                  >
+                    Forgot password?
+                  </Link>
+                </div>
+
+                {formError !== null && (
+                  <div
+                    role="alert"
+                    className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
+                  >
+                    <X size={15} className="shrink-0" aria-hidden="true" />
+                    {formError}
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  disabled={pending || retryIn > 0}
+                  aria-busy={pending}
+                  className="h-12 w-full gap-3 bg-accent-70 font-bold hover:bg-accent-90"
+                >
+                  {pending ? (
+                    <span
+                      className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  {submitLabel}
+                  {!pending && retryIn <= 0 ? (
+                    <ArrowRight size={17} aria-hidden="true" />
+                  ) : null}
+                </Button>
+              </form>
+            </>
+          ) : (
+            <div>
+              <button
+                type="button"
+                onClick={() => resetToCredentials()}
+                className="mb-6 inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ArrowLeft size={14} aria-hidden="true" /> Use a different
+                account
+              </button>
+              <span className="flex items-center gap-2 text-[11px] font-bold tracking-[0.1em] text-accent">
+                <i
+                  className="size-1.5 rounded-full bg-accent"
+                  aria-hidden="true"
+                />
+                SECURE SIGN-IN
+              </span>
+              <h1 className="mt-3 text-3xl font-semibold tracking-tight">
+                Two-factor verification
+              </h1>
+              <p className="mt-2 text-sm text-muted-foreground">
+                {mfaMode === "totp" ? (
+                  <>
+                    Enter the 6-digit code from your authenticator app for{" "}
+                    <b className="font-medium text-foreground">{email}</b>.
+                  </>
+                ) : (
+                  <>
+                    Enter one of your one-time recovery codes for{" "}
+                    <b className="font-medium text-foreground">{email}</b>.
+                  </>
+                )}
+              </p>
+
+              <form onSubmit={submitMfa} className="mt-8 space-y-5" noValidate>
+                <Field
+                  label={
+                    mfaMode === "totp" ? "Verification code" : "Recovery code"
+                  }
+                  htmlFor="login-mfa"
+                  error={fieldErrors.mfa}
+                  description={
+                    mfaMode === "recovery"
+                      ? "One of the recovery codes saved when two-factor was set up."
+                      : undefined
+                  }
+                  required
+                >
+                  <span className="relative block">
+                    {mfaMode === "totp" ? (
+                      <ShieldCheck
+                        size={17}
+                        aria-hidden="true"
+                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                      />
+                    ) : (
+                      <KeyRound
+                        size={17}
+                        aria-hidden="true"
+                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                      />
+                    )}
+                    <Input
+                      id="login-mfa"
+                      type="text"
+                      autoFocus
+                      inputMode={mfaMode === "totp" ? "numeric" : "text"}
+                      autoComplete="one-time-code"
+                      {...(mfaMode === "totp" ? { maxLength: 6 } : {})}
+                      required
+                      placeholder={
+                        mfaMode === "totp" ? "••••••" : "Recovery code"
+                      }
+                      value={mfaCode}
+                      onChange={(event) =>
+                        setMfaCode(
+                          mfaMode === "totp"
+                            ? event.target.value.replace(/\D/g, "")
+                            : event.target.value,
+                        )
+                      }
+                      className={
+                        mfaMode === "totp"
+                          ? "h-14 pl-10 font-mono text-xl tracking-[0.5em]"
+                          : "h-12 pl-10 font-mono tracking-[0.2em]"
+                      }
+                      aria-invalid={fieldErrors.mfa !== undefined}
+                      aria-describedby={
+                        [
+                          mfaMode === "recovery" ? "login-mfa-desc" : undefined,
+                          fieldErrors.mfa !== undefined
+                            ? "login-mfa-err"
+                            : undefined,
+                        ]
+                          .filter(Boolean)
+                          .join(" ") || undefined
+                      }
+                    />
+                  </span>
+                </Field>
+
+                {formError !== null && (
+                  <div
+                    role="alert"
+                    className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
+                  >
+                    <X size={15} className="shrink-0" aria-hidden="true" />
+                    {formError}
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  disabled={
+                    pending ||
+                    retryIn > 0 ||
+                    mfaCode.trim() === "" ||
+                    (mfaMode === "totp" && mfaCode.length !== 6)
+                  }
+                  aria-busy={pending}
+                  className="h-12 w-full gap-3 bg-accent-70 font-bold hover:bg-accent-90"
+                >
+                  {pending ? (
+                    <>
+                      <span
+                        className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+                        aria-hidden="true"
+                      />
+                      Verifying…
+                    </>
+                  ) : retryIn > 0 ? (
+                    `Try again in ${retryIn}s`
+                  ) : (
+                    <>
+                      Verify <ArrowRight size={17} aria-hidden="true" />
+                    </>
+                  )}
+                </Button>
+
+                <p className="text-center text-sm text-muted-foreground">
+                  This sign-in expires in{" "}
+                  <b className="font-medium tabular-nums text-foreground">
+                    {challengeClock}
+                  </b>
+                </p>
+              </form>
+
+              <div className="mt-5 text-center">
                 <button
                   type="button"
-                  className="text-muted-foreground underline-offset-4 hover:underline"
+                  className="text-sm font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
                   onClick={() => {
                     setMfaMode((mode) =>
                       mode === "totp" ? "recovery" : "totp",
@@ -328,11 +542,15 @@ export function LoginPage() {
                     : "Use an authenticator code"}
                 </button>
               </div>
-            </form>
+            </div>
           )}
-        </CardContent>
-      </Card>
-    </div>
+
+          <div className="mt-10 flex items-center justify-between text-[11px] text-muted-foreground">
+            <span>© {new Date().getFullYear()} myOfficeHRM</span>
+          </div>
+        </div>
+      </section>
+    </main>
   );
 }
 
