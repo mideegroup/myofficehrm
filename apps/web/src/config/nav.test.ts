@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type AppNavGroup,
   appNavGroups,
   type NavSession,
   navItemVisible,
@@ -96,5 +97,30 @@ describe("pageTitleFor", () => {
     // gated-out member is equally title-less once it ships).
     expect(pageTitleFor("/employees", member)).toBe("Dashboard");
     expect(pageTitleFor("/employees", admin)).toBe("Dashboard");
+  });
+
+  it("withholds a gated route's title from a session lacking the gate", () => {
+    // The seeded nav has no routed+permissioned item yet (the Employee
+    // route ships in P2-T6), so this injects a nav where `/employees`
+    // is routed and `employee:read`-gated: admin reaches it and the
+    // `pageTitles` override fires; member cannot and gets the fallback.
+    // Fails if `pageTitleFor` ever stops filtering by session.
+    const icon = appNavGroups[0]!.items[0]!.icon;
+    const nav: AppNavGroup[] = [
+      {
+        title: "PEOPLE",
+        items: [
+          { label: "Dashboard", icon, to: "/" },
+          {
+            label: "Employee",
+            icon,
+            to: "/employees",
+            permission: "employee:read",
+          },
+        ],
+      },
+    ];
+    expect(pageTitleFor("/employees", member, nav)).toBe("Dashboard");
+    expect(pageTitleFor("/employees", admin, nav)).toBe("Employee Directory");
   });
 });

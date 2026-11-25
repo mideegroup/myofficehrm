@@ -184,18 +184,22 @@ export function navItemVisible(item: AppNavItem, session: NavSession): boolean {
   return true;
 }
 
+function filterGroups(nav: AppNavGroup[], session: NavSession): AppNavGroup[] {
+  return nav
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => navItemVisible(item, session)),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
 /**
  * The session-filtered nav — gated items are absent (never styled
  * away) and a group with no surviving items drops with it, so an
  * empty section heading never renders.
  */
 export function visibleNavGroups(session: NavSession): AppNavGroup[] {
-  return appNavGroups
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => navItemVisible(item, session)),
-    }))
-    .filter((group) => group.items.length > 0);
+  return filterGroups(appNavGroups, session);
 }
 
 /**
@@ -213,8 +217,12 @@ export const pageTitles: Record<string, string> = {
  *  surface). `pageTitles` overrides apply once the route proves
  *  reachable in the session's groups; unlisted paths fall back to the
  *  app root title. */
-export function pageTitleFor(pathname: string, session: NavSession): string {
-  for (const group of visibleNavGroups(session)) {
+export function pageTitleFor(
+  pathname: string,
+  session: NavSession,
+  nav: AppNavGroup[] = appNavGroups,
+): string {
+  for (const group of filterGroups(nav, session)) {
     for (const item of group.items) {
       if (item.to === pathname) return pageTitles[pathname] ?? item.label;
       for (const child of item.children ?? []) {
