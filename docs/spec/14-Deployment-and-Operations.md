@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 class: normative
 owner: product owner
 depends-on: 00 (F3, F6–F8, F13, D4, D8, D19), 03 (catalog schema, §11 RLS/migration rules),
             adr/0007 (placement + isolation tiers), 12 (procurement assets)
-last-updated: 2026-11-24
+last-updated: 2026-11-25
 -->
 
 Deployment topology and the operations layer for all three modes. One
@@ -65,17 +65,30 @@ the **flow**:
 
 - `ProvisioningJob` steps (`03` §2): `insertTenant → seed → registerStub →
   entitlement → welcome → activate` — resumable, retried, failure-stated.
-  The insert + seed are one transaction; the external side effects
-  (welcome mail, stub sync, entitlement fan-in) are not — the job table is
-  their transaction.
+  Shipped commit boundaries (P1-T5): tenant birth commits on
+  `PLATFORM_EXECUTOR` — gate recount + `INSERT tenants` inside one
+  transaction under `pg_advisory_xact_lock`. `seed` is a SEPARATE
+  resumable step: it crosses to the business schema through
+  `TenantSeedRepository`'s `withTenant()` — the only legal
+  catalog→business crossing — per `03` §11's rule that transactions
+  stay inside one executor and cross-domain writes orchestrate with
+  reconciliation, never 2PC. The external side effects (welcome mail,
+  stub sync, entitlement fan-in) are not transactional either — the
+  job table is their transaction.
 - **Self-hosted**: the setup wizard *is* the provisioning flow — first org =
   tenant #1, a single-tenant deployment with a fixed tenant identifier
   (`adr/0007`). Adding orgs later uses the same path via admin UI.
+  The wizard/admin-UI surfaces are the spec target; the shipped entry
+  points today are the headless CLI (`node dist/provision.js`) and the
+  `/setup/*` API — same ledger, same step order, same resume semantics.
 - **SaaS**: subdomain claim → provision → activate. Abandoned-signup cleanup
   policy (unactivated tenants expire).
 - **IdentityStub sync**: provisioning writes the stub for the initial admin;
   invite flows write stubs per new user; deletion removes them. Reconciliation
   job rebuilds the index — the stub is derived, never authoritative (`00` F7).
+  (Invite-stub writes and the reconciliation job are the spec target;
+  shipped today is the `registerStub` step writing the seeded admin's
+  stub — `apps/api` invite-accept does not write stubs yet.)
 - **Deletion**: `active → suspended → deleting → (export offered) → gone`.
   Suspension blocks auth but preserves data — **never delete on suspend.**
   Deletion removes the tenant's scoped business rows (after export window)
@@ -158,13 +171,21 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
 - **Health**: app + database connectivity; alerting on provisioning
   failures, failed migration applies, metering-pipeline lag, backup
   failures, restore-drill failures.
-- **Nightly `pg_policies` audit** (`adr/0007` condition 5): scheduled job
-  diffs live `pg_policies`/`pg_class.relrowsecurity`/
-  `relforcerowsecurity` state against expected policy coverage —
-  catches drift, manual grants, and policy drops between CI runs.
-  Implemented as `pnpm -F @myofficehrm/db-business migrate drift` on the
-  nightly `.github/workflows/drift-audit.yml` schedule — a red run IS
-  the alert; runbook: `docs/architecture/drift-audit.md` (P1-T11).
+- **`pg_policies` drift audit** (`adr/0007` condition 5): the shipped
+  scope is the **scheduled CI fixture audit** —
+  `.github/workflows/drift-audit.yml` runs `pnpm -F
+  @myofficehrm/db-business migrate drift` nightly against a fresh
+  per-run Postgres service container, diffing `pg_policies`/
+  `pg_class.relrowsecurity`/`relforcerowsecurity`/grants posture against
+  the `policy-coverage.json` baseline — a red run IS the alert;
+  runbook: `docs/architecture/drift-audit.md` (P1-T11). The fixture
+  proves the audit mechanism and guards the reviewed baseline between
+  builds; it is NOT live-deployment telemetry — a fresh container
+  cannot observe a manual grant or policy drop on an installed
+  deployment. **Recorded pre-production gate:** scheduled `migrate
+  drift` against each live deployment's database, with a surfaced
+  alert path, MUST exist before Phase 7 / the first install — that is
+  cond 5's operational intent (recorded from the Phase-1 review, R2).
 - **`PlatformAuditLog`** (`03` §2) covers all operator actions — provisioning,
   entitlement changes, suspensions, support access.
 - **Support/break-glass access** (F7 consequence): platform staff have no

@@ -19,6 +19,8 @@ import type pg from "pg";
 export interface TablePosture {
   schema: "catalog" | "business";
   table: string;
+  /** 'r' ordinary table; 'p' partitioned parent (policies its children inherit). */
+  relkind: string;
   /** Table owner role — bootstrap owns everything as app_migration. */
   owner: string;
   rls: boolean;
@@ -61,27 +63,58 @@ export interface Posture {
   grants: GrantPosture[];
 }
 
+/**
+ * The canonical tenant-isolation predicate — exactly the form
+ * `pg_get_expr` deparses from the shipped migrations' policies
+ * (PostgreSQL 18): the migrations write
+ *   tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid
+ * (the SARGABLE form — the GUC is cast, never the column, so the
+ * `(tenant_id, …)` index leading stays intact) and the deparsed literal
+ * uppercases NULLIF + adds explicit `::text` casts.
+ *
+ * The check is EQUALITY of the deparsed expression, never identifier
+ * presence (adr/0007 cond 1): `tenant_id = '…'::uuid`, a missing
+ * `nullif(…, '')` fail-closed guard, or a wrong equality still names
+ * `tenant_id` + `app.current_tenant_id` — and must FAIL.
+ */
+export const CANONICAL_TENANT_PREDICATE =
+  "(tenant_id = (NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text))::uuid)";
+
+/**
+ * Whitespace-insensitive equality against CANONICAL_TENANT_PREDICATE —
+ * `pg_get_expr` output is whitespace-stable, but normalizing keeps the
+ * compare honest if a Postgres version ever pads differently. Shared by
+ * the coverage gate and the drift audit so both assert one canonical
+ * form.
+ */
+export function matchesTenantPredicate(expr: string): boolean {
+  return (
+    expr.replace(/\s+/g, "") === CANONICAL_TENANT_PREDICATE.replace(/\s+/g, "")
+  );
+}
+
 export async function inspectPosture(client: pg.Client): Promise<Posture> {
   // Sequential — a pg.Client serializes concurrent submits internally
   // (pg@8 deprecation); these are four cheap catalog reads.
   const tables = await client.query<{
     schema: "catalog" | "business";
     table: string;
+    relkind: string;
     owner: string;
     rls: boolean;
     force: boolean;
   }>(
     `SELECT n.nspname AS schema, c.relname AS table,
-            pg_get_userbyid(c.relowner) AS owner,
+            c.relkind, pg_get_userbyid(c.relowner) AS owner,
             c.relrowsecurity AS rls, c.relforcerowsecurity AS force
        FROM pg_class c
        JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname IN ('catalog', 'business') AND c.relkind = 'r'
+      WHERE n.nspname IN ('catalog', 'business') AND c.relkind IN ('r', 'p')
       ORDER BY n.nspname, c.relname`,
   );
   // Policy structure, not just expression text: command char,
-  // PUBLIC binding, permissive, and both expressions — a substring
-  // match alone is not posture.
+  // PUBLIC binding, permissive, and both deparsed expressions — the
+  // consumers compare each against CANONICAL_TENANT_PREDICATE.
   const policies = await client.query<{
     schema: string;
     table: string;
@@ -116,7 +149,9 @@ export async function inspectPosture(client: pg.Client): Promise<Posture> {
   // aclexplode skips NULL relacls (owner-default); grantee <> relowner
   // keeps only grants TO others — the manual-grant drift surface.
   // Grantee oid 0 is PUBLIC — not a pg_roles row, so the LEFT JOIN
-  // + coalesce names it.
+  // + coalesce names it. relkind 'p' included: a partitioned parent is
+  // itself grantable, and the gate must see it rather than silently
+  // skip the relation its children inherit policies from.
   const grants = await client.query<{
     schema: string;
     table: string;
@@ -131,7 +166,7 @@ export async function inspectPosture(client: pg.Client): Promise<Posture> {
        JOIN pg_namespace n ON n.oid = c.relnamespace
        CROSS JOIN LATERAL aclexplode(c.relacl) a
        LEFT JOIN pg_roles g ON g.oid = a.grantee
-      WHERE n.nspname IN ('catalog', 'business') AND c.relkind = 'r'
+      WHERE n.nspname IN ('catalog', 'business') AND c.relkind IN ('r', 'p')
         AND a.grantee <> c.relowner
       ORDER BY n.nspname, c.relname, grantee, privilege`,
   );

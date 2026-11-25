@@ -6,6 +6,7 @@ import { coverage } from "./coverage.js";
 import { drift } from "./drift.js";
 import { isolation } from "./isolation.js";
 import { compat } from "./compat.js";
+import { inspectPosture } from "./posture.js";
 
 /**
  * DB-gated integration checks — these run the productized assertions
@@ -57,6 +58,92 @@ describe("schema-policy coverage (adr/0007 cond 4)", () => {
         await client.end().catch(() => {});
       }
       const after = await coverage();
+      expect(after.ok).toBe(true);
+    },
+  );
+
+  envIt(
+    "a policy naming tenant_id + the GUC but with a wrong predicate FAILS the check — the gate compares the canonical predicate, not identifiers",
+    async () => {
+      const client = await connect(config.migrationUrl);
+      try {
+        // Both expressions name tenant_id + app.current_tenant_id, but
+        // the equality is literal/lax — the failure class identifier
+        // substring-matching could not see (Phase-1 review S2).
+        await client.query(
+          `CREATE TABLE business.bad_predicate_demo (
+           tenant_id uuid NOT NULL, id uuid NOT NULL,
+           PRIMARY KEY (tenant_id, id)
+         )`,
+        );
+        await client.query(
+          `ALTER TABLE business.bad_predicate_demo ENABLE ROW LEVEL SECURITY`,
+        );
+        await client.query(
+          `ALTER TABLE business.bad_predicate_demo FORCE ROW LEVEL SECURITY`,
+        );
+        await client.query(
+          `CREATE POLICY bad_predicate_demo_tenant_isolation ON business.bad_predicate_demo
+             FOR ALL TO PUBLIC
+             USING     (tenant_id = '00000000-0000-0000-0000-000000000000'::uuid
+                        OR current_setting('app.current_tenant_id', true) IS NOT NULL)
+             WITH CHECK (tenant_id = '00000000-0000-0000-0000-000000000000'::uuid
+                        OR current_setting('app.current_tenant_id', true) IS NOT NULL)`,
+        );
+        const r = await coverage();
+        expect(r.ok).toBe(false);
+        expect(r.failures.join("\n")).toMatch(
+          /bad_predicate_demo: rls=true force=true tenant-policy=missing/,
+        );
+      } finally {
+        await client
+          .query("DROP TABLE IF EXISTS business.bad_predicate_demo")
+          .catch(() => {});
+        await client.end().catch(() => {});
+      }
+      const after = await coverage();
+      expect(after.ok).toBe(true);
+    },
+  );
+
+  envIt(
+    "a partitioned parent (relkind 'p') enters the inventory — children inherit its policies, so the gate must see it",
+    async () => {
+      const client = await connect(config.migrationUrl);
+      try {
+        await client.query(
+          `CREATE TABLE business.part_parent_demo (
+           tenant_id uuid NOT NULL, id uuid NOT NULL,
+           PRIMARY KEY (tenant_id, id)
+         ) PARTITION BY RANGE (id)`,
+        );
+        const posture = await inspectPosture(client);
+        expect(
+          posture.tables.some(
+            (t) =>
+              t.schema === "business" &&
+              t.table === "part_parent_demo" &&
+              t.relkind === "p",
+          ),
+        ).toBe(true);
+        // …and it is audited like any tenant-scoped business table —
+        // posture absent → named drift, never silently skipped.
+        const r = await drift();
+        expect(r.drifts).toContainEqual(
+          expect.objectContaining({
+            kind: "policy-missing",
+            object: "business.part_parent_demo",
+          }),
+        );
+        const c = await coverage();
+        expect(c.failures.join("\n")).toMatch(/part_parent_demo/);
+      } finally {
+        await client
+          .query("DROP TABLE IF EXISTS business.part_parent_demo")
+          .catch(() => {});
+        await client.end().catch(() => {});
+      }
+      const after = await drift();
       expect(after.ok).toBe(true);
     },
   );
@@ -144,6 +231,50 @@ describe("posture drift audit (adr/0007 cond 5, spec 14 §6)", () => {
           .catch(() => {});
         await client
           .query("REVOKE SELECT ON catalog.schema_migrations FROM app_runtime")
+          .catch(() => {});
+        await client.end().catch(() => {});
+      }
+      const after = await drift();
+      expect(after.ok).toBe(true);
+    },
+  );
+
+  envIt(
+    "a wrong-but-identifier-complete predicate is policy-shape drift — the audit checks the predicate, not the identifiers",
+    async () => {
+      const client = await connect(config.migrationUrl);
+      try {
+        await client.query(
+          `CREATE TABLE business.bad_predicate_drift (
+           tenant_id uuid NOT NULL, id uuid NOT NULL,
+           PRIMARY KEY (tenant_id, id)
+         )`,
+        );
+        await client.query(
+          `ALTER TABLE business.bad_predicate_drift ENABLE ROW LEVEL SECURITY`,
+        );
+        await client.query(
+          `ALTER TABLE business.bad_predicate_drift FORCE ROW LEVEL SECURITY`,
+        );
+        await client.query(
+          `CREATE POLICY bad_predicate_drift_tenant_isolation ON business.bad_predicate_drift
+             FOR ALL TO PUBLIC
+             USING     (tenant_id = '00000000-0000-0000-0000-000000000000'::uuid
+                        OR current_setting('app.current_tenant_id', true) IS NOT NULL)
+             WITH CHECK (tenant_id = '00000000-0000-0000-0000-000000000000'::uuid
+                        OR current_setting('app.current_tenant_id', true) IS NOT NULL)`,
+        );
+        const r = await drift();
+        expect(r.ok).toBe(false);
+        expect(r.drifts).toContainEqual(
+          expect.objectContaining({
+            kind: "policy-shape",
+            object: "business.bad_predicate_drift",
+          }),
+        );
+      } finally {
+        await client
+          .query("DROP TABLE IF EXISTS business.bad_predicate_drift")
           .catch(() => {});
         await client.end().catch(() => {});
       }

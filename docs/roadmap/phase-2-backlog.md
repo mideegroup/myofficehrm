@@ -76,6 +76,25 @@ provisional items follow the recorded default or stop and raise per
   lanes green (gate → checks, integration, contract, e2e, security-sbom,
   images). Until then enforcement = local `pre-push` hook + PR convention.
 
+### Phase-1 review carried — `docs/reviews/2026-11-25-phase-1-review.md`
+
+The cloud review of `development` @ `9aa7391` (post-P1-T13 merge) was
+ruled on in full by the owner; P1-T14 landed the report and applied the
+dispositions. Findings → dispositions:
+
+| Finding | Disposition |
+|---------|-------------|
+| B1 — Actions never ran the reviewed commit's gate | **Context, not a defect and no sign-off blocker:** the private-repo free-tier CI minutes were exhausted — a usage-limit pause, not a gate failure (the local gate was green; hosted runs resume on quota reset). Recorded for context; no finding-entry needed. |
+| B2 — the inherited owner gate was open | **Ruled (R3):** D16 recorded `decided`; D8/D13/D14 stay `provisional` with their trigger-deferrals canonized in `00` §6 (mirrored in the pending-owner table above). |
+| B3 — employee-core encryption contract conflict | **Ruled (R1):** `03` §9 `identity` row = scoped permission — `TaxIdentifier.value` is the group's only encrypted column; `dateOfBirth`/`personalEmail`/`Address` are scoped + audited, never column-encrypted; `CompensationRecord` scoped + audited, not encrypted (`03` §5 heading corrected). `07` §4's designated-encrypted list governs; the cond-10 hard order P2-T4→P2-T10 stands. |
+| B4 — nightly workflow audits a fresh fixture | **Ruled (R2):** shipped scope recorded as the scheduled CI fixture audit (`drift-audit.yml` + runbook); live-deployment drift telemetry is a recorded pre-production gate (`14` §6 — Phase 7 / first install, `adr/0007` cond 5). |
+| S1 — suspended fixed tenant kept resolving | **Fixed (P1-T14):** `TenantResolver` re-reads + re-verifies `active` per request — no cache; spec proves suspension stops resolution. |
+| S2 — policy check matched identifiers, not the predicate | **Fixed (P1-T14):** canonical-predicate equality in `posture.ts` consumed by coverage + drift; partitioned parents (`relkind 'p'`) enter the relation/grant inventories. |
+| S3 — TOTP already a sensitive-field consumer | **Carried into P2-T4:** the `adr/0006` interim `totpSecret` ciphertext gets an explicit disposition decision in that card's acceptance (below). |
+| S4 — spec vs shipped commit boundaries | **Fixed (P1-T14):** `14` §2 records tenant-birth on `PLATFORM_EXECUTOR` + the separate `withTenant()` seed step; shipped CLI/API path distinguished from wizard/invite-stub targets. |
+| N1 — protection wording contradicted | **Fixed (P1-T14):** `AGENTS.md` + the inherited-gate paragraphs reconciled to the recorded free-plan exception. |
+| N2 — "both directions" read as a symmetric matrix | **Fixed (P1-T14):** `multi-tenancy.md` §8 names the exact two e2e cases. |
+
 ---
 
 ## Task cards
@@ -238,11 +257,21 @@ cond-12/`14` §5 erasure floor.
   cond-12 erasure primitive).
 - Encrypted fields stay absent from audit payloads/logs — P1-T7
   redaction verified against real ciphertext columns.
+- **TOTP ciphertext disposition — decide in-card (Phase-1 review S3):**
+  `users.totp_secret` ciphertext already exists under `adr/0006`'s
+  interim deployment AES-GCM scheme (P1-T4 — a consciously deferred
+  migration, not free plaintext). Either migrate it — cover legacy
+  reads → re-encryption under `KMSProvider` → interim-key retirement —
+  or record "deployment-key scheme stays for TOTP permanently" as an
+  accepted exception with rationale. `07` §4 names `totpSecret` a
+  designated encrypted field, so silent inheritance is not an option.
 
 **Acceptance:** per-tenant DEK round-trips; A↛B isolation test green;
 rotation + shred documented and tested; no ciphertext/key material in
 logs or audit; the encrypt/decrypt contract is the surface P2-T10
-consumes.
+consumes; the TOTP disposition is decided and covered — migrated under
+`KMSProvider` (legacy read → re-encrypt → interim-key retired) or the
+recorded permanent-deployment-key exception.
 
 **Evidence (on completion):** commit pointer + security-suite run +
 rotation/shred proof.

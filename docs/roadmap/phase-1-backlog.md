@@ -56,19 +56,20 @@ either follows the recorded provisional default or stops and raises per
 
 | ID | Decision | Cards it touches | Blocking? |
 |----|----------|------------------|-----------|
-| D8 | Self-hosted push relay (vendor-operated relay → FCM/APNs) | nearest: P1-T5's `welcome` side effect — a notification send, in-app/email channels only (`14` §7 demo constraint is in-app anyway); push is a mobile-era concern (`16`, Phase 6/7) | no — decide before the first push consumer, not now |
-| D13 | BFF deployment (embedded in core api / separately deployable) | P1-T4 (the `13` §4 token-flow endpoints land inside `bff/`), P1-T9 (where auth surfaces mount) | no hard block — the provisional default (embedded) is what the monolith already assumes; confirm or date a deferral before the first `bff/` endpoint ships |
-| D14 | Eventing (transactional outbox; in-process dispatch now, queue later) | P1-T5 (side-effect dispatch — `OutboxEvent` is not yet migrated; the first consumer adds the expand migration), P1-T7 (audit enrichment per `02` §7) | no hard block — cards follow the provisional default; choosing otherwise is a `00` §9 stop-and-raise |
-| D16 | Docs home (planning folder → product repo `docs/`) | none — P0-T1 already executed the stated migration; the repo IS the docs home | no — a disposition to record (decided), not work to do |
+| D8 | Self-hosted push relay (vendor-operated relay → FCM/APNs) | nearest: P1-T5's `welcome` side effect — a notification send, in-app/email channels only (`14` §7 demo constraint is in-app anyway); push is a mobile-era concern (`16`, Phase 6/7) | no — trigger-deferral canonized in `00` §6 (P1-T14/R3): decide before the first push consumer / Phase-7 mobile |
+| D13 | BFF deployment (embedded in core api / separately deployable) | P1-T4 (the `13` §4 token-flow endpoints land inside `bff/`), P1-T9 (where auth surfaces mount) | no hard block — trigger-deferral canonized in `00` §6 (P1-T14/R3): confirm the embedded default before the first `bff/` endpoint ships (= P2-T11) |
+| D14 | Eventing (transactional outbox; in-process dispatch now, queue later) | P1-T5 (side-effect dispatch — `OutboxEvent` is not yet migrated; the first consumer adds the expand migration), P1-T7 (audit enrichment per `02` §7) | no hard block — trigger-deferral canonized in `00` §6 (P1-T14/R3): first real consumer = P2-T6 lifecycle events; choosing otherwise is a `00` §9 stop-and-raise |
+| D16 | Docs home (planning folder → product repo `docs/`) | none — P0-T1 already executed the stated migration; the repo IS the docs home | no — recorded decided in `00` §6 (P1-T14/R3) |
 
 ### Verification carried (owner action)
 
 - **Merge gating** (`08` §8 — "branch protection requires every lane
-  green"): the Phase-0 review could not verify `development` branch
-  protection — GitHub returned 403 for the branch-rules endpoint
-  (plan/visibility). Owner confirms the protection rules require all CI
-  lanes green; until verified, "CI green" is the enforced-but-unverified
-  merge gate. Tracked under P1-T11.
+  green"): verified ABSENT in P1-T11 — the free private plan cannot
+  enforce server-side branch protection (`protected:false`, protection
+  endpoint 404, rulesets → plan-upgrade 403). Recorded exception:
+  enforcement = the local `pre-push` hook + PR convention; when the
+  plan upgrades or the repo goes public, `development` protection must
+  require all six lanes green.
 
 ---
 
@@ -1536,6 +1537,93 @@ encrypted field groups it requires).
 
 ---
 
+### P1-T14 — Phase-1 review disposition (report + owner rulings + confirmed defects)
+
+**Objective:** land the Phase-1 cloud review
+(`docs/reviews/2026-11-25-phase-1-review.md` — `development` @
+`9aa7391`, same pattern as `reviews/2026-11-23-phase-0-review.md`),
+apply the owner's rulings verbatim, fix the two confirmed code defects,
+and reconcile every doc drift it named.
+
+**Context:** the report blocked Phase-1 sign-off on four items — B1
+(hosted CI never ran), B2 (the inherited owner gate), B3 (the
+employee-core encryption contract), B4 (the drift audit's scope) —
+plus should-fixes S1 (fixed-tenant suspension cache), S2 (policy-
+predicate verification), S3 (TOTP interim ciphertext), S4 (provisioning
+commit-boundary wording) and nits N1/N2. Owner dispositions R1–R3 are
+recorded rulings — this card applies them, it does not re-litigate. B1
+is context, not a blocker: the private-repo free-tier CI minutes were
+exhausted — a usage-limit pause, not a gate failure; the local gate was
+green and hosted runs resume on quota reset.
+
+**Requirements:**
+
+- Report copied verbatim to `docs/reviews/2026-11-25-phase-1-review.md`.
+- R3 (`00` §6): D16 → decided (this repo is the docs home); D8/D13/D14
+  stay provisional with trigger-deferrals canonized inline (push:
+  before first consumer / Phase-7 mobile; BFF: confirm embedded before
+  the first `bff/` endpoint = P2-T11; outbox: first real consumer =
+  P2-T6 lifecycle events).
+- R1 (`03` §5/§9): `identity` row — scoped permission,
+  `TaxIdentifier.value` the group's only encrypted column;
+  `CompensationRecord` heading drops "+ encrypted"; `07` §4's
+  designated-encrypted list verified unchanged (it already matched);
+  `employee-core` §2.3/§7.2 cites retargeted to the corrected canon.
+- R2 (`14` §6): shipped scope recorded — scheduled CI fixture audit;
+  live-deployment drift telemetry named a recorded pre-production gate
+  (Phase 7 / first install, `adr/0007` cond 5).
+- S4 (`14` §2): commit boundaries corrected — tenant birth on
+  `PLATFORM_EXECUTOR`, `seed` a separate `withTenant()` step via
+  `TenantSeedRepository`; shipped CLI/API distinguished from the
+  wizard/invite-stub spec targets.
+- S1 (`tenant-resolver.ts`): fixed path re-reads + re-verifies `active`
+  per request — no cache (the simplest correct form, recorded in code);
+  spec proves suspension stops resolution on the next request.
+- S2 (`posture.ts` + `coverage.ts` + `drift.ts`): canonical-predicate
+  equality (`matchesTenantPredicate` vs the deparsed PG18 form)
+  replaces identifier-grep; `relkind 'p'` partitioned parents enter the
+  relation + grant inventories; tests prove a wrong-predicate policy
+  fails and a partitioned parent is seen.
+- S3 (`phase-2-backlog` P2-T4): TOTP ciphertext disposition added to
+  acceptance — migrate under `KMSProvider` or record the accepted
+  permanent-deployment-key exception, decided in-card.
+- N1: `AGENTS.md` + the inherited-gate paragraph reconciled to the
+  recorded free-plan exception. N2: `multi-tenancy.md` §8 names the
+  exact two e2e cases. `phase-2-backlog` gains the "Phase-1 review
+  carried" findings→dispositions map.
+- Spec header bumps on every normative edit (`00`, `03`, `14`,
+  `employee-core`, `multi-tenancy`).
+
+**Acceptance:** every finding maps to landed / ruled / context-noted;
+`03` carries no "restricted + encrypted" tag inconsistent with the §9
+canon; resolver + migrate suites assert the new behavior and pass;
+spec cites verified; diff confined to the listed files.
+
+**Evidence (2026-11-25 — reviewed on
+`feature/p1-review-disposition`, passed with no blockers; commit
+pointer lands at merge):**
+report landed verbatim; `00` → v0.5.5 (D16 decided, D8/D13/D14
+trigger-deferrals inline); `03` → v1.1 (§9 identity row + §5 heading);
+`14` → v0.5 (§2 commit boundaries, §6 fixture-audit scope +
+pre-production gate); `employee-core` → v0.2 (§2.3/§7.2 retargeted);
+`TenantResolver` fixed path re-verified per request + spec asserting
+`suspended → TENANT_UNRESOLVED` next call; `posture.ts` gains
+`CANONICAL_TENANT_PREDICATE` + `matchesTenantPredicate` (whitespace-
+insensitive equality on the PG18 deparsed form) consumed by coverage +
+drift, `relkind 'p'` added to relation/grant inventories;
+`posture.test.ts` unit suite + three DB-gated checks (bad predicate
+fails coverage AND flags `policy-shape` drift; partitioned parent in
+inventory + named drift); `multi-tenancy.md` → v0.4 (§2 per-request
+verify, §8 two named cases); `phase-2-backlog` gains the findings map +
+the P2-T4 TOTP disposition point; inherited-gate + `AGENTS.md`
+protection wording reconciled to the recorded exception.
+
+**Non-goals:** new module specs or cards beyond this bookkeeping;
+`adr/0007` amendments; live drift telemetry (recorded-deferred); DEK
+implementation (P2-T4); commits/pushes.
+
+---
+
 ## Phase-1 gate — exit criteria ("Phase 1 done")
 
 Phase 1 exits when ALL of the following hold (spec `09` §3 acceptance +
@@ -1569,9 +1657,10 @@ Phase 1 exits when ALL of the following hold (spec `09` §3 acceptance +
   erasure/jobs owners named with acceptance phases (P1-T11).
 - **Explainers + spec ahead** — `multi-tenancy.md` written (P1-T12);
   `employee-core.md` normative (P1-T13).
-- **Decision-log state current** — D8/D13/D14/D16 dispositions recorded
-  (decided or dated deferral — never silently invented); merge-gating
-  verified (inherited gate).
+- **Decision-log state current** — DONE (P1-T14/R3): D16 recorded
+  decided; D8/D13/D14 stay provisional with trigger-deferrals canonized
+  in `00` §6; merge-gating verified ABSENT — recorded exception
+  (P1-T11).
 
 ## Phase-2 lookahead (not Phase 1 — listed so sequencing is visible)
 

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
@@ -178,8 +178,8 @@ fields + field-group tags stand):
   DEK provider MUST land before the first write path for these columns
   ships — bank accounts and tax identifiers are the recorded first
   consumers (`phase-1-backlog` P1-T11). `compensation` is scoped +
-  audited but not column-encrypted (`03` §9 table) — it gates on
-  permissions only.
+  audited but not column-encrypted (`03` §5 heading + §9 table) — it
+  gates on permissions only.
 - Writes to all three tables are audited with redacted payloads
   (`03` §8, `07` §4/§7) and carry `actorId` (`03` §10).
 
@@ -493,8 +493,8 @@ named deliverable.
   `address.state`, `address.postalCode`, `address.country`: a mapped
   identity column while the import actor lacks `identity:write`
   rejects at `validating`. These carry scoped permissions, not column
-  encryption (`07` §4's designated-encrypted list covers
-  `BankAccount`/`TaxIdentifier`, not the group's Employee fields).
+  encryption (`03` §9 + `07` §4 — `TaxIdentifier.value` is the group's
+  only encrypted column).
 - **The §2.3 sensitive records are NOT importable in V1** — no
   compensation/bank/tax columns; a mapped column resolving to one
   rejects at `validating`. The encrypted write path stays

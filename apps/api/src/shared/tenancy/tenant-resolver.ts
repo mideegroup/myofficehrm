@@ -69,8 +69,14 @@ function parseHostMap(raw: string | undefined): Record<string, string> {
  *
  * Sources in precedence order, matching the `adr/0007` isolation tiers:
  *   1. `TENANT_FIXED_ID` — self-hosted single-tenant deployment; the
- *      tenant is a deployment constant, resolved + verified once and
- *      cached (re-resolution would read the same row forever).
+ *      tenant is a deployment constant, but the catalog row is re-read
+ *      and re-verified `active` on every request — a suspended tenant
+ *      stops resolving immediately (spec 14 §2 suspension-blocks-auth;
+ *      spec 07 §3 stale-cache coverage). Deliberately NOT cached: a
+ *      memoized context would serve a suspended tenant forever, and
+ *      any cache short of re-validating `status` per request keeps the
+ *      same defect. One indexed catalog read per request — trivial at
+ *      self-host scale.
  *   2. `TENANT_HOST_MAP` — configured host → slug map.
  *   3. `TENANT_BASE_DOMAIN` subdomain — SaaS addressing (F13):
  *      `<slug>.<base>` → slug. Parsing is deliberately minimal — no
@@ -87,7 +93,6 @@ export class TenantResolver {
   private readonly fixedTenantId: TenantId | undefined;
   private readonly hostMap: Record<string, string>;
   private readonly baseDomain: string | undefined;
-  private fixedTenant?: TenantContextValue;
 
   constructor(
     @Inject(ConfigService)
@@ -107,11 +112,10 @@ export class TenantResolver {
 
   async resolve(host: string | undefined): Promise<TenantContextValue> {
     if (this.fixedTenantId !== undefined) {
-      this.fixedTenant ??= await this.resolveRecord(
+      return this.resolveRecord(
         () => this.directory.findTenantById(this.fixedTenantId!),
         "fixed",
       );
-      return this.fixedTenant;
     }
 
     if (host !== undefined) {
