@@ -67,7 +67,11 @@ versioning follows SemVer once tagged releases begin.
   3.53:1 — bloom center now `accent-70` (≥5.6:1 everywhere); the
   countdown deadline math is extracted to `mfa-countdown.ts` and
   unit-tested (ceil, at-deadline, suspended-resume — the reset it
-  triggers is the `mfa.spec.ts`-covered shared path).
+  triggers is the `mfa.spec.ts`-covered shared path). Third round:
+  `accent-30`-on-`accent-70` is only 4.35:1 in the pink palette —
+  all small panel text moved to `accent-10` (≥6.71:1 in every
+  palette); `accent-30` survives only at display scale (headline,
+  icons) where the 3:1 threshold applies.
 
 - **P2-T1 — App shell + chrome** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` shell ported onto the real session: `AppSidebar`/

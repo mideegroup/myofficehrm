@@ -316,7 +316,10 @@ reskin; forgot-password + error pages live; no transport diff.
   delivery is a separate seam), `violations` bare-ids (no params to
   name the count). Second round: bloom center `accent-50`→`accent-70`
   (3.53:1 → ≥5.6:1 for the `accent-30` microcopy); countdown math →
-  `mfa-countdown.ts` + unit tests.
+  `mfa-countdown.ts` + unit tests. Third round: pink palette broke
+  `accent-30`-on-`accent-70` (4.35:1) — small panel text →
+  `accent-10` (≥6.71:1 all palettes); `accent-30` kept at display
+  scale (large-text/non-text 3:1 thresholds).
 
 **Non-goals:** auth flow logic; `adr/0006` mechanics; signup/registration
 (provisioning-side surface).

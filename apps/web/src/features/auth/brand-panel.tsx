@@ -31,7 +31,7 @@ export function BrandPanel() {
       />
       <div className="relative flex items-center justify-between">
         <LogoWordmark inverse />
-        <span className="text-[10px] font-bold tracking-[0.14em] text-accent-30">
+        <span className="text-[10px] font-bold tracking-[0.14em] text-accent-10">
           PEOPLE OPERATIONS, IN SYNC
         </span>
       </div>
@@ -43,7 +43,7 @@ export function BrandPanel() {
         >
           <span className="text-accent-30">m</span>
           <b className="text-accent-10">O</b>
-          <small className="mt-2.5 block text-center text-[8px] font-bold tracking-[0.16em] text-accent-30">
+          <small className="mt-2.5 block text-center text-[8px] font-bold tracking-[0.16em] text-accent-10">
             YOUR PEOPLE. YOUR PLATFORM.
           </small>
         </div>
@@ -53,11 +53,11 @@ export function BrandPanel() {
           <span className="text-4xl font-medium text-accent-30">
             &amp; payroll
           </span>
-          <span className="ml-2.5 text-sm font-normal text-accent-30">
+          <span className="ml-2.5 text-sm font-normal text-accent-10">
             by MiDee
           </span>
         </h1>
-        <p className="mt-4 max-w-md text-sm leading-relaxed text-accent-30">
+        <p className="mt-4 max-w-md text-sm leading-relaxed text-accent-10">
           Clarity for your people operations. Confidence in every process.
         </p>
 
@@ -111,7 +111,7 @@ export function BrandPanel() {
         </div>
       </div>
 
-      <div className="relative flex justify-between border-t border-accent-50 pt-4 text-[9px] font-bold tracking-[0.14em] text-accent-30">
+      <div className="relative flex justify-between border-t border-accent-50 pt-4 text-[9px] font-bold tracking-[0.14em] text-accent-10">
         <span>SECURE PEOPLE MANAGEMENT</span>
         <span>EST. FOR BETTER WORK</span>
       </div>
