@@ -2,7 +2,7 @@
 
 <!--
 status: explainer
-version: 0.3
+version: 0.4
 owner: product owner
 class: explainer — how the tenancy mechanism works in code (spec 10 §2);
        normative rules live in spec 02 §4 / 03 §11 / adr/0007, cited
@@ -22,7 +22,9 @@ landed: P1-T2 — apps/api/src/shared/{db,tenancy}/,
         P1-T6 — the TenantSetting check path (§4 note);
         P1-T7 — both audit writers ride the split (§11);
         P1-T10 — e2e wire-level isolation evidence (§8);
-        P1-T11 — `""` = unset env normalization (§2)
+        P1-T11 — `""` = unset env normalization (§2);
+        P1-T14 — fixed path re-verifies `active` per request, no cache
+        (§2); the two named e2e deny cases (§8)
 -->
 
 P1-T2 turned the structural boundary rules into the request pipeline:
@@ -60,7 +62,7 @@ type-level and lint-enforced (`adr/0004`).
 
 | Source | Env | Shape | Use |
 |---|---|---|---|
-| fixed | `TENANT_FIXED_ID` | catalog `tenants.id` — resolved + verified once, then cached | self-hosted single-tenant |
+| fixed | `TENANT_FIXED_ID` | catalog `tenants.id` — re-read + `active`-re-verified on every request (deliberately uncached — a memoized context would keep serving a suspended tenant, `14` §2 suspension-blocks-auth; one indexed read is trivial at self-host scale) | self-hosted single-tenant |
 | host-map | `TENANT_HOST_MAP` | JSON `{"host":"slug"}` | deployment-level overrides |
 | subdomain | `TENANT_BASE_DOMAIN` | `<slug>.<base>` → slug (minimal parse) | SaaS addressing (F13) |
 
@@ -196,11 +198,12 @@ queries (package helpers vs shared/ re-exports) is Phase-2 design —
   `e2e-beta` as the fictional `e2e-beta.test` Host header — both
   resolved through the web nginx `proxy_set_header Host $host`
   pass-through into `TENANT_HOST_MAP`. `tests/deny.spec.ts` asserts
-  isolation on the wire in both directions: alpha's Bearer under
-  beta's host → 401 `UNAUTHENTICATED` (the `claims.tid` guard fires
-  before RLS would see the query), and beta's admin credential under
-  alpha's host → 401 `INVALID_CREDENTIALS` (the no-enumeration shape —
-  RLS hides the foreign user row); a role-less member posting to
+  exactly two cross-tenant denial cases on the wire — two
+  opposite-direction checks, not a mirrored symmetric matrix: alpha's
+  Bearer under beta's host → 401 `UNAUTHENTICATED` (the `claims.tid`
+  guard fires before RLS would see the query), and beta's admin
+  credential under alpha's host → 401 `INVALID_CREDENTIALS` (the
+  no-enumeration shape — RLS hides the foreign user row); a role-less member posting to
   `/auth/invite` gets 403 `PERMISSION_DENIED` (`details.required`
   names `user:invite`) while the admin gets 201 — permission-scoped
   denial,

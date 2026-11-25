@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.5.4
+version: 0.5.5
 owner: product owner
-last-updated: 2026-11-24
+last-updated: 2026-11-25
 -->
 
 This is the read-first document — the product's constitution. Everything else in
@@ -166,15 +166,15 @@ must resolve by deadline.
 | D5 | Mobile monetization | decided | bundled in hosted tiers; paid entitlement for self-hosted — same binary all topologies | `12`,`16` |
 | D6 | Pricing model | decided | per-employee everywhere — hosted PEPM; self-hosted annual per-employee on gated entitlements (mobile app first); dedicated = PEPM floor + infra. Numbers deferred to pre-launch | `12` |
 | D7 | Web auth model | decided | httpOnly cookie + CSRF (web); OIDC-shaped token flow (mobile/BFF) | `07`,`13`,`adr/0006` |
-| D8 | Self-hosted push | provisional | vendor-operated push relay (instances register → relay → FCM/APNs) | `16` |
+| D8 | Self-hosted push | provisional | vendor-operated push relay (instances register → relay → FCM/APNs); trigger-deferral recorded (R3, P1-T14): decide before the first push consumer / Phase-7 mobile | `16` |
 | D9 | Repo structure | decided | pnpm + Turborepo monorepo; shared types via generated OpenAPI client | `02` |
 | D10 | Launch jurisdictions | decided | Sri Lanka = statutory pack #1 (free, V1.5): APIT, EPF 8%/12%, ETF 3%, gratuity as F&F input. Australia = pack #2 (first premium, V2): PAYG, Super Guarantee, STP, NES floors — validates the pack interface | `15` |
 | D11 | Design system | decided | Tailwind + Radix (token-native, maps to ThemeToken) | `04` |
 | D12 | Target segment | decided | SMB-land → expand mid-market (GitLab playbook): LK SMBs adopt via OSS self-serve; AU SMBs = paid expansion tier — matches pack #1/#2 split | `12` |
-| D13 | BFF deployment | provisional | embedded in core API by default; separately deployable boundary | `02`,`13` |
-| D14 | Eventing | provisional | transactional outbox; in-process dispatch now, queue later; powers webhooks | `02`,`06` |
+| D13 | BFF deployment | provisional | embedded in core API by default; separately deployable boundary; trigger-deferral recorded (R3, P1-T14): confirm before the first `bff/` endpoint ships (= P2-T11) | `02`,`13` |
+| D14 | Eventing | provisional | transactional outbox; in-process dispatch now, queue later; powers webhooks; trigger-deferral recorded (R3, P1-T14): first real consumer = P2-T6 lifecycle events | `02`,`06` |
 | D15 | Doc governance | decided | status/version/owner headers; MUST/SHOULD language; README index + changelog | `README` |
-| D16 | Docs home | provisional | planning folder now → migrate to product repo `docs/` at creation | `10` |
+| D16 | Docs home | decided | this repo is the docs home — planning folder migrated to `docs/` at creation (done) | `10` |
 | D17 | Premium distribution | decided | premium modules ship as private packages (pluggable per D3) under commercial license terms | `12` |
 | D18 | `Money` serialization | decided | wire: `{ "amountMinor": "<int-string>", "currencyCode": "<ISO-4217>" }` — decimal-string integer minor units, scale-blind + lossless past 2^53 (`13` §5); DB: `amountMinor bigint` + `currencyCode` (`03` §10); one integer-minor-unit model end-to-end — domain `bigint`, column `bigint`, wire string; float/major-decimal wire forms rejected; `packages/contracts` owns `MoneyDto` + helpers, `types` never imports `contracts` | `02`,`03`,`13` |
 | D19 | Web↔api reachability | decided | same-origin `/api/` reverse proxy in every web serving tier — the bundle carries no api URL and calls `/api/*`; `vite dev` proxies to `API_UPSTREAM` (default `http://localhost:3000`), the web image's nginx envsubsts `API_UPSTREAM` (default `http://api:3000`) with `proxy_cookie_path / /api/` re-scoping the auth cookies; `VITE_API_URL` = optional bundle-baked **browser-facing** api base — browser-direct needs api-side CORS + cross-site cookies, deliberately absent (deferred, no consumer). Rejected: build-time bake (URL married to the image; still honored as the escape hatch), runtime `config.js` injection (machinery for a value the proxy already knows), `enableCors` allowlist (widens surface — the absent CORS policy is itself a csrf-guard defence) | `02`,`13`,`14` |

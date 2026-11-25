@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 1.0
+version: 1.1
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
-last-updated: 2026-11-24
+last-updated: 2026-11-25
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -519,7 +519,7 @@ createdAt
 Termination holds the structured record; `LifecycleEvent` still logs the
 transition event — not redundant, different jobs.
 
-### CompensationRecord  (field-group: `compensation` — restricted + encrypted)
+### CompensationRecord  (field-group: `compensation` — restricted)
 ```text
 id
 tenant_id
@@ -889,7 +889,7 @@ Field groups are permission scopes beyond entity-level RBAC (`07`):
 |-------|--------|----------|
 | `compensation` | CompensationRecord, future payroll entities | scoped permission + full audit on read/write |
 | `financial` | BankAccount | scoped permission + column encryption |
-| `identity` | TaxIdentifier, dateOfBirth, personalEmail, Address | scoped permission + column encryption |
+| `identity` | TaxIdentifier, dateOfBirth, personalEmail, Address | scoped permission; column encryption applies to `TaxIdentifier.value` only |
 | `documents` | sensitive EmployeeDocument, FileObject | scoped permission + download audit |
 | `notes` | EmployeeNote | scoped permission |
 

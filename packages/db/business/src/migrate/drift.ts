@@ -3,7 +3,11 @@ import { getTableName } from "drizzle-orm";
 import { config } from "./config.js";
 import { loadCoverageConfig, type CoverageConfig } from "./coverage.js";
 import { connect } from "./db.js";
-import { inspectPosture, type Posture } from "./posture.js";
+import {
+  inspectPosture,
+  matchesTenantPredicate,
+  type Posture,
+} from "./posture.js";
 import * as businessSchema from "../schema.js";
 
 /**
@@ -166,12 +170,9 @@ function driftTable(
         ["USING", canonical.usingExpr],
         ["WITH CHECK", canonical.checkExpr],
       ] as const) {
-        if (
-          !expr.includes("tenant_id") ||
-          !expr.includes("app.current_tenant_id")
-        ) {
+        if (!matchesTenantPredicate(expr)) {
           problems.push(
-            `${label} '${expr}' lacks tenant_id/app.current_tenant_id`,
+            `${label} '${expr}' differs from the canonical tenant predicate`,
           );
         }
       }

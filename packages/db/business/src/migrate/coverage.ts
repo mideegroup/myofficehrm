@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { COVERAGE_CONFIG_PATH, config } from "./config.js";
 import { connect } from "./db.js";
-import { inspectPosture } from "./posture.js";
+import { inspectPosture, matchesTenantPredicate } from "./posture.js";
 
 /**
  * Schema-policy coverage check — adr/0007 condition 4, spec 03 §11.
@@ -10,9 +10,9 @@ import { inspectPosture } from "./posture.js";
  * Business schema: every table is tenant-scoped unless allowlisted →
  * must carry relrowsecurity + relforcerowsecurity + a policy that is
  * FOR ALL, bound to PUBLIC (covers app_runtime AND the FORCE-governed
- * owner), permissive, and references tenant_id + app.current_tenant_id
- * in both USING and WITH CHECK — structure AND expression, not a
- * substring match alone.
+ * owner), permissive, and whose USING + WITH CHECK expressions equal
+ * the canonical tenant predicate (`matchesTenantPredicate` — structure
+ * AND expression equality, never a substring match alone).
  *
  * Catalog schema: enumerated by an explicit known-table list — a new
  * catalog table missing from the list fails the build (platform tables
@@ -117,8 +117,8 @@ export async function coverage(): Promise<CoverageResult> {
     const catalogTables = posture.tables.filter((t) => t.schema === "catalog");
     // Policy structure, not just expression text: FOR ALL command
     // (polcmd '*'), bound to PUBLIC (covers app_runtime AND the
-    // FORCE-governed owner), permissive, and an expression that
-    // references the tenant column + the context GUC.
+    // FORCE-governed owner), permissive, and USING/WITH CHECK
+    // expressions equal to the canonical tenant predicate.
     const polsByTable = new Map<string, typeof posture.policies>();
     for (const p of posture.policies) {
       const key = `${p.schema}.${p.table}`;
@@ -140,10 +140,8 @@ export async function coverage(): Promise<CoverageResult> {
           p.command === "*" &&
           p.public &&
           p.permissive &&
-          p.usingExpr.includes("tenant_id") &&
-          p.usingExpr.includes("app.current_tenant_id") &&
-          p.checkExpr.includes("tenant_id") &&
-          p.checkExpr.includes("app.current_tenant_id"),
+          matchesTenantPredicate(p.usingExpr) &&
+          matchesTenantPredicate(p.checkExpr),
       );
       const pass = t.rls && t.force && tenantPolicy !== undefined;
       console.log(

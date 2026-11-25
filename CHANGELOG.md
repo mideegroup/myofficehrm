@@ -8,6 +8,51 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P1-T14 — Phase-1 review disposition** (2026-11-25) — the cloud
+  review of `development` @ `9aa7391` landed at
+  `docs/reviews/2026-11-25-phase-1-review.md`; every finding maps to a
+  landed fix, an owner ruling, or recorded context. **Rulings
+  applied:** R1 — `03` §9 `identity` row corrected (scoped permission;
+  `TaxIdentifier.value` is the group's only encrypted column —
+  `dateOfBirth`/`personalEmail`/`Address` are scoped + audited, never
+  column-encrypted) and `03` §5 `CompensationRecord` heading drops the
+  stale "+ encrypted" tag (scoped + full audit stands; `07` §4's
+  designated-encrypted list verified unchanged); R2 — `14` §6 records
+  the drift audit's shipped scope as the scheduled CI fixture audit and
+  names live-deployment drift telemetry a pre-production gate (Phase 7
+  / first install, `adr/0007` cond 5); R3 — `00` §6 D16 recorded
+  decided (this repo is the docs home) with D8/D13/D14 trigger-
+  deferrals canonized inline (first-push consumer / Phase-7 mobile;
+  confirm embedded BFF before P2-T11; outbox first consumer = P2-T6).
+  **S4 reconciled** — `14` §2 now records shipped commit boundaries:
+  tenant birth on `PLATFORM_EXECUTOR`, `seed` a separate resumable
+  `withTenant()` step via `TenantSeedRepository`; shipped CLI/API
+  distinguished from wizard/invite-stub targets. **S1 fixed** —
+  `TenantResolver`'s fixed path no longer memoizes: it re-reads +
+  re-verifies `active` per request so a suspended fixed tenant stops
+  resolving (`14` §2/`07` §3); spec asserts `suspended →
+  TENANT_UNRESOLVED` on the next call. **S2 fixed** — `posture.ts`
+  gains `CANONICAL_TENANT_PREDICATE` + `matchesTenantPredicate`
+  (whitespace-insensitive equality against the PG18 `pg_get_expr`
+  deparse of the shipped predicate — `tenant_id = 'literal'` or wrong
+  equality now FAIL even when both identifiers appear), consumed by
+  `coverage` + `drift`; relation/grant inventories include `relkind
+  'p'` partitioned parents (children inherit their policies — the gate
+  sees them). New `posture.test.ts` unit suite + three DB-gated checks
+  (bad predicate fails coverage, flagged `policy-shape` drift;
+  partitioned parent in inventory + named drift). **S3 carried** —
+  P2-T4's acceptance gains the TOTP ciphertext disposition (migrate
+  `adr/0006` interim `totpSecret` under `KMSProvider` or record the
+  permanent-deployment-key exception — decide in-card). **N1/N2
+  reconciled** — `AGENTS.md` + the inherited-gate paragraphs match the
+  recorded free-plan exception (local `pre-push` hook + PR convention;
+  server-side protection needs a plan upgrade); `multi-tenancy.md` §8
+  names the exact two e2e deny cases. `phase-2-backlog` gains the
+  "Phase-1 review carried" findings→dispositions map — B1 context-noted
+  (free-tier CI minutes exhausted: usage-limit pause, not a gate
+  failure; hosted runs resume on quota reset). Header bumps: `00`
+  v0.5.5, `03` v1.1, `14` v0.5, `employee-core` v0.2,
+  `multi-tenancy` v0.4.
 - **P1-T13 — `docs/spec/modules/employee-core.md` authored** (2026-11-25)
   — the Phase-2 gate, closing Phase 1 per the roadmap §3
   spec-one-phase-ahead rule. Normative module spec (v0.1) detailing the

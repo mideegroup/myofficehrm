@@ -79,15 +79,23 @@ describe("TenantResolver — source precedence (spec 02 §4, adr/0004)", () => {
     expect(directory.findTenantBySlug).not.toHaveBeenCalled();
   });
 
-  it("fixed tenant resolves once and caches — later requests do not re-read the catalog row", async () => {
+  it("fixed tenant re-reads + re-verifies the catalog row per request — a suspended tenant stops resolving (spec 14 §2, 07 §3)", async () => {
     const directory = fakeDirectory({
-      findTenantById: vi.fn(async () => TENANT_A),
+      findTenantById: vi
+        .fn()
+        .mockResolvedValueOnce(TENANT_A)
+        .mockResolvedValue({ ...TENANT_A, status: "suspended" }),
     });
     const r = resolver({ TENANT_FIXED_ID: FIXED_ID }, directory);
 
-    await r.resolve("one.example.com");
-    await r.resolve("two.example.com");
-    expect(directory.findTenantById).toHaveBeenCalledTimes(1);
+    const ctx = await r.resolve("one.example.com");
+    expect(ctx.tenantId).toBe(TENANT_A.id);
+    // The status flip lands between requests — the next resolve must
+    // re-check the row, not replay a memoized context.
+    await expect(r.resolve("two.example.com")).rejects.toBeInstanceOf(
+      TenantUnresolvedError,
+    );
+    expect(directory.findTenantById).toHaveBeenCalledTimes(2);
   });
 
   it("TENANT_HOST_MAP maps a configured host to its slug", async () => {
