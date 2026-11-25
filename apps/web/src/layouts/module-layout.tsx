@@ -1,7 +1,8 @@
 import { cn } from "@myofficehrm/ui";
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { NavLink, Outlet, useLocation } from "react-router";
 
 import type { AppNavChild } from "../config/nav";
+import { useGuardedNavigate } from "../hooks/use-guarded-navigate";
 
 /**
  * Module sub-nav rail (P2-T1 port) — a module page renders its sidemenu
@@ -22,7 +23,7 @@ export function ModuleLayout({
   items: AppNavChild[];
 }) {
   const { pathname } = useLocation();
-  const navigate = useNavigate();
+  const guardedNav = useGuardedNavigate();
 
   const sections = items.reduce<{ name: string; items: AppNavChild[] }[]>(
     (acc, item) => {
@@ -77,6 +78,23 @@ export function ModuleLayout({
                   <NavLink
                     key={item.label}
                     to={item.to}
+                    onClick={(e) => {
+                      // Same consult contract as the sidebar — plain
+                      // primary clicks only; modifiers/non-primary
+                      // buttons keep native behaviour.
+                      if (
+                        e.defaultPrevented ||
+                        e.button !== 0 ||
+                        e.metaKey ||
+                        e.ctrlKey ||
+                        e.shiftKey ||
+                        e.altKey
+                      ) {
+                        return;
+                      }
+                      e.preventDefault();
+                      guardedNav(item.to as string);
+                    }}
                     className={({ isActive }) =>
                       cn(
                         "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors",
@@ -107,7 +125,7 @@ export function ModuleLayout({
           <span className="sr-only">{title} section</span>
           <select
             value={pathname}
-            onChange={(e) => navigate(e.target.value)}
+            onChange={(e) => guardedNav(e.target.value)}
             className="h-10 w-full rounded-lg border border-input bg-card px-3 text-sm text-foreground"
           >
             {items.map((item) => (

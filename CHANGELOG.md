@@ -8,6 +8,88 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T3 — Screen-pattern substrate** (2026-11-25) — the
+  `myofficehrm-theme` `feature/portal-ui` shared screen layer ported
+  into `packages/ui` (awaiting review on `feature/p2-screen-patterns`,
+  uncommitted): `StatusPill` + the `statusTints`/`statusTone` registry
+  (`lib/status.ts` — the prototype's `--status-*` ramp does not exist
+  here; tones resolve to the canon roles — `success`/`warning`/`danger`
+  ride the `17` §4 enumerated status-tint fills on the global
+  `--success`/`--warning`/`--destructive` tokens, `info` →
+  `bg-accent-10 text-accent`, `neutral` → `bg-muted
+  text-muted-foreground`), `EmptyState`, `SortableHead` (aria-sort on
+  the `th`), `Pagination` (incl. loading skeleton variant),
+  `TableSkeleton`, `Sheet` (Radix Dialog side panel — the prototype's
+  `animate-drawer-in` keyframe ported as the Tailwind `starting:`
+  variant, no bespoke CSS), `ConfirmDialog`, `UnsavedChangesDialog`,
+  `NotificationList` (mock `DEMO_NOTIFICATIONS` dropped → honest
+  `EmptyState`; the router `Link` footer became a `footer` slot — no
+  router import in the package), `PageIntro`, `Stepper`
+  (`aria-current="step"`), `DatePicker` (Popover + in-package
+  month-grid calendar, Monday-first, en-AU), `FileUpload` (dropzone +
+  file list; oversize rejects through `sonner` — `<Toaster/>` now
+  mounts at the app root), `SettingsCard` (the demo `settingsMeta`
+  registry → controlled `options`/`values`; reset `ConfirmDialog`
+  stays built-in). `lib/tints.ts` `decorativeTints`/`avatarTintCycle`
+  resolve to token classes only — the prototype's raw palette hues
+  are not portable (`17` §2); `chartSwatches` is deliberately NOT
+  ported (inline hex fills — `17` §7 `colourMap` is the canon for
+  non-CSS surfaces). `navigationGuard` splits pure/registry
+  (`apps/web/src/lib/navigation-guard.ts`) vs react-router bindings
+  (`use-guarded-navigate`, `use-unsaved-changes-guard`), consultative
+  per prototype semantics — `useBlocker` would trap the
+  session-death `/login` redirect; consult points wired: ⌘K palette
+  `run()`, sidebar `NavLink`s, the module rail + mobile section
+  select. Real mounts: the header bell → `NotificationList`'s honest
+  empty feed; the dashboard → `PageIntro` header, a session-gated
+  nav-model table driving sort/pager/skeleton/empty branches, `Sheet`
+  hosting `FileUpload`, `SettingsCard` on the one real client
+  preference (`localStorage["mode"]` — the `ModeToggle` mechanism),
+  and the dirty-field guard check. One story set per pattern (14
+  `UI/<Name>` stories, `autodocs`). e2e
+  `screen-patterns.spec.ts` asserts every pattern in place —
+  15/15 lane green with all pre-existing specs unmodified.
+- **P2-T3 review pass** (2026-11-25, PR #48) — Devin Review
+  remediation: `monthGrid` builds each calendar cell by day offset
+  (`new Date(year, month, 1 - lead + i)`) — ms arithmetic broke the
+  grid across a DST fall-back; `useDarkMode` is now a module-level
+  store consumed via `useSyncExternalStore` (per-hook `useState`
+  copies let the Preferences card and the header `ModeToggle`
+  diverge and write stale values back); `FileUpload` enforces
+  `accept` inside the shared selection path — `.ext`, exact MIME,
+  `type/*` — so drops can no longer bypass the picker filter;
+  same-path navigations bypass the leave guard (a nav to the
+  current path is not a leave — `useGuardedNavigate` + the palette
+  `run()` skip the consult, sidebar/rail consult clicks are
+  primary-button/no-modifier only); the nav table's failed branch
+  owns its retry (`EmptyState.action` → the dashboard's own
+  `session.retry`); `StatusPill` status tones pair
+  `bg-<status>/10` with the card `foreground` — the status colour
+  itself was ~3:1 on tint (fails §4's AA floor at 11px) and the
+  `-foreground` tokens are dark in both schemes — the solid colour
+  survives as the dot; `SortableHead`'s unlisted `opacity-60`
+  dropped; the e2e month-name regex accepts any word length (en-AU
+  `June`/`July`/`Sept`); the guard spec reworked — same-route
+  consults close silently with the draft intact, the intercept
+  path is exercised by a "Simulate a leave" check whose deferred
+  action reports via toast; `navigation-guard.test.ts` pins the
+  registry semantics in vitest. Second round: same-path consults no
+  longer push a duplicate history entry (the `navigate` call is
+  skipped outright — extras still run); `useDarkMode` syncs
+  `localStorage["mode"]` across tabs via the `storage` event +
+  reconciles `.dark` once at init (the pre-paint→eval staleness
+  window closed); the clean-consult e2e asserts a FRESH toast (the
+  Discard toast's auto-dismiss is awaited first). Third round: the
+  `usePinLight` class pin moved into the `useDarkMode` controller
+  (`pinLight()` gates `.dark` — the preference keeps tracking
+  cross-tab writes under the pin and release re-syncs from the live
+  mode; a mount-time snapshot could be clobbered by the new
+  `storage` listener or clobber it back); a two-tab e2e test holds a
+  workspace through theme writes while a pinned recovery tab signs
+  in — its writes sequenced so each event is a proven transition on
+  the pinned tab (unsequenced, coalesced delivery can re-read the
+  final value and early-return, asserting nothing). e2e 16/16 green
+  after the pass.
 - **P2-T2 — Auth surface reskin** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` auth pages ported onto the live P1-T9 flow
   (awaiting review on `feature/p2-auth-reskin`, uncommitted):

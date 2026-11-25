@@ -1,9 +1,10 @@
 import { Dialog, DialogContent, DialogTitle, cn } from "@myofficehrm/ui";
 import { ArrowRight, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 
 import type { AppNavGroup } from "../../config/nav";
+import { guardedLeave } from "../../lib/navigation-guard";
 
 interface Command {
   label: string;
@@ -19,16 +20,18 @@ interface Command {
  * Items without a `to` are unshipped modules — not commands.
  *
  * Opens on ⌘K / Ctrl-K and on the `moh:command-palette` window event
- * the header search affordance dispatches (one open path). The
- * prototype's `guardedLeave` hook is dropped — nothing in the app
- * registers navigation guards yet; a no-op guard port would be dead
- * code. Arrow keys + Enter navigate; Radix Dialog owns focus/Escape.
+ * the header search affordance dispatches (one open path). Commands
+ * run through `guardedLeave` (P2-T3): a dirty screen's unsaved-changes
+ * dialog intercepts the leave instead of the palette silently
+ * discarding state. Arrow keys + Enter navigate; Radix Dialog owns
+ * focus/Escape.
  */
 export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   const commands = useMemo<Command[]>(
     () =>
@@ -53,10 +56,22 @@ export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
   const run = useCallback(
     (cmd: Command | undefined) => {
       if (cmd === undefined) return;
-      setOpen(false);
-      navigate(cmd.to);
+      // A command for the current path is not a leave — nothing
+      // unmounts — so it never consults the dirty guard and never
+      // re-pushes history (Back would land on the same screen); the
+      // palette just closes. Anything else does consult: a registered
+      // leave-guard defers the nav to the screen's own unsaved-changes
+      // dialog (palette stays open behind it).
+      if (cmd.to === pathname) {
+        setOpen(false);
+        return;
+      }
+      guardedLeave(() => {
+        setOpen(false);
+        navigate(cmd.to);
+      });
     },
-    [navigate],
+    [navigate, pathname],
   );
 
   useEffect(() => {

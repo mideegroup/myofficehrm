@@ -8,6 +8,7 @@ import {
 import { NavLink } from "react-router";
 
 import type { AppNavGroup, AppNavItem } from "../../config/nav";
+import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { LogoMini, LogoWordmark } from "../logo";
 
 const ITEM_CX =
@@ -22,6 +23,7 @@ function NavEntry({
   collapsed: boolean;
   onNavigate: () => void;
 }) {
+  const guardedNav = useGuardedNavigate();
   const Icon = item.icon;
   const title = collapsed ? item.label : undefined;
   const rowCx = collapsed ? cn(ITEM_CX, "justify-center px-0") : ITEM_CX;
@@ -57,7 +59,24 @@ function NavEntry({
     <NavLink
       to={item.to}
       title={title}
-      onClick={onNavigate}
+      onClick={(e) => {
+        // Leave-guard (P2-T3): the dirty screen's dialog consults via
+        // guardedLeave. Only a plain primary click is ours to consult —
+        // modifier clicks (new tab/window), non-primary buttons and
+        // already-handled events keep native behaviour.
+        if (
+          e.defaultPrevented ||
+          e.button !== 0 ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.shiftKey ||
+          e.altKey
+        ) {
+          return;
+        }
+        e.preventDefault();
+        guardedNav(item.to as string, onNavigate);
+      }}
       className={({ isActive }) =>
         cn(
           rowCx,

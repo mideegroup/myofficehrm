@@ -363,8 +363,117 @@ belong there.
 **Acceptance:** ported patterns in `packages/ui` + stories; guard wired
 in `apps/web`; e2e pattern assertions green.
 
-**Evidence (on completion):** commit pointer + storybook coverage list
-+ e2e run.
+**Evidence (awaiting review — `feature/p2-screen-patterns`,
+uncommitted):**
+
+- Gate: `pnpm turbo build typecheck lint` 45/45 green (the graph
+  includes `@myofficehrm/storybook` build — the 14 new story sets
+  compile under real bundling, not just editor types); `pnpm test`
+  31/31 green (web vitest 26 — the `nav.test.ts` gate suite
+  untouched); `pnpm format:check` clean.
+- Storybook coverage — one `UI/<Name>` + `autodocs` set per ported
+  pattern, colocated `*.stories.tsx` in `packages/ui/src`:
+  `UI/StatusPill`, `UI/EmptyState`, `UI/SortableHead`,
+  `UI/Pagination`, `UI/TableSkeleton`, `UI/Sheet`, `UI/Stepper`,
+  `UI/DatePicker`, `UI/FileUpload`, `UI/ConfirmDialog`,
+  `UI/UnsavedChangesDialog`, `UI/NotificationList`, `UI/PageIntro`,
+  `UI/SettingsCard` (the pattern's states where it has them —
+  loading/empty/error/active).
+- e2e (`tooling/e2e/tests/screen-patterns.spec.ts`, **15/15 lane
+  green** — every pre-existing spec green UNMODIFIED): in-place
+  mounts asserted on the real shell — `PageIntro` (the dashboard's
+  own h1), `NotificationList` + `EmptyState` (the bell's honest
+  empty feed), `StatusPill`/`statusTints` (canonical map render),
+  `Stepper` (`aria-current="step"`), `SortableHead` (aria-sort both
+  directions), `Pagination` (page-2 range + `itemLabel`), in-table
+  `EmptyState` (filtered-to-nothing), `TableSkeleton` (the
+  `/api/tenancy/context` request is HELD mid-flight — a deterministic
+  gate, never a sleep — then released into rows), `Sheet` (side
+  panel), `FileUpload` (select + remove + oversize→toast),
+  `DatePicker` (pick → formatted label), `SettingsCard` (dark-mode
+  toggle → save → `.dark` on `<html>`; reset → `ConfirmDialog` →
+  light restored), `UnsavedChangesDialog` + `navigationGuard` (dirty
+  field → palette command consult → Keep editing AND Discard both
+  directions → a clean consult passes through silently).
+- Mount/deferral map — every pattern mounts in place EXCEPT:
+  - **`FileUpload` upload destination** — selection (the component's
+    contract) mounts inside the Sheet check; upload plumbing is
+    P2-T7's FileObject pipeline — named on the mount itself.
+  - **`avatarTintCycle`** — exported substrate in `lib/tints.ts`;
+    P2-T5's avatar/category assignment is the named consumer
+    (`decorativeTints` is already read by `NotificationList` icon
+    chips — the bell mount shows them once a feed exists).
+  - **`chartSwatches`** — deliberately NOT ported: inline-style hex
+    fills; `17` §7 `colourMap` (packages/theme) is the canon for
+    non-CSS surfaces.
+- Recorded decisions:
+  - **Status tones → token roles** — the prototype's `--status-*`
+    ramp does not exist (`packages/theme` ships the global
+    `--success`/`--warning`/`--destructive` tokens): `info` →
+    `bg-accent-10 text-accent`, `neutral` → `bg-muted
+    text-muted-foreground`, the rest ride the `17` §4 enumerated
+    status-tint fills — no new tokens, no hex.
+  - **`navigationGuard` split** — the pure registry
+    (`setNavigationGuard`/`guardedLeave`) lives in
+    `apps/web/src/lib/navigation-guard.ts`; the react-router
+    bindings are `use-guarded-navigate`/`use-unsaved-changes-guard`;
+    the dialog stays router-free in `packages/ui`. Consultative (not
+    `useBlocker`) kept per prototype semantics — a hard blocker would
+    trap the session-death `/login` redirect on a dirty form whose
+    edits can no longer save.
+  - **`NotificationList`** — mock `DEMO_NOTIFICATIONS` dropped (a
+    fake feed is dishonest data); the prototype's router `Link`
+    footer became a `footer` slot — no router import in the package.
+    The bell mounts it with `notifications={[]}` → honest
+    `EmptyState`.
+  - **`SettingsCard`** — the demo `settingsMeta` registry
+    (descriptions/choices/fictional org values baked in) replaced by
+    controlled `options`/`values`; `onSave`/`onReset` are caller
+    props; the reset `ConfirmDialog` stays built-in — it is part of
+    the pattern.
+  - **`Sheet`** — the prototype's bespoke `animate-drawer-in`
+    keyframe became the Tailwind `starting:` variant
+    (`@starting-style` on mount → edge slide-in); no CSS file, no
+    keyframes.
+  - **Mount surface** — patterns without a business screen until
+    P2-T5+ mount on the dashboard's pattern-check section (the
+    substrate surface P0-T5 established for exactly this purpose)
+    rather than a disconnected gallery page; `SettingsCard` drives
+    the one real client preference that exists
+    (`localStorage["mode"]` — the same mechanism `ModeToggle`
+    rides).
+  - **No duplication** — `apps/web` checked for near-equivalents
+    (`components/mode-toggle`, `components/app/*`): none; zero
+    react-router imports inside `packages/ui`; zero hex/palette
+    classes — the only alpha uses are the `17` §4 exception-table
+    fills (`bg-<status>/10`, scrim, focus ring).
+- Review pass (PR #48, Devin Review) — calendar grid now builds by
+  calendar-day offset (DST fall-back duplicated cells); `useDarkMode`
+  is one module-level store via `useSyncExternalStore` (per-hook
+  copies let header/preference surfaces diverge); `FileUpload`
+  enforces `accept` in the shared selection path (`.ext`/exact
+  MIME/`type/*` — drops bypassed the picker); same-path navs bypass
+  the guard (a nav to the current path is not a leave) and consult
+  clicks are primary-button/no-modifier only; the nav table's failed
+  branch owns its retry; `StatusPill` status chips pair
+  `bg-<status>/10` + card `foreground` (status colour ~3:1 on tint —
+  the solid colour survives as the dot); `SortableHead` `opacity-60`
+  dropped (unlisted alpha); e2e month regex accepts any word length
+  and the guard spec covers both consult semantics via a
+  deferred-action "Simulate a leave" check; `navigation-guard.test.ts`
+  pins the registry. Round 2: same-path consults no longer push a
+  duplicate history entry; `useDarkMode` syncs `localStorage["mode"]`
+  across tabs via the `storage` event (+ `.dark` reconcile at init);
+  the clean-consult e2e awaits the Discard toast's auto-dismiss so the
+  clean assertion sees a fresh toast. Round 3: the `usePinLight`
+  class pin moved into the `useDarkMode` controller (`pinLight()` —
+  `.dark` renders `pinned ? light : mode`, release re-syncs from the
+  live preference, no snapshot to go stale against the `storage`
+  sync); a two-tab e2e regression holds a workspace through theme
+  writes while a pinned `/forgot-password` tab rides its session to
+  the shell — writes sequenced so each event is a proven transition
+  (unsequenced writes can both re-read the final value and
+  early-return). e2e 16/16 green post-pass.
 
 **Non-goals:** new component invention; marketing-site components;
 `17` token changes.
