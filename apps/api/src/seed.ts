@@ -20,12 +20,17 @@ import { TenantSeedRepository } from "./shared/provisioning/tenant-seed.reposito
  *   pnpm -F @myofficehrm/api seed refresh --tenant <uuid>
  *     [--email admin@x --display-name "Admin"]   (only when the tenant
  *                                               has no admin yet)
+ *   pnpm -F @myofficehrm/api seed demo --tenant <uuid>
+ *     — P2-T5 / spec 08 §9: the OPT-IN fictional demo org (SEED_DEMO_ORG
+ *     "Arcadia") — clearly-marked demo data for demo/dev installs; the
+ *     neutral tenant seed stays canonical-only. Idempotent ensure pass;
+ *     output is { created: {<entity>: <count>} }.
  *
  * `--tenant` defaults to TENANT_FIXED_ID on fixed deployments. When no
  * seeded admin exists the flags are required — binding tenant-admin to
  * a user is an explicit operator decision, never a silent default.
  * On the compose install: `docker compose exec api node dist/seed.js
- * refresh --tenant <id>`. Output is the SeedResult JSON; exit 0/1.
+ * refresh --tenant <id>` (or `demo`). Output is JSON; exit 0/1.
  */
 const LOG_LEVELS: readonly LogLevel[] = ["warn", "error", "fatal"];
 
@@ -39,13 +44,15 @@ function flagValue(name: string): string | undefined {
 
 function usage(): never {
   console.error(
-    "usage: seed refresh --tenant <uuid> [--email <admin email> --display-name <name>]",
+    "usage: seed refresh --tenant <uuid> [--email <admin email> --display-name <name>]\n" +
+      "       seed demo --tenant <uuid>",
   );
   process.exit(1);
 }
 
 async function main(): Promise<void> {
-  if (process.argv[2] !== "refresh") usage();
+  const command = process.argv[2];
+  if (command !== "refresh" && command !== "demo") usage();
 
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: [...LOG_LEVELS],
@@ -57,6 +64,10 @@ async function main(): Promise<void> {
   if (tenantId === undefined) usage();
   try {
     const seeds = app.get(TenantSeedRepository);
+    if (command === "demo") {
+      console.log(JSON.stringify(await seeds.seedDemoOrg(tenantId), null, 2));
+      return;
+    }
     const existing = await seeds.findAdminUser(tenantId);
     const email = flagValue("--email") ?? existing?.email;
     const displayName =

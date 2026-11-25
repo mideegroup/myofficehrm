@@ -15,6 +15,7 @@ import { EntitlementRepository } from "./entitlement/entitlement.repository.js";
 import { licenseVerificationKeyProvider } from "./entitlement/license-token.js";
 import { CanonExceptionFilter } from "./errors/canon-exception.filter.js";
 import { HealthController } from "./health.controller.js";
+import { OrgRepository } from "./org/org.repository.js";
 import { TenantSeedRepository } from "./provisioning/tenant-seed.repository.js";
 import { RequestIdInterceptor } from "./request-id/request-id.interceptor.js";
 import { TenancyController } from "./tenancy/tenancy.controller.js";
@@ -68,6 +69,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     AuthTokenService,
     AuthRepository,
     AuditWriter,
+    OrgRepository,
     EntitlementRepository,
     EntitlementCheckService,
     licenseVerificationKeyProvider,
@@ -83,6 +85,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     AuthTokenService,
     AuthRepository,
     AuditWriter,
+    OrgRepository,
     EntitlementRepository,
     EntitlementCheckService,
     licenseVerificationKeyProvider.provide,

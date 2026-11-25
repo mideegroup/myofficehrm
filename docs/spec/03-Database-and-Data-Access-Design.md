@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 1.2
+version: 1.3
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
-last-updated: 2026-11-25
+last-updated: 2026-11-26
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -376,6 +376,11 @@ updatedAt
 ```
 
 ## 4. Business DB — Organisation (tenant-scoped)
+
+Every entity in this section is a **lifecycle entity** per §10 — the
+shapes below omit the conventional `active`, `deletedAt`, `purgedAt`,
+`createdBy` columns they all carry (Holiday included; the
+`Holiday → HolidayCalendar` FK is `RESTRICT`, not cascade).
 
 ### LegalEntity  (F12 — multi-company lives here)
 ```text
@@ -943,11 +948,87 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   key); `NOT NULL`, indexed, and part of the RLS predicate. On catalog
   tables a `tenant_id` column is a plain `Tenant` reference, never an
   isolation key.
-- `createdAt`/`updatedAt` everywhere; `createdBy`/`actorId` on business records.
+- `createdAt`/`updatedAt` everywhere; `createdBy`/`actorId` on business
+  records — `createdBy` is load-bearing for lifecycle entities: it is
+  one prong of the hard-delete privilege gate (below).
 - Effective dating (`effectiveFrom`/`effectiveTo`) for history entities:
   Employment, CompensationRecord, LeavePolicy.
-- Soft delete (`deletedAt`) on: Employee, User, Department, Position,
-  Location, EmployeeDocument — hard delete only via retention jobs (`07`).
+- **Record lifecycle — four states** (rule, not a list): every
+  reference/master-data entity carries `active`, `deletedAt`, `purgedAt`
+  and `createdBy`, **unless explicitly exempted**. The shipped
+  exemptions are `deletedAt`-only entities whose lifecycle is their own
+  domain model — Employee (`status` transitions are the employment
+  model), User (`status` is the identity model), EmployeeDocument
+  (retention is the file pipeline's) — and dependent children with no
+  standalone business value, whose posture is the FK rule below rather
+  than a state model. Every other reference/master-data table — the org
+  set (LegalEntity, Department, Position, Grade, CostCenter, Location,
+  WorkSchedule, HolidayCalendar, Holiday) and all later arrivals —
+  implements the full model:
+
+  | State | `active` | `deletedAt` | `purgedAt` |
+  |---|---|---|---|
+  | Active | true | null | null |
+  | Inactive | false | null | null |
+  | Archived | false | set | null |
+  | Purged | false | set | set |
+
+  Archived and Purged are always inactive — archive sets `deletedAt`
+  AND `active=false` in one transition.
+
+  - **Archive** (`deletedAt=now`, `active=false`): requires the domain's
+    `*:archive` permission. Referenced records CAN be archived —
+    references stay valid as history.
+  - **Hard delete** — the only physical-removal path: allowed ONLY when
+    the record has zero references AND the actor is the record's
+    `createdBy`, holds the domain's `*:hard-delete` permission, or
+    carries the `system-administrator` role. Otherwise the record must
+    be archived. The privilege check runs before reference counting — a
+    denied actor learns nothing about the reference graph; the RESTRICT
+    FKs backstop a missed check.
+  - **Purge** (`purgedAt=now`): archived rows only; the domain's
+    `*:purge` permission; **requires a reason** — carried in the audit
+    payload, never a column. Purge is UI-state only: retention still
+    sweeps on `deletedAt` (`07` §8's policy engine is unchanged).
+  - **Restore — single** (`deletedAt=null`, `active=true`): the record
+    returns to the List view active. **Restore — bulk**: the operator is
+    prompted for the target status; the selected `active` value applies
+    to every row while `deletedAt` clears.
+  - **Unpurge**: `system-administrator` role only — a ROLE gate the
+    permission set cannot express. The only supported path out of
+    Purged is to Archived (`purgedAt=null`); purged → active directly
+    is not supported.
+  - **Reference validation**: all create/update writes MUST validate
+    that referenced entities have `active=true` — archived, purged and
+    inactive rows can never be referenced by new writes.
+  - **Uniques reserve forever**: business codes (`code_normalized` and
+    peers) stay globally unique regardless of state — archived and
+    purged rows continue to reserve their codes, so restore can never
+    collide. Partial uniques (`WHERE deleted_at IS NULL` predicates)
+    are forbidden. When a duplicate-code violation's holder is
+    invisible, the error copy names the state ("in use by an archived
+    record").
+  - **Views** (the read contract): **List** = `deletedAt IS NULL`
+    (Active + Inactive together — inactive rows carry a status badge);
+    **Archived** = `deletedAt IS NOT NULL AND purgedAt IS NULL`;
+    **Purged** = `purgedAt IS NOT NULL` — `system-administrator` role
+    only, gated at the read (the UI mounts it as a separate nav item on
+    the org module's UI card). Point-lookups by id carry NO state
+    filter — state checks apply to list reads and write-side reference
+    validation only.
+  - **Lifecycle columns are transition-endpoint-only**: `deletedAt`/
+    `purgedAt` and the archived-state `active` flip move through the
+    lifecycle endpoints, never PATCH. An archived row still takes field
+    edits (history corrections); a purged row is frozen entirely.
+  - **Audit every transition** (`07` §6): activate, deactivate, archive,
+    restore, purge (reason in the payload), hard delete (pre-delete
+    snapshot), unpurge — as distinct actions, not generic updates.
+- FK delete postures: `ON DELETE RESTRICT` is the business-entity
+  default — lifecycle entities are never disposable children.
+  `CASCADE` is reserved for dependent children with no standalone
+  business value.
+- Soft delete (`deletedAt`) remains on the exempted set (Employee, User,
+  EmployeeDocument) — hard delete there only via retention jobs (`07`).
 - Money: `amountMinor` (`bigint` — a count of ISO-4217 minor units) +
   `currencyCode` (`char(3)`) always together; multi-currency conversion
   is a payroll-domain concern (`15`). The domain `Money` ↔ column

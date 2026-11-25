@@ -115,7 +115,7 @@ export async function canLogin(
  *  the session's `X-CSRF-Token` (the jar has the cookies). */
 export async function authed(
   session: Session,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
 ) {

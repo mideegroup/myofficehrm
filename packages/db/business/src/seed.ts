@@ -14,6 +14,17 @@
 /** The seeded administrator role — the seed binds the initial admin to it. */
 export const SEED_ADMIN_ROLE_KEY = "tenant-admin";
 
+/**
+ * The system-administrator role (03 §10) — the lifecycle-privileged
+ * role: it is the ONLY actor for `unpurge` and the Purged view, and it
+ * satisfies the hard-delete privilege prong. Role-gated (not a
+ * permission key) because §10 binds these paths to the ROLE itself —
+ * a user may hold it alongside other roles. The seed binds the initial
+ * admin to it: without that bootstrap binding nobody could ever reach
+ * the purged surface.
+ */
+export const SEED_SYSADMIN_ROLE_KEY = "system-administrator";
+
 export interface SeedRole {
   key: string;
   name: string;
@@ -22,14 +33,19 @@ export interface SeedRole {
 
 /**
  * Canonical role set — deliberately the minimum an operable tenant needs:
- * the administrator role only. Domain roles (employee, manager, payroll…)
- * land with the modules that define their permission surface; a
- * speculative empty role would be canon nobody enforces. `isSystem` marks
- * rows the seed owns (the admin surface must not let tenants delete the
- * role their access depends on).
+ * the administrator roles only. Domain roles (employee, manager,
+ * payroll…) land with the modules that define their permission
+ * surface; a speculative empty role would be canon nobody enforces.
+ * `isSystem` marks rows the seed owns (the admin surface must not let
+ * tenants delete the role their access depends on).
  */
 export const SEED_ROLES: readonly SeedRole[] = [
   { key: SEED_ADMIN_ROLE_KEY, name: "Tenant Administrator", isSystem: true },
+  {
+    key: SEED_SYSADMIN_ROLE_KEY,
+    name: "System Administrator",
+    isSystem: true,
+  },
 ];
 
 /**
@@ -49,13 +65,30 @@ export const SEED_PERMISSIONS: readonly string[] = [
   // P1-T6 — the entitlement/license admin surface (POST /entitlement/*);
   // the tenant admin manages org settings incl. the uploaded license.
   "settings:write",
+  // P2-T5 — the org-structure surface (org/*, spec employee-core §8.1).
+  // Existing tenants converge through `seed refresh` — the ensure*
+  // upsert path, same mechanism `settings:write` rode in P1-T6.
+  "org:read",
+  "org:write",
+  // P2-T5 lifecycle keys (03 §10's four-state model) — archive/restore/
+  // purge gate the transition endpoints; hard-delete is one prong of
+  // the delete gate (record creator + sysadmin are the others).
+  "org:archive",
+  "org:restore",
+  "org:purge",
+  "org:hard-delete",
 ];
 
-/** Role → granted permission keys. The admin holds every seeded key. */
+/**
+ * Role → granted permission keys. Both seeded roles hold every seeded
+ * key — the sysadmin's EXTRA power is §10's role gates (purged view,
+ * unpurge, the hard-delete prong), which no permission key covers.
+ */
 export const SEED_ROLE_PERMISSIONS: Readonly<
   Record<string, readonly string[]>
 > = {
   [SEED_ADMIN_ROLE_KEY]: SEED_PERMISSIONS,
+  [SEED_SYSADMIN_ROLE_KEY]: SEED_PERMISSIONS,
 };
 
 /**
@@ -85,3 +118,140 @@ export const SEED_PASSWORD_POLICY = {
  */
 export const SEED_PLACEHOLDER_PASSWORD_HASH =
   "$argon2id$v=19$m=65536,t=3,p=4$b+J4iARNfe3P59DuRMNlfw$JIZwfwBSHQj45pwWGAgHgDEaZoCvSY99gCohG49c8xk";
+
+// ── Demo org data (P2-T5, spec 08 §9) ────────────────────────────────
+//
+// FICTIONAL org content for demo/dev installs — clearly marked, opt-in
+// via `pnpm api seed demo --tenant <id>` (never part of the canonical
+// tenant seed: "the business schema ships neutral tenant seed; demo
+// seed is optional and clearly marked"). Every name below is invented
+// — nothing real-world-identifying (00 §3). Natural keys (code/name)
+// make the ensure pass idempotent.
+export interface DemoLegalEntity {
+  code: string;
+  name: string;
+  country: string;
+  currencyCode: string;
+  timezone: string;
+  /** Code of the parent entity, when nested (§4.1 forest). */
+  parentCode?: string;
+}
+export interface DemoDepartment {
+  code: string;
+  name: string;
+  entityCode?: string;
+  parentCode?: string;
+}
+
+export const SEED_DEMO_ORG = {
+  legalEntities: [
+    {
+      code: "ARC-HQ",
+      name: "Arcadia Holdings",
+      country: "LK",
+      currencyCode: "LKR",
+      timezone: "Asia/Colombo",
+    },
+    {
+      code: "ARC-LOG",
+      name: "Arcadia Logistics",
+      country: "LK",
+      currencyCode: "LKR",
+      timezone: "Asia/Colombo",
+      parentCode: "ARC-HQ",
+    },
+  ] satisfies DemoLegalEntity[],
+  departments: [
+    { code: "EXEC", name: "Executive Office", entityCode: "ARC-HQ" },
+    {
+      code: "ENG",
+      name: "Engineering",
+      entityCode: "ARC-HQ",
+      parentCode: "EXEC",
+    },
+    {
+      code: "PLAT",
+      name: "Platform",
+      entityCode: "ARC-HQ",
+      parentCode: "ENG",
+    },
+    {
+      code: "PROD",
+      name: "Product",
+      entityCode: "ARC-HQ",
+      parentCode: "ENG",
+    },
+    {
+      code: "OPS",
+      name: "Operations",
+      entityCode: "ARC-LOG",
+    },
+    {
+      code: "WHSE",
+      name: "Warehouse",
+      entityCode: "ARC-LOG",
+      parentCode: "OPS",
+    },
+  ] satisfies DemoDepartment[],
+  grades: [
+    { name: "Grade 1", rank: 1 },
+    { name: "Grade 3", rank: 3 },
+    { name: "Grade 5", rank: 5 },
+  ],
+  positions: [
+    {
+      code: "CE-01",
+      title: "Chief Engineer",
+      departmentCode: "ENG",
+      gradeName: "Grade 5",
+    },
+    {
+      code: "PE-01",
+      title: "Platform Engineer",
+      departmentCode: "PLAT",
+      gradeName: "Grade 3",
+    },
+    {
+      code: "WL-01",
+      title: "Warehouse Lead",
+      departmentCode: "WHSE",
+      gradeName: "Grade 1",
+    },
+  ],
+  costCenters: [
+    { code: "CC-ENG", name: "Engineering Costs", entityCode: "ARC-HQ" },
+    { code: "CC-OPS", name: "Operations Costs", entityCode: "ARC-LOG" },
+  ],
+  locations: [
+    {
+      code: "HQ",
+      name: "Arcadia HQ",
+      country: "LK",
+      timezone: "Asia/Colombo",
+      address: "12 Meridian Lane, Colombo 03",
+    },
+    {
+      code: "DEP",
+      name: "Arcadia Depot",
+      country: "LK",
+      timezone: "Asia/Colombo",
+      address: "4 Harbour Road, Galle",
+    },
+  ],
+  workSchedules: [
+    {
+      name: "Standard Week",
+      timezone: "Asia/Colombo",
+      weeklyPattern: { "1": 8, "2": 8, "3": 8, "4": 8, "5": 8 },
+      hoursPerWeek: "40.00",
+    },
+  ],
+  holidayCalendars: [
+    { name: "Arcadia Calendar", country: "LK", region: undefined },
+  ],
+  holidays: [
+    { date: "2026-01-01", name: "New Year", type: "public" },
+    { date: "2026-04-14", name: "Arcadia Founders Day", type: "company" },
+    { date: "2026-12-25", name: "Christmas Day", type: "public" },
+  ],
+} as const;

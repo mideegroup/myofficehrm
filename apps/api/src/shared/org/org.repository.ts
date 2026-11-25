@@ -1,0 +1,417 @@
+import { Inject, Injectable } from "@nestjs/common";
+
+import {
+  countCostCentersByLegalEntity,
+  countDepartmentChildren,
+  countDepartmentsByLegalEntity,
+  countHolidaysByCalendar,
+  countLegalEntityChildren,
+  countPositionsByDepartment,
+  countPositionsByGrade,
+  countUserRolesScopedToDepartment,
+  countUserRolesScopedToLocation,
+  findCostCenterByCode,
+  findCostCenterById,
+  findDepartmentByCode,
+  findDepartmentById,
+  findGradeById,
+  findGradeByName,
+  findHolidayById,
+  findHolidayCalendarById,
+  findHolidayCalendarByName,
+  findLegalEntityByCode,
+  findLegalEntityById,
+  findLocationByCode,
+  findLocationById,
+  findPositionById,
+  findWorkScheduleById,
+  findWorkScheduleByName,
+  hardDeleteCostCenter,
+  hardDeleteDepartment,
+  hardDeleteGrade,
+  hardDeleteHoliday,
+  hardDeleteHolidayCalendar,
+  hardDeleteLegalEntity,
+  hardDeleteLocation,
+  hardDeletePosition,
+  hardDeleteWorkSchedule,
+  insertCostCenter,
+  insertDepartment,
+  insertGrade,
+  insertHoliday,
+  insertHolidayCalendar,
+  insertLegalEntity,
+  insertLocation,
+  insertPosition,
+  insertWorkSchedule,
+  listAuditLogs,
+  listCostCenters,
+  listDepartmentChildren,
+  listDepartments,
+  listGrades,
+  listHolidayCalendars,
+  listHolidays,
+  listLegalEntities,
+  listLocations,
+  listPositions,
+  listWorkSchedules,
+  purgeOrgData,
+  updateCostCenter,
+  updateDepartment,
+  updateGrade,
+  updateHoliday,
+  updateHolidayCalendar,
+  updateLegalEntity,
+  updateLocation,
+  updatePosition,
+  updateWorkSchedule,
+  type BusinessTx,
+  type CostCenterRow,
+  type DepartmentRow,
+  type GradeRow,
+  type HolidayCalendarRow,
+  type HolidayRow,
+  type InsertCostCenterInput,
+  type InsertDepartmentInput,
+  type InsertGradeInput,
+  type InsertHolidayCalendarInput,
+  type InsertHolidayInput,
+  type InsertLegalEntityInput,
+  type InsertLocationInput,
+  type InsertPositionInput,
+  type InsertWorkScheduleInput,
+  type LegalEntityRow,
+  type LifecyclePatch,
+  type ListOptions,
+  type LocationRow,
+  type OrgView,
+  type Patch,
+  type PositionRow,
+  type WorkScheduleRow,
+} from "@myofficehrm/db-business";
+
+import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
+import { TenantContext } from "../tenancy/tenant-context.js";
+
+/**
+ * Persistence seam for the org surface (P2-T5, spec 03 §4) — the
+ * `shared/` half of the hrm domain split. Lives here for the same
+ * reason `AuthRepository`/`TenantSeedRepository` do (adr/0004 + the
+ * AGENTS.md element matrix): `hrm/` cannot import
+ * `@myofficehrm/db-business` or a driver, so query orchestration sits
+ * beside the executor while `hrm/org/` carries the policy —
+ * §§4.1–4.4 invariants, DTO mapping, audit emission.
+ *
+ * Shape differs from `AuthRepository` deliberately: domain writes are
+ * compound — an invariant walk, the state write, and the audit row
+ * must land in ONE `withTenant()` transaction — so every method is
+ * tx-parameterized and the service composes through {@link withTx}
+ * (the ambient-tenant wrapper). Same-tx composition is the whole point
+ * of the seam; a per-call repository would split the atomic unit.
+ */
+@Injectable()
+export class OrgRepository {
+  constructor(
+    @Inject(TENANT_EXECUTOR) private readonly executor: TenantExecutor,
+    @Inject(TenantContext) private readonly context: TenantContext,
+  ) {}
+
+  private tenantId(): string {
+    return this.context.require().tenantId;
+  }
+
+  /**
+   * ONE tenant-scoped transaction — the service's unit of work. All
+   * org reads/writes (invariant walks included) run on this `tx` so
+   * the checks and the mutation see one consistent snapshot.
+   */
+  withTx<T>(fn: (tx: BusinessTx) => Promise<T>): Promise<T> {
+    return this.executor.withTenant(this.tenantId(), fn);
+  }
+
+  // ── Legal entities ────────────────────────────────────────────────
+
+  findLegalEntityById(tx: BusinessTx, id: string) {
+    return findLegalEntityById(tx, id);
+  }
+  findLegalEntityByCode(tx: BusinessTx, code: string) {
+    return findLegalEntityByCode(tx, code);
+  }
+  listLegalEntities(tx: BusinessTx, opts: ListOptions) {
+    return listLegalEntities(tx, opts);
+  }
+  insertLegalEntity(tx: BusinessTx, input: InsertLegalEntityInput) {
+    return insertLegalEntity(tx, this.tenantId(), input);
+  }
+  updateLegalEntity(
+    tx: BusinessTx,
+    id: string,
+    patch: Patch<InsertLegalEntityInput> & LifecyclePatch,
+  ) {
+    return updateLegalEntity(tx, id, patch);
+  }
+  countLegalEntityChildren(tx: BusinessTx, parentId: string) {
+    return countLegalEntityChildren(tx, parentId);
+  }
+  hardDeleteLegalEntity(tx: BusinessTx, id: string) {
+    return hardDeleteLegalEntity(tx, id);
+  }
+
+  // ── Departments ───────────────────────────────────────────────────
+
+  findDepartmentById(tx: BusinessTx, id: string) {
+    return findDepartmentById(tx, id);
+  }
+  findDepartmentByCode(tx: BusinessTx, code: string) {
+    return findDepartmentByCode(tx, code);
+  }
+  listDepartments(tx: BusinessTx, opts: ListOptions) {
+    return listDepartments(tx, opts);
+  }
+  listDepartmentChildren(tx: BusinessTx, parentId: string | null) {
+    return listDepartmentChildren(tx, parentId);
+  }
+  insertDepartment(tx: BusinessTx, input: InsertDepartmentInput) {
+    return insertDepartment(tx, this.tenantId(), input);
+  }
+  updateDepartment(
+    tx: BusinessTx,
+    id: string,
+    patch: Patch<InsertDepartmentInput> & LifecyclePatch,
+  ) {
+    return updateDepartment(tx, id, patch);
+  }
+  hardDeleteDepartment(tx: BusinessTx, id: string) {
+    return hardDeleteDepartment(tx, id);
+  }
+  countDepartmentChildren(tx: BusinessTx, parentId: string) {
+    return countDepartmentChildren(tx, parentId);
+  }
+  countDepartmentsByLegalEntity(tx: BusinessTx, legalEntityId: string) {
+    return countDepartmentsByLegalEntity(tx, legalEntityId);
+  }
+  countUserRolesScopedToDepartment(tx: BusinessTx, departmentId: string) {
+    return countUserRolesScopedToDepartment(tx, departmentId);
+  }
+
+  // ── Grades ────────────────────────────────────────────────────────
+
+  findGradeById(tx: BusinessTx, id: string) {
+    return findGradeById(tx, id);
+  }
+  findGradeByName(tx: BusinessTx, name: string) {
+    return findGradeByName(tx, name);
+  }
+  listGrades(tx: BusinessTx, opts: ListOptions) {
+    return listGrades(tx, opts);
+  }
+  insertGrade(tx: BusinessTx, input: InsertGradeInput) {
+    return insertGrade(tx, this.tenantId(), input);
+  }
+  updateGrade(
+    tx: BusinessTx,
+    id: string,
+    patch: Patch<InsertGradeInput> & LifecyclePatch,
+  ) {
+    return updateGrade(tx, id, patch);
+  }
+  countPositionsByGrade(tx: BusinessTx, gradeId: string) {
+    return countPositionsByGrade(tx, gradeId);
+  }
+  hardDeleteGrade(tx: BusinessTx, id: string) {
+    return hardDeleteGrade(tx, id);
+  }
+
+  // ── Positions ─────────────────────────────────────────────────────
+
+  findPositionById(tx: BusinessTx, id: string) {
+    return findPositionById(tx, id);
+  }
+  listPositions(tx: BusinessTx, opts: ListOptions & { departmentId?: string }) {
+    return listPositions(tx, opts);
+  }
+  insertPosition(tx: BusinessTx, input: InsertPositionInput) {
+    return insertPosition(tx, this.tenantId(), input);
+  }
+  updatePosition(
+    tx: BusinessTx,
+    id: string,
+    patch: Patch<InsertPositionInput> & LifecyclePatch,
+  ) {
+    return updatePosition(tx, id, patch);
+  }
+  countPositionsByDepartment(tx: BusinessTx, departmentId: string) {
+    return countPositionsByDepartment(tx, departmentId);
+  }
+  hardDeletePosition(tx: BusinessTx, id: string) {
+    return hardDeletePosition(tx, id);
+  }
+
+  // ── Cost centers ──────────────────────────────────────────────────
+
+  findCostCenterById(tx: BusinessTx, id: string) {
+    return findCostCenterById(tx, id);
+  }
+  findCostCenterByCode(tx: BusinessTx, code: string) {
+    return findCostCenterByCode(tx, code);
+  }
+  listCostCenters(tx: BusinessTx, opts: ListOptions) {
+    return listCostCenters(tx, opts);
+  }
+  insertCostCenter(tx: BusinessTx, input: InsertCostCenterInput) {
+    return insertCostCenter(tx, this.tenantId(), input);
+  }
+  updateCostCenter(
+    tx: BusinessTx,
+    id: string,
+    patch: Patch<InsertCostCenterInput> & LifecyclePatch,
+  ) {
+    return updateCostCenter(tx, id, patch);
+  }
+  countCostCentersByLegalEntity(tx: BusinessTx, legalEntityId: string) {
+    return countCostCentersByLegalEntity(tx, legalEntityId);
+  }
+  hardDeleteCostCenter(tx: BusinessTx, id: string) {
+    return hardDeleteCostCenter(tx, id);
+  }
+
+  // ── Locations ─────────────────────────────────────────────────────
+
+  findLocationById(tx: BusinessTx, id: string) {
+    return findLocationById(tx, id);
+  }
+  findLocationByCode(tx: BusinessTx, code: string) {
+    return findLocationByCode(tx, code);
+  }
+  listLocations(tx: BusinessTx, opts: ListOptions) {
+    return listLocations(tx, opts);
+  }
+  insertLocation(tx: BusinessTx, input: InsertLocationInput) {
+    return insertLocation(tx, this.tenantId(), input);
+  }
+  updateLocation(
+    tx: BusinessTx,
+    id: string,
+    patch: Patch<InsertLocationInput> & LifecyclePatch,
+  ) {
+    return updateLocation(tx, id, patch);
+  }
+  countUserRolesScopedToLocation(tx: BusinessTx, locationId: string) {
+    return countUserRolesScopedToLocation(tx, locationId);
+  }
+  hardDeleteLocation(tx: BusinessTx, id: string) {
+    return hardDeleteLocation(tx, id);
+  }
+
+  // ── Work schedules ────────────────────────────────────────────────
+
+  findWorkScheduleById(tx: BusinessTx, id: string) {
+    return findWorkScheduleById(tx, id);
+  }
+  findWorkScheduleByName(tx: BusinessTx, name: string) {
+    return findWorkScheduleByName(tx, name);
+  }
+  listWorkSchedules(tx: BusinessTx, opts: ListOptions) {
+    return listWorkSchedules(tx, opts);
+  }
+  insertWorkSchedule(tx: BusinessTx, input: InsertWorkScheduleInput) {
+    return insertWorkSchedule(tx, this.tenantId(), input);
+  }
+  updateWorkSchedule(
+    tx: BusinessTx,
+    id: string,
+    patch: Patch<InsertWorkScheduleInput> & LifecyclePatch,
+  ) {
+    return updateWorkSchedule(tx, id, patch);
+  }
+  hardDeleteWorkSchedule(tx: BusinessTx, id: string) {
+    return hardDeleteWorkSchedule(tx, id);
+  }
+
+  // ── Holiday calendars + holidays ──────────────────────────────────
+
+  findHolidayCalendarById(tx: BusinessTx, id: string) {
+    return findHolidayCalendarById(tx, id);
+  }
+  findHolidayCalendarByName(tx: BusinessTx, name: string) {
+    return findHolidayCalendarByName(tx, name);
+  }
+  listHolidayCalendars(tx: BusinessTx, opts: ListOptions) {
+    return listHolidayCalendars(tx, opts);
+  }
+  insertHolidayCalendar(tx: BusinessTx, input: InsertHolidayCalendarInput) {
+    return insertHolidayCalendar(tx, this.tenantId(), input);
+  }
+  updateHolidayCalendar(
+    tx: BusinessTx,
+    id: string,
+    patch: Patch<InsertHolidayCalendarInput> & LifecyclePatch,
+  ) {
+    return updateHolidayCalendar(tx, id, patch);
+  }
+  countHolidaysByCalendar(tx: BusinessTx, calendarId: string) {
+    return countHolidaysByCalendar(tx, calendarId);
+  }
+  hardDeleteHolidayCalendar(tx: BusinessTx, id: string) {
+    return hardDeleteHolidayCalendar(tx, id);
+  }
+
+  findHolidayById(tx: BusinessTx, id: string) {
+    return findHolidayById(tx, id);
+  }
+  listHolidays(tx: BusinessTx, opts: ListOptions & { calendarId?: string }) {
+    return listHolidays(tx, opts);
+  }
+  insertHoliday(tx: BusinessTx, input: InsertHolidayInput) {
+    return insertHoliday(tx, this.tenantId(), input);
+  }
+  updateHoliday(
+    tx: BusinessTx,
+    id: string,
+    patch: Patch<Omit<InsertHolidayInput, "calendarId">> & LifecyclePatch,
+  ) {
+    return updateHoliday(tx, id, patch);
+  }
+  hardDeleteHoliday(tx: BusinessTx, id: string) {
+    return hardDeleteHoliday(tx, id);
+  }
+
+  // ── Fixture seams (specs only — never wired to a route) ───────────
+
+  /** Hard-deletes the tenant's org rows — DB-spec teardown only. */
+  purgeOrgData(tx: BusinessTx) {
+    return purgeOrgData(tx);
+  }
+
+  /** Audit-chain read — spec assertions on same-tx audit emission. */
+  listAuditLogs(tx: BusinessTx) {
+    return listAuditLogs(tx);
+  }
+}
+
+/**
+ * The driver-error check the service maps to `ORG_DUPLICATE_CODE` —
+ * re-exported here (the business twin of db-catalog's helper) because
+ * `hrm/` may not reach `db-business` directly. Detects `23505` down
+ * drizzle's `cause` chain.
+ */
+export {
+  isUniqueViolation,
+  SEED_SYSADMIN_ROLE_KEY,
+} from "@myofficehrm/db-business";
+
+export type {
+  BusinessTx,
+  CostCenterRow,
+  DepartmentRow,
+  GradeRow,
+  HolidayCalendarRow,
+  HolidayRow,
+  LegalEntityRow,
+  LifecyclePatch,
+  ListOptions,
+  LocationRow,
+  OrgView,
+  PositionRow,
+  WorkScheduleRow,
+};

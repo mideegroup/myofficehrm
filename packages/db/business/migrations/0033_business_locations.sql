@@ -1,0 +1,34 @@
+-- 0033 · target: business · kind: DDL — expand + RLS posture
+-- business.locations — spec 03 §4 Location (P2-T5): the physical site
+-- (name/code/country/timezone/address?). `code` takes the §4.3
+-- normalized-unique convention — global across all lifecycle states
+-- (§10 code-reservation). `deleted_at`/`purged_at` carry §10's
+-- Archived/Purged states.
+CREATE TABLE business.locations (
+  tenant_id       uuid NOT NULL,
+  id              uuid NOT NULL DEFAULT gen_random_uuid(),
+  name            text NOT NULL,
+  code            text NOT NULL,
+  code_normalized text GENERATED ALWAYS AS (upper(btrim(code))) STORED,
+  country         text NOT NULL,
+  timezone        text NOT NULL,
+  address         text,
+  active          boolean NOT NULL DEFAULT true,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now(),
+  created_by      uuid, -- value ref → users (audit value; nullable for seed/system)
+  deleted_at      timestamptz,
+  purged_at       timestamptz,
+  PRIMARY KEY (tenant_id, id),
+  UNIQUE (tenant_id, code_normalized)
+);
+
+ALTER TABLE business.locations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE business.locations FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY locations_tenant_isolation ON business.locations
+  FOR ALL TO PUBLIC
+  USING     (tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON business.locations TO app_runtime;

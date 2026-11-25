@@ -644,6 +644,30 @@ export async function listPermissionKeysForUser(
   return rows.map((r) => r.key);
 }
 
+/**
+ * The user's role KEY set via user_roles → roles — carried on the
+ * principal alongside `permissions` so gates that bind a ROLE (not a
+ * resolved key) can evaluate: `03` §10's unpurge + purged-view gates
+ * are `system-administrator`-role checks, not permission checks.
+ */
+export async function listRoleKeysForUser(
+  tx: BusinessTx,
+  userId: string,
+): Promise<string[]> {
+  const rows = await tx
+    .selectDistinct({ key: roles.key })
+    .from(userRoles)
+    .innerJoin(
+      roles,
+      and(
+        eq(roles.tenantId, userRoles.tenantId),
+        eq(roles.id, userRoles.roleId),
+      ),
+    )
+    .where(eq(userRoles.userId, userId));
+  return rows.map((r) => r.key);
+}
+
 export async function findRoleByKey(
   tx: BusinessTx,
   key: string,

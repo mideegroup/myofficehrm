@@ -8,6 +8,87 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T5 — Org structure + the four-state record lifecycle**
+  (2026-11-26) — the first business-domain card: the org scaffolding
+  every later module hangs off, PLUS the platform-wide `03` §10
+  lifecycle the expansion landed mid-card (awaiting review on
+  `feature/p2-org-structure`, uncommitted). Nine business-schema
+  tables via migrations `0028`–`0036` — `legal_entities`,
+  `departments`, `grades`, `positions`, `cost_centers`, `locations`,
+  `work_schedules`, `holiday_calendars`, `holidays` — all on the `03`
+  §4 canon shapes: `(tenant_id, id)` composite PKs, composite FKs
+  (`ON DELETE RESTRICT` on EVERY relation — `holidays→calendar` is
+  RESTRICT too, Holiday ruled a lifecycle entity not a cascade child),
+  RLS + `FORCE ROW LEVEL SECURITY` on every table, generated
+  `code_normalized` columns with per-tenant uniques that stay GLOBAL
+  across all lifecycle states — codes reserve forever, restore can
+  never collide, partial uniques are spec-forbidden. **Lifecycle
+  (`03` §10, v1.3):** every org table carries `active` + `deleted_at`
+  + `purged_at` + `created_by` — Active/Inactive/Archived/Purged per
+  the state table; archived rows always go inactive in the same write.
+  Generic transition engine in `OrgService` (`lifecycleOps`
+  descriptor map over the nine collections): archive (`org:archive`;
+  referenced rows archive fine — references stay valid history),
+  purge (`org:purge`, archived-only, REQUIRES a reason carried in the
+  audit payload not a column — `ORG_PURGE_REASON_REQUIRED`),
+  single-restore → Active + bulk-restore → operator-prompted target
+  `active` (all-or-nothing tx), unpurge (`system-administrator` ROLE
+  gate — `AuthPrincipal.roles` is new, loaded via
+  `listRoleKeysForUser`; purged→archived only, never purged→active),
+  hard delete — the ONLY physical-removal path, gated privilege-first
+  (record's `createdBy` OR `org:hard-delete` OR sysadmin) AND
+  zero-references (`ORG_REFERENCED` 409 counts ALL referencing rows,
+  incl. `user_roles.scope_*` value-refs). Views = the query contract:
+  `?view=list|archived|purged` on every collection — List is
+  `deleted_at IS NULL` (inactive rows ride along), Purged is
+  sysadmin-gated at the read (the mini-sidebar mount is the later UI
+  card's job — same P2-T3 split). Reference validation is
+  active-only — create/update writes to an inactive/archived/purged
+  target reject `ORG_INACTIVE_REFERENCE` 422; lifecycle columns are
+  transition-endpoint-only (PATCH on a purged row, or `active` on an
+  archived row, is `ORG_INVALID_TRANSITION` 409; archived rows still
+  take field edits as history corrections). Audit per `07` §6 —
+  distinct actions (`activated`/`deactivated`/`archived`/`restored`/
+  `purged`+reason/`hardDeleted`+snapshot/`unpurged`), never generic
+  updates; `org:archive`/`org:restore`/`org:purge`/`org:hard-delete`
+  seed keys + the `system-administrator` role ride the P1-T6
+  `seed refresh` upgrade path. §4 invariants still enforced at write
+  time inside ONE `withTenant()` transaction: department-forest
+  acyclicity via ancestor walk (`MAX_ANCESTOR_HOPS = 25`,
+  `ORG_CYCLE` 422), entity-consistent ancestry
+  (`ORG_ANCESTRY_MISMATCH` 422), `WorkSchedule` pattern validation +
+  the §4.4 `hoursPerWeek` consistency warning (`data.item.warnings`
+  — `DataEnvelope` stays `{data, requestId}`). `OrgRepository` in
+  `shared/org/` — the ADR-0004-deferred domain-repo seam: composes
+  `db-business` `org-queries` helpers, every service unit of work
+  one tx, audit appended same-tx via `AuditWriter`. Deny matrix —
+  unauthenticated 401 `UNAUTHENTICATED`, authenticated-without-key
+  403 `PERMISSION_DENIED`, wrong-tenant RLS-invisible (404/empty,
+  never a leak). Picker surface P2-T6 consumes:
+  `GET /org/departments/tree` returns the forest sorted by
+  `codeNormalized` with materialized `path` + nested `children`.
+  Fictional demo org ("Arcadia", `08` §9) behind opt-in
+  `pnpm -F @myofficehrm/api seed demo --tenant <id>` — the neutral
+  tenant seed stays canonical-only. Tests: 29-test DB-gated
+  integration spec — every §4 invariant has a rejecting case + the
+  §10 transition matrix (archive sets both flags / purge gates +
+  reason-in-audit / unpurge→archived only / single+bulk restore /
+  hard-delete privilege prongs / three exact view sets /
+  code-reserved-after-archive / PATCH-can't-resurrect /
+  activate-deactivate audit actions); deny matrix minted through real
+  sessions + access tokens via `shared/` providers (`hrm/` can't
+  reach `platform/` under the boundary matrix) + the principal's
+  `roles` load asserted; cross-tenant RLS invisibility. The spec
+  caught two real bugs: drizzle's `23505` lives on `error.cause`
+  (canonical cause-walking `isUniqueViolation` mirrored into
+  `db-business`), and a post-violation holder lookup CANNOT run on
+  the aborted tx (`25P02`) — code-reservation is a deterministic
+  pre-check, the unique constraint backstops the check→write race;
+  plus the e2e-caught double-envelope on all nine GET-single
+  handlers + the tree (`{data:{data:{…}}}`). Specs bumped: `03`
+  1.2→1.3 (§10 four-state rewrite + §4 lifecycle note), `07`
+  0.4→0.5 (retention sweeps `deleted_at`, `purged_at` is UI-state),
+  employee-core 0.2→0.3 (§4.3 retirement bullet reconciled).
 - **P2-T4 — Per-tenant DEK envelope encryption / `KMSProvider`**
   (2026-11-25) — the cond-10 encryption layer (awaiting review on
   `feature/p2-dek-kms`, uncommitted): `KMSProvider` seam in

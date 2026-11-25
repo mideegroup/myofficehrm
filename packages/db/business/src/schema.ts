@@ -1,13 +1,15 @@
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import {
   bigint,
   boolean,
   check,
+  date,
   foreignKey,
   index,
   integer,
   inet,
   jsonb,
+  numeric,
   pgSchema,
   primaryKey,
   text,
@@ -437,5 +439,319 @@ export const auditLogs = business.table(
       sql`${t.actorType} IN ('user', 'apikey', 'system')`,
     ),
     index("audit_logs_tenant_timestamp_idx").on(t.tenantId, t.timestamp),
+  ],
+);
+
+// ── Org structure (spec 03 §4, P2-T5 — migrations 0028–0036) ──────────
+//
+// The org scaffold every later module hangs off. Three conventions the
+// spec decisions carry that plain Drizzle can't fully express (the SQL
+// set is authoritative):
+//   • `code` uniqueness binds the NORMALIZED form (upper + trim —
+//     §§4.1–4.3) via a `code_normalized` generated column + UNIQUE —
+//     enforced in the DB, not app-only.
+//   • Org-internal FKs are `ON DELETE RESTRICT` — §10's four-state
+//     lifecycle (active/deleted_at/purged_at on every org table) means
+//     product paths archive rows instead of deleting them; a raw delete
+//     of a referenced row fails loudly.
+//   • The `code` uniques are GLOBAL across lifecycle states — no state
+//     predicate — so archived/purged rows keep reserving their codes
+//     (§10 code-reservation).
+export const legalEntities = business.table(
+  "legal_entities",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    name: text("name").notNull(),
+    code: text("code").notNull(),
+    codeNormalized: text("code_normalized").generatedAlwaysAs(
+      (): SQL => sql`upper(btrim(${legalEntities.code}))`,
+    ),
+    businessRegistrationNumber: text("business_registration_number"),
+    taxNumber: text("tax_number"),
+    logoFileObjectId: uuid("logo_file_object_id"), // value ref → FileObject
+    // (P2-T7) — same forward-ref convention as user_tokens.employee_id
+    country: text("country").notNull(),
+    currencyCode: text("currency_code").notNull(),
+    timezone: text("timezone").notNull(),
+    parentEntityId: uuid("parent_entity_id"),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // value ref → users (audit value;
+    // nullable for seed/system writes)
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("legal_entities_tenant_id_code_normalized_key").on(
+      t.tenantId,
+      t.codeNormalized,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.parentEntityId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete("restrict"),
+    index("legal_entities_tenant_parent_idx").on(t.tenantId, t.parentEntityId),
+  ],
+);
+
+export const departments = business.table(
+  "departments",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    legalEntityId: uuid("legal_entity_id"),
+    name: text("name").notNull(),
+    code: text("code").notNull(),
+    codeNormalized: text("code_normalized").generatedAlwaysAs(
+      (): SQL => sql`upper(btrim(${departments.code}))`,
+    ),
+    parentDepartmentId: uuid("parent_department_id"),
+    managerId: uuid("manager_id"), // value ref → Employee (lands P2-T6)
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("departments_tenant_id_code_normalized_key").on(
+      t.tenantId,
+      t.codeNormalized,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.legalEntityId],
+      foreignColumns: [legalEntities.tenantId, legalEntities.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.parentDepartmentId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete("restrict"),
+    index("departments_tenant_parent_idx").on(t.tenantId, t.parentDepartmentId),
+    index("departments_tenant_legal_entity_idx").on(
+      t.tenantId,
+      t.legalEntityId,
+    ),
+  ],
+);
+
+export const grades = business.table(
+  "grades",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    name: text("name").notNull(),
+    rank: integer("rank").notNull(),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.id] })],
+);
+
+export const positions = business.table(
+  "positions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    title: text("title").notNull(),
+    code: text("code").notNull(), // dept-scoped — no unique (§4.3 names
+    // the convention for the four lookup-keyed entities only)
+    departmentId: uuid("department_id"),
+    gradeId: uuid("grade_id"),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    foreignKey({
+      columns: [t.tenantId, t.departmentId],
+      foreignColumns: [departments.tenantId, departments.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.gradeId],
+      foreignColumns: [grades.tenantId, grades.id],
+    }).onDelete("restrict"),
+    index("positions_tenant_department_idx").on(t.tenantId, t.departmentId),
+    index("positions_tenant_grade_idx").on(t.tenantId, t.gradeId),
+  ],
+);
+
+export const costCenters = business.table(
+  "cost_centers",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    code: text("code").notNull(),
+    codeNormalized: text("code_normalized").generatedAlwaysAs(
+      (): SQL => sql`upper(btrim(${costCenters.code}))`,
+    ),
+    name: text("name").notNull(),
+    legalEntityId: uuid("legal_entity_id"),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("cost_centers_tenant_id_code_normalized_key").on(
+      t.tenantId,
+      t.codeNormalized,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.legalEntityId],
+      foreignColumns: [legalEntities.tenantId, legalEntities.id],
+    }).onDelete("restrict"),
+    index("cost_centers_tenant_legal_entity_idx").on(
+      t.tenantId,
+      t.legalEntityId,
+    ),
+  ],
+);
+
+export const locations = business.table(
+  "locations",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    name: text("name").notNull(),
+    code: text("code").notNull(),
+    codeNormalized: text("code_normalized").generatedAlwaysAs(
+      (): SQL => sql`upper(btrim(${locations.code}))`,
+    ),
+    country: text("country").notNull(),
+    timezone: text("timezone").notNull(),
+    address: text("address"),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("locations_tenant_id_code_normalized_key").on(
+      t.tenantId,
+      t.codeNormalized,
+    ),
+  ],
+);
+
+export const workSchedules = business.table(
+  "work_schedules",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    name: text("name").notNull(),
+    weeklyPattern: jsonb("weekly_pattern").notNull(),
+    hoursPerWeek: numeric("hours_per_week", {
+      precision: 5,
+      scale: 2,
+    }).notNull(),
+    timezone: text("timezone").notNull(),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.id] })],
+);
+
+export const holidayCalendars = business.table(
+  "holiday_calendars",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    name: text("name").notNull(),
+    country: text("country").notNull(),
+    region: text("region"),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.tenantId, t.id] })],
+);
+
+export const holidays = business.table(
+  "holidays",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    calendarId: uuid("calendar_id").notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    name: text("name").notNull(),
+    type: text("type").notNull(), // tenant-meaningful label (public/
+    // company/regional…) — a date may hold several entries across types
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    foreignKey({
+      columns: [t.tenantId, t.calendarId],
+      foreignColumns: [holidayCalendars.tenantId, holidayCalendars.id],
+    }).onDelete("restrict"), // §10 — holidays are lifecycle entities,
+    // not cascade children (feed leave/attendance/payroll calcs)
+    index("holidays_tenant_calendar_idx").on(t.tenantId, t.calendarId),
   ],
 );

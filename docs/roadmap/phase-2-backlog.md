@@ -652,10 +652,90 @@ uniques, retirement-over-deletion); seed/demo fictional data only
 deny matrix on `org:*`; new tables in coverage + drift baselines; e2e
 exercises at least the dept tree.
 
-**Evidence (on completion):** commit pointer + suite runs.
+**Evidence (awaiting review — `feature/p2-org-structure`,
+uncommitted; scope expanded mid-card to land the platform-wide
+`03` §10 four-state record lifecycle):**
+
+- Gate: `pnpm turbo build typecheck lint` 61/61; `pnpm -F
+  @myofficehrm/api vitest run` green + the DB-gated org spec run
+  **29/29** against the rebuilt scratch postgres;
+  `pnpm format:check` clean.
+- Migration lane on the REBUILT e2e scratch DB (`127.0.0.1:15432` —
+  applied migrations are checksum-verified immutable, so
+  drop+recreate + `bootstrap` + `apply` ran `0001`–`0036` clean);
+  `coverage` (all 9 tables enumerated — tenant-scoped + FORCE),
+  `isolation`, `drift`, `compat` all PASS.
+- e2e lane: `org-tree.spec.ts` **2/2** — forest build + materialized
+  `path` through real HTTP auth (spec caught a real double-envelope
+  on the 9 GET-single + tree handlers — `{data:{data:{…}}}`, fixed
+  and re-verified live).
+- **§10 lifecycle implemented:** `active`+`deleted_at`+`purged_at`+
+  `created_by` on all nine org tables (Holiday included — lifecycle
+  entity, `holidays→calendar` FK now RESTRICT); uniques stay global
+  (codes reserve forever — restore can never collide); generic
+  `lifecycleOps` transition engine — archive (`org:archive`,
+  referenced rows archive fine), purge (`org:purge`, archived-only +
+  required reason in the audit payload), single-restore→Active,
+  bulk-restore→prompted `active` all-or-nothing, unpurge
+  (`system-administrator` ROLE gate — new `AuthPrincipal.roles` via
+  `listRoleKeysForUser`; purged→archived only), hard delete
+  privilege-first (creator OR `org:hard-delete` OR sysadmin) +
+  zero-references (`ORG_REFERENCED` counts all referencing rows);
+  `?view=list|archived|purged` per collection — Purged gated at the
+  read (sidebar mount = the later UI card, P2-T3 split); active-only
+  reference validation; lifecycle columns transition-endpoint-only
+  (`ORG_INVALID_TRANSITION` 409 — PATCH on purged, `active` on
+  archived; archived rows still take field edits); distinct audit
+  actions per `07` §6. Spec bumps: `03` 1.2→1.3 (§10 four-state
+  rewrite, open-ended "all reference/master-data entities unless
+  explicitly exempted" + §4 lifecycle note + `03:949` list
+  reconciled), `07` 0.4→0.5 (retention sweeps `deleted_at`;
+  `purged_at` is UI-state), employee-core 0.2→0.3 (§4.3 reconciled).
+- **Invariant → rejecting-test map** (29-test
+  `hrm/org/org.integration.spec.ts`, DB-gated):
+  dept reparent-into-descendant / self-parent → `ORG_CYCLE`;
+  cross-entity parent → `ORG_ANCESTRY_MISMATCH`; hard-delete a
+  dept/location referenced by child/position/`user_roles.scope_*` →
+  `ORG_REFERENCED`; inactive/archived parent or grade/entity/calendar
+  reference on write → `ORG_INACTIVE_REFERENCE`; duplicate code under
+  case-fold → `ORG_DUPLICATE_CODE` (naming the archived holder when
+  invisible); `WorkSchedule` bad pattern rejects + `hoursPerWeek`
+  mismatch warns. **Transition matrix:** archive sets `deleted_at`+
+  `active=false` in one write (referenced rows archive fine);
+  purge gated archived-only + reason-required (reason asserted in
+  the audit payload); unpurge sysadmin-only → lands Archived never
+  Active; single restore → Active; bulk restore applies the prompted
+  `active` and rolls back all-or-nothing on a mixed-state set;
+  hard-delete rejects under-privileged actors + referenced rows,
+  succeeds for creator / `org:hard-delete` / sysadmin; the three
+  views return exactly their sets (Purged is role-gated, not
+  permission-gated); PATCH can't resurrect (`active` on archived or
+  any patch on purged → `ORG_INVALID_TRANSITION`); archived rows
+  stay point-lookup-readable but list-invisible; a live child of an
+  archived parent surfaces as a tree root (never silently dropped).
+- **Seed-refresh path (P1-T6 mechanism):** `org:read`/`org:write`/
+  `org:archive`/`org:restore`/`org:purge`/`org:hard-delete` +
+  `SEED_SYSADMIN_ROLE_KEY` = `system-administrator` (tenant admin
+  bound to both roles) live in `db-business/src/seed.ts` — fresh
+  installs seed them; existing tenants converge via
+  `node dist/seed.js refresh --tenant <id>` (proven live on the
+  pre-card e2e tenants — no re-provision, no migration).
+- **Real bugs the suites caught:** naive `error.code === "23505"` —
+  drizzle wraps the PG code on `error.cause`, fixed by mirroring the
+  canonical cause-walking `isUniqueViolation` into `db-business`; a
+  post-violation holder lookup CANNOT run on the aborted tx (`25P02`)
+  — code-reservation became a deterministic pre-check, the unique
+  constraint backstops the check→write race; double-envelope on
+  every GET-single + the tree read (above).
+- Audit: every mutation + every lifecycle transition appends
+  `AuditWriter` same-tx (`org.*` distinct actions); asserted in the
+  spec via `listAuditLogs`.
 
 **Non-goals:** org-chart visualisation (V1.1); employees themselves
-(P2-T6); ShiftTemplate/ShiftAssignment (V1.1 seam).
+(P2-T6); ShiftTemplate/ShiftAssignment (V1.1 seam); the
+List/Archived/Purged mini-sidebar mount — the `?view=` query surface +
+read-side sysadmin gate are this card's contract work, the screens
+land with the org module's UI card (the P2-T3 split).
 
 ---
 
@@ -686,6 +766,11 @@ dispatch (`02` §7).
   future-dated recorded pending (application = the P2-T9 sweep).
 - Outbox dispatcher per `02` §7 — in-process handlers now; event types
   per spec §3.4.
+- Wire Employee/Employment inbound references into the `lifecycleOps`
+  descriptor map (P2-T5) — the `positions`/`grades`/`costCenters`/
+  `workSchedules`/`holidayCalendars` `references:` stubs are empty
+  placeholders until Employee lands; the hard-delete zero-reference
+  gate must count them (review nit, P2-T5).
 - REST per spec §10 (`employees` + `employments` + lifecycle-events);
   permission keys per spec §8.1.
 

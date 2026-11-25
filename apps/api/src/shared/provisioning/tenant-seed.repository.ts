@@ -3,17 +3,37 @@ import {
   ensurePasswordPolicy,
   ensureRolePermission,
   ensureUserRole,
+  findCostCenterByCode,
+  findDepartmentByCode,
+  findGradeByName,
+  findHolidayCalendarByName,
+  findLegalEntityByCode,
+  findLocationByCode,
   findPermissionByKey,
   findRoleByKey,
   findUserByNormalizedEmail,
   findUserByRoleKey,
+  findWorkScheduleByName,
+  insertCostCenter,
+  insertDepartment,
+  insertGrade,
+  insertHoliday,
+  insertHolidayCalendar,
+  insertLegalEntity,
+  insertLocation,
   insertPermission,
+  insertPosition,
   insertRole,
   insertUser,
   insertUserToken,
+  insertWorkSchedule,
+  listHolidays,
+  listPositions,
   lockUserById,
   revokePendingUserTokens,
   SEED_ADMIN_ROLE_KEY,
+  SEED_SYSADMIN_ROLE_KEY,
+  SEED_DEMO_ORG,
   SEED_PASSWORD_POLICY,
   SEED_PERMISSIONS,
   SEED_PLACEHOLDER_PASSWORD_HASH,
@@ -126,13 +146,19 @@ export class TenantSeedRepository {
         status: "invited",
       });
       const adminRoleId = roleIds.get(SEED_ADMIN_ROLE_KEY);
-      if (adminRoleId === undefined) {
-        throw new Error("seed: tenant-admin role missing after ensure");
+      const sysadminRoleId = roleIds.get(SEED_SYSADMIN_ROLE_KEY);
+      if (adminRoleId === undefined || sysadminRoleId === undefined) {
+        throw new Error("seed: seeded roles missing after ensure");
       }
-      await ensureUserRole(tx, tenantId, {
-        userId: admin.id,
-        roleId: adminRoleId,
-      });
+      // The initial admin binds BOTH seeded roles — without the
+      // sysadmin binding nobody could reach §10's purged surface or
+      // unpurge on a fresh tenant.
+      for (const roleId of [adminRoleId, sysadminRoleId]) {
+        await ensureUserRole(tx, tenantId, {
+          userId: admin.id,
+          roleId,
+        });
+      }
 
       // The seed is a tenant-defining write — audited once, when the
       // admin row is actually created (a claimed-but-killed re-run that
@@ -194,6 +220,205 @@ export class TenantSeedRepository {
     return this.executor.withTenant(tenantId, (tx) =>
       findUserByRoleKey(tx, SEED_ADMIN_ROLE_KEY),
     );
+  }
+
+  /**
+   * The OPT-IN demo org set (P2-T5, spec 08 §9 — "the business schema
+   * ships neutral tenant seed; demo seed is optional and clearly
+   * marked"): `pnpm api seed demo --tenant <id>` writes SEED_DEMO_ORG
+   * — the fictional "Arcadia" org — so surfaces have real rows on
+   * demo/dev installs. NEVER part of `seedTenant`: production tenants
+   * get the neutral seed only.
+   *
+   * Same idempotency contract as `seedTenant`: every write is
+   * find-by-natural-key-then-insert, so re-runs converge without
+   * duplicating. Rows are inserted in dependency order (entity roots
+   * before children, dept roots before descendants, calendars before
+   * holidays); the §4 invariants hold by construction — this is an
+   * operator seam, not the write path services take.
+   *
+   * Returns the counts actually created this run.
+   */
+  async seedDemoOrg(
+    tenantId: string,
+  ): Promise<{ created: Record<string, number> }> {
+    return this.executor.withTenant(tenantId, async (tx) => {
+      const created: Record<string, number> = {};
+      const bump = (key: string) => {
+        created[key] = (created[key] ?? 0) + 1;
+      };
+
+      // Legal entities — roots first so parent codes resolve in one pass.
+      const entityIds = new Map<string, string>();
+      for (const pass of ["roots", "children"] as const) {
+        for (const e of SEED_DEMO_ORG.legalEntities) {
+          if ((e.parentCode === undefined) !== (pass === "roots")) continue;
+          const existing = await findLegalEntityByCode(tx, e.code);
+          const row =
+            existing ??
+            (await insertLegalEntity(tx, tenantId, {
+              code: e.code,
+              name: e.name,
+              country: e.country,
+              currencyCode: e.currencyCode,
+              timezone: e.timezone,
+              ...(e.parentCode === undefined
+                ? {}
+                : { parentEntityId: entityIds.get(e.parentCode) }),
+            }));
+          entityIds.set(e.code, row.id);
+          if (existing === undefined) bump("legalEntities");
+        }
+      }
+
+      // Departments — the same two-pass walk for the §4.2 forest.
+      const departmentIds = new Map<string, string>();
+      for (const pass of ["roots", "children"] as const) {
+        for (const d of SEED_DEMO_ORG.departments) {
+          if ((d.parentCode === undefined) !== (pass === "roots")) continue;
+          const existing = await findDepartmentByCode(tx, d.code);
+          const row =
+            existing ??
+            (await insertDepartment(tx, tenantId, {
+              code: d.code,
+              name: d.name,
+              legalEntityId:
+                d.entityCode === undefined
+                  ? null
+                  : (entityIds.get(d.entityCode) ?? null),
+              parentDepartmentId:
+                d.parentCode === undefined
+                  ? null
+                  : (departmentIds.get(d.parentCode) ?? null),
+            }));
+          departmentIds.set(d.code, row.id);
+          if (existing === undefined) bump("departments");
+        }
+      }
+
+      const gradeIds = new Map<string, string>();
+      for (const g of SEED_DEMO_ORG.grades) {
+        const existing = await findGradeByName(tx, g.name);
+        const row =
+          existing ??
+          (await insertGrade(tx, tenantId, { name: g.name, rank: g.rank }));
+        gradeIds.set(g.name, row.id);
+        if (existing === undefined) bump("grades");
+      }
+
+      for (const p of SEED_DEMO_ORG.positions) {
+        // Positions carry no unique — idempotency keys on code within
+        // the dept. A find-first-against-list keeps the ensure cheap.
+        const existing = (
+          await listPositions(tx, {
+            ...(p.departmentCode === undefined
+              ? {}
+              : { departmentId: departmentIds.get(p.departmentCode) }),
+            limit: 500,
+          })
+        ).find((row) => row.code === p.code && row.title === p.title);
+        if (existing === undefined) {
+          await insertPosition(tx, tenantId, {
+            code: p.code,
+            title: p.title,
+            departmentId:
+              p.departmentCode === undefined
+                ? null
+                : (departmentIds.get(p.departmentCode) ?? null),
+            gradeId:
+              p.gradeName === undefined
+                ? null
+                : (gradeIds.get(p.gradeName) ?? null),
+          });
+          bump("positions");
+        }
+      }
+
+      for (const c of SEED_DEMO_ORG.costCenters) {
+        const existing = await findCostCenterByCode(tx, c.code);
+        if (existing === undefined) {
+          await insertCostCenter(tx, tenantId, {
+            code: c.code,
+            name: c.name,
+            legalEntityId:
+              c.entityCode === undefined
+                ? null
+                : (entityIds.get(c.entityCode) ?? null),
+          });
+          bump("costCenters");
+        }
+      }
+
+      for (const l of SEED_DEMO_ORG.locations) {
+        const existing = await findLocationByCode(tx, l.code);
+        if (existing === undefined) {
+          await insertLocation(tx, tenantId, {
+            code: l.code,
+            name: l.name,
+            country: l.country,
+            timezone: l.timezone,
+            ...(l.address === undefined ? {} : { address: l.address }),
+          });
+          bump("locations");
+        }
+      }
+
+      for (const w of SEED_DEMO_ORG.workSchedules) {
+        const existing = await findWorkScheduleByName(tx, w.name);
+        if (existing === undefined) {
+          await insertWorkSchedule(tx, tenantId, {
+            name: w.name,
+            timezone: w.timezone,
+            weeklyPattern: w.weeklyPattern,
+            hoursPerWeek: w.hoursPerWeek,
+          });
+          bump("workSchedules");
+        }
+      }
+
+      for (const cal of SEED_DEMO_ORG.holidayCalendars) {
+        const existingCal = await findHolidayCalendarByName(tx, cal.name);
+        const calendar =
+          existingCal ??
+          (await insertHolidayCalendar(tx, tenantId, {
+            name: cal.name,
+            country: cal.country,
+            ...(cal.region === undefined ? {} : { region: cal.region }),
+          }));
+        if (existingCal === undefined) bump("holidayCalendars");
+        const existing = await listHolidays(tx, {
+          calendarId: calendar.id,
+          limit: 500,
+        });
+        for (const h of SEED_DEMO_ORG.holidays) {
+          if (
+            existing.some((row) => row.date === h.date && row.type === h.type)
+          )
+            continue;
+          await insertHoliday(tx, tenantId, {
+            calendarId: calendar.id,
+            date: h.date,
+            name: h.name,
+            type: h.type,
+          });
+          bump("holidays");
+        }
+      }
+
+      // Audited once, only when the demo set actually created rows —
+      // the chain records what HAPPENED, not converged no-ops.
+      const total = Object.values(created).reduce((a, b) => a + b, 0);
+      if (total > 0) {
+        await this.audit.append(tx, tenantId, {
+          action: "org.demo.seeded",
+          actorType: "system",
+          entityType: "tenant",
+          entityId: tenantId,
+          newValues: { created },
+        });
+      }
+      return { created };
+    });
   }
 
   /**
