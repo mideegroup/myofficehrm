@@ -1,8 +1,234 @@
-/** Sidebar navigation — stub entries until real features land (Phase 1+). */
-export type NavItem = { label: string; to: string };
+import type { LucideIcon } from "lucide-react";
+import {
+  Activity,
+  Building2,
+  CalendarCheck,
+  CalendarDays,
+  CircleUserRound,
+  Clock3,
+  LayoutDashboard,
+  ShieldCheck,
+  Wallet,
+} from "lucide-react";
 
-export const NAV_ITEMS: NavItem[] = [
-  { label: "Dashboard", to: "/" },
-  { label: "Employees", to: "/employees" },
-  { label: "Leave", to: "/leave" },
+/**
+ * Application navigation — nav-as-data (P2-T1, ported from the
+ * `myofficehrm-theme` `feature/portal-ui` prototype's `lib/nav.ts`).
+ * The single source for the left menu, the ⌘K palette, module
+ * sidemenus, and header breadcrumbs — one structure, every chrome
+ * surface reads it, so they can never drift apart.
+ *
+ * Gating is data too (`02` §6, `03` §8): `permission` names the
+ * resolved `resource:action` key the session must hold, `feature`
+ * names the `TenantSetting` feature flag (`module:<name>`/`cap:<name>`,
+ * adr/0005) that must be enabled. An item that fails either gate is
+ * ABSENT — `visibleNavGroups` drops it — because hidden-but-present UI
+ * is styling, not authorization (`00` §3 locates enforcement
+ * server-side; the nav mirrors what the session is authorized to
+ * reach).
+ *
+ * An item with no `to` is a module that has not shipped — the sidebar
+ * renders it as a disabled affordance (prototype convention), never a
+ * dead link to a 404. Only `to`-bearing entries become palette
+ * commands for the same reason.
+ */
+
+export interface AppNavChild {
+  label: string;
+  to?: string;
+  badge?: number;
+  /** Divider label in the module sidemenu — starts a new section;
+   *  consecutive items sharing it group together. */
+  section?: string;
+}
+
+export interface AppNavItem {
+  label: string;
+  icon: LucideIcon;
+  to?: string;
+  badge?: number;
+  /** Resolved `resource:action` key the session must hold to see this. */
+  permission?: string;
+  /**
+   * `TenantSetting` feature key required to see this (feature on/off —
+   * `02` §6). No client-visible flags read exists today (`13` §1's
+   * `/bff/v1/me` carries tenant/entitlement info but is P2-T11 scope),
+   * so the session flags map is empty and any item carrying a key here
+   * is hidden — fail-closed, matching `isFeatureEnabled` (an unlisted
+   * feature is not entitled). Declared so module cards name their gate
+   * where canon owns the key, not invented ad hoc.
+   */
+  feature?: string;
+  children?: AppNavChild[];
+}
+
+export interface AppNavGroup {
+  title: string;
+  badge?: number;
+  items: AppNavItem[];
+}
+
+export const appNavGroups: AppNavGroup[] = [
+  {
+    title: "WORKSPACE",
+    items: [{ label: "Dashboard", icon: LayoutDashboard, to: "/" }],
+  },
+  {
+    title: "PEOPLE",
+    items: [
+      // The P2-T6 employee surface owns the route; the seeded
+      // `employee:read` key is the canonical gate — a role-less member
+      // never sees the item (the e2e nav spec asserts this).
+      { label: "Employee", icon: CircleUserRound, permission: "employee:read" },
+      { label: "Work Schedules", icon: CalendarCheck },
+      { label: "Workflows", icon: Activity },
+    ],
+  },
+  {
+    title: "TIME & LEAVE",
+    items: [
+      {
+        label: "Leave",
+        icon: CalendarDays,
+        children: [
+          { label: "Leave Types" },
+          { label: "Holidays" },
+          { label: "Workflow" },
+          { label: "Leave Settings" },
+        ],
+      },
+      { label: "Attendance", icon: Clock3 },
+    ],
+  },
+  {
+    title: "PAYROLL",
+    items: [
+      {
+        label: "Payroll",
+        icon: Wallet,
+        children: [
+          { label: "Pay Type" },
+          { label: "Pay Group" },
+          { label: "Pay Process" },
+          { label: "Payroll Settings" },
+        ],
+      },
+    ],
+  },
+  {
+    title: "ADMINISTRATION",
+    items: [
+      {
+        label: "Organization",
+        icon: Building2,
+        permission: "settings:write",
+        children: [
+          { label: "Company" },
+          { label: "Localization" },
+          { label: "Notifications" },
+          { label: "Colour scheme" },
+        ],
+      },
+      {
+        label: "User Management",
+        icon: CircleUserRound,
+        permission: "user:invite",
+        children: [
+          { label: "Users" },
+          { label: "Roles" },
+          { label: "Permissions" },
+          { label: "Defaults" },
+        ],
+      },
+      {
+        label: "Security",
+        icon: ShieldCheck,
+        permission: "settings:write",
+        children: [
+          { label: "Password Policy" },
+          { label: "Session timeout" },
+          { label: "Two-factor authentication" },
+          { label: "SSO" },
+        ],
+      },
+    ],
+  },
 ];
+
+/**
+ * The session's authorization surface for nav gating. `permissions` is
+ * the resolved `resource:action` set from `GET /auth/me` (role-derived,
+ * refreshed per request server-side). `features` is the TenantSetting
+ * flag map — empty today: no authenticated read exposes it
+ * (recorded in the P2-T1 evidence; the api extension is module-card
+ * scope, not this card's diff). An empty map hides `feature`-gated
+ * items, which is the fail-closed semantics `isFeatureEnabled` uses —
+ * an unlisted flag is not entitled, never assumed on.
+ */
+export interface NavSession {
+  permissions: ReadonlySet<string>;
+  features: Readonly<Record<string, boolean>>;
+}
+
+/** The gate — pure so the unit suite asserts every branch (`08` §7). */
+export function navItemVisible(item: AppNavItem, session: NavSession): boolean {
+  if (
+    item.permission !== undefined &&
+    !session.permissions.has(item.permission)
+  ) {
+    return false;
+  }
+  if (item.feature !== undefined && session.features[item.feature] !== true) {
+    return false;
+  }
+  return true;
+}
+
+function filterGroups(nav: AppNavGroup[], session: NavSession): AppNavGroup[] {
+  return nav
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => navItemVisible(item, session)),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
+/**
+ * The session-filtered nav — gated items are absent (never styled
+ * away) and a group with no surviving items drops with it, so an
+ * empty section heading never renders.
+ */
+export function visibleNavGroups(session: NavSession): AppNavGroup[] {
+  return filterGroups(appNavGroups, session);
+}
+
+/**
+ * Breadcrumb title overrides for routes whose page title is not the
+ * nav label (nav "Employee" → page "Employee Directory").
+ */
+export const pageTitles: Record<string, string> = {
+  "/": "Dashboard",
+  "/employees": "Employee Directory",
+};
+
+/** Resolve a breadcrumb title against the SESSION-filtered nav — a
+ *  gated-out member never gets a title for a route they can't reach
+ *  (a forward-registered `/employees` must not title the NotFound
+ *  surface). `pageTitles` overrides apply once the route proves
+ *  reachable in the session's groups; unlisted paths fall back to the
+ *  app root title. */
+export function pageTitleFor(
+  pathname: string,
+  session: NavSession,
+  nav: AppNavGroup[] = appNavGroups,
+): string {
+  for (const group of filterGroups(nav, session)) {
+    for (const item of group.items) {
+      if (item.to === pathname) return pageTitles[pathname] ?? item.label;
+      for (const child of item.children ?? []) {
+        if (child.to === pathname) return child.label;
+      }
+    }
+  }
+  return pageTitles["/"] ?? "Dashboard";
+}

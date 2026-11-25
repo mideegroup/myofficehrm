@@ -32,6 +32,15 @@ export const TENANTS = {
     /** The host value the host map keys on — sent via `Host` header. */
     host: "e2e-beta.test",
     origin: `http://127.0.0.1:${WEB_PORT}`,
+    /**
+     * Browser access to the SAME tenant: `localhost` is a second
+     * host-map key for e2e-beta (a browser can't send an explicit
+     * Host header, and a fictional hostname isn't a secure context —
+     * the SPA's `crypto.randomUUID` dies on it). Server-side specs
+     * keep the explicit-`Host`-header target; browser specs ride this
+     * loopback alias — one host-map seam, two client shapes.
+     */
+    browserOrigin: `http://localhost:${WEB_PORT}`,
     adminEmail: "admin@beta.e2e.test",
     adminDisplayName: "Beta Admin",
     adminPassword: "E2e-Beta-Passw0rd-1",

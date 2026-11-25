@@ -9,7 +9,7 @@ import { TenantContext } from "./tenant-context.js";
 import { TenantProbeRepository } from "./tenant-probe.repository.js";
 
 interface TenancyContextData {
-  tenant: { id: string; slug?: string; source: string };
+  tenant: { id: string; slug?: string; name?: string; source: string };
   /** `business.users` rows visible under the resolved tenant context. */
   userCount: number;
 }
@@ -32,13 +32,14 @@ export class TenancyController {
   async getContext(
     @Req() request: RequestWithId,
   ): Promise<DataEnvelope<TenancyContextData>> {
-    const { tenantId, slug, source } = this.context.require();
+    const { tenantId, slug, name, source } = this.context.require();
     const userCount = await this.probe.countVisibleUsers();
     return {
       data: {
         tenant: {
           id: tenantId,
           ...(slug === undefined ? {} : { slug }),
+          ...(name === undefined ? {} : { name }),
           source,
         },
         userCount,

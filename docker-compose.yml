@@ -144,6 +144,10 @@ services:
         # below serves. A value here is a deployment with a browser-
         # reachable api origin, never a compose-internal DNS name.
         VITE_API_URL: ${VITE_API_URL:-}
+        # OPTIONAL environment label baked into the bundle (P2-T1 env
+        # banner) — unset/production = no banner (the shipped default);
+        # demo/staging tiers set it via .env so the strip shows.
+        VITE_APP_ENV: ${VITE_APP_ENV:-}
     environment:
       # Upstream for the same-origin /api/ reverse proxy (D19) — envsubst
       # into the nginx template at container start. The default is the

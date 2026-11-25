@@ -13,6 +13,9 @@ export type TenantResolutionSource = "fixed" | "host-map" | "subdomain" | "job";
 export interface TenantContextValue {
   tenantId: TenantId;
   slug?: string;
+  /** Catalog `tenants.name` — set when resolution read the row; `job`
+   *  contexts re-establish by id only, like `slug`. */
+  name?: string;
   source: TenantResolutionSource;
 }
 

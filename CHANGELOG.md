@@ -8,6 +8,35 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T1 — App shell + chrome** (2026-11-25) — the `myofficehrm-theme`
+  `feature/portal-ui` shell ported onto the real session: `AppSidebar`/
+  `AppHeader`/`ModuleLayout`/`AppShell` + the ⌘K palette adapted to
+  `packages/ui` primitives + `packages/theme` tokens (zero prototype
+  colourmap/token imports; the prototype's `/60` alphas became solid
+  token steps and its status fills ride the `17` §4 tint exception).
+  Nav-as-data in `config/nav.ts` — label/icon/route plus `permission`
+  (`resource:action`) and `feature` (`TenantSetting`) gates;
+  `visibleNavGroups` drops gated items AND empty groups (absent, never
+  styled away — `00` §3) and the sidebar, palette, and breadcrumbs all
+  read the same gated groups so they can't drift. User menu = real
+  `GET /auth/me` identity + tenant line from `GET /tenancy/context`
+  (extended to carry the catalog `name` alongside `slug` — a recorded
+  api extension; the plan line still awaits `13` §1's `/bff/v1/me`) +
+  the existing
+  sign-out path; the placeholder `UserBadge` is superseded. Env banner
+  is config-driven off `VITE_APP_ENV` — the `VITE_API_URL` surface
+  mirrored (`.env.example` + Dockerfile ARG + compose build arg);
+  `vite dev` defaults to "development", unset/production renders none;
+  `EnvBanner` lands in `packages/ui` with stories. The ⌘K palette
+  works (commands derive from the gated nav data — no deferral); the
+  prototype's workspace-switcher became a static tenant card,
+  `guardedLeave` was dropped, and the mock notifications became an
+  honest empty state — all recorded in the card evidence. e2e gains
+  `nav-chrome.spec.ts` (alpha + beta browser shells — beta via the new
+  `localhost` host-map alias, member gating, banner, palette, both
+  sign-out paths — 10/10 lane green) and `login.spec.ts` tracks the
+  menu-bound identity; `nav.test.ts` covers the gate (6 tests).
+
 - **P1-T14 — Phase-1 review disposition** (2026-11-25) — the cloud
   review of `development` @ `9aa7391` landed at
   `docs/reviews/2026-11-25-phase-1-review.md`; every finding maps to a
@@ -749,6 +778,19 @@ versioning follows SemVer once tagged releases begin.
 
 ### Changed
 
+- **P2-T1 review pass** (2026-11-25) — `SchemePicker` removed from
+  header chrome: org colour scheme is admin-set per-tenant (`17` §9
+  ThemeToken/config-as-data), not a per-user control — no reachable
+  switcher until the Organization → Colour scheme card. `ModeToggle`
+  re-landed as the prototype index page's icon button (Sun/Moon over
+  the same `useDarkMode`/`localStorage["mode"]` mechanism — the
+  Switch + "Dark" label version is gone). `TenantContextValue` +
+  `GET /tenancy/context` extended to carry the catalog `name`
+  alongside `slug` (the resolution read already selects it — the
+  context just stopped dropping it; `job` contexts keep re-
+  establishing by id only): the sidebar tenant card, breadcrumb, and
+  menu workspace line render the organization display name (`slug`
+  fallback), `data-testid` `tenant-slug` → `tenant-name`.
 - **CI `images` job gated on image-relevant paths** (2026-11-24) —
   the multi-arch buildx steps (amd64 + arm64 under QEMU) now run only
   when the Docker layer's coverage surface changed: `**/Dockerfile`,
@@ -812,6 +854,18 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Tailwind v4 `@source` gap — `packages/ui` was never scanned**
+  (2026-11-25). v4 auto-detection covers only the importing
+  project's root (`apps/web`), so every ui-only utility
+  (`bg-popover`, `select-none`, `min-w-40`, `inline-flex`,
+  `focus:`/`data-[disabled]` variants, status tints incl.
+  `bg-warning/10`) was silently absent from built bundles — dropdowns
+  rendered transparent, and the avatar's `items-center`/
+  `justify-center` were inert (`display:block` → initials pinned
+  top-left). Registered `@source "../ui/src"` in
+  `packages/theme/index.css` — the single CSS entry every app imports;
+  the avatar's initials span also gained `leading-none` for optical
+  centering (verified dx/dy ≈ 0 at sm/md/lg).
 - **`762306c` orm-spike build ordering** (2026-11-23, backfill). CI
   `build` runs `prisma generate` before `tsc` in `tooling/orm-spike` —
   the generated client is a compile input, so a fresh checkout failed

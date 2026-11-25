@@ -1,6 +1,13 @@
 @import "@fontsource-variable/inter";
 @import "tailwindcss";
 
+/* v4 auto-detection scans only the importing project's root, so sibling
+   workspace packages are never candidates — every @myofficehrm/ui-only
+   utility (bg-popover, select-none, inline-flex, data-[disabled]…) was
+   silently absent from the bundle. Register the package explicitly; this
+   file is the single CSS entry for web/storybook/any future app. */
+@source "../ui/src";
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* Brand tokens (spec 17). Accent scale values are NOT written here — the
