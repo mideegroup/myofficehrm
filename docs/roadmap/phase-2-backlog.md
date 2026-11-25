@@ -465,7 +465,13 @@ uncommitted):**
   duplicate history entry; `useDarkMode` syncs `localStorage["mode"]`
   across tabs via the `storage` event (+ `.dark` reconcile at init);
   the clean-consult e2e awaits the Discard toast's auto-dismiss so the
-  clean assertion sees a fresh toast. e2e 15/15 green post-pass.
+  clean assertion sees a fresh toast. Round 3: the `usePinLight`
+  class pin moved into the `useDarkMode` controller (`pinLight()` —
+  `.dark` renders `pinned ? light : mode`, release re-syncs from the
+  live preference, no snapshot to go stale against the `storage`
+  sync); a two-tab e2e regression holds a workspace through theme
+  writes while a pinned `/forgot-password` tab rides its session to
+  the shell. e2e 16/16 green post-pass.
 
 **Non-goals:** new component invention; marketing-site components;
 `17` token changes.

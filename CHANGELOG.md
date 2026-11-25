@@ -79,8 +79,14 @@ versioning follows SemVer once tagged releases begin.
   `localStorage["mode"]` across tabs via the `storage` event +
   reconciles `.dark` once at init (the pre-paint→eval staleness
   window closed); the clean-consult e2e asserts a FRESH toast (the
-  Discard toast's auto-dismiss is awaited first). e2e 15/15 green
-  after the pass.
+  Discard toast's auto-dismiss is awaited first). Third round: the
+  `usePinLight` class pin moved into the `useDarkMode` controller
+  (`pinLight()` gates `.dark` — the preference keeps tracking
+  cross-tab writes under the pin and release re-syncs from the live
+  mode; a mount-time snapshot could be clobbered by the new
+  `storage` listener or clobber it back); a two-tab e2e test holds a
+  workspace through theme writes while a pinned recovery tab signs
+  in. e2e 16/16 green after the pass.
 - **P2-T2 — Auth surface reskin** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` auth pages ported onto the live P1-T9 flow
   (awaiting review on `feature/p2-auth-reskin`, uncommitted):

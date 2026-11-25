@@ -35,8 +35,34 @@ function systemMode(): Mode {
 // written `mode` in the window between paint and this module's eval,
 // leaving the class on the older value.
 let mode: Mode = persistedMode() ?? systemMode();
-document.documentElement.classList.toggle("dark", mode === "dark");
 const listeners = new Set<() => void>();
+
+// The `.dark` class renders `pinned ? light : mode`. While an auth /
+// recovery surface pins the scheme, the preference keeps tracking
+// user/system writes (cross-tab included) — the pin only holds back
+// the CLASS, and releasing it re-syncs from the live preference
+// instead of a mount-time snapshot that a cross-tab write may have
+// already invalidated.
+let pinned = false;
+
+function syncClass(): void {
+  document.documentElement.classList.toggle("dark", !pinned && mode === "dark");
+}
+syncClass();
+
+/**
+ * Pin the rendered scheme to light until the returned release runs.
+ * The store + localStorage keep tracking the real preference under
+ * the pin; on release the class re-syncs from the LIVE mode.
+ */
+export function pinLight(): () => void {
+  pinned = true;
+  syncClass();
+  return () => {
+    pinned = false;
+    syncClass();
+  };
+}
 
 // `localStorage["mode"]` is the cross-tab source — the `storage` event
 // fires in OTHER documents only (this tab's own writes go through
@@ -47,8 +73,8 @@ window.addEventListener("storage", (e) => {
   if (e.key !== null && e.key !== MODE_KEY) return;
   const next = persistedMode() ?? systemMode();
   if (next === mode) return;
-  document.documentElement.classList.toggle("dark", next === "dark");
   mode = next;
+  syncClass();
   listeners.forEach((l) => l());
 });
 
@@ -60,13 +86,13 @@ function subscribe(listener: () => void): () => void {
 }
 
 function applyMode(next: Mode): void {
-  document.documentElement.classList.toggle("dark", next === "dark");
   try {
     localStorage.setItem(MODE_KEY, next);
   } catch {
     /* storage unavailable */
   }
   mode = next;
+  syncClass();
   listeners.forEach((l) => l());
 }
 

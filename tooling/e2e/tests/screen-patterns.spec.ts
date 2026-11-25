@@ -31,6 +31,17 @@ import { TENANTS } from "../src/e2e-env.js";
  */
 const alpha = TENANTS.alpha;
 
+/** Minimal shape for in-page probes — the e2e tsconfig is Node-only,
+ *  so `window`/`StorageEvent` are typed inline (`globalThis` IS the
+ *  page's `window` inside evaluate/waitForFunction callbacks). */
+type ProbeWindow = {
+  __modeWrites: number;
+  addEventListener(
+    type: "storage",
+    listener: (event: { key: string | null }) => void,
+  ): void;
+};
+
 test("the ported screen patterns mount in place on the real shell", async ({
   browser,
 }) => {
@@ -233,6 +244,79 @@ test("the nav table's skeleton holds while its session read is in flight", async
   release();
   await expect(table.getByText("Showing 1–5 of 10 nav items")).toBeVisible();
   await expect(table.locator(".animate-pulse")).toHaveCount(0);
+
+  await context.close();
+});
+
+test("a pinned auth page tracks a cross-tab theme change without a stale restore", async ({
+  browser,
+}) => {
+  const session = await login(alpha, alpha.adminEmail, alpha.adminPassword);
+  const context = await browser.newContext({
+    storageState: await session.request.storageState(),
+  });
+  await session.request.dispose();
+
+  // Tab A — the workspace. The `storage`-event sync + the usePinLight
+  // class pin share ONE owner of `.dark` (the useDarkMode store): a
+  // cross-tab mode write must update the pinned tab's PREFERENCE
+  // without overriding its light class, and releasing the pin must
+  // re-sync from the live preference — never a mount-time snapshot.
+  const workspace = await context.newPage();
+  await workspace.goto(`${alpha.origin}/`);
+  const html = (p: typeof workspace) => p.locator("html");
+  await workspace.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect(html(workspace)).toHaveClass(/dark/);
+
+  // Tab B — pinned light on a recovery surface while the workspace
+  // sits in dark mode. The probe installs AFTER navigation (the
+  // pre-goto document dies with it) — the store's own storage
+  // listener registered during app boot, so it runs before this one
+  // on every event: by the time the counter ticks, any class write
+  // the store made has already landed.
+  const recovery = await context.newPage();
+  await recovery.goto(`${alpha.origin}/forgot-password`);
+  await expect(
+    recovery.getByRole("heading", { name: "Reset your password" }),
+  ).toBeVisible();
+  await expect(html(recovery)).not.toHaveClass(/dark/);
+  await recovery.evaluate(() => {
+    const w = globalThis as unknown as ProbeWindow;
+    w.__modeWrites = 0;
+    w.addEventListener("storage", (e) => {
+      if (e.key === "mode") w.__modeWrites += 1;
+    });
+  });
+
+  // A dark-mode write while pinned must not override the pin.
+  await workspace.getByRole("button", { name: "Switch to light mode" }).click();
+  await workspace.getByRole("button", { name: "Switch to dark mode" }).click();
+  await recovery.waitForFunction(
+    () => (globalThis as unknown as ProbeWindow).__modeWrites >= 2,
+  );
+  await expect(html(recovery)).not.toHaveClass(/dark/);
+
+  // Back to light so the release lands the workspace in light — the
+  // stale-snapshot regression would re-add `.dark` here.
+  await workspace.getByRole("button", { name: "Switch to light mode" }).click();
+  await recovery.waitForFunction(
+    () => (globalThis as unknown as ProbeWindow).__modeWrites >= 3,
+  );
+
+  // The pinned tab heads back through the real client-side path:
+  // "Back to sign in" unmounts the recovery pin, and the seeded
+  // session makes /login <Navigate> to the shell — each unmount
+  // releases a pin whose class must come from the live store.
+  await recovery.getByRole("link", { name: "Back to sign in" }).click();
+  await recovery.waitForURL(`${alpha.origin}/`);
+
+  // Light class + a control that agrees ("Switch to dark mode"
+  // offered ⇔ the store reports light) — class and controls can't
+  // diverge.
+  await expect(html(recovery)).not.toHaveClass(/dark/);
+  await expect(
+    recovery.getByRole("button", { name: "Switch to dark mode" }),
+  ).toBeVisible();
 
   await context.close();
 });
