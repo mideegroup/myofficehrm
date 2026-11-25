@@ -92,15 +92,17 @@ function stubRepo(row: MutableUser): AuthRepository {
 }
 
 /**
- * A code `current` provably cannot accept right now: start from the
- * stale secret's real code, then nudge it out of every candidate the
- * current secret accepts. Two random secrets produce the same 6-digit
- * code ~3/1e6 of the time, and verifyTotp's ±1-step window plus a step
- * boundary between generation here and the service-side verify widens
- * the accepted set — candidates are checked across ±2 steps so the
- * rejection assertion below is deterministic, not probabilistic.
+ * A code that GENUINELY verifies under `stale` yet provably sits
+ * outside everything `current` accepts: enumerate the stale secret's
+ * ±1-step window candidates (each is a real stale code by
+ * construction) and take the first one absent from `current`'s ±2-step
+ * set — ±2 covers verifyTotp's ±1 window plus a step boundary between
+ * generation here and the service-side verify. Two random secrets'
+ * 3-candidate windows are disjoint with overwhelming probability; if
+ * every stale candidate collides the premise is untestable, so fail
+ * loudly instead of weakening the assertion to "any bad code fails".
  */
-function unverifiableCode(
+function staleCodeRejected(
   stale: TotpSecret,
   current: TotpSecret,
   atMs: number,
@@ -111,9 +113,13 @@ function unverifiableCode(
       totpCode(base32Decode(current.base32), atMs + k * STEP_MS),
     ),
   );
-  let code = totpCode(base32Decode(stale.base32), atMs);
-  while (accepted.has(code)) {
-    code = String((Number(code) + 1) % 1_000_000).padStart(6, "0");
+  const code = [-1, 0, 1]
+    .map((k) => totpCode(base32Decode(stale.base32), atMs + k * STEP_MS))
+    .find((candidate) => !accepted.has(candidate));
+  if (code === undefined) {
+    throw new Error(
+      "untestable: every stale-window code collides with the current secret",
+    );
   }
   return code;
 }
@@ -239,7 +245,7 @@ describe("MfaService — totpSecret writes under AUTH_MFA_DEK_WRITE", () => {
     await expect(
       service.confirm(
         principal,
-        unverifiableCode(secretA, secretB, Date.now()),
+        staleCodeRejected(secretA, secretB, Date.now()),
         META,
       ),
     ).rejects.toThrow();

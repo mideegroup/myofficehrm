@@ -124,17 +124,16 @@ the verifier loads the secret first). `AUTH_MFA_DEK_WRITE` defaults
 `false` so a fleet rolls out readers-first: deploy this build
 everywhere, then flip the flag to activate `dek1.` enrollment +
 migration. The canonical single-container compose sets it `true`
-because a one-replica install has no mixed-version window. Flipping the
-flag back off is the rollback boundary: reads keep accepting `dek1.`
-rows either way.
+because a one-replica install has no mixed-version window.
 
-The rollback boundary is the FLAG, not the image. `dek1.` rows already
-written remain readable only on a build that still parses both formats
-— an image rollback must stop at THIS build (flag off), never at a
-pre-DEK image: the legacy build cannot parse `dek1.` at all, so every
-migrated or newly-enrolled user loses the second factor until they
-re-enroll. Disabling the flag buys back write-behaviour, it does not
-unwrite rows.
+Rollback is a FLAG rollback, never an image rollback. Flipping the
+flag back off stops new `dek1.` writes on this build — but `dek1.`
+rows already written remain, and they stay readable only on a build
+that still parses both formats. Rolling the image back to a pre-DEK
+build cannot parse `dek1.` at all, so every migrated or newly-enrolled
+user loses the second factor until they re-enroll. The only safe
+rollback target is THIS build with the flag off; disabling the flag
+buys back write-behaviour, it does not unwrite rows.
 
 **The migration write is a compare-and-set.** `loadSecret` re-seals via
 `UPDATE users SET totp_secret = ? WHERE totp_secret = <the legacy value
