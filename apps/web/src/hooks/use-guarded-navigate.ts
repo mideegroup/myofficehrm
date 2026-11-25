@@ -12,8 +12,10 @@ import { guardedLeave } from "../lib/navigation-guard";
  * silently discarding state.
  *
  * A navigation to the CURRENT path is not a leave — nothing unmounts,
- * nothing is discarded — so it bypasses the guard and runs straight
- * through (the caller's extras, e.g. closing a drawer, still fire).
+ * nothing is discarded — so it bypasses the guard entirely: the
+ * caller's extras still fire (closing a drawer/menu), but no history
+ * entry is pushed — `navigate("/")` on `/` would leave Back pointing
+ * at the same screen.
  *
  * `extras` runs inside the guarded callback — side effects that belong
  * to the navigation itself (closing a mobile menu) so they don't fire
@@ -26,7 +28,6 @@ export function useGuardedNavigate() {
     (to: string, extras?: () => void) => {
       if (to === pathname) {
         extras?.();
-        navigate(to);
         return;
       }
       guardedLeave(() => {

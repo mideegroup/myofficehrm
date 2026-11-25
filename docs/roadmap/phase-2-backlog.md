@@ -461,7 +461,11 @@ uncommitted):**
   dropped (unlisted alpha); e2e month regex accepts any word length
   and the guard spec covers both consult semantics via a
   deferred-action "Simulate a leave" check; `navigation-guard.test.ts`
-  pins the registry. e2e 15/15 green post-pass.
+  pins the registry. Round 2: same-path consults no longer push a
+  duplicate history entry; `useDarkMode` syncs `localStorage["mode"]`
+  across tabs via the `storage` event (+ `.dark` reconcile at init);
+  the clean-consult e2e awaits the Discard toast's auto-dismiss so the
+  clean assertion sees a fresh toast. e2e 15/15 green post-pass.
 
 **Non-goals:** new component invention; marketing-site components;
 `17` token changes.

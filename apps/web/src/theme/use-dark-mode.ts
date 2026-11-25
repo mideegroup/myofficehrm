@@ -31,9 +31,26 @@ function systemMode(): Mode {
 }
 
 // Initial state mirrors the resolution the inline script already applied
-// pre-paint — the .dark class on <html> is already correct at first read.
+// pre-paint — then reconcile the class once: another tab can have
+// written `mode` in the window between paint and this module's eval,
+// leaving the class on the older value.
 let mode: Mode = persistedMode() ?? systemMode();
+document.documentElement.classList.toggle("dark", mode === "dark");
 const listeners = new Set<() => void>();
+
+// `localStorage["mode"]` is the cross-tab source — the `storage` event
+// fires in OTHER documents only (this tab's own writes go through
+// applyMode), so a theme flip anywhere updates every open workspace
+// instead of leaving them on the value resolved at their boot.
+window.addEventListener("storage", (e) => {
+  // key === null means clear() — re-resolve either way.
+  if (e.key !== null && e.key !== MODE_KEY) return;
+  const next = persistedMode() ?? systemMode();
+  if (next === mode) return;
+  document.documentElement.classList.toggle("dark", next === "dark");
+  mode = next;
+  listeners.forEach((l) => l());
+});
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);

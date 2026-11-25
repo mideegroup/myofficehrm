@@ -57,13 +57,13 @@ export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
     (cmd: Command | undefined) => {
       if (cmd === undefined) return;
       // A command for the current path is not a leave — nothing
-      // unmounts — so it never consults the dirty guard; the palette
-      // just closes. Anything else does: a registered leave-guard
-      // defers the nav to the screen's own unsaved-changes dialog
-      // (palette stays open behind it).
+      // unmounts — so it never consults the dirty guard and never
+      // re-pushes history (Back would land on the same screen); the
+      // palette just closes. Anything else does consult: a registered
+      // leave-guard defers the nav to the screen's own unsaved-changes
+      // dialog (palette stays open behind it).
       if (cmd.to === pathname) {
         setOpen(false);
-        navigate(cmd.to);
         return;
       }
       guardedLeave(() => {

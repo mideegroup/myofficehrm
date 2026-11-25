@@ -73,7 +73,14 @@ versioning follows SemVer once tagged releases begin.
   consults close silently with the draft intact, the intercept
   path is exercised by a "Simulate a leave" check whose deferred
   action reports via toast; `navigation-guard.test.ts` pins the
-  registry semantics in vitest. e2e 15/15 green after the pass.
+  registry semantics in vitest. Second round: same-path consults no
+  longer push a duplicate history entry (the `navigate` call is
+  skipped outright — extras still run); `useDarkMode` syncs
+  `localStorage["mode"]` across tabs via the `storage` event +
+  reconciles `.dark` once at init (the pre-paint→eval staleness
+  window closed); the clean-consult e2e asserts a FRESH toast (the
+  Discard toast's auto-dismiss is awaited first). e2e 15/15 green
+  after the pass.
 - **P2-T2 — Auth surface reskin** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` auth pages ported onto the live P1-T9 flow
   (awaiting review on `feature/p2-auth-reskin`, uncommitted):

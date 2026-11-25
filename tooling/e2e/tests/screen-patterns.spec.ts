@@ -179,6 +179,9 @@ test("the ported screen patterns mount in place on the real shell", async ({
   await guardDialog.getByRole("button", { name: "Discard" }).click();
   await expect(guardDialog).toHaveCount(0);
   await expect(leaveToast.first()).toBeVisible();
+  // Let that toast auto-dismiss — the clean-consult assertion below
+  // must see a FRESH toast, not this one's residue.
+  await expect(leaveToast).toHaveCount(0);
 
   // Still dirty: a same-route consult is not a leave — the palette
   // closes silently, no dialog, and the draft survives untouched.
@@ -193,7 +196,7 @@ test("the ported screen patterns mount in place on the real shell", async ({
   // runs with no dialog.
   await guardNote.fill("");
   await simulateLeave.click();
-  await expect(leaveToast.first()).toBeVisible();
+  await expect(leaveToast).toBeVisible();
   await expect(guardDialog).toHaveCount(0);
 
   await context.close();
