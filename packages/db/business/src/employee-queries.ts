@@ -1,0 +1,954 @@
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
+
+import type { BusinessTx } from "./executor.js";
+import type { OrgView } from "./org-queries.js";
+import {
+  addresses,
+  departments,
+  employees,
+  employments,
+  lifecycleEvents,
+  outboxEvents,
+  terminations,
+  userRoles,
+  userTokens,
+} from "./schema.js";
+
+/**
+ * Employee/Employment query functions (spec 03 §5 + employee-core
+ * §§2–3, P2-T6) — same seam as `org-queries.ts`: the ONLY place
+ * drizzle operators are composed for the people tables. Repositories
+ * orchestrate them inside `withTenant()`; every read/write is already
+ * RLS-scoped.
+ *
+ * Reads honor §10's lifecycle views via `opts.view` (same `lifecycleFilter`
+ * semantics — the visibility layer is identical on domain entities;
+ * what differs is domain state: employees filter on `status`, never an
+ * `active` flag).
+ */
+export type EmployeeRow = typeof employees.$inferSelect;
+export type AddressRow = typeof addresses.$inferSelect;
+export type EmploymentRow = typeof employments.$inferSelect;
+export type LifecycleEventRow = typeof lifecycleEvents.$inferSelect;
+export type TerminationRow = typeof terminations.$inferSelect;
+export type OutboxEventRow = typeof outboxEvents.$inferSelect;
+
+export type EmployeeStatus = "active" | "onLeave" | "suspended" | "separated";
+export type EmploymentStatus = "active" | "future" | "ended";
+export type LifecycleEventType =
+  | "hire"
+  | "probation"
+  | "confirmation"
+  | "promotion"
+  | "transfer"
+  | "suspension"
+  | "reinstatement"
+  | "resignation"
+  | "termination"
+  | "rehire";
+export type AddressType = "home" | "mailing" | "work";
+
+export interface EmployeeListOptions {
+  cursor?: string | undefined;
+  limit: number;
+  /** Domain-state filter (§10's domain-side counterpart of `active`). */
+  status?: EmployeeStatus | undefined;
+  /** §10's visibility view — defaults to "list". */
+  view?: OrgView | undefined;
+  managerId?: string | undefined;
+  departmentId?: string | undefined;
+}
+
+function where(...clauses: (SQL | undefined)[]): SQL | undefined {
+  const present = clauses.filter((c): c is SQL => c !== undefined);
+  if (present.length === 0) return undefined;
+  return and(...present);
+}
+
+function lifecycleFilter(view: OrgView | undefined): SQL | undefined {
+  const v = view ?? "list";
+  if (v === "archived") {
+    return and(isNotNull(employees.deletedAt), isNull(employees.purgedAt));
+  }
+  if (v === "purged") {
+    return and(isNotNull(employees.deletedAt), isNotNull(employees.purgedAt));
+  }
+  return isNull(employees.deletedAt);
+}
+
+// ── Employees ───────────────────────────────────────────────────────
+
+export async function findEmployeeById(
+  tx: BusinessTx,
+  id: string,
+  forUpdate = false,
+): Promise<EmployeeRow | undefined> {
+  const q = tx
+    .select()
+    .from(employees)
+    .where(eq(employees.id, id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+export async function listEmployees(
+  tx: BusinessTx,
+  opts: EmployeeListOptions,
+): Promise<EmployeeRow[]> {
+  return tx
+    .select()
+    .from(employees)
+    .where(
+      where(
+        lifecycleFilter(opts.view),
+        opts.status === undefined
+          ? undefined
+          : eq(employees.status, opts.status),
+        opts.managerId === undefined
+          ? undefined
+          : eq(employees.managerId, opts.managerId),
+        opts.departmentId === undefined
+          ? undefined
+          : eq(employees.departmentId, opts.departmentId),
+        opts.cursor === undefined ? undefined : gt(employees.id, opts.cursor),
+      ),
+    )
+    .orderBy(asc(employees.id))
+    .limit(opts.limit);
+}
+
+export interface InsertEmployeeInput {
+  employeeNumber?: string | null | undefined;
+  userId?: string | null | undefined;
+  legalEntityId?: string | null | undefined;
+  firstName: string;
+  middleName?: string | null | undefined;
+  lastName: string;
+  preferredName?: string | null | undefined;
+  workEmail?: string | null | undefined;
+  personalEmail?: string | null | undefined;
+  phone?: string | null | undefined;
+  dateOfBirth?: string | null | undefined;
+  status?: EmployeeStatus | undefined;
+  departmentId?: string | null | undefined;
+  positionId?: string | null | undefined;
+  locationId?: string | null | undefined;
+  managerId?: string | null | undefined;
+  workScheduleId?: string | null | undefined;
+  holidayCalendarId?: string | null | undefined;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertEmployee(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertEmployeeInput,
+): Promise<EmployeeRow> {
+  const rows = await tx
+    .insert(employees)
+    .values({ tenantId, ...input })
+    .returning();
+  const row = rows[0];
+  if (row === undefined) throw new Error("employees insert returned no row");
+  return row;
+}
+
+/** §10's visibility patch on the domain profile — `deletedAt`/`purgedAt`
+ *  only; `status` is NEVER writable through this patch (domain-owned). */
+export interface EmployeeVisibilityPatch {
+  deletedAt?: Date | null | undefined;
+  purgedAt?: Date | null | undefined;
+}
+
+export interface UpdateEmployeePatch extends EmployeeVisibilityPatch {
+  employeeNumber?: string | null | undefined;
+  userId?: string | null | undefined;
+  legalEntityId?: string | null | undefined;
+  firstName?: string | undefined;
+  middleName?: string | null | undefined;
+  lastName?: string | undefined;
+  preferredName?: string | null | undefined;
+  workEmail?: string | null | undefined;
+  personalEmail?: string | null | undefined;
+  phone?: string | null | undefined;
+  dateOfBirth?: string | null | undefined;
+  status?: EmployeeStatus | undefined;
+  departmentId?: string | null | undefined;
+  positionId?: string | null | undefined;
+  locationId?: string | null | undefined;
+  managerId?: string | null | undefined;
+  workScheduleId?: string | null | undefined;
+  holidayCalendarId?: string | null | undefined;
+}
+
+export async function updateEmployee(
+  tx: BusinessTx,
+  id: string,
+  patch: UpdateEmployeePatch,
+): Promise<EmployeeRow | undefined> {
+  const rows = await tx
+    .update(employees)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(eq(employees.id, id))
+    .returning();
+  return rows[0];
+}
+
+/** §4.4's manager-chain walk — same advisory-lock serialization the
+ *  org forests use (`domain` arg on `acquireHierarchyLock`). */
+export const HIERARCHY_LOCK_MANAGERS = 3;
+
+/** Reports the employee DIRECTLY manages — the §3.2 separation flow's
+ *  reassignment set: employed (not separated) + not tombstoned. */
+export async function listDirectReports(
+  tx: BusinessTx,
+  managerId: string,
+): Promise<EmployeeRow[]> {
+  return tx
+    .select()
+    .from(employees)
+    .where(
+      and(
+        eq(employees.managerId, managerId),
+        isNull(employees.deletedAt),
+        ne(employees.status, "separated"),
+      ),
+    )
+    .orderBy(asc(employees.id));
+}
+
+export async function hardDeleteEmployee(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx.delete(employees).where(eq(employees.id, id));
+}
+
+// ── Employments ─────────────────────────────────────────────────────
+
+export async function findEmploymentById(
+  tx: BusinessTx,
+  id: string,
+  forUpdate = false,
+): Promise<EmploymentRow | undefined> {
+  const q = tx
+    .select()
+    .from(employments)
+    .where(eq(employments.id, id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+export async function listEmploymentsByEmployee(
+  tx: BusinessTx,
+  employeeId: string,
+): Promise<EmploymentRow[]> {
+  return tx
+    .select()
+    .from(employments)
+    .where(eq(employments.employeeId, employeeId))
+    .orderBy(asc(employments.startDate), asc(employments.id));
+}
+
+/** §2.1's "one active employment" — the open-ended, non-future row. */
+export async function findActiveEmployment(
+  tx: BusinessTx,
+  employeeId: string,
+  forUpdate = false,
+): Promise<EmploymentRow | undefined> {
+  const q = tx
+    .select()
+    .from(employments)
+    .where(
+      and(
+        eq(employments.employeeId, employeeId),
+        eq(employments.status, "active"),
+      ),
+    )
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+/** §3.3 — the employment interval [startDate, endDate) containing a
+ *  business date. Backdated events must bind to the period they
+ *  actually affect, not whatever happens to be `active` now: a May
+ *  promotion recorded after a September rehire targets the ENDED
+ *  period that contains May (its fields are mover-keyed per row, so
+ *  the current period is untouched). */
+export async function findEmploymentAt(
+  tx: BusinessTx,
+  employeeId: string,
+  date: string,
+  forUpdate = false,
+): Promise<EmploymentRow | undefined> {
+  const q = tx
+    .select()
+    .from(employments)
+    .where(
+      and(
+        eq(employments.employeeId, employeeId),
+        lte(employments.startDate, date),
+        or(isNull(employments.endDate), gt(employments.endDate, date)),
+      ),
+    )
+    .orderBy(asc(employments.startDate), asc(employments.id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+/** §2.1 link — the User's linked Employee, if any (the partial unique
+ *  makes this at most one row). */
+export async function findEmployeeByUserId(
+  tx: BusinessTx,
+  userId: string,
+): Promise<EmployeeRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(employees)
+    .where(eq(employees.userId, userId))
+    .limit(1);
+  return rows[0];
+}
+
+const numberNorm = (n: string): string => n.trim().toUpperCase();
+
+/** §2.1 normalize-compare: the number binds on the EMPLOYMENT row and
+ *  is retired forever — checks every row, every lifecycle state. */
+export async function findEmploymentByEmployeeNumber(
+  tx: BusinessTx,
+  employeeNumber: string,
+): Promise<EmploymentRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(employments)
+    .where(eq(employments.employeeNumberNormalized, numberNorm(employeeNumber)))
+    .limit(1);
+  return rows[0];
+}
+
+export interface InsertEmploymentInput {
+  employeeId: string;
+  legalEntityId: string;
+  employeeNumber: string;
+  employmentType?: string | null | undefined;
+  employmentBasis?: string | null | undefined;
+  startDate: string;
+  endDate?: string | null | undefined;
+  probationEndDate?: string | null | undefined;
+  confirmationDate?: string | null | undefined;
+  status?: EmploymentStatus | undefined;
+  jobTitle?: string | null | undefined;
+  departmentId?: string | null | undefined;
+  positionId?: string | null | undefined;
+  gradeId?: string | null | undefined;
+  costCenterId?: string | null | undefined;
+  locationId?: string | null | undefined;
+  managerId?: string | null | undefined;
+}
+
+export async function insertEmployment(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertEmploymentInput,
+): Promise<EmploymentRow> {
+  const rows = await tx
+    .insert(employments)
+    .values({ tenantId, ...input })
+    .returning();
+  const row = rows[0];
+  if (row === undefined) throw new Error("employments insert returned no row");
+  return row;
+}
+
+export interface UpdateEmploymentPatch {
+  legalEntityId?: string | undefined;
+  employeeNumber?: string | undefined;
+  employmentType?: string | null | undefined;
+  employmentBasis?: string | null | undefined;
+  startDate?: string | undefined;
+  endDate?: string | null | undefined;
+  probationEndDate?: string | null | undefined;
+  confirmationDate?: string | null | undefined;
+  status?: EmploymentStatus | undefined;
+  jobTitle?: string | null | undefined;
+  departmentId?: string | null | undefined;
+  positionId?: string | null | undefined;
+  gradeId?: string | null | undefined;
+  costCenterId?: string | null | undefined;
+  locationId?: string | null | undefined;
+  managerId?: string | null | undefined;
+}
+
+export async function updateEmployment(
+  tx: BusinessTx,
+  id: string,
+  patch: UpdateEmploymentPatch,
+): Promise<EmploymentRow | undefined> {
+  const rows = await tx
+    .update(employments)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(eq(employments.id, id))
+    .returning();
+  return rows[0];
+}
+
+// ── Lifecycle events (append-only — §3.1) ───────────────────────────
+
+export interface InsertLifecycleEventInput {
+  employeeId: string;
+  type: LifecycleEventType;
+  effectiveDate: string;
+  payload?: unknown;
+  reason?: string | null | undefined;
+  actorId?: string | null | undefined;
+  /** NULL = recorded-pending (§3.3 future-dated). */
+  appliedAt?: Date | null | undefined;
+}
+
+export async function insertLifecycleEvent(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertLifecycleEventInput,
+): Promise<LifecycleEventRow> {
+  const rows = await tx
+    .insert(lifecycleEvents)
+    .values({ tenantId, ...input })
+    .returning();
+  const row = rows[0];
+  if (row === undefined)
+    throw new Error("lifecycle_events insert returned no row");
+  return row;
+}
+
+export async function listLifecycleEventsByEmployee(
+  tx: BusinessTx,
+  employeeId: string,
+): Promise<LifecycleEventRow[]> {
+  return tx
+    .select()
+    .from(lifecycleEvents)
+    .where(eq(lifecycleEvents.employeeId, employeeId))
+    .orderBy(
+      asc(lifecycleEvents.effectiveDate),
+      asc(lifecycleEvents.createdAt),
+      asc(lifecycleEvents.id),
+    );
+}
+
+/** The §3.3 mover map's source — events whose apply pass already ran. */
+export async function listAppliedLifecycleEvents(
+  tx: BusinessTx,
+  employeeId: string,
+): Promise<LifecycleEventRow[]> {
+  return tx
+    .select()
+    .from(lifecycleEvents)
+    .where(
+      and(
+        eq(lifecycleEvents.employeeId, employeeId),
+        isNotNull(lifecycleEvents.appliedAt),
+      ),
+    )
+    .orderBy(
+      asc(lifecycleEvents.effectiveDate),
+      asc(lifecycleEvents.createdAt),
+    );
+}
+
+/** §3.2 separation guard — pending (recorded-future) events that would
+ *  assign someone to the departing manager on/after the separation
+ *  date. The window differs by type: a transfer/promotion assigns at
+ *  its effective date; a pending rehire materializes the assignment
+ *  EITHER when the event applies (its row didn't exist before) OR when
+ *  the proposed `employment.startDate` lands — whichever reaches past
+ *  the separation is a conflict, so both dates arm the window. Dead
+ *  rows don't count: a transfer bound to an employment that no longer
+ *  covers its date can never land the assignment, and rows superseded
+ *  by a `correctsEventId` correction never apply. */
+export async function listPendingAssignmentsToManager(
+  tx: BusinessTx,
+  managerId: string,
+  fromDate: string,
+): Promise<LifecycleEventRow[]> {
+  return tx
+    .select()
+    .from(lifecycleEvents)
+    .where(
+      and(
+        isNull(lifecycleEvents.appliedAt),
+        or(
+          and(
+            inArray(lifecycleEvents.type, ["transfer", "promotion"]),
+            gte(lifecycleEvents.effectiveDate, fromDate),
+            sql`${lifecycleEvents.payload} -> 'changes' -> 'managerId' ->> 'to' = ${managerId}`,
+            sql`EXISTS (
+              SELECT 1 FROM business.employments e
+              WHERE e.tenant_id = ${lifecycleEvents.tenantId}
+                AND e.id::text = ${lifecycleEvents.payload} ->> 'employmentId'
+                AND (e.end_date IS NULL OR e.end_date > ${lifecycleEvents.effectiveDate})
+            )`,
+          ),
+          and(
+            eq(lifecycleEvents.type, "rehire"),
+            sql`${lifecycleEvents.payload} -> 'employment' ->> 'managerId' = ${managerId}`,
+            or(
+              gte(lifecycleEvents.effectiveDate, fromDate),
+              sql`${lifecycleEvents.payload} -> 'employment' ->> 'startDate' >= ${fromDate}`,
+            ),
+          ),
+        ),
+        sql`NOT EXISTS (
+          SELECT 1 FROM business.lifecycle_events le
+          WHERE le.tenant_id = ${lifecycleEvents.tenantId}
+            AND le.payload ->> 'correctsEventId' = ${lifecycleEvents.id}::text
+        )`,
+      ),
+    )
+    .orderBy(asc(lifecycleEvents.effectiveDate));
+}
+
+/** §3.2 separation guard — scheduled (status='future') employments that
+ *  would activate under the departing manager on/after the separation
+ *  date. The row already carries `managerId`; activation writes no
+ *  event. */
+export async function listScheduledEmploymentsManagedBy(
+  tx: BusinessTx,
+  managerId: string,
+  fromDate: string,
+): Promise<EmploymentRow[]> {
+  return tx
+    .select()
+    .from(employments)
+    .where(
+      and(
+        eq(employments.managerId, managerId),
+        eq(employments.status, "future"),
+        gte(employments.startDate, fromDate),
+      ),
+    )
+    .orderBy(asc(employments.startDate));
+}
+
+/** Pending events bound to one employment row — the retarget check
+ *  behind the scheduled-employment conflict: a pending manager change
+ *  on the row means the recorded assignment is already being
+ *  corrected, so it isn't a live conflict. */
+export async function listPendingEventsForEmployment(
+  tx: BusinessTx,
+  employmentId: string,
+): Promise<LifecycleEventRow[]> {
+  return tx
+    .select()
+    .from(lifecycleEvents)
+    .where(
+      and(
+        isNull(lifecycleEvents.appliedAt),
+        sql`${lifecycleEvents.payload} ->> 'employmentId' = ${employmentId}`,
+      ),
+    );
+}
+
+/** Demo-seed idempotency — the natural key a seeded event owns. */
+export async function lifecycleEventExists(
+  tx: BusinessTx,
+  key: { employeeId: string; type: LifecycleEventType; effectiveDate: string },
+): Promise<boolean> {
+  const rows = await tx
+    .select({ id: lifecycleEvents.id })
+    .from(lifecycleEvents)
+    .where(
+      and(
+        eq(lifecycleEvents.employeeId, key.employeeId),
+        eq(lifecycleEvents.type, key.type),
+        eq(lifecycleEvents.effectiveDate, key.effectiveDate),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+// ── Terminations ────────────────────────────────────────────────────
+
+export interface InsertTerminationInput {
+  employmentId: string;
+  terminationDate: string;
+  lastWorkingDate: string;
+  reasonCode: string;
+  reason?: string | null | undefined;
+  noticePeriodDays?: number | null | undefined;
+  actorId?: string | null | undefined;
+  workflowInstanceId?: string | null | undefined;
+}
+
+export async function insertTermination(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertTerminationInput,
+): Promise<TerminationRow> {
+  const rows = await tx
+    .insert(terminations)
+    .values({ tenantId, ...input })
+    .returning();
+  const row = rows[0];
+  if (row === undefined) throw new Error("terminations insert returned no row");
+  return row;
+}
+
+export async function findTerminationByEmployment(
+  tx: BusinessTx,
+  employmentId: string,
+): Promise<TerminationRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(terminations)
+    .where(eq(terminations.employmentId, employmentId))
+    .limit(1);
+  return rows[0];
+}
+
+// ── Addresses ───────────────────────────────────────────────────────
+
+export async function listAddressesByEmployee(
+  tx: BusinessTx,
+  employeeId: string,
+): Promise<AddressRow[]> {
+  return tx
+    .select()
+    .from(addresses)
+    .where(eq(addresses.employeeId, employeeId))
+    .orderBy(asc(addresses.type));
+}
+
+export interface AddressBody {
+  line1: string;
+  line2?: string | null | undefined;
+  city?: string | null | undefined;
+  state?: string | null | undefined;
+  postalCode?: string | null | undefined;
+  country?: string | null | undefined;
+}
+
+/** §2.2 — the (employee, type) unique makes replace-by-update the
+ *  whole write path: insert, or update the row the unique names. */
+export async function upsertAddress(
+  tx: BusinessTx,
+  tenantId: string,
+  employeeId: string,
+  type: AddressType,
+  body: AddressBody,
+): Promise<AddressRow> {
+  const existing = await tx
+    .select()
+    .from(addresses)
+    .where(and(eq(addresses.employeeId, employeeId), eq(addresses.type, type)))
+    .limit(1);
+  if (existing[0] !== undefined) {
+    const rows = await tx
+      .update(addresses)
+      .set({ ...body, updatedAt: new Date() })
+      .where(eq(addresses.id, existing[0].id))
+      .returning();
+    return rows[0]!;
+  }
+  const rows = await tx
+    .insert(addresses)
+    .values({ tenantId, employeeId, type, ...body })
+    .returning();
+  return rows[0]!;
+}
+
+export async function deleteAddress(
+  tx: BusinessTx,
+  employeeId: string,
+  type: AddressType,
+): Promise<boolean> {
+  const rows = await tx
+    .delete(addresses)
+    .where(and(eq(addresses.employeeId, employeeId), eq(addresses.type, type)))
+    .returning({ id: addresses.id });
+  return rows.length > 0;
+}
+
+// ── Outbox (D14 — spec 03 §8 OutboxEvent) ───────────────────────────
+
+export interface InsertOutboxEventInput {
+  type: string;
+  payload: unknown;
+  occurredAt?: Date | undefined;
+}
+
+export async function insertOutboxEvent(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertOutboxEventInput,
+): Promise<OutboxEventRow> {
+  const rows = await tx
+    .insert(outboxEvents)
+    .values({
+      tenantId,
+      type: input.type,
+      payload: input.payload,
+      occurredAt: input.occurredAt ?? new Date(),
+    })
+    .returning();
+  const row = rows[0];
+  if (row === undefined)
+    throw new Error("outbox_events insert returned no row");
+  return row;
+}
+
+export async function findOutboxEventById(
+  tx: BusinessTx,
+  id: string,
+  forUpdate = false,
+): Promise<OutboxEventRow | undefined> {
+  const q = tx
+    .select()
+    .from(outboxEvents)
+    .where(eq(outboxEvents.id, id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+/** The in-process dispatcher's work set — undispatched rows, oldest
+ *  first, row-locked so concurrent drains skip each other. */
+/** The dispatcher's claim set — `types` restricts to event types a
+ *  handler is registered for. Rows with NO matching handler stay
+ *  pending deliberately: marking them dispatched would silently drop
+ *  work for any subscriber that registers later, and unclaimable rows
+ *  in the claim set would starve deliverable ones behind the LIMIT. */
+export async function listPendingOutboxEvents(
+  tx: BusinessTx,
+  opts?: { limit?: number; types?: readonly string[] },
+): Promise<OutboxEventRow[]> {
+  return tx
+    .select()
+    .from(outboxEvents)
+    .where(
+      and(
+        isNull(outboxEvents.dispatchedAt),
+        opts?.types !== undefined
+          ? inArray(outboxEvents.type, [...opts.types])
+          : undefined,
+      ),
+    )
+    .orderBy(asc(outboxEvents.occurredAt), asc(outboxEvents.id))
+    .limit(opts?.limit ?? 100)
+    .for("update", { skipLocked: true });
+}
+
+export async function markOutboxEventDispatched(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx
+    .update(outboxEvents)
+    .set({ dispatchedAt: new Date(), lastError: null })
+    .where(eq(outboxEvents.id, id));
+}
+
+export async function recordOutboxEventFailure(
+  tx: BusinessTx,
+  id: string,
+  error: string,
+): Promise<void> {
+  await tx
+    .update(outboxEvents)
+    .set({ attempts: sql`${outboxEvents.attempts} + 1`, lastError: error })
+    .where(eq(outboxEvents.id, id));
+}
+
+export async function listOutboxEvents(
+  tx: BusinessTx,
+  opts: { type?: string | undefined; limit?: number | undefined } = {},
+): Promise<OutboxEventRow[]> {
+  return tx
+    .select()
+    .from(outboxEvents)
+    .where(
+      opts.type === undefined ? undefined : eq(outboxEvents.type, opts.type),
+    )
+    .orderBy(asc(outboxEvents.occurredAt), asc(outboxEvents.id))
+    .limit(opts.limit ?? 500);
+}
+
+// ── Reference counts (§10 hard-delete gate — both directions) ───────
+//
+// Employee → org refs are RESTRICT FKs, so the org entity's gate counts
+// them; Employee/Employment inbound refs feed the employee gate.
+// Counters ignore lifecycle state — a RESTRICT FK doesn't care whether
+// the referencing row is archived (org-queries' rule, same seam).
+
+async function countWhere(
+  tx: BusinessTx,
+  table:
+    | typeof employees
+    | typeof employments
+    | typeof lifecycleEvents
+    | typeof userTokens
+    | typeof departments
+    | typeof userRoles,
+  clause: SQL,
+): Promise<number> {
+  const rows = await tx.select({ n: count() }).from(table).where(clause);
+  return rows[0]?.n ?? 0;
+}
+
+// inbound → employee (the employee hard-delete gate)
+export function countEmploymentsByEmployee(tx: BusinessTx, employeeId: string) {
+  return countWhere(tx, employments, eq(employments.employeeId, employeeId));
+}
+export function countLifecycleEventsByEmployee(
+  tx: BusinessTx,
+  employeeId: string,
+) {
+  return countWhere(
+    tx,
+    lifecycleEvents,
+    eq(lifecycleEvents.employeeId, employeeId),
+  );
+}
+export function countDirectReportsOf(tx: BusinessTx, managerId: string) {
+  return countWhere(tx, employees, eq(employees.managerId, managerId));
+}
+export function countEmploymentsByManager(tx: BusinessTx, managerId: string) {
+  return countWhere(tx, employments, eq(employments.managerId, managerId));
+}
+export function countDepartmentsByManager(tx: BusinessTx, managerId: string) {
+  return countWhere(tx, departments, eq(departments.managerId, managerId));
+}
+export function countUserTokensByEmployee(tx: BusinessTx, employeeId: string) {
+  return countWhere(tx, userTokens, eq(userTokens.employeeId, employeeId));
+}
+export function countUserRolesScopedToManager(
+  tx: BusinessTx,
+  managerId: string,
+) {
+  return countWhere(tx, userRoles, eq(userRoles.scopeManagerId, managerId));
+}
+
+// inbound → org entities (the P2-T5 stubs this card wires)
+export function countEmployeesByPosition(tx: BusinessTx, positionId: string) {
+  return countWhere(tx, employees, eq(employees.positionId, positionId));
+}
+export function countEmploymentsByPosition(tx: BusinessTx, positionId: string) {
+  return countWhere(tx, employments, eq(employments.positionId, positionId));
+}
+export function countEmploymentsByGrade(tx: BusinessTx, gradeId: string) {
+  return countWhere(tx, employments, eq(employments.gradeId, gradeId));
+}
+export function countEmploymentsByCostCenter(
+  tx: BusinessTx,
+  costCenterId: string,
+) {
+  return countWhere(
+    tx,
+    employments,
+    eq(employments.costCenterId, costCenterId),
+  );
+}
+export function countEmployeesByLocation(tx: BusinessTx, locationId: string) {
+  return countWhere(tx, employees, eq(employees.locationId, locationId));
+}
+export function countEmploymentsByLocation(tx: BusinessTx, locationId: string) {
+  return countWhere(tx, employments, eq(employments.locationId, locationId));
+}
+export function countEmployeesByDepartment(
+  tx: BusinessTx,
+  departmentId: string,
+) {
+  return countWhere(tx, employees, eq(employees.departmentId, departmentId));
+}
+export function countEmploymentsByDepartment(
+  tx: BusinessTx,
+  departmentId: string,
+) {
+  return countWhere(
+    tx,
+    employments,
+    eq(employments.departmentId, departmentId),
+  );
+}
+export function countEmployeesByLegalEntity(
+  tx: BusinessTx,
+  legalEntityId: string,
+) {
+  return countWhere(tx, employees, eq(employees.legalEntityId, legalEntityId));
+}
+export function countEmploymentsByLegalEntity(
+  tx: BusinessTx,
+  legalEntityId: string,
+) {
+  return countWhere(
+    tx,
+    employments,
+    eq(employments.legalEntityId, legalEntityId),
+  );
+}
+export function countEmployeesByWorkSchedule(
+  tx: BusinessTx,
+  workScheduleId: string,
+) {
+  return countWhere(
+    tx,
+    employees,
+    eq(employees.workScheduleId, workScheduleId),
+  );
+}
+export function countEmployeesByHolidayCalendar(
+  tx: BusinessTx,
+  calendarId: string,
+) {
+  return countWhere(tx, employees, eq(employees.holidayCalendarId, calendarId));
+}
+
+// ── Fixture seam (integration specs only) ───────────────────────────
+
+/** Deletes what app_runtime lawfully CAN of the CURRENT TENANT's
+ *  people rows — spec teardown only (mirrors `purgeOrgData`). Two
+ *  tables stay by design: `lifecycle_events` is append-only by grant
+ *  (§3.1 — REVOKE DELETE holds even for fixtures, same posture as
+ *  `audit_logs`), and `employees` is anchored by the events' RESTRICT
+ *  FK. The surviving employees RELEASE their org references so
+ *  `purgeOrgData` can still retire the org set — a leaked employee
+ *  holding positionId/departmentId would otherwise RESTRICT-block the
+ *  org teardown. */
+export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
+  await tx.delete(outboxEvents);
+  await tx.delete(terminations);
+  await tx.delete(addresses);
+  await tx.delete(employments);
+  await tx.update(employees).set({
+    legalEntityId: null,
+    departmentId: null,
+    positionId: null,
+    locationId: null,
+    workScheduleId: null,
+    holidayCalendarId: null,
+  });
+}

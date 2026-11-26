@@ -5,6 +5,18 @@ import {
   countCostCentersByLegalEntity,
   countDepartmentChildren,
   countDepartmentsByLegalEntity,
+  countEmployeesByDepartment,
+  countEmployeesByHolidayCalendar,
+  countEmployeesByLegalEntity,
+  countEmployeesByLocation,
+  countEmployeesByPosition,
+  countEmployeesByWorkSchedule,
+  countEmploymentsByCostCenter,
+  countEmploymentsByDepartment,
+  countEmploymentsByGrade,
+  countEmploymentsByLegalEntity,
+  countEmploymentsByLocation,
+  countEmploymentsByPosition,
   countHolidaysByCalendar,
   countLegalEntityChildren,
   countPositionsByDepartment,
@@ -379,6 +391,51 @@ export class OrgRepository {
   }
   hardDeleteHoliday(tx: BusinessTx, id: string) {
     return hardDeleteHoliday(tx, id);
+  }
+
+  // ── People-domain inbound counts (P2-T6) ──────────────────────────
+  //
+  // Employee/Employment RESTRICT FKs → org entities: the hard-delete
+  // gate's zero-reference rule counts them (§4.3: a referenced org
+  // entity is archived, never removed). Implemented in
+  // `employee-queries.ts`; wrapped here because the org surface's
+  // descriptors are their consumers.
+
+  countEmployeesByLegalEntity(tx: BusinessTx, legalEntityId: string) {
+    return countEmployeesByLegalEntity(tx, legalEntityId);
+  }
+  countEmploymentsByLegalEntity(tx: BusinessTx, legalEntityId: string) {
+    return countEmploymentsByLegalEntity(tx, legalEntityId);
+  }
+  countEmployeesByDepartment(tx: BusinessTx, departmentId: string) {
+    return countEmployeesByDepartment(tx, departmentId);
+  }
+  countEmploymentsByDepartment(tx: BusinessTx, departmentId: string) {
+    return countEmploymentsByDepartment(tx, departmentId);
+  }
+  countEmployeesByPosition(tx: BusinessTx, positionId: string) {
+    return countEmployeesByPosition(tx, positionId);
+  }
+  countEmploymentsByPosition(tx: BusinessTx, positionId: string) {
+    return countEmploymentsByPosition(tx, positionId);
+  }
+  countEmploymentsByGrade(tx: BusinessTx, gradeId: string) {
+    return countEmploymentsByGrade(tx, gradeId);
+  }
+  countEmploymentsByCostCenter(tx: BusinessTx, costCenterId: string) {
+    return countEmploymentsByCostCenter(tx, costCenterId);
+  }
+  countEmployeesByLocation(tx: BusinessTx, locationId: string) {
+    return countEmployeesByLocation(tx, locationId);
+  }
+  countEmploymentsByLocation(tx: BusinessTx, locationId: string) {
+    return countEmploymentsByLocation(tx, locationId);
+  }
+  countEmployeesByWorkSchedule(tx: BusinessTx, workScheduleId: string) {
+    return countEmployeesByWorkSchedule(tx, workScheduleId);
+  }
+  countEmployeesByHolidayCalendar(tx: BusinessTx, calendarId: string) {
+    return countEmployeesByHolidayCalendar(tx, calendarId);
   }
 
   // ── Cross-cutting helpers ─────────────────────────────────────────

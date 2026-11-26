@@ -77,6 +77,29 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "org:restore",
   "org:purge",
   "org:hard-delete",
+  // P2-T6 — the employee surface (employee-core §8.1). The lifecycle
+  // keys ride §10's per-domain `*:archive|restore|purge|hard-delete`
+  // convention; the field-group keys (`identity`, plus the remaining
+  // §8.1 groups) are seeded now so tenant-admin holds the canon set —
+  // enforcement wires as each group's entity lands.
+  "employee:write",
+  "employee:create",
+  "employee:import",
+  "employee:delete",
+  "employee:archive",
+  "employee:restore",
+  "employee:purge",
+  "employee:hard-delete",
+  "identity:read",
+  "identity:write",
+  "compensation:write",
+  "financial:read",
+  "financial:write",
+  "notes:read",
+  "notes:write",
+  "documents:read",
+  "documents:write",
+  "documents:download",
 ];
 
 /**
@@ -255,3 +278,122 @@ export const SEED_DEMO_ORG = {
     { date: "2026-12-25", name: "Christmas Day", type: "public" },
   ],
 } as const;
+
+// ── Demo people (P2-T6, spec 08 §9) ─────────────────────────────────
+//
+// FICTIONAL employees + employments + a couple of lifecycle events for
+// the "Arcadia" demo tenant — every person below is invented (00 §3:
+// demo data is fictional only). Org references resolve by the natural
+// keys SEED_DEMO_ORG writes (codes / names); `managerNumber` names a
+// demo employee's employeeNumber. The write pass in
+// `tenant-seed.repository.ts` is an ensure pass like the org section —
+// re-runs converge without duplicating.
+export interface DemoEmployee {
+  employeeNumber: string;
+  firstName: string;
+  lastName: string;
+  preferredName?: string;
+  workEmail: string;
+  phone?: string;
+  legalEntityCode: string;
+  jobTitle: string;
+  employmentType?: string;
+  startDate: string;
+  departmentCode?: string;
+  positionCode?: string;
+  locationCode?: string;
+  managerNumber?: string;
+}
+export interface DemoLifecycleEvent {
+  employeeNumber: string;
+  type: "promotion" | "transfer" | "probation" | "confirmation";
+  effectiveDate: string;
+  /** positionCode for promotion — the event's `to` reference. */
+  positionCode?: string;
+  departmentCode?: string;
+  locationCode?: string;
+  probationEndDate?: string;
+  confirmationDate?: string;
+  reason?: string;
+}
+
+export const SEED_DEMO_EMPLOYEES: readonly DemoEmployee[] = [
+  {
+    employeeNumber: "ARC-001",
+    firstName: "Nadeesha",
+    lastName: "Perera",
+    preferredName: "Nadee",
+    workEmail: "nadeesha.perera@arcadia.example",
+    legalEntityCode: "ARC-HQ",
+    jobTitle: "Chief Executive Officer",
+    employmentType: "permanent",
+    startDate: "2024-01-15",
+    departmentCode: "EXEC",
+    locationCode: "HQ",
+  },
+  {
+    employeeNumber: "ARC-002",
+    firstName: "Ruwan",
+    lastName: "Fernando",
+    workEmail: "ruwan.fernando@arcadia.example",
+    legalEntityCode: "ARC-HQ",
+    jobTitle: "Engineering Manager",
+    employmentType: "permanent",
+    startDate: "2024-02-01",
+    departmentCode: "ENG",
+    locationCode: "HQ",
+    managerNumber: "ARC-001",
+  },
+  {
+    employeeNumber: "ARC-003",
+    firstName: "Ishara",
+    lastName: "Silva",
+    workEmail: "ishara.silva@arcadia.example",
+    legalEntityCode: "ARC-HQ",
+    jobTitle: "Platform Engineer",
+    employmentType: "permanent",
+    startDate: "2024-03-04",
+    departmentCode: "PLAT",
+    positionCode: "PE-01",
+    locationCode: "HQ",
+    managerNumber: "ARC-002",
+  },
+  {
+    employeeNumber: "ARC-004",
+    firstName: "Malshan",
+    lastName: "De Zoysa",
+    workEmail: "malshan.dezoysa@arcadia.example",
+    legalEntityCode: "ARC-LOG",
+    jobTitle: "Warehouse Lead",
+    employmentType: "permanent",
+    startDate: "2024-06-10",
+    departmentCode: "WHSE",
+    positionCode: "WL-01",
+    locationCode: "DEP",
+    managerNumber: "ARC-001",
+  },
+] as const;
+
+export const SEED_DEMO_LIFECYCLE_EVENTS: readonly DemoLifecycleEvent[] = [
+  {
+    employeeNumber: "ARC-003",
+    type: "probation",
+    effectiveDate: "2024-03-04",
+    probationEndDate: "2024-09-04",
+    reason: "Standard six-month probation",
+  },
+  {
+    employeeNumber: "ARC-003",
+    type: "confirmation",
+    effectiveDate: "2024-09-05",
+    confirmationDate: "2024-09-05",
+    reason: "Confirmed after probation",
+  },
+  {
+    employeeNumber: "ARC-002",
+    type: "promotion",
+    effectiveDate: "2025-01-02",
+    positionCode: "CE-01",
+    reason: "Promoted to Chief Engineer",
+  },
+] as const;

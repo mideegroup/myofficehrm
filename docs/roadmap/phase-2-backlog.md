@@ -778,8 +778,110 @@ dispatch (`02` §7).
 `employee.*` outbox events write + dispatch in-process; audit rows
 chained; mirrors drift-free; deny matrix + field filtering per §8.2.
 
-**Evidence (on completion):** commit pointer + suite runs + event/
-audit inspection proof.
+**Evidence (awaiting review — `feature/p2-employee`, uncommitted;
+the owner ruling shipped verbatim: the record-lifecycle model is
+TWO ORTHOGONAL LAYERS — domain lifecycle (`status` via §3.2 events,
+business truth) vs visibility lifecycle (`deletedAt`/`purgedAt`,
+administrative truth) — never conflated):**
+
+- Gate: `pnpm turbo build typecheck lint` green;
+  `pnpm -F @myofficehrm/api typecheck` + `lint` clean;
+  `pnpm format:check` clean. DB-gated suites **executed** on the live
+  postgres (`pnpm test` skips them under turbo's env filter; run
+  directly with the `.env` connection set): `hrm/employee/
+  employee.integration.spec.ts` **22/22** + `hrm/org/
+  org.integration.spec.ts` **34/34** — the P2-T5 profile unbroken by
+  the engine generalization.
+- Migration lane: `bootstrap` → `apply` ran `0001`–`0042` clean on a
+  rebuilt `myofficehrm` db — the six new tables (`employees`,
+  `addresses`, `employments`, `lifecycle_events` append-only —
+  `GRANT SELECT, INSERT` + `REVOKE UPDATE, DELETE` + the
+  `policy-coverage.json` grantException, `terminations`,
+  `outbox_events`) on `(tenant_id,id)` PKs, composite RESTRICT FKs,
+  RLS+FORCE; `coverage`, `isolation`, `drift` all PASS.
+- **§3.2 four-write spine implemented:** `POST /employees` (hire)
+  and `POST /employees/:id/lifecycle-events` (probation,
+  confirmation, promotion, transfer, suspension, reinstatement,
+  resignation, termination, rehire) each land state mutation +
+  `lifecycle_events` row + `outbox_events` row + audit row in ONE
+  tx — the spec's `expectFourWrites` asserts all three records per
+  event. §3.3: backdated events apply through a per-field
+  latest-mover map (a March promotion can't rewrite June's position
+  — spec-proven); future-dated events record `applied_at NULL`
+  (pending — the P2-T9 sweep applies; reads never self-apply).
+  §4.4: manager writes walk the upward chain in-tx under the new
+  `HIERARCHY_LOCK_MANAGERS=3` advisory lock — self/chain/>25-hop
+  cycles reject `EMPLOYEE_CYCLE` 422; separation reassigns reports
+  (skip-level default, per-report override) in the same event.
+- **§2.1 invariants:** employeeNumber normalize-compare unique
+  across all employments — `EMPLOYEE_NUMBER_TAKEN` 409 on a
+  case-variant; one ACTIVE employment; the six employment mirrors +
+  `status` resync same-tx after every applied event (no PATCH path
+  can write them — drift-proof by construction); `userId` link —
+  partial unique + resolve-else-422 + `EMPLOYEE_USER_LINKED` 409.
+- **Two-layer domain profile (§10):** `lifecycleOps` extracted to
+  `shared/lifecycle/visibility-ops.ts` — ONE engine parameterized
+  per descriptor (`domainOwnedStatus` splits reference vs domain
+  behavior — no divergent copies). On employees: archive/purge write
+  ONLY `deletedAt`/`purgedAt` — spec asserts `status` untouched
+  (suspended stays suspended behind archive) and ZERO new
+  `lifecycle_events` rows (administrative events = audit only);
+  restore returns the prior `status` intact; bulk restore takes
+  `{ids}` only — no status prompt; unpurge + purged view are
+  `system-administrator`-role-gated; hard delete = OR-gate
+  (creator/`employee:hard-delete`/sysadmin) then zero references.
+- **Outbox (D14 first consumer):** `shared/outbox/outbox.service.ts`
+  — `append` same-tx + `drainPending` post-commit in-process
+  dispatch through a per-type + `*` handler registry (queue
+  transport deferred per `02` §7 provisional default); a throwing
+  handler marks `attempts`/`lastError` for retry, never loses the
+  row — spec-proven. `employee.hired/created/updated/deleted` +
+  every §3.4 `employee.<verb>` event type lands.
+- **P2-T5 stubs wired:** `positions`/`grades`/`costCenters`/
+  `workSchedules`/`holidayCalendars`/`departments`/`legalEntities`
+  reference counts now count employee mirror + employment inbound
+  refs — spec-proven `ORG_REFERENCED` on a department/position an
+  employment points at; a clean department still hard-deletes.
+- **§8.2 field filtering:** `identity:read`-less callers get rows
+  minus `personalEmail`/`dateOfBirth` (omitted, never 403-on-read);
+  `identity:write` gates those fields + the whole `addresses`
+  sub-resource (one row per `(employee,type)` upsert — spec-proven).
+- **Spec edits:** `03` §10 → **v1.4** — the two-layer rewrite: the
+  visibility columns are universal on tenant business entities;
+  `active` is per-type (reference entities the boolean, domain
+  entities their `status`); archive/purge never write `status`,
+  restore preserves domain state, bulk restore has no status prompt
+  on domain entities, visibility transitions are audit events not
+  domain events; **the exemption clause is gone** — Employee carries
+  the layer now, `User`/`EmployeeDocument` are recorded as landing
+  the columns with their owning cards (the identity card and P2-T7
+  respectively — NOT migrated here). `07` needed NO bump — §8's
+  retention wording is layer-agnostic (sweeps `deletedAt` either
+  way). `employee-core` 0.3→0.4 (§2.1 field list drops the stale
+  "soft delete" wording for the domain-profile columns; §4.3 names
+  the two-layer model).
+- **Recorded decisions:** `workScheduleId`/`holidayCalendarId` are
+  employee-owned assignment fields (the canon Employment shape
+  carries no backing columns — hire + PATCH write them, no mirror
+  sync); `payload.changes` is the canonical from/to shape under the
+  §3.2 sketches; `applied_at` = the apply pass ran (hire/rehire run
+  it at write even when the new employment is `future` — activation
+  is the employment row's own status).
+- **Spec-caught bugs (real ones, fixed):** `separate()` carried a
+  nonsense `actorId` expression + a shared `currentPayload` hack —
+  now passes actor+payload explicitly; spec itself needed fixes —
+  the hard-delete "outsider" inherited the default key set (real
+  OR-gate proof needs a pruned actor), purge is permission-keyed
+  not role-keyed (only unpurge + the purged view bind the role),
+  and teardown learned that `lifecycle_events`' append-only grant
+  anchors `employees` under `app_runtime` — `purgeEmployeeData`
+  deletes the deletable set + releases org references, the anchored
+  pair stays like `audit_logs`, and `dropTenantFixtures` (the
+  ADMIN-owned path) tears them down including the manager self-FK
+  null-first.
+- Audit: every write + event + visibility transition appends
+  `AuditWriter` same-tx (`employee.*` + `employee.<verb>` actions);
+  asserted via `listAuditLogs` in `expectFourWrites`.
 
 **Non-goals:** the future-event application sweep + consistency job
 (P2-T9 runner); documents (P2-T7); sensitive records (P2-T10); ESS

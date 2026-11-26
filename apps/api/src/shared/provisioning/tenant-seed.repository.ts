@@ -33,7 +33,19 @@ import {
   revokePendingUserTokens,
   SEED_ADMIN_ROLE_KEY,
   SEED_SYSADMIN_ROLE_KEY,
+  SEED_DEMO_EMPLOYEES,
+  SEED_DEMO_LIFECYCLE_EVENTS,
   SEED_DEMO_ORG,
+  findEmployeeById,
+  findEmploymentByEmployeeNumber,
+  findEmploymentById,
+  findPositionByCode,
+  insertEmployee,
+  insertEmployment,
+  insertLifecycleEvent,
+  lifecycleEventExists,
+  updateEmployee,
+  updateEmployment,
   SEED_PASSWORD_POLICY,
   SEED_PERMISSIONS,
   SEED_PLACEHOLDER_PASSWORD_HASH,
@@ -425,6 +437,186 @@ export class TenantSeedRepository {
         }
       }
 
+      // Demo people (P2-T6, spec 08 §9) — FICTIONAL employees +
+      // employments + a couple of §3.2 lifecycle events. Operator
+      // seam, same find-then-insert idempotency: the employeeNumber is
+      // the natural key (a bound number resolves the employee on
+      // re-run); `applied_at` is set — demo events are already-applied
+      // history. SEED_DEMO_EMPLOYEES is manager-first so
+      // `managerNumber` resolves in one pass. No outbox rows — the
+      // outbox carries live-domain events for consumers; a seed run
+      // records through its own audit row below.
+      const employeeIds = new Map<string, string>();
+      const employmentIds = new Map<string, string>();
+      const collisions: string[] = [];
+      for (const e of SEED_DEMO_EMPLOYEES) {
+        const bound = await findEmploymentByEmployeeNumber(
+          tx,
+          e.employeeNumber,
+        );
+        if (bound !== undefined) {
+          // The number binds — but only OUR fixture may be reused.
+          // Seed-created employees carry `createdBy = null`; a bound
+          // number on a real (user-entered) employee is a collision,
+          // and applying fixture history to it would be the exact
+          // "seed mutates real data" defect 08 §9 forbids. Skip the
+          // fixture AND its events — the maps stay empty, so the
+          // event loop below can't reach that employment either.
+          const owner = await findEmployeeById(tx, bound.employeeId);
+          if (owner === undefined || owner.createdBy !== null) {
+            collisions.push(e.employeeNumber);
+            continue;
+          }
+          employeeIds.set(e.employeeNumber, bound.employeeId);
+          employmentIds.set(e.employeeNumber, bound.id);
+          continue;
+        }
+        const managerEmployeeId =
+          e.managerNumber === undefined
+            ? null
+            : (employeeIds.get(e.managerNumber) ?? null);
+        const departmentId =
+          e.departmentCode === undefined
+            ? null
+            : ((await findDepartmentByCode(tx, e.departmentCode))?.id ?? null);
+        const positionId =
+          e.positionCode === undefined
+            ? null
+            : ((await findPositionByCode(tx, e.positionCode))?.id ?? null);
+        const locationId =
+          e.locationCode === undefined
+            ? null
+            : ((await findLocationByCode(tx, e.locationCode))?.id ?? null);
+        const employee = await insertEmployee(tx, tenantId, {
+          firstName: e.firstName,
+          lastName: e.lastName,
+          preferredName: e.preferredName ?? null,
+          workEmail: e.workEmail,
+          phone: e.phone ?? null,
+          status: "active",
+          employeeNumber: e.employeeNumber,
+          legalEntityId: entityIds.get(e.legalEntityCode) ?? null,
+          departmentId,
+          positionId,
+          locationId,
+          managerId: managerEmployeeId,
+          createdBy: null,
+        });
+        const employment = await insertEmployment(tx, tenantId, {
+          employeeId: employee.id,
+          legalEntityId: entityIds.get(e.legalEntityCode) ?? "",
+          employeeNumber: e.employeeNumber,
+          employmentType: e.employmentType ?? null,
+          startDate: e.startDate,
+          status: "active",
+          jobTitle: e.jobTitle,
+          departmentId,
+          positionId,
+          locationId,
+          managerId: managerEmployeeId,
+        });
+        await insertLifecycleEvent(tx, tenantId, {
+          employeeId: employee.id,
+          type: "hire",
+          effectiveDate: e.startDate,
+          payload: { employmentId: employment.id, employment },
+          appliedAt: new Date(),
+        });
+        employeeIds.set(e.employeeNumber, employee.id);
+        employmentIds.set(e.employeeNumber, employment.id);
+        bump("employees");
+        bump("employments");
+        bump("lifecycleEvents");
+      }
+
+      // The seeded §3.2 events — applied history (mutations land with
+      // the row, `applied_at` set). Idempotent on the event's natural
+      // key so a re-run adds nothing.
+      for (const ev of SEED_DEMO_LIFECYCLE_EVENTS) {
+        const employeeId = employeeIds.get(ev.employeeNumber);
+        const employmentId = employmentIds.get(ev.employeeNumber);
+        if (employeeId === undefined || employmentId === undefined) continue;
+        if (
+          await lifecycleEventExists(tx, {
+            employeeId,
+            type: ev.type,
+            effectiveDate: ev.effectiveDate,
+          })
+        )
+          continue;
+        const employment = await findEmploymentById(tx, employmentId);
+        const changes: Record<string, { from: unknown; to: unknown }> = {};
+        const patch: Record<string, unknown> = {};
+        const employeePatch: Record<string, unknown> = {};
+        if (ev.type === "probation" && ev.probationEndDate !== undefined) {
+          patch["probationEndDate"] = ev.probationEndDate;
+          changes["probationEndDate"] = {
+            from: employment?.probationEndDate ?? null,
+            to: ev.probationEndDate,
+          };
+        }
+        if (ev.type === "confirmation" && ev.confirmationDate !== undefined) {
+          patch["confirmationDate"] = ev.confirmationDate;
+          changes["confirmationDate"] = {
+            from: employment?.confirmationDate ?? null,
+            to: ev.confirmationDate,
+          };
+        }
+        if (ev.type === "promotion" && ev.positionCode !== undefined) {
+          const position = await findPositionByCode(tx, ev.positionCode);
+          if (position !== undefined) {
+            patch["positionId"] = position.id;
+            employeePatch["positionId"] = position.id;
+            changes["positionId"] = {
+              from: employment?.positionId ?? null,
+              to: position.id,
+            };
+          }
+        }
+        if (
+          ev.type === "transfer" &&
+          (ev.departmentCode !== undefined || ev.locationCode !== undefined)
+        ) {
+          if (ev.departmentCode !== undefined) {
+            const dept = await findDepartmentByCode(tx, ev.departmentCode);
+            if (dept !== undefined) {
+              patch["departmentId"] = dept.id;
+              employeePatch["departmentId"] = dept.id;
+              changes["departmentId"] = {
+                from: employment?.departmentId ?? null,
+                to: dept.id,
+              };
+            }
+          }
+          if (ev.locationCode !== undefined) {
+            const loc = await findLocationByCode(tx, ev.locationCode);
+            if (loc !== undefined) {
+              patch["locationId"] = loc.id;
+              employeePatch["locationId"] = loc.id;
+              changes["locationId"] = {
+                from: employment?.locationId ?? null,
+                to: loc.id,
+              };
+            }
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          await updateEmployment(tx, employmentId, patch);
+        }
+        if (Object.keys(employeePatch).length > 0) {
+          await updateEmployee(tx, employeeId, employeePatch);
+        }
+        await insertLifecycleEvent(tx, tenantId, {
+          employeeId,
+          type: ev.type,
+          effectiveDate: ev.effectiveDate,
+          payload: { employmentId, changes },
+          reason: ev.reason ?? null,
+          appliedAt: new Date(),
+        });
+        bump("lifecycleEvents");
+      }
+
       // Audited once, only when the demo set actually created rows —
       // the chain records what HAPPENED, not converged no-ops.
       const total = Object.values(created).reduce((a, b) => a + b, 0);
@@ -434,7 +626,10 @@ export class TenantSeedRepository {
           actorType: "system",
           entityType: "tenant",
           entityId: tenantId,
-          newValues: { created },
+          newValues: {
+            created,
+            ...(collisions.length === 0 ? {} : { collisions }),
+          },
         });
       }
       return { created };

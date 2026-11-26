@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 1.3
+version: 1.4
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-26
@@ -953,32 +953,38 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   one prong of the hard-delete privilege gate (below).
 - Effective dating (`effectiveFrom`/`effectiveTo`) for history entities:
   Employment, CompensationRecord, LeavePolicy.
-- **Record lifecycle — four states** (rule, not a list): every
-  reference/master-data entity carries `active`, `deletedAt`, `purgedAt`
-  and `createdBy`, **unless explicitly exempted**. The shipped
-  exemptions are `deletedAt`-only entities whose lifecycle is their own
-  domain model — Employee (`status` transitions are the employment
-  model), User (`status` is the identity model), EmployeeDocument
-  (retention is the file pipeline's) — and dependent children with no
-  standalone business value, whose posture is the FK rule below rather
-  than a state model. Every other reference/master-data table — the org
-  set (LegalEntity, Department, Position, Grade, CostCenter, Location,
-  WorkSchedule, HolidayCalendar, Holiday) and all later arrivals —
-  implements the full model:
+- **Record lifecycle — two layers** (rule, not a list): the record-
+  lifecycle model is TWO ORTHOGONAL LAYERS on every tenant-scoped
+  business entity — the **visibility layer** (`deletedAt`, `purgedAt`,
+  `createdBy` — administrative truth: mistakes, duplicates, cleanup)
+  and the per-type **domain-state half**: reference/master-data
+  entities carry the `active` boolean; domain entities carry a
+  domain-owned `status` (Employee's §3.2 lifecycle states are the
+  canonical example — `status` is business truth moved by lifecycle
+  events, never by visibility transitions). The layers never write
+  each other: an archive that writes `status` (or a lifecycle event
+  that writes `deletedAt`) is a defect.
 
-  | State | `active` | `deletedAt` | `purgedAt` |
-  |---|---|---|---|
-  | Active | true | null | null |
-  | Inactive | false | null | null |
-  | Archived | false | set | null |
-  | Purged | false | set | set |
+  | Visibility state | `deletedAt` | `purgedAt` |
+  |---|---|---|
+  | Live (List) | null | null |
+  | Archived | set | null |
+  | Purged | set | set |
 
-  Archived and Purged are always inactive — archive sets `deletedAt`
-  AND `active=false` in one transition.
+  Every tenant-scoped business entity carries the visibility layer —
+  the org set (LegalEntity, Department, Position, Grade, CostCenter,
+  Location, WorkSchedule, HolidayCalendar, Holiday), Employee (the
+  first domain entity, P2-T6), and all later arrivals. `User` and
+  `EmployeeDocument` bind the same model and land the columns with
+  their owning cards (the identity card and the documents card
+  respectively). Dependent children with no standalone business value
+  keep the FK posture below rather than a state model.
 
-  - **Archive** (`deletedAt=now`, `active=false`): requires the domain's
-    `*:archive` permission. Referenced records CAN be archived —
-    references stay valid as history.
+  - **Archive** (`deletedAt=now`): requires the domain's `*:archive`
+    permission. Reference entities also set `active=false`; on domain
+    entities `status` is UNTOUCHED (a suspended employee stays
+    suspended behind the archive). Referenced records CAN be archived
+    — references stay valid as history.
   - **Hard delete** — the only physical-removal path: allowed ONLY when
     the record has zero references AND the actor is the record's
     `createdBy`, holds the domain's `*:hard-delete` permission, or
@@ -990,45 +996,54 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
     `*:purge` permission; **requires a reason** — carried in the audit
     payload, never a column. Purge is UI-state only: retention still
     sweeps on `deletedAt` (`07` §8's policy engine is unchanged).
-  - **Restore — single** (`deletedAt=null`, `active=true`): the record
-    returns to the List view active. **Restore — bulk**: the operator is
-    prompted for the target status; the selected `active` value applies
-    to every row while `deletedAt` clears.
+  - **Restore — single** (`deletedAt=null`): the record returns to the
+    List view. Reference entities also set `active=true`; domain
+    entities return with their prior `status` intact — no domain-state
+    write ever. **Restore — bulk**: reference entities prompt for the
+    target `active`; domain entities take NO status prompt (status is
+    domain-owned) — `deletedAt` simply clears for every row.
   - **Unpurge**: `system-administrator` role only — a ROLE gate the
     permission set cannot express. The only supported path out of
-    Purged is to Archived (`purgedAt=null`); purged → active directly
+    Purged is to Archived (`purgedAt=null`); purged → live directly
     is not supported.
   - **Reference validation**: all create/update writes MUST validate
-    that referenced entities have `active=true` — archived, purged and
-    inactive rows can never be referenced by new writes.
+    the referenced row's live state — `deletedAt IS NULL` plus the
+    per-type state check (`active=true` on reference entities;
+    status-valid on domain entities — a separated employee can never
+    be a manager). Archived, purged and domain-retired rows can never
+    be referenced by new writes.
   - **Uniques reserve forever**: business codes (`code_normalized` and
     peers) stay globally unique regardless of state — archived and
     purged rows continue to reserve their codes, so restore can never
     collide. Partial uniques (`WHERE deleted_at IS NULL` predicates)
-    are forbidden. When a duplicate-code violation's holder is
-    invisible, the error copy names the state ("in use by an archived
-    record").
+    are forbidden — except where an entity spec designs one
+    deliberately (Employee's `userId` link is the shipped example).
+    When a duplicate-code violation's holder is invisible, the error
+    copy names the state ("in use by an archived record").
   - **Views** (the read contract): **List** = `deletedAt IS NULL`
-    (Active + Inactive together — inactive rows carry a status badge);
-    **Archived** = `deletedAt IS NOT NULL AND purgedAt IS NULL`;
-    **Purged** = `purgedAt IS NOT NULL` — `system-administrator` role
-    only, gated at the read (the UI mounts it as a separate nav item on
-    the org module's UI card). Point-lookups by id carry NO state
-    filter — state checks apply to list reads and write-side reference
-    validation only.
+    (all live domain states together — inactive/separated rows carry a
+    status badge); **Archived** = `deletedAt IS NOT NULL AND purgedAt
+    IS NULL`; **Purged** = `purgedAt IS NOT NULL` —
+    `system-administrator` role only, gated at the read (the UI mounts
+    it as a separate nav item on the module's UI card). Point-lookups
+    by id carry NO state filter — state checks apply to list reads and
+    write-side reference validation only.
   - **Lifecycle columns are transition-endpoint-only**: `deletedAt`/
-    `purgedAt` and the archived-state `active` flip move through the
-    lifecycle endpoints, never PATCH. An archived row still takes field
-    edits (history corrections); a purged row is frozen entirely.
-  - **Audit every transition** (`07` §6): activate, deactivate, archive,
-    restore, purge (reason in the payload), hard delete (pre-delete
-    snapshot), unpurge — as distinct actions, not generic updates.
+    `purgedAt` (and the reference-entity `active` flips) move through
+    the lifecycle endpoints, never PATCH. An archived row still takes
+    field edits (history corrections); a purged row is frozen
+    entirely.
+  - **Audit every transition** (`07` §6): activate, deactivate,
+    archive, restore, purge (reason in the payload), hard delete
+    (pre-delete snapshot), unpurge — as distinct audit actions.
+    Visibility transitions are ADMINISTRATIVE events — audit rows
+    only, never domain events (an employee archive writes no
+    `lifecycle_events` row; hard delete may emit the entity's
+    `*.deleted` outbox event where the domain defines one).
 - FK delete postures: `ON DELETE RESTRICT` is the business-entity
   default — lifecycle entities are never disposable children.
   `CASCADE` is reserved for dependent children with no standalone
   business value.
-- Soft delete (`deletedAt`) remains on the exempted set (Employee, User,
-  EmployeeDocument) — hard delete there only via retention jobs (`07`).
 - Money: `amountMinor` (`bigint` — a count of ISO-4217 minor units) +
   `currencyCode` (`char(3)`) always together; multi-currency conversion
   is a payroll-domain concern (`15`). The domain `Money` ↔ column

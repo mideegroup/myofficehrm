@@ -1,4 +1,4 @@
-import { sql, type SQL } from "drizzle-orm";
+import { isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import {
   bigint,
   boolean,
@@ -753,5 +753,329 @@ export const holidays = business.table(
     }).onDelete("restrict"), // §10 — holidays are lifecycle entities,
     // not cascade children (feed leave/attendance/payroll calcs)
     index("holidays_tenant_calendar_idx").on(t.tenantId, t.calendarId),
+  ],
+);
+
+// ── People (spec 03 §5 + employee-core §§2–3, P2-T6 — migrations 0037–0042) ──
+//
+// The first DOMAIN entities — §10's two-layer record model: the domain
+// lifecycle (`status`, moved only by §3.2 lifecycle events) is
+// orthogonal to the visibility lifecycle (`deleted_at`/`purged_at`,
+// administrative truth). No `active` column on employees — a domain
+// entity's "active" notion is its status. Denormalized org/number
+// pointers on `employees` are mirrors of the active Employment row —
+// the lifecycle write path moves them in the same transaction; drift
+// is a defect (employee-core §2.1).
+export const employees = business.table(
+  "employees",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeNumber: text("employee_number"),
+    employeeNumberNormalized: text(
+      "employee_number_normalized",
+    ).generatedAlwaysAs(
+      (): SQL => sql`upper(btrim(${employees.employeeNumber}))`,
+    ),
+    userId: uuid("user_id"),
+    legalEntityId: uuid("legal_entity_id"),
+    firstName: text("first_name").notNull(),
+    middleName: text("middle_name"),
+    lastName: text("last_name").notNull(),
+    preferredName: text("preferred_name"),
+    workEmail: text("work_email"),
+    personalEmail: text("personal_email"), // identity field group (§9)
+    phone: text("phone"),
+    dateOfBirth: date("date_of_birth", { mode: "string" }), // identity (§9)
+    status: text("status").notNull().default("active"),
+    departmentId: uuid("department_id"),
+    positionId: uuid("position_id"),
+    locationId: uuid("location_id"),
+    managerId: uuid("manager_id"),
+    workScheduleId: uuid("work_schedule_id"),
+    holidayCalendarId: uuid("holiday_calendar_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    // §9: the partial link unique — one User ↔ at most one Employee;
+    // the WHERE predicate binds only linked rows.
+    uniqueIndex("employees_tenant_user_id_key")
+      .on(t.tenantId, t.userId)
+      .where(isNotNull(t.userId)),
+    check(
+      "employees_status_check",
+      sql`${t.status} IN ('active', 'onLeave', 'suspended', 'separated')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.legalEntityId],
+      foreignColumns: [legalEntities.tenantId, legalEntities.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.departmentId],
+      foreignColumns: [departments.tenantId, departments.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.positionId],
+      foreignColumns: [positions.tenantId, positions.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.locationId],
+      foreignColumns: [locations.tenantId, locations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.managerId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.workScheduleId],
+      foreignColumns: [workSchedules.tenantId, workSchedules.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.holidayCalendarId],
+      foreignColumns: [holidayCalendars.tenantId, holidayCalendars.id],
+    }).onDelete("restrict"),
+    index("employees_tenant_manager_idx").on(t.tenantId, t.managerId),
+    index("employees_tenant_department_idx").on(t.tenantId, t.departmentId),
+    index("employees_tenant_employee_number_idx").on(
+      t.tenantId,
+      t.employeeNumberNormalized,
+    ),
+  ],
+);
+
+export const addresses = business.table(
+  "addresses",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    type: text("type").notNull(),
+    line1: text("line1").notNull(),
+    line2: text("line2"),
+    city: text("city"),
+    state: text("state"),
+    postalCode: text("postal_code"),
+    country: text("country"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    // §2.2: one row per (employee, type) — a second row of the same
+    // type replaces via update, never appends.
+    unique("addresses_tenant_employee_type_key").on(
+      t.tenantId,
+      t.employeeId,
+      t.type,
+    ),
+    check(
+      "addresses_type_check",
+      sql`${t.type} IN ('home', 'mailing', 'work')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"), // dependent child — PII dies with the row (§10)
+    index("addresses_tenant_employee_idx").on(t.tenantId, t.employeeId),
+  ],
+);
+
+export const employments = business.table(
+  "employments",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    legalEntityId: uuid("legal_entity_id").notNull(),
+    employeeNumber: text("employee_number").notNull(),
+    employeeNumberNormalized: text(
+      "employee_number_normalized",
+    ).generatedAlwaysAs(
+      (): SQL => sql`upper(btrim(${employments.employeeNumber}))`,
+    ),
+    employmentType: text("employment_type"),
+    employmentBasis: text("employment_basis"),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }),
+    probationEndDate: date("probation_end_date", { mode: "string" }),
+    confirmationDate: date("confirmation_date", { mode: "string" }),
+    status: text("status").notNull().default("active"),
+    jobTitle: text("job_title"),
+    departmentId: uuid("department_id"),
+    positionId: uuid("position_id"),
+    gradeId: uuid("grade_id"),
+    costCenterId: uuid("cost_center_id"),
+    locationId: uuid("location_id"),
+    managerId: uuid("manager_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("employments_tenant_employee_number_key").on(
+      t.tenantId,
+      t.employeeNumberNormalized,
+    ),
+    // §2.1 — exactly one ACTIVE employment per employee (a `future`
+    // row legally coexists; the write path pre-checks under the lock).
+    uniqueIndex("employments_one_active_per_employee_key")
+      .on(t.tenantId, t.employeeId)
+      .where(sql`${t.status} = 'active'`),
+    check(
+      "employments_status_check",
+      sql`${t.status} IN ('active', 'future', 'ended')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.legalEntityId],
+      foreignColumns: [legalEntities.tenantId, legalEntities.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.departmentId],
+      foreignColumns: [departments.tenantId, departments.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.positionId],
+      foreignColumns: [positions.tenantId, positions.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.gradeId],
+      foreignColumns: [grades.tenantId, grades.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.costCenterId],
+      foreignColumns: [costCenters.tenantId, costCenters.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.locationId],
+      foreignColumns: [locations.tenantId, locations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.managerId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("restrict"),
+    index("employments_tenant_employee_idx").on(t.tenantId, t.employeeId),
+    index("employments_tenant_department_idx").on(t.tenantId, t.departmentId),
+    index("employments_tenant_position_idx").on(t.tenantId, t.positionId),
+    index("employments_tenant_grade_idx").on(t.tenantId, t.gradeId),
+    index("employments_tenant_cost_center_idx").on(t.tenantId, t.costCenterId),
+    index("employments_tenant_location_idx").on(t.tenantId, t.locationId),
+    index("employments_tenant_manager_idx").on(t.tenantId, t.managerId),
+    index("employments_tenant_legal_entity_idx").on(
+      t.tenantId,
+      t.legalEntityId,
+    ),
+  ],
+);
+
+/** `lifecycle_events` — append-only (§3.1): SELECT+INSERT for
+ *  app_runtime (migration 0040 + grantExceptions). `appliedAt` NULL =
+ *  recorded-pending (§3.3 future-dated); the P2-T9 sweep consumes it. */
+export const lifecycleEvents = business.table(
+  "lifecycle_events",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    type: text("type").notNull(),
+    effectiveDate: date("effective_date", { mode: "string" }).notNull(),
+    payload: jsonb("payload"),
+    reason: text("reason"),
+    actorId: uuid("actor_id"), // value ref → users
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    check(
+      "lifecycle_events_type_check",
+      sql`${t.type} IN ('hire', 'probation', 'confirmation', 'promotion',
+                        'transfer', 'suspension', 'reinstatement',
+                        'resignation', 'termination', 'rehire')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("restrict"),
+    index("lifecycle_events_tenant_employee_idx").on(t.tenantId, t.employeeId),
+    index("lifecycle_events_tenant_pending_idx")
+      .on(t.tenantId, t.appliedAt)
+      .where(isNull(t.appliedAt)),
+  ],
+);
+
+export const terminations = business.table(
+  "terminations",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employmentId: uuid("employment_id").notNull(),
+    terminationDate: date("termination_date", { mode: "string" }).notNull(),
+    lastWorkingDate: date("last_working_date", { mode: "string" }).notNull(),
+    reasonCode: text("reason_code").notNull(),
+    reason: text("reason"),
+    noticePeriodDays: integer("notice_period_days"),
+    actorId: uuid("actor_id"), // value ref → users
+    workflowInstanceId: uuid("workflow_instance_id"), // Phase-3 seam
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    // Per-EMPLOYMENT (§5) — a rehire's new employment terminates separately.
+    unique("terminations_tenant_employment_key").on(t.tenantId, t.employmentId),
+    foreignKey({
+      columns: [t.tenantId, t.employmentId],
+      foreignColumns: [employments.tenantId, employments.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** `outbox_events` — D14's transactional outbox: same-tx as the state
+ *  change; the in-process dispatcher drains `dispatchedAt IS NULL`. */
+export const outboxEvents = business.table(
+  "outbox_events",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    type: text("type").notNull(),
+    payload: jsonb("payload").notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("outbox_events_tenant_pending_idx")
+      .on(t.tenantId, t.occurredAt)
+      .where(isNull(t.dispatchedAt)),
   ],
 );

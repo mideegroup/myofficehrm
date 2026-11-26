@@ -5,6 +5,15 @@ import { AuditWriter } from "../../shared/audit/audit-writer.js";
 import { permissionDenied } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import {
+  visibilityArchive,
+  visibilityHardDelete,
+  visibilityPurge,
+  visibilityRestoreRows,
+  visibilityUnpurge,
+  type VisibilityDescriptor,
+  type VisibilityEnv,
+} from "../../shared/lifecycle/visibility-ops.js";
+import {
   HIERARCHY_LOCK_DEPARTMENTS,
   HIERARCHY_LOCK_LEGAL_ENTITIES,
   isUniqueViolation,
@@ -17,7 +26,6 @@ import {
   type HolidayCalendarRow,
   type HolidayRow,
   type LegalEntityRow,
-  type LifecyclePatch,
   type ListOptions,
   type LocationRow,
   type PositionRow,
@@ -134,14 +142,6 @@ interface LifecycleRow {
   deletedAt: Date | null;
   purgedAt: Date | null;
   createdBy: string | null;
-}
-
-type LifecycleState = "active" | "inactive" | "archived" | "purged";
-
-function stateOf(row: LifecycleRow): LifecycleState {
-  if (row.purgedAt !== null) return "purged";
-  if (row.deletedAt !== null) return "archived";
-  return row.active ? "active" : "inactive";
 }
 
 /** §10 audits the transition distinctly — a PATCH that flips `active`
@@ -764,6 +764,12 @@ export class OrgService {
     if (positions > 0) refs.push({ entity: "position", count: positions });
     const scopes = await this.repo.countUserRolesScopedToDepartment(tx, id);
     if (scopes > 0) refs.push({ entity: "userRole", count: scopes });
+    // P2-T6 — Employee/Employment inbound refs guard the gate.
+    const employees = await this.repo.countEmployeesByDepartment(tx, id);
+    if (employees > 0) refs.push({ entity: "employee", count: employees });
+    const employments = await this.repo.countEmploymentsByDepartment(tx, id);
+    if (employments > 0)
+      refs.push({ entity: "employment", count: employments });
     return refs;
   }
 
@@ -778,6 +784,12 @@ export class OrgService {
     if (depts > 0) refs.push({ entity: "department", count: depts });
     const centers = await this.repo.countCostCentersByLegalEntity(tx, id);
     if (centers > 0) refs.push({ entity: "costCenter", count: centers });
+    // P2-T6 — Employee/Employment inbound refs guard the gate.
+    const employees = await this.repo.countEmployeesByLegalEntity(tx, id);
+    if (employees > 0) refs.push({ entity: "employee", count: employees });
+    const employments = await this.repo.countEmploymentsByLegalEntity(tx, id);
+    if (employments > 0)
+      refs.push({ entity: "employment", count: employments });
     return refs;
   }
 
@@ -796,27 +808,36 @@ export class OrgService {
   //   hardDelete  row → gone                   (zero refs + creator /
   //               org:hard-delete / system-administrator)
 
-  private lifecycleOps(collection: OrgCollection): {
-    entity: string;
-    entityType: string;
-    find: (tx: BusinessTx, id: string) => Promise<LifecycleRow | undefined>;
-    write: (
-      tx: BusinessTx,
-      id: string,
-      patch: LifecyclePatch & { active?: boolean | undefined },
-    ) => Promise<LifecycleRow | undefined>;
-    hardDelete: (tx: BusinessTx, id: string) => Promise<void>;
-    references: (
-      tx: BusinessTx,
-      id: string,
-    ) => Promise<{ entity: string; count: number }[]>;
-    toDto: (row: LifecycleRow) => LifecycleDto;
-  } {
+  private visibilityEnv(): VisibilityEnv {
+    return {
+      audit: this.audit,
+      tenantId: this.tenantId(),
+      withTx: (fn) => this.repo.withTx(fn),
+      auditEntry: (a, t, e, actor, meta, extra) =>
+        this.auditEntry(a, t, e, actor, meta, extra),
+    };
+  }
+
+  private lifecycleOps(
+    collection: OrgCollection,
+  ): VisibilityDescriptor<LifecycleRow, LifecycleDto> {
+    const base = {
+      domainOwnedStatus: false,
+      hardDeletePermission: "org:hard-delete",
+      errors: {
+        notFound: orgNotFound,
+        invalidTransition: orgInvalidTransition,
+        purgeReasonRequired: orgPurgeReasonRequired,
+        referenced: orgReferenced,
+      },
+    };
     switch (collection) {
       case "legal-entities":
         return {
+          ...base,
           entity: "LegalEntity",
           entityType: "legalEntity",
+          auditPrefix: "org.legalEntity",
           find: (tx, id) => this.repo.findLegalEntityById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateLegalEntity(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteLegalEntity(tx, id),
@@ -825,8 +846,10 @@ export class OrgService {
         };
       case "departments":
         return {
+          ...base,
           entity: "Department",
           entityType: "department",
+          auditPrefix: "org.department",
           find: (tx, id) => this.repo.findDepartmentById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateDepartment(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteDepartment(tx, id),
@@ -835,84 +858,122 @@ export class OrgService {
         };
       case "positions":
         return {
+          ...base,
           entity: "Position",
           entityType: "position",
+          auditPrefix: "org.position",
           find: (tx, id) => this.repo.findPositionById(tx, id, true),
           write: (tx, id, patch) => this.repo.updatePosition(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeletePosition(tx, id),
-          // TODO(P2-T6): wire employee refs — Employee/Employment
-          // inbound references must count in the hard-delete gate.
-          references: async () => [], // Employee lands P2-T6 — no inbound yet
+          // P2-T6 — Employee/Employment inbound refs guard the gate.
+          references: async (tx, id) => {
+            const refs: { entity: string; count: number }[] = [];
+            const e = await this.repo.countEmployeesByPosition(tx, id);
+            if (e > 0) refs.push({ entity: "employee", count: e });
+            const m = await this.repo.countEmploymentsByPosition(tx, id);
+            if (m > 0) refs.push({ entity: "employment", count: m });
+            return refs;
+          },
           toDto: (r) => toPositionDto(r as PositionRow),
         };
       case "grades":
         return {
+          ...base,
           entity: "Grade",
           entityType: "grade",
+          auditPrefix: "org.grade",
           find: (tx, id) => this.repo.findGradeById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateGrade(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteGrade(tx, id),
           references: async (tx, id) => {
+            const refs: { entity: string; count: number }[] = [];
             const n = await this.repo.countPositionsByGrade(tx, id);
-            return n > 0 ? [{ entity: "position", count: n }] : [];
+            if (n > 0) refs.push({ entity: "position", count: n });
+            const m = await this.repo.countEmploymentsByGrade(tx, id);
+            if (m > 0) refs.push({ entity: "employment", count: m });
+            return refs;
           },
           toDto: (r) => toGradeDto(r as GradeRow),
         };
       case "cost-centers":
         return {
+          ...base,
           entity: "CostCenter",
           entityType: "costCenter",
+          auditPrefix: "org.costCenter",
           find: (tx, id) => this.repo.findCostCenterById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateCostCenter(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteCostCenter(tx, id),
-          // TODO(P2-T6): wire employee refs — Employee/Employment
-          // inbound references must count in the hard-delete gate.
-          references: async () => [], // Employee/budget refs land later
+          // P2-T6 — Employment.costCenterId inbound refs guard the gate.
+          references: async (tx, id) => {
+            const m = await this.repo.countEmploymentsByCostCenter(tx, id);
+            return m > 0 ? [{ entity: "employment", count: m }] : [];
+          },
           toDto: (r) => toCostCenterDto(r as CostCenterRow),
         };
       case "locations":
         return {
+          ...base,
           entity: "Location",
           entityType: "location",
+          auditPrefix: "org.location",
           find: (tx, id) => this.repo.findLocationById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateLocation(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteLocation(tx, id),
           references: async (tx, id) => {
+            const refs: { entity: string; count: number }[] = [];
             const n = await this.repo.countUserRolesScopedToLocation(tx, id);
-            return n > 0 ? [{ entity: "userRole", count: n }] : [];
+            if (n > 0) refs.push({ entity: "userRole", count: n });
+            const e = await this.repo.countEmployeesByLocation(tx, id);
+            if (e > 0) refs.push({ entity: "employee", count: e });
+            const m = await this.repo.countEmploymentsByLocation(tx, id);
+            if (m > 0) refs.push({ entity: "employment", count: m });
+            return refs;
           },
           toDto: (r) => toLocationDto(r as LocationRow),
         };
       case "work-schedules":
         return {
+          ...base,
           entity: "WorkSchedule",
           entityType: "workSchedule",
+          auditPrefix: "org.workSchedule",
           find: (tx, id) => this.repo.findWorkScheduleById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateWorkSchedule(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteWorkSchedule(tx, id),
-          // TODO(P2-T6): wire employee refs — Employee/Employment
-          // inbound references must count in the hard-delete gate.
-          references: async () => [], // assignment refs land later
+          // P2-T6 — Employee.workScheduleId inbound refs guard the gate.
+          references: async (tx, id) => {
+            const e = await this.repo.countEmployeesByWorkSchedule(tx, id);
+            return e > 0 ? [{ entity: "employee", count: e }] : [];
+          },
           toDto: (r) => toWorkScheduleDto(r as WorkScheduleRow),
         };
       case "holiday-calendars":
         return {
+          ...base,
           entity: "HolidayCalendar",
           entityType: "holidayCalendar",
+          auditPrefix: "org.holidayCalendar",
           find: (tx, id) => this.repo.findHolidayCalendarById(tx, id, true),
           write: (tx, id, patch) =>
             this.repo.updateHolidayCalendar(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteHolidayCalendar(tx, id),
           references: async (tx, id) => {
+            const refs: { entity: string; count: number }[] = [];
             const n = await this.repo.countHolidaysByCalendar(tx, id);
-            return n > 0 ? [{ entity: "holiday", count: n }] : [];
+            if (n > 0) refs.push({ entity: "holiday", count: n });
+            const e = await this.repo.countEmployeesByHolidayCalendar(tx, id);
+            if (e > 0) refs.push({ entity: "employee", count: e });
+            return refs;
           },
           toDto: (r) => toHolidayCalendarDto(r as HolidayCalendarRow),
         };
       case "holidays":
         return {
+          ...base,
           entity: "Holiday",
           entityType: "holiday",
+          auditPrefix: "org.holiday",
           find: (tx, id) => this.repo.findHolidayById(tx, id, true),
           write: (tx, id, patch) => this.repo.updateHoliday(tx, id, patch),
           hardDelete: (tx, id) => this.repo.hardDeleteHoliday(tx, id),
@@ -922,50 +983,25 @@ export class OrgService {
     }
   }
 
-  /** Active|Inactive → Archived: `deleted_at` + `active=false` in one
-   *  write (§10 — Archived is always inactive). Referenced rows archive
-   *  fine — references stay valid as history. */
+  /** Active|Inactive → Archived — delegates to the shared §10 engine
+   *  (`shared/lifecycle/visibility-ops.ts`; reference profile:
+   *  `deleted_at` + `active=false` in one write). */
   async archive(
     collection: OrgCollection,
     id: string,
     actor: AuthPrincipal,
     meta: OrgRequestMeta,
   ): Promise<OrgResult<LifecycleDto>> {
-    const ops = this.lifecycleOps(collection);
-    const tenantId = this.tenantId();
-    return this.repo.withTx(async (tx) => {
-      const existing = await ops.find(tx, id);
-      if (existing === undefined) throw orgNotFound(ops.entity);
-      if (existing.deletedAt !== null || existing.purgedAt !== null) {
-        throw orgInvalidTransition(ops.entity, "archive", stateOf(existing));
-      }
-      const row = await ops.write(tx, id, {
-        deletedAt: new Date(),
-        active: false,
-      });
-      if (row === undefined) throw orgNotFound(ops.entity);
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          `org.${ops.entityType}.archived`,
-          ops.entityType,
-          id,
-          actor,
-          meta,
-          {
-            changedFields: ["active", "deletedAt"],
-            newValues: { active: false, deletedAt: row.deletedAt },
-          },
-        ),
-      );
-      return { item: ops.toDto(row) };
-    });
+    return visibilityArchive(
+      this.visibilityEnv(),
+      this.lifecycleOps(collection),
+      id,
+      actor,
+      meta,
+    );
   }
 
-  /** Archived → Purged: UI-state marker only — retention still sweeps
-   *  on `deleted_at`. The REASON is §10-mandatory and rides the audit
-   *  payload, never a column. */
+  /** Archived → Purged (+ mandatory reason in the audit payload). */
   async purge(
     collection: OrgCollection,
     id: string,
@@ -973,35 +1009,14 @@ export class OrgService {
     actor: AuthPrincipal,
     meta: OrgRequestMeta,
   ): Promise<OrgResult<LifecycleDto>> {
-    const ops = this.lifecycleOps(collection);
-    const tenantId = this.tenantId();
-    return this.repo.withTx(async (tx) => {
-      const existing = await ops.find(tx, id);
-      if (existing === undefined) throw orgNotFound(ops.entity);
-      if (existing.deletedAt === null || existing.purgedAt !== null) {
-        throw orgInvalidTransition(ops.entity, "purge", stateOf(existing));
-      }
-      const trimmed = reason.trim();
-      if (trimmed === "") throw orgPurgeReasonRequired(ops.entity);
-      const row = await ops.write(tx, id, { purgedAt: new Date() });
-      if (row === undefined) throw orgNotFound(ops.entity);
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          `org.${ops.entityType}.purged`,
-          ops.entityType,
-          id,
-          actor,
-          meta,
-          {
-            changedFields: ["purgedAt"],
-            newValues: { purgedAt: row.purgedAt, reason: trimmed },
-          },
-        ),
-      );
-      return { item: ops.toDto(row) };
-    });
+    return visibilityPurge(
+      this.visibilityEnv(),
+      this.lifecycleOps(collection),
+      id,
+      reason,
+      actor,
+      meta,
+    );
   }
 
   /** Archived → cleared `deleted_at`; single restore always lands
@@ -1012,9 +1027,15 @@ export class OrgService {
     actor: AuthPrincipal,
     meta: OrgRequestMeta,
   ): Promise<OrgResult<LifecycleDto>> {
-    return this.restoreRows(collection, [id], true, actor, meta).then((r) => ({
-      item: r.items[0]!,
-    }));
+    const r = await visibilityRestoreRows(
+      this.visibilityEnv(),
+      this.lifecycleOps(collection),
+      [id],
+      true,
+      actor,
+      meta,
+    );
+    return { item: r.items[0]! };
   }
 
   /** Bulk restore — the UI's prompted target status lands on `active`;
@@ -1026,158 +1047,47 @@ export class OrgService {
     actor: AuthPrincipal,
     meta: OrgRequestMeta,
   ): Promise<{ items: LifecycleDto[] }> {
-    const r = await this.restoreRows(collection, ids, active, actor, meta);
-    return { items: r.items };
+    return visibilityRestoreRows(
+      this.visibilityEnv(),
+      this.lifecycleOps(collection),
+      ids,
+      active,
+      actor,
+      meta,
+    );
   }
 
-  private async restoreRows(
-    collection: OrgCollection,
-    ids: string[],
-    active: boolean,
-    actor: AuthPrincipal,
-    meta: OrgRequestMeta,
-  ): Promise<{ item: LifecycleDto; items: LifecycleDto[] }> {
-    const ops = this.lifecycleOps(collection);
-    const tenantId = this.tenantId();
-    return this.repo.withTx(async (tx) => {
-      // Two phases keep lock acquisition monotone: phase 1 takes every
-      // row lock in sorted order (consistent across overlapping bulks);
-      // phase 2 writes + audits — the only remaining lock taken is the
-      // tenant audit chain's, and it's only ever held by a tx that
-      // needs nothing else. Interleaving row-locks and audit-lock in
-      // one loop was a real deadlock shape (row held vs audit held).
-      const targets: LifecycleRow[] = [];
-      const seen = new Set<string>();
-      for (const id of [...ids].sort()) {
-        const existing = await ops.find(tx, id);
-        if (existing === undefined) throw orgNotFound(ops.entity);
-        if (existing.deletedAt === null || existing.purgedAt !== null) {
-          throw orgInvalidTransition(ops.entity, "restore", stateOf(existing));
-        }
-        // A repeated id would pass the state check twice (phase 2 hasn't
-        // written yet) and produce two writes + two audit events for one
-        // transition — a bulk request is a set, not a list.
-        if (seen.has(existing.id)) {
-          throw orgInvalidTransition(
-            ops.entity,
-            "restore",
-            "already queued in this request",
-          );
-        }
-        seen.add(existing.id);
-        targets.push(existing);
-      }
-      const items: LifecycleDto[] = [];
-      for (const existing of targets) {
-        const row = await ops.write(tx, existing.id, {
-          deletedAt: null,
-          active,
-        });
-        if (row === undefined) throw orgNotFound(ops.entity);
-        await this.audit.append(
-          tx,
-          tenantId,
-          this.auditEntry(
-            `org.${ops.entityType}.restored`,
-            ops.entityType,
-            existing.id,
-            actor,
-            meta,
-            {
-              changedFields: ["active", "deletedAt"],
-              newValues: { active, deletedAt: null },
-            },
-          ),
-        );
-        items.push(ops.toDto(row));
-      }
-      return { item: items[0]!, items };
-    });
-  }
-
-  /** Purged → Archived ONLY (§10: purged → active directly is not
-   *  supported) — system-administrator role gate. */
+  /** Purged → Archived ONLY — system-administrator role gate. */
   async unpurge(
     collection: OrgCollection,
     id: string,
     actor: AuthPrincipal,
     meta: OrgRequestMeta,
   ): Promise<OrgResult<LifecycleDto>> {
-    if (!actor.roles.has(SEED_SYSADMIN_ROLE_KEY)) {
-      throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
-    }
-    const ops = this.lifecycleOps(collection);
-    const tenantId = this.tenantId();
-    return this.repo.withTx(async (tx) => {
-      const existing = await ops.find(tx, id);
-      if (existing === undefined) throw orgNotFound(ops.entity);
-      if (existing.purgedAt === null) {
-        throw orgInvalidTransition(ops.entity, "unpurge", stateOf(existing));
-      }
-      const row = await ops.write(tx, id, { purgedAt: null });
-      if (row === undefined) throw orgNotFound(ops.entity);
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          `org.${ops.entityType}.unpurged`,
-          ops.entityType,
-          id,
-          actor,
-          meta,
-          { changedFields: ["purgedAt"], newValues: { purgedAt: null } },
-        ),
-      );
-      return { item: ops.toDto(row) };
-    });
+    return visibilityUnpurge(
+      this.visibilityEnv(),
+      this.lifecycleOps(collection),
+      id,
+      actor,
+      meta,
+    );
   }
 
-  /**
-   * §10 hard delete — the ONLY physical-removal path, gated on BOTH:
-   *   1. privilege — the record's creator, an `org:hard-delete` holder,
-   *      or the system-administrator role (checked FIRST: a denied
-   *      actor learns nothing about the reference graph); AND
-   *   2. zero references — a referenced row must be archived, never
-   *      removed (the RESTRICT FKs backstop a missed check).
-   */
+  /** §10 hard delete — privilege (creator / `org:hard-delete` /
+   *  system-administrator) checked FIRST, then zero references. */
   async hardDelete(
     collection: OrgCollection,
     id: string,
     actor: AuthPrincipal,
     meta: OrgRequestMeta,
   ): Promise<OrgResult<{ id: string; deleted: true }>> {
-    const ops = this.lifecycleOps(collection);
-    const tenantId = this.tenantId();
-    return this.repo.withTx(async (tx) => {
-      const existing = await ops.find(tx, id);
-      if (existing === undefined) throw orgNotFound(ops.entity);
-      const privileged =
-        existing.createdBy === actor.userId ||
-        actor.permissions.has("org:hard-delete") ||
-        actor.roles.has(SEED_SYSADMIN_ROLE_KEY);
-      if (!privileged) {
-        throw permissionDenied([
-          "org:hard-delete",
-          `role:${SEED_SYSADMIN_ROLE_KEY}`,
-        ]);
-      }
-      const refs = await ops.references(tx, id);
-      if (refs.length > 0) throw orgReferenced(ops.entity, refs);
-      await ops.hardDelete(tx, id);
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          `org.${ops.entityType}.hardDeleted`,
-          ops.entityType,
-          id,
-          actor,
-          meta,
-          { previousValues: ops.toDto(existing) },
-        ),
-      );
-      return { item: { id, deleted: true } };
-    });
+    return visibilityHardDelete(
+      this.visibilityEnv(),
+      this.lifecycleOps(collection),
+      id,
+      actor,
+      meta,
+    );
   }
 
   /**
