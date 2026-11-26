@@ -50,6 +50,39 @@ versioning follows SemVer once tagged releases begin.
   `0001`–`0042` + `coverage`/`isolation`/`drift` PASS; turbo
   build/typecheck/lint + `format:check` clean.
 
+- **P2-T6 review expansion — employment history + manager-assignment
+  conflict guards** (2026-11-26, `feature/p2-employee`) — two
+  review-driven additions on the same card. **Employment History
+  (§3.5):** `POST employees/{id}/employments` records an ended period
+  on an existing employee — ended `Employment` + `Termination`
+  (`lastWorkingDate` bounded inside the period; garden-leave legal) +
+  honest `payload.historical` event pair + outbox + audit in one tx;
+  org refs relax liveness to existence (archived accepted), managerId
+  existence-only; never touches `Employee.status`/mirrors/cascade —
+  a second ended stint is just another add (no historical-rehire
+  path). **Former-employee door:** `POST employees` with an ended
+  first period → `422 EMPLOYEE_PAST_PERIOD` until
+  `confirmHistorical: true` — lands `status=separated`, rehireable;
+  `endDate == today` is a direct `EMPLOYEE_INVALID_EVENT`, and the
+  confirmed path classifies the period BEFORE live manager/org checks
+  so a since-separated manager or archived department lands.
+  **Assignment-conflict guards:** every `managerId` write (hire,
+  transfer, promotion, rehire, cascade) runs a temporal check —
+  covering employment + no unsuperseded separation on THAT period
+  (matched by `payload.employmentId`; a same-day rehire's new period
+  is clean) → `422 EMPLOYEE_MANAGER_SEPARATED`; separations gate on
+  `422 EMPLOYEE_ASSIGNMENT_CONFLICT` with discriminated
+  `details.{conflictingReports, pendingAssignments,
+  scheduledEmployments}` — postdating report assignments without
+  override, unsuperseded pending events landing ≥ the separation
+  (rehires by proposed `startDate`; events bound to already-ended
+  employments are dead rows), and `status='future'` employments that
+  still start under the departed (retargets clear only when the
+  latest unsuperseded change lands ≤ the scheduled start). The gate
+  runs at record time for pending separations AND inside `separate()`
+  at apply. `employee-core` 0.4→0.5. Verified: **59/59** employee +
+  **34/34** org DB-gated specs green; typecheck/lint/format clean.
+
 - **P2-T5 — Org structure + the four-state record lifecycle**
   (2026-11-26) — the first business-domain card: the org scaffolding
   every later module hangs off, PLUS the platform-wide `03` §10

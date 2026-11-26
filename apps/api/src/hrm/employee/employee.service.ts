@@ -808,7 +808,10 @@ export class EmployeeService {
     // fails liveness above — this guards the subtler cases: a pending
     // separation the assignment would outlive, a date in a gap between
     // periods, or a backdated assignment into a period whose
-    // separation precedes it.
+    // separation precedes it. Separations match their period by
+    // `payload.employmentId`, not date containment — adjacent periods
+    // share a boundary date, and a superseded pending separation's
+    // date no longer binds anything.
     if (assignmentDate !== undefined) {
       const covering = await this.repo.findEmploymentAt(
         tx,
@@ -829,10 +832,22 @@ export class EmployeeService {
         tx,
         managerId,
       );
+      const superseded = new Set(
+        managerEvents
+          .map(
+            (e) =>
+              (e.payload as Record<string, unknown> | null)?.[
+                "correctsEventId"
+              ],
+          )
+          .filter((id): id is string => typeof id === "string"),
+      );
       const conflicting = managerEvents.find(
         (e) =>
           (e.type === "resignation" || e.type === "termination") &&
-          e.effectiveDate >= covering.startDate &&
+          !superseded.has(e.id) &&
+          (e.payload as Record<string, unknown> | null)?.["employmentId"] ===
+            covering.id &&
           e.effectiveDate <= assignmentDate,
       );
       if (conflicting !== undefined) {
@@ -996,35 +1011,33 @@ export class EmployeeService {
       if (input.userId !== undefined && input.userId !== null) {
         await this.assertLinkable(tx, input.userId);
       }
-      const managerId = input.managerId ?? null;
-      if (managerId !== null) {
-        await this.assertManagerValid(
-          tx,
-          managerId,
-          undefined,
-          input.startDate,
-        );
-      }
-      await this.assertOrgRefs(tx, {
-        legalEntityId: input.legalEntityId,
-        departmentId: input.departmentId,
-        positionId: input.positionId,
-        gradeId: input.gradeId,
-        costCenterId: input.costCenterId,
-        locationId: input.locationId,
-        workScheduleId: input.workScheduleId,
-        holidayCalendarId: input.holidayCalendarId,
-      });
       const employmentStatus = this.employmentStatus(
         input.startDate,
         input.endDate,
       );
+      // Employee-level settings describe the record as it stands
+      // now, not the old period — they validate live on both paths.
+      await this.assertOrgRefs(tx, {
+        workScheduleId: input.workScheduleId,
+        holidayCalendarId: input.holidayCalendarId,
+      });
       // An already-ended first period is HISTORICAL data, not an
       // error — but the caller must say so. The confirm lands the
       // coherent end-state: separated employee + ended period + its
-      // honest hire/separation event pair, never the fabricated
-      // active-employee-with-a-dead-period the unguarded path left.
+      // honest hire/separation event pair. Employment refs validate
+      // through the writer's own rules below (existence incl.
+      // archived, manager resolves — liveness says nothing about the
+      // old period); only the live path further down runs
+      // liveness/DAG/date checks.
       if (employmentStatus === "ended") {
+        // A period ending TODAY is still active — the writer accepts
+        // only strictly-past ends, so the confirm path can't land
+        // it. Direct error, not the confirmation gate.
+        if (input.endDate != null && input.endDate >= today()) {
+          throw employeeInvalidEvent(
+            "an employment ending today is still active — record it without endDate, then record the separation when the date passes",
+          );
+        }
         if (input.confirmHistorical !== true) throw employeePastPeriod();
         const employee = await this.repo.insertEmployee(tx, {
           firstName: input.firstName,
@@ -1074,6 +1087,23 @@ export class EmployeeService {
           event: toEventDto(hireEvent),
         };
       }
+      const managerId = input.managerId ?? null;
+      if (managerId !== null) {
+        await this.assertManagerValid(
+          tx,
+          managerId,
+          undefined,
+          input.startDate,
+        );
+      }
+      await this.assertOrgRefs(tx, {
+        legalEntityId: input.legalEntityId,
+        departmentId: input.departmentId,
+        positionId: input.positionId,
+        gradeId: input.gradeId,
+        costCenterId: input.costCenterId,
+        locationId: input.locationId,
+      });
       const employee = await this.repo.insertEmployee(tx, {
         firstName: input.firstName,
         middleName: input.middleName ?? null,
@@ -1932,9 +1962,11 @@ export class EmployeeService {
       employee.id,
       input.effectiveDate,
     );
-    // A scheduled row already being retargeted by a pending
-    // manager-change bound to it isn't a live conflict — the
-    // correction is recorded and lands before the assignment does.
+    // A scheduled row is retargeted only when the manager in effect
+    // AT its start isn't the departed — the latest unsuperseded
+    // manager-change effective on/before startDate decides. A
+    // retarget landing later (or already superseded) leaves the row
+    // activating under the departed, so it stays a live conflict.
     const scheduledEmployments: {
       employeeId: string;
       employmentId: string;
@@ -1949,14 +1981,37 @@ export class EmployeeService {
         tx,
         row.id,
       );
-      const retargeted = pending.some((e) => {
-        const changes = (e.payload as Record<string, unknown> | null)?.[
-          "changes"
-        ] as Record<string, { to?: string | null }> | undefined;
-        const target = changes?.["managerId"]?.["to"];
-        return target !== undefined && target !== employee.id;
-      });
-      if (!retargeted) {
+      const superseded = new Set(
+        pending
+          .map(
+            (e) =>
+              (e.payload as Record<string, unknown> | null)?.[
+                "correctsEventId"
+              ],
+          )
+          .filter((id): id is string => typeof id === "string"),
+      );
+      const retarget = pending
+        .filter(
+          (e) => !superseded.has(e.id) && e.effectiveDate <= row.startDate,
+        )
+        .filter(
+          (e) =>
+            (
+              (e.payload as Record<string, unknown> | null)?.["changes"] as
+                Record<string, unknown> | undefined
+            )?.["managerId"] !== undefined,
+        )
+        .sort(
+          (a, b) =>
+            b.effectiveDate.localeCompare(a.effectiveDate) ||
+            b.createdAt.getTime() - a.createdAt.getTime(),
+        )[0];
+      const target = (
+        (retarget?.payload as Record<string, unknown> | null)?.["changes"] as
+          Record<string, { to?: string | null }> | undefined
+      )?.["managerId"]?.["to"];
+      if (target === undefined || target === employee.id) {
         scheduledEmployments.push({
           employeeId: row.employeeId,
           employmentId: row.id,
@@ -2238,6 +2293,14 @@ export class EmployeeService {
     const sepType = sep.type ?? "termination";
     const lastWorkingDate = sep.lastWorkingDate ?? endDate;
     const reasonCode = sep.reasonCode ?? "historical-record";
+    // The last day worked must live INSIDE the period — earlier is
+    // garden-leave, outside is impossible data the termination row
+    // and event log would retain forever.
+    if (lastWorkingDate < input.startDate || lastWorkingDate > endDate) {
+      throw employeeInvalidEvent(
+        "separation.lastWorkingDate must fall within the employment period",
+      );
+    }
     await this.repo.insertTermination(tx, {
       employmentId: employment.id,
       terminationDate: endDate,

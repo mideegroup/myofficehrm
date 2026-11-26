@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
@@ -226,12 +226,31 @@ mutation + the outbox event + audit rows commit together or not at all
 | `rehire` | NEW `Employment` row — new `employeeNumber`, new period; `Employee.status=active`; mirrors updated | new employment snapshot + `priorEmploymentId` |
 
 - `managerId` writes through `promotion`/`transfer`/`hire`/`rehire` run
-  the §4.4 cycle check in the same transaction.
+  the §4.4 cycle check in the same transaction AND a temporal
+  assignment guard — the manager must hold an employment covering the
+  assignment's effective date with no unsuperseded separation on that
+  period (matched by the event's `payload.employmentId`, so a same-day
+  rehire's new period is not tainted by the old period's separation) at
+  or before it → `422 EMPLOYEE_MANAGER_SEPARATED`. §3.5's history
+  writer is exempt — reconstruction checks existence, not liveness.
 - Separating an employee who has **active direct reports** MUST resolve
   them in the same flow — reports' `managerId` reassigns to the departed
   manager's own manager (skip-level default, per-report override
   allowed); the resolution lands in the event `payload`
-  (`reportsReassigned: [{employeeId, toManagerId}]`).
+  (`reportsReassigned: [{employeeId, toManagerId}]`). The separation is
+  also gated on assignment coherence → `422
+  EMPLOYEE_ASSIGNMENT_CONFLICT` with discriminated `details` when (a) a
+  current report's binding event postdates the separation without an
+  explicit `reportReassignments` entry, (b) an unsuperseded pending
+  transfer/promotion/rehire targets the departed — transfer/promotion
+  by event date, rehire by its proposed `employment.startDate` — and a
+  pending event bound to an employment that already ended before its
+  date is a dead row, not a conflict, or (c) a `status='future'`
+  employment names the departed and still starts under them — a
+  retarget clears the row only when the latest unsuperseded
+  manager-change lands effective ≤ the scheduled start. The gate runs
+  at record time for pending separations and again inside `separate()`
+  at apply.
 - `endDate` on the terminating Employment and `lastWorkingDate` on
   Termination MAY differ (garden-leave class); the Employment interval
   is the canonical period.
@@ -282,6 +301,35 @@ metering pipeline counts `activeEmployees` from the employment arc
 (`14` §4); Phase-3+ workflow triggers subscribe to them. Every event
 payload carries `employeeId`, `employmentId` where applicable,
 `effectiveDate`, `actorId`, `tenant_id` (F14 — self-describing rows).
+
+### 3.5 Historical employment reconstruction — [DECIDED]
+
+Ended periods are recorded, never replayed: `POST
+employees/{id}/employments` (`employee:write`) inserts an
+already-`ended` `Employment` + its `Termination` + an honest event
+pair (`hire` at `startDate`, separation at `endDate`,
+`payload.historical: true`) + outbox + audit — one transaction, the
+same §3.2 four-write spine. It never touches `Employee.status`,
+mirrors, or the report cascade: reconstruction is not a transition,
+and a second ended stint needs no historical-rehire path — it is just
+another add.
+
+- Period rules: `endDate` strictly before today (a period ending
+  today is still active — a `POST employees` with `endDate == today`
+  is a plain `EMPLOYEE_INVALID_EVENT`, never a history confirmation);
+  `endDate > startDate`; non-overlap vs existing rows (half-open —
+  adjacency legal); `Termination.lastWorkingDate` inside
+  `[startDate, endDate]` (an earlier last day = garden leave).
+- Reference rules relax liveness, never existence: org refs must
+  exist but MAY be archived/inactive; `managerId` is existence-only —
+  the historical graph is not the live one, and the §3.2 temporal
+  guard does not run (employee-level settings such as
+  workSchedule/holidayCalendar stay live-checked on every path).
+- Former employees enter through `POST employees` itself: an ended
+  first period without `confirmHistorical` → `422
+  EMPLOYEE_PAST_PERIOD` (the confirmation contract); with the flag
+  the hire lands `status=separated` carrying the same honest history —
+  rehireable by construction.
 
 ## 4. Org Structure
 
@@ -647,7 +695,9 @@ grouped self-writes stay admin-side until that core lands.
 ## 10. API & ESS Surface
 
 - Platform REST (`02` §10 conventions — envelope, cursor, idempotency,
-  request IDs): `employees` CRUD + `employments` +
+  request IDs): `employees` CRUD (`confirmHistorical` on the hire =
+  §3.5's former-employee door) + `employments` (`POST
+  employees/{id}/employments` = §3.5's ended-period write) +
   `employees/{id}/lifecycle-events` (the §3 write path) · `org/*`
   (entities/departments/positions/grades/cost-centers/locations/
   work-schedules/holiday-calendars) · `employees/{id}/documents` +

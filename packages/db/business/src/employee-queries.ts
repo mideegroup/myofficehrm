@@ -480,9 +480,12 @@ export async function listAppliedLifecycleEvents(
 
 /** §3.2 separation guard — pending (recorded-future) events that would
  *  assign someone to the departing manager on/after the separation
- *  date: transfer/promotion carry `changes.managerId.to`, a pending
- *  rehire carries `employment.managerId`. Rows already superseded by a
- *  `correctsEventId` correction are excluded — they will never apply. */
+ *  date. The window differs by type: a transfer/promotion assigns at
+ *  its effective date, a pending rehire assigns at the PROPOSED
+ *  `employment.startDate` in its payload (the event can record far
+ *  earlier). Dead rows don't count: a transfer bound to an employment
+ *  that no longer covers its date can never land the assignment, and
+ *  rows superseded by a `correctsEventId` correction never apply. */
 export async function listPendingAssignmentsToManager(
   tx: BusinessTx,
   managerId: string,
@@ -494,11 +497,23 @@ export async function listPendingAssignmentsToManager(
     .where(
       and(
         isNull(lifecycleEvents.appliedAt),
-        gte(lifecycleEvents.effectiveDate, fromDate),
-        inArray(lifecycleEvents.type, ["transfer", "promotion", "rehire"]),
         or(
-          sql`${lifecycleEvents.payload} -> 'changes' -> 'managerId' ->> 'to' = ${managerId}`,
-          sql`${lifecycleEvents.payload} -> 'employment' ->> 'managerId' = ${managerId}`,
+          and(
+            inArray(lifecycleEvents.type, ["transfer", "promotion"]),
+            gte(lifecycleEvents.effectiveDate, fromDate),
+            sql`${lifecycleEvents.payload} -> 'changes' -> 'managerId' ->> 'to' = ${managerId}`,
+            sql`EXISTS (
+              SELECT 1 FROM business.employments e
+              WHERE e.tenant_id = ${lifecycleEvents.tenantId}
+                AND e.id::text = ${lifecycleEvents.payload} ->> 'employmentId'
+                AND (e.end_date IS NULL OR e.end_date > ${lifecycleEvents.effectiveDate})
+            )`,
+          ),
+          and(
+            eq(lifecycleEvents.type, "rehire"),
+            sql`${lifecycleEvents.payload} -> 'employment' ->> 'managerId' = ${managerId}`,
+            sql`${lifecycleEvents.payload} -> 'employment' ->> 'startDate' >= ${fromDate}`,
+          ),
         ),
         sql`NOT EXISTS (
           SELECT 1 FROM business.lifecycle_events le
