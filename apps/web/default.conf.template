@@ -65,6 +65,12 @@ server {
   # so the proxy adds nothing but path pass-through.
   location ^~ /files/ {
     access_log off;
+    # Same reason at a different layer: on upstream failures nginx's
+    # error log records the request line — args included — which would
+    # capture the bearer token too. This location's error reporting is
+    # pinned above `error` level (crit+) so token-bearing URLs never
+    # land in a readable log; the api still logs its own failures.
+    error_log /dev/null crit;
     proxy_pass ${API_UPSTREAM};
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;

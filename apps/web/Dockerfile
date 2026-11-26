@@ -53,6 +53,11 @@ FROM nginx:alpine@sha256:b50897d5c7b1aa08067c3d90c5e8b3e47ec4e3c91c91446f6782022
 # (official-image /docker-entrypoint.d template hook). Compose sets it
 # per-env; the default serves the canonical compose shape.
 ENV API_UPSTREAM=http://api:3000
+# Request-body cap for the /api/ proxy location — must cover the api's
+# FILE_MAX_BYTES (25 MiB default) + multipart overhead. Without a
+# default here, a bare `docker run` of this image renders an empty
+# client_max_body_size and nginx refuses to start.
+ENV WEB_MAX_BODY_SIZE=30m
 COPY apps/web/default.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
 EXPOSE 80

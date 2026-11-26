@@ -15,7 +15,14 @@ import { TENANTS } from "../src/e2e-env.js";
 const alpha = TENANTS.alpha;
 const runTag = `e2e-doc-${Date.now()}`;
 
-const CSV_BYTES = Buffer.from(`id,name\n1,${runTag}\n`, "utf8");
+// Sized >1 MiB on purpose: nginx's default client_max_body_size is
+// exactly 1 MiB, so a payload below it can't distinguish the tuned
+// WEB_MAX_BODY_SIZE (30m) from the stock config — this upload only
+// succeeds if the proxy limit was actually raised.
+const CSV_BYTES = Buffer.concat([
+  Buffer.from("id,name\n", "utf8"),
+  Buffer.alloc(1_600_000, `x,${runTag}-value\n`),
+]);
 const PNG_BYTES = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49,
   0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06,
@@ -105,7 +112,7 @@ test("documents: multipart upload → scan → signed link serves bytes through 
       "POST",
       `/api/documents/${documentId}/download`,
     );
-    if (issued.status === 200) {
+    if (issued.status === 201) {
       url = (issued.body?.data?.["item"] as { url: string }).url;
       break;
     }
