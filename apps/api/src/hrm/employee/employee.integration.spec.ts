@@ -3657,6 +3657,118 @@ describe("assignment-conflict guards — review round 4", () => {
   );
 
   envIt(
+    "a pending rehire whose EVENT lands after the separation still conflicts — start date alone doesn't decide",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA);
+      const { item: mgr } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      const { item: ex, refs } = await hire(tenantA);
+      await run(tenantA, () =>
+        employees.recordEvent(
+          ex.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-06-30",
+            lastWorkingDate: "2024-06-28",
+          },
+          a,
+          META,
+        ),
+      );
+      // Inverse ordering: the event takes effect Dec-15 for a period
+      // honestly starting Nov-20 (paperwork lands late). The row
+      // doesn't exist until the event applies — so the assignment
+      // materializes under the departed on Dec-15 even though the
+      // proposed start precedes the separation.
+      const rehire = await run(tenantA, () =>
+        employees.recordEvent(
+          ex.id,
+          {
+            type: "rehire",
+            effectiveDate: "2030-12-15",
+            employeeNumber: num("EMP"),
+            legalEntityId: refs.entity.id,
+            startDate: "2030-11-20",
+            managerId: mgr.id,
+          },
+          a,
+          META,
+        ),
+      );
+      const err = await run(tenantA, () =>
+        employees
+          .recordEvent(
+            mgr.id,
+            {
+              type: "resignation",
+              effectiveDate: "2030-11-26",
+              lastWorkingDate: "2030-11-25",
+            },
+            a,
+            META,
+          )
+          .catch((e: unknown) => e),
+      );
+      expect(err).toBeInstanceOf(HttpException);
+      expect(errorCode(err)).toBe(
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_ASSIGNMENT_CONFLICT,
+      );
+      const details = (
+        (err as HttpException).getResponse() as {
+          details: {
+            pendingAssignments: {
+              employeeId: string;
+              eventId: string;
+              effectiveDate: string;
+            }[];
+          };
+        }
+      ).details;
+      expect(details.pendingAssignments).toEqual([
+        {
+          employeeId: ex.id,
+          eventId: rehire.item.id,
+          effectiveDate: "2030-12-15",
+        },
+      ]);
+      // Retarget to a surviving manager — the corrected rehire frees
+      // the separation.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          ex.id,
+          {
+            type: "rehire",
+            effectiveDate: "2030-12-15",
+            employeeNumber: num("EMP"),
+            legalEntityId: refs.entity.id,
+            startDate: "2030-11-20",
+            managerId: grandManager.id,
+            correctsEventId: rehire.item.id,
+          },
+          a,
+          META,
+        ),
+      );
+      const separation = await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "resignation",
+            effectiveDate: "2030-11-26",
+            lastWorkingDate: "2030-11-25",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(separation.item.appliedAt).toBeNull();
+    },
+  );
+
+  envIt(
     "a pending assignment dead on its ended period does not block the manager's separation",
     { timeout: TEST_TIMEOUT },
     async () => {
@@ -3664,13 +3776,14 @@ describe("assignment-conflict guards — review round 4", () => {
       const { item: mgr } = await hire(tenantA);
       const { item: report } = await hire(tenantA);
       // Future transfer to the manager, bound to the report's
-      // currently-active employment…
+      // currently-active employment — dated AFTER the separation so
+      // only the dead-period join can exclude it…
       await run(tenantA, () =>
         employees.recordEvent(
           report.id,
           {
             type: "transfer",
-            effectiveDate: "2030-06-01",
+            effectiveDate: "2030-06-20",
             managerId: mgr.id,
           },
           a,

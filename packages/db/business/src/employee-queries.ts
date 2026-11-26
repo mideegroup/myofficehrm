@@ -481,11 +481,13 @@ export async function listAppliedLifecycleEvents(
 /** §3.2 separation guard — pending (recorded-future) events that would
  *  assign someone to the departing manager on/after the separation
  *  date. The window differs by type: a transfer/promotion assigns at
- *  its effective date, a pending rehire assigns at the PROPOSED
- *  `employment.startDate` in its payload (the event can record far
- *  earlier). Dead rows don't count: a transfer bound to an employment
- *  that no longer covers its date can never land the assignment, and
- *  rows superseded by a `correctsEventId` correction never apply. */
+ *  its effective date; a pending rehire materializes the assignment
+ *  EITHER when the event applies (its row didn't exist before) OR when
+ *  the proposed `employment.startDate` lands — whichever reaches past
+ *  the separation is a conflict, so both dates arm the window. Dead
+ *  rows don't count: a transfer bound to an employment that no longer
+ *  covers its date can never land the assignment, and rows superseded
+ *  by a `correctsEventId` correction never apply. */
 export async function listPendingAssignmentsToManager(
   tx: BusinessTx,
   managerId: string,
@@ -512,7 +514,10 @@ export async function listPendingAssignmentsToManager(
           and(
             eq(lifecycleEvents.type, "rehire"),
             sql`${lifecycleEvents.payload} -> 'employment' ->> 'managerId' = ${managerId}`,
-            sql`${lifecycleEvents.payload} -> 'employment' ->> 'startDate' >= ${fromDate}`,
+            or(
+              gte(lifecycleEvents.effectiveDate, fromDate),
+              sql`${lifecycleEvents.payload} -> 'employment' ->> 'startDate' >= ${fromDate}`,
+            ),
           ),
         ),
         sql`NOT EXISTS (

@@ -243,7 +243,8 @@ mutation + the outbox event + audit rows commit together or not at all
   current report's binding event postdates the separation without an
   explicit `reportReassignments` entry, (b) an unsuperseded pending
   transfer/promotion/rehire targets the departed — transfer/promotion
-  by event date, rehire by its proposed `employment.startDate` — and a
+  by event date, rehire when EITHER the event's effectiveDate or the
+  proposed `employment.startDate` reaches past the separation — and a
   pending event bound to an employment that already ended before its
   date is a dead row, not a conflict, or (c) a `status='future'`
   employment names the departed and still starts under them — a
