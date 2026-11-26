@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.7
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
@@ -486,14 +486,75 @@ a `03` §9 amendment (canon change), not a spec edit.
 - `EmployeeDependent` — `id, tenant_id, employeeId, name, relationship,
   dateOfBirth, coversFrom?, coversTo?, createdAt, updatedAt` (coverage
   window feeds benefits/eligibility queries later).
-- `EmployeeSkill` — `id, tenant_id, employeeId, name, level,
+- `EmployeeSkill` — `id, tenant_id, employeeId, skillId, level,
   yearsOfExperience?, createdAt, updatedAt`; `level` ∈
-  `beginner | intermediate | advanced | expert`.
-- `EmployeeQualification` — `id, tenant_id, employeeId, title,
-  institution, field?, completedAt?, expiryDate?,
-  attachmentFileObjectId?` — the attachment rides the §5 pipeline;
-  `expiryDate` joins the `document.expiring` sweep's scope for
-  credential-expiry notices.
+  `beginner | intermediate | advanced | expert`; `skillId` → `Skill`
+  (NOT NULL, RESTRICT); `UNIQUE(tenant_id, employee_id, skill_id)` —
+  one row per employee per skill, the merge-dedupe contract.
+- `EmployeeQualification` — `id, tenant_id, employeeId,
+  qualificationTypeId, title, institution, field?, completedAt?,
+  expiryDate?, attachmentFileObjectId?` — `qualificationTypeId` →
+  `QualificationType` (NOT NULL, RESTRICT); `title` STAYS free text
+  (type = the class `BSc`, title = the specific `Computer Science`);
+  NO dedupe unique — two BScs co-exist legitimately and merge
+  repointing here is collision-free; the attachment rides the §5
+  pipeline; `expiryDate` joins the `document.expiring` sweep's scope
+  for credential-expiry notices.
+
+**The tenant-catalog pattern — [DECIDED], the V2 rule** for every
+curatable string-domain (skills + qualification_types are the two
+shipping instances; recruitment domains ride it later). Each domain
+owns a CONCRETE per-tenant catalog table — never a polymorphic
+catalog — shaped per `03` §5:
+
+- `name` (display, user-supplied) + `name_normalized` GENERATED as
+  `lower(trim(collapse-ws(punct→space)))` — the app mirrors it exactly
+  (`C++`→`c`, `Node.js`→`node js`). It is a SEARCH KEY, not a
+  §10-reserved business code: `UNIQUE(tenant_id, name_normalized)
+  WHERE deleted_at IS NULL` scopes the namespace to live rows —
+  archiving releases the name.
+- `is_default` = picker-suggestion visibility ONLY — never an
+  approval state, never filtered by profile display. The emergent
+  states are `{live, default}` suggested, `{live, non-default}`
+  usable-unsuggested, `{archived}` gone-or-merged. NO status enum,
+  NO approval queue — every row is usable the instant it exists.
+- `merged_*_id` — nullable self-FK redirect tombstone; ONE hop only
+  (merge-into-archived is forbidden rather than chasing chains).
+- §10 reference profile (`active`, `deleted_at`, `purged_at`,
+  `created_by`, `updated_at`) — BUT catalogs tighten §10's default:
+  a referenced catalog row cannot archive until a merge repoints
+  its references (RESTRICT backstops; archive gate is app-checked).
+- `skills` adds nullable free-text `category`; `qualification_types`
+  carries none and seeds the starter vocab (`BSc | MSc | PhD | MBA |
+  Professional Qualification | Higher Diploma | Diploma |
+  Certificate`, `is_default=true`, system `created_by`) at tenant
+  provisioning; `skills` starts EMPTY — first-entered rows are
+  non-default until promoted.
+
+**Reuse-on-write** — dedupe happens at write time, never by cleanup
+job: normalize input → live `name_normalized` match attaches the
+existing row (one catalog row serves N employees, non-default
+included) → fuzzy matches return as did-you-mean suggestions → no
+match inserts `is_default=false` with `created_by` = caller.
+Redirect rule: a match landing on an archived row with
+`merged_*_id` resolves ONE hop to the target (kills the recreate
+treadmill); archived-without-merge does NOT redirect — a re-typed
+name creates a fresh live row (the partial unique permits it) and
+a subsequent restore of the re-claimed original is a domain 409.
+Concurrent same-name creation resolves by `ON CONFLICT` — the race
+returns the same row. Fuzzy ranking is app-side bigram-Dice — no
+`pg_trgm` extension on the shared schema.
+
+**Merge (single tx, order fixed):** repoint all referencing rows to
+`to_id` → set `from.merged_*_id = to_id` → archive `from`. Skills
+collision rule: an employee holding both keeps the TARGET
+`employee_skills` row with `max(level, years_of_experience)`; the
+loser deletes in the same tx. Qualification repoint is
+collision-free (no dedupe unique). Audit `*.merged` carries
+`{from, to, rows_repointed}`. Promote/demote flip `is_default`
+only. Catalog admin ops ride `skills:*`/`qualification-types:*`
+keys; employee-facing add-skill/add-qualification rides the §8.3
+`base` surface (`employee:write`).
 - `Delegation` (`03` §5 — canon shape): acting-approver coverage.
   **[DECIDED] rules:**
   - `delegatorId`/`delegateId` are `employeeId`s; both MUST be active
@@ -644,6 +705,10 @@ P1-T6 recorded it); `tenant-admin` holds all seeded keys as today.
   `employee:read` without `financial:read` returns the employee minus
   financial data (omitted, not error, on list/detail reads; a direct
   financial write without the key is 403 `PERMISSION_DENIED`).
+- Group keys never grant row visibility alone — they intersect with a
+  base read path: a `documents:read`-only principal still 404s on an
+  employee row no `employee:read`/`team:read`/self path covers (the
+  sub-resource rides the parent's scope first).
 - `team:read` scope = the manager's direct-report subtree (§4.4); it
   widens nothing — a scoped read still intersects with the holder's
   granted groups.
@@ -678,6 +743,53 @@ PATCH is the *grant target* — the approval mechanism itself rides the
 Phase-3 `WorkflowInstance/Task` core (`06` §1, roadmap §2 sequencing
 note). Phase-2 ESS writes cover non-grouped own fields only (§10);
 grouped self-writes stay admin-side until that core lands.
+
+### 8.4 Scope bounds & named scope collections — [DECIDED] (P2-T8 ext)
+
+Every `user_roles` binding may carry up to four scope bounds
+(`03` §3): `scope_department_id`, `scope_location_id`,
+`scope_manager_id`, `scope_group_id`. Set algebra: bounds on ONE row
+**intersect** (a group + a location narrows to their overlap); the
+resolved sets across an actor's grant rows **union**; an all-NULL
+grant resolves `"all"` and swallows any scoped grants beside it.
+
+`scope_group_id` names a **ScopeGroup** — a reusable, centrally
+maintained collection of dept/location bounds (`scope_group_members`,
+one bound per row, `department_id XOR location_id` CHECK). The point:
+a 20-office scope is ONE grant row, not 20, and adding office #21 to
+the group widens every grant bound to it with zero `user_roles`
+writes — membership expands **live at resolve time**
+(`scope_group_members` → member ids → employee ids), never flattened
+eagerly, so org churn propagates.
+
+Recorded rulings:
+
+- **Member = node-only.** A department member bounds that dept's
+  direct membership — subtree expansion is a deferred "subtree
+  groups" flag, not implicit. (`scope_department_id` itself stays
+  direct-membership too — verified against
+  `listEmployeeIdsByDepartment`.)
+- **RESTRICT is the intent.** Member FKs RESTRICT the bound org node
+  (`departments`/`locations` can't delete while a group bounds on
+  them — force-admin-awareness) and RESTRICT the group (it can't
+  delete under members). `user_roles.scope_group_id` RESTRICTs the
+  group likewise.
+- **`active=false` is the suspend lever** — archive can't fire under
+  live `user_roles` bindings, so deactivation is the only way to take
+  a bound group's reach away without touching grants. Resolution
+  honors it: an inactive (or archived) group expands to ZERO member
+  bounds — the bound still counts in the grant's intersect, so
+  suspension narrows every bound grant to nobody and can never
+  widen one.
+- **Lifecycle gates split.** §10 reference profile; **archive** is
+  gated on `user_roles` bindings only (members are the group's own
+  content and survive for restore); **hard-delete** gates on
+  `user_roles` + member rows both (the org-side `references:` count
+  names `scopeGroupMember` bounds alongside `userRole` scope bounds).
+- **Keys**: `scope-groups:read|write|archive|restore|purge|
+  hard-delete` seeded via `seed refresh`; tenant-admin holds all.
+  Grant assignment rides the existing user-role write surface —
+  `assignUserRole` accepts `scopeGroupId`.
 
 ## 9. Import → Database Notes (migration-shaping detail)
 

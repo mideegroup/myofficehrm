@@ -13,7 +13,10 @@ import { AuthGuard } from "../../shared/auth/auth.guard.js";
 import { AuthRepository } from "../../shared/auth/auth.repository.js";
 import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
 import { REQUIRED_PERMISSIONS_KEY } from "../../shared/auth/decorators.js";
-import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import type {
+  AuthPrincipal,
+  ScopedGrant,
+} from "../../shared/auth/principal.js";
 import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import type { UserRow } from "../../shared/auth/rows.js";
 import {
@@ -123,8 +126,23 @@ const META: OrgRequestMeta = {
  *  reachable; `extra` overrides permissions/roles for the gate tests. */
 function actor(
   tenantId: string,
-  extra: { permissions?: string[]; roles?: string[]; userId?: string } = {},
+  extra: {
+    permissions?: string[];
+    roles?: string[];
+    userId?: string;
+    grants?: ScopedGrant[];
+  } = {},
 ): AuthPrincipal {
+  const permissions = new Set(
+    extra.permissions ?? [
+      "org:read",
+      "org:write",
+      "org:archive",
+      "org:restore",
+      "org:purge",
+      "org:hard-delete",
+    ],
+  );
   return {
     userId: (extra.userId ?? randomUUID()) as UserId,
     sessionId: randomUUID() as SessionId,
@@ -137,17 +155,22 @@ function actor(
       mfaEnabled: false,
       passwordChangeRequired: false,
     },
-    permissions: new Set(
-      extra.permissions ?? [
-        "org:read",
-        "org:write",
-        "org:archive",
-        "org:restore",
-        "org:purge",
-        "org:hard-delete",
-      ],
-    ),
+    permissions,
     roles: new Set(extra.roles ?? []),
+    // P2-T8 — mirrors `loadPrincipal`: one unbounded grant holding the
+    // same key set (a spec actor's flat set and scope never disagree).
+    scope: {
+      grants: extra.grants ?? [
+        {
+          roleKey: "spec",
+          keys: permissions,
+          scopeDepartmentId: null,
+          scopeLocationId: null,
+          scopeManagerId: null,
+          scopeGroupId: null,
+        },
+      ],
+    },
   };
 }
 

@@ -28,12 +28,15 @@ import {
   listAddressesByEmployee,
   listAppliedLifecycleEvents,
   listDirectReports,
+  listEmployeeIdsByDepartment,
+  listEmployeeIdsByLocation,
   listEmployees,
   listEmploymentsByEmployee,
   listLifecycleEventsByEmployee,
   listPendingAssignmentsToManager,
   listPendingEventsForEmployment,
   listScheduledEmploymentsManagedBy,
+  listSubtreeEmployeeIds,
   purgeEmployeeData,
   updateEmployee,
   updateEmployment,
@@ -99,6 +102,23 @@ export class EmployeeRepository {
   }
   listDirectReports(tx: BusinessTx, managerId: string) {
     return listDirectReports(tx, managerId);
+  }
+
+  // ── Row-scope reads (P2-T8 — `team:read` subtree + scope_* bounds) ──
+
+  /** The §4.4 reporting subtree rooted at `rootEmployeeId` (root
+   *  included) — a bounded recursive walk (25 hops, same budget as the
+   *  write-side chain check). */
+  listSubtreeEmployeeIds(tx: BusinessTx, rootEmployeeId: string) {
+    return listSubtreeEmployeeIds(tx, rootEmployeeId);
+  }
+  /** `scope_department_id` bound — direct membership. */
+  listEmployeeIdsByDepartment(tx: BusinessTx, departmentId: string) {
+    return listEmployeeIdsByDepartment(tx, departmentId);
+  }
+  /** `scope_location_id` bound — direct membership. */
+  listEmployeeIdsByLocation(tx: BusinessTx, locationId: string) {
+    return listEmployeeIdsByLocation(tx, locationId);
   }
   insertEmployee(tx: BusinessTx, input: InsertEmployeeInput) {
     return insertEmployee(tx, this.tenantId(), input);

@@ -19,9 +19,15 @@ import type { BusinessTx } from "./executor.js";
 import type { OrgView } from "./org-queries.js";
 import {
   addresses,
+  delegations,
   departments,
+  emergencyContacts,
+  employeeDependants,
   employeeDocuments,
+  employeeNotes,
+  employeeQualifications,
   employees,
+  employeeSkills,
   employments,
   fileObjects,
   lifecycleEvents,
@@ -74,6 +80,9 @@ export interface EmployeeListOptions {
   view?: OrgView | undefined;
   managerId?: string | undefined;
   departmentId?: string | undefined;
+  /** P2-T8 — the resolved row-scope bound: when set, only these ids
+   *  satisfy (the caller unions its per-grant sets + the self axis). */
+  ids?: readonly string[] | undefined;
 }
 
 function where(...clauses: (SQL | undefined)[]): SQL | undefined {
@@ -129,6 +138,7 @@ export async function listEmployees(
         opts.departmentId === undefined
           ? undefined
           : eq(employees.departmentId, opts.departmentId),
+        opts.ids === undefined ? undefined : inArray(employees.id, opts.ids),
         opts.cursor === undefined ? undefined : gt(employees.id, opts.cursor),
       ),
     )
@@ -241,6 +251,66 @@ export async function hardDeleteEmployee(
   id: string,
 ): Promise<void> {
   await tx.delete(employees).where(eq(employees.id, id));
+}
+
+// ── Row-scope resolution (P2-T8 — `03` §3 scope_* + employee-core §4.4/§8.2)
+//
+// `team:read` resolves to the holder's reporting subtree — a bounded
+// recursive walk over the `managerId` mirror (the CURRENT reporting
+// line; historical employments never scope reads). The same 25-hop
+// budget as the write-side chain-walk (§4.4) caps the read; `UNION`
+// (not ALL) de-dupes so a corrupt cycle still terminates. The walk is
+// structural — lifecycle state does not prune the chain (an archived
+// middle manager's reports remain reports); read-side lifecycle views
+// filter afterwards.
+
+/** Read-side parity with the write-side `MAX_MANAGER_HOPS` (§4.4). */
+export const MANAGER_SUBTREE_MAX_DEPTH = 25;
+
+export async function listSubtreeEmployeeIds(
+  tx: BusinessTx,
+  rootEmployeeId: string,
+): Promise<string[]> {
+  const result = await tx.execute(
+    sql`WITH RECURSIVE subtree AS (
+          SELECT id, 0 AS depth
+          FROM business.employees
+          WHERE id = ${rootEmployeeId}
+          UNION
+          SELECT e.id, s.depth + 1
+          FROM business.employees e
+          JOIN subtree s ON e.manager_id = s.id
+          WHERE s.depth < ${MANAGER_SUBTREE_MAX_DEPTH}
+        )
+        SELECT id FROM subtree`,
+  );
+  return result.rows.map((r) => r.id as string);
+}
+
+/** `scope_department_id` bound — DIRECT membership only (the bound is
+ *  the named department, not its subtree: expanding dept hierarchies
+ *  is a config decision canon has not recorded). */
+export async function listEmployeeIdsByDepartment(
+  tx: BusinessTx,
+  departmentId: string,
+): Promise<string[]> {
+  const rows = await tx
+    .select({ id: employees.id })
+    .from(employees)
+    .where(eq(employees.departmentId, departmentId));
+  return rows.map((r) => r.id);
+}
+
+/** `scope_location_id` bound — direct membership. */
+export async function listEmployeeIdsByLocation(
+  tx: BusinessTx,
+  locationId: string,
+): Promise<string[]> {
+  const rows = await tx
+    .select({ id: employees.id })
+    .from(employees)
+    .where(eq(employees.locationId, locationId));
+  return rows.map((r) => r.id);
 }
 
 // ── Employments ─────────────────────────────────────────────────────
@@ -945,6 +1015,15 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.delete(outboxEvents);
   await tx.delete(terminations);
   await tx.delete(addresses);
+  // P2-T8 — the §6 row set is CASCADE-parented (valueless without the
+  // employee); the qualification's FileObject RESTRICTs, so the qual
+  // rows release their file references first.
+  await tx.delete(employeeQualifications);
+  await tx.delete(employeeNotes);
+  await tx.delete(emergencyContacts);
+  await tx.delete(employeeDependants);
+  await tx.delete(employeeSkills);
+  await tx.delete(delegations);
   // P2-T7 — documents RESTRICT their employee AND their file object;
   // dependents order before referents (docs, then the files they own).
   await tx.delete(employeeDocuments);

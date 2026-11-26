@@ -111,6 +111,7 @@ export class AuthGuard implements CanActivate {
       },
       permissions: granted,
       roles: new Set(loaded.roles),
+      scope: { grants: loaded.grants },
     };
     request.authPrincipal = principal;
     return true;

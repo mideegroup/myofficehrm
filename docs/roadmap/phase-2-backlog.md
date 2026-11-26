@@ -1064,8 +1064,279 @@ re-apply path for pre-existing tenants (P1-T6 recorded precedent).
 matrix asserted row-by-row; §6 rules enforced; manager-scope tests
 (`/team/*`-class reads never leak outside the reporting line).
 
-**Evidence (on completion):** commit pointer + security-suite run +
-matrix assertion proof.
+**Evidence (awaiting review — `feature/p2-field-groups`,
+uncommitted):**
+
+- Gate: `pnpm turbo build typecheck lint` **45/45 green**;
+  `pnpm format:check` clean; `pnpm test` — workspace unit suites pass
+  under turbo (DB-gated suites skip under turbo's env per precedent);
+  DB-gated api suite **executed directly** — **387/387** on a fresh
+  migrated scratch db (`myofficehrm_spec2`: `bootstrap`→`apply`
+  `0001`–`0050`, zero pre-existing data). Two env gotchas recorded
+  for the next runner: `TENANT_FIXED_ID` in `.env` puts provisioning
+  into self-host mode (snapshot source `community`, tenant pinned to
+  the env id — **unset it** for the SaaS-path specs); and a DB reused
+  across runs accumulates `platform_audit_logs` (the global chain —
+  run DB specs on a fresh database).
+- Migration lane: `coverage`/`isolation`/`compat`/`drift` all PASS —
+  `0045`–`0050` land `employee_notes`, `emergency_contacts`,
+  `employee_dependants`, `employee_skills`,
+  `employee_qualifications`, `delegations` on `(tenant_id,id)` PKs,
+  composite CASCADE FKs to the parent employee (valueless-without-
+  parent children — `addresses` precedent, no lifecycle columns),
+  RLS+FORCE, `policy-coverage.json`, `app_runtime` grants.
+- **Scope-resolution design note (recorded decision):** the
+  principal carries RAW `ScopedGrant[]`s (`roleKey` + `keys` +
+  `scope_department_id|scope_location_id|scope_manager_id` loaded by
+  `listScopedUserGrants` in the guard's `loadPrincipal` path);
+  `ScopeResolver.resolve(tx, actor)` expands them INSIDE the
+  caller's tenant transaction — each `scope_*` bound is one indexed
+  read (`listEmployeeIdsByDepartment`/`…Location`), bounds
+  INTERSECT (never union), unbounded → `"all"`; `team:read`'s set
+  is computed differently — the subtree rooted at `scopeManagerId`
+  when bound, else at the actor's OWN linked employee, still
+  intersected with dept/location bounds (`listSubtreeEmployeeIds`
+  — bounded recursive CTE, subtree roots memoized per resolve so
+  two grants rooting at one manager walk once). `ownEmployeeId`
+  (the §8.3 self axis) is resolved separately and never widens a
+  grant. `scopeCovers`/`scopeCoversAny`/`scopeVisibleIds`/
+  `scopeHoldsKey`/`scopeGroupRead|Write|Download` are pure set
+  algebra over the resolved scope — **row-miss = 404, group-miss =
+  403**, and a visible row denied by a privilege OR-gate is 403
+  (the `hardDelete` ordering: readable → privilege-deny, invisible
+  → not-found). Reads are service-gated, never guard-baked: read
+  routes carry no `@RequiresPermissions` (a flat route key would
+  lock out `team:read`/self principals); writes keep their
+  decorators AND their scope checks. `employee:write`-class grants
+  bound by `scope_*` write only within the bound — deny-on-write
+  is scoped identically to read.
+- **Field-group mechanism (one, not per-entity):**
+  `shared/auth/field-groups.ts` — `FIELD_GROUP_KEYS` (the five
+  groups + `documents:download` extra) + `GRANT_MATRIX` (§8.3 as
+  executable data: admin/manager/self ×
+  base/org/compensation/financial/identity/documents/notes) +
+  `omitFields`/`selfGroupRead`/`selfGroupDownload`/
+  `assertGroupWrite`. The employee DTO, the six §6 services, and
+  the documents surface all ride it — omit-on-read (a readable
+  row never 403s on a field), `PERMISSION_DENIED` on group-field
+  writes, notes rides `notes:*` whole-resource.
+- **Matrix→test map (`rowset.integration.spec.ts` 15/15, DB-gated):**
+  §8.3-seed test — real `seedTenant` writes `manager` bound to
+  exactly `{team:read, org:read}` (the matrix's base `read:subtree`
+  ⇒ `team:read`, org `read` ⇒ `org:read`) and every matrix surface
+  key is a real seeded permission; manager row — `team:read`
+  principal reads the reporting subtree (root = own linked
+  employee), never out-of-subtree rows, sees NO group fields on
+  covered rows, subtree writes deny; self row — own base + identity
+  + non-sensitive documents (sensitive list-withheld, direct read
+  403, download issued for non-sensitive only), notes denied even
+  on own row, another's row 404s; bypass row — `employee:read`+
+  `employee:write` without `identity`/`notes` gets the row minus
+  the fields + `PERMISSION_DENIED` on group writes + notes list/
+  create 403s; scope_* rows — `scopeManagerId` roots the subtree
+  at the BOUND manager; `scopeDepartmentId` bounds `employee:read`
+  proven through the REAL `loadPrincipal` path (a scoped
+  `user_roles` row → session → principal → bounded `list`/`get`);
+  §6 sub-resources inherit parent scope (manager reads subtree
+  contacts/skills, out-of-subtree 404, subtree writes 404);
+  `documents:read` bounded to a manager subtree reads subtree docs.
+- **§6 invariants proven:** EmergencyContact second-primary 409s
+  on insert AND on promote (partial `UNIQUE … WHERE is_primary`);
+  dependant inverted window 422s at `parseBody` (create) AND on a
+  merged partial patch (service merges stored+patch before
+  checking); delegation overlap per delegator+scope 409s
+  (`findOverlappingDelegation` + `acquireDelegationLock` in-tx);
+  disjoint windows + a different scope co-exist; `resolveCoverage`
+  returns DISTINCT delegates (`all` covers any scope), expired/
+  future/revoked rows never resolve; **delegation ≠ grant** —
+  the delegate's `permissionKeysForUser` stays empty, zero
+  `user_roles` writes, `actorId` records the real user; delegator
+  self-service creates own coverage, a stranger 403s,
+  self-delegation 422s.
+- Spec-caught fixes recorded: `hardDelete` privilege-gate ordering
+  (readable-row deny is 403, not 404); `resolveCoverage` duplicate
+  delegates (`selectDistinct`); `file_objects.storageKey` is
+  server-generated uuid (fixture passes a uuid, never a path);
+  spec `actor()` fixtures across employee/org/document specs gain
+  `scope.grants`; the route-metadata deny-matrix updated for
+  undecorated reads (the check moved into the service, the deny
+  did not). No spec headers bumped — §8.3 encoded verbatim, no
+  normative correction needed.
+- **Catalog retrofit (owner design-review ruling, same branch):**
+  P2-T8's free-text `employee_skills.name` /
+  `employee_qualifications.title` typing replaced by the
+  **tenant-catalog pattern** — every curatable string-domain owns
+  a concrete per-tenant catalog table (`skills`,
+  `qualification_types`; NEVER polymorphic) shaped `name` +
+  GENERATED `name_normalized` + `is_default` + `merged_*_id`
+  self-FK + §10 reference profile. Recorded decisions:
+  `name_normalized` = `lower(trim(collapse-ws(punct→space)))`
+  (the app mirrors it exactly); it is a SEARCH KEY not a
+  §10-reserved code — `UNIQUE(tenant_id, name_normalized) WHERE
+  deleted_at IS NULL`, the partial live-only unique is deliberate;
+  `category` = nullable free text on `skills` only; fuzzy =
+  app-side bigram-Dice (no `pg_trgm` on the shared schema);
+  `qualification_types` seeds `BSc|MSc|PhD|MBA|Professional
+  Qualification|Higher Diploma|Diploma|Certificate`
+  (`is_default=true`, system `created_by`) at provisioning,
+  `skills` seeds EMPTY; `is_default` is picker-visibility ONLY
+  (three states: live-default suggested | live-non-default usable
+  | archived gone-or-merged — no status enum, no approval queue).
+- **Reshaped row tables:** `employee_skills.name` → `skill_id`
+  NOT NULL composite RESTRICT FK + `UNIQUE(tenant_id, employee_id,
+  skill_id)` (the merge-dedupe contract); `employee_qualifications`
+  gains `qualification_type_id` NOT NULL RESTRICT — `title` STAYS
+  free text (type = the class, title = the specifics); NO dedupe
+  unique (two BScs co-exist; merge repoint is collision-free).
+  Migrations `0048`/`0049` AMENDED in place — clean schema
+  history, ledger hashes change (dev DB needs drop/recreate).
+- **Reuse-on-write design note:** dedupe at write time via
+  `shared/catalog/` (`catalog-match.ts` normalize + Dice ranking,
+  `catalog-resolve.ts` parameterized across the two tables):
+  live normalized match attaches the existing row (one catalog
+  row serves N employees) → fuzzy non-defaults return as
+  did-you-mean → else insert `is_default=false` (`createdBy` =
+  caller); archived-MERGED match redirects one hop to the target
+  (archived-without-merge re-creates fresh — the recreate
+  treadmill dies, re-typed names stay legal); `ON CONFLICT`
+  upsert returns the same row on same-name races.
+- **Merge semantics (single tx, order fixed):** repoint
+  references → set `merged_*_id` tombstone → archive source —
+  RESTRICT makes any other order fail loudly; merge-into-
+  archived FORBIDDEN (one-hop pointer rule); skills collisions
+  dedupe target-wins `max(level, years)`, loser deletes in-tx;
+  qualification repoint collision-free; audit `*.merged` =
+  `{from, to, rows_repointed}`; promote/demote flip
+  `is_default` only.
+- **Lifecycle wiring:** both catalogs on `lifecycleOps` reference
+  profile + the NEW `archiveRequiresZeroReferences` descriptor
+  flag — a referenced catalog row must merge-first (tightens
+  §10's "references stay valid" default for catalogs);
+  restoring a name re-claimed by a newer live row is a domain
+  409 (`CATALOG_INVALID_TRANSITION`), never a raw 23505 —
+  `write` translates the partial-unique violation.
+- **Permissions + surface:** `skills:*` + `qualification-types:*`
+  (read|write|archive|restore|purge|hard-delete) seeded +
+  tenant-admin granted via seed refresh; employee-facing
+  add-skill rides `employee:write` (§8.3 `base` surface —
+  verified against GRANT_MATRIX, not assumed); REST —
+  `GET|POST /skills`, `GET|POST /qualification-types`, `PATCH`,
+  `POST :id/merge|promote|demote` + §10 transitions;
+  `GET ?q=` returns the ranked union — exact → defaults → fuzzy →
+  archived-merged redirects annotated with target — plus an
+  honest `canCreateNew`.
+- **Catalog spec (`catalog.integration.spec.ts` 9/9, DB-gated):**
+  normalized-reuse across employees incl. non-default rows;
+  archived-merged re-type attaches the target (zero new rows);
+  merge repoints + tombstones + archives + dedupes collisions
+  in one tx; archived row reports merged-into; merge-into-
+  archived 409s; promote/demote flips suggestion only;
+  suggestion ordering + `canCreateNew`; §10 lifecycle on both
+  catalogs (archive blocked by inbound refs → merge-first);
+  restore-after-reclaim 409; two same-type qualifications
+  co-exist; tenant isolation.
+- **Scope-group extension (owner design-review ruling, same
+  branch):** `user_roles` gains a fourth bound —
+  `scope_group_id` → `scope_groups`, a named, reusable scope
+  collection. The single-value-per-row model didn't scale (20
+  offices = 20 grant rows, each re-edited per new office);
+  now one grant binds a maintained set — office #21 lands via
+  ONE `scope_group_members` insert, zero `user_roles` writes.
+  Tables (migration `0051` — new file, committed numbering
+  untouched): `scope_groups` (name + GENERATED
+  `name_normalized` — the catalog normalization rule — +
+  `description` + §10 reference profile + live-only partial
+  name unique — a search key, not a §10 code) and
+  `scope_group_members` (ONE bound per row —
+  `(department_id IS NULL) != (location_id IS NULL)` CHECK,
+  composite RESTRICT FKs to the group AND to departments/
+  locations, per-bound-type partial dedupe uniques).
+  `user_roles` gains the column + composite RESTRICT FK; the
+  scope-unique key gains `scope_group_id` (NULLS NOT DISTINCT
+  — the drizzle-named constraint now; the dropped one was
+  postgres's 63-char-truncated auto-name
+  `…_scope_department_id_sc_key`). RLS+FORCE + `app_runtime`
+  grants; `policy-coverage.json` needs no new entries
+  (uniform DML default).
+- **Resolver expansion (live, never flattened):**
+  `ScopedGrant.scopeGroupId` folds through `loadPrincipal`;
+  `ScopeResolver` expands group → member bounds →
+  `listEmployeeIdsByDepartment`/`…Location` UNIONed into one
+  bound set — memoized per resolve (two grants on one group
+  walk once, like subtree roots) — then INTERSECTed with the
+  row's other bounds. Within-grant intersect / across-grant
+  union unchanged; a NULL-bound grant still swallows to
+  `"all"`. Recorded ruling: **member = node-only** — a dept
+  member is that dept's direct membership, subtree expansion
+  is a deferred "subtree groups" flag (`scope_department_id`
+  itself is direct-membership too — verified against
+  `listEmployeeIdsByDepartment`).
+- **Admin surface + lifecycle (`platform/access/`):**
+  `ScopeGroupService` + `ScopeGroupController` under
+  `/scope-groups` + `/:id/members` — create (live-name
+  normalized dedupe → `SCOPE_GROUP_NAME_IN_USE` 409), rename/
+  description/active patch, member add (live+active org-node
+  validation → `SCOPE_GROUP_MEMBER_INVALID` 422; idempotent
+  re-add returns the same row) + remove. §10 reference
+  profile via `lifecycleOps` — archive gated on `user_roles`
+  ONLY through the new `archiveReferences` descriptor slot
+  (members are the group's own content — they survive for
+  restore); hard-delete gates on `user_roles` + members via
+  `references:`; restore-after-reclaim → domain 409
+  (`SCOPE_GROUP_INVALID_TRANSITION`), never raw 23505.
+  `scope-groups:read|write|archive|restore|purge|hard-delete`
+  seeded; tenant-admin holds all (spec asserts
+  `findPermissionByKey` on a real `seedTenant`). Org-side:
+  `departmentReferences`/location `references` count
+  `scopeGroupMember` bounds (mirroring `userRole`); RESTRICT
+  FKs backstop. Grant assignment: `assignUserRole` accepts
+  `scopeGroupId` — no REST grant endpoint exists yet; the
+  repo seam carries fixtures + future endpoints.
+- **Spec (`scope-groups.integration.spec.ts` 7/7, DB-gated):**
+  live union expansion — a member add widens the SAME grant
+  with zero `user_roles` writes (proven through the real
+  `loadPrincipal` path: `user_roles.scope_group_id` → folded
+  `ScopedGrant` → `ScopeResolver`), a member remove narrows;
+  within-grant intersect (group ∩ location narrows to the
+  overlap); across-grant union holds; a NULL-bound grant
+  still resolves `"all"`; node-only member (a child-dept
+  employee is NOT covered by a parent-dept member); RESTRICT
+  blocks the bound dept's physical delete + the references
+  gate names `scopeGroupMember`; archive blocked while a
+  live grant binds the group, lands with members present,
+  restore lands; the six keys seed end-to-end. Booted
+  `SharedModule + PlatformModule` + the auth-flows
+  `SpecCryptoModule` shim (`TenantDekService` over the
+  in-memory store — platform/ can't reach catalog/'s
+  CryptoModule); fixtures are repo-level rows (platform/
+  can't reach hrm/ — resolution, not hire semantics, is what
+  the suite proves). `0051` catch recorded: the old
+  `user_roles` unique constraint carries postgres's truncated
+  auto-name — DROP CONSTRAINT names it verbatim.
+- **Review-pass fixes (local review, same branch):**
+  `scope_groups.active` was dead weight — archive can't fire
+  under `user_roles` bindings so `active=false` was the only
+  suspend lever and it did nothing; `listScopeGroupMemberBounds`
+  now joins the group row (`active AND deleted_at IS NULL`) —
+  a deactivated group expands to ZERO bounds, which still push
+  into the intersect as an empty set: suspension narrows every
+  bound grant to nobody, never widens one (spec-proven:
+  suspend→empty→reactivate→covered). Delegation lifecycle:
+  `createDelegation` rejects dead parties — `deletedAt`/
+  `purgedAt` on the delegator → `EMPLOYEE_INVALID_TRANSITION`
+  409 (after the scope check, `assertRowWritable` disclose
+  order), on the delegate → `VALIDATION_FAILED` 422;
+  `resolveCoverage` can no longer surface a dead approver.
+  `attachmentFileObjectId` validates the FileObject exists on
+  create+update (domain 422 — file pipeline state deliberately
+  unchecked, an attachment ref is a link not a serve). Ranker:
+  with `q` typed, `default`+`redirect` buckets score-filter at
+  the fuzzy threshold (unrelated promoted rows no longer crowd
+  out did-you-mean matches ahead of the limit slice);
+  `canCreateNew` false on empty query. §8.2 records the
+  intersect rule: group keys never grant row visibility alone
+  (`documents:read`-only 404s the parent — asserted in-suite).
+  Suite after fixes: 4 touched files, 52/52 green.
 
 **Non-goals:** the ESS surface exercising self grants (P2-T11);
 custom-field group assignment (Phase 4, `04` §2's seam noted); report-

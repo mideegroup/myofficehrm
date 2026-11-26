@@ -614,10 +614,12 @@ export type UserRoleRow = typeof userRoles.$inferSelect;
 
 /**
  * The user's effective `resource:action` key set via
- * user_roles → role_permissions → permissions. Scoped-role columns
- * (`scopeDepartmentId`/`scopeLocationId`/`scopeManagerId`) exist on
- * UserRole but are not evaluated in Phase 1 — no dept/location-scoped
- * surfaces exist yet (`07` §2: they land without migration when needed).
+ * user_roles → role_permissions → permissions — the FLAT union the
+ * guard's metadata check consumes. Row-scope is a separate axis: the
+ * grant-level scope bindings (`scopeDepartmentId`/`scopeLocationId`/
+ * `scopeManagerId`) ride `listScopedUserGrants` below and bound the
+ * employee-row set each key reaches (P2-T8 — `03` §3 scope columns +
+ * employee-core §8.2's `team:read` intersection rule).
  */
 export async function listPermissionKeysForUser(
   tx: BusinessTx,
@@ -666,6 +668,63 @@ export async function listRoleKeysForUser(
     )
     .where(eq(userRoles.userId, userId));
   return rows.map((r) => r.key);
+}
+
+/**
+ * One row per (user_roles binding × permission key the role grants) —
+ * the principal's scope descriptor input (P2-T8, `03` §3): each
+ * binding carries its role's key + permission keys + the `scope_*`
+ * bounds, folded per binding in the caller into `ScopedGrant`s. A
+ * binding on a role with zero permissions still returns a row
+ * (`permissionKey` null) — the grant itself is what scopes.
+ */
+export async function listScopedUserGrants(
+  tx: BusinessTx,
+  userId: string,
+): Promise<
+  {
+    userRoleId: string;
+    roleKey: string;
+    permissionKey: string | null;
+    scopeDepartmentId: string | null;
+    scopeLocationId: string | null;
+    scopeManagerId: string | null;
+    scopeGroupId: string | null;
+  }[]
+> {
+  return tx
+    .select({
+      userRoleId: userRoles.id,
+      roleKey: roles.key,
+      permissionKey: permissions.key,
+      scopeDepartmentId: userRoles.scopeDepartmentId,
+      scopeLocationId: userRoles.scopeLocationId,
+      scopeManagerId: userRoles.scopeManagerId,
+      scopeGroupId: userRoles.scopeGroupId,
+    })
+    .from(userRoles)
+    .innerJoin(
+      roles,
+      and(
+        eq(roles.tenantId, userRoles.tenantId),
+        eq(roles.id, userRoles.roleId),
+      ),
+    )
+    .leftJoin(
+      rolePermissions,
+      and(
+        eq(rolePermissions.tenantId, userRoles.tenantId),
+        eq(rolePermissions.roleId, userRoles.roleId),
+      ),
+    )
+    .leftJoin(
+      permissions,
+      and(
+        eq(permissions.tenantId, rolePermissions.tenantId),
+        eq(permissions.id, rolePermissions.permissionId),
+      ),
+    )
+    .where(eq(userRoles.userId, userId));
 }
 
 /**
@@ -858,6 +917,10 @@ export interface InsertUserRoleInput {
   scopeDepartmentId?: string;
   scopeLocationId?: string;
   scopeManagerId?: string;
+  /** The named scope collection (`03` §3, scope-groups): bounds the
+   *  grant to the group's live member bounds — maintained centrally,
+   *  never repeated per user. */
+  scopeGroupId?: string;
 }
 
 /**
@@ -884,6 +947,9 @@ export async function ensureUserRole(
       ...(input.scopeManagerId === undefined
         ? {}
         : { scopeManagerId: input.scopeManagerId }),
+      ...(input.scopeGroupId === undefined
+        ? {}
+        : { scopeGroupId: input.scopeGroupId }),
     })
     .onConflictDoNothing({
       target: [
@@ -893,6 +959,7 @@ export async function ensureUserRole(
         userRoles.scopeDepartmentId,
         userRoles.scopeLocationId,
         userRoles.scopeManagerId,
+        userRoles.scopeGroupId,
       ],
     })
     .returning({ id: userRoles.id });
@@ -921,6 +988,9 @@ export async function insertUserRole(
       ...(input.scopeManagerId === undefined
         ? {}
         : { scopeManagerId: input.scopeManagerId }),
+      ...(input.scopeGroupId === undefined
+        ? {}
+        : { scopeGroupId: input.scopeGroupId }),
     })
     .returning();
   const row = rows[0];

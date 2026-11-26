@@ -13,7 +13,10 @@ import { AuthGuard } from "../../shared/auth/auth.guard.js";
 import { AuthRepository } from "../../shared/auth/auth.repository.js";
 import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
 import { REQUIRED_PERMISSIONS_KEY } from "../../shared/auth/decorators.js";
-import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import type {
+  AuthPrincipal,
+  ScopedGrant,
+} from "../../shared/auth/principal.js";
 import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import type { UserRow } from "../../shared/auth/rows.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
@@ -131,11 +134,38 @@ const ORG_META: OrgRequestMeta = META;
 
 /** Spec actor — full employee + org + identity key set by default so
  *  every write surface stays reachable; `extra` prunes for the gate
- *  tests. */
+ *  tests. `scope.grants` mirrors what `loadPrincipal` produces: one
+ *  unbounded grant holding the same key set (a spec actor's flat
+ *  permissions and its scope descriptor never disagree). `grants`
+ *  overrides the descriptor for the row-scope specs. */
 function actor(
   tenantId: string,
-  extra: { permissions?: string[]; roles?: string[]; userId?: string } = {},
+  extra: {
+    permissions?: string[];
+    roles?: string[];
+    userId?: string;
+    grants?: ScopedGrant[];
+  } = {},
 ): AuthPrincipal {
+  const permissions = new Set(
+    extra.permissions ?? [
+      "org:read",
+      "org:write",
+      "org:archive",
+      "org:restore",
+      "org:purge",
+      "org:hard-delete",
+      "employee:read",
+      "employee:write",
+      "employee:create",
+      "employee:archive",
+      "employee:restore",
+      "employee:purge",
+      "employee:hard-delete",
+      "identity:read",
+      "identity:write",
+    ],
+  );
   return {
     userId: (extra.userId ?? randomUUID()) as UserId,
     sessionId: randomUUID() as SessionId,
@@ -148,26 +178,20 @@ function actor(
       mfaEnabled: false,
       passwordChangeRequired: false,
     },
-    permissions: new Set(
-      extra.permissions ?? [
-        "org:read",
-        "org:write",
-        "org:archive",
-        "org:restore",
-        "org:purge",
-        "org:hard-delete",
-        "employee:read",
-        "employee:write",
-        "employee:create",
-        "employee:archive",
-        "employee:restore",
-        "employee:purge",
-        "employee:hard-delete",
-        "identity:read",
-        "identity:write",
-      ],
-    ),
+    permissions,
     roles: new Set(extra.roles ?? []),
+    scope: {
+      grants: extra.grants ?? [
+        {
+          roleKey: "spec",
+          keys: permissions,
+          scopeDepartmentId: null,
+          scopeLocationId: null,
+          scopeManagerId: null,
+          scopeGroupId: null,
+        },
+      ],
+    },
   };
 }
 
@@ -539,7 +563,7 @@ describe("hire — POST /employees lands the four writes (§3.2, §2.1)", () => 
       const { item: first } = await hire(tenantA, { userId: user.id });
       expect(first.userId).toBe(user.id);
       const { employment } = await run(tenantA, () =>
-        employees.listEmployments(first.id),
+        employees.listEmployments(first.id, actor(tenantA)),
       ).then((r) => ({ employment: r.items[0]! }));
       await expectHttpError(
         run(tenantA, () =>
@@ -604,7 +628,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
         ),
       );
       const after = await run(tenantA, () =>
-        employees.getEmployment(employment.id),
+        employees.getEmployment(employment.id, actor(tenantA)),
       );
       expect(after.probationEndDate).toBe("2024-07-15");
       expect(after.confirmationDate).toBe("2024-07-16");
@@ -649,7 +673,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
       );
       expect(afterPromo.positionId).toBe(refs2.position.id);
       const employmentAfterPromo = await run(tenantA, () =>
-        employees.getEmployment(employment.id),
+        employees.getEmployment(employment.id, actor(tenantA)),
       );
       expect(employmentAfterPromo.positionId).toBe(refs2.position.id);
       expect(employmentAfterPromo.jobTitle).toBe("Senior Analyst");
@@ -797,7 +821,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
       const after = await run(tenantA, () => employees.get(mgr.id, a, META));
       expect(after.status).toBe("separated");
       const employments = await run(tenantA, () =>
-        employees.listEmployments(mgr.id),
+        employees.listEmployments(mgr.id, actor(tenantA)),
       );
       const ended = employments.items[0]!;
       expect(ended.status).toBe("ended");
@@ -879,7 +903,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
       const rehired = await run(tenantA, () => employees.get(mgr.id, a, META));
       expect(rehired.status).toBe("active");
       const allEmployments = await run(tenantA, () =>
-        employees.listEmployments(mgr.id),
+        employees.listEmployments(mgr.id, actor(tenantA)),
       );
       expect(allEmployments.items.length).toBe(2);
       const current = allEmployments.items.find((e) => e.status === "active")!;
@@ -915,7 +939,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
         (await run(tenantA, () => employees.get(employee.id, a, META))).status,
       ).toBe("separated");
       const ended = await run(tenantA, () =>
-        employees.getEmployment(employment.id),
+        employees.getEmployment(employment.id, actor(tenantA)),
       );
       expect(ended.status).toBe("ended");
       const term = await run(tenantA, () =>
@@ -971,13 +995,13 @@ describe("§3.3 temporal semantics — the event log is the truth", () => {
       );
       expect(backdated.item.appliedAt).not.toBeNull();
       const after = await run(tenantA, () =>
-        employees.getEmployment(employment.id),
+        employees.getEmployment(employment.id, actor(tenantA)),
       );
       expect(after.positionId).toBe(refs2.position.id);
       // The event itself is still on the log — insert/adjust, never
       // clobber: both events exist.
       const events = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id),
+        employees.listLifecycleEvents(employee.id, actor(tenantA)),
       );
       expect(events.items.filter((e) => e.type === "promotion").length).toBe(2);
     },
@@ -1009,7 +1033,7 @@ describe("§3.3 temporal semantics — the event log is the truth", () => {
       expect(pending.item.appliedAt).toBeNull();
       // Read-time — the pending event MUST NOT self-apply.
       const after = await run(tenantA, () =>
-        employees.getEmployment(employment.id),
+        employees.getEmployment(employment.id, actor(tenantA)),
       );
       expect(after.departmentId).not.toBe(refs2.department.id);
       // Audit + outbox land at WRITE time even for pending rows.
@@ -1254,7 +1278,7 @@ describe("two-layer lifecycle — archive/purge never touch status (§10)", () =
       const a = actor(tenantA);
       const { item: employee } = await hire(tenantA);
       const before = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id),
+        employees.listLifecycleEvents(employee.id, actor(tenantA)),
       );
 
       // Suspend first — the domain state under test is NOT 'active'.
@@ -1285,7 +1309,7 @@ describe("two-layer lifecycle — archive/purge never touch status (§10)", () =
       // Visibility transitions are audit events — NOT domain events:
       // no lifecycle_events row was written for archive.
       const mid = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id),
+        employees.listLifecycleEvents(employee.id, actor(tenantA)),
       );
       expect(mid.items.length).toBe(before.items.length + 1); // only suspension
       const logs = await run(tenantA, () =>
@@ -1569,8 +1593,20 @@ describe("deny matrix — real guard + real EmployeeController metadata", () => 
         401,
         "UNAUTHENTICATED",
       );
+      // Read routes carry no @RequiresPermissions — P2-T8 moved row
+      // visibility into the service's scope resolution (a flat key check
+      // here would lock out `team:read` managers and self-scope actors).
+      // The guard admits any authenticated principal…
+      expect(
+        await run(tenantA, () =>
+          guard.canActivate(guardCtx(authed, readHandler)),
+        ),
+      ).toBe(true);
+      // …but the key-less caller still earns its deny at the service:
+      // no read path at all → 403 on the list surface.
+      const nobody = actor(tenantA, { permissions: [], grants: [] });
       await expectHttpError(
-        run(tenantA, () => guard.canActivate(guardCtx(authed, readHandler))),
+        run(tenantA, () => employees.list({}, nobody, META)),
         403,
         "PERMISSION_DENIED",
       );
@@ -1612,15 +1648,9 @@ describe("deny matrix — real guard + real EmployeeController metadata", () => 
         (...args: never[]) => unknown
       >;
       const expectations: Record<string, string[]> = {
-        list: ["employee:read"],
-        get: ["employee:read"],
         hire: ["employee:create"],
         update: ["employee:write"],
-        listEmployments: ["employee:read"],
-        getEmployment: ["employee:read"],
-        listLifecycleEvents: ["employee:read"],
         recordEvent: ["employee:write"],
-        listAddresses: ["employee:read"],
         upsertAddress: ["employee:write"],
         deleteAddress: ["employee:write"],
         archive: ["employee:archive"],
@@ -1639,14 +1669,25 @@ describe("deny matrix — real guard + real EmployeeController metadata", () => 
           expected,
         );
       }
-      // §10's non-permission gates stay undecorated — the OR-gate and
-      // the role gate are service-evaluated.
-      for (const method of ["hardDelete", "unpurge"]) {
+      // Reads + §10's non-permission gates stay undecorated — read
+      // visibility is the service's scope resolution (a flat route key
+      // would lock out `team:read`/self callers); the OR-gate and the
+      // role gate are service-evaluated.
+      for (const method of [
+        "list",
+        "get",
+        "listEmployments",
+        "getEmployment",
+        "listLifecycleEvents",
+        "listAddresses",
+        "hardDelete",
+        "unpurge",
+      ]) {
         const handler = proto[method];
         expect(handler, `${method} not on EmployeeController`).toBeDefined();
         expect(
           Reflect.getMetadata(REQUIRED_PERMISSIONS_KEY, handler as object),
-          `${method} must stay undecorated — §10's gate is not a key`,
+          `${method} must stay undecorated — reads are scope-gated in the service; §10's gates are not keys`,
         ).toBeUndefined();
       }
     },
@@ -1668,7 +1709,9 @@ describe("cross-tenant — RLS invisibility (00 §3)", () => {
       const listB = await run(tenantB, () => employees.list({}, b, META));
       expect(listB.items.some((e) => e.id === employee.id)).toBe(false);
       await expectHttpError(
-        run(tenantB, () => employees.listLifecycleEvents(employee.id)),
+        run(tenantB, () =>
+          employees.listLifecycleEvents(employee.id, actor(tenantB)),
+        ),
         404,
         EMPLOYEE_ERROR_CODES.NOT_FOUND,
       );
@@ -1722,7 +1765,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
       expect(after.status).toBe("separated");
       // Rehire works — the terminal state is consistent, not stuck.
       const employments = await run(tenantA, () =>
-        employees.listEmployments(employee.id),
+        employees.listEmployments(employee.id, actor(tenantA)),
       );
       const rehire = await run(tenantA, () =>
         employees.recordEvent(
@@ -1764,7 +1807,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
         ),
       );
       const before = await run(tenantA, () =>
-        employees.listEmployments(employee.id),
+        employees.listEmployments(employee.id, actor(tenantA)),
       );
       const prior = before.items[0]!;
       await run(tenantA, () =>
@@ -1799,7 +1842,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
       const payload = event.item.payload as Record<string, unknown>;
       expect(payload["employmentId"]).toBe(prior.id);
       const all = await run(tenantA, () =>
-        employees.listEmployments(employee.id),
+        employees.listEmployments(employee.id, actor(tenantA)),
       );
       const old = all.items.find((e) => e.id === prior.id)!;
       const current = all.items.find((e) => e.status === "active")!;
@@ -1866,7 +1909,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
       const a = actor(tenantA);
       const { item: employee } = await hire(tenantA);
       const employments = await run(tenantA, () =>
-        employees.listEmployments(employee.id),
+        employees.listEmployments(employee.id, actor(tenantA)),
       );
       await run(tenantA, () =>
         employees.recordEvent(
@@ -2021,7 +2064,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
         ),
       );
       const employments = await run(tenantA, () =>
-        employees.listEmployments(employee.id),
+        employees.listEmployments(employee.id, actor(tenantA)),
       );
       await run(tenantA, () =>
         employees.recordEvent(
@@ -2386,7 +2429,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
         ),
       );
       const employments = await run(tenantA, () =>
-        employees.listEmployments(employee.id),
+        employees.listEmployments(employee.id, actor(tenantA)),
       );
       await run(tenantA, () =>
         employees.recordEvent(
@@ -2555,7 +2598,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
         ),
       );
       const employments = await run(tenantA, () =>
-        employees.listEmployments(mgr.id),
+        employees.listEmployments(mgr.id, actor(tenantA)),
       );
       await run(tenantA, () =>
         employees.recordEvent(
@@ -2956,7 +2999,7 @@ describe("employment history — addEmployment on an existing employee", () => {
       expect(result.item.status).toBe("ended");
       expect(result.item.endDate).toBe("2020-12-31");
       const periods = await run(tenantA, () =>
-        employees.listEmployments(employee.id),
+        employees.listEmployments(employee.id, actor(tenantA)),
       );
       expect(periods.items.length).toBe(2);
       // The Termination record carries the documented default.
@@ -2969,7 +3012,7 @@ describe("employment history — addEmployment on an existing employee", () => {
       expect(termination?.lastWorkingDate).toBe("2020-12-31");
       // The reconstructed event pair — hire@start + termination@end.
       const events = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id),
+        employees.listLifecycleEvents(employee.id, actor(tenantA)),
       );
       const histHire = events.items.find(
         (e) => e.type === "hire" && e.effectiveDate === "2020-01-01",
@@ -3146,7 +3189,7 @@ describe("employment history — addEmployment on an existing employee", () => {
       expect(termination?.reasonCode).toBe("career-break");
       expect(termination?.lastWorkingDate).toBe("2020-12-20");
       const events = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id),
+        employees.listLifecycleEvents(employee.id, actor(tenantA)),
       );
       expect(
         events.items.some(
@@ -3261,7 +3304,7 @@ describe("employment history — the former-employee door (confirmed hire)", () 
       expect(result.item.status).toBe("separated");
       expect(result.employment.status).toBe("ended");
       const events = await run(tenantA, () =>
-        employees.listLifecycleEvents(result.item.id),
+        employees.listLifecycleEvents(result.item.id, actor(tenantA)),
       );
       expect(
         events.items.some(
@@ -3319,7 +3362,7 @@ describe("assignment-conflict guards — review round 4", () => {
         ),
       );
       const employments = await run(tenantA, () =>
-        employees.listEmployments(mgr.id),
+        employees.listEmployments(mgr.id, actor(tenantA)),
       );
       await run(tenantA, () =>
         employees.recordEvent(

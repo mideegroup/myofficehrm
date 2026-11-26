@@ -14,8 +14,15 @@ import { AuditWriter } from "../../shared/audit/audit-writer.js";
 import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
 import { permissionDenied } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import {
+  ScopeResolver,
+  scopeCovers,
+  scopeCoversAny,
+  scopeGroupDownload,
+  scopeGroupRead,
+  type EmployeeScope,
+} from "../../shared/auth/scope-resolver.js";
 import type { Env } from "../../shared/config/env.schema.js";
-import type { BusinessTx } from "../../shared/db/tenant-executor.js";
 import { AV_SCANNER } from "../../shared/documents/av-scanner.js";
 import {
   DocumentRepository,
@@ -197,6 +204,7 @@ export class DocumentService {
     @Inject(DocumentRepository) private readonly repo: DocumentRepository,
     @Inject(EmployeeRepository)
     private readonly employeeRepo: EmployeeRepository,
+    @Inject(ScopeResolver) private readonly scope: ScopeResolver,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
     @Inject(TenantContext) private readonly context: TenantContext,
@@ -318,6 +326,12 @@ export class DocumentService {
           true,
         );
         if (employee === undefined) throw documentNotFound("Employee");
+        // P2-T8 — `documents:write` must cover THIS row: a bounded
+        // grant (scope_*) writes only inside its bound.
+        const scope = await this.scope.resolve(tx, actor);
+        if (!scopeCovers(scope, employeeId, "documents:write")) {
+          throw documentNotFound("Employee");
+        }
         if (employee.deletedAt !== null || employee.purgedAt !== null) {
           throw documentInactiveReference("employeeId");
         }
@@ -451,6 +465,43 @@ export class DocumentService {
     }
   }
 
+  // ── P2-T8 row-scope + `documents` group gates ────────────────────
+  //
+  // The sub-resource rides the same shared gate set as §6: the PARENT
+  // employee row must sit in the caller's resolved set (404 posture),
+  // then `documents:read`/`documents:download` must cover THAT row —
+  // or the §8.3 self column applies on the actor's own record
+  // (`read:non-sensitive`/`download:non-sensitive`: sensitive-class
+  // rows are withheld from the self axis). A group miss on a readable
+  // row is PERMISSION_DENIED (the notes precedent — the resource is
+  // group-gated, not field-gated).
+
+  private static readonly READ_KEYS = ["employee:read", "team:read"];
+
+  /** The parent employee row is in the caller's readable set. */
+  private assertRowReadable(scope: EmployeeScope, employeeId: string): void {
+    if (
+      !scopeCoversAny(scope, employeeId, DocumentService.READ_KEYS) &&
+      employeeId !== scope.ownEmployeeId
+    ) {
+      throw documentNotFound("Employee");
+    }
+  }
+
+  /** `documents:read` covering the row, or the §8.3 self column
+   *  (non-sensitive only). Returns "self" when the self column carried
+   *  the access — the caller filters sensitive rows out. */
+  private assertDocumentsRead(
+    scope: EmployeeScope,
+    employeeId: string,
+  ): "holder" | "self" {
+    if (scopeCovers(scope, employeeId, "documents:read")) return "holder";
+    if (scopeGroupRead(scope, "documents", employeeId, { sensitive: false })) {
+      return "self";
+    }
+    throw permissionDenied(["documents:read"]);
+  }
+
   async list(
     employeeId: string,
     q: ListQuery,
@@ -462,7 +513,10 @@ export class DocumentService {
     const rows = await this.repo.withTx(async (tx) => {
       const employee = await this.employeeRepo.findEmployeeById(tx, employeeId);
       if (employee === undefined) throw documentNotFound("Employee");
-      const result = await this.repo.listEmployeeDocuments(tx, employeeId, {
+      const scope = await this.scope.resolve(tx, actor);
+      this.assertRowReadable(scope, employeeId);
+      const via = this.assertDocumentsRead(scope, employeeId);
+      let result = await this.repo.listEmployeeDocuments(tx, employeeId, {
         limit: (q.limit ?? 100) + 1,
         ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
         ...(q.view === undefined ? {} : { view: q.view }),
@@ -470,15 +524,20 @@ export class DocumentService {
           ? {}
           : { documentType: q.documentType }),
       });
+      // §8.3 self column — `read:non-sensitive` withholds the
+      // sensitive-class rows from the caller's own record.
+      if (via === "self") {
+        result = result.filter((r) => !r.document.sensitive);
+      }
       // §8.2 — sensitive-doc reads by non-owners audit. The exposure
       // is the row set leaving; one entry carries the sensitive ids
       // (only rows the actor doesn't own count).
-      const ownEmployeeId = await this.ownEmployeeId(tx, actor);
       const nonOwn = result
         .slice(0, q.limit ?? 100)
         .filter(
           (r) =>
-            r.document.sensitive && r.document.employeeId !== ownEmployeeId,
+            r.document.sensitive &&
+            r.document.employeeId !== scope.ownEmployeeId,
         )
         .map((r) => r.document.id);
       if (nonOwn.length > 0) {
@@ -506,16 +565,6 @@ export class DocumentService {
     };
   }
 
-  /** The actor's own employee id — `employees.user_id` is the §8.3
-   *  "own record" binding (an unlinked actor owns nothing). */
-  private async ownEmployeeId(
-    tx: BusinessTx,
-    actor: AuthPrincipal,
-  ): Promise<string | undefined> {
-    const own = await this.employeeRepo.findEmployeeByUserId(tx, actor.userId);
-    return own?.id;
-  }
-
   async get(id: string, actor: AuthPrincipal, meta: DocumentRequestMeta) {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
@@ -523,23 +572,36 @@ export class DocumentService {
       if (joined === undefined) {
         throw documentNotFound("EmployeeDocument");
       }
+      const scope = await this.scope.resolve(tx, actor);
+      this.assertRowReadable(scope, joined.document.employeeId);
+      // The group gate evaluates against the doc's own sensitivity —
+      // a self reading their OWN sensitive doc fails the
+      // `read:non-sensitive` qualifier (group-miss → PERMISSION_DENIED,
+      // the sub-resource precedent).
+      if (
+        !scopeGroupRead(scope, "documents", joined.document.employeeId, {
+          sensitive: joined.document.sensitive,
+        })
+      ) {
+        throw permissionDenied(["documents:read"]);
+      }
       // §8.2 — a sensitive doc read by a non-owner is an audited fact.
-      if (joined.document.sensitive) {
-        const ownEmployeeId = await this.ownEmployeeId(tx, actor);
-        if (joined.document.employeeId !== ownEmployeeId) {
-          await this.audit.append(
-            tx,
-            tenantId,
-            this.auditEntry(
-              "document.sensitive.read",
-              "employeeDocument",
-              id,
-              actor,
-              meta,
-              { newValues: { employeeId: joined.document.employeeId } },
-            ),
-          );
-        }
+      if (
+        joined.document.sensitive &&
+        joined.document.employeeId !== scope.ownEmployeeId
+      ) {
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "document.sensitive.read",
+            "employeeDocument",
+            id,
+            actor,
+            meta,
+            { newValues: { employeeId: joined.document.employeeId } },
+          ),
+        );
       }
       return documentDto(joined);
     });
@@ -555,6 +617,11 @@ export class DocumentService {
     return this.repo.withTx(async (tx) => {
       const existing = await this.repo.findEmployeeDocumentById(tx, id, true);
       if (existing === undefined) throw documentNotFound("EmployeeDocument");
+      // P2-T8 — a bounded `documents:write` covers only its rows.
+      const scope = await this.scope.resolve(tx, actor);
+      if (!scopeCovers(scope, existing.employeeId, "documents:write")) {
+        throw documentNotFound("EmployeeDocument");
+      }
       if (existing.purgedAt !== null) {
         throw documentInvalidTransition("EmployeeDocument", "update", "purged");
       }
@@ -616,6 +683,19 @@ export class DocumentService {
     ) {
       throw documentNotFound("EmployeeDocument");
     }
+    // P2-T8 — `documents:download` covering the doc's row, or the §8.3
+    // self column (`download:non-sensitive` — a self never issues a
+    // sensitive download). Group-miss on a readable row → 403.
+    await this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      if (
+        !scopeGroupDownload(scope, joined.document.employeeId, {
+          sensitive: joined.document.sensitive,
+        })
+      ) {
+        throw permissionDenied(["documents:download"]);
+      }
+    });
     if (joined.file.status === "quarantined") {
       throw documentQuarantined();
     }

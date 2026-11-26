@@ -17,7 +17,10 @@ import { type StorageProvider } from "@myofficehrm/sdk";
 
 import { AuthRepository } from "../../shared/auth/auth.repository.js";
 import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
-import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import type {
+  AuthPrincipal,
+  ScopedGrant,
+} from "../../shared/auth/principal.js";
 import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import { contentDisposition } from "../../shared/documents/filename.js";
 import {
@@ -222,8 +225,28 @@ const META: DocumentRequestMeta = {
 
 function actor(
   tenantId: string,
-  extra: { permissions?: string[]; roles?: string[]; userId?: string } = {},
+  extra: {
+    permissions?: string[];
+    roles?: string[];
+    userId?: string;
+    grants?: ScopedGrant[];
+  } = {},
 ): AuthPrincipal {
+  const permissions = new Set(
+    extra.permissions ?? [
+      "org:write",
+      "employee:read",
+      "employee:create",
+      "identity:write",
+      "documents:read",
+      "documents:write",
+      "documents:download",
+      "documents:archive",
+      "documents:restore",
+      "documents:purge",
+      "documents:hard-delete",
+    ],
+  );
   return {
     userId: (extra.userId ?? randomUUID()) as UserId,
     sessionId: randomUUID() as SessionId,
@@ -236,22 +259,22 @@ function actor(
       mfaEnabled: false,
       passwordChangeRequired: false,
     },
-    permissions: new Set(
-      extra.permissions ?? [
-        "org:write",
-        "employee:read",
-        "employee:create",
-        "identity:write",
-        "documents:read",
-        "documents:write",
-        "documents:download",
-        "documents:archive",
-        "documents:restore",
-        "documents:purge",
-        "documents:hard-delete",
-      ],
-    ),
+    permissions,
     roles: new Set(extra.roles ?? []),
+    // P2-T8 — mirrors `loadPrincipal`: one unbounded grant holding the
+    // same key set (a spec actor's flat set and scope never disagree).
+    scope: {
+      grants: extra.grants ?? [
+        {
+          roleKey: "spec",
+          keys: permissions,
+          scopeDepartmentId: null,
+          scopeLocationId: null,
+          scopeManagerId: null,
+          scopeGroupId: null,
+        },
+      ],
+    },
   };
 }
 
@@ -835,6 +858,18 @@ describe("P2-T7 documents pipeline", () => {
       expect(after.length).toBe(before.length + 1);
       expect(after.at(-1)).toBe("document.sensitive.read");
 
+      // §8.2's intersect — a group key never grants row visibility
+      // alone: `documents:read` without a base read path
+      // (`employee:read`/`team:read`/self) still 404s the parent row.
+      const groupOnly = actor(tenantA, {
+        permissions: ["documents:read"],
+      });
+      await expectHttpError(
+        run(tenantA, () => documents.get(item.id, groupOnly, META)),
+        404,
+        DOCUMENT_ERROR_CODES.NOT_FOUND,
+      );
+
       // The owning actor — linked userId resolves to the doc's
       // employee — reads clean (§8.2's non-owner rule skips them).
       const linkedUser = await seedUser(tenantA);
@@ -901,6 +936,10 @@ describe("P2-T7 documents pipeline", () => {
       expect(existsSync(objectPath(storageKey))).toBe(true);
       const a = actor(tenantA, {
         permissions: [
+          // documents-admin — the parent row must be readable through
+          // the employee surface (scope intersection: group keys gate
+          // resources within rows a row-key reaches).
+          "employee:read",
           "documents:read",
           "documents:write",
           "documents:download",

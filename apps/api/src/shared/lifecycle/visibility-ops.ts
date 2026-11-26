@@ -76,8 +76,25 @@ export interface VisibilityDescriptor<Row extends VisibilityRow, Dto> {
     patch: VisibilityPatch,
   ) => Promise<Row | undefined>;
   hardDelete: (tx: BusinessTx, id: string) => Promise<void>;
-  /** Inbound references for the zero-reference gate. */
+  /** Inbound references for the zero-reference gate (hard delete —
+   *  and archive when `archiveRequiresZeroReferences` is set). */
   references: (tx: BusinessTx, id: string) => Promise<ReferenceCount[]>;
+  /**
+   * When true, ARCHIVE also requires zero inbound references — the
+   * §6 tenant-catalog semantics ("merge-first": a referenced catalog
+   * row can't be archived until a merge repoints its references).
+   * Default false — the org/employee/profile semantics (referenced
+   * rows archive fine; references stay valid as history).
+   */
+  archiveRequiresZeroReferences?: boolean;
+  /**
+   * The archive gate's reference list when it differs from the
+   * hard-delete set — e.g. scope_groups: only `user_roles` bindings
+   * block archive (a live grant still resolves through the group);
+   * member rows are the group's own content and block hard-delete
+   * only. Falls back to `references` when unset.
+   */
+  archiveReferences?: (tx: BusinessTx, id: string) => Promise<ReferenceCount[]>;
   toDto: (row: Row) => Dto;
   errors: {
     notFound: (entity: string) => HttpException;
@@ -154,6 +171,10 @@ export async function visibilityArchive<Row extends VisibilityRow, Dto>(
         "archive",
         stateOf(ops, existing),
       );
+    }
+    if (ops.archiveRequiresZeroReferences === true) {
+      const refs = await (ops.archiveReferences ?? ops.references)(tx, id);
+      if (refs.length > 0) throw ops.errors.referenced(ops.entity, refs);
     }
     const patch: VisibilityPatch = ops.domainOwnedStatus
       ? { deletedAt: new Date() }

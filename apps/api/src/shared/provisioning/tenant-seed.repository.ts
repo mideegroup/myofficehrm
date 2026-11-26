@@ -10,6 +10,7 @@ import {
   findLegalEntityByCode,
   findLocationByCode,
   findPermissionByKey,
+  ensureQualificationType,
   findRoleByKey,
   findUserByNormalizedEmail,
   findUserByRoleKey,
@@ -36,6 +37,7 @@ import {
   SEED_DEMO_EMPLOYEES,
   SEED_DEMO_LIFECYCLE_EVENTS,
   SEED_DEMO_ORG,
+  SEED_QUALIFICATION_TYPES,
   findEmployeeById,
   findEmploymentByEmployeeNumber,
   findEmploymentById,
@@ -144,6 +146,22 @@ export class TenantSeedRepository {
 
       // 2. The tenant PasswordPolicy singleton.
       await ensurePasswordPolicy(tx, tenantId, { ...SEED_PASSWORD_POLICY });
+
+      // 2b. The qualification-type catalog's canon starter vocabulary
+      //     (employee-core §6, catalog pattern — all is_default, system-
+      //     created; `skills` stays EMPTY — there is no canon skill
+      //     vocabulary). Idempotent: the live partial unique converges
+      //     re-runs; a tenant that ARCHIVED a vocab row keeps it
+      //     archived (the ensure targets live rows only — re-insert
+      //     after archive would create a fresh live row, which is the
+      //     documented archive-releases-namespace semantics).
+      for (const name of SEED_QUALIFICATION_TYPES) {
+        await ensureQualificationType(tx, tenantId, {
+          name,
+          isDefault: true,
+          createdBy: null,
+        });
+      }
 
       // 3. The initial admin — T4 invite model: `invited` user + bound
       //    invite token; the admin sets the real password through

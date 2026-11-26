@@ -30,6 +30,7 @@ import {
   listPasswordHistoryHashes,
   listPermissionKeysForUser,
   listRoleKeysForUser,
+  listScopedUserGrants,
   listUnusedRecoveryCodes,
   listUserTokensForUser,
   lockSessionById,
@@ -311,6 +312,14 @@ export class AuthRepository {
         user: UserRow;
         permissions: string[];
         roles: string[];
+        grants: {
+          roleKey: string;
+          keys: ReadonlySet<string>;
+          scopeDepartmentId: string | null;
+          scopeLocationId: string | null;
+          scopeManagerId: string | null;
+          scopeGroupId: string | null;
+        }[];
         passwordChangeRequired: boolean;
       }
     | undefined
@@ -327,16 +336,47 @@ export class AuthRepository {
       }
       const user = await findUserById(tx, session.userId);
       if (user === undefined || user.status !== "active") return undefined;
-      const [permissionKeys, roleKeys, policyRow] = await Promise.all([
-        listPermissionKeysForUser(tx, user.id),
-        listRoleKeysForUser(tx, user.id),
-        getPasswordPolicy(tx),
-      ]);
+      const [permissionKeys, roleKeys, grantRows, policyRow] =
+        await Promise.all([
+          listPermissionKeysForUser(tx, user.id),
+          listRoleKeysForUser(tx, user.id),
+          listScopedUserGrants(tx, user.id),
+          getPasswordPolicy(tx),
+        ]);
+      // Fold the flat (binding × permission) join rows into one grant
+      // per user_roles binding — the principal's scope descriptor.
+      const grants = new Map<
+        string,
+        {
+          roleKey: string;
+          keys: Set<string>;
+          scopeDepartmentId: string | null;
+          scopeLocationId: string | null;
+          scopeManagerId: string | null;
+          scopeGroupId: string | null;
+        }
+      >();
+      for (const row of grantRows) {
+        let grant = grants.get(row.userRoleId);
+        if (grant === undefined) {
+          grant = {
+            roleKey: row.roleKey,
+            keys: new Set(),
+            scopeDepartmentId: row.scopeDepartmentId,
+            scopeLocationId: row.scopeLocationId,
+            scopeManagerId: row.scopeManagerId,
+            scopeGroupId: row.scopeGroupId,
+          };
+          grants.set(row.userRoleId, grant);
+        }
+        if (row.permissionKey !== null) grant.keys.add(row.permissionKey);
+      }
       return {
         session,
         user,
         permissions: permissionKeys,
         roles: roleKeys,
+        grants: [...grants.values()],
         passwordChangeRequired: isPasswordExpired(
           user.lastPasswordChangeAt,
           toPolicyView(policyRow),

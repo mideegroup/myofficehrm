@@ -8,10 +8,14 @@ import type { Env } from "../shared/config/env.schema.js";
 import { storageProviderBinding } from "../shared/documents/storage-provider.js";
 import { StorageProviderMulterEngine } from "../shared/documents/upload-storage.engine.js";
 import { SharedModule } from "../shared/shared.module.js";
+import { CatalogController } from "./catalog/catalog.controller.js";
+import { CatalogService } from "./catalog/catalog.service.js";
 import { DocumentController } from "./documents/document.controller.js";
 import { DocumentService } from "./documents/document.service.js";
 import { EmployeeController } from "./employee/employee.controller.js";
 import { EmployeeService } from "./employee/employee.service.js";
+import { RowsetController } from "./employee/rowset.controller.js";
+import { RowsetService } from "./employee/rowset.service.js";
 import { OrgController } from "./org/org.controller.js";
 import { OrgService } from "./org/org.service.js";
 
@@ -31,6 +35,15 @@ import { OrgService } from "./org/org.service.js";
  * injected StorageProvider under a generated key (never a temp path,
  * never `originalName`), busboy's `fileSize` limit truncates at
  * `FILE_MAX_BYTES` → Nest's 413.
+ *
+ * P2-T8 adds the §6 row set (`RowsetController`/`RowsetService`):
+ * notes (the `notes` field group), contacts, dependants, skills,
+ * qualifications, and delegations — coverage lookup, never a grant.
+ * The retrofit adds `CatalogController`/`CatalogService` — the
+ * tenant-catalog pattern (`/skills`, `/qualification-types`):
+ * curatable normalized-unique vocab + is_default suggestion +
+ * merged_*_id redirect + §10 lifecycle, which the §6 rows' writes
+ * resolve through.
  */
 @Module({
   imports: [
@@ -59,7 +72,19 @@ import { OrgService } from "./org/org.service.js";
       }),
     }),
   ],
-  controllers: [OrgController, EmployeeController, DocumentController],
-  providers: [OrgService, EmployeeService, DocumentService],
+  controllers: [
+    OrgController,
+    EmployeeController,
+    DocumentController,
+    RowsetController,
+    CatalogController,
+  ],
+  providers: [
+    OrgService,
+    EmployeeService,
+    DocumentService,
+    RowsetService,
+    CatalogService,
+  ],
 })
 export class HrmModule {}

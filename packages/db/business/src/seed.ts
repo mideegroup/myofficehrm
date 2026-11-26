@@ -25,6 +25,17 @@ export const SEED_ADMIN_ROLE_KEY = "tenant-admin";
  */
 export const SEED_SYSADMIN_ROLE_KEY = "system-administrator";
 
+/**
+ * The manager role (employee-core §8.3) — the reporting-line grant:
+ * `team:read` resolves the holder's direct-report subtree (§4.4) and
+ * `org:read` opens the org structure. It holds NO field-group keys —
+ * group fields on subtree rows still require the group's own key
+ * (§8.2's intersection rule: `team:read` widens WHICH rows, never
+ * WHICH fields). The seed binds nobody to it — admins bind users via
+ * `user_roles`, optionally carrying `scope_*` bounds.
+ */
+export const SEED_MANAGER_ROLE_KEY = "manager";
+
 export interface SeedRole {
   key: string;
   name: string;
@@ -32,12 +43,15 @@ export interface SeedRole {
 }
 
 /**
- * Canonical role set — deliberately the minimum an operable tenant needs:
- * the administrator roles only. Domain roles (employee, manager,
- * payroll…) land with the modules that define their permission
- * surface; a speculative empty role would be canon nobody enforces.
- * `isSystem` marks rows the seed owns (the admin surface must not let
- * tenants delete the role their access depends on).
+ * Canonical role set — the administrator roles plus the domain roles
+ * whose permission surface has landed (`manager` lands with P2-T8 —
+ * the employee-core §8.3 matrix makes its grant executable truth).
+ * Remaining domain roles (employee, payroll…) land with the modules
+ * that define their permission surface; a speculative empty role
+ * would be canon nobody enforces. `isSystem` marks rows the seed owns
+ * (the admin surface must not let tenants delete the role their
+ * access depends on; `manager` is likewise seed-owned — the §8.3
+ * matrix is its floor and tenants extend via NEW roles).
  */
 export const SEED_ROLES: readonly SeedRole[] = [
   { key: SEED_ADMIN_ROLE_KEY, name: "Tenant Administrator", isSystem: true },
@@ -46,6 +60,7 @@ export const SEED_ROLES: readonly SeedRole[] = [
     name: "System Administrator",
     isSystem: true,
   },
+  { key: SEED_MANAGER_ROLE_KEY, name: "Manager", isSystem: true },
 ];
 
 /**
@@ -108,18 +123,56 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "documents:restore",
   "documents:purge",
   "documents:hard-delete",
+  // P2-T8 retrofit — the §6 tenant catalogs (skills, qualification_types)
+  // ride §10's per-domain `*:archive|restore|purge|hard-delete`
+  // convention plus read/write for the admin surface. Dedicated keys:
+  // cross-domain consumers (recruitment/candidates in V2) ride these,
+  // NOT employee:*. Employee-facing add-skill/add-qualification stays
+  // on `employee:write` (the §8.3 base surface) — only catalog admin
+  // actions need these keys. Existing tenants converge via `seed
+  // refresh`.
+  "skills:read",
+  "skills:write",
+  "skills:archive",
+  "skills:restore",
+  "skills:purge",
+  "skills:hard-delete",
+  "qualification-types:read",
+  "qualification-types:write",
+  "qualification-types:archive",
+  "qualification-types:restore",
+  "qualification-types:purge",
+  "qualification-types:hard-delete",
+  // Named scope collections (`03` §3 scope_group_id, employee-core
+  // §8) — dedicated keys, same six-verb §10 set; grant assignment
+  // rides the existing user-role write surface.
+  "scope-groups:read",
+  "scope-groups:write",
+  "scope-groups:archive",
+  "scope-groups:restore",
+  "scope-groups:purge",
+  "scope-groups:hard-delete",
 ];
 
 /**
- * Role → granted permission keys. Both seeded roles hold every seeded
- * key — the sysadmin's EXTRA power is §10's role gates (purged view,
- * unpurge, the hard-delete prong), which no permission key covers.
+ * Role → granted permission keys. Both administrator roles hold every
+ * seeded key — the sysadmin's EXTRA power is §10's role gates (purged
+ * view, unpurge, the hard-delete prong), which no permission key
+ * covers. `manager` holds the §8.3 manager row exactly: `team:read`
+ * subtree scoping + `org:read` — no field-group keys (a manager sees
+ * only the groups they are separately granted).
  */
+export const SEED_MANAGER_ROLE_PERMISSIONS: readonly string[] = [
+  "team:read",
+  "org:read",
+];
+
 export const SEED_ROLE_PERMISSIONS: Readonly<
   Record<string, readonly string[]>
 > = {
   [SEED_ADMIN_ROLE_KEY]: SEED_PERMISSIONS,
   [SEED_SYSADMIN_ROLE_KEY]: SEED_PERMISSIONS,
+  [SEED_MANAGER_ROLE_KEY]: SEED_MANAGER_ROLE_PERMISSIONS,
 };
 
 /**
@@ -149,6 +202,26 @@ export const SEED_PASSWORD_POLICY = {
  */
 export const SEED_PLACEHOLDER_PASSWORD_HASH =
   "$argon2id$v=19$m=65536,t=3,p=4$b+J4iARNfe3P59DuRMNlfw$JIZwfwBSHQj45pwWGAgHgDEaZoCvSY99gCohG49c8xk";
+
+/**
+ * The qualification-type catalog's starter vocabulary (employee-core §6,
+ * catalog pattern) — written at tenant provisioning by the `seed` step.
+ * All rows are `is_default=true` (picker-suggested) and `created_by=NULL`
+ * (system write — the `createdBy: null` convention the demo fixtures
+ * share). `skills` deliberately starts EMPTY: first-entered skill rows
+ * are non-default until an admin promotes them — there is no canon
+ * skill vocabulary.
+ */
+export const SEED_QUALIFICATION_TYPES: readonly string[] = [
+  "BSc",
+  "MSc",
+  "PhD",
+  "MBA",
+  "Professional Qualification",
+  "Higher Diploma",
+  "Diploma",
+  "Certificate",
+];
 
 // ── Demo org data (P2-T5, spec 08 §9) ────────────────────────────────
 //

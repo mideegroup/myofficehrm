@@ -210,6 +210,7 @@ export const userRoles = business.table(
     scopeDepartmentId: uuid("scope_department_id"),
     scopeLocationId: uuid("scope_location_id"),
     scopeManagerId: uuid("scope_manager_id"),
+    scopeGroupId: uuid("scope_group_id"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -224,6 +225,7 @@ export const userRoles = business.table(
         t.scopeDepartmentId,
         t.scopeLocationId,
         t.scopeManagerId,
+        t.scopeGroupId,
       )
       .nullsNotDistinct(),
     foreignKey({
@@ -234,7 +236,117 @@ export const userRoles = business.table(
       columns: [t.tenantId, t.roleId],
       foreignColumns: [roles.tenantId, roles.id],
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.scopeGroupId],
+      foreignColumns: [scopeGroups.tenantId, scopeGroups.id],
+    }).onDelete("restrict"),
     index("user_roles_tenant_user_idx").on(t.tenantId, t.userId),
+    index("user_roles_tenant_scope_group_idx").on(t.tenantId, t.scopeGroupId),
+  ],
+);
+
+// ── Scope groups (employee-core §8 — the named, reusable scope
+//    collection): a `user_roles` binding may carry `scope_group_id`
+//    instead of repeating single-valued `scope_department_id`/
+//    `scope_location_id` bounds — 20 offices via ONE grant row.
+//    Membership resolves LIVE at scope-resolution (the
+//    `ScopeResolver` expands group → member bounds → employee sets);
+//    adding a member widens every bound grant with zero user_roles
+//    writes. Catalog-pattern shape: `name` + GENERATED
+//    `name_normalized` (live-only partial unique — a search key, not
+//    a §10 code) + the §10 reference profile.
+
+/** The named scope collection — `scope_group_id` bindings expand to
+ *  the union of its member bounds' employee sets. */
+export const scopeGroups = business.table(
+  "scope_groups",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    name: text("name").notNull(),
+    nameNormalized: text("name_normalized").generatedAlwaysAs(
+      (): SQL =>
+        sql`lower(btrim(regexp_replace(regexp_replace(${scopeGroups.name}, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))`,
+    ),
+    description: text("description"),
+    active: boolean("active").notNull().default(true),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    uniqueIndex("scope_groups_tenant_id_name_normalized_live_key")
+      .on(t.tenantId, t.nameNormalized)
+      .where(isNull(t.deletedAt)),
+    check(
+      "scope_groups_name_check",
+      sql`${t.name} = btrim(${t.name}) and char_length(${t.name}) between 1 and 100`,
+    ),
+  ],
+);
+
+/** One bound per member row — `department_id` XOR `location_id`
+ *  (CHECK-enforced), every bound a plain composite RESTRICT FK: a
+ *  referenced org node can't leave a group bound dangling (the
+ *  member row must be removed first), and the group can't delete
+ *  under members. Member = NODE-ONLY (a dept member bounds the
+ *  dept's direct membership — subtree groups are a recorded
+ *  deferral, not a flag today). */
+export const scopeGroupMembers = business.table(
+  "scope_group_members",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    scopeGroupId: uuid("scope_group_id").notNull(),
+    departmentId: uuid("department_id"),
+    locationId: uuid("location_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    uniqueIndex("scope_group_members_group_department_key")
+      .on(t.tenantId, t.scopeGroupId, t.departmentId)
+      .where(isNotNull(t.departmentId)),
+    uniqueIndex("scope_group_members_group_location_key")
+      .on(t.tenantId, t.scopeGroupId, t.locationId)
+      .where(isNotNull(t.locationId)),
+    index("scope_group_members_tenant_group_idx").on(
+      t.tenantId,
+      t.scopeGroupId,
+    ),
+    index("scope_group_members_tenant_department_idx").on(
+      t.tenantId,
+      t.departmentId,
+    ),
+    index("scope_group_members_tenant_location_idx").on(
+      t.tenantId,
+      t.locationId,
+    ),
+    check(
+      "scope_group_members_one_bound_check",
+      sql`(${t.departmentId} is null) <> (${t.locationId} is null)`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.scopeGroupId],
+      foreignColumns: [scopeGroups.tenantId, scopeGroups.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.departmentId],
+      foreignColumns: [departments.tenantId, departments.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.locationId],
+      foreignColumns: [locations.tenantId, locations.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1167,5 +1279,373 @@ export const employeeDocuments = business.table(
       t.tenantId,
       t.employeeId,
     ),
+  ],
+);
+
+// ── employee-core §6 — the employee-owned row set (P2-T8) ────────────
+//
+// Employee-parented children that are valueless without their parent:
+// CASCADE on employee delete, NO separate §10 visibility columns (they
+// die with the parent — the `addresses` precedent). None of these sit
+// inside a `03` §9 field group except `employee_notes` (`notes` — the
+// body IS the restricted field); the rest ride base
+// `employee:read`/`employee:write`.
+
+/** §6 EmployeeNote — `notes` field-group restricted by default; the
+ *  content is the restricted field. `author_id` is a value ref → users
+ *  (the actor that recorded the note — like `actorId` elsewhere, no
+ *  composite FK: a user's lifecycle never blocks note retention). */
+export const employeeNotes = business.table(
+  "employee_notes",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    authorId: uuid("author_id").notNull(),
+    body: text("body").notNull(),
+    pinned: boolean("pinned").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("employee_notes_tenant_employee_idx").on(t.tenantId, t.employeeId),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** §6 EmergencyContact — at most one primary contact per employee,
+ *  enforced by a partial unique index (§6 prefers the index over a
+ *  tx-enforced swap). */
+export const emergencyContacts = business.table(
+  "emergency_contacts",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    name: text("name").notNull(),
+    relationship: text("relationship").notNull(),
+    phone: text("phone").notNull(),
+    altPhone: text("alt_phone"),
+    email: text("email"),
+    isPrimary: boolean("is_primary").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("emergency_contacts_tenant_employee_idx").on(
+      t.tenantId,
+      t.employeeId,
+    ),
+    uniqueIndex("emergency_contacts_one_primary_key")
+      .on(t.tenantId, t.employeeId)
+      .where(sql`${t.isPrimary}`),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** §6 EmployeeDependent — validity window (`coversFrom`/`coversTo`);
+ *  `dateOfBirth` is identity-class PII but the ROW rides base
+ *  `employee:read` (§6's ruling — dependants were considered for
+ *  `identity` and left ungrouped). */
+export const employeeDependants = business.table(
+  "employee_dependants",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    name: text("name").notNull(),
+    relationship: text("relationship").notNull(),
+    dateOfBirth: date("date_of_birth").notNull(),
+    coversFrom: date("covers_from"),
+    coversTo: date("covers_to"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("employee_dependants_tenant_employee_idx").on(
+      t.tenantId,
+      t.employeeId,
+    ),
+    check(
+      "employee_dependants_covers_window",
+      sql`${t.coversTo} is null or ${t.coversFrom} is null or ${t.coversTo} >= ${t.coversFrom}`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+// ── §6 catalogs (the tenant-catalog pattern — migrations 0048/0049) ──
+//
+// A curatable catalog per domain — TWO concrete tables, never one
+// polymorphic catalog. Shared shape:
+//   • `name` — display, user-supplied, ≤100 chars trimmed (CHECK).
+//   • `name_normalized` — GENERATED: punctuation → space, whitespace
+//     collapse, trim, lower. A SEARCH KEY, not a §10 business code:
+//     the partial unique binds LIVE rows only (`WHERE deleted_at IS
+//     NULL`), so archiving releases the namespace — no forever-
+//     reservation.
+//   • `is_default` — picker-suggestion visibility ONLY. There is no
+//     approval workflow: every live row is usable the instant it
+//     exists; profile display never filters on it.
+//   • `merged_*_id` — self-FK redirect tombstone. Merge sets it on the
+//     archived source; reuse-on-write follows it ONE hop (merge-into-
+//     archived is forbidden — no chain chasing).
+//   • the §10 reference profile (`active`, `deleted_at`, `purged_at`,
+//     `created_by`) — catalogs archive under the reference gate
+//     (inbound `employee_*` references force merge-first).
+
+/** §6 Skill catalog — the curatable vocabulary employee_skills rows
+ *  point at. `category` is advisory free text (nullable, no vocab
+ *  table — the curation need lives on `name`). */
+export const skills = business.table(
+  "skills",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    name: text("name").notNull(),
+    nameNormalized: text("name_normalized").generatedAlwaysAs(
+      (): SQL =>
+        sql`lower(btrim(regexp_replace(regexp_replace(${skills.name}, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))`,
+    ),
+    category: text("category"),
+    isDefault: boolean("is_default").notNull().default(false),
+    mergedSkillId: uuid("merged_skill_id"),
+    active: boolean("active").notNull().default(true),
+    createdBy: uuid("created_by"), // value ref → users; null = system/seed
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    uniqueIndex("skills_tenant_id_name_normalized_live_key")
+      .on(t.tenantId, t.nameNormalized)
+      .where(isNull(t.deletedAt)),
+    check(
+      "skills_name_check",
+      sql`${t.name} = btrim(${t.name}) and char_length(${t.name}) between 1 and 100`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.mergedSkillId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** §6 Qualification-type catalog — same catalog shape as `skills`,
+ *  minus `category`. Provisioned with the canon starter vocabulary
+ *  (SEED_QUALIFICATION_TYPES — all is_default, created_by=system). */
+export const qualificationTypes = business.table(
+  "qualification_types",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    name: text("name").notNull(),
+    nameNormalized: text("name_normalized").generatedAlwaysAs(
+      (): SQL =>
+        sql`lower(btrim(regexp_replace(regexp_replace(${qualificationTypes.name}, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))`,
+    ),
+    isDefault: boolean("is_default").notNull().default(false),
+    mergedTypeId: uuid("merged_type_id"),
+    active: boolean("active").notNull().default(true),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    uniqueIndex("qualification_types_tenant_id_name_normalized_live_key")
+      .on(t.tenantId, t.nameNormalized)
+      .where(isNull(t.deletedAt)),
+    check(
+      "qualification_types_name_check",
+      sql`${t.name} = btrim(${t.name}) and char_length(${t.name}) between 1 and 100`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.mergedTypeId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** §6 Skill — skill_id (RESTRICT FK → the catalog: a referenced catalog
+ *  row archives only after merge repoints it) + level + years of
+ *  experience. UNIQUE (tenant, employee, skill): one row per employee
+ *  per skill — merge dedupe is well-defined. Reads join `skills` for
+ *  the display name. */
+export const employeeSkills = business.table(
+  "employee_skills",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    skillId: uuid("skill_id").notNull(),
+    level: text("level").notNull(),
+    yearsOfExperience: numeric("years_of_experience"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("employee_skills_tenant_employee_skill_key").on(
+      t.tenantId,
+      t.employeeId,
+      t.skillId,
+    ),
+    index("employee_skills_tenant_employee_idx").on(t.tenantId, t.employeeId),
+    index("employee_skills_tenant_skill_idx").on(t.tenantId, t.skillId),
+    check(
+      "employee_skills_level",
+      sql`${t.level} in ('beginner', 'intermediate', 'advanced', 'expert')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.skillId],
+      foreignColumns: [skills.tenantId, skills.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** §6 Qualification — qualification_type_id (the CLASS: "BSc",
+ *  RESTRICT FK → qualification_types) + title (the SPECIFIC
+ *  attainment: "Computer Science" — free text; the type/title split is
+ *  deliberate) + institution (+ field, completed/expiry dates,
+ *  optional §5 FileObject attachment). NO dedupe unique — an employee
+ *  legitimately holds two BScs, so merge repointing here is
+ *  collision-free by design. The attachment FK is RESTRICT — the file
+ *  anchors its qualification row. */
+export const employeeQualifications = business.table(
+  "employee_qualifications",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    qualificationTypeId: uuid("qualification_type_id").notNull(),
+    title: text("title").notNull(),
+    institution: text("institution"),
+    field: text("field"),
+    completedAt: date("completed_at"),
+    expiryDate: date("expiry_date"),
+    attachmentFileObjectId: uuid("attachment_file_object_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("employee_qualifications_tenant_employee_idx").on(
+      t.tenantId,
+      t.employeeId,
+    ),
+    index("employee_qualifications_tenant_type_idx").on(
+      t.tenantId,
+      t.qualificationTypeId,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.qualificationTypeId],
+      foreignColumns: [qualificationTypes.tenantId, qualificationTypes.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.attachmentFileObjectId],
+      foreignColumns: [fileObjects.tenantId, fileObjects.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** §6 Delegation — acting-approver COVERAGE, never a grant: the
+ *  delegate acts-as the delegator within `scope` + `[fromDate, toDate]`
+ *  (both dates inclusive). `actor_id` records who filed the row
+ *  (delegator self-service or an admin) — the delegate's own actor
+ *  identity is still recorded on every audited action they take;
+ *  nothing here ever touches `user_roles`/`role_permissions`.
+ *  `revoked_at` marks explicit revocation; coverage resolution reads
+ *  `revoked_at IS NULL AND today ∈ [from_date, to_date]`. Overlap is
+ *  app-enforced under a per-(delegator,scope) advisory lock (`03` §9 —
+ *  no clean exclusion constraint without an extension). */
+export const delegations = business.table(
+  "delegations",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    delegatorId: uuid("delegator_id").notNull(),
+    delegateId: uuid("delegate_id").notNull(),
+    scope: text("scope").notNull(),
+    fromDate: date("from_date").notNull(),
+    toDate: date("to_date").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("delegations_tenant_delegator_idx").on(t.tenantId, t.delegatorId),
+    index("delegations_tenant_delegate_idx").on(t.tenantId, t.delegateId),
+    check(
+      "delegations_scope",
+      sql`${t.scope} in ('leaveApprovals', 'attendanceApprovals', 'all')`,
+    ),
+    check("delegations_window", sql`${t.toDate} >= ${t.fromDate}`),
+    foreignKey({
+      columns: [t.tenantId, t.delegatorId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.delegateId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
   ],
 );

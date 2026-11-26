@@ -21,6 +21,8 @@ import {
   countLegalEntityChildren,
   countPositionsByDepartment,
   countPositionsByGrade,
+  countScopeGroupMembersByDepartment,
+  countScopeGroupMembersByLocation,
   countUserRolesScopedToDepartment,
   countUserRolesScopedToLocation,
   findCostCenterByCode,
@@ -211,6 +213,13 @@ export class OrgRepository {
     return countUserRolesScopedToDepartment(tx, departmentId);
   }
 
+  /** Scope-group member bounds on this org node — `03` §3's named
+   *  collections count against the references gate identically to
+   *  `user_roles` scope bounds. */
+  countScopeGroupMembersByDepartment(tx: BusinessTx, departmentId: string) {
+    return countScopeGroupMembersByDepartment(tx, departmentId);
+  }
+
   // ── Grades ────────────────────────────────────────────────────────
 
   findGradeById(tx: BusinessTx, id: string, forUpdate = false) {
@@ -315,6 +324,10 @@ export class OrgRepository {
   }
   countUserRolesScopedToLocation(tx: BusinessTx, locationId: string) {
     return countUserRolesScopedToLocation(tx, locationId);
+  }
+
+  countScopeGroupMembersByLocation(tx: BusinessTx, locationId: string) {
+    return countScopeGroupMembersByLocation(tx, locationId);
   }
   hardDeleteLocation(tx: BusinessTx, id: string) {
     return hardDeleteLocation(tx, id);
