@@ -644,6 +644,58 @@ export async function listPermissionKeysForUser(
   return rows.map((r) => r.key);
 }
 
+/**
+ * The user's role KEY set via user_roles → roles — carried on the
+ * principal alongside `permissions` so gates that bind a ROLE (not a
+ * resolved key) can evaluate: `03` §10's unpurge + purged-view gates
+ * are `system-administrator`-role checks, not permission checks.
+ */
+export async function listRoleKeysForUser(
+  tx: BusinessTx,
+  userId: string,
+): Promise<string[]> {
+  const rows = await tx
+    .selectDistinct({ key: roles.key })
+    .from(userRoles)
+    .innerJoin(
+      roles,
+      and(
+        eq(roles.tenantId, userRoles.tenantId),
+        eq(roles.id, userRoles.roleId),
+      ),
+    )
+    .where(eq(userRoles.userId, userId));
+  return rows.map((r) => r.key);
+}
+
+/**
+ * user_roles scope bindings — a retired dept/location must not leave a
+ * role scope pointing at it (`03` §3 scope columns are value refs).
+ * Lives with the identity queries: `user_roles` is an identity table —
+ * the org lifecycle gate consumes the count but does not own the read.
+ */
+export async function countUserRolesScopedToDepartment(
+  tx: BusinessTx,
+  departmentId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ n: count() })
+    .from(userRoles)
+    .where(eq(userRoles.scopeDepartmentId, departmentId));
+  return rows[0]?.n ?? 0;
+}
+
+export async function countUserRolesScopedToLocation(
+  tx: BusinessTx,
+  locationId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ n: count() })
+    .from(userRoles)
+    .where(eq(userRoles.scopeLocationId, locationId));
+  return rows[0]?.n ?? 0;
+}
+
 export async function findRoleByKey(
   tx: BusinessTx,
   key: string,
@@ -816,8 +868,8 @@ export async function ensureUserRole(
   tx: BusinessTx,
   tenantId: string,
   input: InsertUserRoleInput,
-): Promise<void> {
-  await tx
+): Promise<boolean> {
+  const rows = await tx
     .insert(userRoles)
     .values({
       tenantId,
@@ -842,7 +894,11 @@ export async function ensureUserRole(
         userRoles.scopeLocationId,
         userRoles.scopeManagerId,
       ],
-    });
+    })
+    .returning({ id: userRoles.id });
+  // true when the binding was actually written — callers audit NEW
+  // grants only (a privilege change must never be a silent no-op).
+  return rows.length > 0;
 }
 
 export async function insertUserRole(

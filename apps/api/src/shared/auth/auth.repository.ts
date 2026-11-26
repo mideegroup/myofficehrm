@@ -29,6 +29,7 @@ import {
   listAuthenticationEvents,
   listPasswordHistoryHashes,
   listPermissionKeysForUser,
+  listRoleKeysForUser,
   listUnusedRecoveryCodes,
   listUserTokensForUser,
   lockSessionById,
@@ -309,6 +310,7 @@ export class AuthRepository {
         session: SessionRow;
         user: UserRow;
         permissions: string[];
+        roles: string[];
         passwordChangeRequired: boolean;
       }
     | undefined
@@ -325,14 +327,16 @@ export class AuthRepository {
       }
       const user = await findUserById(tx, session.userId);
       if (user === undefined || user.status !== "active") return undefined;
-      const [permissionKeys, policyRow] = await Promise.all([
+      const [permissionKeys, roleKeys, policyRow] = await Promise.all([
         listPermissionKeysForUser(tx, user.id),
+        listRoleKeysForUser(tx, user.id),
         getPasswordPolicy(tx),
       ]);
       return {
         session,
         user,
         permissions: permissionKeys,
+        roles: roleKeys,
         passwordChangeRequired: isPasswordExpired(
           user.lastPasswordChangeAt,
           toPolicyView(policyRow),

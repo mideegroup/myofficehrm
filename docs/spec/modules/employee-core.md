@@ -2,19 +2,19 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
             conventions), 03 (§3 identity entities, §4–§5 organisation +
             people canon, §8 platform entities, §9 field groups, §10
-            conventions, §11 access rules), 05 (§4 pipeline contracts),
-            06 (§1 approvals, §2 events, §4 notifications), 07 (§2
-            authorization, §4 encryption, §5 file security, §8 privacy),
-            08 (§4 security tests, §7 DoD), 09 (§4 phase scope),
-            13 (§1 ESS surface, §5 conventions), 14 (§4 metering, §5
-            portability), adr/0007 (conditions 10–12)
-last-updated: 2026-11-25
+            conventions + record lifecycle, §11 access rules), 05 (§4
+            pipeline contracts), 06 (§1 approvals, §2 events, §4
+            notifications), 07 (§2 authorization, §4 encryption, §5 file
+            security, §8 privacy), 08 (§4 security tests, §7 DoD), 09 (§4
+            phase scope), 13 (§1 ESS surface, §5 conventions), 14 (§4
+            metering, §5 portability), adr/0007 (conditions 10–12)
+last-updated: 2026-11-26
 -->
 
 Phase-2 build spec per `09` §4. Entity shapes live in `03` §§4–5 — they are
@@ -329,13 +329,19 @@ payload carries `employeeId`, `employmentId` where applicable,
   legal).
 - `HolidayCalendar` + `Holiday` — `type` is a tenant-meaningful label
   (public/company/regional…); leave consumes these in Phase 3.
-- **Retirement over deletion — [DECIDED]:** org entities carry `active`
-  flags for a reason — an entity referenced by any Employee/Employment
-  MUST NOT be deleted; it is deactivated (`active=false`) or soft-deleted
-  per `03` §10 (soft delete exists on Department/Position/Location only —
-  other org entities deactivate). Deactivation of a still-referenced
-  entity is allowed but flagged: active employments pointing at it keep
-  working (the reference stays valid history); new writes to it reject.
+- **Retirement over deletion — [DECIDED]:** every org entity carries
+  the `03` §10 four-state lifecycle (`active`/`deletedAt`/`purgedAt` —
+  Holiday included, ruled a lifecycle entity not a cascade child).
+  An entity referenced by any Employee/Employment MUST NOT be
+  hard-deleted — the §10 gate requires zero references — so it is
+  archived (`deletedAt` + `active=false` in one transition) or
+  deactivated (`active=false`). Archive/deactivation of a
+  still-referenced entity is allowed (deactivation is flagged):
+  active employments pointing at it keep working — the reference stays
+  valid history — while new writes to it reject (`active=true`
+  reference validation). The Purged state is the operator's retention
+  staging, sysadmin-reversible to Archived only; physical removal
+  stays the retention job's, on `deletedAt`.
 
 ### 4.4 Manager chain & cycle prevention — [DECIDED]
 

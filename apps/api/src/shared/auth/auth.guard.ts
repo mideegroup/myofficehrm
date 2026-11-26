@@ -110,6 +110,7 @@ export class AuthGuard implements CanActivate {
         passwordChangeRequired: loaded.passwordChangeRequired,
       },
       permissions: granted,
+      roles: new Set(loaded.roles),
     };
     request.authPrincipal = principal;
     return true;

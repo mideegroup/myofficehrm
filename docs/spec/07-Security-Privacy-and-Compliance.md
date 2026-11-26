@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 00 (non-negotiables, F6–F8, D7), 03 (§9 field groups, entities)
-last-updated: 2026-11-23
+last-updated: 2026-11-26
 -->
 
 HR systems hold the most sensitive data a company owns — salaries, bank
@@ -130,7 +130,10 @@ restricted fields.
 
 - **Retention vs legal hold**: a policy engine mediates "delete vs keep" —
   GDPR deletion requests meet payroll statutory retention; legal hold
-  freezes deletion. Spec before first DSR, not after.
+  freezes deletion. Spec before first DSR, not after. On lifecycle
+  entities (`03` §10) retention sweeps on `deletedAt`; `purgedAt` is a
+  UI-state marker for the operator's Purged view, not the retention
+  clock — the policy engine's sweep target is unchanged.
 - Per-tenant deletion/export is scoped row operations + crypto-shred by
   design (F6, `adr/0007` — recorded capability regression vs
   drop-database).
