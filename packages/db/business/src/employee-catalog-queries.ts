@@ -1,4 +1,4 @@
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import {
@@ -254,7 +254,10 @@ export async function repointEmployeeSkills(
  * source without repointing them strands each pointer on an archived
  * intermediate the one-hop redirect rejects (the name then silently
  * re-creates). Runs inside the merge tx, before the tombstone lands —
- * after this the source holds zero inbound aliases.
+ * after this the source holds zero inbound aliases. The target itself
+ * is excluded: a row still carrying a stale pointer at the source
+ * (a restored tombstone restore should have cleared — belt-and-braces)
+ * must never be rewritten as an alias OF ITSELF.
  */
 export async function repointSkillAliases(
   tx: BusinessTx,
@@ -264,7 +267,7 @@ export async function repointSkillAliases(
   const rows = await tx
     .update(skills)
     .set({ mergedSkillId: toSkillId, updatedAt: new Date() })
-    .where(eq(skills.mergedSkillId, fromSkillId))
+    .where(and(eq(skills.mergedSkillId, fromSkillId), ne(skills.id, toSkillId)))
     .returning({ id: skills.id });
   return rows.length;
 }
@@ -272,7 +275,9 @@ export async function repointSkillAliases(
 /** Inbound-alias count for the lifecycle gate — merge tombstones that
  *  still redirect through this row (a merge target's aliases make it
  *  referenced: archive/hard-delete must merge-first, never strand a
- *  pointer on a dead row). */
+ *  pointer on a dead row). Tombstones only — a live row never reads
+ *  as an alias (restore clears the pointer; a stray one is corruption,
+ *  not a reference). */
 export async function countSkillAliases(
   tx: BusinessTx,
   skillId: string,
@@ -280,7 +285,7 @@ export async function countSkillAliases(
   const rows = await tx
     .select({ count: sql<number>`count(*)::int` })
     .from(skills)
-    .where(eq(skills.mergedSkillId, skillId));
+    .where(and(eq(skills.mergedSkillId, skillId), isNotNull(skills.deletedAt)));
   return rows[0]?.count ?? 0;
 }
 
@@ -446,13 +451,18 @@ export async function repointQualificationTypeAliases(
   const rows = await tx
     .update(qualificationTypes)
     .set({ mergedTypeId: toTypeId, updatedAt: new Date() })
-    .where(eq(qualificationTypes.mergedTypeId, fromTypeId))
+    .where(
+      and(
+        eq(qualificationTypes.mergedTypeId, fromTypeId),
+        ne(qualificationTypes.id, toTypeId),
+      ),
+    )
     .returning({ id: qualificationTypes.id });
   return rows.length;
 }
 
 /** Inbound-alias count — the qualification-type twin of
- *  {@link countSkillAliases}. */
+ *  {@link countSkillAliases} (tombstones only, same rule). */
 export async function countQualificationTypeAliases(
   tx: BusinessTx,
   typeId: string,
@@ -460,7 +470,12 @@ export async function countQualificationTypeAliases(
   const rows = await tx
     .select({ count: sql<number>`count(*)::int` })
     .from(qualificationTypes)
-    .where(eq(qualificationTypes.mergedTypeId, typeId));
+    .where(
+      and(
+        eq(qualificationTypes.mergedTypeId, typeId),
+        isNotNull(qualificationTypes.deletedAt),
+      ),
+    );
   return rows[0]?.count ?? 0;
 }
 

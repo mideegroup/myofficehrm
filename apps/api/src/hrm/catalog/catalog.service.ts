@@ -513,7 +513,17 @@ export class CatalogService {
       write: this.writeTranslatingReclaim(
         "Skill",
         (tx, id, patch: UpdateSkillPatch) =>
-          this.repo.updateSkill(tx, id, patch),
+          this.repo.updateSkill(tx, id, {
+            ...patch,
+            // Restore revives a tombstone as LIVE — and a live row
+            // never carries a merge pointer (`merged_*_id` IS the
+            // alias marker): leaving it would let the revived row
+            // count as its own inbound alias (blocking archive and
+            // hard-delete) and self-reference on a reverse merge.
+            // The engine sends `deletedAt: null` on restore alone —
+            // purge and unpurge never reach this branch.
+            ...(patch.deletedAt === null ? { mergedSkillId: null } : {}),
+          }),
       ),
       hardDelete: async (tx, id) => {
         await this.repo.deleteSkill(tx, id);
@@ -561,7 +571,12 @@ export class CatalogService {
       write: this.writeTranslatingReclaim(
         "QualificationType",
         (tx, id, patch: UpdateQualificationTypePatch) =>
-          this.repo.updateQualificationType(tx, id, patch),
+          this.repo.updateQualificationType(tx, id, {
+            ...patch,
+            // Same rule as skills — restore revives a live row; a live
+            // row never carries a merge pointer (see skillOps.write).
+            ...(patch.deletedAt === null ? { mergedTypeId: null } : {}),
+          }),
       ),
       hardDelete: async (tx, id) => {
         await this.repo.deleteQualificationType(tx, id);

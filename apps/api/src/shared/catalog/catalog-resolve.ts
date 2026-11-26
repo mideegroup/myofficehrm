@@ -89,15 +89,15 @@ export type CatalogResolution<Row> =
  * Resolve a typed catalog name to the row it should write —
  * reuse > redirect > create, in that order.
  *
- * Lock discipline: the row being attached is taken FOR UPDATE before
- * the caller's insert — the same lock merge and archive hold. A merge
- * committing mid-resolution archives the candidate under the lock
- * wait; the re-check then falls through to the tombstone path (the
- * now-archived row IS the archived-merged match — its pointer is the
- * post-merge truth) and attaches the redirect target under the same
- * lock. Without it, a lookup that read the live row pre-merge would
- * attach the retired id: the FK check waits on the merge but only
- * tests existence, never visibility.
+ * Lock discipline: candidates are taken FOR UPDATE in pointer order —
+ * the same order a merge takes its row locks (inbound aliases first,
+ * the source's tombstone last) — so the walk can never wait on a row
+ * whose holder waits on this one. Each locked row's `merged_*_id` is
+ * the committed post-merge truth: a candidate archived during the lock
+ * wait hands the walk its new target instead of letting the name
+ * re-create through a redirect that still resolves live. A dead end —
+ * the row hard-deleted, or archived without a merge — frees the name
+ * for the insert below.
  */
 export async function resolveCatalogRow<
   Row extends { id: string; name: string; deletedAt: Date | null },
@@ -112,22 +112,51 @@ export async function resolveCatalogRow<
     const row = await ops.insert(tx, { name: name.trim(), createdBy });
     return { kind: "created", row };
   }
+
+  // The name's entry point: a live row wins, else the archived-merged
+  // tombstone whose pointer the walk follows, else free namespace.
+  let candidateId: string | undefined;
+  let from: Row | undefined;
   const live = await ops.findLiveByNormalized(tx, normalized);
   if (live !== undefined) {
-    const locked = await ops.findById(tx, live.id, true);
-    if (locked !== undefined && locked.deletedAt === null) {
-      return { kind: "attached", row: locked };
+    candidateId = live.id;
+  } else {
+    const merged = await ops.findArchivedMergedByNormalized(tx, normalized);
+    if (merged !== undefined) {
+      from = merged;
+      candidateId = ops.mergedIdOf(merged) ?? undefined;
     }
   }
-  const merged = await ops.findArchivedMergedByNormalized(tx, normalized);
-  if (merged !== undefined) {
-    const targetId = ops.mergedIdOf(merged);
-    const target =
-      targetId === null ? undefined : await ops.findById(tx, targetId, true);
-    if (target !== undefined && target.deletedAt === null) {
-      return { kind: "redirected", row: target, from: merged };
+
+  for (let hop = 0; candidateId !== undefined && hop < 8; hop++) {
+    const locked = await ops.findById(tx, candidateId, true);
+    if (locked === undefined) {
+      // Hard-deleted mid-wait. A live candidate's disappearance frees
+      // the NAME — but a tombstone under it may still redirect live;
+      // re-resolve once before the insert. A chain target's
+      // disappearance kills the redirect that aimed here — free.
+      if (from === undefined) {
+        const merged = await ops.findArchivedMergedByNormalized(tx, normalized);
+        if (merged !== undefined) {
+          from = merged;
+          candidateId = ops.mergedIdOf(merged) ?? undefined;
+          continue;
+        }
+      }
+      break;
     }
+    if (locked.deletedAt === null) {
+      return from === undefined
+        ? { kind: "attached", row: locked }
+        : { kind: "redirected", row: locked, from };
+    }
+    const next = ops.mergedIdOf(locked);
+    if (next === null) break; // archived without merge — name freed
+    // A live candidate that archived mid-wait IS the name's tombstone.
+    from = from ?? locked;
+    candidateId = next;
   }
+
   const row = await ops.insert(tx, { name: name.trim(), createdBy });
   return { kind: "created", row };
 }

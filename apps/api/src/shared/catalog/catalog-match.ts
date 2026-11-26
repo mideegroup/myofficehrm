@@ -90,6 +90,34 @@ export function rankCatalogSuggestions(
     });
   }
 
+  // A typed name matching a live redirect is not creatable either:
+  // the write path follows the tombstone to its target (resolve), so
+  // offering "add anyway" would promise a row the insert never makes.
+  // Dead targets free the name — create is honest there.
+  const redirectExact =
+    norm === ""
+      ? undefined
+      : rows.find((r) => {
+          if (r.deletedAt === null || r.mergedIntoId === null) return false;
+          if (r.nameNormalized !== norm) return false;
+          const target = byId.get(r.mergedIntoId);
+          return target !== undefined && target.deletedAt === null;
+        });
+  // …and it is PINNED ahead of the ranked buckets: the redirect the
+  // typed name resolves to is the one match the limit slice below must
+  // never drop — without it the picker returns canCreateNew=false AND
+  // no matching option (the target may not rank among fuzzy hits).
+  if (redirectExact !== undefined && redirectExact.mergedIntoId !== null) {
+    const target = byId.get(redirectExact.mergedIntoId)!;
+    suggestions.push({
+      kind: "redirect",
+      id: redirectExact.id,
+      name: redirectExact.name,
+      isDefault: false,
+      mergedInto: { id: target.id, name: target.name },
+    });
+  }
+
   // Defaults are the picker's empty-query content — but with a query
   // typed they score-filter like fuzzy rows, or every `is_default` row
   // would crowd out the did-you-mean matches ahead of the limit slice.
@@ -124,9 +152,11 @@ export function rankCatalogSuggestions(
   }
 
   // Redirects score-filter the same way — the merge history answering
-  // "what did I used to call this" is query-shaped, not a dump.
+  // "what did I used to call this" is query-shaped, not a dump. The
+  // pinned exact redirect above is skipped here.
   for (const r of rows) {
     if (r.deletedAt === null || r.mergedIntoId === null) continue;
+    if (r.id === redirectExact?.id) continue;
     if (norm !== "" && bigramSimilarity(norm, r.nameNormalized) < threshold) {
       continue;
     }
@@ -140,20 +170,6 @@ export function rankCatalogSuggestions(
       mergedInto: { id: target.id, name: target.name },
     });
   }
-
-  // A typed name matching a live redirect is not creatable either:
-  // the write path follows the tombstone to its target (resolve),
-  // so offering "add anyway" would promise a row the insert never
-  // makes. Dead targets free the name — create is honest there.
-  const redirectExact =
-    norm === ""
-      ? undefined
-      : rows.find((r) => {
-          if (r.deletedAt === null || r.mergedIntoId === null) return false;
-          if (r.nameNormalized !== norm) return false;
-          const target = byId.get(r.mergedIntoId);
-          return target !== undefined && target.deletedAt === null;
-        });
 
   return {
     suggestions: suggestions.slice(0, limit),

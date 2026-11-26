@@ -715,10 +715,12 @@ export class DocumentService {
     return this.repo.withTx(async (tx) => {
       // Re-read under lock — nothing between the rescan and the mint
       // may relax either gate (a re-scan verdict, an archive write).
-      const fresh = await this.repo.findFileObjectById(tx, file.id, true);
-      if (fresh === undefined) throw documentNotFound("FileObject");
-      if (fresh.status === "quarantined") throw documentQuarantined();
-      if (fresh.status !== "clean") throw documentScanning();
+      // Lock order is canonical DOC → file: hardDelete tears down in
+      // that order (the RESTRICT FKs demand it), so a file-first lock
+      // here would deadlock an overlapping removal — one of the two
+      // would have to abort. The doc's locked row is also the mint's
+      // file reference: `doc.fileObjectId` at mint, not the id the
+      // unlocked pre-check read.
       const doc = await this.repo.findEmployeeDocumentById(tx, id, true);
       if (
         doc === undefined ||
@@ -741,6 +743,14 @@ export class DocumentService {
       ) {
         throw permissionDenied(["documents:download"]);
       }
+      const fresh = await this.repo.findFileObjectById(
+        tx,
+        doc.fileObjectId,
+        true,
+      );
+      if (fresh === undefined) throw documentNotFound("FileObject");
+      if (fresh.status === "quarantined") throw documentQuarantined();
+      if (fresh.status !== "clean") throw documentScanning();
       const token = await this.tokens.signFileToken(
         { sub: fresh.id, tid: tenantId },
         this.downloadTtlSeconds,

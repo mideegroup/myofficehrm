@@ -209,6 +209,26 @@ versioning follows SemVer once tagged releases begin.
   raw 23503); `updateNote` withholds `body` from callers
   lacking `notes:read` on the row (write ≠ read — a pin
   echo can't leak restricted text). `03` → v1.7.
+  Devin-Review pass 2 (2026-11-27): `resolveCatalogRow` now
+  follows the locked row's committed `merged_*_id` forward —
+  a candidate retired mid-lock-wait hands the walk its new
+  target in pointer order (the merge's own lock order:
+  aliases then source), so a write never re-creates a name
+  through a redirect that still resolves live; hard-delete
+  dead-ends free the name (tombstone re-resolve, then
+  insert); restore CLEARS `merged_*_id` — a live row never
+  carries the alias marker (a revived tombstone would count
+  as its own inbound reference and self-reference on a
+  reverse merge) — and `repoint*Aliases` excludes the
+  target row outright (belt-and-braces), with alias counts
+  restricted to tombstones; the exact live redirect is
+  pinned ahead of the ranked buckets so the suggestion cap
+  can't drop the only matching option while
+  `canCreateNew=false`; `issueDownload`'s mint tx locks
+  doc → file (hardDelete's canonical teardown order — the
+  file-first shape deadlocked an overlapping removal) and
+  mints against `doc.fileObjectId` re-read under the doc
+  lock.
 
 - **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
   — the file-security card: upload → AV-scan → signed-serve with
