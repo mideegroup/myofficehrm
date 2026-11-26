@@ -248,6 +248,42 @@ export async function repointEmployeeSkills(
   return { repointed: repointed.length, deduped };
 }
 
+/**
+ * Merge repoint — inbound catalog ALIASES → the merge target. Rows that
+ * merged INTO the source carry `merged_skill_id = from`; archiving the
+ * source without repointing them strands each pointer on an archived
+ * intermediate the one-hop redirect rejects (the name then silently
+ * re-creates). Runs inside the merge tx, before the tombstone lands —
+ * after this the source holds zero inbound aliases.
+ */
+export async function repointSkillAliases(
+  tx: BusinessTx,
+  fromSkillId: string,
+  toSkillId: string,
+): Promise<number> {
+  const rows = await tx
+    .update(skills)
+    .set({ mergedSkillId: toSkillId, updatedAt: new Date() })
+    .where(eq(skills.mergedSkillId, fromSkillId))
+    .returning({ id: skills.id });
+  return rows.length;
+}
+
+/** Inbound-alias count for the lifecycle gate — merge tombstones that
+ *  still redirect through this row (a merge target's aliases make it
+ *  referenced: archive/hard-delete must merge-first, never strand a
+ *  pointer on a dead row). */
+export async function countSkillAliases(
+  tx: BusinessTx,
+  skillId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(skills)
+    .where(eq(skills.mergedSkillId, skillId));
+  return rows[0]?.count ?? 0;
+}
+
 // ── Qualification-types catalog ─────────────────────────────────────
 
 export async function listQualificationTypes(
@@ -398,6 +434,34 @@ export async function repointEmployeeQualifications(
     .where(eq(employeeQualifications.qualificationTypeId, fromTypeId))
     .returning({ id: employeeQualifications.id });
   return rows.length;
+}
+
+/** Inbound-alias repoint — the qualification-type twin of
+ *  {@link repointSkillAliases} (same stranding defect, same fix). */
+export async function repointQualificationTypeAliases(
+  tx: BusinessTx,
+  fromTypeId: string,
+  toTypeId: string,
+): Promise<number> {
+  const rows = await tx
+    .update(qualificationTypes)
+    .set({ mergedTypeId: toTypeId, updatedAt: new Date() })
+    .where(eq(qualificationTypes.mergedTypeId, fromTypeId))
+    .returning({ id: qualificationTypes.id });
+  return rows.length;
+}
+
+/** Inbound-alias count — the qualification-type twin of
+ *  {@link countSkillAliases}. */
+export async function countQualificationTypeAliases(
+  tx: BusinessTx,
+  typeId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(qualificationTypes)
+    .where(eq(qualificationTypes.mergedTypeId, typeId));
+  return rows[0]?.count ?? 0;
 }
 
 /** Archived-merged redirect lookup — an archived row whose

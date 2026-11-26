@@ -141,10 +141,25 @@ export function rankCatalogSuggestions(
     });
   }
 
+  // A typed name matching a live redirect is not creatable either:
+  // the write path follows the tombstone to its target (resolve),
+  // so offering "add anyway" would promise a row the insert never
+  // makes. Dead targets free the name — create is honest there.
+  const redirectExact =
+    norm === ""
+      ? undefined
+      : rows.find((r) => {
+          if (r.deletedAt === null || r.mergedIntoId === null) return false;
+          if (r.nameNormalized !== norm) return false;
+          const target = byId.get(r.mergedIntoId);
+          return target !== undefined && target.deletedAt === null;
+        });
+
   return {
     suggestions: suggestions.slice(0, limit),
     // Nothing typed → nothing to offer "add anyway" for.
-    canCreateNew: norm !== "" && exact === undefined,
+    canCreateNew:
+      norm !== "" && exact === undefined && redirectExact === undefined,
   };
 }
 

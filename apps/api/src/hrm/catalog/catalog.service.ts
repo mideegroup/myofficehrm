@@ -215,8 +215,17 @@ export class CatalogService {
         // (purge implies archived); the pointer resolves one hop only.
         throw catalogMergeTargetInvalid("Skill", "archived");
       }
-      // Fixed order — repoint (with in-tx dedupe) → tombstone → archive.
+      // Fixed order — repoint (with in-tx dedupe) → repoint inbound
+      // aliases → tombstone → archive. Rows that merged INTO the source
+      // must point at the new target BEFORE the source archives: a
+      // pointer left on an archived intermediate strands — the one-hop
+      // redirect rejects it and the name silently re-creates.
       const repointed = await this.repo.repointEmployeeSkills(
+        tx,
+        from.id,
+        to.id,
+      );
+      const aliasesRepointed = await this.repo.repointSkillAliases(
         tx,
         from.id,
         to.id,
@@ -235,6 +244,7 @@ export class CatalogService {
             from: from.id,
             to: to.id,
             rows_repointed: repointed.repointed + repointed.deduped,
+            aliases_repointed: aliasesRepointed,
           },
         }),
       );
@@ -352,8 +362,16 @@ export class CatalogService {
         throw catalogMergeTargetInvalid("QualificationType", "archived");
       }
       // Collision-free repoint (no dedupe unique — two same-type quals
-      // legitimately coexist) → tombstone → archive, one tx.
+      // legitimately coexist) → inbound-alias repoint → tombstone →
+      // archive, one tx. The alias repoint is the same merge-chain rule
+      // as skills: tombstones aimed at the source must follow it to the
+      // new target or their one-hop redirect strands.
       const repointed = await this.repo.repointEmployeeQualifications(
+        tx,
+        from.id,
+        to.id,
+      );
+      const aliasesRepointed = await this.repo.repointQualificationTypeAliases(
         tx,
         from.id,
         to.id,
@@ -378,6 +396,7 @@ export class CatalogService {
               from: from.id,
               to: to.id,
               rows_repointed: repointed,
+              aliases_repointed: aliasesRepointed,
             },
           },
         ),
@@ -499,9 +518,23 @@ export class CatalogService {
       hardDelete: async (tx, id) => {
         await this.repo.deleteSkill(tx, id);
       },
+      // Inbound merge aliases are references too — an aliased merge
+      // TARGET must merge-first (the merge repoints its tombstones) or
+      // every alias strands on an archived/deleted intermediate: the
+      // one-hop redirect rejects it and the name silently re-creates.
       references: async (tx, id) => {
-        const n = await this.repo.countEmployeeSkillsBySkill(tx, id);
-        return n > 0 ? [{ entity: "employeeSkill", count: n }] : [];
+        const [employeeRefs, aliasRefs] = await Promise.all([
+          this.repo.countEmployeeSkillsBySkill(tx, id),
+          this.repo.countSkillAliases(tx, id),
+        ]);
+        return [
+          ...(employeeRefs > 0
+            ? [{ entity: "employeeSkill", count: employeeRefs }]
+            : []),
+          ...(aliasRefs > 0
+            ? [{ entity: "skillAlias", count: aliasRefs }]
+            : []),
+        ];
       },
       toDto: toSkillDto,
       errors: {
@@ -534,8 +567,18 @@ export class CatalogService {
         await this.repo.deleteQualificationType(tx, id);
       },
       references: async (tx, id) => {
-        const n = await this.repo.countEmployeeQualificationsByType(tx, id);
-        return n > 0 ? [{ entity: "employeeQualification", count: n }] : [];
+        const [employeeRefs, aliasRefs] = await Promise.all([
+          this.repo.countEmployeeQualificationsByType(tx, id),
+          this.repo.countQualificationTypeAliases(tx, id),
+        ]);
+        return [
+          ...(employeeRefs > 0
+            ? [{ entity: "employeeQualification", count: employeeRefs }]
+            : []),
+          ...(aliasRefs > 0
+            ? [{ entity: "qualificationTypeAlias", count: aliasRefs }]
+            : []),
+        ];
       },
       toDto: toQualificationTypeDto,
       errors: {

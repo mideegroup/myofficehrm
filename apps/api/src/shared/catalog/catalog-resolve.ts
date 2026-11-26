@@ -19,8 +19,10 @@ import type { CatalogRepository } from "./catalog.repository.js";
  * Archived-without-merge rows do NOT redirect — a re-typed name
  * creates a fresh live row (the live-only partial unique permits it;
  * that IS the archive-releases-namespace semantic). Concurrency is
- * safe: the insert is `ON CONFLICT … DO NOTHING` on the live partial
- * unique, so a same-name race returns the same row.
+ * safe on both ends: the resolved row is re-validated under FOR UPDATE
+ * (the lock merge/archive hold — see below), and the insert is
+ * `ON CONFLICT … DO NOTHING` on the live partial unique, so a
+ * same-name race returns the same row.
  */
 
 export interface CatalogOps<
@@ -34,7 +36,11 @@ export interface CatalogOps<
     tx: BusinessTx,
     nameNormalized: string,
   ) => Promise<Row | undefined>;
-  findById: (tx: BusinessTx, id: string) => Promise<Row | undefined>;
+  findById: (
+    tx: BusinessTx,
+    id: string,
+    forUpdate?: boolean,
+  ) => Promise<Row | undefined>;
   insert: (
     tx: BusinessTx,
     input: { name: string; createdBy: string },
@@ -48,7 +54,7 @@ export function skillCatalogOps(repo: CatalogRepository): CatalogOps<SkillRow> {
     findLiveByNormalized: (tx, n) => repo.findLiveSkillByNormalized(tx, n),
     findArchivedMergedByNormalized: (tx, n) =>
       repo.findArchivedMergedSkillByNormalized(tx, n),
-    findById: (tx, id) => repo.findSkillById(tx, id),
+    findById: (tx, id, forUpdate) => repo.findSkillById(tx, id, forUpdate),
     insert: (tx, input) =>
       repo.insertSkill(tx, { name: input.name, createdBy: input.createdBy }),
     mergedIdOf: (row) => row.mergedSkillId,
@@ -63,7 +69,8 @@ export function qualificationTypeCatalogOps(
       repo.findLiveQualificationTypeByNormalized(tx, n),
     findArchivedMergedByNormalized: (tx, n) =>
       repo.findArchivedMergedQualificationTypeByNormalized(tx, n),
-    findById: (tx, id) => repo.findQualificationTypeById(tx, id),
+    findById: (tx, id, forUpdate) =>
+      repo.findQualificationTypeById(tx, id, forUpdate),
     insert: (tx, input) =>
       repo.insertQualificationType(tx, {
         name: input.name,
@@ -81,6 +88,16 @@ export type CatalogResolution<Row> =
 /**
  * Resolve a typed catalog name to the row it should write —
  * reuse > redirect > create, in that order.
+ *
+ * Lock discipline: the row being attached is taken FOR UPDATE before
+ * the caller's insert — the same lock merge and archive hold. A merge
+ * committing mid-resolution archives the candidate under the lock
+ * wait; the re-check then falls through to the tombstone path (the
+ * now-archived row IS the archived-merged match — its pointer is the
+ * post-merge truth) and attaches the redirect target under the same
+ * lock. Without it, a lookup that read the live row pre-merge would
+ * attach the retired id: the FK check waits on the merge but only
+ * tests existence, never visibility.
  */
 export async function resolveCatalogRow<
   Row extends { id: string; name: string; deletedAt: Date | null },
@@ -96,12 +113,17 @@ export async function resolveCatalogRow<
     return { kind: "created", row };
   }
   const live = await ops.findLiveByNormalized(tx, normalized);
-  if (live !== undefined) return { kind: "attached", row: live };
+  if (live !== undefined) {
+    const locked = await ops.findById(tx, live.id, true);
+    if (locked !== undefined && locked.deletedAt === null) {
+      return { kind: "attached", row: locked };
+    }
+  }
   const merged = await ops.findArchivedMergedByNormalized(tx, normalized);
   if (merged !== undefined) {
     const targetId = ops.mergedIdOf(merged);
     const target =
-      targetId === null ? undefined : await ops.findById(tx, targetId);
+      targetId === null ? undefined : await ops.findById(tx, targetId, true);
     if (target !== undefined && target.deletedAt === null) {
       return { kind: "redirected", row: target, from: merged };
     }

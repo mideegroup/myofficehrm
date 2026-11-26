@@ -516,19 +516,19 @@ export class DocumentService {
       const scope = await this.scope.resolve(tx, actor);
       this.assertRowReadable(scope, employeeId);
       const via = this.assertDocumentsRead(scope, employeeId);
-      let result = await this.repo.listEmployeeDocuments(tx, employeeId, {
+      const result = await this.repo.listEmployeeDocuments(tx, employeeId, {
         limit: (q.limit ?? 100) + 1,
         ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
         ...(q.view === undefined ? {} : { view: q.view }),
         ...(q.documentType === undefined
           ? {}
           : { documentType: q.documentType }),
+        // §8.3 self column — `read:non-sensitive` withholds the
+        // sensitive-class rows IN THE QUERY: filtering after the
+        // limit+1 lookahead lets a withheld row consume the page
+        // budget and strand the next-page cursor.
+        ...(via === "self" ? { excludeSensitive: true } : {}),
       });
-      // §8.3 self column — `read:non-sensitive` withholds the
-      // sensitive-class rows from the caller's own record.
-      if (via === "self") {
-        result = result.filter((r) => !r.document.sensitive);
-      }
       // §8.2 — sensitive-doc reads by non-owners audit. The exposure
       // is the row set leaving; one entry carries the sensitive ids
       // (only rows the actor doesn't own count).
@@ -685,9 +685,15 @@ export class DocumentService {
     }
     // P2-T8 — `documents:download` covering the doc's row, or the §8.3
     // self column (`download:non-sensitive` — a self never issues a
-    // sensitive download). Group-miss on a readable row → 403.
+    // sensitive download). The row gate runs FIRST: a download grant
+    // never substitutes for row visibility — a caller `get` 404s
+    // must not mint a signed URL for the same document (the §8.2
+    // group-keys-never-grant-row-visibility rule applies to
+    // `documents:download` exactly as it does to `documents:read`).
+    // Group-miss on a readable row → 403.
     await this.repo.withTx(async (tx) => {
       const scope = await this.scope.resolve(tx, actor);
+      this.assertRowReadable(scope, joined.document.employeeId);
       if (
         !scopeGroupDownload(scope, joined.document.employeeId, {
           sensitive: joined.document.sensitive,
@@ -713,13 +719,27 @@ export class DocumentService {
       if (fresh === undefined) throw documentNotFound("FileObject");
       if (fresh.status === "quarantined") throw documentQuarantined();
       if (fresh.status !== "clean") throw documentScanning();
-      const doc = await this.repo.findEmployeeDocumentById(tx, id);
+      const doc = await this.repo.findEmployeeDocumentById(tx, id, true);
       if (
         doc === undefined ||
         doc.deletedAt !== null ||
         doc.purgedAt !== null
       ) {
         throw documentNotFound("EmployeeDocument");
+      }
+      // Re-authorize under the doc row lock — the pre-check authorized
+      // a row the PATCH path may have since flipped (`sensitive` —
+      // self-service issuances are `download:non-sensitive` — and row
+      // visibility itself). The mint's grant must reflect the doc's
+      // state at mint, not at the earlier read.
+      const scope = await this.scope.resolve(tx, actor);
+      this.assertRowReadable(scope, doc.employeeId);
+      if (
+        !scopeGroupDownload(scope, doc.employeeId, {
+          sensitive: doc.sensitive,
+        })
+      ) {
+        throw permissionDenied(["documents:download"]);
       }
       const token = await this.tokens.signFileToken(
         { sub: fresh.id, tid: tenantId },
@@ -821,9 +841,20 @@ export class DocumentService {
         await this.repo.deleteEmployeeDocument(tx, id);
         await this.repo.deleteFileObject(tx, doc.fileObjectId);
       },
-      // Nothing references an EmployeeDocument — inbound anchors sit
-      // on its FileObject (which the hard-delete retires itself).
-      references: async () => [],
+      // EmployeeDocument has no inbound references of its own — but
+      // qualification `attachment_file_object_id`s RESTRICT its
+      // FileObject (which hard delete retires next). Count them as
+      // references ON THE DOC: the gate must answer 409 DOCUMENT_
+      // REFERENCED, not let the file delete roll back on a raw 23503.
+      references: async (tx, id) => {
+        const doc = await this.repo.findEmployeeDocumentById(tx, id);
+        if (doc === undefined) return [];
+        const n = await this.repo.countEmployeeQualificationsByFileObject(
+          tx,
+          doc.fileObjectId,
+        );
+        return n > 0 ? [{ entity: "employeeQualification", count: n }] : [];
+      },
       toDto: (r) => docDto(r),
       errors: {
         notFound: documentNotFound,

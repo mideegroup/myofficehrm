@@ -173,6 +173,42 @@ versioning follows SemVer once tagged releases begin.
   is false on an empty query; `employee-core` §8.2 records
   that group keys never grant row visibility alone
   (`documents:read`-only 404s the parent — spec-proven).
+  Devin-Review pass (2026-11-27): migration `0051` is now
+  EXPAND-ONLY — the six-column `user_roles` unique STAYS as
+  the N−1 upsert arbiter alongside the new seven-column key
+  (ON CONFLICT infers by exact column match; the old shape
+  replayed via `compat/005-user-roles.sql`), contract step
+  deferred until old writers retire — window constraint:
+  one (user, role, dept, loc, mgr) key admits at most ONE
+  group binding; merge now repoints inbound `merged_*_id`
+  tombstones before archiving the source (chained merges no
+  longer strand aliases on an archived intermediate) and
+  aliases count as references — an aliased merge target must
+  merge-first for archive AND hard-delete (never a raw
+  23503); `resolveCatalogRow` re-validates the resolved row
+  FOR UPDATE (merge/archive lock) and redirects when it
+  archived mid-wait — employee writes can't attach a row a
+  concurrent merge retired; delegation rejects `separated`
+  parties on BOTH sides (domain status, not just
+  `deletedAt`); the seed refresh skips starter
+  qualification types whose archived-merged tombstone still
+  resolves live (a merged default name is a redirect, not
+  free namespace); `canCreateNew` is false when the typed
+  name matches a live redirect (the write path would attach
+  the target, never create); document `list` pushes the
+  self column's `excludeSensitive` into the query (a
+  withheld row can't consume the lookahead and strand the
+  cursor); `issueDownload` runs `assertRowReadable` first
+  (a `documents:download` grant never substitutes for row
+  visibility — same rule as `documents:read`) AND
+  re-authorizes under the doc row lock at mint (a
+  sensitivity flip mid-issuance can no longer sneak a
+  self-service URL through); doc hard-delete counts
+  qualification `attachment_file_object_id`s on its
+  FileObject as references (409 DOCUMENT_REFERENCED, not a
+  raw 23503); `updateNote` withholds `body` from callers
+  lacking `notes:read` on the row (write ≠ read — a pin
+  echo can't leak restricted text). `03` → v1.7.
 
 - **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
   — the file-security card: upload → AV-scan → signed-serve with

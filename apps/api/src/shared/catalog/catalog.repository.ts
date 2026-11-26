@@ -3,6 +3,8 @@ import { Inject, Injectable } from "@nestjs/common";
 import {
   countEmployeeQualificationsByType,
   countEmployeeSkillsBySkill,
+  countQualificationTypeAliases,
+  countSkillAliases,
   deleteQualificationType,
   deleteSkill,
   findArchivedMergedQualificationTypeByNormalized,
@@ -17,6 +19,8 @@ import {
   listSkills,
   repointEmployeeQualifications,
   repointEmployeeSkills,
+  repointQualificationTypeAliases,
+  repointSkillAliases,
   updateQualificationType,
   updateSkill,
   type BusinessTx,
@@ -84,6 +88,12 @@ export class CatalogRepository {
   repointEmployeeSkills(tx: BusinessTx, fromId: string, toId: string) {
     return repointEmployeeSkills(tx, fromId, toId);
   }
+  repointSkillAliases(tx: BusinessTx, fromId: string, toId: string) {
+    return repointSkillAliases(tx, fromId, toId);
+  }
+  countSkillAliases(tx: BusinessTx, skillId: string) {
+    return countSkillAliases(tx, skillId);
+  }
 
   // ── Qualification types ───────────────────────────────────────────
 
@@ -123,6 +133,16 @@ export class CatalogRepository {
   }
   repointEmployeeQualifications(tx: BusinessTx, fromId: string, toId: string) {
     return repointEmployeeQualifications(tx, fromId, toId);
+  }
+  repointQualificationTypeAliases(
+    tx: BusinessTx,
+    fromId: string,
+    toId: string,
+  ) {
+    return repointQualificationTypeAliases(tx, fromId, toId);
+  }
+  countQualificationTypeAliases(tx: BusinessTx, typeId: string) {
+    return countQualificationTypeAliases(tx, typeId);
   }
 }
 

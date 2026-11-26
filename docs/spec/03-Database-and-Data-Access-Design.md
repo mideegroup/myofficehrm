@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 1.6
+version: 1.7
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
-last-updated: 2026-11-26
+last-updated: 2026-11-27
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -296,6 +296,14 @@ UserRole:       id, tenant_id, userId, roleId,
                 --   scope_department_id, scope_location_id, scope_manager_id,
                 --   scope_group_id) is NULLS NOT DISTINCT — identical
                 --   bindings collapse.
+                -- TRANSITION (0051, expand-contract): the prior
+                --   six-column unique (no scope_group_id) is KEPT as a
+                --   second arbiter — old writers' ON CONFLICT infers
+                --   by exact column match, so dropping it mid-rollout
+                --   fails N−1 provisioning. Window constraint: one
+                --   (user, role, dept, loc, mgr) key admits at most
+                --   ONE group binding until the contract migration
+                --   drops the old unique after all old writers retire.
 
 ### ScopeGroup / ScopeGroupMember   (named scope collections — P2-T8 ext)
 ```text

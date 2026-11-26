@@ -479,6 +479,21 @@ export async function deleteEmployeeQualification(
   return rows.length > 0;
 }
 
+/** Inbound anchors on a FileObject — `attachment_file_object_id`
+ *  RESTRICTs the file's removal, so the document hard-delete gate
+ *  counts these as references (a referenced file archives, never
+ *  hard-deletes — §10). */
+export async function countEmployeeQualificationsByFileObject(
+  tx: BusinessTx,
+  fileObjectId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(employeeQualifications)
+    .where(eq(employeeQualifications.attachmentFileObjectId, fileObjectId));
+  return rows[0]?.count ?? 0;
+}
+
 // ── Delegation ──────────────────────────────────────────────────────
 
 export type DelegationScope = "leaveApprovals" | "attendanceApprovals" | "all";

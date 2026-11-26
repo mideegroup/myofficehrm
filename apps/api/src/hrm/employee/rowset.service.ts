@@ -85,7 +85,10 @@ export interface EmployeeNoteDto {
   id: string;
   employeeId: string;
   authorId: string;
-  body: string;
+  /** `null` on write responses when the caller lacks `notes:read`
+   *  covering the row — a write grant may mutate the note without
+   *  earning its text back (the read endpoint denies the same body). */
+  body: string | null;
   pinned: boolean;
   createdAt: string;
   updatedAt: string;
@@ -469,7 +472,16 @@ export class RowsetService {
           { changedFields: Object.keys(patch) },
         ),
       );
-      return { item: toNoteDto(row) };
+      // The response never leaks the body past a notes-read gate: a
+      // `notes:write`-only caller (no `notes:read` covering the row)
+      // gets the mutation echoed back with the text withheld — write
+      // ≠ read is the §8.2 field-group rule the read endpoint already
+      // enforces on the same rows.
+      const dto = toNoteDto(row);
+      if (!scopeGroupRead(scope, "notes", employeeId)) {
+        return { item: { ...dto, body: null } };
+      }
+      return { item: dto };
     });
   }
 
@@ -1179,12 +1191,22 @@ export class RowsetService {
       }
       // Coverage for a dead delegator is meaningless — the scope check
       // runs first (visibility before state disclosure, the
-      // `assertRowWritable` discipline).
+      // `assertRowWritable` discipline). §6's "active at creation"
+      // covers the domain status too: a separated employee still
+      // holds a live (unarchived) record but can't delegate — the
+      // manager-liveness precedent reads "live" as `!== separated`.
       if (delegator.deletedAt !== null) {
         throw employeeInvalidTransition(
           "Employee",
           "create delegation",
           delegator.purgedAt !== null ? "purged" : "archived",
+        );
+      }
+      if (delegator.status === "separated") {
+        throw employeeInvalidTransition(
+          "Employee",
+          "create delegation",
+          "separated",
         );
       }
       if (body.delegateId === delegatorId) {
@@ -1202,11 +1224,12 @@ export class RowsetService {
       if (delegate === undefined) throw employeeNotFound("Employee");
       // ...and never to a dead delegate — `resolveCoverage` returning
       // an archived/purged employee is an approver-resolution trap.
-      if (delegate.deletedAt !== null) {
+      // Separated delegates are the same trap with a live record.
+      if (delegate.deletedAt !== null || delegate.status === "separated") {
         throw validationFailed([
           {
             path: "delegateId",
-            message: "the delegate must be a live employee",
+            message: "the delegate must be an active employee",
           },
         ]);
       }

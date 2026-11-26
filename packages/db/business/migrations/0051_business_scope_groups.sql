@@ -100,13 +100,26 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON business.scope_group_members TO app_runt
 -- it bounds on: group archive is app-gated on zero user_roles, and the
 -- FK blocks the physical delete). The scope-unique key gains the column
 -- (NULLS NOT DISTINCT precedent — two identical bindings collapse).
+--
+-- EXPAND-ONLY (14 §3 — a breaking business-schema migration is a
+-- defect): the previous release's role-binding upsert arbiters on the
+-- SIX-column unique — PostgreSQL infers an ON CONFLICT arbiter by exact
+-- column match, so dropping it here fails the still-running N−1 code
+-- mid-rollout (tenant provisioning's ensureUserRole dies on inference,
+-- not on data). The old unique therefore STAYS as a second arbiter
+-- during the transition window: the six-column shape keeps serving old
+-- writers while the seven-column shape serves new ones. The deliberate
+-- window constraint: one (tenant, user, role, dept, loc, mgr) key
+-- admits at most ONE group binding until the CONTRACT step drops the
+-- old constraint — a follow-up migration, shipped only after every
+-- pre-0051 writer retires. compat/005-user-roles.sql replays the
+-- N−1 upsert shape as the regression gate.
 ALTER TABLE business.user_roles
   ADD COLUMN scope_group_id uuid,
   ADD CONSTRAINT user_roles_tenant_scope_group_fkey
     FOREIGN KEY (tenant_id, scope_group_id)
     REFERENCES business.scope_groups (tenant_id, id)
     ON DELETE RESTRICT,
-  DROP CONSTRAINT user_roles_tenant_id_user_id_role_id_scope_department_id_sc_key,
   ADD CONSTRAINT user_roles_tenant_id_user_id_role_id_scope_key
     UNIQUE NULLS NOT DISTINCT (
       tenant_id, user_id, role_id,
