@@ -19,6 +19,9 @@ export const EMPLOYEE_ERROR_CODES = {
   EMPLOYEE_INVALID_TRANSITION: "EMPLOYEE_INVALID_TRANSITION",
   EMPLOYEE_INVALID_EVENT: "EMPLOYEE_INVALID_EVENT",
   EMPLOYEE_PURGE_REASON_REQUIRED: "EMPLOYEE_PURGE_REASON_REQUIRED",
+  EMPLOYEE_PAST_PERIOD: "EMPLOYEE_PAST_PERIOD",
+  EMPLOYEE_MANAGER_SEPARATED: "EMPLOYEE_MANAGER_SEPARATED",
+  EMPLOYEE_ASSIGNMENT_CONFLICT: "EMPLOYEE_ASSIGNMENT_CONFLICT",
 } as const;
 
 export function employeeNotFound(entity: string): HttpException {
@@ -122,6 +125,74 @@ export function employeeInvalidEvent(detail: string): HttpException {
       code: EMPLOYEE_ERROR_CODES.EMPLOYEE_INVALID_EVENT,
       message: `lifecycle event cannot be recorded: ${detail}`,
       details: { detail },
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** Historical vs invalid: a coherent-but-ended period isn't an error —
+ *  it's a confirmation gate. The caller resubmits with
+ *  `confirmHistorical` (or records through Employment History) to land
+ *  the reconstructed past period; malformed input stays a plain 422. */
+export function employeePastPeriod(): HttpException {
+  return new HttpException(
+    {
+      code: EMPLOYEE_ERROR_CODES.EMPLOYEE_PAST_PERIOD,
+      message:
+        "the employment period has already ended — confirm to create this historical employee record (confirmHistorical: true), or record it through Employment History",
+      details: { confirm: "confirmHistorical" },
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §3.2 forward guard — an assignment write whose target can't hold it
+ *  at the effective date: no employment period covers the date, or a
+ *  separation recorded on that period lands on/before it. The UI
+ *  resolves by choosing another manager (or a coherent date). */
+export function employeeManagerSeparated(
+  detail: string,
+  details: Record<string, unknown>,
+): HttpException {
+  return new HttpException(
+    {
+      code: EMPLOYEE_ERROR_CODES.EMPLOYEE_MANAGER_SEPARATED,
+      message: `manager assignment cannot be recorded: ${detail}`,
+      details,
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §3.2 retroactive guard — the separation's date collides with
+ *  assignments naming the departing manager: current reports whose
+ *  assignment postdates it, pending assignment events that would land
+ *  a reporter under them, and scheduled employments that would
+ *  activate under them. Resolve each — per-report overrides, a
+ *  correction on the pending event, retargeting the scheduled row —
+ *  then resubmit. `details` discriminates by kind for the UI. */
+export function employeeAssignmentConflict(details: {
+  conflictingReports: { employeeId: string; assignedSince: string }[];
+  pendingAssignments: {
+    employeeId: string;
+    eventId: string;
+    effectiveDate: string;
+  }[];
+  scheduledEmployments: {
+    employeeId: string;
+    employmentId: string;
+    startDate: string;
+  }[];
+}): HttpException {
+  const total =
+    details.conflictingReports.length +
+    details.pendingAssignments.length +
+    details.scheduledEmployments.length;
+  return new HttpException(
+    {
+      code: EMPLOYEE_ERROR_CODES.EMPLOYEE_ASSIGNMENT_CONFLICT,
+      message: `separation cannot be recorded — ${total} manager assignment(s) conflict with the date; reassign or remove them first`,
+      details,
     },
     HttpStatus.UNPROCESSABLE_ENTITY,
   );

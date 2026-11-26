@@ -69,6 +69,18 @@ export type PurgeBody = z.infer<typeof purgeBody>;
 // ── Hire (POST /employees — §3.2's hire event: creates Employee +
 //    Employment + lifecycle row + outbox + audit in one tx) ──────────
 
+/** The separation intent a historical record carries — how the period
+ *  actually ended. Optional: absent fields default at the service to
+ *  `termination` / `historical-record` / the period's endDate. */
+const separationBlock = z.object({
+  type: z.enum(["resignation", "termination"]).optional(),
+  reasonCode: z.string().trim().max(64).optional(),
+  lastWorkingDate: dateField.optional(),
+  reason: z.string().trim().max(500).optional(),
+  noticePeriodDays: z.coerce.number().int().min(0).optional(),
+});
+export type SeparationBlock = z.infer<typeof separationBlock>;
+
 export const hireBody = z.object({
   // Person fields
   firstName: nameField,
@@ -102,8 +114,40 @@ export const hireBody = z.object({
   workScheduleId: nullableRef,
   holidayCalendarId: nullableRef,
   probationEndDate: nullableDate,
+  // Historical door — an already-ended first period isn't an error, it
+  // needs explicit confirmation (EMPLOYEE_PAST_PERIOD otherwise). The
+  // separation intent rides with it; the service supplies defaults.
+  confirmHistorical: z.boolean().optional(),
+  separation: separationBlock.optional(),
 });
 export type HireBody = z.infer<typeof hireBody>;
+
+// ── Employment history (POST /employees/:id/employments — §3.2's
+//    reconstruction path: an ENDED period + its hire/separation event
+//    pair + Termination row; employee status and mirrors untouched) ──
+
+export const historicalEmploymentBody = z.object({
+  employeeNumber: codeField,
+  legalEntityId: uuid,
+  startDate: dateField,
+  /** Strictly before today — a period ending today is still active. */
+  endDate: dateField,
+  jobTitle: optionalName,
+  employmentType: z.string().trim().max(64).nullable().optional(),
+  employmentBasis: z.string().trim().max(64).nullable().optional(),
+  departmentId: nullableRef,
+  positionId: nullableRef,
+  gradeId: nullableRef,
+  costCenterId: nullableRef,
+  locationId: nullableRef,
+  /** The manager THEN — existence-checked only (may be separated now,
+   *  and the historical graph runs no DAG/cycle check). */
+  managerId: nullableRef,
+  probationEndDate: nullableDate,
+  confirmationDate: nullableDate,
+  separation: separationBlock.optional(),
+});
+export type HistoricalEmploymentBody = z.infer<typeof historicalEmploymentBody>;
 
 // ── PATCH — person fields + link + the two employee-level assignment
 //    fields + identity-group fields (identity:write-gated at the

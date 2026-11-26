@@ -4,6 +4,7 @@ import {
   count,
   eq,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -474,6 +475,79 @@ export async function listAppliedLifecycleEvents(
     .orderBy(
       asc(lifecycleEvents.effectiveDate),
       asc(lifecycleEvents.createdAt),
+    );
+}
+
+/** §3.2 separation guard — pending (recorded-future) events that would
+ *  assign someone to the departing manager on/after the separation
+ *  date: transfer/promotion carry `changes.managerId.to`, a pending
+ *  rehire carries `employment.managerId`. Rows already superseded by a
+ *  `correctsEventId` correction are excluded — they will never apply. */
+export async function listPendingAssignmentsToManager(
+  tx: BusinessTx,
+  managerId: string,
+  fromDate: string,
+): Promise<LifecycleEventRow[]> {
+  return tx
+    .select()
+    .from(lifecycleEvents)
+    .where(
+      and(
+        isNull(lifecycleEvents.appliedAt),
+        gte(lifecycleEvents.effectiveDate, fromDate),
+        inArray(lifecycleEvents.type, ["transfer", "promotion", "rehire"]),
+        or(
+          sql`${lifecycleEvents.payload} -> 'changes' -> 'managerId' ->> 'to' = ${managerId}`,
+          sql`${lifecycleEvents.payload} -> 'employment' ->> 'managerId' = ${managerId}`,
+        ),
+        sql`NOT EXISTS (
+          SELECT 1 FROM business.lifecycle_events le
+          WHERE le.tenant_id = ${lifecycleEvents.tenantId}
+            AND le.payload ->> 'correctsEventId' = ${lifecycleEvents.id}::text
+        )`,
+      ),
+    )
+    .orderBy(asc(lifecycleEvents.effectiveDate));
+}
+
+/** §3.2 separation guard — scheduled (status='future') employments that
+ *  would activate under the departing manager on/after the separation
+ *  date. The row already carries `managerId`; activation writes no
+ *  event. */
+export async function listScheduledEmploymentsManagedBy(
+  tx: BusinessTx,
+  managerId: string,
+  fromDate: string,
+): Promise<EmploymentRow[]> {
+  return tx
+    .select()
+    .from(employments)
+    .where(
+      and(
+        eq(employments.managerId, managerId),
+        eq(employments.status, "future"),
+        gte(employments.startDate, fromDate),
+      ),
+    )
+    .orderBy(asc(employments.startDate));
+}
+
+/** Pending events bound to one employment row — the retarget check
+ *  behind the scheduled-employment conflict: a pending manager change
+ *  on the row means the recorded assignment is already being
+ *  corrected, so it isn't a live conflict. */
+export async function listPendingEventsForEmployment(
+  tx: BusinessTx,
+  employmentId: string,
+): Promise<LifecycleEventRow[]> {
+  return tx
+    .select()
+    .from(lifecycleEvents)
+    .where(
+      and(
+        isNull(lifecycleEvents.appliedAt),
+        sql`${lifecycleEvents.payload} ->> 'employmentId' = ${employmentId}`,
+      ),
     );
 }
 

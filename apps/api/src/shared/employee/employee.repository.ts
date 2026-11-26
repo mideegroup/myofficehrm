@@ -31,6 +31,9 @@ import {
   listEmployees,
   listEmploymentsByEmployee,
   listLifecycleEventsByEmployee,
+  listPendingAssignmentsToManager,
+  listPendingEventsForEmployment,
+  listScheduledEmploymentsManagedBy,
   purgeEmployeeData,
   updateEmployee,
   updateEmployment,
@@ -133,6 +136,13 @@ export class EmployeeRepository {
   listEmploymentsByEmployee(tx: BusinessTx, employeeId: string) {
     return listEmploymentsByEmployee(tx, employeeId);
   }
+  listScheduledEmploymentsManagedBy(
+    tx: BusinessTx,
+    managerId: string,
+    fromDate: string,
+  ) {
+    return listScheduledEmploymentsManagedBy(tx, managerId, fromDate);
+  }
   findEmploymentByEmployeeNumber(tx: BusinessTx, employeeNumber: string) {
     return findEmploymentByEmployeeNumber(tx, employeeNumber);
   }
@@ -153,6 +163,16 @@ export class EmployeeRepository {
   }
   listAppliedLifecycleEvents(tx: BusinessTx, employeeId: string) {
     return listAppliedLifecycleEvents(tx, employeeId);
+  }
+  listPendingAssignmentsToManager(
+    tx: BusinessTx,
+    managerId: string,
+    fromDate: string,
+  ) {
+    return listPendingAssignmentsToManager(tx, managerId, fromDate);
+  }
+  listPendingEventsForEmployment(tx: BusinessTx, employmentId: string) {
+    return listPendingEventsForEmployment(tx, employmentId);
   }
   lifecycleEventExists(
     tx: BusinessTx,

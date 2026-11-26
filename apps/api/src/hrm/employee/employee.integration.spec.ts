@@ -1917,7 +1917,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
     },
   );
   envIt(
-    "hire rejects an already-ended employment period (separated-without-an-event is fabricated state)",
+    "an unconfirmed ended hire returns the EMPLOYEE_PAST_PERIOD gate — historical is data, not an error (full flow in the history describe)",
     { timeout: TEST_TIMEOUT },
     async () => {
       const a = actor(tenantA);
@@ -1938,7 +1938,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
           ),
         ),
         422,
-        EMPLOYEE_ERROR_CODES.EMPLOYEE_INVALID_EVENT,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_PAST_PERIOD,
       );
     },
   );
@@ -2079,7 +2079,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
   );
 
   envIt(
-    "a separation backdated before a report's hire clamps the reassignment to the employment start (causedBy keeps the true date)",
+    "a separation backdated before a report's hire rejects EMPLOYEE_ASSIGNMENT_CONFLICT — an explicit override resolves it (clamped, causedBy keeps the true date)",
     { timeout: TEST_TIMEOUT },
     async () => {
       const a = actor(tenantA);
@@ -2092,8 +2092,28 @@ describe("review regressions — backdating + intervals + pending payloads", () 
         startDate: "2024-09-01",
       });
       // The manager's separation is backdated to BEFORE the report's
-      // Sep-1 employment began — a corrective transfer "before the
-      // employment existed" is incoherent on the report's timeline.
+      // Sep-1 employment began — the separation can't decide whether
+      // the date or the assignment is wrong, so it rejects instead of
+      // silently re-dating the corrective transfer.
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.recordEvent(
+            mgr.id,
+            {
+              type: "resignation",
+              effectiveDate: "2024-08-15",
+              lastWorkingDate: "2024-08-15",
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_ASSIGNMENT_CONFLICT,
+      );
+      // An explicit override is the caller resolving the ambiguity —
+      // the corrective event still clamps to when the assignment
+      // could first have existed.
       await run(tenantA, () =>
         employees.recordEvent(
           mgr.id,
@@ -2101,6 +2121,9 @@ describe("review regressions — backdating + intervals + pending payloads", () 
             type: "resignation",
             effectiveDate: "2024-08-15",
             lastWorkingDate: "2024-08-15",
+            reportReassignments: [
+              { employeeId: report.id, toManagerId: grandManager.id },
+            ],
           },
           a,
           META,
@@ -2182,7 +2205,7 @@ describe("review regressions — backdating + intervals + pending payloads", () 
   );
 
   envIt(
-    "a separation predating the report's assignment clamps to when the report took that manager — not the employment start",
+    "a separation predating the report's assignment rejects EMPLOYEE_ASSIGNMENT_CONFLICT with the conflicting report — the override clamps to the assignment's start",
     { timeout: TEST_TIMEOUT },
     async () => {
       const a = actor(tenantA);
@@ -2212,8 +2235,41 @@ describe("review regressions — backdating + intervals + pending payloads", () 
         ),
       );
       // Ravi's separation backdates to BEFORE the Sep-15 transfer —
-      // the corrective transfer can't claim it removed an assignment
-      // that hadn't begun; it clamps to the assignment's start.
+      // incoherent without explicit resolution: the error names the
+      // conflicting report + when the assignment began.
+      const err = await run(tenantA, () =>
+        employees
+          .recordEvent(
+            ravi.id,
+            {
+              type: "resignation",
+              effectiveDate: "2024-08-15",
+              lastWorkingDate: "2024-08-15",
+            },
+            a,
+            META,
+          )
+          .catch((e: unknown) => e),
+      );
+      expect(err).toBeInstanceOf(HttpException);
+      expect(errorCode(err)).toBe(
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_ASSIGNMENT_CONFLICT,
+      );
+      const details = (
+        (err as HttpException).getResponse() as {
+          details: {
+            conflictingReports: {
+              employeeId: string;
+              assignedSince: string;
+            }[];
+          };
+        }
+      ).details;
+      expect(details.conflictingReports).toEqual([
+        { employeeId: report.id, assignedSince: "2024-09-15" },
+      ]);
+      // The override resolves it — the corrective transfer clamps to
+      // the assignment's start, and `causedBy` keeps the true date.
       await run(tenantA, () =>
         employees.recordEvent(
           ravi.id,
@@ -2221,6 +2277,9 @@ describe("review regressions — backdating + intervals + pending payloads", () 
             type: "resignation",
             effectiveDate: "2024-08-15",
             lastWorkingDate: "2024-08-15",
+            reportReassignments: [
+              { employeeId: report.id, toManagerId: grandManager.id },
+            ],
           },
           a,
           META,
@@ -2377,6 +2436,333 @@ describe("review regressions — backdating + intervals + pending payloads", () 
       );
     },
   );
+
+  envIt(
+    "forward guard — an assignment dated on/after the manager's pending separation rejects EMPLOYEE_MANAGER_SEPARATED; one before it records",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA);
+      const { item: mgr } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      const { item: report } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      // The manager's resignation records PENDING (future-dated).
+      await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "resignation",
+            effectiveDate: "2030-02-15",
+            lastWorkingDate: "2030-02-14",
+          },
+          a,
+          META,
+        ),
+      );
+      // An assignment that would OUTLIVE the recorded separation is
+      // incoherent at its date — reject, don't schedule the conflict.
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.recordEvent(
+            report.id,
+            {
+              type: "transfer",
+              effectiveDate: "2030-03-01",
+              managerId: mgr.id,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_MANAGER_SEPARATED,
+      );
+      // But reporting to them until the separation lands is
+      // legitimate — the date before Feb-15 records (pending).
+      const ok = await run(tenantA, () =>
+        employees.recordEvent(
+          report.id,
+          {
+            type: "transfer",
+            effectiveDate: "2030-02-01",
+            managerId: mgr.id,
+          },
+          a,
+          META,
+        ),
+      );
+      expect(ok.item.appliedAt).toBeNull();
+    },
+  );
+
+  envIt(
+    "forward guard — an assignment dated where the manager has no covering employment rejects (gap / before hire)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA, {
+        startDate: "2023-06-01",
+      });
+      const { item: report } = await hire(tenantA, {
+        managerId: grandManager.id,
+        startDate: "2024-01-01",
+      });
+      const { item: mgr } = await hire(tenantA, { startDate: "2024-03-01" });
+      // The report's Jan-15 period binds fine — but the manager
+      // wasn't employed until Mar-1; nobody can hold the assignment
+      // then.
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.recordEvent(
+            report.id,
+            {
+              type: "transfer",
+              effectiveDate: "2024-01-15",
+              managerId: mgr.id,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_MANAGER_SEPARATED,
+      );
+    },
+  );
+
+  envIt(
+    "forward guard — a rehired manager's prior-period separation does not block a current-period assignment",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: mgr } = await hire(tenantA, { startDate: "2024-01-01" });
+      const { item: report } = await hire(tenantA, {
+        startDate: "2024-01-01",
+      });
+      await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-06-30",
+            lastWorkingDate: "2024-06-28",
+          },
+          a,
+          META,
+        ),
+      );
+      const employments = await run(tenantA, () =>
+        employees.listEmployments(mgr.id),
+      );
+      await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "rehire",
+            effectiveDate: "2024-09-01",
+            employeeNumber: num("EMP"),
+            legalEntityId: employments.items[0]!.legalEntityId,
+            startDate: "2024-09-01",
+          },
+          a,
+          META,
+        ),
+      );
+      // The Jun-30 separation belongs to the ENDED period — an
+      // Oct-1 assignment inside the CURRENT period is unaffected.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          report.id,
+          {
+            type: "transfer",
+            effectiveDate: "2024-10-01",
+            managerId: mgr.id,
+          },
+          a,
+          META,
+        ),
+      );
+      expect(
+        (await run(tenantA, () => employees.get(report.id, a, META))).managerId,
+      ).toBe(mgr.id);
+    },
+  );
+
+  envIt(
+    "future guard — a pending assignment landing after the separation date blocks it until corrected",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA);
+      const { item: mgr } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      const { item: report } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      // A FUTURE transfer to the manager is recorded while they are
+      // still active.
+      const pendingTransfer = await run(tenantA, () =>
+        employees.recordEvent(
+          report.id,
+          {
+            type: "transfer",
+            effectiveDate: "2030-03-01",
+            managerId: mgr.id,
+          },
+          a,
+          META,
+        ),
+      );
+      // The separation predates the pending assignment — recording it
+      // would strand the future intent on a departed manager. The
+      // error names the pending event.
+      const err = await run(tenantA, () =>
+        employees
+          .recordEvent(
+            mgr.id,
+            {
+              type: "resignation",
+              effectiveDate: "2030-02-15",
+              lastWorkingDate: "2030-02-14",
+            },
+            a,
+            META,
+          )
+          .catch((e: unknown) => e),
+      );
+      expect(err).toBeInstanceOf(HttpException);
+      expect(errorCode(err)).toBe(
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_ASSIGNMENT_CONFLICT,
+      );
+      const details = (
+        (err as HttpException).getResponse() as {
+          details: {
+            pendingAssignments: {
+              employeeId: string;
+              eventId: string;
+              effectiveDate: string;
+            }[];
+          };
+        }
+      ).details;
+      expect(details.pendingAssignments).toEqual([
+        {
+          employeeId: report.id,
+          eventId: pendingTransfer.item.id,
+          effectiveDate: "2030-03-01",
+        },
+      ]);
+      // Resolving the pending intent — a correction retargets it —
+      // lets the separation record (as pending itself).
+      await run(tenantA, () =>
+        employees.recordEvent(
+          report.id,
+          {
+            type: "transfer",
+            effectiveDate: "2030-03-01",
+            managerId: grandManager.id,
+            correctsEventId: pendingTransfer.item.id,
+          },
+          a,
+          META,
+        ),
+      );
+      const separation = await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "resignation",
+            effectiveDate: "2030-02-15",
+            lastWorkingDate: "2030-02-14",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(separation.item.appliedAt).toBeNull();
+    },
+  );
+
+  envIt(
+    "future guard — a scheduled employment under the departing manager blocks the separation until retargeted",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA);
+      const { item: mgr } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      // A future-dated hire already wrote managerId into its
+      // scheduled employment row — it activates under the manager.
+      const { item: report } = await hire(tenantA, {
+        managerId: mgr.id,
+        startDate: "2030-03-01",
+      });
+      const err = await run(tenantA, () =>
+        employees
+          .recordEvent(
+            mgr.id,
+            {
+              type: "resignation",
+              effectiveDate: "2030-02-15",
+              lastWorkingDate: "2030-02-14",
+            },
+            a,
+            META,
+          )
+          .catch((e: unknown) => e),
+      );
+      expect(err).toBeInstanceOf(HttpException);
+      expect(errorCode(err)).toBe(
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_ASSIGNMENT_CONFLICT,
+      );
+      const details = (
+        (err as HttpException).getResponse() as {
+          details: {
+            scheduledEmployments: {
+              employeeId: string;
+              employmentId: string;
+              startDate: string;
+            }[];
+          };
+        }
+      ).details;
+      expect(details.scheduledEmployments).toHaveLength(1);
+      expect(details.scheduledEmployments[0]!.employeeId).toBe(report.id);
+      expect(details.scheduledEmployments[0]!.startDate).toBe("2030-03-01");
+      // Retargeting the scheduled row — a pending manager change
+      // bound to that future period — clears the conflict.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          report.id,
+          {
+            type: "transfer",
+            effectiveDate: "2030-03-01",
+            managerId: grandManager.id,
+          },
+          a,
+          META,
+        ),
+      );
+      const separation = await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "resignation",
+            effectiveDate: "2030-02-15",
+            lastWorkingDate: "2030-02-14",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(separation.item.appliedAt).toBeNull();
+    },
+  );
 });
 
 describe("review regressions — boundary + validation", () => {
@@ -2525,6 +2911,385 @@ describe("review regressions — boundary + validation", () => {
         ),
         "address read must leave an audit row",
       ).toBe(true);
+    },
+  );
+});
+// ── Employment History — reconstruction of ended periods ─────────────
+// The sidebar's write path: `POST /employees/:id/employments` records
+// an ended period (migration/backfill), and `hire`'s confirm gate
+// covers the never-employed former employee. Both land the same honest
+// history: ended employment + Termination + hire/separation event
+// pair marked `historical` — status and mirrors never touched.
+
+describe("employment history — addEmployment on an existing employee", () => {
+  envIt(
+    "an ended period lands without touching status or mirrors — event pair + termination + audit + outbox all marked historical",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: mgr } = await hire(tenantA);
+      const { item: employee, refs } = await hire(tenantA, {
+        managerId: mgr.id,
+      });
+      const result = await run(tenantA, () =>
+        employees.addEmployment(
+          employee.id,
+          {
+            employeeNumber: num("EMP"),
+            legalEntityId: refs.entity.id,
+            departmentId: refs.department.id,
+            startDate: "2020-01-01",
+            endDate: "2020-12-31",
+            jobTitle: "Past Role",
+          },
+          a,
+          META,
+        ),
+      );
+      // Status + mirrors untouched — nothing transitioned.
+      const after = await run(tenantA, () =>
+        employees.get(employee.id, a, META),
+      );
+      expect(after.status).toBe("active");
+      expect(after.managerId).toBe(mgr.id);
+      // The period row: ended, bounded, queryable.
+      expect(result.item.status).toBe("ended");
+      expect(result.item.endDate).toBe("2020-12-31");
+      const periods = await run(tenantA, () =>
+        employees.listEmployments(employee.id),
+      );
+      expect(periods.items.length).toBe(2);
+      // The Termination record carries the documented default.
+      const termination = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          repo.findTerminationByEmployment(tx, result.item.id),
+        ),
+      );
+      expect(termination?.reasonCode).toBe("historical-record");
+      expect(termination?.lastWorkingDate).toBe("2020-12-31");
+      // The reconstructed event pair — hire@start + termination@end.
+      const events = await run(tenantA, () =>
+        employees.listLifecycleEvents(employee.id),
+      );
+      const histHire = events.items.find(
+        (e) => e.type === "hire" && e.effectiveDate === "2020-01-01",
+      )!;
+      const histTerm = events.items.find(
+        (e) => e.type === "termination" && e.effectiveDate === "2020-12-31",
+      )!;
+      expect((histHire.payload as Record<string, unknown>)["historical"]).toBe(
+        true,
+      );
+      expect((histTerm.payload as Record<string, unknown>)["historical"]).toBe(
+        true,
+      );
+      expect(histTerm.appliedAt).not.toBeNull();
+      // §3.2's spine: outbox + audit for both events.
+      const hiredOutbox = await run(tenantA, () =>
+        repo.withTx((tx) => outbox.listEvents(tx, { type: "employee.hired" })),
+      );
+      const termOutbox = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "employee.terminated" }),
+        ),
+      );
+      const hireRow = hiredOutbox.find(
+        (o) =>
+          (o.payload as Record<string, unknown>)["employmentId"] ===
+          result.item.id,
+      )!;
+      expect((hireRow.payload as Record<string, unknown>)["historical"]).toBe(
+        true,
+      );
+      expect(
+        termOutbox.some(
+          (o) =>
+            (o.payload as Record<string, unknown>)["employmentId"] ===
+            result.item.id,
+        ),
+      ).toBe(true);
+      const logs = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      );
+      expect(
+        logs.some(
+          (row) =>
+            row.action === "employee.hired" && row.entityId === histHire.id,
+        ),
+      ).toBe(true);
+      expect(
+        logs.some(
+          (row) =>
+            row.action === "employee.terminated" &&
+            row.entityId === histTerm.id,
+        ),
+      ).toBe(true);
+    },
+  );
+
+  envIt(
+    "overlap rejects; adjacency against the current period is allowed",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee, refs } = await hire(tenantA); // 2024-01-15…
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.addEmployment(
+            employee.id,
+            {
+              employeeNumber: num("EMP"),
+              legalEntityId: refs.entity.id,
+              startDate: "2023-06-01",
+              endDate: "2024-02-01", // reaches into the active period
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_INVALID_EVENT,
+      );
+      const adjacent = await run(tenantA, () =>
+        employees.addEmployment(
+          employee.id,
+          {
+            employeeNumber: num("EMP"),
+            legalEntityId: refs.entity.id,
+            startDate: "2020-01-01",
+            endDate: "2024-01-15", // ends exactly where the current starts
+          },
+          a,
+          META,
+        ),
+      );
+      expect(adjacent.item.status).toBe("ended");
+    },
+  );
+
+  envIt(
+    "endDate must be strictly in the past — today-or-later rejects",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee, refs } = await hire(tenantA);
+      const tomorrow = new Date(Date.now() + 86400000)
+        .toISOString()
+        .slice(0, 10);
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.addEmployment(
+            employee.id,
+            {
+              employeeNumber: num("EMP"),
+              legalEntityId: refs.entity.id,
+              startDate: "2020-01-01",
+              endDate: tomorrow,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_INVALID_EVENT,
+      );
+      // startDate >= endDate rejects too.
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.addEmployment(
+            employee.id,
+            {
+              employeeNumber: num("EMP"),
+              legalEntityId: refs.entity.id,
+              startDate: "2020-06-01",
+              endDate: "2020-01-01",
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_INVALID_EVENT,
+      );
+    },
+  );
+
+  envIt(
+    "the caller's real separation intent is honoured — type, reasonCode, lastWorkingDate",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee, refs } = await hire(tenantA);
+      const result = await run(tenantA, () =>
+        employees.addEmployment(
+          employee.id,
+          {
+            employeeNumber: num("EMP"),
+            legalEntityId: refs.entity.id,
+            startDate: "2020-01-01",
+            endDate: "2020-12-31",
+            separation: {
+              type: "resignation",
+              reasonCode: "career-break",
+              lastWorkingDate: "2020-12-20",
+            },
+          },
+          a,
+          META,
+        ),
+      );
+      const termination = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          repo.findTerminationByEmployment(tx, result.item.id),
+        ),
+      );
+      expect(termination?.reasonCode).toBe("career-break");
+      expect(termination?.lastWorkingDate).toBe("2020-12-20");
+      const events = await run(tenantA, () =>
+        employees.listLifecycleEvents(employee.id),
+      );
+      expect(
+        events.items.some(
+          (e) => e.type === "resignation" && e.effectiveDate === "2020-12-31",
+        ),
+      ).toBe(true);
+      const resignedOutbox = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "employee.resigned" }),
+        ),
+      );
+      expect(
+        resignedOutbox.some(
+          (o) =>
+            (o.payload as Record<string, unknown>)["employmentId"] ===
+            result.item.id,
+        ),
+      ).toBe(true);
+    },
+  );
+
+  envIt(
+    "archived org refs are valid targets — the refs must exist, liveness is irrelevant",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee, refs } = await hire(tenantA);
+      // Archive the department AFTER the live hire — it stays a valid
+      // target for the reconstructed 2020 row.
+      await run(tenantA, () =>
+        org.archive("departments", refs.department.id, a, ORG_META),
+      );
+      const result = await run(tenantA, () =>
+        employees.addEmployment(
+          employee.id,
+          {
+            employeeNumber: num("EMP"),
+            legalEntityId: refs.entity.id,
+            departmentId: refs.department.id,
+            startDate: "2020-01-01",
+            endDate: "2020-12-31",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(result.item.departmentId).toBe(refs.department.id);
+      // …but a LIVE write still can't point at it — history-only mode.
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.recordEvent(
+            employee.id,
+            {
+              type: "transfer",
+              effectiveDate: "2024-06-01",
+              departmentId: refs.department.id,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_INACTIVE_REFERENCE,
+      );
+    },
+  );
+});
+
+describe("employment history — the former-employee door (confirmed hire)", () => {
+  envIt(
+    "an ended first period demands EMPLOYEE_PAST_PERIOD — confirmHistorical lands separated + honest history, rehireable",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const refs = await seedOrgRefs(tenantA);
+      // Without the flag — the confirmation gate, not an invalid error.
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.hire(
+            {
+              firstName: "Former",
+              lastName: "Employee",
+              employeeNumber: num("EMP"),
+              legalEntityId: refs.entity.id,
+              startDate: "2020-01-01",
+              endDate: "2020-12-31",
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_PAST_PERIOD,
+      );
+      // Confirmed — the coherent end-state, never the stuck fabrication.
+      const result = await run(tenantA, () =>
+        employees.hire(
+          {
+            firstName: "Former",
+            lastName: "Employee",
+            employeeNumber: num("EMP"),
+            legalEntityId: refs.entity.id,
+            startDate: "2020-01-01",
+            endDate: "2020-12-31",
+            confirmHistorical: true,
+            separation: { type: "resignation" },
+          },
+          a,
+          META,
+        ),
+      );
+      expect(result.item.status).toBe("separated");
+      expect(result.employment.status).toBe("ended");
+      const events = await run(tenantA, () =>
+        employees.listLifecycleEvents(result.item.id),
+      );
+      expect(
+        events.items.some(
+          (e) =>
+            e.type === "resignation" &&
+            (e.payload as Record<string, unknown>)["historical"] === true,
+        ),
+      ).toBe(true);
+      // The whole point: a real separation path exists — rehire works.
+      const rehire = await run(tenantA, () =>
+        employees.recordEvent(
+          result.item.id,
+          {
+            type: "rehire",
+            effectiveDate: "2024-06-01",
+            employeeNumber: num("EMP"),
+            legalEntityId: refs.entity.id,
+            startDate: "2024-06-01",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(rehire.item.type).toBe("rehire");
+      expect(
+        (await run(tenantA, () => employees.get(result.item.id, a, META)))
+          .status,
+      ).toBe("active");
     },
   );
 });

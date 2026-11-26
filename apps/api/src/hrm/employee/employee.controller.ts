@@ -29,6 +29,7 @@ import {
   bulkRestoreBody,
   employeePatchBody,
   hireBody,
+  historicalEmploymentBody,
   lifecycleEventBody,
   listQuery,
   parseBody,
@@ -173,6 +174,29 @@ export class EmployeeController {
     return this.envelope(
       request,
       await this.service.getEmployment(parseBody(uuidParam, id)),
+    );
+  }
+
+  /** Employment History — records an ENDED period on an existing
+   *  employee (migration/backfill). Employee status never changes;
+   *  the period lands with its own hire/separation event pair. */
+  @RequiresPermissions("employee:write")
+  @Post("employees/:id/employments")
+  async addEmployment(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("id") id: string,
+    @Body() body: unknown,
+    @Req() request: Request & RequestWithId,
+  ) {
+    const input = parseBody(historicalEmploymentBody, body);
+    return this.envelope(
+      request,
+      await this.service.addEmployment(
+        parseBody(uuidParam, id),
+        input,
+        principal,
+        meta(request),
+      ),
     );
   }
 

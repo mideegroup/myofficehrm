@@ -35,17 +35,21 @@ import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type {
   AddressBodyInput,
   EmployeePatchBody,
+  HistoricalEmploymentBody,
   HireBody,
   LifecycleEventBody,
   ListQuery,
 } from "./employee.dto.js";
 import {
+  employeeAssignmentConflict,
   employeeCycle,
   employeeInactiveReference,
   employeeInvalidEvent,
   employeeInvalidTransition,
+  employeeManagerSeparated,
   employeeNotFound,
   employeeNumberTaken,
+  employeePastPeriod,
   employeePurgeReasonRequired,
   employeeReferenced,
   employeeUserLinked,
@@ -513,6 +517,48 @@ export class EmployeeService {
     return toEmploymentDto(row);
   }
 
+  /** Employment History (the sidebar's write path) — records an ENDED
+   *  period on an existing employee: migration, backfill, a stint
+   *  that predates this system's records. Lands the same honest shape
+   *  as an organically-recorded history: ended employment +
+   *  Termination + the hire/separation event pair — all marked
+   *  `historical`. `employee.status` and the mirrors are NEVER touched:
+   *  nothing transitions, the record only gains history. Covers
+   *  "historical rehire" too — a second ended stint is just another
+   *  add, no rehire special-casing needed. */
+  async addEmployment(
+    id: string,
+    input: HistoricalEmploymentBody,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ) {
+    const tenantId = this.tenantId();
+    const result = await this.repo.withTx(async (tx) => {
+      const employee = await this.repo.findEmployeeById(tx, id, true);
+      if (employee === undefined) throw employeeNotFound("Employee");
+      if (employee.purgedAt !== null) {
+        throw employeeInvalidTransition(
+          "Employee",
+          "record employment history",
+          "purged",
+        );
+      }
+      const { employment, hireEvent } = await this.writeHistoricalEmployment(
+        tx,
+        employee,
+        input,
+        actor,
+        meta,
+      );
+      return {
+        item: toEmploymentDto(employment),
+        event: toEventDto(hireEvent),
+      };
+    });
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    return result;
+  }
+
   async listLifecycleEvents(employeeId: string) {
     return this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, employeeId);
@@ -663,7 +709,10 @@ export class EmployeeService {
   }
 
   /** §4.3 — new writes resolve only ACTIVE org refs (archived/
-   *  tombstoned rows stay valid history but accept no new writes). */
+   *  tombstoned rows stay valid history but accept no new writes).
+   *  `allowArchived` is the HISTORICAL mode: a reconstructed past
+   *  period legitimately points at org rows that have since been
+   *  archived — the ref must exist, its liveness is irrelevant. */
   private async assertOrgRefs(
     tx: BusinessTx,
     refs: {
@@ -676,6 +725,7 @@ export class EmployeeService {
       workScheduleId?: string | null | undefined;
       holidayCalendarId?: string | null | undefined;
     },
+    opts: { allowArchived?: boolean } = {},
   ): Promise<void> {
     const check = async (
       field: keyof typeof refs,
@@ -687,7 +737,7 @@ export class EmployeeService {
       const id = refs[field];
       if (id === undefined || id === null) return;
       const row = await find(tx, id);
-      if (row === undefined || !row.active) {
+      if (row === undefined || (!opts.allowArchived && !row.active)) {
         throw employeeInactiveReference(field);
       }
     };
@@ -720,6 +770,7 @@ export class EmployeeService {
     tx: BusinessTx,
     managerId: string,
     employeeId: string | undefined,
+    assignmentDate?: string,
   ): Promise<void> {
     const manager = await this.repo.findEmployeeById(tx, managerId);
     if (
@@ -749,6 +800,52 @@ export class EmployeeService {
       const node = await this.repo.findEmployeeById(tx, cursor);
       if (node === undefined) break;
       cursor = node.managerId;
+    }
+    // §3.2 forward guard — the manager's own TIMELINE must be able to
+    // host the assignment at its date: an employment period covers it
+    // (so the manager is/will be employed then), and no separation on
+    // that period lands on/before it. An already-separated manager
+    // fails liveness above — this guards the subtler cases: a pending
+    // separation the assignment would outlive, a date in a gap between
+    // periods, or a backdated assignment into a period whose
+    // separation precedes it.
+    if (assignmentDate !== undefined) {
+      const covering = await this.repo.findEmploymentAt(
+        tx,
+        managerId,
+        assignmentDate,
+      );
+      if (covering === undefined) {
+        throw employeeManagerSeparated(
+          "the manager has no employment period covering the assignment date",
+          {
+            managerId,
+            assignmentDate,
+            reason: "no-covering-employment",
+          },
+        );
+      }
+      const managerEvents = await this.repo.listLifecycleEventsByEmployee(
+        tx,
+        managerId,
+      );
+      const conflicting = managerEvents.find(
+        (e) =>
+          (e.type === "resignation" || e.type === "termination") &&
+          e.effectiveDate >= covering.startDate &&
+          e.effectiveDate <= assignmentDate,
+      );
+      if (conflicting !== undefined) {
+        throw employeeManagerSeparated(
+          "the manager has a separation recorded on or before the assignment date",
+          {
+            managerId,
+            assignmentDate,
+            separationEffectiveDate: conflicting.effectiveDate,
+            reason: "separation-predates-assignment",
+          },
+        );
+      }
     }
   }
 
@@ -901,7 +998,12 @@ export class EmployeeService {
       }
       const managerId = input.managerId ?? null;
       if (managerId !== null) {
-        await this.assertManagerValid(tx, managerId, undefined);
+        await this.assertManagerValid(
+          tx,
+          managerId,
+          undefined,
+          input.startDate,
+        );
       }
       await this.assertOrgRefs(tx, {
         legalEntityId: input.legalEntityId,
@@ -917,16 +1019,60 @@ export class EmployeeService {
         input.startDate,
         input.endDate,
       );
-      // Hire creates current-or-future periods only. An already-ended
-      // period would leave the employee ACTIVE with no separable
-      // employment — separated-without-a-separation-event is the
-      // fabricated state the event log exists to prevent. Record the
-      // hire at startDate, then end it through a resignation/
-      // termination event so the history is honest.
+      // An already-ended first period is HISTORICAL data, not an
+      // error — but the caller must say so. The confirm lands the
+      // coherent end-state: separated employee + ended period + its
+      // honest hire/separation event pair, never the fabricated
+      // active-employee-with-a-dead-period the unguarded path left.
       if (employmentStatus === "ended") {
-        throw employeeInvalidEvent(
-          "hire cannot create an already-ended employment — hire at startDate, then record a separation event",
+        if (input.confirmHistorical !== true) throw employeePastPeriod();
+        const employee = await this.repo.insertEmployee(tx, {
+          firstName: input.firstName,
+          middleName: input.middleName ?? null,
+          lastName: input.lastName,
+          preferredName: input.preferredName ?? null,
+          workEmail: input.workEmail ?? null,
+          personalEmail: input.personalEmail ?? null,
+          phone: input.phone ?? null,
+          dateOfBirth: input.dateOfBirth ?? null,
+          userId: input.userId ?? null,
+          status: "separated",
+          workScheduleId: input.workScheduleId ?? null,
+          holidayCalendarId: input.holidayCalendarId ?? null,
+          createdBy: actor.userId,
+        });
+        const { employment, hireEvent } = await this.writeHistoricalEmployment(
+          tx,
+          employee,
+          { ...input, endDate: input.endDate! },
+          actor,
+          meta,
         );
+        await this.outbox.append(tx, tenantId, {
+          type: "employee.created",
+          payload: {
+            tenant_id: tenantId,
+            employeeId: employee.id,
+            actorId: actor.userId,
+          },
+        });
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "employee.created",
+            "employee",
+            employee.id,
+            actor,
+            meta,
+            { newValues: this.employeeDto(employee, actor) },
+          ),
+        );
+        return {
+          item: this.employeeDto(employee, actor),
+          employment: toEmploymentDto(employment),
+          event: toEventDto(hireEvent),
+        };
       }
       const employee = await this.repo.insertEmployee(tx, {
         firstName: input.firstName,
@@ -1361,7 +1507,12 @@ export class EmployeeService {
           gradeId: fields.gradeId,
         });
         if (fields.managerId) {
-          await this.assertManagerValid(tx, fields.managerId, employee.id);
+          await this.assertManagerValid(
+            tx,
+            fields.managerId,
+            employee.id,
+            input.effectiveDate,
+          );
         }
         const changes = Object.fromEntries(
           Object.entries(fields).map(([k, to]) => [
@@ -1415,7 +1566,12 @@ export class EmployeeService {
           legalEntityId: fields.legalEntityId,
         });
         if (fields.managerId) {
-          await this.assertManagerValid(tx, fields.managerId, employee.id);
+          await this.assertManagerValid(
+            tx,
+            fields.managerId,
+            employee.id,
+            input.effectiveDate,
+          );
         }
         const changes = Object.fromEntries(
           Object.entries(fields).map(([k, to]) => [
@@ -1536,6 +1692,15 @@ export class EmployeeService {
             "separation cannot predate the employment's start",
           );
         }
+        // The conflict gate normally lives in `separate`'s apply —
+        // but a pending separation defers apply to the P2-T9 sweep
+        // and conflicts would surface only then. Fail fast at record:
+        // the gate evaluates the world as it stands now (apply
+        // re-checks anyway — assignments may have been resolved in
+        // between).
+        if (input.effectiveDate > today()) {
+          await this.assertSeparationUnconflicted(tx, employee, input);
+        }
         if (input.type === "resignation") {
           // Termination row (voluntary class): lastWorkingDate is the
           // person's last day; the employment interval ends at
@@ -1620,7 +1785,12 @@ export class EmployeeService {
         await this.assertEmployeeNumberFree(tx, input.employeeNumber);
         const managerId = input.managerId ?? null;
         if (managerId !== null) {
-          await this.assertManagerValid(tx, managerId, employee.id);
+          await this.assertManagerValid(
+            tx,
+            managerId,
+            employee.id,
+            input.startDate,
+          );
         }
         await this.assertOrgRefs(tx, {
           legalEntityId: input.legalEntityId,
@@ -1709,6 +1879,109 @@ export class EmployeeService {
     }
   }
 
+  /** §3.2 conflict gate — a separation whose date collides with
+   *  assignments naming the departing manager can't silently
+   *  reinterpret the data. Current reports whose assignment postdates
+   *  the date, pending assignment events that would land a reporter
+   *  under them, and scheduled employments that would activate under
+   *  them must all be resolved explicitly (per-report overrides here,
+   *  or corrections on those rows) before the separation records.
+   *  Runs at plan time (fail-fast — a pending separation's apply
+   *  defers to the sweep) and again inside `separate`'s apply, where
+   *  the check is authoritative against the world at apply time.
+   *  Returns the reports + overrides for the cascade. */
+  private async assertSeparationUnconflicted(
+    tx: BusinessTx,
+    employee: EmployeeRow,
+    input: LifecycleEventBody & { type: "resignation" | "termination" },
+  ): Promise<{
+    reports: EmployeeRow[];
+    overrides: Map<string, string | null>;
+  }> {
+    const reports = await this.repo.listDirectReports(tx, employee.id);
+    const overrides = new Map(
+      (input.reportReassignments ?? []).map((r) => [
+        r.employeeId.toLowerCase(),
+        r.toManagerId,
+      ]),
+    );
+    const conflictingReports: {
+      employeeId: string;
+      assignedSince: string;
+    }[] = [];
+    for (const report of reports) {
+      if (overrides.has(report.id.toLowerCase())) continue;
+      const reportEmployment = await this.repo.findActiveEmployment(
+        tx,
+        report.id,
+      );
+      if (reportEmployment === undefined) continue;
+      const reportMovers = await this.moverMap(tx, report.id);
+      const assignmentStart =
+        reportMovers.get(`${reportEmployment.id}:managerId`)?.effectiveDate ??
+        reportEmployment.startDate;
+      if (input.effectiveDate < assignmentStart) {
+        conflictingReports.push({
+          employeeId: report.id,
+          assignedSince: assignmentStart,
+        });
+      }
+    }
+    const pendingAssignments = await this.repo.listPendingAssignmentsToManager(
+      tx,
+      employee.id,
+      input.effectiveDate,
+    );
+    // A scheduled row already being retargeted by a pending
+    // manager-change bound to it isn't a live conflict — the
+    // correction is recorded and lands before the assignment does.
+    const scheduledEmployments: {
+      employeeId: string;
+      employmentId: string;
+      startDate: string;
+    }[] = [];
+    for (const row of await this.repo.listScheduledEmploymentsManagedBy(
+      tx,
+      employee.id,
+      input.effectiveDate,
+    )) {
+      const pending = await this.repo.listPendingEventsForEmployment(
+        tx,
+        row.id,
+      );
+      const retargeted = pending.some((e) => {
+        const changes = (e.payload as Record<string, unknown> | null)?.[
+          "changes"
+        ] as Record<string, { to?: string | null }> | undefined;
+        const target = changes?.["managerId"]?.["to"];
+        return target !== undefined && target !== employee.id;
+      });
+      if (!retargeted) {
+        scheduledEmployments.push({
+          employeeId: row.employeeId,
+          employmentId: row.id,
+          startDate: row.startDate,
+        });
+      }
+    }
+    if (
+      conflictingReports.length > 0 ||
+      pendingAssignments.length > 0 ||
+      scheduledEmployments.length > 0
+    ) {
+      throw employeeAssignmentConflict({
+        conflictingReports,
+        pendingAssignments: pendingAssignments.map((e) => ({
+          employeeId: e.employeeId,
+          eventId: e.id,
+          effectiveDate: e.effectiveDate,
+        })),
+        scheduledEmployments,
+      });
+    }
+    return { reports, overrides };
+  }
+
   /** The shared separation write (resignation + termination): the
    *  mover-math employment end + employee status, the Termination row,
    *  and the §3.2 direct-report resolution — all inside the caller's
@@ -1729,6 +2002,11 @@ export class EmployeeService {
     meta: EmployeeRequestMeta,
     payload: Record<string, unknown>,
   ): Promise<void> {
+    const { reports, overrides } = await this.assertSeparationUnconflicted(
+      tx,
+      employee,
+      input,
+    );
     await this.applyEmploymentChanges(
       tx,
       employee,
@@ -1759,55 +2037,53 @@ export class EmployeeService {
     // §3.2 — active direct reports resolve in the same flow:
     // skip-level default (the departed's own manager), per-report
     // override allowed; the resolution rides the event payload.
-    const reports = await this.repo.listDirectReports(tx, employee.id);
     if (reports.length === 0) return;
-    const overrides = new Map(
-      (input.reportReassignments ?? []).map((r) => [
-        r.employeeId.toLowerCase(),
-        r.toManagerId,
-      ]),
-    );
     const reassignments: { employeeId: string; toManagerId: string | null }[] =
       [];
     for (const report of reports) {
       const to = overrides.has(report.id.toLowerCase())
         ? overrides.get(report.id.toLowerCase())!
         : employee.managerId;
-      if (to !== null) {
-        await this.assertManagerValid(tx, to, report.id);
-      }
-      await this.repo.updateEmployee(tx, report.id, { managerId: to });
       const reportEmployment = await this.repo.findActiveEmployment(
         tx,
         report.id,
         true,
       );
+      // Each report gets its own dated manager-change row — without it
+      // the report's mover map has no record of the reassignment, and
+      // a transfer backdated before the separation could rewrite a
+      // manager the separation already moved. The row lands on the
+      // REPORT's timeline as part of this separation's cascade.
+      //
+      // The effective date CLAMPS to when the assignment being removed
+      // could first have existed: a backdated separation can predate
+      // the report's hire OR a mid-period transfer that moved the
+      // report TO the departed manager — the conflict gate above
+      // already rejects those unless an explicit override resolved
+      // them, so the clamp here dates only intentionally-resolved
+      // rows. The lower bound is the `$id:managerId` mover on the
+      // report's own timeline — the event that established the
+      // current assignment (hire claims it, so the employment-start
+      // floor is implied). The separation's own date is retained as
+      // causal metadata.
+      let reassignmentDate = input.effectiveDate;
       if (reportEmployment !== undefined) {
-        await this.repo.updateEmployment(tx, reportEmployment.id, {
-          managerId: to,
-        });
-        // Each report gets its own dated manager-change row — without
-        // it the report's mover map has no record of the reassignment,
-        // and a transfer backdated before the separation could rewrite
-        // a manager the separation already moved. The row lands on the
-        // REPORT's timeline as part of this separation's cascade.
-        //
-        // The effective date CLAMPS to when the assignment being
-        // removed could first have existed: a backdated separation can
-        // predate the report's hire OR a mid-period transfer that
-        // moved the report TO the departed manager. The lower bound is
-        // the `$id:managerId` mover on the report's own timeline — the
-        // event that established the current assignment (hire claims
-        // it, so the employment-start floor is implied). The
-        // separation's own date is retained as causal metadata.
         const reportMovers = await this.moverMap(tx, report.id);
         const assignmentStart =
           reportMovers.get(`${reportEmployment.id}:managerId`)?.effectiveDate ??
           reportEmployment.startDate;
-        const reassignmentDate =
-          input.effectiveDate < assignmentStart
-            ? assignmentStart
-            : input.effectiveDate;
+        if (input.effectiveDate < assignmentStart) {
+          reassignmentDate = assignmentStart;
+        }
+      }
+      if (to !== null) {
+        await this.assertManagerValid(tx, to, report.id, reassignmentDate);
+      }
+      await this.repo.updateEmployee(tx, report.id, { managerId: to });
+      if (reportEmployment !== undefined) {
+        await this.repo.updateEmployment(tx, reportEmployment.id, {
+          managerId: to,
+        });
         const reassignEvent = await this.repo.insertLifecycleEvent(tx, {
           employeeId: report.id,
           type: "transfer",
@@ -1874,6 +2150,194 @@ export class EmployeeService {
       reassignments.push({ employeeId: report.id, toManagerId: to });
     }
     payload["reportsReassigned"] = reassignments;
+  }
+
+  /** The ended-period writer — shared by `addEmployment` (existing
+   *  employee) and `hire`'s confirmed-historical path (new employee).
+   *  Lands the complete reconstruction in the caller's tx: the ended
+   *  Employment row, its Termination record, and the `hire` +
+   *  separation event pair marked `historical` — with outbox + audit
+   *  per the §3.2 spine. `employee.status`, mirrors, and the report
+   *  cascade are NEVER touched: this is reconstruction, not a
+   *  transition — the live graph stays exactly as it was. */
+  private async writeHistoricalEmployment(
+    tx: BusinessTx,
+    employee: EmployeeRow,
+    input: HistoricalEmploymentBody,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ): Promise<{
+    employment: EmploymentRow;
+    hireEvent: LifecycleEventRow;
+    separationEvent: LifecycleEventRow;
+  }> {
+    const tenantId = this.tenantId();
+    const endDate = input.endDate;
+    // Strictly in the past — a period ending today is still active
+    // today; history starts yesterday.
+    if (endDate >= today() || input.startDate >= endDate) {
+      throw employeeInvalidEvent(
+        "employment history records only ended periods — endDate must be after startDate and before today",
+      );
+    }
+    await this.assertEmployeeNumberFree(tx, input.employeeNumber);
+    // Historical refs must EXIST — liveness is irrelevant: archived
+    // departments/positions and now-separated managers were live then.
+    await this.assertOrgRefs(
+      tx,
+      {
+        legalEntityId: input.legalEntityId,
+        departmentId: input.departmentId,
+        positionId: input.positionId,
+        gradeId: input.gradeId,
+        costCenterId: input.costCenterId,
+        locationId: input.locationId,
+      },
+      { allowArchived: true },
+    );
+    const managerId = input.managerId ?? null;
+    if (managerId !== null) {
+      const mgr = await this.repo.findEmployeeById(tx, managerId);
+      if (mgr === undefined) throw employeeInactiveReference("managerId");
+    }
+    // §2.1 — intervals never overlap ([start, end) half-open; the
+    // same rule rehire enforces, extended to bounded periods).
+    const employments = await this.repo.listEmploymentsByEmployee(
+      tx,
+      employee.id,
+    );
+    const overlaps = employments.some(
+      (e) =>
+        input.startDate < (e.endDate ?? "9999-12-31") && e.startDate < endDate,
+    );
+    if (overlaps) {
+      throw employeeInvalidEvent("the period overlaps an existing employment");
+    }
+    const employment = await this.repo.insertEmployment(tx, {
+      employeeId: employee.id,
+      legalEntityId: input.legalEntityId,
+      employeeNumber: input.employeeNumber,
+      employmentType: input.employmentType ?? null,
+      employmentBasis: input.employmentBasis ?? null,
+      startDate: input.startDate,
+      endDate,
+      probationEndDate: input.probationEndDate ?? null,
+      confirmationDate: input.confirmationDate ?? null,
+      status: "ended",
+      jobTitle: input.jobTitle ?? null,
+      departmentId: input.departmentId ?? null,
+      positionId: input.positionId ?? null,
+      gradeId: input.gradeId ?? null,
+      costCenterId: input.costCenterId ?? null,
+      locationId: input.locationId ?? null,
+      managerId,
+    });
+    // The end-of-employment record — real intent when the caller
+    // knows it, `historical-record` when the reconstruction doesn't.
+    const sep = input.separation ?? {};
+    const sepType = sep.type ?? "termination";
+    const lastWorkingDate = sep.lastWorkingDate ?? endDate;
+    const reasonCode = sep.reasonCode ?? "historical-record";
+    await this.repo.insertTermination(tx, {
+      employmentId: employment.id,
+      terminationDate: endDate,
+      lastWorkingDate,
+      reasonCode,
+      reason: sep.reason ?? null,
+      noticePeriodDays: sep.noticePeriodDays ?? null,
+      actorId: actor.userId,
+    });
+    // The reconstructed event pair — the log reads as complete
+    // history (`historical` distinguishes reconstructed rows from
+    // live-recorded ones). Both applied: the dates are past, a
+    // reconstructed event is never pending.
+    const hireEvent = await this.repo.insertLifecycleEvent(tx, {
+      employeeId: employee.id,
+      type: "hire",
+      effectiveDate: input.startDate,
+      payload: {
+        employmentId: employment.id,
+        employment,
+        historical: true,
+      },
+      actorId: actor.userId,
+      appliedAt: new Date(),
+    });
+    const separationEvent = await this.repo.insertLifecycleEvent(tx, {
+      employeeId: employee.id,
+      type: sepType,
+      effectiveDate: endDate,
+      payload: {
+        employmentId: employment.id,
+        lastWorkingDate,
+        reasonCode,
+        historical: true,
+      },
+      actorId: actor.userId,
+      appliedAt: new Date(),
+    });
+    const sepVerb = EVENT_VERB[sepType];
+    await this.outbox.append(tx, tenantId, {
+      type: "employee.hired",
+      payload: {
+        tenant_id: tenantId,
+        employeeId: employee.id,
+        employmentId: employment.id,
+        effectiveDate: input.startDate,
+        actorId: actor.userId,
+        historical: true,
+      },
+    });
+    await this.outbox.append(tx, tenantId, {
+      type: `employee.${sepVerb}`,
+      payload: {
+        tenant_id: tenantId,
+        employeeId: employee.id,
+        employmentId: employment.id,
+        effectiveDate: endDate,
+        actorId: actor.userId,
+        historical: true,
+      },
+    });
+    await this.audit.append(
+      tx,
+      tenantId,
+      this.auditEntry(
+        "employee.hired",
+        "lifecycleEvent",
+        hireEvent.id,
+        actor,
+        meta,
+        {
+          newValues: {
+            employeeId: employee.id,
+            employmentId: employment.id,
+            effectiveDate: input.startDate,
+            historical: true,
+          },
+        },
+      ),
+    );
+    await this.audit.append(
+      tx,
+      tenantId,
+      this.auditEntry(
+        `employee.${sepVerb}`,
+        "lifecycleEvent",
+        separationEvent.id,
+        actor,
+        meta,
+        {
+          newValues: {
+            employeeId: employee.id,
+            employmentId: employment.id,
+            effectiveDate: endDate,
+            historical: true,
+          },
+        },
+      ),
+    );
+    return { employment, hireEvent, separationEvent };
   }
 
   // ── §10 visibility transitions (domain profile — audit events, NOT
