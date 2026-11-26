@@ -160,6 +160,60 @@ const envSchema = z.object({
     z.string().optional(),
   ),
 
+  // ── File storage + AV pipeline (P2-T7, spec 02 §2 / 07 §5) ────────
+  // The object-storage backend for FileObject bytes: `local` = disk
+  // under FILE_STORAGE_ROOT (the 14 §1 Postgres-only baseline);
+  // `s3` = the recorded hosted-tier seam — selecting it binds a
+  // fail-closed stub until the adapter lands (the SaasKmsProvider
+  // posture, never a silent fallback).
+  FILE_STORAGE_PROVIDER: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.enum(["local", "s3"]).default("local"),
+  ),
+  // Local-disk root — `<root>/<bucket>/<generated-key>`; the generated
+  // uuid key is the only path segment (originalName never touches the
+  // filesystem). The canonical compose mounts a volume at /data/files.
+  FILE_STORAGE_ROOT: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().default("./data/files"),
+  ),
+  // Per-file cap (employee-core §5.1 [DECIDED] — 25 MB default,
+  // deployment-adjustable; imports cap tighter per §7.4). Enforced at
+  // the multipart edge (busboy limit → 413) and re-asserted at the
+  // service.
+  FILE_MAX_BYTES: z.coerce.number().int().min(1).default(26214400),
+  // Deployment allowlist override — comma-separated MIME list
+  // REPLACING the code default (§5.1: config-level, never
+  // tenant-editable). Unset = the canon V1 list.
+  FILE_ALLOWED_MIME: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().optional(),
+  ),
+  // Signed-download TTL — short by contract (`13` §1 signed URL);
+  // the issuance audit lands at mint.
+  FILE_DOWNLOAD_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(30)
+    .max(3600)
+    .default(300),
+  // The AV provider port (07 §5 — mandatory). `clamav` = the clamd TCP
+  // service (an additive compose service, not a datastore — the
+  // Postgres-only baseline survives). `disabled` binds the fail-
+  // closed stub: uploads queue at `scanning` and never serve.
+  AV_SCANNER: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.enum(["clamav", "disabled"]).default("clamav"),
+  ),
+  CLAMAV_HOST: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().default("127.0.0.1"),
+  ),
+  CLAMAV_PORT: z.coerce.number().int().min(1).max(65535).default(3310),
+  // Single-scan socket timeout — bounds INSTREAM writes + the reply
+  // wait; a timeout is unavailability (fail-queued `scanning`).
+  CLAMAV_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
+
   // ── Entitlement (P1-T6, adr/0005) ──────────────────────────────────
   // Ed25519 public key (base64url `x` coordinate) for OFFLINE license
   // token verification. Unset = the embedded vendor key is used — the

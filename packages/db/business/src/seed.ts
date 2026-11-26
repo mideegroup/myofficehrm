@@ -100,6 +100,14 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "documents:read",
   "documents:write",
   "documents:download",
+  // P2-T7 — EmployeeDocument rides §10's visibility lifecycle (the
+  // per-domain `*:archive|restore|purge|hard-delete` convention); the
+  // upload gate itself is `documents:write` (§8.1 names no separate
+  // upload key). Existing tenants converge via `seed refresh`.
+  "documents:archive",
+  "documents:restore",
+  "documents:purge",
+  "documents:hard-delete",
 ];
 
 /**

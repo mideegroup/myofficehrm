@@ -1,6 +1,15 @@
 import { Module } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { MulterModule } from "@nestjs/platform-express";
 
+import type { StorageProvider } from "@myofficehrm/sdk";
+
+import type { Env } from "../shared/config/env.schema.js";
+import { storageProviderBinding } from "../shared/documents/storage-provider.js";
+import { StorageProviderMulterEngine } from "../shared/documents/upload-storage.engine.js";
 import { SharedModule } from "../shared/shared.module.js";
+import { DocumentController } from "./documents/document.controller.js";
+import { DocumentService } from "./documents/document.service.js";
 import { EmployeeController } from "./employee/employee.controller.js";
 import { EmployeeService } from "./employee/employee.service.js";
 import { OrgController } from "./org/org.controller.js";
@@ -14,10 +23,34 @@ import { OrgService } from "./org/org.service.js";
  * `OrgRepository` in `shared/` (the element matrix bars domain buckets
  * from `@myofficehrm/db-business` — adr/0004's deferred domain-repo
  * seam resolved by the AuthRepository precedent).
+ *
+ * P2-T7 adds the documents surface (`employees/:id/documents`,
+ * `/documents/:id`, the `@Public` `/files/:id/content` fetch) — the
+ * upload → AV-scan → signed-serve pipeline (03 §8/§9, 07 §5). Multer
+ * is bound module-wide: the `file` part streams straight into the
+ * injected StorageProvider under a generated key (never a temp path,
+ * never `originalName`), busboy's `fileSize` limit truncates at
+ * `FILE_MAX_BYTES` → Nest's 413.
  */
 @Module({
-  imports: [SharedModule],
-  controllers: [OrgController, EmployeeController],
-  providers: [OrgService, EmployeeService],
+  imports: [
+    SharedModule,
+    MulterModule.registerAsync({
+      imports: [SharedModule],
+      inject: [storageProviderBinding.provide, ConfigService],
+      useFactory: (
+        storage: StorageProvider,
+        config: ConfigService<Env, true>,
+      ) => ({
+        storage: new StorageProviderMulterEngine(storage),
+        limits: {
+          fileSize: config.get("FILE_MAX_BYTES", { infer: true }),
+          files: 1,
+        },
+      }),
+    }),
+  ],
+  controllers: [OrgController, EmployeeController, DocumentController],
+  providers: [OrgService, EmployeeService, DocumentService],
 })
 export class HrmModule {}
