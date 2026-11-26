@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
@@ -68,8 +68,10 @@ justified, **MAY** = permitted.
 `id, tenant_id, employeeNumber, userId?, legalEntityId, firstName,
 middleName, lastName, preferredName, workEmail, personalEmail, phone,
 dateOfBirth, status, departmentId, positionId, locationId, managerId,
-workScheduleId, holidayCalendarId, createdAt, updatedAt` — soft delete
-(`deletedAt`) per `03` §10.
+workScheduleId, holidayCalendarId, createdAt, updatedAt` — the §10
+visibility layer (`deletedAt`, `purgedAt`, `createdBy`) on the domain-
+entity profile: `status` is domain-owned (§3.2 events only), so no
+`active` column exists and archive/purge/restore never write `status`.
 
 **Denormalized pointers.** `employeeNumber`, `legalEntityId`,
 `departmentId`, `positionId`, `locationId`, `managerId`, `workScheduleId`,
@@ -330,8 +332,9 @@ payload carries `employeeId`, `employmentId` where applicable,
 - `HolidayCalendar` + `Holiday` — `type` is a tenant-meaningful label
   (public/company/regional…); leave consumes these in Phase 3.
 - **Retirement over deletion — [DECIDED]:** every org entity carries
-  the `03` §10 four-state lifecycle (`active`/`deletedAt`/`purgedAt` —
-  Holiday included, ruled a lifecycle entity not a cascade child).
+  the `03` §10 two-layer record lifecycle on the reference-entity
+  profile (`active` + `deletedAt`/`purgedAt` — Holiday included, ruled
+  a lifecycle entity not a cascade child).
   An entity referenced by any Employee/Employment MUST NOT be
   hard-deleted — the §10 gate requires zero references — so it is
   archived (`deletedAt` + `active=false` in one transition) or

@@ -8,6 +8,48 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T6 — Employee + Employment + lifecycle events** (2026-11-26)
+  — the phase keystone: first real domain entity AND D14's first
+  real `OutboxEvent` consumer (awaiting review on
+  `feature/p2-employee`, uncommitted). Six business-schema tables via
+  migrations `0037`–`0042` — `employees`, `addresses`, `employments`,
+  `lifecycle_events` (append-only `SELECT,INSERT` grant +
+  `applied_at` pending marker), `terminations`, `outbox_events` —
+  `(tenant_id,id)` PKs, composite RESTRICT FKs, RLS+FORCE, the
+  partial `userId` link unique + normalized `employeeNumber` unique.
+  **Two-layer record lifecycle (owner ruling):** `lifecycleOps`
+  extracted to `shared/lifecycle/visibility-ops.ts` — one engine
+  parameterized per descriptor (`domainOwnedStatus` splits reference
+  vs domain behavior). On employees, archive/purge write ONLY
+  `deletedAt`/`purgedAt` (`status` never fabricated, zero
+  `lifecycle_events` rows — administrative actions are audit events,
+  not business history); restore returns the prior `status` intact;
+  bulk restore takes no status prompt; unpurge + purged view stay
+  `system-administrator`-role-gated; hard delete = privilege OR-gate
+  then zero-references. **§3.2 four-write spine:** every event type
+  lands state mutation + `lifecycle_events` + `outbox_events` +
+  audit in ONE tx; §3.3 backdated latest-mover map per field;
+  future-dated events record `applied_at NULL` pending (P2-T9
+  applies); §4.4 manager-DAG walk in-tx under
+  `HIERARCHY_LOCK_MANAGERS=3` + separation report-reassignment.
+  **`shared/outbox`:** same-tx `append` + post-commit in-process
+  `drainPending` through a per-type + `*` handler registry; a
+  throwing handler marks `attempts`/`lastError` — never loses the
+  row. P2-T5 `references:` stubs wired — employee/employment inbound
+  counts gate org hard-deletes. §8.2 field filtering —
+  `identity:read`-less callers get rows minus `personalEmail`/
+  `dateOfBirth`/addresses (omit, never 403). REST per §10 on
+  `employee:*` keys; §8.1 group keys seeded via the seed-refresh
+  path; demo seed gains four fictional Arcadia employees +
+  employments + lifecycle events. Spec edits: `03` §10 → **v1.4**
+  two-layer rewrite (the exemption clause is gone — `User`/
+  `EmployeeDocument` land the columns with their owning cards);
+  `07` unreconciled — §8 retention wording already layer-agnostic;
+  `employee-core` 0.3→0.4. Verified: **22/22** employee + **34/34**
+  org DB-gated specs green; migration lane `bootstrap`→`apply`
+  `0001`–`0042` + `coverage`/`isolation`/`drift` PASS; turbo
+  build/typecheck/lint + `format:check` clean.
+
 - **P2-T5 — Org structure + the four-state record lifecycle**
   (2026-11-26) — the first business-domain card: the org scaffolding
   every later module hangs off, PLUS the platform-wide `03` §10

@@ -900,6 +900,21 @@ export async function positionExists(
   return rows.length > 0;
 }
 
+/** Demo-seed resolution — positions carry no unique, so the code is a
+ *  demo natural key only (first match wins; seed codes are unique by
+ *  construction). NOT a route-surface lookup. */
+export async function findPositionByCode(
+  tx: BusinessTx,
+  code: string,
+): Promise<PositionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(positions)
+    .where(eq(positions.code, code))
+    .limit(1);
+  return rows[0];
+}
+
 export async function holidayExists(
   tx: BusinessTx,
   key: { calendarId: string; date: string; type: string },

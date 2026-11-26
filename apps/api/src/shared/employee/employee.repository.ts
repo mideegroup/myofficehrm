@@ -1,0 +1,252 @@
+import { Inject, Injectable } from "@nestjs/common";
+
+import {
+  countDepartmentsByManager,
+  countDirectReportsOf,
+  countEmploymentsByEmployee,
+  countEmploymentsByManager,
+  countLifecycleEventsByEmployee,
+  countUserRolesScopedToManager,
+  countUserTokensByEmployee,
+  deleteAddress,
+  findActiveEmployment,
+  findEmploymentByEmployeeNumber,
+  findEmploymentById,
+  findEmployeeById,
+  findEmployeeByUserId,
+  findTerminationByEmployment,
+  findUserById,
+  hardDeleteEmployee,
+  HIERARCHY_LOCK_MANAGERS,
+  acquireHierarchyLock,
+  insertEmployee,
+  insertEmployment,
+  insertLifecycleEvent,
+  insertTermination,
+  lifecycleEventExists,
+  listAddressesByEmployee,
+  listAppliedLifecycleEvents,
+  listDirectReports,
+  listEmployees,
+  listEmploymentsByEmployee,
+  listLifecycleEventsByEmployee,
+  purgeEmployeeData,
+  updateEmployee,
+  updateEmployment,
+  upsertAddress,
+  type AddressBody,
+  type AddressRow,
+  type AddressType,
+  type BusinessTx,
+  type EmployeeListOptions,
+  type EmployeeRow,
+  type EmployeeStatus,
+  type EmploymentRow,
+  type EmployeeVisibilityPatch,
+  type InsertEmployeeInput,
+  type InsertEmploymentInput,
+  type InsertLifecycleEventInput,
+  type InsertTerminationInput,
+  type LifecycleEventRow,
+  type LifecycleEventType,
+  type TerminationRow,
+  type UpdateEmployeePatch,
+  type UpdateEmploymentPatch,
+} from "@myofficehrm/db-business";
+
+import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
+import { TenantContext } from "../tenancy/tenant-context.js";
+
+/**
+ * Persistence seam for the people surface (P2-T6, spec 03 §5 +
+ * employee-core §§2–3) — the `shared/` half of the employee domain
+ * split, same shape as `OrgRepository`: `hrm/` cannot import
+ * `@myofficehrm/db-business`, so query orchestration sits beside the
+ * executor while `hrm/employee/` carries policy — §2 invariants, the
+ * §3.2 event→mutation map, DTO mapping, §8.2 field filtering.
+ *
+ * Every method is tx-parameterized and the service composes through
+ * {@link withTx} — a lifecycle event's four writes (state mutation +
+ * lifecycle_events row + outbox row + audit row) are ONE atomic unit.
+ */
+@Injectable()
+export class EmployeeRepository {
+  constructor(
+    @Inject(TENANT_EXECUTOR) private readonly executor: TenantExecutor,
+    @Inject(TenantContext) private readonly context: TenantContext,
+  ) {}
+
+  private tenantId(): string {
+    return this.context.require().tenantId;
+  }
+
+  /** ONE tenant-scoped transaction — the service's unit of work. */
+  withTx<T>(fn: (tx: BusinessTx) => Promise<T>): Promise<T> {
+    return this.executor.withTenant(this.tenantId(), fn);
+  }
+
+  // ── Employees ────────────────────────────────────────────────────
+
+  findEmployeeById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findEmployeeById(tx, id, forUpdate);
+  }
+  listEmployees(tx: BusinessTx, opts: EmployeeListOptions) {
+    return listEmployees(tx, opts);
+  }
+  listDirectReports(tx: BusinessTx, managerId: string) {
+    return listDirectReports(tx, managerId);
+  }
+  insertEmployee(tx: BusinessTx, input: InsertEmployeeInput) {
+    return insertEmployee(tx, this.tenantId(), input);
+  }
+  updateEmployee(tx: BusinessTx, id: string, patch: UpdateEmployeePatch) {
+    return updateEmployee(tx, id, patch);
+  }
+  updateEmployeeVisibility(
+    tx: BusinessTx,
+    id: string,
+    patch: EmployeeVisibilityPatch,
+  ) {
+    return updateEmployee(tx, id, patch);
+  }
+  hardDeleteEmployee(tx: BusinessTx, id: string) {
+    return hardDeleteEmployee(tx, id);
+  }
+
+  // ── Employments ──────────────────────────────────────────────────
+
+  findEmploymentById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findEmploymentById(tx, id, forUpdate);
+  }
+  findActiveEmployment(tx: BusinessTx, employeeId: string, forUpdate = false) {
+    return findActiveEmployment(tx, employeeId, forUpdate);
+  }
+  listEmploymentsByEmployee(tx: BusinessTx, employeeId: string) {
+    return listEmploymentsByEmployee(tx, employeeId);
+  }
+  findEmploymentByEmployeeNumber(tx: BusinessTx, employeeNumber: string) {
+    return findEmploymentByEmployeeNumber(tx, employeeNumber);
+  }
+  insertEmployment(tx: BusinessTx, input: InsertEmploymentInput) {
+    return insertEmployment(tx, this.tenantId(), input);
+  }
+  updateEmployment(tx: BusinessTx, id: string, patch: UpdateEmploymentPatch) {
+    return updateEmployment(tx, id, patch);
+  }
+
+  // ── Lifecycle events (append-only — §3.1) ────────────────────────
+
+  insertLifecycleEvent(tx: BusinessTx, input: InsertLifecycleEventInput) {
+    return insertLifecycleEvent(tx, this.tenantId(), input);
+  }
+  listLifecycleEventsByEmployee(tx: BusinessTx, employeeId: string) {
+    return listLifecycleEventsByEmployee(tx, employeeId);
+  }
+  listAppliedLifecycleEvents(tx: BusinessTx, employeeId: string) {
+    return listAppliedLifecycleEvents(tx, employeeId);
+  }
+  lifecycleEventExists(
+    tx: BusinessTx,
+    key: {
+      employeeId: string;
+      type: LifecycleEventType;
+      effectiveDate: string;
+    },
+  ) {
+    return lifecycleEventExists(tx, key);
+  }
+
+  // ── Terminations ─────────────────────────────────────────────────
+
+  insertTermination(tx: BusinessTx, input: InsertTerminationInput) {
+    return insertTermination(tx, this.tenantId(), input);
+  }
+  findTerminationByEmployment(tx: BusinessTx, employmentId: string) {
+    return findTerminationByEmployment(tx, employmentId);
+  }
+
+  // ── Addresses (identity field group — §9) ────────────────────────
+
+  listAddressesByEmployee(tx: BusinessTx, employeeId: string) {
+    return listAddressesByEmployee(tx, employeeId);
+  }
+  upsertAddress(
+    tx: BusinessTx,
+    employeeId: string,
+    type: AddressType,
+    body: AddressBody,
+  ) {
+    return upsertAddress(tx, this.tenantId(), employeeId, type, body);
+  }
+  deleteAddress(tx: BusinessTx, employeeId: string, type: AddressType) {
+    return deleteAddress(tx, employeeId, type);
+  }
+
+  // ── Cross-cutting ────────────────────────────────────────────────
+
+  /** Serializes (tenant, manager-graph) writes — the §4.4 cycle check
+   *  reads the chain before writing; concurrent manager moves need one
+   *  ordering point (same contract as the org forests). */
+  acquireManagerLock(tx: BusinessTx) {
+    return acquireHierarchyLock(tx, this.tenantId(), HIERARCHY_LOCK_MANAGERS);
+  }
+
+  /** `userId` link validation — the User must resolve in-tenant. */
+  findUserById(tx: BusinessTx, userId: string) {
+    return findUserById(tx, userId);
+  }
+  /** §2.1 — the User's linked Employee (at most one, per the partial
+   *  unique) — the link/relink conflict pre-check. */
+  findEmployeeByUserId(tx: BusinessTx, userId: string) {
+    return findEmployeeByUserId(tx, userId);
+  }
+
+  // ── Employee hard-delete reference counts (§10 gate) ─────────────
+
+  countEmploymentsByEmployee(tx: BusinessTx, employeeId: string) {
+    return countEmploymentsByEmployee(tx, employeeId);
+  }
+  countLifecycleEventsByEmployee(tx: BusinessTx, employeeId: string) {
+    return countLifecycleEventsByEmployee(tx, employeeId);
+  }
+  countDirectReportsOf(tx: BusinessTx, managerId: string) {
+    return countDirectReportsOf(tx, managerId);
+  }
+  countEmploymentsByManager(tx: BusinessTx, managerId: string) {
+    return countEmploymentsByManager(tx, managerId);
+  }
+  countDepartmentsByManager(tx: BusinessTx, managerId: string) {
+    return countDepartmentsByManager(tx, managerId);
+  }
+  countUserTokensByEmployee(tx: BusinessTx, employeeId: string) {
+    return countUserTokensByEmployee(tx, employeeId);
+  }
+  countUserRolesScopedToManager(tx: BusinessTx, managerId: string) {
+    return countUserRolesScopedToManager(tx, managerId);
+  }
+
+  // ── Fixture seams (specs only — never wired to a route) ──────────
+
+  /** Hard-deletes the tenant's people rows — DB-spec teardown only. */
+  purgeEmployeeData(tx: BusinessTx) {
+    return purgeEmployeeData(tx);
+  }
+}
+
+export {
+  HIERARCHY_LOCK_MANAGERS,
+  type AddressRow,
+  type AddressType,
+  type EmployeeListOptions,
+  type EmployeeRow,
+  type EmployeeStatus,
+  type EmployeeVisibilityPatch,
+  type EmploymentRow,
+  type InsertEmployeeInput,
+  type InsertEmploymentInput,
+  type LifecycleEventRow,
+  type LifecycleEventType,
+  type TerminationRow,
+  type UpdateEmployeePatch,
+  type UpdateEmploymentPatch,
+};

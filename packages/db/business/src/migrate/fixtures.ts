@@ -86,14 +86,22 @@ export async function dropTenantFixtures(
   // Deletion list covers exactly what fixtures can seed transitively:
   // user children cascade from users, authentication_events has no FK
   // by design (listed explicitly — telemetry would otherwise survive),
-  // and audit_logs — append-only for app_runtime but the ADMIN-owned
-  // teardown path keeps full rights, so fixture chain rows still die
-  // with their tenant.
+  // and audit_logs + lifecycle_events — append-only for app_runtime
+  // but the ADMIN-owned teardown path keeps full rights, so fixture
+  // chain rows still die with their tenant. Employee tables precede
+  // users (employees.user_id RESTRICTs user teardown); dependents
+  // order before their referents.
   // When a fixture seeds more entity types (roles, permissions,
   // password_policies…), extend this list — omitting a table silently
   // leaks its rows past teardown.
   for (const table of [
     "audit_logs",
+    "outbox_events",
+    "lifecycle_events",
+    "terminations",
+    "addresses",
+    "employments",
+    "employees",
     "authentication_events",
     "password_history",
     "user_tokens",
@@ -103,6 +111,16 @@ export async function dropTenantFixtures(
     "api_keys",
     "users",
   ]) {
+    if (table === "employees") {
+      // employees.manager_id is a self-FK under RESTRICT — a manager +
+      // report pair deleted in one statement can still fire the check
+      // mid-statement; null the chain first (same posture as the
+      // departments/entities self-FKs in purgeOrgData).
+      await admin.query(
+        `UPDATE business.employees SET manager_id = NULL WHERE tenant_id = ANY($1)`,
+        [ids],
+      );
+    }
     await admin.query(
       `DELETE FROM business.${table} WHERE tenant_id = ANY($1)`,
       [ids],
