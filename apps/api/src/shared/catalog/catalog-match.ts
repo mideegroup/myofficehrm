@@ -103,16 +103,22 @@ export function rankCatalogSuggestions(
           const target = byId.get(r.mergedIntoId);
           return target !== undefined && target.deletedAt === null;
         });
-  // …and it is PINNED ahead of the ranked buckets: the redirect the
-  // typed name resolves to is the one match the limit slice below must
-  // never drop — without it the picker returns canCreateNew=false AND
-  // no matching option (the target may not rank among fuzzy hits).
-  if (redirectExact !== undefined && redirectExact.mergedIntoId !== null) {
-    const target = byId.get(redirectExact.mergedIntoId)!;
+  // …and it is PINNED ahead of the ranked buckets — but ONLY when no
+  // live row already covers the typed name: an exact live match makes
+  // the redirect redundant (the write path attaches the live row, the
+  // tombstone is history), and pinning it would displace a default or
+  // fuzzy suggestion for nothing. When the name IS redirect-only it
+  // is the one match the limit slice below must never drop — without
+  // it the picker returns canCreateNew=false AND no matching option
+  // (the target may not rank among fuzzy hits). A redundant redirect
+  // can still surface via the score-filtered redirect bucket.
+  const pinnedRedirect = exact === undefined ? redirectExact : undefined;
+  if (pinnedRedirect !== undefined && pinnedRedirect.mergedIntoId !== null) {
+    const target = byId.get(pinnedRedirect.mergedIntoId)!;
     suggestions.push({
       kind: "redirect",
-      id: redirectExact.id,
-      name: redirectExact.name,
+      id: pinnedRedirect.id,
+      name: pinnedRedirect.name,
       isDefault: false,
       mergedInto: { id: target.id, name: target.name },
     });
@@ -156,7 +162,7 @@ export function rankCatalogSuggestions(
   // pinned exact redirect above is skipped here.
   for (const r of rows) {
     if (r.deletedAt === null || r.mergedIntoId === null) continue;
-    if (r.id === redirectExact?.id) continue;
+    if (r.id === pinnedRedirect?.id) continue;
     if (norm !== "" && bigramSimilarity(norm, r.nameNormalized) < threshold) {
       continue;
     }

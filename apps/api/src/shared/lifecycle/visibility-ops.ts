@@ -312,7 +312,15 @@ export async function visibilityRestoreRows<Row extends VisibilityRow, Dto>(
           existing.id,
           actor,
           meta,
-          { changedFields, newValues: patch },
+          // previousValues carries the pre-restore row — a domain
+          // write folded into the visibility patch (e.g. a catalog
+          // restore clearing `merged_*_id`) is identifiable from it
+          // even though the engine only tracks the visibility fields.
+          {
+            changedFields,
+            newValues: patch,
+            previousValues: ops.toDto(existing),
+          },
         ),
       );
       await ops.afterTransition?.(tx, row, "restored", actor);

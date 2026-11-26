@@ -130,31 +130,35 @@ export async function resolveCatalogRow<
 
   for (let hop = 0; candidateId !== undefined && hop < 8; hop++) {
     const locked = await ops.findById(tx, candidateId, true);
-    if (locked === undefined) {
-      // Hard-deleted mid-wait. A live candidate's disappearance frees
-      // the NAME — but a tombstone under it may still redirect live;
-      // re-resolve once before the insert. A chain target's
-      // disappearance kills the redirect that aimed here — free.
-      if (from === undefined) {
-        const merged = await ops.findArchivedMergedByNormalized(tx, normalized);
-        if (merged !== undefined) {
-          from = merged;
-          candidateId = ops.mergedIdOf(merged) ?? undefined;
-          continue;
-        }
-      }
-      break;
-    }
-    if (locked.deletedAt === null) {
+    if (locked !== undefined && locked.deletedAt === null) {
       return from === undefined
         ? { kind: "attached", row: locked }
         : { kind: "redirected", row: locked, from };
     }
-    const next = ops.mergedIdOf(locked);
-    if (next === null) break; // archived without merge — name freed
-    // A live candidate that archived mid-wait IS the name's tombstone.
-    from = from ?? locked;
-    candidateId = next;
+    // Dead end — hard-deleted mid-wait, or archived without a merge.
+    // Either frees the NAME — but archived rows don't reserve their
+    // name, so an OLDER same-name redirect may still point at a live
+    // row (the live unique doesn't cover it). When the walk started
+    // on a live row, check that tombstone once before creating a
+    // duplicate that would shadow it; a tombstone the walk already
+    // followed is dead and frees the name outright.
+    const next = locked === undefined ? null : ops.mergedIdOf(locked);
+    if (next !== null) {
+      // A live candidate that archived mid-wait IS the name's
+      // tombstone — follow its committed pointer.
+      from = from ?? locked;
+      candidateId = next;
+      continue;
+    }
+    if (from === undefined) {
+      const merged = await ops.findArchivedMergedByNormalized(tx, normalized);
+      if (merged !== undefined) {
+        from = merged;
+        candidateId = ops.mergedIdOf(merged) ?? undefined;
+        continue;
+      }
+    }
+    break;
   }
 
   const row = await ops.insert(tx, { name: name.trim(), createdBy });

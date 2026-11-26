@@ -229,6 +229,19 @@ versioning follows SemVer once tagged releases begin.
   file-first shape deadlocked an overlapping removal) and
   mints against `doc.fileObjectId` re-read under the doc
   lock.
+  Devin-Review pass 3 (2026-11-27): the resolver's
+  archived-WITHOUT-merge dead end now re-resolves the
+  name's tombstone once before inserting — an older
+  same-name redirect can share the name (the live unique
+  doesn't cover archived rows), so a live candidate
+  archived mid-wait with no pointer no longer mints a
+  duplicate shadowing a live redirect; restore audit rows
+  carry `previousValues` (the removed redirect is
+  identifiable as the cleared `merged_*_id`, symmetric
+  with `hardDeleted`); the exact redirect pin yields to an
+  exact LIVE match — a redirect under a live-covered name
+  is history, not the resolution, and no longer displaces
+  a default/fuzzy suggestion.
 
 - **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
   — the file-security card: upload → AV-scan → signed-serve with
