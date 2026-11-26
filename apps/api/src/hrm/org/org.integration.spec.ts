@@ -726,51 +726,59 @@ describe("departments — §4.2 forest + entity-consistent ancestry + §4.3 reti
           await forestGate;
         }),
       );
-      for (let i = 0; i < 400 && !forestHeld; i += 1) {
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      expect(forestHeld).toBe(true);
 
-      const move = run(tenantA, () =>
-        org.updateDepartment(
-          deptB.id,
-          { parentDepartmentId: deptC.id },
-          a,
-          META,
-        ),
-      );
+      // Every path out of the probe block releases the forest gate —
+      // a thrown assertion must not strand the holder's connection or
+      // pool shutdown stalls at teardown.
+      let move: Promise<unknown> | undefined;
+      try {
+        for (let i = 0; i < 400 && !forestHeld; i += 1) {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        expect(forestHeld).toBe(true);
 
-      // Wait until the reparent's advisory request is verifiably QUEUED
-      // (ungranted) in pg_locks — under the correct order its first
-      // lock attempt IS the forest. Then probe row B: a queued move
-      // must hold NO row lock, so NOWAIT succeeds. Under the old
-      // row-first order B's FOR UPDATE would already be held while
-      // waiting on the forest → the probe fails (55P03 → false).
-      const queued = await run(tenantA, () =>
-        orgRepo.withTx(async (tx) => {
-          for (let i = 0; i < 400; i += 1) {
-            if (
-              await orgRepo.isHierarchyLockQueued(
-                tx,
-                HIERARCHY_LOCK_DEPARTMENTS,
-              )
-            ) {
-              return true;
+        move = run(tenantA, () =>
+          org.updateDepartment(
+            deptB.id,
+            { parentDepartmentId: deptC.id },
+            a,
+            META,
+          ),
+        );
+
+        // Wait until the reparent's advisory request is verifiably
+        // QUEUED (ungranted) in pg_locks — under the correct order its
+        // first lock attempt IS the forest. Then probe row B: a queued
+        // move must hold NO row lock, so NOWAIT succeeds. Under the old
+        // row-first order B's FOR UPDATE would already be held while
+        // waiting on the forest → the probe fails (55P03 → false).
+        const queued = await run(tenantA, () =>
+          orgRepo.withTx(async (tx) => {
+            for (let i = 0; i < 400; i += 1) {
+              if (
+                await orgRepo.isHierarchyLockQueued(
+                  tx,
+                  HIERARCHY_LOCK_DEPARTMENTS,
+                )
+              ) {
+                return true;
+              }
+              await new Promise((r) => setTimeout(r, 25));
             }
-            await new Promise((r) => setTimeout(r, 25));
-          }
-          return false;
-        }),
-      );
-      expect(queued).toBe(true);
-      const bLockable = await run(tenantA, () =>
-        orgRepo.withTx((tx) => orgRepo.tryLockDepartment(tx, deptB.id)),
-      );
-      expect(bLockable).toBe(true);
-
-      releaseForest();
-      await move;
-      await holder;
+            return false;
+          }),
+        );
+        expect(queued).toBe(true);
+        const bLockable = await run(tenantA, () =>
+          orgRepo.withTx((tx) => orgRepo.tryLockDepartment(tx, deptB.id)),
+        );
+        expect(bLockable).toBe(true);
+      } finally {
+        releaseForest();
+        await Promise.allSettled(
+          move === undefined ? [holder] : [holder, move],
+        );
+      }
       expect(
         (await run(tenantA, () => org.getDepartment(deptB.id)))
           .parentDepartmentId,

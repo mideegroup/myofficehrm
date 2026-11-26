@@ -132,8 +132,10 @@ versioning follows SemVer once tagged releases begin.
   DETERMINISTIC: a dedicated tx pins the forest lock, the reparent's
   ungranted advisory request is observed in `pg_locks`, and a
   `FOR UPDATE NOWAIT` probe proves the queued move holds no row lock —
-  `Promise.all` ordering luck can't mask a row-first regression. New
-  spec-seam probes in `org-queries` (`isHierarchyLockQueued`,
+  `Promise.all` ordering luck can't mask a row-first regression; the
+  probe block is `try/finally`-guarded so a thrown assertion still
+  releases the forest gate (no stranded connection at pool shutdown).
+  New spec-seam probes in `org-queries` (`isHierarchyLockQueued`,
   `tryLockDepartment` + `isLockNotAvailable` `55P03` cause-walk) +
   repo passthroughs alongside `purgeOrgData`.
 - **P2-T4 — Per-tenant DEK envelope encryption / `KMSProvider`**
