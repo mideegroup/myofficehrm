@@ -1983,6 +1983,203 @@ describe("review regressions — backdating + intervals + pending payloads", () 
       ).toBe(mgr.id);
     },
   );
+
+  envIt(
+    "status movers are per-period: an ended period's suspension can't suppress the rehire — and can't suspend the new period",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee } = await hire(tenantA);
+      // Suspension effective Jun 20 — recorded while the first
+      // employment is open, so it binds THAT period's status key.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "suspension",
+            effectiveDate: "2024-06-20",
+            fromDate: "2024-06-20",
+          },
+          a,
+          META,
+        ),
+      );
+      // Backdate the separation to Jun 15, then rehire Jun 16 —
+      // BEFORE the ghost suspension's date. Under a global status
+      // mover the Jun-20 write wins and the employee stays separated
+      // with an open employment (un-rehireable).
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-06-15",
+            lastWorkingDate: "2024-06-14",
+          },
+          a,
+          META,
+        ),
+      );
+      const employments = await run(tenantA, () =>
+        employees.listEmployments(employee.id),
+      );
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "rehire",
+            effectiveDate: "2024-06-16",
+            employeeNumber: num("EMP"),
+            legalEntityId: employments.items[0]!.legalEntityId,
+            startDate: "2024-06-16",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(
+        (await run(tenantA, () => employees.get(employee.id, a, META))).status,
+      ).toBe("active");
+      // The inverse edge: a suspension dated inside the ENDED period
+      // (Jun 10, before the Jun-15 separation) records history only —
+      // the live status belongs to the current employment.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "suspension",
+            effectiveDate: "2024-06-10",
+            fromDate: "2024-06-10",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(
+        (await run(tenantA, () => employees.get(employee.id, a, META))).status,
+      ).toBe("active");
+      // A REAL suspension for the new period still applies — the
+      // per-period scope didn't lose legit writes.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "suspension",
+            effectiveDate: "2024-06-18",
+            fromDate: "2024-06-18",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(
+        (await run(tenantA, () => employees.get(employee.id, a, META))).status,
+      ).toBe("suspended");
+    },
+  );
+
+  envIt(
+    "a separation backdated before a report's hire clamps the reassignment to the employment start (causedBy keeps the true date)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA);
+      const { item: mgr } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      const { item: report } = await hire(tenantA, {
+        managerId: mgr.id,
+        startDate: "2024-09-01",
+      });
+      // The manager's separation is backdated to BEFORE the report's
+      // Sep-1 employment began — a corrective transfer "before the
+      // employment existed" is incoherent on the report's timeline.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-08-15",
+            lastWorkingDate: "2024-08-15",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(
+        (await run(tenantA, () => employees.get(report.id, a, META))).managerId,
+      ).toBe(grandManager.id);
+      const reportEvents = await run(tenantA, () =>
+        repo.withTx((tx) => repo.listLifecycleEventsByEmployee(tx, report.id)),
+      );
+      const reassignment = reportEvents.find((e) => e.type === "transfer")!;
+      expect(reassignment.effectiveDate).toBe("2024-09-01");
+      const causedBy = (reassignment.payload as Record<string, unknown>)[
+        "causedBy"
+      ] as Record<string, unknown>;
+      expect(causedBy["effectiveDate"]).toBe("2024-08-15");
+    },
+  );
+
+  envIt(
+    "separation announces reassignments — parent outbox carries reportsReassigned and each report emits employee.transferred",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA);
+      const { item: mgr } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      const { item: report } = await hire(tenantA, { managerId: mgr.id });
+      await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-10-31",
+            lastWorkingDate: "2024-10-31",
+          },
+          a,
+          META,
+        ),
+      );
+      const parentRows = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "employee.resigned" }),
+        ),
+      );
+      const parent = parentRows.find(
+        (o) => (o.payload as Record<string, unknown>)["employeeId"] === mgr.id,
+      )!;
+      const reassignments = (parent.payload as Record<string, unknown>)[
+        "reportsReassigned"
+      ] as { employeeId: string; toManagerId: string }[];
+      expect(
+        reassignments.some(
+          (r) =>
+            r.employeeId === report.id && r.toManagerId === grandManager.id,
+        ),
+      ).toBe(true);
+      const transferRows = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "employee.transferred" }),
+        ),
+      );
+      const reportTransfer = transferRows.find(
+        (o) =>
+          (o.payload as Record<string, unknown>)["employeeId"] === report.id,
+      )!;
+      const payload = reportTransfer.payload as Record<string, unknown>;
+      expect(
+        (payload["changes"] as Record<string, { from: string }>)["managerId"]![
+          "from"
+        ],
+      ).toBe(mgr.id);
+      expect((payload["causedBy"] as Record<string, unknown>)["type"]).toBe(
+        "resignation",
+      );
+    },
+  );
 });
 
 describe("review regressions — boundary + validation", () => {

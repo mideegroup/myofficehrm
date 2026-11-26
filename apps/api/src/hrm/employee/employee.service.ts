@@ -274,7 +274,7 @@ const IMPLIED_FIELDS: Record<LifecycleEventType, string[]> = {
     "$:gradeId",
     "$:costCenterId",
     "$:probationEndDate",
-    "employee:status",
+    "$:employee-status",
     "employee:workScheduleId",
     "employee:holidayCalendarId",
   ],
@@ -294,16 +294,16 @@ const IMPLIED_FIELDS: Record<LifecycleEventType, string[]> = {
     "$:gradeId",
     "$:costCenterId",
     "$:probationEndDate",
-    "employee:status",
+    "$:employee-status",
   ],
   probation: ["$:probationEndDate"],
   confirmation: ["$:confirmationDate"],
   promotion: [],
   transfer: [],
-  suspension: ["employee:status"],
-  reinstatement: ["employee:status"],
-  resignation: ["$:endDate", "$:status", "employee:status"],
-  termination: ["$:endDate", "$:status", "employee:status"],
+  suspension: ["$:employee-status"],
+  reinstatement: ["$:employee-status"],
+  resignation: ["$:endDate", "$:status", "$:employee-status"],
+  termination: ["$:endDate", "$:status", "$:employee-status"],
 };
 
 interface EventPayloadShape {
@@ -852,15 +852,21 @@ export class EmployeeService {
     return { applied, superseded };
   }
 
-  /** `employee.status` write through the same mover map. */
+  /** `employee.status` write through the same mover map — SCOPED to
+   *  the employment period the event belongs to (`$id:employee-status`).
+   *  Status truth resets per period: a suspension recorded on an ENDED
+   *  employment must never suppress a status write for the new one
+   *  (the ghost-mover class — an ended period's Jun-20 suspension
+   *  blocking a Jun-16 rehire). */
   private async applyEmployeeStatus(
     tx: BusinessTx,
     employee: EmployeeRow,
+    employment: EmploymentRow,
     effectiveDate: string,
     to: string,
   ): Promise<boolean> {
     const movers = await this.moverMap(tx, employee.id);
-    const mover = movers.get("employee:status");
+    const mover = movers.get(`${employment.id}:employee-status`);
     if (mover !== undefined && effectiveDate < mover.effectiveDate) {
       return false;
     }
@@ -1178,6 +1184,10 @@ export class EmployeeService {
       const outboxEmploymentId =
         plan.employmentId ??
         (plan.payload["employmentId"] as string | undefined);
+      // Separation's cascade: the applied reassignments live on
+      // plan.payload post-apply — subscribers must see them.
+      const outboxReassignments = plan.payload["reportsReassigned"] as
+        { employeeId: string; toManagerId: string | null }[] | undefined;
       await this.outbox.append(tx, tenantId, {
         type: `employee.${verb}`,
         payload: {
@@ -1189,6 +1199,9 @@ export class EmployeeService {
           effectiveDate: input.effectiveDate,
           actorId: actor.userId,
           pending,
+          ...(outboxReassignments === undefined
+            ? {}
+            : { reportsReassigned: outboxReassignments }),
         },
       });
       await this.audit.append(
@@ -1439,15 +1452,26 @@ export class EmployeeService {
             `suspension requires status=active (got ${employee.status})`,
           );
         }
+        // Status events belong to an employment PERIOD — the mover key
+        // is `$id:employee-status`, so the payload must carry which
+        // period it claims (also the coherent-dating guard: you can't
+        // suspend outside an employment).
+        const employment = await requireEmploymentAt(input.effectiveDate);
         return {
           payload: {
+            employmentId: employment.id,
             fromDate: input.fromDate ?? input.effectiveDate,
             toDate: input.toDate ?? null,
           },
           apply: async (t) => {
+            // A suspension bound to an ENDED period is history for
+            // that period only — the live status belongs to the
+            // current employment. Same rule as syncMirrors.
+            if (employment.status !== "active") return;
             await this.applyEmployeeStatus(
               t,
               employee,
+              employment,
               input.effectiveDate,
               "suspended",
             );
@@ -1476,12 +1500,18 @@ export class EmployeeService {
             );
           }
         }
+        const employment = await requireEmploymentAt(input.effectiveDate);
         return {
-          payload: { suspensionEventId: input.suspensionEventId ?? null },
+          payload: {
+            employmentId: employment.id,
+            suspensionEventId: input.suspensionEventId ?? null,
+          },
           apply: async (t) => {
+            if (employment.status !== "active") return;
             await this.applyEmployeeStatus(
               t,
               employee,
+              employment,
               input.effectiveDate,
               "active",
             );
@@ -1651,6 +1681,7 @@ export class EmployeeService {
               await this.applyEmployeeStatus(
                 t,
                 employee,
+                employment,
                 input.effectiveDate,
                 "active",
               );
@@ -1746,24 +1777,53 @@ export class EmployeeService {
         // it the report's mover map has no record of the reassignment,
         // and a transfer backdated before the separation could rewrite
         // a manager the separation already moved. The row lands on the
-        // REPORT's timeline as part of this separation's cascade (the
-        // outbox rides the parent event's `reportsReassigned` — one
-        // announcement per business event, not per touched row).
+        // REPORT's timeline as part of this separation's cascade.
+        //
+        // The effective date CLAMPS to the report's employment start:
+        // a backdated separation can predate this report's hire, and a
+        // transfer "before the employment began" is incoherent — the
+        // corrective move is dated the earliest moment the old manager
+        // assignment could have existed in this period. The separation's
+        // own date is retained as causal metadata.
+        const reassignmentDate =
+          input.effectiveDate < reportEmployment.startDate
+            ? reportEmployment.startDate
+            : input.effectiveDate;
         await this.repo.insertLifecycleEvent(tx, {
           employeeId: report.id,
           type: "transfer",
-          effectiveDate: input.effectiveDate,
+          effectiveDate: reassignmentDate,
           payload: {
             employmentId: reportEmployment.id,
             changes: { managerId: { from: employee.id, to } },
             causedBy: {
               type: input.type,
               employeeId: employee.id,
+              effectiveDate: input.effectiveDate,
             },
           },
           reason: input.reason ?? null,
           actorId: actor.userId,
           appliedAt: new Date(),
+        });
+        // Each report's manager change is a real transfer on their own
+        // timeline — consumers of `employee.transferred` must see it.
+        await this.outbox.append(tx, this.tenantId(), {
+          type: "employee.transferred",
+          payload: {
+            tenant_id: this.tenantId(),
+            employeeId: report.id,
+            employmentId: reportEmployment.id,
+            effectiveDate: reassignmentDate,
+            changes: { managerId: { from: employee.id, to } },
+            causedBy: {
+              type: input.type,
+              employeeId: employee.id,
+              effectiveDate: input.effectiveDate,
+            },
+            actorId: actor.userId,
+            pending: false,
+          },
         });
       }
       reassignments.push({ employeeId: report.id, toManagerId: to });
