@@ -427,10 +427,11 @@ export class EmployeeService {
 
   // ── Reads ─────────────────────────────────────────────────────────
 
-  async list(q: ListQuery, actor: AuthPrincipal) {
+  async list(q: ListQuery, actor: AuthPrincipal, meta: EmployeeRequestMeta) {
     this.viewGate(q, actor);
-    const rows = await this.repo.withTx((tx) =>
-      this.repo.listEmployees(tx, {
+    const tenantId = this.tenantId();
+    const rows = await this.repo.withTx(async (tx) => {
+      const result = await this.repo.listEmployees(tx, {
         limit: (q.limit ?? 100) + 1,
         ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
         ...(q.status === undefined ? {} : { status: q.status }),
@@ -439,8 +440,31 @@ export class EmployeeService {
         ...(q.departmentId === undefined
           ? {}
           : { departmentId: q.departmentId }),
-      }),
-    );
+      });
+      // `07` §4 — restricted-group reads are audited. One entry per
+      // page carrying the id set — the exposure is the FIELDS going
+      // out, so the audit records which rows' identity data left.
+      if (this.canReadIdentity(actor) && result.length > 0) {
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "employee.identity.read",
+            "employee",
+            result[0]!.id,
+            actor,
+            meta,
+            {
+              newValues: {
+                view: q.view ?? "list",
+                ids: result.slice(0, q.limit ?? 100).map((r) => r.id),
+              },
+            },
+          ),
+        );
+      }
+      return result;
+    });
     const limit = q.limit ?? 100;
     const items = rows.slice(0, limit);
     return {
@@ -449,12 +473,27 @@ export class EmployeeService {
     };
   }
 
-  async get(id: string, actor: AuthPrincipal) {
-    const row = await this.repo.withTx((tx) =>
-      this.repo.findEmployeeById(tx, id),
-    );
-    if (row === undefined) throw employeeNotFound("Employee");
-    return this.employeeDto(row, actor);
+  async get(id: string, actor: AuthPrincipal, meta: EmployeeRequestMeta) {
+    const tenantId = this.tenantId();
+    return this.repo.withTx(async (tx) => {
+      const row = await this.repo.findEmployeeById(tx, id);
+      if (row === undefined) throw employeeNotFound("Employee");
+      if (this.canReadIdentity(actor)) {
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "employee.identity.read",
+            "employee",
+            id,
+            actor,
+            meta,
+            { newValues: { fields: ["personalEmail", "dateOfBirth"] } },
+          ),
+        );
+      }
+      return this.employeeDto(row, actor);
+    });
   }
 
   async listEmployments(employeeId: string) {
@@ -488,12 +527,31 @@ export class EmployeeService {
 
   // ── Addresses (identity group — the whole sub-resource) ──────────
 
-  async listAddresses(employeeId: string, actor: AuthPrincipal) {
+  async listAddresses(
+    employeeId: string,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ) {
     this.assertIdentityRead(actor);
+    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, employeeId);
       if (employee === undefined) throw employeeNotFound("Employee");
       const rows = await this.repo.listAddressesByEmployee(tx, employeeId);
+      // `07` §4 — restricted-group reads are audited: who saw the
+      // protected sub-resource, which rows, from where.
+      await this.audit.append(
+        tx,
+        tenantId,
+        this.auditEntry(
+          "employee.addresses.read",
+          "address",
+          employeeId,
+          actor,
+          meta,
+          { newValues: { ids: rows.map((r) => r.id), count: rows.length } },
+        ),
+      );
       return { items: rows.map(toAddressDto) };
     });
   }
@@ -526,7 +584,14 @@ export class EmployeeService {
           { newValues: { employeeId, type, ...body } },
         ),
       );
-      return { item: toAddressDto(row) };
+      // §8.2's omit rule applies to WRITE responses too — a caller
+      // with `identity:write` but not `identity:read` must not learn
+      // the stored row's prior contents through the upsert echo.
+      return {
+        item: this.canReadIdentity(actor)
+          ? toAddressDto(row)
+          : { id: row.id, employeeId: row.employeeId, type: row.type },
+      };
     });
   }
 
@@ -810,7 +875,14 @@ export class EmployeeService {
 
   async hire(input: HireBody, actor: AuthPrincipal, meta: EmployeeRequestMeta) {
     const tenantId = this.tenantId();
-    if (input.personalEmail !== undefined || input.dateOfBirth !== undefined) {
+    // The `identity` group gates person-PII AND the account link — a
+    // caller without `identity:write` must not bind a login account to
+    // the employee they're creating.
+    if (
+      input.personalEmail !== undefined ||
+      input.dateOfBirth !== undefined ||
+      (input.userId !== undefined && input.userId !== null)
+    ) {
       this.assertIdentityWrite(actor);
     }
     const result = await this.repo.withTx(async (tx) => {
@@ -839,6 +911,17 @@ export class EmployeeService {
         input.startDate,
         input.endDate,
       );
+      // Hire creates current-or-future periods only. An already-ended
+      // period would leave the employee ACTIVE with no separable
+      // employment — separated-without-a-separation-event is the
+      // fabricated state the event log exists to prevent. Record the
+      // hire at startDate, then end it through a resignation/
+      // termination event so the history is honest.
+      if (employmentStatus === "ended") {
+        throw employeeInvalidEvent(
+          "hire cannot create an already-ended employment — hire at startDate, then record a separation event",
+        );
+      }
       const employee = await this.repo.insertEmployee(tx, {
         firstName: input.firstName,
         middleName: input.middleName ?? null,
@@ -953,7 +1036,14 @@ export class EmployeeService {
     meta: EmployeeRequestMeta,
   ) {
     const tenantId = this.tenantId();
-    if (patch.personalEmail !== undefined || patch.dateOfBirth !== undefined) {
+    // `identity:write` gates the PII fields AND the account link —
+    // link/unlink/relink is an identity operation, not a plain
+    // `employee:write` field edit.
+    if (
+      patch.personalEmail !== undefined ||
+      patch.dateOfBirth !== undefined ||
+      patch.userId !== undefined
+    ) {
       this.assertIdentityWrite(actor);
     }
     const result = await this.repo.withTx(async (tx) => {
@@ -1081,14 +1171,21 @@ export class EmployeeService {
         appliedAt: pending ? null : new Date(),
       });
       const verb = EVENT_VERB[input.type];
+      // The event's employment id: bound at plan time for
+      // existing-period events; rehire's lands on the payload inside
+      // `apply` (the row doesn't exist until the insert). A PENDING
+      // rehire has no id yet — absent is correct.
+      const outboxEmploymentId =
+        plan.employmentId ??
+        (plan.payload["employmentId"] as string | undefined);
       await this.outbox.append(tx, tenantId, {
         type: `employee.${verb}`,
         payload: {
           tenant_id: tenantId,
           employeeId,
-          ...(plan.employmentId === undefined
+          ...(outboxEmploymentId === undefined
             ? {}
-            : { employmentId: plan.employmentId }),
+            : { employmentId: outboxEmploymentId }),
           effectiveDate: input.effectiveDate,
           actorId: actor.userId,
           pending,
@@ -1160,10 +1257,31 @@ export class EmployeeService {
       }
       return employment;
     };
+    /** §3.3 — the event binds to the employment PERIOD containing its
+     *  effective date, not whatever row is `active` now: after a
+     *  rehire, a backdated promotion belongs to the ended period that
+     *  covered that date (its mover claims are per-row, so the current
+     *  period — and the mirrors — stay untouched). */
+    const requireEmploymentAt = async (
+      date: string,
+    ): Promise<EmploymentRow> => {
+      const employment = await this.repo.findEmploymentAt(
+        tx,
+        employee.id,
+        date,
+        true,
+      );
+      if (employment === undefined) {
+        throw employeeInvalidEvent(
+          "no employment period covers the effective date",
+        );
+      }
+      return employment;
+    };
 
     switch (input.type) {
       case "probation": {
-        const employment = await requireActive();
+        const employment = await requireEmploymentAt(input.effectiveDate);
         return {
           employmentId: employment.id,
           payload: {
@@ -1187,7 +1305,7 @@ export class EmployeeService {
         };
       }
       case "confirmation": {
-        const employment = await requireActive();
+        const employment = await requireEmploymentAt(input.effectiveDate);
         return {
           employmentId: employment.id,
           payload: {
@@ -1211,7 +1329,7 @@ export class EmployeeService {
         };
       }
       case "promotion": {
-        const employment = await requireActive();
+        const employment = await requireEmploymentAt(input.effectiveDate);
         const fields: Record<string, string | null> = {};
         if (input.positionId !== undefined)
           fields.positionId = input.positionId;
@@ -1252,14 +1370,17 @@ export class EmployeeService {
               t,
               employment.id,
             );
-            if (current !== undefined) {
+            // Mirrors reflect the CURRENT period only — a backdated
+            // event on an ended interval mutates history, never the
+            // denormalized present.
+            if (current !== undefined && current.status === "active") {
               await this.syncMirrors(t, employee.id, current);
             }
           },
         };
       }
       case "transfer": {
-        const employment = await requireActive();
+        const employment = await requireEmploymentAt(input.effectiveDate);
         const fields: Record<string, string | null> = {};
         if (input.departmentId !== undefined)
           fields.departmentId = input.departmentId;
@@ -1303,7 +1424,10 @@ export class EmployeeService {
               t,
               employment.id,
             );
-            if (current !== undefined) {
+            // Mirrors reflect the CURRENT period only — a backdated
+            // event on an ended interval mutates history, never the
+            // denormalized present.
+            if (current !== undefined && current.status === "active") {
               await this.syncMirrors(t, employee.id, current);
             }
           },
@@ -1367,6 +1491,11 @@ export class EmployeeService {
       case "resignation":
       case "termination": {
         const employment = await requireActive();
+        if (input.effectiveDate < employment.startDate) {
+          throw employeeInvalidEvent(
+            "separation cannot predate the employment's start",
+          );
+        }
         if (input.type === "resignation") {
           // Termination row (voluntary class): lastWorkingDate is the
           // person's last day; the employment interval ends at
@@ -1383,6 +1512,10 @@ export class EmployeeService {
             employmentId: employment.id,
             noticeDate: input.noticeDate ?? null,
             lastWorkingDate: input.lastWorkingDate,
+            // The REQUESTED overrides — the event row is the pending
+            // event's durable input; the resolved `reportsReassigned`
+            // list lands only when apply runs.
+            requestedReportReassignments: input.reportReassignments ?? [],
           };
           return {
             employmentId: employment.id,
@@ -1410,7 +1543,9 @@ export class EmployeeService {
         const payload: Record<string, unknown> = {
           employmentId: employment.id,
           reasonCode: input.reasonCode,
+          lastWorkingDate: input.lastWorkingDate ?? null,
           noticePeriodDays: input.noticePeriodDays ?? null,
+          requestedReportReassignments: input.reportReassignments ?? [],
         };
         return {
           employmentId: employment.id,
@@ -1457,19 +1592,37 @@ export class EmployeeService {
           tx,
           employee.id,
         );
+        // §2.1 — employment intervals never overlap: the new
+        // open-ended period must not reach back into any existing one
+        // (adjacency is fine — [start, end) half-open).
+        const overlaps = employments.some(
+          (e) => e.endDate === null || input.startDate < e.endDate,
+        );
+        if (overlaps) {
+          throw employeeInvalidEvent(
+            "rehire startDate overlaps an existing employment period",
+          );
+        }
         const prior = employments.at(-1);
         // `employmentId` lands in the payload inside apply — the new
-        // row's id doesn't exist until the insert runs.
+        // row's id doesn't exist until the insert runs. The FULL
+        // proposed employment is the pending event's durable input.
         const payload: Record<string, unknown> = {
           priorEmploymentId: prior?.id ?? null,
           employment: {
             employeeNumber: input.employeeNumber,
             legalEntityId: input.legalEntityId,
             startDate: input.startDate,
+            jobTitle: input.jobTitle ?? null,
+            employmentType: input.employmentType ?? null,
+            employmentBasis: input.employmentBasis ?? null,
             departmentId: input.departmentId ?? null,
             positionId: input.positionId ?? null,
+            gradeId: input.gradeId ?? null,
+            costCenterId: input.costCenterId ?? null,
             locationId: input.locationId ?? null,
             managerId,
+            probationEndDate: input.probationEndDate ?? null,
           },
         };
         return {
@@ -1548,12 +1701,17 @@ export class EmployeeService {
       noticePeriodDays: term.noticePeriodDays,
       actorId: actor.userId,
     });
-    await this.applyEmployeeStatus(
-      tx,
-      employee,
-      input.effectiveDate,
-      "separated",
-    );
+    // `separated` is TERMINAL — it writes through the mover map, never
+    // around it... except here: a backdated separation can land while a
+    // newer suspension/reinstatement still owns `employee:status`, and
+    // suppressing this write would strand the employee (ended
+    // employment + suspended/active status → un-rehireable). Once a
+    // separation exists the only status event that can ever apply
+    // again is rehire — the others' record-time gates reject on
+    // `separated` — so the terminal write always wins.
+    await this.repo.updateEmployee(tx, employee.id, {
+      status: "separated",
+    });
     // §3.2 — active direct reports resolve in the same flow:
     // skip-level default (the departed's own manager), per-report
     // override allowed; the resolution rides the event payload.
@@ -1583,6 +1741,29 @@ export class EmployeeService {
       if (reportEmployment !== undefined) {
         await this.repo.updateEmployment(tx, reportEmployment.id, {
           managerId: to,
+        });
+        // Each report gets its own dated manager-change row — without
+        // it the report's mover map has no record of the reassignment,
+        // and a transfer backdated before the separation could rewrite
+        // a manager the separation already moved. The row lands on the
+        // REPORT's timeline as part of this separation's cascade (the
+        // outbox rides the parent event's `reportsReassigned` — one
+        // announcement per business event, not per touched row).
+        await this.repo.insertLifecycleEvent(tx, {
+          employeeId: report.id,
+          type: "transfer",
+          effectiveDate: input.effectiveDate,
+          payload: {
+            employmentId: reportEmployment.id,
+            changes: { managerId: { from: employee.id, to } },
+            causedBy: {
+              type: input.type,
+              employeeId: employee.id,
+            },
+          },
+          reason: input.reason ?? null,
+          actorId: actor.userId,
+          appliedAt: new Date(),
         });
       }
       reassignments.push({ employeeId: report.id, toManagerId: to });

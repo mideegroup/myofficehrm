@@ -4,9 +4,12 @@ import {
   count,
   eq,
   gt,
+  inArray,
   isNotNull,
   isNull,
+  lte,
   ne,
+  or,
   sql,
   type SQL,
 } from "drizzle-orm";
@@ -280,6 +283,35 @@ export async function findActiveEmployment(
         eq(employments.status, "active"),
       ),
     )
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+/** §3.3 — the employment interval [startDate, endDate) containing a
+ *  business date. Backdated events must bind to the period they
+ *  actually affect, not whatever happens to be `active` now: a May
+ *  promotion recorded after a September rehire targets the ENDED
+ *  period that contains May (its fields are mover-keyed per row, so
+ *  the current period is untouched). */
+export async function findEmploymentAt(
+  tx: BusinessTx,
+  employeeId: string,
+  date: string,
+  forUpdate = false,
+): Promise<EmploymentRow | undefined> {
+  const q = tx
+    .select()
+    .from(employments)
+    .where(
+      and(
+        eq(employments.employeeId, employeeId),
+        lte(employments.startDate, date),
+        or(isNull(employments.endDate), gt(employments.endDate, date)),
+      ),
+    )
+    .orderBy(asc(employments.startDate), asc(employments.id))
     .limit(1)
     .$dynamic();
   const rows = await (forUpdate ? q.for("update") : q);
@@ -611,16 +643,28 @@ export async function findOutboxEventById(
 
 /** The in-process dispatcher's work set — undispatched rows, oldest
  *  first, row-locked so concurrent drains skip each other. */
+/** The dispatcher's claim set — `types` restricts to event types a
+ *  handler is registered for. Rows with NO matching handler stay
+ *  pending deliberately: marking them dispatched would silently drop
+ *  work for any subscriber that registers later, and unclaimable rows
+ *  in the claim set would starve deliverable ones behind the LIMIT. */
 export async function listPendingOutboxEvents(
   tx: BusinessTx,
-  limit = 100,
+  opts?: { limit?: number; types?: readonly string[] },
 ): Promise<OutboxEventRow[]> {
   return tx
     .select()
     .from(outboxEvents)
-    .where(isNull(outboxEvents.dispatchedAt))
+    .where(
+      and(
+        isNull(outboxEvents.dispatchedAt),
+        opts?.types !== undefined
+          ? inArray(outboxEvents.type, [...opts.types])
+          : undefined,
+      ),
+    )
     .orderBy(asc(outboxEvents.occurredAt), asc(outboxEvents.id))
-    .limit(limit)
+    .limit(opts?.limit ?? 100)
     .for("update", { skipLocked: true });
 }
 

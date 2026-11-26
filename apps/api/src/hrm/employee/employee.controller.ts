@@ -96,7 +96,10 @@ export class EmployeeController {
     @Req() request: RequestWithId,
   ) {
     const q = parseBody(listQuery, query ?? {});
-    return this.envelope(request, await this.service.list(q, principal));
+    return this.envelope(
+      request,
+      await this.service.list(q, principal, meta(request)),
+    );
   }
 
   @RequiresPermissions("employee:read")
@@ -108,7 +111,11 @@ export class EmployeeController {
   ) {
     return this.envelope(
       request,
-      await this.service.get(parseBody(uuidParam, id), principal),
+      await this.service.get(
+        parseBody(uuidParam, id),
+        principal,
+        meta(request),
+      ),
     );
   }
 
@@ -215,7 +222,11 @@ export class EmployeeController {
   ) {
     return this.envelope(
       request,
-      await this.service.listAddresses(parseBody(uuidParam, id), principal),
+      await this.service.listAddresses(
+        parseBody(uuidParam, id),
+        principal,
+        meta(request),
+      ),
     );
   }
 

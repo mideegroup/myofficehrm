@@ -25,10 +25,16 @@ const nameField = z.string().trim().min(1).max(200);
 const optionalName = z.string().trim().max(200).nullable().optional();
 const emailField = z.string().trim().email().max(320).nullable().optional();
 const phoneField = z.string().trim().max(64).nullable().optional();
-/** Business dates are ISO-8601 `YYYY-MM-DD` — no locale, no time. */
+/** Business dates are ISO-8601 `YYYY-MM-DD` — no locale, no time. The
+ *  round-trip check rejects impossible calendar dates (Feb 30, non-
+ *  leap Feb 29): `new Date` normalizes them to a different string. */
 const dateField = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "expected ISO-8601 YYYY-MM-DD");
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "expected ISO-8601 YYYY-MM-DD")
+  .refine((v) => {
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  }, "not a valid calendar date");
 const nullableDate = dateField.nullable().optional();
 const nullableRef = uuid.nullable().optional();
 
@@ -162,7 +168,9 @@ export const lifecycleEventBody = z.discriminatedUnion("type", [
     ...eventBase,
     departmentId: nullableRef,
     locationId: nullableRef,
-    legalEntityId: nullableRef,
+    /** `employments.legal_entity_id` is NOT NULL — absent or value,
+     *  never a clear (unlike the nullable sibling refs). */
+    legalEntityId: uuid.optional(),
     managerId: nullableRef,
   }),
   z.object({

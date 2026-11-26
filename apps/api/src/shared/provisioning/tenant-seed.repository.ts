@@ -36,6 +36,7 @@ import {
   SEED_DEMO_EMPLOYEES,
   SEED_DEMO_LIFECYCLE_EVENTS,
   SEED_DEMO_ORG,
+  findEmployeeById,
   findEmploymentByEmployeeNumber,
   findEmploymentById,
   findPositionByCode,
@@ -447,12 +448,25 @@ export class TenantSeedRepository {
       // records through its own audit row below.
       const employeeIds = new Map<string, string>();
       const employmentIds = new Map<string, string>();
+      const collisions: string[] = [];
       for (const e of SEED_DEMO_EMPLOYEES) {
         const bound = await findEmploymentByEmployeeNumber(
           tx,
           e.employeeNumber,
         );
         if (bound !== undefined) {
+          // The number binds — but only OUR fixture may be reused.
+          // Seed-created employees carry `createdBy = null`; a bound
+          // number on a real (user-entered) employee is a collision,
+          // and applying fixture history to it would be the exact
+          // "seed mutates real data" defect 08 §9 forbids. Skip the
+          // fixture AND its events — the maps stay empty, so the
+          // event loop below can't reach that employment either.
+          const owner = await findEmployeeById(tx, bound.employeeId);
+          if (owner === undefined || owner.createdBy !== null) {
+            collisions.push(e.employeeNumber);
+            continue;
+          }
           employeeIds.set(e.employeeNumber, bound.employeeId);
           employmentIds.set(e.employeeNumber, bound.id);
           continue;
@@ -612,7 +626,10 @@ export class TenantSeedRepository {
           actorType: "system",
           entityType: "tenant",
           entityId: tenantId,
-          newValues: { created },
+          newValues: {
+            created,
+            ...(collisions.length === 0 ? {} : { collisions }),
+          },
         });
       }
       return { created };

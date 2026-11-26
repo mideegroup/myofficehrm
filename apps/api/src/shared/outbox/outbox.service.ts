@@ -78,14 +78,26 @@ export class OutboxService {
    * Dispatch every undispatched event for the tenant. Called
    * POST-COMMIT by the writing service (and by the spec to prove
    * dispatch) — a handler failure marks the row for retry instead of
-   * losing it; a drained row dispatches exactly once.
+   * losing it; a drained row dispatches exactly once. Events whose
+   * type has no registered handler stay PENDING (not "delivered to
+   * nobody"): a later subscriber then still receives the backlog, and
+   * unclaimable rows can't crowd deliverable ones out of the claim
+   * batch's LIMIT.
    */
   async drainPending(
     tenantId?: string,
   ): Promise<{ dispatched: number; failed: number }> {
     const tid = tenantId ?? this.tenantId();
+    // `"*"` subscribes to every type → claim the whole pending set;
+    // otherwise only the explicitly registered types enter the batch.
+    const types = this.handlers.has("*")
+      ? undefined
+      : [...this.handlers.keys()];
+    if (types !== undefined && types.length === 0) {
+      return { dispatched: 0, failed: 0 };
+    }
     const claimed = await this.executor.withTenant(tid, (tx) =>
-      listPendingOutboxEvents(tx),
+      listPendingOutboxEvents(tx, types === undefined ? {} : { types }),
     );
     let dispatched = 0;
     let failed = 0;

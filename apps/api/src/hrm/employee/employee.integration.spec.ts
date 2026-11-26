@@ -23,6 +23,7 @@ import { SEED_SYSADMIN_ROLE_KEY } from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import { OrgService } from "../org/org.service.js";
 import { EmployeeController } from "./employee.controller.js";
+import { lifecycleEventBody, parseBody } from "./employee.dto.js";
 import { EMPLOYEE_ERROR_CODES } from "./employee.errors.js";
 import {
   EmployeeService,
@@ -456,7 +457,9 @@ describe("hire — POST /employees lands the four writes (§3.2, §2.1)", () => 
       expect(event.appliedAt).not.toBeNull();
 
       // Field-filtered read: this actor holds identity:read.
-      const read = await run(tenantA, () => employees.get(employee.id, a));
+      const read = await run(tenantA, () =>
+        employees.get(employee.id, a, META),
+      );
       expect(read.personalEmail).toBe("spec.person@example.invalid");
 
       await expectFourWrites(tenantA, employee.id, event.id, "hired");
@@ -642,7 +645,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
         ),
       );
       const afterPromo = await run(tenantA, () =>
-        employees.get(employee.id, a),
+        employees.get(employee.id, a, META),
       );
       expect(afterPromo.positionId).toBe(refs2.position.id);
       const employmentAfterPromo = await run(tenantA, () =>
@@ -665,7 +668,9 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
           META,
         ),
       );
-      const after = await run(tenantA, () => employees.get(employee.id, a));
+      const after = await run(tenantA, () =>
+        employees.get(employee.id, a, META),
+      );
       expect(after.departmentId).toBe(refs2.department.id);
       expect(after.locationId).toBe(refs2.location.id);
       // Untouched mirrors stay in sync (mirror drift is a defect).
@@ -714,7 +719,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
         ),
       );
       expect(
-        (await run(tenantA, () => employees.get(employee.id, a))).status,
+        (await run(tenantA, () => employees.get(employee.id, a, META))).status,
       ).toBe("suspended");
 
       // §3.2's key rule — a second suspension while suspended rejects.
@@ -744,7 +749,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
         ),
       );
       expect(
-        (await run(tenantA, () => employees.get(employee.id, a))).status,
+        (await run(tenantA, () => employees.get(employee.id, a, META))).status,
       ).toBe("active");
       await expectFourWrites(
         tenantA,
@@ -773,7 +778,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
       });
       const { item: report } = await hire(tenantA, { managerId: mgr.id });
       expect(
-        (await run(tenantA, () => employees.get(report.id, a))).managerId,
+        (await run(tenantA, () => employees.get(report.id, a, META))).managerId,
       ).toBe(mgr.id);
 
       const resignation = await run(tenantA, () =>
@@ -789,7 +794,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
           META,
         ),
       );
-      const after = await run(tenantA, () => employees.get(mgr.id, a));
+      const after = await run(tenantA, () => employees.get(mgr.id, a, META));
       expect(after.status).toBe("separated");
       const employments = await run(tenantA, () =>
         employees.listEmployments(mgr.id),
@@ -805,7 +810,9 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
       expect(term?.lastWorkingDate).toBe("2024-10-31");
       // §3.2 — the report reassigned skip-level (grandManager) inside
       // the same event; the resolution rides the payload.
-      const reportAfter = await run(tenantA, () => employees.get(report.id, a));
+      const reportAfter = await run(tenantA, () =>
+        employees.get(report.id, a, META),
+      );
       expect(reportAfter.managerId).toBe(grandManager.id);
       const payload = resignation.item.payload as Record<string, unknown>;
       expect(
@@ -869,7 +876,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
           META,
         ),
       );
-      const rehired = await run(tenantA, () => employees.get(mgr.id, a));
+      const rehired = await run(tenantA, () => employees.get(mgr.id, a, META));
       expect(rehired.status).toBe("active");
       const allEmployments = await run(tenantA, () =>
         employees.listEmployments(mgr.id),
@@ -905,7 +912,7 @@ describe("lifecycle events — §3.2's event → state map, one tx each", () => 
         ),
       );
       expect(
-        (await run(tenantA, () => employees.get(employee.id, a))).status,
+        (await run(tenantA, () => employees.get(employee.id, a, META))).status,
       ).toBe("separated");
       const ended = await run(tenantA, () =>
         employees.getEmployment(employment.id),
@@ -1129,14 +1136,14 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
       );
 
       const filtered = await run(tenantA, () =>
-        employees.get(employee.id, noIdentity),
+        employees.get(employee.id, noIdentity, META),
       );
       expect("personalEmail" in filtered).toBe(false);
       expect("dateOfBirth" in filtered).toBe(false);
       expect(filtered.firstName).toBe("Spec");
 
       const unfiltered = await run(tenantA, () =>
-        employees.get(employee.id, full),
+        employees.get(employee.id, full, META),
       );
       expect(unfiltered.personalEmail).toBe("hidden@example.invalid");
       expect(unfiltered.dateOfBirth).toBe("1990-05-12");
@@ -1178,7 +1185,9 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
       const { item: employee } = await hire(tenantA);
 
       await expectHttpError(
-        run(tenantA, () => employees.listAddresses(employee.id, noIdentity)),
+        run(tenantA, () =>
+          employees.listAddresses(employee.id, noIdentity, META),
+        ),
         403,
         "PERMISSION_DENIED",
       );
@@ -1207,7 +1216,7 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
       );
       expect(saved.item.type).toBe("home");
       const listed = await run(tenantA, () =>
-        employees.listAddresses(employee.id, full),
+        employees.listAddresses(employee.id, full, META),
       );
       expect(listed.items.some((x) => x.type === "home")).toBe(true);
       // Upsert semantics — same type overwrites, no duplicate.
@@ -1221,14 +1230,14 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
         ),
       );
       const relisted = await run(tenantA, () =>
-        employees.listAddresses(employee.id, full),
+        employees.listAddresses(employee.id, full, META),
       );
       expect(relisted.items.filter((x) => x.type === "home").length).toBe(1);
       await run(tenantA, () =>
         employees.deleteAddress(employee.id, "home", full, META),
       );
       const empty = await run(tenantA, () =>
-        employees.listAddresses(employee.id, full),
+        employees.listAddresses(employee.id, full, META),
       );
       expect(empty.items.length).toBe(0);
     },
@@ -1266,10 +1275,10 @@ describe("two-layer lifecycle — archive/purge never touch status (§10)", () =
       expect(archived.item.status).toBe("suspended");
 
       // Hidden from the live list; visible in the archived view.
-      const live = await run(tenantA, () => employees.list({}, a));
+      const live = await run(tenantA, () => employees.list({}, a, META));
       expect(live.items.some((e) => e.id === employee.id)).toBe(false);
       const archivedView = await run(tenantA, () =>
-        employees.list({ view: "archived" }, a),
+        employees.list({ view: "archived" }, a, META),
       );
       expect(archivedView.items.some((e) => e.id === employee.id)).toBe(true);
 
@@ -1325,12 +1334,12 @@ describe("two-layer lifecycle — archive/purge never touch status (§10)", () =
 
       // The Purged view: role-gated.
       await expectHttpError(
-        run(tenantA, () => employees.list({ view: "purged" }, a)),
+        run(tenantA, () => employees.list({ view: "purged" }, a, META)),
         403,
         "PERMISSION_DENIED",
       );
       const purgedView = await run(tenantA, () =>
-        employees.list({ view: "purged" }, sa),
+        employees.list({ view: "purged" }, sa, META),
       );
       expect(purgedView.items.some((e) => e.id === employee.id)).toBe(true);
 
@@ -1425,28 +1434,31 @@ describe("two-layer lifecycle — archive/purge never touch status (§10)", () =
 
 describe("outbox — transactional append + in-process dispatch (02 §7)", () => {
   envIt(
-    "drainPending dispatches to a registered handler; a failing handler marks the row for retry (attempts/lastError)",
+    "drainPending dispatches to a registered handler; an unmatched event stays PENDING until a subscriber registers",
     { timeout: TEST_TIMEOUT },
     async () => {
       const received: string[] = [];
       outbox.clearHandlers();
+      const { employment } = await hire(tenantA);
+      // No handler for `employee.hired` — the row must stay pending
+      // (not marked "delivered to nobody"): a subscriber registering
+      // later still receives the backlog, and unclaimable rows can't
+      // starve deliverable ones out of the claim batch.
+      const pendingRows = await run(tenantA, () =>
+        repo.withTx((tx) => outbox.listEvents(tx, { type: "employee.hired" })),
+      );
+      const ours = pendingRows.find(
+        (o) =>
+          (o.payload as Record<string, unknown>)["employmentId"] ===
+          employment.id,
+      );
+      expect(ours).toBeDefined();
+      expect(ours!.dispatchedAt).toBeNull();
       outbox.registerHandler("employee.hired", async (_tx, row) => {
         received.push(row.id);
       });
-      const { event } = await hire(tenantA);
-      // The service's own post-commit drain already ran — assert the
-      // row dispatched (the handler may have run there or on this one).
-      const rows = await run(tenantA, () =>
-        repo.withTx((tx) => outbox.listEvents(tx, { type: "employee.hired" })),
-      );
-      const ours = rows.find(
-        (o) =>
-          (o.payload as Record<string, unknown>)["employmentId"] === event.id,
-      );
-      void ours;
-      // Direct drain — handler sees every undispatched row.
-      const drain = await outbox.drainPending(tenantA);
-      expect(drain.dispatched + drain.failed).toBeGreaterThanOrEqual(0);
+      await outbox.drainPending(tenantA);
+      expect(received).toContain(ours!.id);
       outbox.clearHandlers();
     },
   );
@@ -1649,17 +1661,476 @@ describe("cross-tenant — RLS invisibility (00 §3)", () => {
       const b = actor(tenantB);
       const { item: employee } = await hire(tenantA);
       await expectHttpError(
-        run(tenantB, () => employees.get(employee.id, b)),
+        run(tenantB, () => employees.get(employee.id, b, META)),
         404,
         EMPLOYEE_ERROR_CODES.NOT_FOUND,
       );
-      const listB = await run(tenantB, () => employees.list({}, b));
+      const listB = await run(tenantB, () => employees.list({}, b, META));
       expect(listB.items.some((e) => e.id === employee.id)).toBe(false);
       await expectHttpError(
         run(tenantB, () => employees.listLifecycleEvents(employee.id)),
         404,
         EMPLOYEE_ERROR_CODES.NOT_FOUND,
       );
+    },
+  );
+});
+
+// ── PR #51 review regressions ────────────────────────────────────────
+
+describe("review regressions — backdating + intervals + pending payloads", () => {
+  envIt(
+    "a separation backdated past a newer suspension still lands terminal status=separated (rehire unblocked)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee } = await hire(tenantA);
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "suspension",
+            effectiveDate: "2024-06-20",
+            fromDate: "2024-06-20",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(
+        (await run(tenantA, () => employees.get(employee.id, a, META))).status,
+      ).toBe("suspended");
+      // The resignation predates the suspension — the suspension mover
+      // is newer-dated, but separation is TERMINAL: the employment
+      // ends and status=separated writes through (a suppressed write
+      // would strand the employee suspended + ended → un-rehireable).
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-06-15",
+            lastWorkingDate: "2024-06-14",
+          },
+          a,
+          META,
+        ),
+      );
+      const after = await run(tenantA, () =>
+        employees.get(employee.id, a, META),
+      );
+      expect(after.status).toBe("separated");
+      // Rehire works — the terminal state is consistent, not stuck.
+      const employments = await run(tenantA, () =>
+        employees.listEmployments(employee.id),
+      );
+      const rehire = await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "rehire",
+            effectiveDate: "2024-09-01",
+            employeeNumber: num("EMP"),
+            legalEntityId: employments.items[0]!.legalEntityId,
+            startDate: "2024-09-01",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(rehire.item.type).toBe("rehire");
+      expect(
+        (await run(tenantA, () => employees.get(employee.id, a, META))).status,
+      ).toBe("active");
+    },
+  );
+
+  envIt(
+    "a backdated event binds to the employment PERIOD containing its effective date — not the current row",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee } = await hire(tenantA);
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-06-30",
+            lastWorkingDate: "2024-06-30",
+          },
+          a,
+          META,
+        ),
+      );
+      const before = await run(tenantA, () =>
+        employees.listEmployments(employee.id),
+      );
+      const prior = before.items[0]!;
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "rehire",
+            effectiveDate: "2024-09-01",
+            employeeNumber: num("EMP"),
+            legalEntityId: prior.legalEntityId,
+            startDate: "2024-09-01",
+            jobTitle: "Current Title",
+          },
+          a,
+          META,
+        ),
+      );
+      // A May promotion recorded AFTER the rehire belongs to the ended
+      // period covering May — never the September employment.
+      const event = await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "promotion",
+            effectiveDate: "2024-05-01",
+            jobTitle: "Backdated Title",
+          },
+          a,
+          META,
+        ),
+      );
+      const payload = event.item.payload as Record<string, unknown>;
+      expect(payload["employmentId"]).toBe(prior.id);
+      const all = await run(tenantA, () =>
+        employees.listEmployments(employee.id),
+      );
+      const old = all.items.find((e) => e.id === prior.id)!;
+      const current = all.items.find((e) => e.status === "active")!;
+      expect(old.jobTitle).toBe("Backdated Title");
+      expect(current.jobTitle).toBe("Current Title");
+    },
+  );
+
+  envIt(
+    "separation records a dated manager-change on each report — a backdated transfer can't undo the reassignment",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA);
+      const { item: mgr } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      const { item: report } = await hire(tenantA, { managerId: mgr.id });
+      const { item: otherManager } = await hire(tenantA);
+      await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-10-31",
+            lastWorkingDate: "2024-10-31",
+          },
+          a,
+          META,
+        ),
+      );
+      // The report's own event log carries the dated reassignment —
+      // its mover map can now see the separation's manager write.
+      const reportEvents = await run(tenantA, () =>
+        repo.withTx((tx) => repo.listLifecycleEventsByEmployee(tx, report.id)),
+      );
+      const reassignment = reportEvents.find(
+        (e) => e.type === "transfer" && e.effectiveDate === "2024-10-31",
+      );
+      expect(reassignment).toBeDefined();
+      // A transfer backdated BEFORE the separation must NOT overwrite
+      // the newer reassignment — mover math now sees it.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          report.id,
+          {
+            type: "transfer",
+            effectiveDate: "2024-09-01",
+            managerId: otherManager.id,
+          },
+          a,
+          META,
+        ),
+      );
+      const after = await run(tenantA, () => employees.get(report.id, a, META));
+      expect(after.managerId).toBe(grandManager.id);
+    },
+  );
+
+  envIt(
+    "rehire rejects a startDate overlapping the prior period; adjacency is allowed",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee } = await hire(tenantA);
+      const employments = await run(tenantA, () =>
+        employees.listEmployments(employee.id),
+      );
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-06-30",
+            lastWorkingDate: "2024-06-30",
+          },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.recordEvent(
+            employee.id,
+            {
+              type: "rehire",
+              effectiveDate: "2024-06-01",
+              employeeNumber: num("EMP"),
+              legalEntityId: employments.items[0]!.legalEntityId,
+              startDate: "2024-06-01",
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_INVALID_EVENT,
+      );
+      // Adjacent is fine — [start, end) half-open intervals.
+      const rehire = await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "rehire",
+            effectiveDate: "2024-06-30",
+            employeeNumber: num("EMP"),
+            legalEntityId: employments.items[0]!.legalEntityId,
+            startDate: "2024-06-30",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(rehire.item.type).toBe("rehire");
+    },
+  );
+  envIt(
+    "hire rejects an already-ended employment period (separated-without-an-event is fabricated state)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const refs = await seedOrgRefs(tenantA);
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.hire(
+            {
+              firstName: "Ended",
+              lastName: "Hire",
+              employeeNumber: num("EMP"),
+              legalEntityId: refs.entity.id,
+              startDate: "2024-01-15",
+              endDate: "2024-06-30",
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_INVALID_EVENT,
+      );
+    },
+  );
+
+  envIt(
+    "a future-dated termination's event row carries the full intent (lastWorkingDate + requested overrides) while pending",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: mgr } = await hire(tenantA);
+      const { item: report } = await hire(tenantA, { managerId: mgr.id });
+      const { item: replacement } = await hire(tenantA);
+      const event = await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "termination",
+            effectiveDate: "2999-12-31",
+            reasonCode: "redundancy",
+            lastWorkingDate: "2999-12-20",
+            reportReassignments: [
+              { employeeId: report.id, toManagerId: replacement.id },
+            ],
+          },
+          a,
+          META,
+        ),
+      );
+      expect(event.item.appliedAt).toBeNull();
+      const payload = event.item.payload as Record<string, unknown>;
+      // The pending row is the sweep's durable input — the overrides
+      // and the last-working-date must reconstruct it alone.
+      expect(payload["lastWorkingDate"]).toBe("2999-12-20");
+      const requested = payload["requestedReportReassignments"] as {
+        employeeId: string;
+        toManagerId: string;
+      }[];
+      expect(requested.some((r) => r.employeeId === report.id)).toBe(true);
+      // Nothing applied yet — the report's manager is unchanged.
+      expect(
+        (await run(tenantA, () => employees.get(report.id, a, META))).managerId,
+      ).toBe(mgr.id);
+    },
+  );
+});
+
+describe("review regressions — boundary + validation", () => {
+  it("impossible calendar dates reject at the DTO (Feb 30, non-leap Feb 29)", () => {
+    expect(() =>
+      parseBody(lifecycleEventBody, {
+        type: "probation",
+        effectiveDate: "2024-02-30",
+        probationEndDate: "2024-08-01",
+      }),
+    ).toThrow();
+    expect(() =>
+      parseBody(lifecycleEventBody, {
+        type: "probation",
+        effectiveDate: "2024-03-01",
+        probationEndDate: "2023-02-29",
+      }),
+    ).toThrow();
+  });
+
+  it("transfer legalEntityId rejects an explicit null (employments.legal_entity_id is NOT NULL)", () => {
+    expect(() =>
+      parseBody(lifecycleEventBody, {
+        type: "transfer",
+        effectiveDate: "2024-03-01",
+        legalEntityId: null,
+      }),
+    ).toThrow();
+    // Absent or a uuid — both fine.
+    expect(() =>
+      parseBody(lifecycleEventBody, {
+        type: "transfer",
+        effectiveDate: "2024-03-01",
+      }),
+    ).not.toThrow();
+  });
+
+  envIt(
+    "upsertAddress's response honors identity:read — write-only callers get the id tuple, not stored contents",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { item: employee } = await hire(tenantA);
+      const writeOnly = actor(tenantA, {
+        permissions: ["employee:read", "employee:write", "identity:write"],
+      });
+      const res = await run(tenantA, () =>
+        employees.upsertAddress(
+          employee.id,
+          "home",
+          { line1: "1 Secret Way", city: "Hidden" },
+          writeOnly,
+          META,
+        ),
+      );
+      // Omit-not-403 on the write response too — the echo must not
+      // leak the row's contents to a caller who can't READ them.
+      const item = res.item as Record<string, unknown>;
+      expect(item["id"]).toBeDefined();
+      expect(item["type"]).toBe("home");
+      expect(item["line1"]).toBeUndefined();
+    },
+  );
+
+  envIt(
+    "the userId account link requires identity:write — hire and PATCH both gate",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { user } = await seedUserAndToken(tenantA);
+      const noIdentity = actor(tenantA, {
+        permissions: ["employee:read", "employee:write", "employee:create"],
+      });
+      const refs = await seedOrgRefs(tenantA);
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.hire(
+            {
+              firstName: "Linked",
+              lastName: "Hire",
+              employeeNumber: num("EMP"),
+              legalEntityId: refs.entity.id,
+              startDate: "2024-01-15",
+              userId: user.id,
+            },
+            noIdentity,
+            META,
+          ),
+        ),
+        403,
+        "PERMISSION_DENIED",
+      );
+      const { item: employee } = await hire(tenantA);
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.update(employee.id, { userId: user.id }, noIdentity, META),
+        ),
+        403,
+        "PERMISSION_DENIED",
+      );
+      // Unlink is a link mutation — same gate.
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.update(employee.id, { userId: null }, noIdentity, META),
+        ),
+        403,
+        "PERMISSION_DENIED",
+      );
+    },
+  );
+
+  envIt(
+    "restricted-group reads audit — identity-field detail reads + the addresses sub-resource",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee } = await hire(tenantA, {
+        personalEmail: "p@spec.invalid",
+        dateOfBirth: "1990-01-15",
+      });
+      await run(tenantA, () => employees.get(employee.id, a, META));
+      await run(tenantA, () =>
+        employees.upsertAddress(
+          employee.id,
+          "home",
+          { line1: "2 Audit Lane" },
+          a,
+          META,
+        ),
+      );
+      await run(tenantA, () => employees.listAddresses(employee.id, a, META));
+      const logs = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      );
+      expect(
+        logs.some(
+          (row) =>
+            row.action === "employee.identity.read" &&
+            row.entityId === employee.id,
+        ),
+        "identity-field read must leave an audit row",
+      ).toBe(true);
+      expect(
+        logs.some(
+          (row) =>
+            row.action === "employee.addresses.read" &&
+            row.entityId === employee.id,
+        ),
+        "address read must leave an audit row",
+      ).toBe(true);
     },
   );
 });

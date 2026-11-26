@@ -10,6 +10,7 @@ import {
   countUserTokensByEmployee,
   deleteAddress,
   findActiveEmployment,
+  findEmploymentAt,
   findEmploymentByEmployeeNumber,
   findEmploymentById,
   findEmployeeById,
@@ -120,6 +121,14 @@ export class EmployeeRepository {
   }
   findActiveEmployment(tx: BusinessTx, employeeId: string, forUpdate = false) {
     return findActiveEmployment(tx, employeeId, forUpdate);
+  }
+  findEmploymentAt(
+    tx: BusinessTx,
+    employeeId: string,
+    date: string,
+    forUpdate = false,
+  ) {
+    return findEmploymentAt(tx, employeeId, date, forUpdate);
   }
   listEmploymentsByEmployee(tx: BusinessTx, employeeId: string) {
     return listEmploymentsByEmployee(tx, employeeId);
