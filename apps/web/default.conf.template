@@ -49,6 +49,33 @@ server {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # nginx's default request-body cap is 1 MiB — under the api's
+    # FILE_MAX_BYTES (25 MiB default) that would 413 uploads before the
+    # file gate ever saw them. The api cap stays authoritative; this
+    # only needs to clear it + multipart overhead.
+    client_max_body_size ${WEB_MAX_BODY_SIZE};
+  }
+
+  # Signed file-content path (P2-T7). The api mints root-relative
+  # download links (`/files/{id}/content?token=…`) — without this
+  # location the SPA fallback answers index.html for them.
+  # `access_log off` is load-bearing, not cosmetic: the query token IS
+  # the authorization and nginx's default access log would record it
+  # for every download. The endpoint is already @Public + token-bound,
+  # so the proxy adds nothing but path pass-through.
+  location ^~ /files/ {
+    access_log off;
+    # Same reason at a different layer: on upstream failures nginx's
+    # error log records the request line — args included — which would
+    # capture the bearer token too. This location's error reporting is
+    # pinned above `error` level (crit+) so token-bearing URLs never
+    # land in a readable log; the api still logs its own failures.
+    error_log /dev/null crit;
+    proxy_pass ${API_UPSTREAM};
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
   }
 
   # SPA fallback — direct navigation / refresh on a client route serves

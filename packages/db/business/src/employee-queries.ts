@@ -20,8 +20,10 @@ import type { OrgView } from "./org-queries.js";
 import {
   addresses,
   departments,
+  employeeDocuments,
   employees,
   employments,
+  fileObjects,
   lifecycleEvents,
   outboxEvents,
   terminations,
@@ -937,11 +939,16 @@ export function countEmployeesByHolidayCalendar(
  *  FK. The surviving employees RELEASE their org references so
  *  `purgeOrgData` can still retire the org set — a leaked employee
  *  holding positionId/departmentId would otherwise RESTRICT-block the
- *  org teardown. */
+ *  org teardown. `userId` releases the same way: a linked employee
+ *  RESTRICT-blocks the spec-user teardown otherwise. */
 export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.delete(outboxEvents);
   await tx.delete(terminations);
   await tx.delete(addresses);
+  // P2-T7 — documents RESTRICT their employee AND their file object;
+  // dependents order before referents (docs, then the files they own).
+  await tx.delete(employeeDocuments);
+  await tx.delete(fileObjects);
   await tx.delete(employments);
   await tx.update(employees).set({
     legalEntityId: null,
@@ -950,5 +957,6 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
     locationId: null,
     workScheduleId: null,
     holidayCalendarId: null,
+    userId: null,
   });
 }

@@ -100,6 +100,10 @@ export async function dropTenantFixtures(
     "lifecycle_events",
     "terminations",
     "addresses",
+    // P2-T7 — document rows RESTRICT both file_objects and employees;
+    // dependents order before their referents.
+    "employee_documents",
+    "file_objects",
     "employments",
     "employees",
     "authentication_events",

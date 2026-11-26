@@ -15,6 +15,9 @@ import { EntitlementRepository } from "./entitlement/entitlement.repository.js";
 import { licenseVerificationKeyProvider } from "./entitlement/license-token.js";
 import { CanonExceptionFilter } from "./errors/canon-exception.filter.js";
 import { HealthController } from "./health.controller.js";
+import { avScannerBinding } from "./documents/av-scanner.js";
+import { DocumentRepository } from "./documents/document.repository.js";
+import { storageProviderBinding } from "./documents/storage-provider.js";
 import { EmployeeRepository } from "./employee/employee.repository.js";
 import { OrgRepository } from "./org/org.repository.js";
 import { OutboxService } from "./outbox/outbox.service.js";
@@ -73,6 +76,9 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     AuditWriter,
     OrgRepository,
     EmployeeRepository,
+    DocumentRepository,
+    storageProviderBinding,
+    avScannerBinding,
     OutboxService,
     EntitlementRepository,
     EntitlementCheckService,
@@ -91,6 +97,9 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     AuditWriter,
     OrgRepository,
     EmployeeRepository,
+    DocumentRepository,
+    storageProviderBinding.provide,
+    avScannerBinding.provide,
     OutboxService,
     EntitlementRepository,
     EntitlementCheckService,

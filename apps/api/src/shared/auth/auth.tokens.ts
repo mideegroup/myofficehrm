@@ -57,6 +57,13 @@ export interface MfaChallengeClaims {
   tid: string;
 }
 
+/** FileObject download-token claims — `sub` is the FileObject id the
+ *  issuance authorized. */
+export interface FileTokenClaims {
+  sub: string;
+  tid: string;
+}
+
 @Injectable()
 export class AuthTokenService {
   private readonly logger = new Logger(AuthTokenService.name);
@@ -126,6 +133,43 @@ export class AuthTokenService {
     });
     if (payload["purpose"] !== "mfa-challenge") {
       throw new Error("not an mfa-challenge token");
+    }
+    return {
+      sub: payload.sub as string,
+      tid: payload["tid"] as string,
+    };
+  }
+
+  // ── FileObject download token (P2-T7 — the §8.2 signed-URL half) ──
+
+  /**
+   * The signed half of the download gate: `purpose: "file-content"`,
+   * `sub` = the FileObject id issuance authorized, `tid` = the tenant.
+   * TTL is caller-supplied (`FILE_DOWNLOAD_TTL_SECONDS`) — short by
+   * contract; the audit row lands at MINT time, so replay inside the
+   * window is by design (that is what "issued" means).
+   */
+  async signFileToken(
+    claims: FileTokenClaims,
+    ttlSeconds: number,
+  ): Promise<string> {
+    return new SignJWT({ tid: claims.tid, purpose: "file-content" })
+      .setProtectedHeader({ alg: "HS256" })
+      .setSubject(claims.sub)
+      .setIssuer(ISSUER)
+      .setIssuedAt()
+      .setExpirationTime(`${ttlSeconds}s`)
+      .sign(this.key);
+  }
+
+  async verifyFileToken(token: string): Promise<FileTokenClaims> {
+    const { payload } = await jwtVerify(token, this.key, {
+      algorithms: ["HS256"],
+      issuer: ISSUER,
+      requiredClaims: ["sub", "tid", "purpose"],
+    });
+    if (payload["purpose"] !== "file-content") {
+      throw new Error("not a file-content token");
     }
     return {
       sub: payload.sub as string,

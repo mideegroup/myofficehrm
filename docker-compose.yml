@@ -8,6 +8,13 @@
 # schemas/ledger and applies the full migration set on first boot, so
 # `docker compose up` reaches a migrated schema before the api starts.
 # First-tenant provisioning is a later Phase-1 card.
+#
+# P2-T7 scope: the documents pipeline adds two additive pieces — a
+# `clamd` AV service (clamd TCP, the 07 §5 mandatory scan; an additive
+# service, NOT a datastore, so the Postgres-only baseline survives) and
+# a `filedata` volume for the local-disk StorageProvider. Both are
+# fail-safe by design: a missing/slow scanner leaves uploads queued at
+# `scanning` — never served — and bytes persist across api restarts.
 
 name: myofficehrm
 
@@ -67,6 +74,36 @@ services:
     command:
       - "node dist/migrate/cli.js bootstrap && node dist/migrate/cli.js apply"
     restart: "no"
+
+  # The AV half of the documents pipeline (P2-T7, 07 §5 — scanning is
+  # MANDATORY). clamd over TCP (INSTREAM): an additive compose service,
+  # never a datastore — the 14 §1 "self-host = Postgres only" claim is
+  # about durable state, and clamd holds none. The api streams bytes to
+  # it; an unreachable engine leaves uploads `scanning` (fail-queued),
+  # so the api deliberately does NOT wait on its health — freshclam's
+  # first signature pull takes minutes and queued beats unavailable.
+  # `clavav_db` persists the signature DB across restarts.
+  clamd:
+    # clamav/clamav (official, debian) — the clamd TCP daemon the api's
+    # ClamAvScanner speaks INSTREAM to. Digest-pinned like postgres
+    # (spec 10 §9); the `1.4` line is the stable branch — dependabot's
+    # docker-compose watcher carries bumps.
+    image: clamav/clamav:1.4@sha256:ac15046e610610347c459afabea6683a52cd041c7a10adf5f050ebb05525d62d
+    volumes:
+      # The signature DB persists across restarts — without it every
+      # boot re-downloads ~300 MB of daily.cvd/bytecode before clamd
+      # answers a scan.
+      - clavav_db:/var/lib/clamav
+    healthcheck:
+      # The image ships clamdcheck.sh (exit 0 when the daemon answers
+      # a TCP PING) — `depends_on` consumers only ever use
+      # service_started, so this exists for operators, not ordering.
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+    restart: unless-stopped
 
   api:
     build:
@@ -136,11 +173,38 @@ services:
       # Ed25519 key verifies uploaded licenses; set only for vendor
       # issuance tests or to pin a rotated key ahead of the release line.
       - ENTITLEMENT_LICENSE_PUBLIC_KEY
+      # Documents pipeline (P2-T7, 07 §5) — local-disk StorageProvider
+      # under the filedata volume; the AV engine is the clamd service
+      # (compose DNS `clamd`). Unreachable ≠ clean: uploads queue at
+      # `scanning` and never serve until a verdict lands.
+      - FILE_STORAGE_PROVIDER=${FILE_STORAGE_PROVIDER:-local}
+      - FILE_STORAGE_ROOT=/data/files
+      - FILE_MAX_BYTES
+      - FILE_ALLOWED_MIME
+      - FILE_DOWNLOAD_TTL_SECONDS
+      - AV_SCANNER=${AV_SCANNER:-clamav}
+      - CLAMAV_HOST=clamd
+      # Pinned, not configurable: the bundled `clamd` service always
+      # listens on 3310 — a deployment override would point the api at
+      # a port nothing answers (queued scans that look "configured").
+      # Non-compose deployments set CLAMAV_HOST/PORT env directly.
+      - CLAMAV_PORT=3310
+      - CLAMAV_TIMEOUT_MS
+    volumes:
+      # FileObject bytes live here (local-disk StorageProvider —
+      # `<root>/<bucket>/<generated-key>`); survives api restarts +
+      # rebuilds like pgdata does for rows.
+      - filedata:/data/files
     depends_on:
       postgres:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      # Ordering only (service_started, not healthy): freshclam's first
+      # signature pull takes minutes, and the api's fail-queued posture
+      # tolerates a scanner that isn't answering yet.
+      clamd:
+        condition: service_started
     ports:
       # API_PORT is the HOST publish port only — the container always
       # listens on 3000 (the app has no port env; same host-side
@@ -169,6 +233,12 @@ services:
       # container itself). Point it at a reachable api origin only when
       # the api lives outside this compose network.
       API_UPSTREAM: ${API_UPSTREAM:-http://api:3000}
+      # The proxy's request-body cap (nginx's default is 1 MiB — under
+      # the api's 25 MiB file limit, uploads would 413 before the api's
+      # FILE_MAX_BYTES gate ever evaluated). Sized above the default
+      # api cap + multipart overhead; a deployment raising
+      # FILE_MAX_BYTES must raise this to match.
+      WEB_MAX_BODY_SIZE: ${WEB_MAX_BODY_SIZE:-30m}
     depends_on:
       # Real dependency — nginx forwards /api/* to the api upstream.
       - api
@@ -180,3 +250,5 @@ services:
 
 volumes:
   pgdata:
+  filedata:
+  clavav_db:

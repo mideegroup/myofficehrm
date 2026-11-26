@@ -1079,3 +1079,93 @@ export const outboxEvents = business.table(
       .where(isNull(t.dispatchedAt)),
   ],
 );
+
+// ── Documents (spec 03 §8 FileObject + §5 EmployeeDocument, P2-T7 —
+//    migrations 0043–0044) ──────────────────────────────────────────
+//
+// `file_objects` is the byte-side record: `storageKey` is generated
+// (never derived from `originalName` — display-only untrusted text);
+// `mimeDetected` governs over the client's `mimeDeclared` claim;
+// `status` is the upload→scan→serve machine and bytes serve ONLY from
+// `clean` (`scanning` is the fail-queued posture — never served).
+// `employee_documents` binds §10's two-layer model: the visibility
+// columns (`deletedAt`/`purgedAt`/`createdBy`) land here while the
+// pipeline state stays on the FileObject — archive/purge/restore never
+// fabricate document state.
+export const fileObjects = business.table(
+  "file_objects",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    storageKey: uuid("storage_key").notNull().defaultRandom(),
+    bucket: text("bucket").notNull(),
+    originalName: text("original_name").notNull(),
+    mimeDeclared: text("mime_declared"),
+    mimeDetected: text("mime_detected"),
+    sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
+    status: text("status").notNull().default("uploaded"),
+    uploadedBy: uuid("uploaded_by"), // value ref → users
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("file_objects_tenant_storage_key_key").on(t.tenantId, t.storageKey),
+    check(
+      "file_objects_status_check",
+      sql`${t.status} IN ('uploaded', 'scanning', 'clean', 'quarantined')`,
+    ),
+    check("file_objects_size_bytes_check", sql`${t.sizeBytes} >= 0`),
+    index("file_objects_tenant_status_idx").on(t.tenantId, t.status),
+  ],
+);
+
+export const employeeDocuments = business.table(
+  "employee_documents",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    fileObjectId: uuid("file_object_id").notNull(),
+    documentType: text("document_type").notNull(),
+    issuingCountry: text("issuing_country"),
+    expiryDate: date("expiry_date", { mode: "string" }),
+    sensitive: boolean("sensitive").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    // One document owns its FileObject — hard delete retires
+    // doc → file → bytes in a clean order; no shared-file ambiguity.
+    unique("employee_documents_tenant_file_object_key").on(
+      t.tenantId,
+      t.fileObjectId,
+    ),
+    check(
+      "employee_documents_document_type_check",
+      sql`${t.documentType} IN ('contract', 'idCopy', 'visa',
+                               'certification', 'policy', 'other')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("restrict"), // §10 — lifecycle entity, not a cascade child
+    foreignKey({
+      columns: [t.tenantId, t.fileObjectId],
+      foreignColumns: [fileObjects.tenantId, fileObjects.id],
+    }).onDelete("restrict"),
+    index("employee_documents_tenant_employee_idx").on(
+      t.tenantId,
+      t.employeeId,
+    ),
+  ],
+);

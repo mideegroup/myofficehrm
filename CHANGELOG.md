@@ -8,6 +8,74 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
+  — the file-security card: upload → AV-scan → signed-serve with
+  bytes served ONLY from `clean` (awaiting review on
+  `feature/p2-documents`, uncommitted). Two business-schema tables
+  via migrations `0043`/`0044` — `file_objects` (generated
+  `storageKey`, `bucket`, display-only `originalName`,
+  `mimeDeclared`/`mimeDetected`, `sizeBytes`, `status`
+  `uploaded|scanning|clean|quarantined`, `uploadedBy`) +
+  `employee_documents` (composite RESTRICT FKs to employee +
+  fileObject, `documentType`, `sensitive`, `expiryDate`, AND the
+  universal visibility columns — the owning-card landing `03` §10
+  v1.4 recorded), `(tenant_id,id)` PKs, `UNIQUE(tenant_id,
+  storage_key)`, status/type CHECKs, RLS+FORCE. **Provider seams
+  per `02` §2:** `StorageProvider` (put/get/delete by generated
+  uuid key — zero user-input derivation) —
+  `LocalDiskStorageProvider` shipping impl (`FILE_STORAGE_ROOT`,
+  `wx` no-clobber writes, `filedata` compose volume) + fail-closed
+  `S3StorageProvider` stub (the `SaasKmsProvider` posture);
+  `AvScanner` port — **`ClamAvScanner` is the working adapter**
+  (clamd INSTREAM over `node:net` TCP — an additive compose
+  service, NOT a datastore, `14` §1's Postgres-only baseline
+  survives) + `UnavailableAvScanner` fail-closed stub
+  (`AV_SCANNER=disabled`). **Fail posture recorded = fail-queued:**
+  an unreachable/erroring scanner leaves the file `scanning` —
+  never serves — and the next issuance attempt lazily re-drives
+  the scan, so queued files release without re-upload. **Gates
+  (employee-core §5.1 [DECIDED]):** type allowlist
+  pdf/jpeg/png/webp/csv/docx/xlsx (code default + `FILE_ALLOWED_MIME`
+  deployment replacement, never tenant-editable); 25 MB
+  `FILE_MAX_BYTES` enforced at the busboy limit AND re-asserted at
+  the service — truncated streams delete their partial object;
+  detected-MIME governs — `file-type` magic + UTF-8 probe maps
+  binary-silent text to `text/plain`, csv↔text equivalence
+  honored, declared/detected mismatch REJECTS 422 with no row and
+  no bytes (the declaration is untrusted input). **Serving
+  authorization (`03` §9):** signed issuance via `signFileToken`
+  (`purpose=file-content`, `sub`=FileObject, `tid`-bound,
+  `FILE_DOWNLOAD_TTL_SECONDS` 30s–1h) — gate order is visibility
+  FIRST then `clean`-only at BOTH issuance and fetch (a token
+  minted at `clean` dies if the file leaves `clean` or the doc
+  archives); `documents:download` issues; sensitive docs gate on
+  the `documents` field-group — non-owner sensitive reads audit
+  `document.sensitive.read`, owner self-reads don't (§8.3); EVERY
+  issuance appends `document.download.issued` `AuditLog` same-tx —
+  meta only, never bytes. **§10 domain profile:** archive/purge/
+  restore/unpurge/hardDelete ride `lifecycleOps` with
+  `domainOwnedStatus` — visibility columns only, the pipeline
+  `status` never fabricated; hard delete retires doc row → file
+  row → BYTES. REST: `POST`/`GET /employees/:id/documents`
+  (`?view=list|archived|purged`, multipart `file` streams through
+  a custom multer `StorageEngine` to the provider — never a 25 MB
+  buffer; the `FileUpload` component's `File[]`→`FormData`
+  contract fits), `GET`/`PATCH /documents/:id`, issue `POST
+  /documents/:id/download`, public stream `GET
+  /files/:fileObjectId/content?token=`, transition endpoints on
+  `documents:*` keys (read/write/download/archive/restore/purge/
+  hard-delete seeded via `SEED_PERMISSIONS`). CSV import files
+  ride the same FileObject gate (§7.1 — the import SURFACE is
+  P2-T9's). **Evidence:** DB-gated spec **18/18** on the real seam
+  stack — incl. the REAL `ClamAvScanner` driven over a spec-local
+  INSTREAM fake engine (EICAR verdict path end-to-end, kill-switch
+  for the fail-queued proof) — full api suite **352 pass**;
+  migration lane `bootstrap`→`apply` 0001–0044 + `coverage`/
+  `isolation`/`compat`/`drift` PASS on a scratch db (the dev DB's
+  `0037` ledger drift was left untouched); compose `clamd`
+  (digest-pinned `clamav/clamav:1.4`, signature volume) provisions
+  in the canonical + e2e-merged config.
+
 - **P2-T6 — Employee + Employment + lifecycle events** (2026-11-26)
   — the phase keystone: first real domain entity AND D14's first
   real `OutboxEvent` consumer (awaiting review on

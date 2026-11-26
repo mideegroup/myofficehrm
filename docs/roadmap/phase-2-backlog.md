@@ -921,8 +921,112 @@ disposition, starter `documentType` vocabulary).
 unreachable (403 at issuance); clean-file signed download audited;
 type/size gates enforced; e2e exercises upload + download.
 
-**Evidence (on completion):** commit pointer + suite/e2e runs + a
-quarantine-flow proof.
+**Evidence (awaiting review — `feature/p2-documents`, uncommitted):**
+
+- Gate: `pnpm turbo build typecheck lint` 45/45 green;
+  `pnpm format:check` clean; `pnpm test` green workspace-wide
+  (DB-gated suites skip under turbo's env — they were **executed**
+  directly with the connection set: `hrm/documents/
+  document.integration.spec.ts` **18/18**, full api suite
+  **352 pass / 0 fail** on a scratch `myofficehrm_p2t7` database —
+  the dev DB was left untouched: its `0037` ledger hash predates
+  the branch file, and the runner refuses post-apply drift).
+- Migration lane: `bootstrap` → `apply` ran `0001`–`0044` clean —
+  `file_objects` + `employee_documents` on `(tenant_id,id)` PKs,
+  composite RESTRICT FKs, `UNIQUE(tenant_id,storage_key)` /
+  `UNIQUE(tenant_id,file_object_id)`, status + documentType CHECKs,
+  RLS+FORCE `FOR ALL TO PUBLIC`, `app_runtime` grants;
+  `coverage`/`isolation`/`compat`/`drift` all PASS.
+- **THE GATE proven:** bytes serve ONLY from `clean` — issuance
+  403s a quarantined file, 409s a `scanning` one; the FETCH half
+  re-checks visibility + `clean`, so a token minted at `clean`
+  dies 403 the moment the file leaves `clean` or its document
+  archives (gate order: visibility first, then `clean`, at both
+  ends). The quarantine-flow proof is real: an EICAR-bearing
+  upload lands `quarantined` + `document.file.quarantined` audit,
+  rows stay (audit-visible disposition), issuance refuses, a
+  forged fetch with a clean-file token refuses; the 30-day
+  quarantine-purge sweep is recorded as P2-T9's (rows survive).
+- **Recorded decisions:** adapter = **clamd over INSTREAM TCP**
+  (`ClamAvScanner`, `node:net`, `CLAMAV_HOST`/`CLAMAV_PORT`/
+  `CLAMAV_TIMEOUT_MS`) — an additive compose service, NOT a
+  datastore, so `14` §1's Postgres-only baseline survives;
+  `AV_SCANNER=disabled` binds `UnavailableAvScanner` (fail-closed,
+  never a clean-approval backdoor). Fail posture = **fail-queued**:
+  scanner unreachable/error replies/timeouts →
+  `AvUnavailableError` → the file stays `scanning`, never serves;
+  the issuance path lazily re-drives the scan, so a queued file
+  releases WITHOUT re-upload (spec-proven both directions). S3 =
+  recorded fail-closed `S3StorageProvider` stub (the
+  `SaasKmsProvider` posture) until the hosted tier lands.
+- **Gates enforced (employee-core §5.1 [DECIDED]):** type
+  allowlist pdf/jpeg/png/webp/csv/docx/xlsx — code-level default +
+  `FILE_ALLOWED_MIME` deployment replacement (never tenant-
+  editable); 25 MB `FILE_MAX_BYTES` at the busboy limit AND
+  re-asserted at the service — a truncated stream deletes its
+  partial object, no row and no bytes; detected-MIME governs —
+  `file-type` magic sniff + UTF-8 probe maps binary-silent text
+  classes to `text/plain`, csv↔text declared/detected equivalence
+  honored, a renamed mismatch (PNG declared application/pdf)
+  REJECTS 422 `DOCUMENT_MIME_MISMATCH` with no row; a disallowed
+  detected class (MZ binary) rejects too.
+- **storageKey / originalName:** keys are generated uuids — the
+  disk path is `<FILE_STORAGE_ROOT>/<bucket>/<uuid>` written `wx`
+  (no clobber); `../../etc/passwd` as `originalName` still lands at
+  the uuid (spec-proven); `originalName` is display-only —
+  sanitized RFC 6266 `attachment` disposition on serve, never a
+  path segment or a log line.
+- **Signed issuance + audit (03 §9):** `signFileToken`
+  (purpose `file-content`, `sub`=FileObject, `tid`-bound,
+  `FILE_DOWNLOAD_TTL_SECONDS` 30s–1h) minted at `POST
+  /documents/:id/download`; stream at `GET /files/:id/content`
+  (public route — the token IS the authorization, tenant-bound
+  and re-verified against live visibility+clean). Every issuance
+  appends `document.download.issued` AuditLog same-tx — ip/ua/
+  requestId meta, never bytes. Permissions: `documents:write`
+  uploads/updates, `documents:download` issues, the `documents`
+  field-group gates sensitive (non-owner sensitive reads audit
+  `document.sensitive.read`; the owner's own read doesn't, §8.3).
+- **§10 two-layer on EmployeeDocument:** the universal columns
+  (`deleted_at`/`purged_at`/`created_by`) land here — the owning
+  card `03` §10 v1.4 recorded. `lifecycleOps` descriptor with
+  `domainOwnedStatus` — archive/purge write ONLY visibility
+  columns (the FileObject `status` is never fabricated);
+  restore/unpurge/hardDelete per the engine's matrix; hard delete
+  retires doc row → file row → BYTES (spec asserts the on-disk
+  object is gone).
+- **Endpoints:** `POST /employees/:id/documents` (multipart
+  `file` — streams through a custom multer `StorageEngine`
+  straight to the provider, no 25 MB in memory; the `FileUpload`
+  component's controlled `File[]` → `FormData` contract fits);
+  `GET /employees/:id/documents?view=list|archived|purged`;
+  `GET`/`PATCH /documents/:id`; issue + content routes above;
+  archive/restore(+bulk)/purge/unpurge/`DELETE` transitions on
+  `documents:*` keys seeded via `SEED_PERMISSIONS`.
+- **Spec fidelity note:** the DB-gated suite drives the REAL
+  `ClamAvScanner` adapter — a spec-local loopback TCP server
+  speaks clamd's INSTREAM framing (`zINSTREAM\0` + length-prefixed
+  chunks + zero terminator → `stream: OK`/`…FOUND`), EICAR included,
+  with a kill-switch for the fail-queued proof; the compose lane's
+  real clamd needs no spec double. `multer` 2.5 ships no types —
+  the engine's structural file/request shapes are declared locally
+  (no `@types/multer` dep); `file-type` added as an explicit dep.
+- **Spec-caught fixes (real ones):** `purgeEmployeeData` now
+  deletes `employee_documents`/`file_objects` ahead of the
+  employees they RESTRICT AND releases `userId` — a linked spec
+  employee otherwise RESTRICT-blocks the user teardown; the
+  sensitive-owner fixture needs `identity:write` to hire with a
+  `userId` link (the §8.2 gate is real); the AV port could NOT be
+  rebound from the spec module (DocumentService resolves
+  `AV_SCANNER` inside `HrmModule`) — hence the INSTREAM fake,
+  which is the better evidence anyway.
+- **Non-goal confirmations:** `document.expiring` + quarantine-
+  purge sweeps recorded for P2-T9 (the retention rule — rows stay
+  30 days, bytes never serve — is written into
+  `document.errors.ts`); CSV import rides THIS FileObject gate
+  (§7.1 — the import SURFACE lands with the P2-T9 runner);
+  `employeeSubmittable` flag ships on the `documentType` vocab
+  (contract/policy not submittable) for P2-T11's ESS surface.
 
 **Non-goals:** `document.expiring` + quarantine-purge sweeps (P2-T9);
 ESS self-upload surface (P2-T11); letters/doc-gen + e-sign (V1.1).
