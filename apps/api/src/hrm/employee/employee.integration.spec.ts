@@ -2180,6 +2180,203 @@ describe("review regressions — backdating + intervals + pending payloads", () 
       );
     },
   );
+
+  envIt(
+    "a separation predating the report's assignment clamps to when the report took that manager — not the employment start",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA);
+      const { item: mei } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      const { item: ravi } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      const { item: report } = await hire(tenantA, {
+        managerId: mei.id,
+        startDate: "2024-09-01",
+      });
+      // The report moves to Ravi mid-period — the assignment being
+      // removed starts Sep 15, not the employment's Sep 1.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          report.id,
+          {
+            type: "transfer",
+            effectiveDate: "2024-09-15",
+            managerId: ravi.id,
+          },
+          a,
+          META,
+        ),
+      );
+      // Ravi's separation backdates to BEFORE the Sep-15 transfer —
+      // the corrective transfer can't claim it removed an assignment
+      // that hadn't begun; it clamps to the assignment's start.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          ravi.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-08-15",
+            lastWorkingDate: "2024-08-15",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(
+        (await run(tenantA, () => employees.get(report.id, a, META))).managerId,
+      ).toBe(grandManager.id);
+      const reportEvents = await run(tenantA, () =>
+        repo.withTx((tx) => repo.listLifecycleEventsByEmployee(tx, report.id)),
+      );
+      const corrective = reportEvents.find(
+        (e) =>
+          e.type === "transfer" &&
+          (e.payload as Record<string, unknown>)["causedBy"] !== undefined,
+      )!;
+      expect(corrective.effectiveDate).toBe("2024-09-15");
+      const causedBy = (corrective.payload as Record<string, unknown>)[
+        "causedBy"
+      ] as Record<string, unknown>;
+      expect(causedBy["effectiveDate"]).toBe("2024-08-15");
+    },
+  );
+
+  envIt(
+    "cascade reassignments leave audit entries — each report's transfer row + the parent's newValues list",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: grandManager } = await hire(tenantA);
+      const { item: mgr } = await hire(tenantA, {
+        managerId: grandManager.id,
+      });
+      const { item: report } = await hire(tenantA, { managerId: mgr.id });
+      await run(tenantA, () =>
+        employees.recordEvent(
+          mgr.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-10-31",
+            lastWorkingDate: "2024-10-31",
+          },
+          a,
+          META,
+        ),
+      );
+      const reportEvents = await run(tenantA, () =>
+        repo.withTx((tx) => repo.listLifecycleEventsByEmployee(tx, report.id)),
+      );
+      const corrective = reportEvents.find(
+        (e) =>
+          e.type === "transfer" &&
+          (e.payload as Record<string, unknown>)["causedBy"] !== undefined,
+      )!;
+      const logs = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      );
+      // The cascade's per-report mutation is itself auditable.
+      expect(
+        logs.some(
+          (row) =>
+            row.action === "employee.transferred" &&
+            row.entityId === corrective.id,
+        ),
+      ).toBe(true);
+      // And the parent's audit names every reassigned report.
+      const parent = logs.find(
+        (row) =>
+          row.action === "employee.resigned" &&
+          JSON.stringify(row.newValues ?? {}).includes(report.id),
+      );
+      expect(parent).toBeDefined();
+    },
+  );
+
+  envIt(
+    "reinstatement's suspensionEventId must name a suspension on the SAME employment period — prior-period links reject",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const { item: employee } = await hire(tenantA);
+      const oldSuspension = await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "suspension",
+            effectiveDate: "2024-06-20",
+            fromDate: "2024-06-20",
+          },
+          a,
+          META,
+        ),
+      );
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "resignation",
+            effectiveDate: "2024-06-30",
+            lastWorkingDate: "2024-06-30",
+          },
+          a,
+          META,
+        ),
+      );
+      const employments = await run(tenantA, () =>
+        employees.listEmployments(employee.id),
+      );
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "rehire",
+            effectiveDate: "2024-09-01",
+            employeeNumber: num("EMP"),
+            legalEntityId: employments.items[0]!.legalEntityId,
+            startDate: "2024-09-01",
+          },
+          a,
+          META,
+        ),
+      );
+      // A real suspension on the NEW period → status=suspended.
+      await run(tenantA, () =>
+        employees.recordEvent(
+          employee.id,
+          {
+            type: "suspension",
+            effectiveDate: "2024-10-01",
+            fromDate: "2024-10-01",
+          },
+          a,
+          META,
+        ),
+      );
+      // Linking the PRIOR period's suspension rejects — the
+      // reinstatement binds the period containing Oct 15 (the new
+      // employment), which the old suspension doesn't belong to.
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.recordEvent(
+            employee.id,
+            {
+              type: "reinstatement",
+              effectiveDate: "2024-10-15",
+              suspensionEventId: oldSuspension.item.id,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_INVALID_EVENT,
+      );
+    },
+  );
 });
 
 describe("review regressions — boundary + validation", () => {
