@@ -50,9 +50,13 @@ COPY --from=build /prod/api ./
 # its bucket. A volume already created root-owned (by an image without
 # this step) keeps its old ownership — heal it once with
 # `docker compose run --rm --entrypoint "chown -R node:node /data/files"
-# --user root api` — or recreate JUST this volume
-# (`docker volume rm <project>_filedata` — never `down -v`, which also
-# drops the database volume); the api never runs as root to fix it.
+# --user root api` — the only repair that keeps existing uploads.
+# Recreating the volume (`docker volume rm <project>_filedata`; never
+# `down -v`, which also drops the database volume) is only safe on a
+# FRESH install: on a populated volume it deletes uploaded bytes while
+# the document rows survive in Postgres — orphaned metadata pointing
+# at storage that no longer exists. The api never runs as root to
+# self-heal.
 RUN mkdir -p /data/files && chown node:node /data/files
 USER node
 EXPOSE 3000
