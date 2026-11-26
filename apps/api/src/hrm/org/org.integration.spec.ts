@@ -17,6 +17,7 @@ import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import type { UserRow } from "../../shared/auth/rows.js";
 import {
+  HIERARCHY_LOCK_DEPARTMENTS,
   OrgRepository,
   SEED_SYSADMIN_ROLE_KEY,
 } from "../../shared/org/org.repository.js";
@@ -702,40 +703,74 @@ describe("departments — §4.2 forest + entity-consistent ancestry + §4.3 reti
   );
 
   envIt(
-    "concurrent valid reparents BOTH commit — forest-lock-before-row-lock ordering kills the deadlock",
+    "reparent queues on the forest lock BEFORE any row lock — pg_locks-visible ordering, then commits on release",
     { timeout: TEST_TIMEOUT },
     async () => {
       const a = actor(tenantA);
-      const deptA = await seedDepartment(tenantA);
       const deptB = await seedDepartment(tenantA);
       const deptC = await seedDepartment(tenantA);
-      // Two real transactions (separate withTx commits): A→B while
-      // B→C. Row-lock-first ordering deadlocked this — a reparent's
-      // UPDATE takes a key-share on the new parent while the other tx
-      // holds that parent's FOR UPDATE and queues on the forest lock.
-      // Forest-first serializes the pair; both commits land.
-      await Promise.all([
-        run(tenantA, () =>
-          org.updateDepartment(
-            deptA.id,
-            { parentDepartmentId: deptB.id },
-            a,
-            META,
-          ),
+
+      // Pin the forest advisory lock on a dedicated tx so the reparent
+      // queues at its FIRST lock acquisition. `forestHeld` flips only
+      // after acquireHierarchyLock resolves — a real barrier, not a
+      // sleep guess. withTx keeps the tx open until the gate resolves.
+      let releaseForest!: () => void;
+      const forestGate = new Promise<void>((r) => {
+        releaseForest = r;
+      });
+      let forestHeld = false;
+      const holder = run(tenantA, () =>
+        orgRepo.withTx(async (tx) => {
+          await orgRepo.acquireHierarchyLock(tx, HIERARCHY_LOCK_DEPARTMENTS);
+          forestHeld = true;
+          await forestGate;
+        }),
+      );
+      for (let i = 0; i < 400 && !forestHeld; i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(forestHeld).toBe(true);
+
+      const move = run(tenantA, () =>
+        org.updateDepartment(
+          deptB.id,
+          { parentDepartmentId: deptC.id },
+          a,
+          META,
         ),
-        run(tenantA, () =>
-          org.updateDepartment(
-            deptB.id,
-            { parentDepartmentId: deptC.id },
-            a,
-            META,
-          ),
-        ),
-      ]);
-      expect(
-        (await run(tenantA, () => org.getDepartment(deptA.id)))
-          .parentDepartmentId,
-      ).toBe(deptB.id);
+      );
+
+      // Wait until the reparent's advisory request is verifiably QUEUED
+      // (ungranted) in pg_locks — under the correct order its first
+      // lock attempt IS the forest. Then probe row B: a queued move
+      // must hold NO row lock, so NOWAIT succeeds. Under the old
+      // row-first order B's FOR UPDATE would already be held while
+      // waiting on the forest → the probe fails (55P03 → false).
+      const queued = await run(tenantA, () =>
+        orgRepo.withTx(async (tx) => {
+          for (let i = 0; i < 400; i += 1) {
+            if (
+              await orgRepo.isHierarchyLockQueued(
+                tx,
+                HIERARCHY_LOCK_DEPARTMENTS,
+              )
+            ) {
+              return true;
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          return false;
+        }),
+      );
+      expect(queued).toBe(true);
+      const bLockable = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.tryLockDepartment(tx, deptB.id)),
+      );
+      expect(bLockable).toBe(true);
+
+      releaseForest();
+      await move;
+      await holder;
       expect(
         (await run(tenantA, () => org.getDepartment(deptB.id)))
           .parentDepartmentId,
@@ -1564,6 +1599,33 @@ describe("lifecycle — §10 four-state transition matrix", () => {
         (await run(tenantA, () => org.getDepartment(archivedFirst.id)))
           .deletedAt,
       ).not.toBeNull();
+
+      // A repeated id in one bulk request is a set violation: both
+      // copies would validate the same archived state before phase 2
+      // writes, then write + audit twice for one transition. The
+      // request rejects all-or-nothing — the row stays archived and no
+      // restore event lands.
+      const dup = await seedDepartment(tenantA);
+      await run(tenantA, () => org.archive("departments", dup.id, a, META));
+      await expectHttpError(
+        run(tenantA, () =>
+          org.restoreBulk("departments", [dup.id, dup.id], true, a, META),
+        ),
+        409,
+        ORG_ERROR_CODES.ORG_INVALID_TRANSITION,
+      );
+      expect(
+        (await run(tenantA, () => org.getDepartment(dup.id))).deletedAt,
+      ).not.toBeNull();
+      const auditAfterDup = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      );
+      expect(
+        auditAfterDup.filter(
+          (r) =>
+            r.action === "org.department.restored" && r.entityId === dup.id,
+        ),
+      ).toHaveLength(0);
     },
   );
 

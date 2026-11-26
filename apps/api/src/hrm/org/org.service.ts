@@ -1047,12 +1047,24 @@ export class OrgService {
       // needs nothing else. Interleaving row-locks and audit-lock in
       // one loop was a real deadlock shape (row held vs audit held).
       const targets: LifecycleRow[] = [];
+      const seen = new Set<string>();
       for (const id of [...ids].sort()) {
         const existing = await ops.find(tx, id);
         if (existing === undefined) throw orgNotFound(ops.entity);
         if (existing.deletedAt === null || existing.purgedAt !== null) {
           throw orgInvalidTransition(ops.entity, "restore", stateOf(existing));
         }
+        // A repeated id would pass the state check twice (phase 2 hasn't
+        // written yet) and produce two writes + two audit events for one
+        // transition — a bulk request is a set, not a list.
+        if (seen.has(existing.id)) {
+          throw orgInvalidTransition(
+            ops.entity,
+            "restore",
+            "already queued in this request",
+          );
+        }
+        seen.add(existing.id);
         targets.push(existing);
       }
       const items: LifecycleDto[] = [];

@@ -124,6 +124,18 @@ versioning follows SemVer once tagged releases begin.
   audit-lock order for a still-invited admin (no
   audit-lock × invite-row cycle). Spec → 34 (+1: concurrent valid
   reparents both commit across two real transactions).
+  Review hardening round 3 (PR #50 — bulk dup + test rigor): a
+  repeated id in one `restoreBulk` request now rejects
+  `ORG_INVALID_TRANSITION` in the validation phase (seen-set — a bulk
+  request is a set, not a list; two writes + two audit rows for one
+  transition can't happen). The concurrent-reparent regression is now
+  DETERMINISTIC: a dedicated tx pins the forest lock, the reparent's
+  ungranted advisory request is observed in `pg_locks`, and a
+  `FOR UPDATE NOWAIT` probe proves the queued move holds no row lock —
+  `Promise.all` ordering luck can't mask a row-first regression. New
+  spec-seam probes in `org-queries` (`isHierarchyLockQueued`,
+  `tryLockDepartment` + `isLockNotAvailable` `55P03` cause-walk) +
+  repo passthroughs alongside `purgeOrgData`.
 - **P2-T4 — Per-tenant DEK envelope encryption / `KMSProvider`**
   (2026-11-25) — the cond-10 encryption layer (awaiting review on
   `feature/p2-dek-kms`, uncommitted): `KMSProvider` seam in

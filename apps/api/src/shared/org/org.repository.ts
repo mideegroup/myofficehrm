@@ -46,6 +46,7 @@ import {
   insertLocation,
   insertPosition,
   insertWorkSchedule,
+  isHierarchyLockQueued,
   listAuditLogs,
   listCostCenters,
   listDepartmentChildren,
@@ -59,6 +60,7 @@ import {
   listWorkSchedules,
   positionExists,
   purgeOrgData,
+  tryLockDepartment,
   updateCostCenter,
   updateDepartment,
   updateGrade,
@@ -416,6 +418,16 @@ export class OrgRepository {
   /** Audit-chain read — spec assertions on same-tx audit emission. */
   listAuditLogs(tx: BusinessTx) {
     return listAuditLogs(tx);
+  }
+
+  /** Lock-order probes — the spec verifies the forest advisory lock is
+   *  taken BEFORE the moved row's FOR UPDATE from a second tx. */
+  isHierarchyLockQueued(tx: BusinessTx, domain: number) {
+    return isHierarchyLockQueued(tx, this.tenantId(), domain);
+  }
+
+  tryLockDepartment(tx: BusinessTx, id: string) {
+    return tryLockDepartment(tx, this.tenantId(), id);
   }
 }
 

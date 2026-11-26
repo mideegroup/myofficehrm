@@ -1147,3 +1147,59 @@ export function isUniqueViolation(error: unknown): boolean {
   }
   return false;
 }
+
+// ── Concurrency verification probes (integration-spec seams) ────────
+//
+// Lock ORDER is only observable from a second transaction. These two
+// narrow probes let the spec prove the forest advisory lock is taken
+// BEFORE the moved row's FOR UPDATE: queue a reparent on a held
+// forest, then check (a) it is actually waiting on the advisory lock
+// and (b) it holds no row lock yet.
+export async function isHierarchyLockQueued(
+  tx: BusinessTx,
+  tenantId: string,
+  domain: number,
+): Promise<boolean> {
+  const result = await tx.execute(
+    sql`select 1 from pg_locks
+        where locktype = 'advisory'
+          and classid = hashtext(${tenantId})::oid
+          and objid = ${domain}::oid
+          and not granted
+        limit 1`,
+  );
+  return result.rows.length > 0;
+}
+
+/**
+ * `SELECT ... FOR UPDATE NOWAIT` — true when the row is lockable RIGHT
+ * NOW (no other tx holds it), false on `55P03` lock_not_available.
+ */
+export async function tryLockDepartment(
+  tx: BusinessTx,
+  tenantId: string,
+  id: string,
+): Promise<boolean> {
+  try {
+    await tx.execute(
+      sql`select ${departments.id} from ${departments}
+          where ${departments.tenantId} = ${tenantId}
+            and ${departments.id} = ${id}
+          for update nowait`,
+    );
+    return true;
+  } catch (error) {
+    if (isLockNotAvailable(error)) return false;
+    throw error;
+  }
+}
+
+export function isLockNotAvailable(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current !== null; depth += 1) {
+    if (typeof current !== "object") return false;
+    if ((current as { code?: string }).code === "55P03") return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
