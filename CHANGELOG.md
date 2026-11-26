@@ -134,7 +134,9 @@ versioning follows SemVer once tagged releases begin.
   `FOR UPDATE NOWAIT` probe proves the queued move holds no row lock —
   `Promise.all` ordering luck can't mask a row-first regression; the
   probe block is `try/finally`-guarded so a thrown assertion still
-  releases the forest gate (no stranded connection at pool shutdown).
+  releases the forest gate (no stranded connection at pool shutdown),
+  and the pass path re-awaits both txs so a real commit/reparent
+  failure fails the test instead of being swallowed by the settle.
   New spec-seam probes in `org-queries` (`isHierarchyLockQueued`,
   `tryLockDepartment` + `isLockNotAvailable` `55P03` cause-walk) +
   repo passthroughs alongside `purgeOrgData`.

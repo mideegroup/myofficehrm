@@ -775,10 +775,17 @@ describe("departments — §4.2 forest + entity-consistent ancestry + §4.3 reti
         expect(bLockable).toBe(true);
       } finally {
         releaseForest();
+        // Cleanup-only settle: guarantees the gate releases + both txs
+        // finish without masking a thrown probe assertion. Real tx
+        // failures are surfaced by the awaits below on the pass path.
         await Promise.allSettled(
           move === undefined ? [holder] : [holder, move],
         );
       }
+      // Probes passed — a failed commit or reparent must fail the test,
+      // not get swallowed by the cleanup settle.
+      await move;
+      await holder;
       expect(
         (await run(tenantA, () => org.getDepartment(deptB.id)))
           .parentDepartmentId,
