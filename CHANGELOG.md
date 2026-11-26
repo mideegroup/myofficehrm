@@ -242,6 +242,14 @@ versioning follows SemVer once tagged releases begin.
   exact LIVE match — a redirect under a live-covered name
   is history, not the resolution, and no longer displaces
   a default/fuzzy suggestion.
+  Devin-Review pass 4 (2026-11-27): restore audit records
+  the redirect's removal EXPLICITLY —
+  `restoreClearFields` on the descriptor declares the
+  domain fields its write clears on `deletedAt === null`
+  (catalogs: `mergedSkillId`/`mergedTypeId`), so the
+  restore event lists the pointer in `changedFields`, its
+  `null` in `newValues`, and the dropped target in
+  `previousValues`.
 
 - **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
   — the file-security card: upload → AV-scan → signed-serve with

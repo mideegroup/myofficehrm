@@ -95,6 +95,15 @@ export interface VisibilityDescriptor<Row extends VisibilityRow, Dto> {
    * only. Falls back to `references` when unset.
    */
   archiveReferences?: (tx: BusinessTx, id: string) => Promise<ReferenceCount[]>;
+  /**
+   * Domain fields this entity's restore clears alongside `deletedAt`
+   * — e.g. a catalog's `merged_*_id` alias marker, which the
+   * descriptor's `write` nulls on `deletedAt === null`. The restore
+   * audit lists them in `changedFields` and records each as explicit
+   * `null` in `newValues`, so the removal is an auditable fact rather
+   * than an inference from `previousValues`.
+   */
+  restoreClearFields?: readonly string[];
   toDto: (row: Row) => Dto;
   errors: {
     notFound: (entity: string) => HttpException;
@@ -300,9 +309,20 @@ export async function visibilityRestoreRows<Row extends VisibilityRow, Dto>(
         : { deletedAt: null, active };
       const row = await ops.write(tx, existing.id, patch);
       if (row === undefined) throw ops.errors.notFound(ops.entity);
-      const changedFields = ops.domainOwnedStatus
-        ? ["deletedAt"]
-        : ["active", "deletedAt"];
+      // `restoreClearFields` are the descriptor-declared domain fields
+      // its write clears on restore (a catalog's merge pointer) — the
+      // audit records the removal explicitly: each name in
+      // `changedFields`, each `null` in `newValues`, the dropped value
+      // in `previousValues` (symmetric with `hardDeleted`).
+      const clearFields = ops.restoreClearFields ?? [];
+      const changedFields = [
+        ...(ops.domainOwnedStatus ? ["deletedAt"] : ["active", "deletedAt"]),
+        ...clearFields,
+      ];
+      const newValues = {
+        ...patch,
+        ...Object.fromEntries(clearFields.map((f) => [f, null])),
+      };
       await env.audit.append(
         tx,
         env.tenantId,
@@ -312,13 +332,9 @@ export async function visibilityRestoreRows<Row extends VisibilityRow, Dto>(
           existing.id,
           actor,
           meta,
-          // previousValues carries the pre-restore row — a domain
-          // write folded into the visibility patch (e.g. a catalog
-          // restore clearing `merged_*_id`) is identifiable from it
-          // even though the engine only tracks the visibility fields.
           {
             changedFields,
-            newValues: patch,
+            newValues,
             previousValues: ops.toDto(existing),
           },
         ),

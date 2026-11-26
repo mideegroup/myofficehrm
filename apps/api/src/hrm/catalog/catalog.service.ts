@@ -509,6 +509,10 @@ export class CatalogService {
       domainOwnedStatus: false,
       hardDeletePermission: "skills:hard-delete",
       archiveRequiresZeroReferences: true,
+      // Declared for the restore audit — `write` below is what clears
+      // the pointer on `deletedAt === null`; the field name is the
+      // audit-visible fact of the removed redirect.
+      restoreClearFields: ["mergedSkillId"],
       find: (tx, id) => this.repo.findSkillById(tx, id, true),
       write: this.writeTranslatingReclaim(
         "Skill",
@@ -567,6 +571,7 @@ export class CatalogService {
       domainOwnedStatus: false,
       hardDeletePermission: "qualification-types:hard-delete",
       archiveRequiresZeroReferences: true,
+      restoreClearFields: ["mergedTypeId"],
       find: (tx, id) => this.repo.findQualificationTypeById(tx, id, true),
       write: this.writeTranslatingReclaim(
         "QualificationType",
