@@ -64,12 +64,13 @@ export const listQuery = z.object({
 export type ListQuery = z.infer<typeof listQuery>;
 
 /** Metadata PATCH — data fields only (§10: lifecycle columns move
- *  through the transition endpoints, never PATCH). */
+ *  through the transition endpoints, never PATCH). JSON bodies carry
+ *  real booleans — `boolField`'s string coercion is multipart-only. */
 export const documentPatchBody = z.object({
   documentType: documentTypeField.optional(),
   issuingCountry: z.string().trim().max(120).nullable().optional(),
   expiryDate: nullableDate,
-  sensitive: boolField.optional(),
+  sensitive: z.boolean().optional(),
 });
 export type DocumentPatchBody = z.infer<typeof documentPatchBody>;
 

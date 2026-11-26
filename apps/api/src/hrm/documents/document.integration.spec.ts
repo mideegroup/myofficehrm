@@ -10,7 +10,7 @@ import { Readable } from "node:stream";
 import type { INestApplicationContext } from "@nestjs/common";
 import { HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 import { type StorageProvider } from "@myofficehrm/sdk";
@@ -174,10 +174,14 @@ function startClamd(): Promise<number> {
           offset += 4 + len;
         }
         if (!terminated) return;
+        // Real clamd mirrors the command terminator — a `zINSTREAM\0`
+        // command gets NUL-terminated replies; a `\n` ending would be a
+        // wire lie (the adapter's NUL-strip exists because of exactly
+        // this).
         socket.end(
           Buffer.concat(payload).includes("EICAR-STANDARD-ANTIVIRUS-TEST-FILE")
-            ? "stream: Eicar-Signature FOUND\n"
-            : "stream: OK\n",
+            ? "stream: Eicar-Signature FOUND\0"
+            : "stream: OK\0",
         );
       });
       socket.on("error", () => {});
@@ -675,6 +679,45 @@ describe("P2-T7 documents pipeline", () => {
         documents.get(doc.id, actor(tenantA), META),
       );
       expect(after.file.status).toBe("clean");
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "fail-queued leaks no descriptor — the refused scan stream is destroyed",
+    async () => {
+      const employee = await seedEmployee(tenantA);
+      // Watch `storage.get` — `driveScan` opens a real fs descriptor
+      // per attempt; an unavailable scanner must not strand it.
+      const captured: Readable[] = [];
+      const originalGet = storage.get.bind(storage);
+      const spy = vi.spyOn(storage, "get").mockImplementation(async (ref) => {
+        const s = await originalGet(ref);
+        captured.push(s);
+        return s;
+      });
+      clamdDown = true;
+      try {
+        const { item } = await uploadDoc(tenantA, employee.id, CSV_BYTES, {
+          originalname: "fd-leak.csv",
+          mimetype: "text/csv",
+        });
+        expect(item.file.status).toBe("scanning");
+        await expectHttpError(
+          run(tenantA, () =>
+            documents.issueDownload(item.id, actor(tenantA), META),
+          ),
+          409,
+        );
+      } finally {
+        clamdDown = false;
+        spy.mockRestore();
+      }
+      // Upload + the issuance-retry each opened a stream; every one
+      // must be destroyed (Readable.from in-memory streams are never
+      // captured here — only real `storage.get` opens).
+      expect(captured.length).toBeGreaterThanOrEqual(2);
+      for (const s of captured) expect(s.destroyed).toBe(true);
     },
     TEST_TIMEOUT,
   );

@@ -184,7 +184,11 @@ services:
       - FILE_DOWNLOAD_TTL_SECONDS
       - AV_SCANNER=${AV_SCANNER:-clamav}
       - CLAMAV_HOST=clamd
-      - CLAMAV_PORT=${CLAMAV_PORT:-3310}
+      # Pinned, not configurable: the bundled `clamd` service always
+      # listens on 3310 — a deployment override would point the api at
+      # a port nothing answers (queued scans that look "configured").
+      # Non-compose deployments set CLAMAV_HOST/PORT env directly.
+      - CLAMAV_PORT=3310
       - CLAMAV_TIMEOUT_MS
     volumes:
       # FileObject bytes live here (local-disk StorageProvider —
@@ -229,6 +233,12 @@ services:
       # container itself). Point it at a reachable api origin only when
       # the api lives outside this compose network.
       API_UPSTREAM: ${API_UPSTREAM:-http://api:3000}
+      # The proxy's request-body cap (nginx's default is 1 MiB — under
+      # the api's 25 MiB file limit, uploads would 413 before the api's
+      # FILE_MAX_BYTES gate ever evaluated). Sized above the default
+      # api cap + multipart overhead; a deployment raising
+      # FILE_MAX_BYTES must raise this to match.
+      WEB_MAX_BODY_SIZE: ${WEB_MAX_BODY_SIZE:-30m}
     depends_on:
       # Real dependency — nginx forwards /api/* to the api upstream.
       - api

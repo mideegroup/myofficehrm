@@ -44,6 +44,14 @@ FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /prod/api ./
+# The compose `filedata` volume mounts here (LocalDiskStorageProvider
+# root). A FRESH named volume inherits the image mount-point's owner —
+# prepare it for the `node` runtime user so the first upload can mkdir
+# its bucket. A volume already created root-owned (by an image without
+# this step) keeps its old ownership — heal it once with
+# `docker compose run --rm --entrypoint "chown -R node:node /data/files"
+# --user root api` or `down -v`; the api never runs as root to fix it.
+RUN mkdir -p /data/files && chown node:node /data/files
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \

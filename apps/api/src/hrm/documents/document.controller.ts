@@ -1,4 +1,5 @@
 import type { DataEnvelope } from "@myofficehrm/contracts";
+import type { StorageProvider } from "@myofficehrm/sdk";
 import {
   Body,
   Controller,
@@ -26,6 +27,7 @@ import {
 import { validationFailed } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import { contentDisposition } from "../../shared/documents/filename.js";
+import { STORAGE_PROVIDER } from "../../shared/documents/storage-provider.js";
 import type { StoredUpload } from "../../shared/documents/upload-storage.engine.js";
 import {
   resolveRequestId,
@@ -39,6 +41,7 @@ import {
   purgeBody,
   uploadFields,
   uuidParam,
+  type UploadFields,
 } from "./document.dto.js";
 import {
   DocumentService,
@@ -89,6 +92,8 @@ import { fileTokenInvalid } from "./document.errors.js";
 export class DocumentController {
   constructor(
     @Inject(DocumentService) private readonly service: DocumentService,
+    @Inject(STORAGE_PROVIDER)
+    private readonly storage: StorageProvider,
   ) {}
 
   // ── Upload + reads ────────────────────────────────────────────────
@@ -108,11 +113,24 @@ export class DocumentController {
         { path: "file", message: "a `file` multipart part is required" },
       ]);
     }
-    const fields = parseBody(uploadFields, body ?? {});
+    // The engine already stored the bytes — cleanup between here and
+    // the service hand-off is THIS layer's ownership (multer's
+    // `_removeFile` only fires on ITS failures, never on validation).
+    let employeeId: string;
+    let fields: UploadFields;
+    try {
+      employeeId = parseBody(uuidParam, id);
+      fields = parseBody(uploadFields, body ?? {});
+    } catch (error) {
+      await this.storage
+        .delete({ bucket: file.bucket, key: file.storageKey })
+        .catch(() => {});
+      throw error;
+    }
     return this.envelope(
       request,
       await this.service.upload(
-        parseBody(uuidParam, id),
+        employeeId,
         fields,
         file,
         principal,

@@ -387,13 +387,17 @@ export class DocumentService {
       return file;
     }
     let verdict: ScanVerdict;
+    // `get` resolves on an OPEN descriptor — the scanner contract
+    // consumes the stream but nothing guarantees it does on a refusal
+    // (`UnavailableAvScanner` throws unread, a mid-stream engine error
+    // abandons it). Hold the ref and destroy on settle so the queued/
+    // errored paths never leak an fd per attempt.
+    const stream = await this.storage.get({
+      bucket: file.bucket,
+      key: file.storageKey,
+    });
     try {
-      verdict = await this.scanner.scan({
-        stream: await this.storage.get({
-          bucket: file.bucket,
-          key: file.storageKey,
-        }),
-      });
+      verdict = await this.scanner.scan({ stream });
     } catch (error) {
       if (error instanceof AvUnavailableError) {
         this.logger.warn(
@@ -403,6 +407,8 @@ export class DocumentService {
         return file;
       }
       throw error;
+    } finally {
+      stream.destroy();
     }
     const status = verdict.status === "clean" ? "clean" : "quarantined";
     const tenantId = this.tenantId();

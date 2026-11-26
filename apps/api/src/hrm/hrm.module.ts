@@ -43,9 +43,18 @@ import { OrgService } from "./org/org.service.js";
         config: ConfigService<Env, true>,
       ) => ({
         storage: new StorageProviderMulterEngine(storage),
+        // `fileSize` bounds the file part only — busboy buffers TEXT
+        // fields in memory regardless, so unbounded fields are a
+        // memory-DoS surface on an authenticated route. The DTO takes
+        // ≤4 text fields (documentType/issuingCountry/expiryDate/
+        // sensitive) + 1 file part; the limits carry headroom, never
+        // unlimited.
         limits: {
           fileSize: config.get("FILE_MAX_BYTES", { infer: true }),
           files: 1,
+          fields: 8,
+          fieldSize: 8192,
+          parts: 12,
         },
       }),
     }),

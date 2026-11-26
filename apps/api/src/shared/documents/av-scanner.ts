@@ -46,7 +46,11 @@ export class ClamAvScanner implements AvScanner {
 
   async scan(input: AvScanInput): Promise<ScanVerdict> {
     const reply = await this.exchange(input.stream);
-    const trimmed = reply.trim();
+    // clamd mirrors the command's terminator: `zINSTREAM\0` gets a
+    // NUL-terminated reply (`stream: OK\0`), `\n`-commands get `\n`.
+    // `trim()` leaves NUL bytes — strip the protocol terminator BEFORE
+    // matching or every verdict reads as an engine error.
+    const trimmed = reply.replace(/\0+$/, "").trim();
     if (trimmed === "stream: OK") {
       return { status: "clean" };
     }

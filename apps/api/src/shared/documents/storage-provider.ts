@@ -120,13 +120,16 @@ export class S3StorageProvider implements StorageProvider {
         "flow until the real adapter lands",
     );
   }
-  put(): Promise<StorageObject> {
+  // `async` on every op — a synchronous throw escapes the multer
+  // engine's promise chain (it only `.catch`es rejections); a rejected
+  // promise is the contract-honest refusal.
+  async put(): Promise<StorageObject> {
     this.unavailable();
   }
-  get(): Promise<Readable> {
+  async get(): Promise<Readable> {
     this.unavailable();
   }
-  delete(): Promise<void> {
+  async delete(): Promise<void> {
     this.unavailable();
   }
 }
