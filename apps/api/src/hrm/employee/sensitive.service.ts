@@ -662,11 +662,19 @@ export class SensitiveService {
       if (existing === undefined || existing.employeeId !== employeeId) {
         throw sensitiveNotFound("BankAccount");
       }
+      // §8.2's omit rule applies to WRITE responses (the upsertAddress
+      // precedent): the update echo must not disclose plaintext to a
+      // caller without a COVERING `financial:read` — `scopeGroupRead`
+      // is the self/masked class, not the holder class, so a self
+      // writer and a write-only non-owner both get the masked shape.
+      const holder = scopeCovers(scope, employeeId, "financial:read");
       // A no-op PATCH: authorized + resolved, then the current
-      // (scope-shaped) projection — an all-undefined SET is a Drizzle
-      // 500 and there is nothing to audit as a write; a non-owner
-      // read-scoped caller still gets the disclosure audited (the
-      // `getBankAccount` action — auditRead self-gates on the owner).
+      // scope-shaped projection — the update's unconditional
+      // `updatedAt` would otherwise bump the row's timestamp and the
+      // audit would record a write that changed nothing. A holder's
+      // no-op still DISCLOSES the stored row — audit the read like
+      // `getBankAccount` does (masked projections disclose nothing
+      // sensitive → no audit, the listBankAccounts posture).
       if (
         patch.accountHolder === undefined &&
         patch.accountNumber === undefined &&
@@ -675,8 +683,7 @@ export class SensitiveService {
         patch.currencyCode === undefined &&
         patch.isPrimary === undefined
       ) {
-        const readable = scopeGroupRead(scope, "financial", employeeId);
-        if (readable) {
+        if (holder) {
           await this.auditRead(
             tx,
             scope,
@@ -690,7 +697,7 @@ export class SensitiveService {
           );
         }
         return {
-          item: readable
+          item: holder
             ? await this.toBankAccountDto(existing)
             : toMaskedBankDto(existing),
         };
@@ -728,14 +735,8 @@ export class SensitiveService {
           },
         ),
       );
-      // §8.2's omit rule applies to WRITE responses (the upsertAddress
-      // precedent): a `financial:write`-only caller must not learn the
-      // STORED credentials through the update echo — the masked
-      // projection is display-class data, never a decrypt.
       return {
-        item: scopeGroupRead(scope, "financial", employeeId)
-          ? await this.toBankAccountDto(row)
-          : toMaskedBankDto(row),
+        item: holder ? await this.toBankAccountDto(row) : toMaskedBankDto(row),
       };
     });
   }

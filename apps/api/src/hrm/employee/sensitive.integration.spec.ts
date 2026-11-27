@@ -25,7 +25,10 @@ import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
 import { SensitiveRepository } from "../../shared/employee/sensitive.repository.js";
-import { OrgRepository } from "../../shared/org/org.repository.js";
+import {
+  OrgRepository,
+  SEED_SYSADMIN_ROLE_KEY,
+} from "../../shared/org/org.repository.js";
 import { TenantSeedRepository } from "../../shared/provisioning/tenant-seed.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import { OrgService } from "../org/org.service.js";
@@ -1468,6 +1471,31 @@ describe("§3.2 — promotion writes comp in the same tx", () => {
           ] === compId,
       )!;
       expect(ev.appliedAt).toBeNull();
+
+      // The recovery half: a sysadmin unpurges the row, and the NEXT
+      // sweep lands the deferred event — the promotion applies with
+      // the payload's pre-minted comp id.
+      const sa = actor(tenantA, { roles: [SEED_SYSADMIN_ROLE_KEY] });
+      await run(tenantA, () => employees.unpurge(employee.id, sa, META));
+      const second = await run(tenantA, () =>
+        employees.applyPendingLifecycleEvents(META),
+      );
+      expect(second.applied).toBe(1);
+      expect(second.failed).toBe(0);
+      const minted = await run(tenantA, () =>
+        sensitiveRepo.withTx((tx) =>
+          sensitiveRepo.findCompensationById(tx, compId),
+        ),
+      );
+      expect(minted).toBeDefined();
+      expect(minted!.reason).toBe("promotion");
+      expect(minted!.effectiveFrom).toBe("2024-06-01");
+      const reapplied = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          repo.listLifecycleEventsByEmployee(tx, employee.id),
+        ),
+      );
+      expect(reapplied.find((e) => e.id === ev.id)!.appliedAt).not.toBeNull();
     },
   );
 });
