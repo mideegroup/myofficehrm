@@ -250,6 +250,11 @@ versioning follows SemVer once tagged releases begin.
   restore event lists the pointer in `changedFields`, its
   `null` in `newValues`, and the dropped target in
   `previousValues`.
+  Devin-Review pass 5 (2026-11-27): `restoreClearFields`
+  now reports only fields that actually transitioned
+  non-null → null — a never-merged row's restore no
+  longer writes a phantom `merged_*_id` change into the
+  permanent audit record.
 
 - **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
   — the file-security card: upload → AV-scan → signed-serve with

@@ -101,7 +101,9 @@ export interface VisibilityDescriptor<Row extends VisibilityRow, Dto> {
    * descriptor's `write` nulls on `deletedAt === null`. The restore
    * audit lists them in `changedFields` and records each as explicit
    * `null` in `newValues`, so the removal is an auditable fact rather
-   * than an inference from `previousValues`.
+   * than an inference from `previousValues` — but ONLY fields that
+   * actually transitioned non-null → null; a never-set field reports
+   * no phantom change.
    */
   restoreClearFields?: readonly string[];
   toDto: (row: Row) => Dto;
@@ -313,8 +315,16 @@ export async function visibilityRestoreRows<Row extends VisibilityRow, Dto>(
       // its write clears on restore (a catalog's merge pointer) — the
       // audit records the removal explicitly: each name in
       // `changedFields`, each `null` in `newValues`, the dropped value
-      // in `previousValues` (symmetric with `hardDeleted`).
-      const clearFields = ops.restoreClearFields ?? [];
+      // in `previousValues` (symmetric with `hardDeleted`). Only a
+      // field that transitioned non-null → null IS a change — a
+      // never-merged row's restore reports no phantom field change in
+      // the permanent audit record.
+      const wasSet = (v: unknown) => v !== null && v !== undefined;
+      const clearFields = (ops.restoreClearFields ?? []).filter(
+        (f) =>
+          wasSet((existing as Record<string, unknown>)[f]) &&
+          !wasSet((row as Record<string, unknown>)[f]),
+      );
       const changedFields = [
         ...(ops.domainOwnedStatus ? ["deletedAt"] : ["active", "deletedAt"]),
         ...clearFields,
