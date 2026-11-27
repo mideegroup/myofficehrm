@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 1.7
+version: 1.8
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
-last-updated: 2026-11-27
+last-updated: 2026-11-28
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -610,6 +610,9 @@ amountMinor
 currencyCode
 payFrequency            -- hourly | monthly | annual
 reason                  -- hire | review | promotion | correction
+supersedesId            -- the row a `correction` replaces; NULL otherwise.
+                        -- written at INSERT on the new row, never edited —
+                        -- `supersededBy` is derived at read (P2-T10)
 actorId
 createdAt
 ```
@@ -621,6 +624,9 @@ tenant_id
 employeeId
 accountHolder
 accountNumber           -- encrypted at rest
+accountNumberLast4      -- plaintext display column — the masked self-read
+                        -- (`financial` self = read:masked) never decrypts
+                        -- (P2-T10)
 routingCode             -- encrypted at rest
 bankName
 currencyCode

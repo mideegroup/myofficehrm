@@ -16,6 +16,8 @@ import { EmployeeController } from "./employee/employee.controller.js";
 import { EmployeeService } from "./employee/employee.service.js";
 import { RowsetController } from "./employee/rowset.controller.js";
 import { RowsetService } from "./employee/rowset.service.js";
+import { SensitiveController } from "./employee/sensitive.controller.js";
+import { SensitiveService } from "./employee/sensitive.service.js";
 import { ImportController } from "./import/import.controller.js";
 import { ImportService } from "./import/import.service.js";
 import { OrgController } from "./org/org.controller.js";
@@ -79,6 +81,7 @@ import { OrgService } from "./org/org.service.js";
     EmployeeController,
     DocumentController,
     RowsetController,
+    SensitiveController,
     CatalogController,
     ImportController,
   ],
@@ -87,6 +90,7 @@ import { OrgService } from "./org/org.service.js";
     EmployeeService,
     DocumentService,
     RowsetService,
+    SensitiveService,
     CatalogService,
     ImportService,
   ],

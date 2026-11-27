@@ -19,6 +19,8 @@ import type { BusinessTx } from "./executor.js";
 import type { OrgView } from "./org-queries.js";
 import {
   addresses,
+  bankAccounts,
+  compensationRecords,
   delegations,
   departments,
   emergencyContacts,
@@ -34,6 +36,7 @@ import {
   lifecycleEvents,
   outboxEvents,
   scheduledJobs,
+  taxIdentifiers,
   terminations,
   userRoles,
   userTokens,
@@ -1020,6 +1023,12 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.delete(scheduledJobs);
   await tx.delete(importJobs);
   await tx.delete(terminations);
+  // P2-T10 — the sensitive trio is CASCADE-parented (valueless-child);
+  // compensation_records self-references via supersedes_id, so its rows
+  // leave in ONE delete (NO ACTION checks at statement end).
+  await tx.delete(compensationRecords);
+  await tx.delete(bankAccounts);
+  await tx.delete(taxIdentifiers);
   await tx.delete(addresses);
   // P2-T8 — the §6 row set is CASCADE-parented (valueless without the
   // employee); the qualification's FileObject RESTRICTs, so the qual

@@ -23,6 +23,7 @@ import { ScopeGroupRepository } from "./access/scope-group.repository.js";
 import { CatalogRepository } from "./catalog/catalog.repository.js";
 import { EmployeeRepository } from "./employee/employee.repository.js";
 import { EmployeeRowsetRepository } from "./employee/rowset.repository.js";
+import { SensitiveRepository } from "./employee/sensitive.repository.js";
 import { JobRepository } from "./jobs/job.repository.js";
 import { PostureAuditService } from "./jobs/posture-audit.service.js";
 import { OrgRepository } from "./org/org.repository.js";
@@ -83,6 +84,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     OrgRepository,
     EmployeeRepository,
     EmployeeRowsetRepository,
+    SensitiveRepository,
     CatalogRepository,
     ScopeGroupRepository,
     ScopeResolver,
@@ -110,6 +112,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     OrgRepository,
     EmployeeRepository,
     EmployeeRowsetRepository,
+    SensitiveRepository,
     CatalogRepository,
     ScopeGroupRepository,
     ScopeResolver,

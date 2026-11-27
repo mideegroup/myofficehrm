@@ -5,6 +5,7 @@ export * from "./queries.js";
 export * from "./org-queries.js";
 export * from "./employee-queries.js";
 export * from "./employee-rowset-queries.js";
+export * from "./sensitive-queries.js";
 export * from "./employee-catalog-queries.js";
 export * from "./scope-group-queries.js";
 export * from "./document-types.js";

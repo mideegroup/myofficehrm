@@ -2,6 +2,7 @@ import { isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  char,
   check,
   date,
   foreignKey,
@@ -1736,5 +1737,145 @@ export const importJobs = business.table(
     uniqueIndex("import_jobs_tenant_active_key")
       .on(t.tenantId)
       .where(sql`${t.status} IN ('staged', 'validating', 'importing')`),
+  ],
+);
+
+/** §2.3 CompensationRecord (`compensation` group — restricted) — the
+ *  append-only effective-dated comp log. Windows are [from, to)
+ *  half-open; `effective_to` NULL = open-ended = the current row.
+ *  Corrections supersede (`supersedes_id`), never edit — the only
+ *  writable column post-insert is `effective_to` (the recorded
+ *  window-close seam, 0056). `actor_id` is a value ref → users. */
+export const compensationRecords = business.table(
+  "compensation_records",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    effectiveFrom: date("effective_from", { mode: "string" }).notNull(),
+    effectiveTo: date("effective_to", { mode: "string" }),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currencyCode: char("currency_code", { length: 3 }).notNull(),
+    payFrequency: text("pay_frequency").notNull(),
+    reason: text("reason").notNull(),
+    supersedesId: uuid("supersedes_id"),
+    actorId: uuid("actor_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("compensation_records_tenant_employee_idx").on(
+      t.tenantId,
+      t.employeeId,
+    ),
+    index("compensation_records_open_idx")
+      .on(t.tenantId, t.employeeId)
+      .where(sql`${t.effectiveTo} IS NULL`),
+    check(
+      "compensation_records_pay_frequency_check",
+      sql`${t.payFrequency} IN ('hourly', 'monthly', 'annual')`,
+    ),
+    check(
+      "compensation_records_reason_check",
+      sql`${t.reason} IN ('hire', 'review', 'promotion', 'correction')`,
+    ),
+    check(
+      "compensation_records_window_check",
+      sql`${t.effectiveTo} IS NULL OR ${t.effectiveTo} > ${t.effectiveFrom}`,
+    ),
+    check(
+      "compensation_records_correction_check",
+      sql`(${t.reason} = 'correction') = (${t.supersedesId} IS NOT NULL)`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.supersedesId],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete("no action"),
+  ],
+);
+
+/** §2.3 BankAccount (`financial` group — restricted + encrypted).
+ *  `account_number`/`routing_code` hold `dek1.` envelopes; plaintext
+ *  never leaves the service boundary. `account_number_last4` is the
+ *  recorded masked-read projection (P2-T10 — display-class, not a
+ *  credential). One primary per employee — the partial unique. */
+export const bankAccounts = business.table(
+  "bank_accounts",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    accountHolder: text("account_holder").notNull(),
+    accountNumber: text("account_number").notNull(),
+    accountNumberLast4: text("account_number_last4").notNull(),
+    routingCode: text("routing_code"),
+    bankName: text("bank_name"),
+    currencyCode: char("currency_code", { length: 3 }),
+    isPrimary: boolean("is_primary").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("bank_accounts_tenant_employee_idx").on(t.tenantId, t.employeeId),
+    uniqueIndex("bank_accounts_one_primary_key")
+      .on(t.tenantId, t.employeeId)
+      .where(sql`${t.isPrimary}`),
+    check(
+      "bank_accounts_last4_check",
+      sql`char_length(${t.accountNumberLast4}) BETWEEN 1 AND 4`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** §2.3 TaxIdentifier (`identity` group — restricted + `value`
+ *  encrypted). `country`/`type` stay plaintext — the (employee,
+ *  country, type) unique + reporting need them. Mutable row:
+ *  renewals/edits update in place (audit carries the change). */
+export const taxIdentifiers = business.table(
+  "tax_identifiers",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    country: text("country").notNull(),
+    type: text("type").notNull(),
+    value: text("value").notNull(),
+    expiryDate: date("expiry_date", { mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("tax_identifiers_tenant_employee_idx").on(t.tenantId, t.employeeId),
+    unique("tax_identifiers_employee_country_type_key").on(
+      t.tenantId,
+      t.employeeId,
+      t.country,
+      t.type,
+    ),
+    check(
+      "tax_identifiers_type_check",
+      sql`${t.type} IN ('nationalId', 'taxId', 'passport', 'workPermit')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
   ],
 );
