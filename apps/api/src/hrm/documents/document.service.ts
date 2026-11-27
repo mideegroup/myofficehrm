@@ -12,6 +12,7 @@ import {
 import type { AuditEntryInput } from "../../shared/audit/audit-writer.js";
 import { AuditWriter } from "../../shared/audit/audit-writer.js";
 import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
+import type { BusinessTx } from "../../shared/db/tenant-executor.js";
 import { permissionDenied } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import {
@@ -429,6 +430,10 @@ export class DocumentService {
     return this.repo.withTx(async (tx) => {
       const updated = await this.repo.updateFileObject(tx, file.id, {
         status,
+        // 07 §8's 30-day purge clock starts at the VERDICT (0054 —
+        // never created_at: a 60-day-old file quarantined today hasn't
+        // aged at all).
+        ...(status === "quarantined" ? { quarantinedAt: new Date() } : {}),
       });
       await this.audit.append(
         tx,
@@ -454,6 +459,56 @@ export class DocumentService {
       );
       return updated ?? file;
     });
+  }
+
+  /**
+   * P2-T9 §7.1 — the import's staging path: the same detect → FileObject
+   * (`scanning`) → AV drive pipeline as {@link upload}, minus the
+   * EmployeeDocument row and the §5.1 MIME allowlist (import files are
+   * never rendered — the CSV parser is the format gate, the AV scan is
+   * the safety gate). The bytes are already stored under `file`'s
+   * generated key when this runs.
+   */
+  async stageImportFile(
+    file: StoredUpload,
+    actor: AuthPrincipal,
+    meta: DocumentRequestMeta,
+    insert: (tx: BusinessTx, detected: string) => Promise<FileObjectRow>,
+  ): Promise<FileObjectRow> {
+    const ref: StorageRef = { bucket: file.bucket, key: file.storageKey };
+    let detected: string;
+    try {
+      detected = await detectMime(this.storage, ref);
+    } catch (error) {
+      await this.storage.delete(ref).catch(() => {});
+      throw error;
+    }
+    let row: FileObjectRow;
+    try {
+      row = await this.repo.withTx((tx) => insert(tx, detected));
+    } catch (error) {
+      await this.storage.delete(ref).catch(() => {});
+      throw error;
+    }
+    return this.driveScan(row, actor, meta);
+  }
+
+  /**
+   * The validate job's re-drive seam: a FileObject still `scanning` at
+   * validate time gets the scan driven again (the recorded fail-queued
+   * posture — `AvUnavailableError` leaves the row queued, never served).
+   * Terminal statuses return untouched.
+   */
+  async ensureFileScanned(
+    fileObjectId: string,
+    actor: AuthPrincipal,
+    meta: DocumentRequestMeta,
+  ): Promise<FileObjectRow | undefined> {
+    const file = await this.repo.withTx((tx) =>
+      this.repo.findFileObjectById(tx, fileObjectId, true),
+    );
+    if (file === undefined) return undefined;
+    return this.driveScan(file, actor, meta);
   }
 
   // ── Reads ────────────────────────────────────────────────────────

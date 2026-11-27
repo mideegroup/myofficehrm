@@ -1217,6 +1217,9 @@ export const fileObjects = business.table(
     sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
     status: text("status").notNull().default("uploaded"),
     uploadedBy: uuid("uploaded_by"), // value ref → users
+    // The verdict's own timestamp (P2-T9, migration 0054) — the 30-day
+    // quarantine-purge sweep ages by THIS, not `created_at`.
+    quarantinedAt: timestamp("quarantined_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1230,6 +1233,9 @@ export const fileObjects = business.table(
     ),
     check("file_objects_size_bytes_check", sql`${t.sizeBytes} >= 0`),
     index("file_objects_tenant_status_idx").on(t.tenantId, t.status),
+    index("file_objects_tenant_quarantined_idx")
+      .on(t.tenantId, t.quarantinedAt)
+      .where(sql`${t.status} = 'quarantined'`),
   ],
 );
 
@@ -1647,5 +1653,88 @@ export const delegations = business.table(
       columns: [t.tenantId, t.delegateId],
       foreignColumns: [employees.tenantId, employees.id],
     }).onDelete("cascade"),
+  ],
+);
+
+// ── Jobs & imports (spec 03 §8 ScheduledJob + ImportJob, P2-T9 —
+//    migrations 0052–0053) ───────────────────────────────────────────
+//
+// `scheduled_jobs` is the tenant-scoped job queue — adr/0007 cond 11's
+// first background surface. `payload` carries the job's only tenant
+// pointer; the runner re-establishes `withTenant(payload.tenant_id)`
+// before any data access. `run_at` schedules one-shot work; `cron_expr`
+// records the recurring intent — Phase-2 recurrence is interval-driven
+// (`payload.intervalSeconds` recomputes `run_at` each run). The
+// attempts/locked_at/last_error bookkeeping mirrors the outbox claim
+// discipline (claim → running+locked; stale lock → reclaim; throw →
+// attempts+1/backoff → failed at the cap).
+export const scheduledJobs = business.table(
+  "scheduled_jobs",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    type: text("type").notNull(),
+    runAt: timestamp("run_at", { withTimezone: true }),
+    cronExpr: text("cron_expr"),
+    payload: jsonb("payload").notNull(),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    lockedAt: timestamp("locked_at", { withTimezone: true }),
+    lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    check(
+      "scheduled_jobs_status_check",
+      sql`${t.status} IN ('pending', 'running', 'done', 'failed', 'cancelled')`,
+    ),
+    index("scheduled_jobs_tenant_pending_idx")
+      .on(t.tenantId, t.runAt)
+      .where(sql`${t.status} = 'pending'`),
+  ],
+);
+
+// `import_jobs` — employee-core §7's CSV staging. `mapping` is the
+// confirmed column→field binding; `summary` carries the per-row truth
+// (`rowsTotal/Inserted/Updated/Skipped/rowErrors` + the validating
+// phase's `preview` report). The partial unique on active statuses is
+// §7.4's single-active backstop — the service 409s a second stage and
+// the index is the race-proof floor.
+export const importJobs = business.table(
+  "import_jobs",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    type: text("type").notNull().default("employees"),
+    fileObjectId: uuid("file_object_id").notNull(),
+    mapping: jsonb("mapping").notNull(),
+    status: text("status").notNull().default("staged"),
+    summary: jsonb("summary"),
+    actorId: uuid("actor_id").notNull(), // value ref → users
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    check("import_jobs_type_check", sql`${t.type} IN ('employees')`),
+    check(
+      "import_jobs_status_check",
+      sql`${t.status} IN ('staged', 'validating', 'importing', 'done', 'failed')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.fileObjectId],
+      foreignColumns: [fileObjects.tenantId, fileObjects.id],
+    }).onDelete("restrict"),
+    uniqueIndex("import_jobs_tenant_active_key")
+      .on(t.tenantId)
+      .where(sql`${t.status} IN ('staged', 'validating', 'importing')`),
   ],
 );

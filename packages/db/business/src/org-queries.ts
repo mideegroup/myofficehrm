@@ -1218,3 +1218,113 @@ export function isLockNotAvailable(error: unknown): boolean {
   }
   return false;
 }
+
+// ── P2-T9 import resolution (§7.2) ───────────────────────────────────
+// Org refs resolve "normalized code, then exact name" — the code
+// finders above cover the code leg; these return the LIVE rows carrying
+// an exact name so the resolver can pick on cardinality (0 →
+// unresolvable, >1 → ambiguous, never auto-created). Live-only: an
+// archived/purged row isn't an assignment target (its code still
+// resolves for the code-reservation check above; its name must not).
+// `active` is left to the write path's ref checks — resolution answers
+// "which row does this text name", not "is it assignable".
+
+export async function listLegalEntitiesByName(
+  tx: BusinessTx,
+  name: string,
+): Promise<LegalEntityRow[]> {
+  return tx
+    .select()
+    .from(legalEntities)
+    .where(
+      and(
+        eq(legalEntities.name, name),
+        isNull(legalEntities.deletedAt),
+        isNull(legalEntities.purgedAt),
+      ),
+    );
+}
+
+export async function listDepartmentsByName(
+  tx: BusinessTx,
+  name: string,
+): Promise<DepartmentRow[]> {
+  return tx
+    .select()
+    .from(departments)
+    .where(
+      and(
+        eq(departments.name, name),
+        isNull(departments.deletedAt),
+        isNull(departments.purgedAt),
+      ),
+    );
+}
+
+export async function listCostCentersByName(
+  tx: BusinessTx,
+  name: string,
+): Promise<CostCenterRow[]> {
+  return tx
+    .select()
+    .from(costCenters)
+    .where(
+      and(
+        eq(costCenters.name, name),
+        isNull(costCenters.deletedAt),
+        isNull(costCenters.purgedAt),
+      ),
+    );
+}
+
+export async function listLocationsByName(
+  tx: BusinessTx,
+  name: string,
+): Promise<LocationRow[]> {
+  return tx
+    .select()
+    .from(locations)
+    .where(
+      and(
+        eq(locations.name, name),
+        isNull(locations.deletedAt),
+        isNull(locations.purgedAt),
+      ),
+    );
+}
+
+/** Positions carry no unique and no normalized column (§4.3) — the
+ *  code leg normalizes inline (`upper(btrim)`), the name leg matches
+ *  `title` exactly. Both return every live match so ambiguity is a
+ *  row error, never a silent first-match. */
+export async function listPositionsByCode(
+  tx: BusinessTx,
+  code: string,
+): Promise<PositionRow[]> {
+  return tx
+    .select()
+    .from(positions)
+    .where(
+      and(
+        sql`upper(btrim(${positions.code})) = ${codeNorm(code)}`,
+        isNull(positions.deletedAt),
+        isNull(positions.purgedAt),
+      ),
+    );
+}
+
+export async function listPositionsByTitle(
+  tx: BusinessTx,
+  title: string,
+): Promise<PositionRow[]> {
+  return tx
+    .select()
+    .from(positions)
+    .where(
+      and(
+        eq(positions.title, title),
+        isNull(positions.deletedAt),
+        isNull(positions.purgedAt),
+      ),
+    );
+}

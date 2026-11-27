@@ -59,6 +59,10 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
     ProvisioningService,
     EntitlementService,
     PlatformAuditWriter,
+    // P2-T9 — the job runner enumerates claimable tenants through the
+    // directory port; the token export carries only the interface
+    // (the platform executor inside stays sealed).
+    TENANT_DIRECTORY,
   ],
 })
 export class CatalogModule {}

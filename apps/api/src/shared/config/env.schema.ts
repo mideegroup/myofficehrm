@@ -225,6 +225,31 @@ const envSchema = z.object({
     (v) => (v === "" ? undefined : v),
     z.string().min(32).optional(),
   ),
+
+  // ── Job runner (P2-T9, adr/0007 cond 11) ───────────────────────────
+  // The in-process interval driver — Phase-2's scheduler IS the api
+  // (a second replica claiming concurrently is safe via SKIP LOCKED).
+  // Disabled in specs so the spec drives `runOnce()` deterministically.
+  JOBS_RUNNER_ENABLED: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.coerce.boolean().default(true),
+  ),
+  JOBS_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(15000),
+  JOBS_CLAIM_BATCH: z.coerce.number().int().min(1).max(500).default(25),
+  // A `running` row whose locked_at is older than this is a lost claim
+  // — reclaimed to pending (the heartbeat seam: handlers touch
+  // locked_at to stay inside the window).
+  JOBS_STALE_SECONDS: z.coerce.number().int().min(60).default(600),
+  // Attempts cap — a job that keeps throwing lands `failed` with
+  // last_error (the §11 finding channel), never loops forever.
+  JOBS_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  /** §5.2 — the `document.expiring` sweep's configured lead times
+   *  (comma list of day counts; a document emits once per lead point
+   *  its expiryDate crosses). */
+  JOBS_DOC_EXPIRING_LEAD_DAYS: z
+    .string()
+    .regex(/^(\s*\d+\s*,)*\s*\d+\s*$/)
+    .default("30,14,7"),
 });
 
 export type Env = z.infer<typeof envSchema>;

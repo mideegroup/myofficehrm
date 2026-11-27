@@ -93,7 +93,16 @@ export function matchesTenantPredicate(expr: string): boolean {
   );
 }
 
-export async function inspectPosture(client: pg.Client): Promise<Posture> {
+/** Any queryable — the CLI passes the migration-role Client; the P2-T9
+ *  consistency-check consumer passes the app_runtime pool (the posture
+ *  catalogs are world-readable, so the same inspector is legal under
+ *  the runtime role — the earlier owner-only premise was about
+ *  connection-string secrecy, not query privileges). */
+export type PostureQueryable = Pick<pg.Client, "query">;
+
+export async function inspectPosture(
+  client: PostureQueryable,
+): Promise<Posture> {
   // Sequential — a pg.Client serializes concurrent submits internally
   // (pg@8 deprecation); these are four cheap catalog reads.
   const tables = await client.query<{

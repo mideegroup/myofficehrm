@@ -130,6 +130,18 @@ export async function listTenants(
     .from(tenants);
 }
 
+/** P2-T9 — the job runner's claim enumeration: live tenants whose
+ *  status permits background work (`active` — a suspended/deleting
+ *  tenant's jobs wait out the state, they don't run). */
+export async function listActiveTenants(
+  db: PlatformDb | PlatformTx,
+): Promise<TenantLookup[]> {
+  return db
+    .select(TENANT_SELECT)
+    .from(tenants)
+    .where(and(eq(tenants.status, "active"), isNull(tenants.deletedAt)));
+}
+
 /**
  * Hard delete by slug — the fixture/teardown seam (mirroring the
  * migration runner's `chk-` fixture discipline). Tenant lifecycle ops

@@ -1379,8 +1379,113 @@ report; cond-11 isolation test green; sweeps apply on schedule;
 `import` rows audited + `employee.hired` events emitted per inserted
 row (spec §7.3).
 
-**Evidence (on completion):** commit pointer + suite runs + a real
-import's summary artifact.
+**Evidence (awaiting review — `feature/p2-jobs-import`, uncommitted):**
+
+- **Tables.** Migrations `0052`–`0055`: `business.scheduled_jobs` +
+  `business.import_jobs` (`03` §8 verbatim — `(tenant_id,id)` PK,
+  RLS+FORCE, `policy-coverage.json`; `import_jobs` carries the §7.4
+  floor — partial `UNIQUE(tenant_id) WHERE status IN
+  ('staged','validating','importing')`, raced stages floor to
+  `IMPORT_ACTIVE_EXISTS` 409 via `isUniqueViolation`); `file_objects.
+  quarantined_at` (purge age basis + durable done-marker — NULL after
+  the object delete, row survives for audit per `07` §8); a narrow
+  `GRANT UPDATE(applied_at)` on `lifecycle_events` — the P2-T6
+  recorded seam; column grants are `relacl`-invisible so no
+  coverage/drift change was needed (verified: lane stays green).
+- **Runner contract** (`shared/jobs/job-runner.service.ts` —
+  in-process interval driver; the compose api IS the scheduler, a
+  second replica claiming concurrently is safe via `FOR UPDATE SKIP
+  LOCKED`). Per tenant per tick: reclaim `running` rows whose
+  `locked_at` is older than `JOBS_STALE_SECONDS` (lost-claim reclaim)
+  → idempotently ensure the five `SWEEP_DEFS` rows (`run_at` derived
+  off `last_run_at` — never duplicates) → claim due rows in
+  `JOBS_CLAIM_BATCH` lots → run each handler inside
+  `withTenant(payload.tenant_id)` re-established AT CLAIM — the
+  payload is the job's only tenant pointer and every handler data
+  access rides that context. A payload `tenant_id` disagreeing with
+  the row's is a `failed` job — the fictional-collision guard fails
+  closed, never retries. Bookkeeping mirrors outbox discipline:
+  `attempts+1`/`last_error`/exponential backoff reschedule, terminal
+  `failed` at `JOBS_MAX_ATTEMPTS`; `ctx.heartbeat()` refreshes
+  `locked_at` for long handlers. Claim enumeration rides
+  `TENANT_DIRECTORY.listActiveTenants` (active tenants only — a
+  suspended tenant's jobs wait out the state).
+- **The `{type → handler}` registry** (`hrm/jobs/
+  job-consumers.service.ts` — sweeps + import are consumers, never
+  bespoke runners): `lifecycle.apply-pending` (§3.3 — due pending
+  events apply through the EXISTING `planEvent`/apply machinery;
+  per-event failure lands `last_error` and retries only the
+  still-due set); `document.expiring` (§5.2/`06` §4 — emits once per
+  `(documentId, leadDays)` — dedup IS the outbox table); 
+  `file.quarantine-purge` (`07` §8 — provider `delete` hard-purges
+  the object past 30 days, `quarantinedAt` NULL marks done);
+  `consistency.check` (§11 — `PostureAuditService` diffs live
+  posture vs `policy-coverage.json` through the RUNTIME connection
+  via the extracted `diffPosture`; findings throw → `last_error`,
+  never silent); `outbox.drain` (the crash-recovery net the card
+  names — 60 s cadence catches rows a mid-drain crash left pending).
+- **§7 import** (`hrm/import/`): `POST /imports/employees` stages
+  FileObject + job row + `import.validate` job in ONE tx
+  (`DocumentService.stageImportFile` — scan drives post-commit,
+  bytes never parse before `clean`; `ensureFileScanned` re-drives
+  the fail-queued posture at validate — still-`scanning` throws →
+  job retry). Validate = the dry run: RFC-4180/UTF-8-BOM parse →
+  header normalization onto the FIXED §7.2 registry (identity-group
+  columns gate on `identity:write` AT `validating`; §2.3 sensitive
+  columns exist nowhere in the registry; unknowns warn
+  `column-ignored`) → anchors employeeNumber-normalized-then-
+  workEmail + org refs code-then-name among live rows → the full
+  `preview` + `rowErrors` on `validating`, ZERO writes. Confirm
+  flips `importing` + enqueues `import.execute`: per-row atomic
+  commits through `EmployeeService.hire` (inserts —
+  `sendInvite` mints `User('invited')` + `UserToken` +
+  `user_id` bind inside the row tx; `employee.hired` per insert)
+  and `applyImportUpdate` (updates — `employee:import`-scoped,
+  empty cell never clears, `from===to` diff lands `rowsSkipped`);
+  row errors report, never roll back — `failed` is file/infra
+  only. Caps bind at stage (10 MB) and validate (5,000 rows);
+  single-active via the partial unique + a friendly pre-check.
+- **Supporting seams:** `AuthRepository.principalForUserTx` — the
+  job-side principal (permissions + roles + folded `user_roles`
+  grants re-derived live at execute — a grant revoked between
+  stage and execute binds, and `executeJob` re-asserts
+  `employee:import` before a single row writes); `hire` accepts
+  `{sendInvite, homeAddress}` (the §7.2 `address.*` group upserts
+  the `home` row inside the row tx).
+- **Cond-11 proof** (`shared/jobs/job-runner.integration.spec.ts`,
+  DB-gated — the acceptance gate): a job under tenant A whose
+  handler reads tenant B's employee id sees `undefined` — the same
+  row resolves under B's own tick, so only the context binds
+  visibility; a tampered payload `tenant_id` lands `failed` with
+  the cond-11 refusal, its handler never invoked; retry/backoff/
+  cap bookkeeping + sweep-ensure idempotence asserted on real
+  rows. Fresh migrated scratch DB (`myofficehrm_p2t9` — the dev
+  DB's applied-0043 ledger predates the merged file, so the lane
+  ran against a clean bootstrap).
+- **Import e2e** (`hrm/import/import.integration.spec.ts`): a real
+  9-row CSV through the WHOLE pipeline on the real runner tick —
+  dry-run preview lands `update/insert/error` per row with ZERO
+  employee writes; confirm + execute produce
+  `{rowsTotal:9, rowsInserted:2, rowsUpdated:1, rowsSkipped:6}`
+  with `conflicting-keys`, `duplicate-in-file`, `anchor-missing`,
+  `unresolvable-ref`, `required-empty` all reported-not-rolled-
+  back; `employee.hired` outbox rows per insert; `sendInvite`
+  minted `User('invited')` + pending `invite` `UserToken` +
+  `employee.user_id` binds; `address.*` upserted the home row;
+  a second stage during the active window 409'd and re-staged
+  clean after `done`. `csv.spec.ts` — 11 pure-unit cases
+  (RFC-4180 quoting/newlines/BOM, file-level rejects, registry
+  normalization, strict cell coercions).
+- **Runner mechanics env:** `JOBS_RUNNER_ENABLED` (off in specs —
+  the suite drives `tickTenant()` deterministically),
+  `JOBS_POLL_INTERVAL_MS`, `JOBS_CLAIM_BATCH`,
+  `JOBS_STALE_SECONDS`, `JOBS_MAX_ATTEMPTS`,
+  `JOBS_DOC_EXPIRING_LEAD_DAYS` — all in `.env.example`.
+- **Gates:** `turbo build typecheck lint` 45/45 green; api suite
+  401 pass / 19 env-gated skips; `pnpm format:check` clean;
+  migration lane PASS (coverage — both new tables RLS+FORCE+
+  policy; isolation; drift — the column grant invisible as
+  designed).
 
 **Non-goals:** sensitive-column import (spec §7.2 — deliberate);
 all-or-nothing mode (decided against — spec §7.3); UI polish beyond

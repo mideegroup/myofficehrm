@@ -23,6 +23,8 @@ import { ScopeGroupRepository } from "./access/scope-group.repository.js";
 import { CatalogRepository } from "./catalog/catalog.repository.js";
 import { EmployeeRepository } from "./employee/employee.repository.js";
 import { EmployeeRowsetRepository } from "./employee/rowset.repository.js";
+import { JobRepository } from "./jobs/job.repository.js";
+import { PostureAuditService } from "./jobs/posture-audit.service.js";
 import { OrgRepository } from "./org/org.repository.js";
 import { OutboxService } from "./outbox/outbox.service.js";
 import { TenantSeedRepository } from "./provisioning/tenant-seed.repository.js";
@@ -91,6 +93,8 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     EntitlementRepository,
     EntitlementCheckService,
     licenseVerificationKeyProvider,
+    JobRepository,
+    PostureAuditService,
   ],
   // TenantResolver is deliberately NOT provided/exported here: its
   // TENANT_DIRECTORY dependency is catalog/-provided, so CatalogModule
@@ -116,6 +120,8 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     EntitlementRepository,
     EntitlementCheckService,
     licenseVerificationKeyProvider.provide,
+    JobRepository,
+    PostureAuditService,
   ],
 })
 export class SharedModule {}

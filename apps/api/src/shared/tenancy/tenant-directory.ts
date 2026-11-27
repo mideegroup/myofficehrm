@@ -23,4 +23,9 @@ export interface TenantRecord {
 export interface TenantDirectory {
   findTenantById(id: TenantId): Promise<TenantRecord | undefined>;
   findTenantBySlug(slug: string): Promise<TenantRecord | undefined>;
+  /** P2-T9 — the job runner's claim enumeration: tenants whose work is
+   *  runnable (`active` + not deleted — a suspended tenant's jobs wait
+   *  out the state). The runner iterates this set, claims per-tenant
+   *  under `withTenant()`, and never sees cross-tenant rows. */
+  listActiveTenants(): Promise<TenantRecord[]>;
 }

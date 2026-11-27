@@ -8,6 +8,102 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T9 — Tenant-scoped job runner + the §7 CSV employee import**
+  (2026-11-27, awaiting review on `feature/p2-jobs-import`,
+  uncommitted) — adr/0007 cond-11's acceptance card: the first
+  background-job surface, so the runner contract itself ships here.
+  **Tables (migrations `0052`–`0055`):** `business.scheduled_jobs`
+  + `business.import_jobs` per `03` §8 — `(tenant_id,id)` PKs,
+  RLS+FORCE, `policy-coverage.json` rows; `import_jobs` carries a
+  partial `UNIQUE(tenant_id) WHERE status IN
+  ('staged','validating','importing')` — §7.4's one-active-import
+  floor, raced inserts floor to 409 `IMPORT_ACTIVE_EXISTS`;
+  `file_objects.quarantined_at` (the `07` §8 30-day purge's age
+  basis AND durable done-marker — NULL post-purge, row survives
+  for audit); a narrow `GRANT UPDATE(applied_at)` on
+  `lifecycle_events` — the P2-T6-recorded pending-apply seam
+  (column-level grants are invisible to the `relacl` drift audit
+  by design — no coverage change). **Runner contract
+  (`shared/jobs/`):** `JobRunnerService` — in-process interval
+  driver (the compose api IS the Phase-2 scheduler; a second
+  replica claiming concurrently is safe via `FOR UPDATE SKIP
+  LOCKED` per the `drainPending` precedent). Per tenant per tick:
+  reclaim stale `running` rows past `JOBS_STALE_SECONDS` → ensure
+  the five sweep rows idempotently (`SWEEP_DEFS` — interval-driven
+  rows, `run_at` computed off `last_run_at`) → claim due jobs →
+  run each handler inside `withTenant(payload.tenant_id)`
+  re-established AT CLAIM — the payload is the job's only tenant
+  pointer and EVERY handler data access rides that context. A
+  payload whose `tenant_id` disagrees with the row's fails closed
+  (the fictional-collision guard — malformed payloads are `failed`,
+  never retried). Bookkeeping mirrors outbox discipline:
+  `attempts+1`/`last_error`/backoff reschedule, terminal `failed`
+  at `JOBS_MAX_ATTEMPTS`, `ctx.heartbeat()` refreshes `locked_at`
+  for long handlers. **The `{type → handler}` registry**
+  (`JobConsumersService`) — sweeps and import are consumers, never
+  bespoke runners: `lifecycle.apply-pending` (§3.3 — due pending
+  events apply through the EXISTING `planEvent`/apply machinery,
+  per-event failure lands `last_error` and retries only the still-
+  due rows), `document.expiring` (§5.2/`06` §4 — emits outbox
+  events inside each configured lead point, dedup = the outbox
+  table itself — emit-once per `(document, leadDays)`), 
+  `file.quarantine-purge` (`07` §8 — storage OBJECT hard-deletes
+  past 30 days via `StorageProvider.delete`, `quarantinedAt` NULL
+  marks done, status stays `quarantined` for audit), 
+  `consistency.check` (§11 — `PostureAuditService` runs the
+  drift/posture audit through the runtime connection —
+  `diffPosture` extracted from the migrate lane; findings throw →
+  `last_error`, never silent), `outbox.drain` (the crash-recovery
+  net — commit-time drain misses ride the 60 s catch-up).
+  **§7 import surface:** `POST /imports/employees` stages
+  (FileObject + import_jobs row + `import.validate` job in ONE tx
+  via `DocumentService.stageImportFile` — the AV scan drives
+  post-commit, bytes never parse before `clean`;
+  `ensureFileScanned` re-drives the fail-queued posture at
+  validate); the validate handler parses RFC-4180/UTF-8-BOM,
+  normalizes headers onto the FIXED `§7.2` registry (case/
+  whitespace/`_`/`-`-insensitive; identity-group columns gate on
+  the actor's `identity:write` AT `validating`; §2.3 sensitive
+  columns exist nowhere in the registry; unknowns warn
+  `column-ignored`), resolves anchors employeeNumber-normalized-
+  then-workEmail + org refs code-then-name among live rows
+  (unresolvable = row error, never auto-create), and lands the
+  full dry-run `preview` + `rowErrors` on `validating` — ZERO
+  writes. `POST :id/confirm` flips `importing` + enqueues
+  `import.execute`: per-row atomic commits through
+  `EmployeeService.hire`/`applyImportUpdate` (empty cell never
+  clears — absent keys only; `from===to` diffs land `rowsSkipped`;
+  `sendInvite` mints `User('invited')` + `UserToken` +
+  `employee.user_id` bind inside the row tx via
+  `issueImportInvite`; `employee.hired` outbox per insert);
+  file/infra failures only ever land `failed`. §7.4 caps bind at
+  stage (10 MB) + validate (5,000 rows) + the partial unique.
+  **Supporting seams:** `AuthRepository.principalForUserTx`
+  (the job-side principal — permissions + roles + folded
+  `user_roles` grant descriptors re-derived live at execute, so a
+  grant revoked between stage and execute binds); `TENANT_DIRECTORY.
+  listActiveTenants` (the claim enumeration — active tenants only);
+  `hire` accepts `{sendInvite, homeAddress}` and
+  `applyImportUpdate` returns `{changed}` (`employee:import`-scoped
+  — the seeded key IS the row-write grant). **Endpoints:** stage/
+  confirm/list/get under `employee:import`. **Evidence (DB-gated,
+  fresh migrated scratch DB):** `job-runner.integration.spec.ts`
+  — the cond-11 acceptance gate: tenant-A probe reading tenant-B's
+  employee sees `undefined` (same row resolves under its own
+  tenant), tampered `payload.tenant_id` fails closed un-run,
+  retry/backoff/cap bookkeeping + sweep-ensure idempotence;
+  `import.integration.spec.ts` — real CSV through the full
+  pipeline: dry-run preview with zero writes, per-row summary
+  (9 rows → 2 inserted + 1 updated + 6 skipped),
+  `conflicting-keys`/`duplicate-in-file`/`anchor-missing`/
+  `unresolvable-ref`/`required-empty` all reported not rolled
+  back, `employee.hired` per insert, invited users + tokens
+  bound, `address.*` home upsert, 409 on second active stage;
+  `csv.spec.ts` — 11 pure-unit cases (RFC-4180 quoting, BOM,
+  file-level rejects, registry normalization, strict coercions);
+  migration lane PASS (coverage — both tables RLS+FORCE+policy;
+  isolation; drift).
+
 - **P2-T8 — Field-group permissions live + the employee row set**
   (2026-11-26) — two coupled halves: the `03` §9 field-group model
   becomes the system-wide rule AND the employee-core §6 row set lands

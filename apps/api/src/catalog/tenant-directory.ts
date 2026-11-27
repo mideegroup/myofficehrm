@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
+  listActiveTenants,
   selectTenantById,
   selectTenantBySlug,
   type PlatformExecutor,
@@ -38,6 +39,13 @@ export class CatalogTenantDirectory implements TenantDirectory {
     return this.executor.run(async (db) => {
       const row = await selectTenantBySlug(db, slug);
       return toRecord(row);
+    });
+  }
+
+  async listActiveTenants(): Promise<TenantRecord[]> {
+    return this.executor.run(async (db) => {
+      const rows = await listActiveTenants(db);
+      return rows.map((r) => toRecord(r)!);
     });
   }
 }

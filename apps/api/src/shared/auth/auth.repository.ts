@@ -48,6 +48,7 @@ import {
   setUserTotpSecretIfMatch,
   updateUserLoginState,
   type AuthenticationEventRow,
+  type BusinessTx,
   type InsertAuthEventInput,
   type InsertSessionInput,
   type InsertUserInput,
@@ -68,6 +69,7 @@ import { AuditWriter } from "../audit/audit-writer.js";
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
 import { isPasswordExpired, toPolicyView } from "./password-policy.js";
+import type { ScopedGrant } from "./principal.js";
 
 /**
  * Persistence seam for the auth surface (P1-T4): every identity/access
@@ -704,6 +706,56 @@ export class AuthRepository {
 
   // ── RBAC ────────────────────────────────────────────────────────────
 
+  /**
+   * P2-T9 — the job-side principal: reassembles the same authority a
+   * request-time guard would attach (permissions + roles + folded
+   * `user_roles` grant descriptors) for a user id with no session —
+   * the access JWT carries identity only, so a background job that
+   * runs "as" an actor resolves authority live, identically.
+   * `sessionId`/`tenantId`/`user` stubs satisfy the {@link AuthPrincipal}
+   * shape; the caller's TenantContext carries the real tenant.
+   */
+  async principalForUserTx(
+    tx: BusinessTx,
+    userId: string,
+  ): Promise<
+    | {
+        permissions: Set<string>;
+        roles: Set<string>;
+        grants: ScopedGrant[];
+      }
+    | undefined
+  > {
+    const user = await findUserById(tx, userId);
+    if (user === undefined || user.status !== "active") return undefined;
+    const [permissionKeys, roleKeys, grantRows] = await Promise.all([
+      listPermissionKeysForUser(tx, user.id),
+      listRoleKeysForUser(tx, user.id),
+      listScopedUserGrants(tx, user.id),
+    ]);
+    const grants = new Map<string, ScopedGrant & { keys: Set<string> }>();
+    for (const row of grantRows) {
+      let grant = grants.get(row.userRoleId);
+      if (grant === undefined) {
+        grant = {
+          roleKey: row.roleKey,
+          keys: new Set(),
+          scopeDepartmentId: row.scopeDepartmentId,
+          scopeLocationId: row.scopeLocationId,
+          scopeManagerId: row.scopeManagerId,
+          scopeGroupId: row.scopeGroupId,
+        };
+        grants.set(row.userRoleId, grant);
+      }
+      if (row.permissionKey !== null) grant.keys.add(row.permissionKey);
+    }
+    return {
+      permissions: new Set(permissionKeys),
+      roles: new Set(roleKeys),
+      grants: [...grants.values()],
+    };
+  }
+
   permissionKeysForUser(userId: string): Promise<string[]> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, (tx) =>
@@ -842,5 +894,36 @@ export class AuthRepository {
     return this.executor.withTenant(tenantId, (tx) =>
       deleteRecoveryCodesForUser(tx, userId),
     );
+  }
+
+  // ── Tx-parameterized seam (P2-T9 §7.4) ─────────────────────────────
+  //
+  // The import's `sendInvite` row must land `users` + `user_tokens` +
+  // `employee.user_id` INSIDE the row's single transaction — the
+  // standard methods above each open their own `withTenant` (a second
+  // connection = non-atomic), so these variants ride the caller's tx.
+
+  findUserByNormalizedEmailInTx(tx: BusinessTx, normalizedEmail: string) {
+    return findUserByNormalizedEmail(tx, normalizedEmail);
+  }
+  insertUserInTx(tx: BusinessTx, input: InsertUserInput) {
+    return insertUser(tx, this.tenantId(), input);
+  }
+  insertUserTokenInTx(tx: BusinessTx, input: InsertUserTokenInput) {
+    return insertUserToken(tx, this.tenantId(), input);
+  }
+  /** P2-T9 spec seam — the invite assertion reads the minted token
+   *  set inside the fixture tx. */
+  listUserTokensForUserInTx(tx: BusinessTx, userId: string) {
+    return listUserTokensForUser(tx, userId);
+  }
+
+  revokePendingUserTokensInTx(
+    tx: BusinessTx,
+    userId: string,
+    type: string,
+    at: Date,
+  ) {
+    return revokePendingUserTokens(tx, userId, type, at);
   }
 }

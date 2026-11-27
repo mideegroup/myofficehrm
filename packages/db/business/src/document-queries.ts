@@ -6,13 +6,14 @@ import {
   gt,
   isNotNull,
   isNull,
+  sql,
   type SQL,
 } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import type { OrgView } from "./org-queries.js";
 import type { DocumentType } from "./document-types.js";
-import { employeeDocuments, fileObjects } from "./schema.js";
+import { employeeDocuments, fileObjects, outboxEvents } from "./schema.js";
 
 /**
  * FileObject/EmployeeDocument query functions (spec 03 §8/§5 +
@@ -108,6 +109,7 @@ export async function insertFileObject(
 export interface UpdateFileObjectPatch {
   mimeDetected?: string | null | undefined;
   status?: FileObjectStatus | undefined;
+  quarantinedAt?: Date | null | undefined;
 }
 
 export async function updateFileObject(
@@ -350,4 +352,83 @@ export async function countEmployeeDocumentsByEmployee(
 export async function purgeDocumentData(tx: BusinessTx): Promise<void> {
   await tx.delete(employeeDocuments);
   await tx.delete(fileObjects);
+}
+
+// ── P2-T9 sweep work sets ────────────────────────────────────────────
+
+/** §5.2 — the `document.expiring` sweep's work set: live documents whose
+ *  `expiryDate` lands inside a notice window [`earliest`, `latest`]
+ *  (the handler supplies each configured lead day's window — documents
+ *  expiring within the longest lead only get scanned once per sweep).
+ *  `employee_qualifications.expiry_date` joins the sweep's scope at the
+ *  handler level (spec: "expiring document" covers both surfaces). */
+export async function listExpiringDocuments(
+  tx: BusinessTx,
+  fromDate: string,
+  toDate: string,
+): Promise<EmployeeDocumentRow[]> {
+  return tx
+    .select()
+    .from(employeeDocuments)
+    .where(
+      and(
+        isNull(employeeDocuments.deletedAt),
+        isNull(employeeDocuments.purgedAt),
+        isNotNull(employeeDocuments.expiryDate),
+        sql`${employeeDocuments.expiryDate} >= ${fromDate}`,
+        sql`${employeeDocuments.expiryDate} <= ${toDate}`,
+      ),
+    )
+    .orderBy(asc(employeeDocuments.expiryDate));
+}
+
+/** Dedupe lookup for `document.expiring` emission — the outbox payload
+ *  carries `documentId` + `leadDays`; a document re-enters a later
+ *  sweep's longer window after its shorter-lead emit without re-firing
+ *  (once per document per lead day — the emission is the notification
+ *  trigger, re-emitting would double-notify). */
+export async function listDocumentExpiringEmissions(
+  tx: BusinessTx,
+  documentIds: string[],
+): Promise<{ documentId: string; leadDays: number }[]> {
+  if (documentIds.length === 0) return [];
+  const rows = await tx
+    .select({ payload: outboxEvents.payload })
+    .from(outboxEvents)
+    .where(
+      and(
+        eq(outboxEvents.type, "document.expiring"),
+        sql`${outboxEvents.payload} ->> 'documentId' IN (${sql.join(
+          documentIds.map((id) => sql`${id}`),
+          sql`, `,
+        )})`,
+      ),
+    );
+  return rows.map((r) => {
+    const p = r.payload as { documentId?: string; leadDays?: number };
+    return {
+      documentId: p.documentId ?? "",
+      leadDays: p.leadDays ?? 0,
+    };
+  });
+}
+
+/** `07` §8 — quarantined FileObjects past the 30-day retention window.
+ *  The ROW survives the purge for audit; this lists the OBJECTS whose
+ *  storage bytes are due to hard-delete. */
+export async function listQuarantinedFileObjects(
+  tx: BusinessTx,
+  quarantinedBefore: Date,
+): Promise<FileObjectRow[]> {
+  return tx
+    .select()
+    .from(fileObjects)
+    .where(
+      and(
+        eq(fileObjects.status, "quarantined"),
+        isNotNull(fileObjects.quarantinedAt),
+        sql`${fileObjects.quarantinedAt} < ${quarantinedBefore}`,
+      ),
+    )
+    .orderBy(asc(fileObjects.quarantinedAt));
 }
