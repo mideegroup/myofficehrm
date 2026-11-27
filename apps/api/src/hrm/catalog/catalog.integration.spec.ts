@@ -29,7 +29,7 @@ import { OrgService } from "../org/org.service.js";
 import type { OrgRequestMeta } from "../org/org.service.js";
 import { CATALOG_ERROR_CODES } from "./catalog.errors.js";
 import { CatalogService } from "./catalog.service.js";
-import type { CatalogRequestMeta } from "./catalog.service.js";
+import type { CatalogRequestMeta, SkillDto } from "./catalog.service.js";
 
 /**
  * The §6 tenant-catalog pattern (P2-T8 retrofit), proven end-to-end on
@@ -860,6 +860,129 @@ describe("§6 catalog — merge, promote/demote, §10 lifecycle", () => {
       );
       expect(restored.item.deletedAt).toBeNull();
       expect(restored.item.active).toBe(true);
+    },
+  );
+
+  envIt(
+    "restore audit records the merge-pointer removal ONLY when it happened — tombstone restore lists mergedSkillId, never-merged restore writes no phantom field",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { item: e } = await hire(tenantA);
+      const a = actor(tenantA);
+
+      // A merged tombstone restored: the audit must record the
+      // pointer's removal — `mergedSkillId` in changedFields, null in
+      // newValues, the dropped target in previousValues.
+      const src = await run(tenantA, () =>
+        rowset.createSkill(e.id, { name: "Webpack", level: "expert" }, a, META),
+      );
+      const dst = await run(tenantA, () =>
+        rowset.createSkill(e.id, { name: "Vite", level: "advanced" }, a, META),
+      );
+      // Drop the employee rows so both catalog rows are unreferenced.
+      await run(tenantA, () => rowset.deleteSkill(e.id, src.item.id, a, META));
+      await run(tenantA, () => rowset.deleteSkill(e.id, dst.item.id, a, META));
+      await run(tenantA, () =>
+        catalog.mergeSkill(src.item.skillId, dst.item.skillId, a, META),
+      );
+      const revived = await run(tenantA, () =>
+        catalog.restore("skills", src.item.skillId, a, META),
+      );
+      const revivedSkill = revived.item as SkillDto;
+      expect(revivedSkill.deletedAt).toBeNull();
+      expect(revivedSkill.mergedSkillId).toBeNull();
+
+      const logs = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      );
+      const tombstoneRestore = logs.findLast(
+        (l) => l.action === "skill.restored" && l.entityId === src.item.skillId,
+      );
+      expect(tombstoneRestore).toBeDefined();
+      const tombFields = tombstoneRestore!.changedFields as string[];
+      expect(tombFields).toContain("deletedAt");
+      expect(tombFields).toContain("mergedSkillId");
+      const tombNew = tombstoneRestore!.newValues as Record<string, unknown>;
+      expect(tombNew.mergedSkillId).toBeNull();
+      const tombPrev = tombstoneRestore!.previousValues as Record<
+        string,
+        unknown
+      >;
+      expect(tombPrev.mergedSkillId).toBe(dst.item.skillId);
+
+      // The qualification-type twin: a merged type restored records
+      // mergedTypeId the same way (both descriptors declare the field).
+      const qsrc = await run(tenantA, () =>
+        catalogRepo.withTx((tx) =>
+          catalogRepo.insertQualificationType(tx, {
+            name: "Audit Type Src",
+            createdBy: a.userId,
+          }),
+        ),
+      );
+      const qdst = await run(tenantA, () =>
+        catalogRepo.withTx((tx) =>
+          catalogRepo.insertQualificationType(tx, {
+            name: "Audit Type Dst",
+            createdBy: a.userId,
+          }),
+        ),
+      );
+      await run(tenantA, () =>
+        catalog.mergeQualificationType(qsrc.id, qdst.id, a, META),
+      );
+      await run(tenantA, () =>
+        catalog.restore("qualification-types", qsrc.id, a, META),
+      );
+      const logs2 = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      );
+      const qRestore = logs2.findLast(
+        (l) =>
+          l.action === "qualification-type.restored" && l.entityId === qsrc.id,
+      );
+      expect(qRestore).toBeDefined();
+      expect(qRestore!.changedFields as string[]).toContain("mergedTypeId");
+      expect(
+        (qRestore!.newValues as Record<string, unknown>).mergedTypeId,
+      ).toBeNull();
+      expect(
+        (qRestore!.previousValues as Record<string, unknown>).mergedTypeId,
+      ).toBe(qdst.id);
+
+      // A never-merged row: archive + restore writes NO phantom
+      // mergedSkillId change — the field is absent, not reported null.
+      const plain = await run(tenantA, () =>
+        rowset.createSkill(
+          e.id,
+          { name: "Parcel", level: "beginner" },
+          a,
+          META,
+        ),
+      );
+      await run(tenantA, () =>
+        rowset.deleteSkill(e.id, plain.item.id, a, META),
+      );
+      await run(tenantA, () =>
+        catalog.archive("skills", plain.item.skillId, a, META),
+      );
+      await run(tenantA, () =>
+        catalog.restore("skills", plain.item.skillId, a, META),
+      );
+      const logs3 = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      );
+      const plainRestore = logs3.findLast(
+        (l) =>
+          l.action === "skill.restored" && l.entityId === plain.item.skillId,
+      );
+      expect(plainRestore).toBeDefined();
+      const plainFields = plainRestore!.changedFields as string[];
+      expect(plainFields).toContain("deletedAt");
+      expect(plainFields).not.toContain("mergedSkillId");
+      expect(
+        (plainRestore!.newValues as Record<string, unknown>).mergedSkillId,
+      ).toBeUndefined();
     },
   );
 

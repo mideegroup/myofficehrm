@@ -255,6 +255,12 @@ versioning follows SemVer once tagged releases begin.
   non-null → null — a never-merged row's restore no
   longer writes a phantom `merged_*_id` change into the
   permanent audit record.
+  Devin-Review pass 6 (2026-11-27): the catalog spec now
+  ASSERTS the restore audit — a merged tombstone's
+  restore lists `mergedSkillId`/`mergedTypeId` in
+  `changedFields`, `null` in `newValues`, and the dropped
+  target in `previousValues`; a never-merged restore
+  writes no phantom field. Both catalogs covered.
 
 - **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
   — the file-security card: upload → AV-scan → signed-serve with
