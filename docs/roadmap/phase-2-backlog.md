@@ -1617,8 +1617,10 @@ implementation, promote into §7.3 canon, not implementation notes):**
 
 1. **`sign_in_email` as an import anchor** — expose the bound user's
    `normalized_email` as a derived, anchor-only registry column (never
-   writable — an account is never created or renamed via CSV). Confirm it
-   participates in matching at all.
+   writable — an account is never RENAMED via CSV; the only account
+   CSV touches is the `sendInvite` seam below, which mints
+   `User('invited')` pending acceptance — already-shipped §7.2
+   behaviour). Confirm it participates in matching at all.
 2. **`work_email` uniqueness** — unique-when-populated (partial
    `UNIQUE(tenant_id, normalized) WHERE live AND not null`, NULLs coexist)
    vs. non-unique + `ambiguous-ref` forever. Restrictive migration — needs
@@ -1628,9 +1630,16 @@ implementation, promote into §7.3 canon, not implementation notes):**
    `employee_numbers` entity the periods FK, keeping tenant-uniqueness at
    the DB level); `stale-period` evaporates under it. Decide whether the
    tenant setting ships at all.
-4. **`sendInvite` source email** — the invite mints an account, so it
-   should take the sign-in identifier (decision 1's column or `workEmail`
-   fallback), not unconditionally `workEmail` as today.
+4. **`sendInvite` source email** — the invite mints a `User('invited')`,
+   so its email is a sign-in identifier, not an HR contact field. For a
+   MATCHED account-holder the derived `sign_in_email` already exists —
+   the file's value must agree with it (`conflicting-keys`). For an
+   insert row or an unaccounted employee the derived value is empty —
+   the file-supplied email (decision 1's column, `workEmail` fallback)
+   is what the invited account is minted with. One column therefore
+   means "the person's sign-in email" in both directions: where it
+   exists it must match, where none exists supplying it creates an
+   invited account — vs. today's unconditional `workEmail` seed.
 5. **Anchor semantics to canonize in §7.3** (agreed in review — write
    them down): anchors agree-or-error (`conflicting-keys`), never
    precedence-pick; >1 resolution → `ambiguous-ref`; unresolved
