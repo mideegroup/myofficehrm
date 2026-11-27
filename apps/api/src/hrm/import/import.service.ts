@@ -519,6 +519,9 @@ export class ImportService {
               person: plan.person ?? {},
               employment: plan.employment ?? {},
               ...(plan.address === undefined ? {} : { address: plan.address }),
+              ...(plan.employmentPeriodId === undefined
+                ? {}
+                : { employmentPeriodId: plan.employmentPeriodId }),
               importJobId,
             },
             actor,
@@ -858,8 +861,11 @@ export class ImportService {
       // The employment the number anchor resolved to — the update
       // branch compares a supplied startDate against THIS period
       // (any status — a future hire's date must compare or reject,
-      // never silently drop).
-      let numberEmployment: { startDate: string } | undefined;
+      // never silently drop) and fences employment-field writes on
+      // it still being the ACTIVE period (a rehired employee's old
+      // number names a DEAD period, never the current one).
+      let numberEmployment:
+        { id: string; startDate: string; status: string } | undefined;
       if (empNum !== undefined) {
         const emp = await this.employeeRepo.findEmploymentByEmployeeNumber(
           tx,
@@ -1103,6 +1109,43 @@ export class ImportService {
         plan.action = "update";
         plan.employeeId = matched;
         plan.anchor = anchor;
+        // The period the number anchored — the write tx re-verifies
+        // it's still the active one before touching employment fields
+        // (a rehire landing between validate and execute must not
+        // redirect the patch onto the new period).
+        if (byNumber !== undefined && numberEmployment !== undefined)
+          plan.employmentPeriodId = numberEmployment.id;
+
+        // A number anchor names ONE employment period — a rehired
+        // employee's old number resolves to the DEAD period, never
+        // the active one. Employment fields only ever patch the active
+        // period, so a stale anchor + employment cells is a row error;
+        // a person-only row still updates (re-imported person data
+        // stays valid regardless of which period's number carried it).
+        const stalePeriod =
+          byNumber !== undefined && numberEmployment?.status !== "active";
+        const carriesEmployment = (
+          [
+            "employmentType",
+            "employmentBasis",
+            "jobTitle",
+            "legalEntity",
+            "department",
+            "position",
+            "grade",
+            "costCenter",
+            "location",
+            "manager",
+          ] as const
+        ).some((f) => cell(f) !== undefined);
+        if (stalePeriod && carriesEmployment) {
+          err(
+            "stale-period",
+            "'employeeNumber' anchors a non-active employment — " +
+              "employment fields can only update the active period",
+            "employeeNumber",
+          );
+        }
 
         // Anchors + lifecycle dates identify and gate — they are
         // NEVER rewritten by an update row: a renumber releases the
@@ -1299,6 +1342,10 @@ interface RowPlan {
   action: "insert" | "update" | "skip" | "error";
   employeeId?: string;
   anchor?: string;
+  /** The employment period the employeeNumber anchored — the write tx
+   *  re-verifies it against the active period before applying
+   *  employment-field patches (stale-period fence). */
+  employmentPeriodId?: string;
   sendInvite: boolean;
   hire?: HireBody;
   person?: Record<string, unknown>;

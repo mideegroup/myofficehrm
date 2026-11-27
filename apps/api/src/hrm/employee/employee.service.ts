@@ -3156,6 +3156,11 @@ export class EmployeeService {
        *  existing 'home' row inside the same tx (empty cell never
        *  clears; §2.2 one-row-per-type). */
       address?: Partial<AddressBody>;
+      /** The employment period the row's employeeNumber anchored —
+       *  when employment fields are present the write tx verifies the
+       *  anchor still IS the active period (a rehire between validate
+       *  and execute must not redirect the patch). */
+      employmentPeriodId?: string;
       importJobId: string;
     },
     actor: AuthPrincipal,
@@ -3193,6 +3198,17 @@ export class EmployeeService {
         if (employment === undefined) {
           throw employeeInvalidEvent(
             "import row carries employment fields but the employee has no active employment",
+          );
+        }
+        // stale-period fence: a number-anchored row names one period;
+        // if a rehire made it non-active since validate, the patch must
+        // not redirect onto the new period.
+        if (
+          patch.employmentPeriodId !== undefined &&
+          employment.id !== patch.employmentPeriodId
+        ) {
+          throw employeeInvalidEvent(
+            "import row's employeeNumber anchored an employment period that is no longer active (stale-period) — re-validate and retry",
           );
         }
         if (
@@ -3295,11 +3311,12 @@ export class EmployeeService {
       };
       if (patch.address !== undefined) {
         // Merge — absent cells keep the existing 'home' row's values
-        // (empty cell never clears). The write + the reported outcome
-        // are UNCONDITIONAL on a supplied patch: an actor holding
-        // identity:write without identity read could otherwise probe
-        // stored values through updated-vs-skipped — the summary's
-        // verdict must never depend on what the row currently stores.
+        // (empty cell never clears). The write + audit/outbox fire only
+        // on a REAL diff — but the verdict returned to the caller is
+        // unconditional (see below): an actor holding identity:write
+        // without identity read must not learn whether stored values
+        // matched via updated-vs-skipped, so the summary can't see the
+        // difference between "wrote" and "already equal".
         const home = (
           await this.repo.listAddressesByEmployee(tx, employeeId)
         ).find((a) => a.type === "home");
@@ -3311,24 +3328,40 @@ export class EmployeeService {
           postalCode: patch.address.postalCode ?? home?.postalCode ?? null,
           country: patch.address.country ?? home?.country ?? null,
         };
-        await this.repo.upsertAddress(tx, employeeId, "home", merged);
-        changed["address"] = {
-          from:
-            home === undefined
-              ? undefined
-              : {
-                  line1: home.line1,
-                  line2: home.line2,
-                  city: home.city,
-                  state: home.state,
-                  postalCode: home.postalCode,
-                  country: home.country,
-                },
-          to: merged,
-        };
+        const differs =
+          home === undefined ||
+          merged.line1 !== home.line1 ||
+          merged.line2 !== home.line2 ||
+          merged.city !== home.city ||
+          merged.state !== home.state ||
+          merged.postalCode !== home.postalCode ||
+          merged.country !== home.country;
+        if (differs) {
+          await this.repo.upsertAddress(tx, employeeId, "home", merged);
+          changed["address"] = {
+            from:
+              home === undefined
+                ? undefined
+                : {
+                    line1: home.line1,
+                    line2: home.line2,
+                    city: home.city,
+                    state: home.state,
+                    postalCode: home.postalCode,
+                    country: home.country,
+                  },
+            to: merged,
+          };
+        }
       }
       const changedFields = Object.keys(changed);
-      if (changedFields.length === 0) return { changed: false };
+      if (changedFields.length === 0) {
+        // Nothing wrote — but a supplied address patch still reports
+        // `changed` to the caller so the import summary's verdict
+        // can't reveal whether stored (restricted-read) values
+        // matched. No audit/outbox fires: nothing actually changed.
+        return { changed: patch.address !== undefined };
+      }
       await this.outbox.append(tx, tenantId, {
         type: "employee.updated",
         payload: {
