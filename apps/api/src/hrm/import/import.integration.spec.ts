@@ -157,6 +157,11 @@ function actor(tenantId: string, userId: string): AuthPrincipal {
  *  (`principalForUserTx`), so the fixture must exist in the tables. */
 async function seedImportActor(tenantId: string): Promise<string> {
   return run(tenantId, async () => {
+    // Idempotent — a second spec in the same tenant reuses the actor.
+    const existing = await authRepo.findUserByNormalizedEmail(
+      "importer@example.invalid",
+    );
+    if (existing !== undefined) return existing.id;
     const user = await authRepo.createUser({
       email: "importer@example.invalid",
       normalizedEmail: "importer@example.invalid",
@@ -525,6 +530,164 @@ describe("employee import — §7 end-to-end", () => {
           }),
         ),
       );
+    },
+  );
+
+  // A rehired employee's OLD number anchors the ended period — a
+  // stale number + employment cells must preview 'stale-period' and
+  // never redirect the patch onto the active period; a stale number
+  // on a person-only row still updates (re-imported person data
+  // carries no period semantics).
+  envIt(
+    "stale-period anchor — old number + employment cells → stale-period; person-only row still updates",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const importerId = await seedImportActor(tenantA);
+      const specActor = actor(tenantA, importerId);
+      // recordEvent checks employee:write — a fabricated actor widened
+      // past the import keys (scope resolve reads actor.scope, so no
+      // RBAC seed is needed for the fixture calls).
+      const lifecycle = (() => {
+        const base = actor(tenantA, importerId);
+        const keys = new Set([
+          ...base.permissions,
+          "employee:write",
+          "employee:read",
+        ]);
+        return {
+          ...base,
+          permissions: keys,
+          scope: {
+            grants: base.scope.grants.map((g) => ({ ...g, keys })),
+          },
+        };
+      })();
+
+      const legalEntity = await run(tenantA, async () => {
+        const res = await org.createLegalEntity(
+          {
+            name: "Stale Entity",
+            code: "SPEC-STL",
+            country: "LK",
+            currencyCode: "LKR",
+            timezone: "Asia/Colombo",
+          },
+          specActor,
+          META,
+        );
+        return res.item;
+      });
+
+      // Dave's first engagement under EMP-S ends; the rehire mints
+      // EMP-T — so EMP-S now anchors a DEAD period. Erin rides the
+      // same lifecycle under EMP-U → EMP-V (the person-only row needs
+      // its own stale anchor — in-file anchor dedup rejects repeats).
+      const hirePair = async (
+        firstName: string,
+        oldNumber: string,
+        newNumber: string,
+        workEmail: string,
+      ) => {
+        const person = await run(tenantA, async () => {
+          const res = await employees.hire(
+            {
+              firstName,
+              lastName: "Dole",
+              workEmail,
+              employeeNumber: oldNumber,
+              legalEntityId: legalEntity.id,
+              startDate: "2023-06-01",
+              jobTitle: "Analyst",
+            },
+            specActor,
+            META,
+          );
+          return res.item;
+        });
+        await run(tenantA, () =>
+          employees.recordEvent(
+            person.id,
+            {
+              type: "resignation",
+              effectiveDate: "2024-12-31",
+              noticeDate: "2024-12-01",
+              lastWorkingDate: "2024-12-31",
+            },
+            lifecycle,
+            META,
+          ),
+        );
+        await run(tenantA, () =>
+          employees.recordEvent(
+            person.id,
+            {
+              type: "rehire",
+              effectiveDate: "2025-02-01",
+              employeeNumber: newNumber,
+              legalEntityId: legalEntity.id,
+              startDate: "2025-02-01",
+              jobTitle: "Manager",
+            },
+            lifecycle,
+            META,
+          ),
+        );
+        return person;
+      };
+      const dave = await hirePair("Dave", "EMP-S", "EMP-T", "dave@import.spec");
+      const erin = await hirePair("Erin", "EMP-U", "EMP-V", "erin@import.spec");
+
+      const csv = [
+        ["employeeNumber", "firstName", "lastName", "jobTitle"].join(","),
+        // r2 — stale number carrying an employment cell.
+        "EMP-S,Dave,Dole,Stale Title",
+        // r3 — stale number on a person-only row.
+        "EMP-U,Eryn,Dole,",
+      ].join("\r\n");
+
+      const upload = await storeCsv(tenantA, "stale.csv", csv);
+      const staged = await run(tenantA, () =>
+        imports.stage(upload, {}, specActor, META),
+      );
+      const jobId = staged.item.id;
+      await landCleanVerdict(tenantA, staged.item.fileObjectId);
+      await runner.tickTenant(tenantA);
+
+      const validating = await readJob(tenantA, jobId);
+      const preview =
+        (validating.summary as ImportSummary | undefined)?.preview ?? [];
+      const actions = new Map(preview.map((p) => [p.row, p.action]));
+      expect(actions.get(2)).toBe("error"); // stale-period
+      expect(actions.get(3)).toBe("update"); // person-only passes
+      expect(
+        (validating.summary as ImportSummary).rowErrors.map((e) => e.code),
+      ).toContain("stale-period");
+
+      const confirmed = await run(tenantA, () =>
+        imports.confirm(jobId, specActor, META),
+      );
+      expect(confirmed.item.status).toBe("importing");
+      await runner.tickTenant(tenantA);
+
+      const done = await readJob(tenantA, jobId);
+      expect(done.status).toBe("done");
+      const summary = done.summary as ImportSummary;
+      expect(summary.rowErrors.map((e) => e.code)).toContain("stale-period");
+      expect(summary.rowsUpdated).toBe(1); // the person-only row
+
+      // The person write landed; the ACTIVE period's title did NOT
+      // move — the stale row's employment cell never touched it.
+      const daveNow = await run(tenantA, () =>
+        employeeRepo.withTx(async (tx) => ({
+          employment: await employeeRepo.findActiveEmployment(tx, dave.id),
+          employee: await employeeRepo.findEmployeeById(tx, dave.id),
+        })),
+      );
+      expect(daveNow.employment?.jobTitle).toBe("Manager");
+      const erinNow = await run(tenantA, () =>
+        employeeRepo.withTx((tx) => employeeRepo.findEmployeeById(tx, erin.id)),
+      );
+      expect(erinNow?.firstName).toBe("Eryn");
     },
   );
 });
