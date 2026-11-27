@@ -75,22 +75,34 @@ export class JobRepository {
   reclaimStaleJobs(tx: BusinessTx, staleBefore: Date) {
     return reclaimStaleJobs(tx, staleBefore);
   }
-  touchJobHeartbeat(tx: BusinessTx, id: string, at: Date) {
-    return touchJobHeartbeat(tx, id, at);
+  touchJobHeartbeat(
+    tx: BusinessTx,
+    id: string,
+    at: Date,
+    generation: Date | null,
+  ) {
+    return touchJobHeartbeat(tx, id, at, generation);
   }
-  completeJob(tx: BusinessTx, id: string, at: Date) {
-    return completeJob(tx, id, at);
+  completeJob(tx: BusinessTx, id: string, at: Date, generation?: Date | null) {
+    return completeJob(tx, id, at, generation);
   }
-  rescheduleJob(tx: BusinessTx, id: string, nextRunAt: Date, at: Date) {
-    return rescheduleJob(tx, id, nextRunAt, at);
+  rescheduleJob(
+    tx: BusinessTx,
+    id: string,
+    nextRunAt: Date,
+    at: Date,
+    generation?: Date | null,
+  ) {
+    return rescheduleJob(tx, id, nextRunAt, at, generation);
   }
   failJobAttempt(
     tx: BusinessTx,
     id: string,
     error: string,
     nextRunAt: Date | null,
+    generation?: Date | null,
   ) {
-    return failJobAttempt(tx, id, error, nextRunAt);
+    return failJobAttempt(tx, id, error, nextRunAt, generation);
   }
   ensureSweepJob(
     tx: BusinessTx,

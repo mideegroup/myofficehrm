@@ -15,7 +15,7 @@ import {
   findEmploymentById,
   findEmployeeById,
   findEmployeeByUserId,
-  findEmployeeByWorkEmail,
+  listEmployeesByWorkEmail,
   findTerminationByEmployment,
   findUserById,
   hardDeleteEmployee,
@@ -103,8 +103,10 @@ export class EmployeeRepository {
   }
   /** §7.3 — the import's second anchor: normalized work_email match on
    *  live rows. */
-  findEmployeeByWorkEmail(tx: BusinessTx, email: string) {
-    return findEmployeeByWorkEmail(tx, email);
+  /** Live-match list for the import's workEmail anchor — ≤2 rows so
+   *  a shared mailbox lands `ambiguous-ref` instead of a silent pick. */
+  listEmployeesByWorkEmail(tx: BusinessTx, email: string) {
+    return listEmployeesByWorkEmail(tx, email);
   }
   listEmployees(tx: BusinessTx, opts: EmployeeListOptions) {
     return listEmployees(tx, opts);

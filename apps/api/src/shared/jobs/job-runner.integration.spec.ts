@@ -134,7 +134,9 @@ describe("job runner — tenant isolation (adr/0007 cond 11)", () => {
         const target = (ctx.job.payload as Record<string, unknown>)[
           "target"
         ] as string;
-        const found = await employeeRepo.findEmployeeById(ctx.tx, target);
+        const found = await ctx.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, target),
+        );
         seen.set(ctx.job.id, found === undefined ? null : found.id);
         invoked.push(ctx.job.id);
       });

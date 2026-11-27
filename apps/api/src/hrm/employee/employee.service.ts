@@ -1471,6 +1471,21 @@ export class EmployeeService {
       if (!scopeCovers(scope, employeeId, "employee:write")) {
         throw employeeNotFound("Employee");
       }
+      if (input.correctsEventId !== undefined) {
+        // The corrected event must belong to THIS employee — a scoped
+        // editor could otherwise suppress a pending event outside
+        // their scope by referencing its id (listDueLifecycleEvents
+        // honors correctsEventId across the whole tenant).
+        const events = await this.repo.listLifecycleEventsByEmployee(
+          tx,
+          employeeId,
+        );
+        if (!events.some((e) => e.id === input.correctsEventId)) {
+          throw employeeInvalidEvent(
+            "correctsEventId must reference a lifecycle event on the same employee",
+          );
+        }
+      }
       if (employee.purgedAt !== null) {
         throw employeeInvalidTransition(
           "Employee",
@@ -3137,9 +3152,10 @@ export class EmployeeService {
           | "managerId"
         >
       >;
-      /** §7.2's address.* columns — the 'home' row upsert inside the
-       *  same tx (§2.2 one-row-per-type). */
-      address?: AddressBody;
+      /** §7.2's address.* columns — a PARTIAL patch merged onto the
+       *  existing 'home' row inside the same tx (empty cell never
+       *  clears; §2.2 one-row-per-type). */
+      address?: Partial<AddressBody>;
       importJobId: string;
     },
     actor: AuthPrincipal,
@@ -3155,7 +3171,8 @@ export class EmployeeService {
       }
       const touchesIdentity =
         patch.person.personalEmail !== undefined ||
-        patch.person.dateOfBirth !== undefined;
+        patch.person.dateOfBirth !== undefined ||
+        patch.address !== undefined;
       if (touchesIdentity && !scopeGroupWrite(scope, "identity", employeeId)) {
         throw permissionDenied(["identity:write"]);
       }
@@ -3199,14 +3216,11 @@ export class EmployeeService {
           locationId: patch.employment.locationId,
         });
         const empWrite: UpdateEmploymentPatch = {};
+        // Anchors (employeeNumber) and lifecycle dates are EXCLUDED —
+        // an import update never renumbers or rewrites history.
         const empFields = [
-          "employeeNumber",
           "employmentType",
           "employmentBasis",
-          "startDate",
-          "endDate",
-          "probationEndDate",
-          "confirmationDate",
           "jobTitle",
           "legalEntityId",
           "departmentId",
@@ -3280,8 +3294,44 @@ export class EmployeeService {
         ...personChanged,
       };
       if (patch.address !== undefined) {
-        await this.repo.upsertAddress(tx, employeeId, "home", patch.address);
-        changed["address"] = { from: undefined, to: patch.address };
+        // Merge — absent cells keep the existing 'home' row's values
+        // (empty cell never clears); only a real diff writes.
+        const home = (
+          await this.repo.listAddressesByEmployee(tx, employeeId)
+        ).find((a) => a.type === "home");
+        const merged: AddressBody = {
+          line1: patch.address.line1 ?? home?.line1 ?? "",
+          line2: patch.address.line2 ?? home?.line2 ?? null,
+          city: patch.address.city ?? home?.city ?? null,
+          state: patch.address.state ?? home?.state ?? null,
+          postalCode: patch.address.postalCode ?? home?.postalCode ?? null,
+          country: patch.address.country ?? home?.country ?? null,
+        };
+        const differs =
+          home === undefined ||
+          merged.line1 !== home.line1 ||
+          merged.line2 !== home.line2 ||
+          merged.city !== home.city ||
+          merged.state !== home.state ||
+          merged.postalCode !== home.postalCode ||
+          merged.country !== home.country;
+        if (differs) {
+          await this.repo.upsertAddress(tx, employeeId, "home", merged);
+          changed["address"] = {
+            from:
+              home === undefined
+                ? undefined
+                : {
+                    line1: home.line1,
+                    line2: home.line2,
+                    city: home.city,
+                    state: home.state,
+                    postalCode: home.postalCode,
+                    country: home.country,
+                  },
+            to: merged,
+          };
+        }
       }
       const changedFields = Object.keys(changed);
       if (changedFields.length === 0) return { changed: false };

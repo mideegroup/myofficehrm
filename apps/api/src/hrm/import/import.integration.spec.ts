@@ -466,14 +466,12 @@ describe("employee import — §7 end-to-end", () => {
       // sendInvite — the inserted rows bound invited users + tokens.
       const imported = await run(tenantA, () =>
         employeeRepo.withTx(async (tx) => {
-          const dup = await employeeRepo.findEmployeeByWorkEmail(
-            tx,
-            "dup@import.spec",
-          );
-          const fresh = await employeeRepo.findEmployeeByWorkEmail(
-            tx,
-            "new@import.spec",
-          );
+          const dup = (
+            await employeeRepo.listEmployeesByWorkEmail(tx, "dup@import.spec")
+          )[0];
+          const fresh = (
+            await employeeRepo.listEmployeesByWorkEmail(tx, "new@import.spec")
+          )[0];
           return [dup, fresh];
         }),
       );

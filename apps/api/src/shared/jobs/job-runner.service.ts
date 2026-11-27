@@ -54,13 +54,18 @@ import { JobRepository } from "./job.repository.js";
  */
 
 export interface JobRunContext {
-  /** The job's own tenant transaction — EVERY handler data access goes
-   *  through it (cond 11). */
-  tx: BusinessTx;
+  /** A fresh short tenant tx per call — bookkeeping reads/writes. The
+   *  runner NEVER holds a tx open across the handler: an idle tx would
+   *  pin a pool connection for the handler's lifetime, and any row
+   *  lock it held (e.g. a FOR UPDATE read on the job row) would
+   *  deadlock every fenced write — heartbeat included — which runs on
+   *  a different connection. */
+  withTx<T>(fn: (tx: BusinessTx) => Promise<T>): Promise<T>;
   job: ScheduledJobRow;
   tenantId: TenantId;
-  /** Touch `locked_at` in a side tx — the stay-alive signal the stale
-   *  reclaimer reads. */
+  /** Touch `locked_at` in a side tx, fenced on the claim's generation
+   *  — the stay-alive signal the stale reclaimer reads. A lost fence
+   *  (the row was reclaimed/re-claimed) no-ops. */
   heartbeat(): Promise<void>;
 }
 
@@ -68,6 +73,15 @@ export interface JobRunContext {
  *  contract; a claimed job of an unregistered type retries to `failed`
  *  rather than silently dropping. */
 export type JobHandler = (ctx: JobRunContext) => Promise<void>;
+
+/** Runs once when a job burns through JOBS_MAX_ATTEMPTS — the
+ *  domain-side cleanup hook (e.g. a terminally-failed import job
+ *  flips its still-active import_jobs row to `failed`, or the
+ *  single-active index would wedge the tenant's imports forever). */
+export type JobExhaustedHook = (
+  job: ScheduledJobRow,
+  reason: string,
+) => Promise<void>;
 
 /** The tenant-work registry the runner ensures per active tenant —
  *  each sweep's type + cadence. Consumers REGISTER the handler for the
@@ -95,7 +109,10 @@ export class JobRunnerService
   implements OnApplicationBootstrap, OnApplicationShutdown
 {
   private readonly log = new Logger(JobRunnerService.name);
-  private readonly handlers = new Map<string, JobHandler>();
+  private readonly handlers = new Map<
+    string,
+    { handler: JobHandler; onExhausted?: JobExhaustedHook }
+  >();
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
 
@@ -107,11 +124,15 @@ export class JobRunnerService
     private readonly config: ConfigService,
   ) {}
 
-  registerHandler(type: string, handler: JobHandler): void {
+  registerHandler(
+    type: string,
+    handler: JobHandler,
+    opts?: { onExhausted?: JobExhaustedHook },
+  ): void {
     if (this.handlers.has(type)) {
       throw new Error(`job handler for '${type}' registered twice`);
     }
-    this.handlers.set(type, handler);
+    this.handlers.set(type, { handler, ...opts });
   }
 
   onApplicationBootstrap(): void {
@@ -202,56 +223,70 @@ export class JobRunnerService
       );
       return;
     }
-    const handler = this.handlers.get(job.type);
+    const entry = this.handlers.get(job.type);
     const maxAttempts = this.config.get<number>("JOBS_MAX_ATTEMPTS", 5);
+    // The claim's ownership generation — the `locked_at` this run last
+    // wrote. Heartbeats advance it; a stale-reclaim or a competing
+    // claim revokes it (every fenced write then no-ops).
+    let generation: Date | null = job.lockedAt;
     try {
-      if (handler === undefined) {
+      if (entry === undefined) {
         throw new Error(`no handler registered for job type '${job.type}'`);
       }
       await this.context.run({ tenantId, source: "job" }, async () => {
-        await this.executor.withTenant(tenantId, async (tx) => {
-          const fresh = await this.jobRepo.findScheduledJobById(
-            tx,
-            job.id,
-            true,
+        // The claim committed at claim time — this run owns the row
+        // only while `locked_at` still reads OUR generation. One short
+        // lock-free read confirms it; the handler itself runs with NO
+        // tx held open (an open tx would pin a connection for the
+        // handler's lifetime, and a FOR UPDATE on the job row would
+        // deadlock the heartbeat's fenced write on its own
+        // connection).
+        const fresh = await this.executor.withTenant(tenantId, (tx) =>
+          this.jobRepo.findScheduledJobById(tx, job.id),
+        );
+        if (fresh === undefined || fresh.status !== "running") return;
+        generation = fresh.lockedAt;
+        const heartbeat = async (): Promise<void> => {
+          const at = new Date();
+          const touched = await this.executor.withTenant(tenantId, (hb) =>
+            this.jobRepo.touchJobHeartbeat(hb, job.id, at, generation),
           );
-          if (fresh === undefined || fresh.status !== "running") return;
-          const heartbeat = async (): Promise<void> => {
-            await this.executor.withTenant(tenantId, (hb) =>
-              this.jobRepo.touchJobHeartbeat(hb, job.id, new Date()),
-            );
-          };
-          await handler({ tx, job: fresh, tenantId, heartbeat });
-          const interval = this.payloadInterval(fresh);
-          if (interval === null) {
-            await this.jobRepo.completeJob(tx, job.id, new Date());
-          } else {
-            await this.jobRepo.rescheduleJob(
-              tx,
-              job.id,
-              new Date(Date.now() + interval * 1000),
-              new Date(),
-            );
-          }
-        });
+          if (touched) generation = at;
+        };
+        const withTx = <T>(fn: (tx: BusinessTx) => Promise<T>): Promise<T> =>
+          this.executor.withTenant(tenantId, fn);
+        await entry.handler({ withTx, job: fresh, tenantId, heartbeat });
+        const interval = this.payloadInterval(fresh);
+        await this.executor.withTenant(tenantId, (tx) =>
+          interval === null
+            ? this.jobRepo.completeJob(tx, job.id, new Date(), generation)
+            : this.jobRepo.rescheduleJob(
+                tx,
+                job.id,
+                new Date(Date.now() + interval * 1000),
+                new Date(),
+                generation,
+              ),
+        );
       });
     } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
       const exhausted = job.attempts + 1 >= maxAttempts;
       const nextRunAt = exhausted
         ? null
         : new Date(Date.now() + backoffMs(job.attempts));
       await this.executor.withTenant(tenantId, (tx) =>
-        this.jobRepo.failJobAttempt(
-          tx,
-          job.id,
-          err instanceof Error ? err.message : String(err),
-          nextRunAt,
-        ),
+        this.jobRepo.failJobAttempt(tx, job.id, reason, nextRunAt, generation),
       );
       if (exhausted) {
         this.log.error(
           `job ${job.id} (${job.type}) exhausted ${maxAttempts} attempts — failed`,
         );
+        await entry?.onExhausted?.(job, reason).catch((hookErr: unknown) => {
+          this.log.error(
+            `job ${job.id} (${job.type}) exhaustion hook failed: ${String(hookErr)}`,
+          );
+        });
       }
     }
   }

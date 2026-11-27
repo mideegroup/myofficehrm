@@ -93,11 +93,24 @@ export class JobConsumersService implements OnModuleInit {
       this.consistencyCheck(ctx),
     );
     this.runner.registerHandler("outbox.drain", (ctx) => this.drainOutbox(ctx));
-    this.runner.registerHandler(JOB_IMPORT_VALIDATE, (ctx) =>
-      this.imports.validateJob(ctx),
+    this.runner.registerHandler(
+      JOB_IMPORT_VALIDATE,
+      (ctx) => this.imports.validateJob(ctx),
+      {
+        // A terminally-failed worker still leaves its import active —
+        // the single-active index would wedge the tenant's imports
+        // forever, so exhaustion flips the domain row too.
+        onExhausted: (job, reason) =>
+          this.imports.failImportForExhaustedJob(job, reason),
+      },
     );
-    this.runner.registerHandler(JOB_IMPORT_EXECUTE, (ctx) =>
-      this.imports.executeJob(ctx),
+    this.runner.registerHandler(
+      JOB_IMPORT_EXECUTE,
+      (ctx) => this.imports.executeJob(ctx),
+      {
+        onExhausted: (job, reason) =>
+          this.imports.failImportForExhaustedJob(job, reason),
+      },
     );
   }
 

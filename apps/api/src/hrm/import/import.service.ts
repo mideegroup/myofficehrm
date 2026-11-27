@@ -17,7 +17,10 @@ import type { StoredUpload } from "../../shared/documents/upload-storage.engine.
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
 import type { AddressBody } from "../../shared/employee/employee.repository.js";
 import { JobRepository } from "../../shared/jobs/job.repository.js";
-import type { ImportJobRow } from "../../shared/jobs/job.repository.js";
+import type {
+  ImportJobRow,
+  ScheduledJobRow,
+} from "../../shared/jobs/job.repository.js";
 import type { JobRunContext } from "../../shared/jobs/job-runner.service.js";
 import {
   OrgRepository,
@@ -261,7 +264,9 @@ export class ImportService {
       (ctx.job.payload as Record<string, unknown> | null)?.["importJobId"] ??
         "",
     );
-    const peek = await this.jobRepo.findImportJobById(ctx.tx, importJobId);
+    const peek = await ctx.withTx((tx) =>
+      this.jobRepo.findImportJobById(tx, importJobId),
+    );
     if (peek === undefined || peek.status !== "staged") return;
 
     const meta: EmployeeRequestMeta = {};
@@ -298,7 +303,7 @@ export class ImportService {
     }
 
     const bytes = await this.readFileBytes(file);
-    const parsed = parseCsv(bytes);
+    const parsed = parseCsv(bytes, { maxRows: IMPORT_MAX_ROWS });
     const stageMapping = peek.mapping as StoredMapping;
     const columns = this.resolveColumns(parsed.headers, stageMapping, actor);
 
@@ -395,7 +400,9 @@ export class ImportService {
       (ctx.job.payload as Record<string, unknown> | null)?.["importJobId"] ??
         "",
     );
-    const peek = await this.jobRepo.findImportJobById(ctx.tx, importJobId);
+    const peek = await ctx.withTx((tx) =>
+      this.jobRepo.findImportJobById(tx, importJobId),
+    );
     if (peek === undefined || peek.status !== "importing") return;
 
     const meta: EmployeeRequestMeta = {};
@@ -426,7 +433,7 @@ export class ImportService {
     }
 
     const bytes = await this.readFileBytes(file);
-    const parsed = parseCsv(bytes);
+    const parsed = parseCsv(bytes, { maxRows: IMPORT_MAX_ROWS });
     const stageMapping = peek.mapping as StoredMapping;
     const columns = this.resolveColumns(parsed.headers, stageMapping, actor);
 
@@ -491,7 +498,18 @@ export class ImportService {
             sendInvite: plan.sendInvite,
             ...(plan.address === undefined
               ? {}
-              : { homeAddress: plan.address }),
+              : {
+                  // Insert rows always create the 'home' row — resolveRows
+                  // guarantees line1, the rest defaults empty.
+                  homeAddress: {
+                    line1: plan.address.line1 ?? "",
+                    line2: plan.address.line2 ?? null,
+                    city: plan.address.city ?? null,
+                    state: plan.address.state ?? null,
+                    postalCode: plan.address.postalCode ?? null,
+                    country: plan.address.country ?? null,
+                  },
+                }),
           });
           summary.rowsInserted += 1;
         } else if (plan.action === "update" && plan.employeeId !== undefined) {
@@ -612,6 +630,48 @@ export class ImportService {
         tenantId,
         this.auditEntry("import.failed", "importJob", job.id, actor, meta, {
           newValues: { reason },
+        }),
+      );
+    });
+  }
+
+  /**
+   * The runner's exhaustion hook — a scheduled job that burned through
+   * JOBS_MAX_ATTEMPTS leaves its import row still `staged`/`validating`/
+   * `importing`, and the single-active partial unique would then wedge
+   * the tenant's imports forever. Flips a still-active import to
+   * `failed` with the terminal error as the reason.
+   */
+  async failImportForExhaustedJob(
+    job: ScheduledJobRow,
+    reason: string,
+  ): Promise<void> {
+    const importJobId = String(
+      (job.payload as Record<string, unknown> | null)?.["importJobId"] ?? "",
+    );
+    if (importJobId === "") return;
+    const meta: EmployeeRequestMeta = {};
+    await this.jobRepo.withTx(async (tx) => {
+      const row = await this.jobRepo.findImportJobById(tx, importJobId);
+      if (
+        row === undefined ||
+        (row.status !== "staged" &&
+          row.status !== "validating" &&
+          row.status !== "importing")
+      ) {
+        return;
+      }
+      const actor = await this.importActor(tx, row.actorId);
+      await this.jobRepo.updateImportJob(tx, row.id, {
+        status: "failed",
+      });
+      await this.audit.append(
+        tx,
+        this.tenantId(),
+        this.auditEntry("import.failed", "importJob", row.id, actor, meta, {
+          newValues: {
+            reason: `the ${job.type} worker exhausted its retries: ${reason}`,
+          },
         }),
       );
     });
@@ -754,7 +814,10 @@ export class ImportService {
         if (v === undefined) continue;
         const d = coerceDate(v);
         if (!d.ok) {
-          err("invalid-date", `'${v}' is not an ISO YYYY-MM-DD date`, f);
+          // Cell values never reach rowErrors — a summary row is
+          // visible to any employee:import holder, and identity-group
+          // cells are restricted-read (never echo the raw value).
+          err("invalid-date", `'${f}' is not an ISO YYYY-MM-DD date`, f);
         } else {
           dates.set(f, d.value);
         }
@@ -765,7 +828,7 @@ export class ImportService {
         if (v === undefined) continue;
         const e = coerceEmail(v);
         if (!e.ok) {
-          err("invalid-email", `'${v}' is not an email address`, f);
+          err("invalid-email", `'${f}' is not an email address`, f);
         } else {
           emails.set(f, e.value);
         }
@@ -778,7 +841,7 @@ export class ImportService {
           if (!b.ok) {
             err(
               "invalid-boolean",
-              `'${v}' is not in the boolean vocabulary (true/yes/1 — false/no/0)`,
+              `'sendInvite' is not in the boolean vocabulary (true/yes/1 — false/no/0)`,
               "sendInvite",
             );
           } else {
@@ -808,12 +871,20 @@ export class ImportService {
         }
       }
       if (workEmail !== undefined) {
-        const holder = await this.employeeRepo.findEmployeeByWorkEmail(
+        // work_email isn't unique — a shared mailbox must reject the
+        // anchor, never silently pick a row to mutate.
+        const holders = await this.employeeRepo.listEmployeesByWorkEmail(
           tx,
           workEmail,
         );
-        if (holder !== undefined && isLive(holder)) {
-          byEmail = holder.id;
+        if (holders.length > 1) {
+          err(
+            "ambiguous-ref",
+            "'workEmail' matches more than one live employee — anchor on employeeNumber",
+            "workEmail",
+          );
+        } else if (holders[0] !== undefined) {
+          byEmail = holders[0].id;
         }
       }
       if (
@@ -824,6 +895,21 @@ export class ImportService {
         err(
           "conflicting-keys",
           "employeeNumber and workEmail resolve to different employees",
+        );
+      }
+      if (
+        byEmail !== undefined &&
+        byNumber === undefined &&
+        empNum !== undefined
+      ) {
+        // The email anchor matched but the number cell resolves to NO
+        // live employee — an update row can't silently renumber (the
+        // reserved old number would release to another hire).
+        // Numbers bind at hire only.
+        err(
+          "conflicting-keys",
+          "'employeeNumber' resolves to no live employee — import updates never renumber",
+          "employeeNumber",
         );
       }
       const matched = byNumber ?? byEmail;
@@ -870,13 +956,13 @@ export class ImportService {
         if (hit === undefined) {
           err(
             "unresolvable-ref",
-            `'${v}' resolves to no live row (code-then-name; never auto-created)`,
+            `'${f}' resolves to no live row (code-then-name; never auto-created)`,
             f,
           );
           return undefined;
         }
         if (hit.ambiguous === true) {
-          err("ambiguous-ref", `'${v}' names more than one live row`, f);
+          err("ambiguous-ref", `'${f}' names more than one live row`, f);
           return undefined;
         }
         return hit.id;
@@ -951,13 +1037,22 @@ export class ImportService {
             if (e !== undefined && isLive(e)) holder = e.id;
           }
           if (holder === undefined) {
-            const e = await this.employeeRepo.findEmployeeByWorkEmail(tx, v);
-            if (e !== undefined && isLive(e)) holder = e.id;
+            const es = await this.employeeRepo.listEmployeesByWorkEmail(tx, v);
+            if (es.length > 1) {
+              err(
+                "ambiguous-ref",
+                "'manager' matches more than one live employee — use the manager's employeeNumber",
+                "manager",
+              );
+              managerId = undefined;
+            } else if (es[0] !== undefined) {
+              holder = es[0].id;
+            }
           }
-          if (holder === undefined) {
+          if (holder === undefined && plan.errors.length === 0) {
             err(
               "unresolvable-ref",
-              `manager '${v}' resolves to no live employee (the column ` +
+              "'manager' resolves to no live employee (the column " +
                 "names an existing row — an in-file manager must already exist)",
               "manager",
             );
@@ -967,29 +1062,23 @@ export class ImportService {
         }
       }
 
-      // ── Address group → the 'home' row ──
-      const addressParts: AddressBody = {
-        line1: cell("address.line1") ?? "",
-        line2: cell("address.line2") ?? null,
-        city: cell("address.city") ?? null,
-        state: cell("address.state") ?? null,
-        postalCode: cell("address.postalCode") ?? null,
-        country: cell("address.country") ?? null,
-      };
-      const hasAddress =
-        addressParts.line1 !== "" ||
-        addressParts.line2 != null ||
-        addressParts.city != null ||
-        addressParts.state != null ||
-        addressParts.postalCode != null ||
-        addressParts.country != null;
-      if (addressParts.line1 === "" && hasAddress) {
-        err(
-          "required-empty",
-          "address.line1 is required when any address.* column carries a value",
-          "address.line1",
-        );
+      // ── Address group → the 'home' row. A PARTIAL patch — absent
+      //  cells stay absent so they merge onto the existing address
+      //  instead of nulling its fields (empty cell never clears). ──
+      const addressParts: Partial<AddressBody> = {};
+      for (const [k, v] of Object.entries({
+        line1: cell("address.line1"),
+        line2: cell("address.line2"),
+        city: cell("address.city"),
+        state: cell("address.state"),
+        postalCode: cell("address.postalCode"),
+        country: cell("address.country"),
+      })) {
+        if (v !== undefined) {
+          (addressParts as Record<string, string>)[k] = v;
+        }
       }
+      const hasAddress = Object.keys(addressParts).length > 0;
 
       if (plan.errors.length > 0) {
         plan.action = "error";
@@ -1001,6 +1090,48 @@ export class ImportService {
         plan.action = "update";
         plan.employeeId = matched;
         plan.anchor = anchor;
+
+        // Anchors + lifecycle dates identify and gate — they are
+        // NEVER rewritten by an update row: a renumber releases the
+        // old reserved number to another hire, and a startDate rewrite
+        // corrupts history without a status recalc. A cell equal to
+        // the recorded value is a no-op; a differing cell is a row
+        // error (never silent).
+        if (dates.get("startDate") !== undefined) {
+          const employment = await this.employeeRepo.findActiveEmployment(
+            tx,
+            matched,
+          );
+          if (
+            employment !== undefined &&
+            dates.get("startDate") !== employment.startDate
+          ) {
+            err(
+              "unsupported-on-update",
+              "'startDate' differs from the recorded hire date — " +
+                "import updates never rewrite employment dates",
+              "startDate",
+            );
+          }
+        }
+        // line1 binds only on CREATE — an update row patching other
+        // address fields onto an existing 'home' row doesn't need it.
+        if (hasAddress && addressParts.line1 === undefined) {
+          const home = (
+            await this.employeeRepo.listAddressesByEmployee(tx, matched)
+          ).find((a) => a.type === "home");
+          if (home === undefined) {
+            err(
+              "required-empty",
+              "address.line1 is required when any address.* column carries a value",
+              "address.line1",
+            );
+          }
+        }
+        if (plan.errors.length > 0) {
+          plan.action = "error";
+          continue;
+        }
         plan.person = pruneUndefined({
           firstName: cell("firstName"),
           middleName: cell("middleName"),
@@ -1014,10 +1145,8 @@ export class ImportService {
           holidayCalendarId,
         });
         plan.employment = pruneUndefined({
-          employeeNumber: empNum,
           employmentType: cell("employmentType"),
           employmentBasis: cell("employmentBasis"),
-          startDate: dates.get("startDate"),
           jobTitle: cell("jobTitle"),
           legalEntityId,
           departmentId,
@@ -1054,6 +1183,23 @@ export class ImportService {
           "legalEntity",
         );
       }
+      // employments.employee_number is NOT NULL and there is no
+      // allocation rule — an insert previewed without one would only
+      // fail at execute, so the dry run reports it.
+      if (empNum === undefined) {
+        err(
+          "required-empty",
+          "'employeeNumber' is required on insert rows",
+          "employeeNumber",
+        );
+      }
+      if (hasAddress && addressParts.line1 === undefined) {
+        err(
+          "required-empty",
+          "address.line1 is required when any address.* column carries a value",
+          "address.line1",
+        );
+      }
       if (plan.errors.length > 0) continue;
       plan.action = "insert";
       plan.anchor = anchor;
@@ -1067,7 +1213,7 @@ export class ImportService {
         phone: cell("phone"),
         personalEmail: emails.get("personalEmail") ?? cell("personalEmail"),
         dateOfBirth: dates.get("dateOfBirth"),
-        employeeNumber: empNum ?? "",
+        employeeNumber: empNum,
         legalEntityId: legalEntityId!,
         startDate: dates.get("startDate")!,
         jobTitle: cell("jobTitle"),
@@ -1124,7 +1270,7 @@ interface RowPlan {
   hire?: HireBody;
   person?: Record<string, unknown>;
   employment?: Record<string, unknown>;
-  address?: AddressBody;
+  address?: Partial<AddressBody>;
   errors: { row: number; field?: string; code: string; message: string }[];
 }
 

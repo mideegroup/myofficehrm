@@ -1049,14 +1049,17 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
 /** §7.3 — the second import anchor: normalized `lower(btrim(work_email))`
  *  match against live employees. `work_email` has no generated column
  *  (unlike employments.employee_number) so normalization is inline.
- *  Live-only — a deleted/purged row isn't an import anchor target. */
-export async function findEmployeeByWorkEmail(
+ *  Live-only — a deleted/purged row isn't an import anchor target.
+ *  Returns the match LIST (≤2): work_email isn't unique — a shared
+ *  mailbox yields multiple live rows and the caller must reject the
+ *  anchor as ambiguous rather than silently pick one. */
+export async function listEmployeesByWorkEmail(
   tx: BusinessTx,
   email: string,
-): Promise<EmployeeRow | undefined> {
+): Promise<EmployeeRow[]> {
   const normalized = email.trim().toLowerCase();
-  if (normalized === "") return undefined;
-  const rows = await tx
+  if (normalized === "") return [];
+  return tx
     .select()
     .from(employees)
     .where(
@@ -1067,7 +1070,6 @@ export async function findEmployeeByWorkEmail(
       ),
     )
     .limit(2);
-  return rows[0];
 }
 
 /** §3.3 (P2-T9) — the sweep's work set: pending events past their

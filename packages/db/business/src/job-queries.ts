@@ -136,27 +136,49 @@ export async function reclaimStaleJobs(
     .returning();
 }
 
+/** The ownership fence: the claim's `locked_at` is the generation
+ *  token — the handler's tx commits at claim time, so every follow-up
+ *  write (heartbeat/complete/fail) must still see `status='running'`
+ *  under the locked_at THIS run last wrote. A stale-reclaim or a
+ *  competing claim rewrote it → the fence no-ops (the new owner
+ *  decides the row's fate). `IS NOT DISTINCT FROM` so a NULL
+ *  generation still fences correctly. */
+const claimFence = (id: string, generation: Date | null) =>
+  and(
+    eq(scheduledJobs.id, id),
+    eq(scheduledJobs.status, "running"),
+    sql`${scheduledJobs.lockedAt} IS NOT DISTINCT FROM ${generation}`,
+  );
+
 /** Heartbeat — a long-running handler's only permitted write outside
  *  its own tx: a tiny `locked_at` touch so the stale reclaimer knows
- *  the runner is alive. */
+ *  the runner is alive. Fenced on the current generation — the touch
+ *  itself IS the new generation (each heartbeat advances it). Returns
+ *  whether the write landed. */
 export async function touchJobHeartbeat(
   tx: BusinessTx,
   id: string,
   at: Date,
-): Promise<void> {
-  await tx
+  generation: Date | null,
+): Promise<boolean> {
+  const rows = await tx
     .update(scheduledJobs)
     .set({ lockedAt: at })
-    .where(and(eq(scheduledJobs.id, id), eq(scheduledJobs.status, "running")));
+    .where(claimFence(id, generation))
+    .returning({ id: scheduledJobs.id });
+  return rows.length > 0;
 }
 
-/** One-shot completion (no recurrence): status='done' + last_run_at. */
+/** One-shot completion (no recurrence): status='done' + last_run_at.
+ *  `generation` fences on the caller's claim when given; omit for an
+ *  unconditional bookkeeping write. */
 export async function completeJob(
   tx: BusinessTx,
   id: string,
   at: Date,
-): Promise<void> {
-  await tx
+  generation?: Date | null,
+): Promise<boolean> {
+  const rows = await tx
     .update(scheduledJobs)
     .set({
       status: "done",
@@ -164,18 +186,26 @@ export async function completeJob(
       lockedAt: null,
       lastError: null,
     })
-    .where(eq(scheduledJobs.id, id));
+    .where(
+      generation === undefined
+        ? eq(scheduledJobs.id, id)
+        : claimFence(id, generation),
+    )
+    .returning({ id: scheduledJobs.id });
+  return rows.length > 0;
 }
 
 /** Recurring completion — an interval job returns to 'pending' with the
- *  next `run_at` recomputed from `payload.intervalSeconds`. */
+ *  next `run_at` recomputed from `payload.intervalSeconds`. Fenced
+ *  when `generation` is given. */
 export async function rescheduleJob(
   tx: BusinessTx,
   id: string,
   nextRunAt: Date,
   at: Date,
-): Promise<void> {
-  await tx
+  generation?: Date | null,
+): Promise<boolean> {
+  const rows = await tx
     .update(scheduledJobs)
     .set({
       status: "pending",
@@ -184,19 +214,29 @@ export async function rescheduleJob(
       lockedAt: null,
       lastError: null,
     })
-    .where(eq(scheduledJobs.id, id));
+    .where(
+      generation === undefined
+        ? eq(scheduledJobs.id, id)
+        : claimFence(id, generation),
+    )
+    .returning({ id: scheduledJobs.id });
+  return rows.length > 0;
 }
 
 /** Handler failure — attempts+1 and either a backoff reschedule or
  *  terminal 'failed' at the runner's cap. `last_error` is the
- *  consistency-check/drift finding channel too (§11). */
+ *  consistency-check/drift finding channel too (§11). `generation`
+ *  fences the write when given (the runner's post-handler path);
+ *  callers writing an unconditional terminal mark (the cond-11
+ *  refusal, spec bookkeeping) omit it. */
 export async function failJobAttempt(
   tx: BusinessTx,
   id: string,
   error: string,
   nextRunAt: Date | null,
-): Promise<void> {
-  await tx
+  generation?: Date | null,
+): Promise<boolean> {
+  const rows = await tx
     .update(scheduledJobs)
     .set({
       status: nextRunAt === null ? "failed" : "pending",
@@ -205,7 +245,13 @@ export async function failJobAttempt(
       lockedAt: null,
       lastError: error.slice(0, 4000),
     })
-    .where(eq(scheduledJobs.id, id));
+    .where(
+      generation === undefined
+        ? eq(scheduledJobs.id, id)
+        : claimFence(id, generation),
+    )
+    .returning({ id: scheduledJobs.id });
+  return rows.length > 0;
 }
 
 /** Ensure a sweep row exists for a tenant — idempotent AND
@@ -224,6 +270,12 @@ export async function ensureSweepJob(
   payload: Record<string, unknown>,
   runAt: Date,
 ): Promise<void> {
+  // Two replicas' first ticks can both observe "no row" — a
+  // transaction-scoped advisory lock serializes the check+insert so
+  // the loser sees the winner's committed row and stays a no-op.
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`${tenantId}|${type}`}))`,
+  );
   const existing = await tx
     .select({ id: scheduledJobs.id, status: scheduledJobs.status })
     .from(scheduledJobs)

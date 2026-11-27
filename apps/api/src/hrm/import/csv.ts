@@ -24,8 +24,9 @@ const MAX_FIELD = 32 * 1024; // a single cell past 32 KiB is a parse blowup
 const MAX_CELLS = 512; // wider-than-registry rows are ignored-column warnings
 const MAX_TOTAL = 10 * 1024 * 1024; // §7.4 — the byte cap is a file error
 
-export function parseCsv(bytes: Buffer): CsvFile {
+export function parseCsv(bytes: Buffer, opts?: { maxRows?: number }): CsvFile {
   const fileErrors: CsvFile["fileErrors"] = [];
+  const maxRows = opts?.maxRows;
   if (bytes.length === 0) {
     return {
       headers: [],
@@ -74,6 +75,7 @@ export function parseCsv(bytes: Buffer): CsvFile {
   let recordLine = 1;
   let fieldStart = true; // first char of a cell — quote opens only there
   let parseError: string | undefined;
+  let overRowCap = false;
   const pushRecord = (): void => {
     cells.push(field);
     records.push({ line: recordLine, cells });
@@ -81,8 +83,18 @@ export function parseCsv(bytes: Buffer): CsvFile {
     field = "";
     fieldStart = true;
     recordLine += 1;
+    // §7.4's row cap aborts the scan itself — an over-cap file must
+    // not allocate its full record set in the api process before the
+    // validate gate checks the count.
+    if (maxRows !== undefined && records.length > maxRows + 1) {
+      overRowCap = true;
+    }
   };
-  for (let i = 0; i < text.length && parseError === undefined; i++) {
+  for (
+    let i = 0;
+    i < text.length && parseError === undefined && !overRowCap;
+    i++
+  ) {
     const ch = text[i]!;
     if (inQuotes) {
       if (ch === '"') {
@@ -129,6 +141,18 @@ export function parseCsv(bytes: Buffer): CsvFile {
       headers: [],
       rows: [],
       fileErrors: [{ code: "parse-error", message: parseError }],
+    };
+  }
+  if (overRowCap) {
+    return {
+      headers: [],
+      rows: [],
+      fileErrors: [
+        {
+          code: "too-many-rows",
+          message: `file carries more than ${maxRows} data rows — the §7.4 cap is ${maxRows}`,
+        },
+      ],
     };
   }
 
