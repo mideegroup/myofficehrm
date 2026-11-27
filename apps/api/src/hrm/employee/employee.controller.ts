@@ -48,9 +48,13 @@ import {
  *     Employee + Employment + lifecycle row + outbox + audit, ONE tx.
  *   `GET    /employees`                        — `?view=list|archived|
  *     purged` (purged is sysadmin-role-gated) + `status`/`managerId`/
- *     `departmentId` filters + cursor pagination.
+ *     `departmentId` filters + cursor pagination. Row-scoped
+ *     (P2-T8): `employee:read` sees all (or its `scope_*` bound),
+ *     `team:read` sees the subtree, a linked user sees their own
+ *     record — object-level gates a flat key can't express.
  *   `GET    /employees/:id`                    — field-filtered read
- *     (§8.2: no `identity:read` → identity-group columns omitted).
+ *     (§8.2: no `identity:read` → identity-group columns omitted;
+ *     §8.3: a self read returns the self column).
  *   `PATCH  /employees/:id`                    — person fields + the
  *     user link + employee-level assignment fields. `status` and the
  *     employment mirrors are NEVER writable here — they move only
@@ -89,7 +93,9 @@ export class EmployeeController {
 
   // ── Employees ─────────────────────────────────────────────────────
 
-  @RequiresPermissions("employee:read")
+  // No @RequiresPermissions — P2-T8: `employee:read`/`team:read`/self
+  // is an OR + row-set the guard can't evaluate; the service resolves
+  // the scope and filters (§8.2's intersection).
   @Get("employees")
   async list(
     @CurrentUser() principal: AuthPrincipal,
@@ -103,7 +109,8 @@ export class EmployeeController {
     );
   }
 
-  @RequiresPermissions("employee:read")
+  // No @RequiresPermissions — the row-scope gate is object-level
+  // (scope set | own record); the service maps out-of-scope to 404.
   @Get("employees/:id")
   async get(
     @CurrentUser() principal: AuthPrincipal,
@@ -156,24 +163,30 @@ export class EmployeeController {
 
   // ── Employments ───────────────────────────────────────────────────
 
-  @RequiresPermissions("employee:read")
+  // No @RequiresPermissions — employments inherit the parent's
+  // row-scope gate (service-level).
   @Get("employees/:id/employments")
   async listEmployments(
+    @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Req() request: RequestWithId,
   ) {
     return this.envelope(
       request,
-      await this.service.listEmployments(parseBody(uuidParam, id)),
+      await this.service.listEmployments(parseBody(uuidParam, id), principal),
     );
   }
 
-  @RequiresPermissions("employee:read")
+  // No @RequiresPermissions — the employment's employee row gates.
   @Get("employments/:id")
-  async getEmployment(@Param("id") id: string, @Req() request: RequestWithId) {
+  async getEmployment(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("id") id: string,
+    @Req() request: RequestWithId,
+  ) {
     return this.envelope(
       request,
-      await this.service.getEmployment(parseBody(uuidParam, id)),
+      await this.service.getEmployment(parseBody(uuidParam, id), principal),
     );
   }
 
@@ -202,15 +215,19 @@ export class EmployeeController {
 
   // ── Lifecycle events (§3.2's write path + the §3.1 append-only log) ─
 
-  @RequiresPermissions("employee:read")
+  // No @RequiresPermissions — the parent's row-scope gate applies.
   @Get("employees/:id/lifecycle-events")
   async listLifecycleEvents(
+    @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Req() request: RequestWithId,
   ) {
     return this.envelope(
       request,
-      await this.service.listLifecycleEvents(parseBody(uuidParam, id)),
+      await this.service.listLifecycleEvents(
+        parseBody(uuidParam, id),
+        principal,
+      ),
     );
   }
 
@@ -237,7 +254,8 @@ export class EmployeeController {
   // ── Addresses (the `identity` group's sub-resource — the group keys
   //     gate the WHOLE resource at the service, not just columns) ─────
 
-  @RequiresPermissions("employee:read")
+  // No @RequiresPermissions — row scope + the `identity` group check
+  // are service-level (the §8.3 self column reads own addresses).
   @Get("employees/:id/addresses")
   async listAddresses(
     @CurrentUser() principal: AuthPrincipal,

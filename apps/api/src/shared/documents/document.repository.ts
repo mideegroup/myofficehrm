@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import {
   countEmployeeDocumentsByEmployee,
+  countEmployeeQualificationsByFileObject,
   deleteEmployeeDocument,
   deleteFileObject,
   findEmployeeDocumentByFile,
@@ -120,6 +121,16 @@ export class DocumentRepository {
    *  count — documents RESTRICT their employee's removal). */
   countEmployeeDocumentsByEmployee(tx: BusinessTx, employeeId: string) {
     return countEmployeeDocumentsByEmployee(tx, employeeId);
+  }
+
+  /** Inbound anchors on a FileObject — qualification attachments
+   *  RESTRICT the file's removal (the doc hard-delete gate counts
+   *  them as references on the owning document). */
+  countEmployeeQualificationsByFileObject(
+    tx: BusinessTx,
+    fileObjectId: string,
+  ) {
+    return countEmployeeQualificationsByFileObject(tx, fileObjectId);
   }
 
   // ── Fixture seams (specs only — never wired to a route) ──────────

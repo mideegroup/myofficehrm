@@ -10,6 +10,9 @@ import {
   findLegalEntityByCode,
   findLocationByCode,
   findPermissionByKey,
+  ensureQualificationType,
+  findArchivedMergedQualificationTypeByNormalized,
+  findQualificationTypeById,
   findRoleByKey,
   findUserByNormalizedEmail,
   findUserByRoleKey,
@@ -29,6 +32,7 @@ import {
   insertUserToken,
   insertWorkSchedule,
   lockUserById,
+  normalizeCatalogName,
   positionExists,
   revokePendingUserTokens,
   SEED_ADMIN_ROLE_KEY,
@@ -36,6 +40,7 @@ import {
   SEED_DEMO_EMPLOYEES,
   SEED_DEMO_LIFECYCLE_EVENTS,
   SEED_DEMO_ORG,
+  SEED_QUALIFICATION_TYPES,
   findEmployeeById,
   findEmploymentByEmployeeNumber,
   findEmploymentById,
@@ -144,6 +149,39 @@ export class TenantSeedRepository {
 
       // 2. The tenant PasswordPolicy singleton.
       await ensurePasswordPolicy(tx, tenantId, { ...SEED_PASSWORD_POLICY });
+
+      // 2b. The qualification-type catalog's canon starter vocabulary
+      //     (employee-core §6, catalog pattern — all is_default, system-
+      //     created; `skills` stays EMPTY — there is no canon skill
+      //     vocabulary). Idempotent: the live partial unique converges
+      //     re-runs; a tenant that ARCHIVED a vocab row keeps it
+      //     archived (the ensure targets live rows only — re-insert
+      //     after archive would create a fresh live row, which is the
+      //     documented archive-releases-namespace semantics). A starter
+      //     type the tenant MERGED is different: its name is a live
+      //     redirect tombstone, not free namespace — re-seeding it
+      //     would mint a fresh live row that shadows the redirect
+      //     (resolve picks the live row — the merge silently undoes).
+      //     Skip names whose archived-merged tombstone still resolves
+      //     to a live target; a dead target frees the name again.
+      for (const name of SEED_QUALIFICATION_TYPES) {
+        const tombstone = await findArchivedMergedQualificationTypeByNormalized(
+          tx,
+          normalizeCatalogName(name),
+        );
+        if (tombstone !== undefined) {
+          const target =
+            tombstone.mergedTypeId === null
+              ? undefined
+              : await findQualificationTypeById(tx, tombstone.mergedTypeId);
+          if (target !== undefined && target.deletedAt === null) continue;
+        }
+        await ensureQualificationType(tx, tenantId, {
+          name,
+          isDefault: true,
+          createdBy: null,
+        });
+      }
 
       // 3. The initial admin — T4 invite model: `invited` user + bound
       //    invite token; the admin sets the real password through

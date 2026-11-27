@@ -76,8 +76,36 @@ export interface VisibilityDescriptor<Row extends VisibilityRow, Dto> {
     patch: VisibilityPatch,
   ) => Promise<Row | undefined>;
   hardDelete: (tx: BusinessTx, id: string) => Promise<void>;
-  /** Inbound references for the zero-reference gate. */
+  /** Inbound references for the zero-reference gate (hard delete —
+   *  and archive when `archiveRequiresZeroReferences` is set). */
   references: (tx: BusinessTx, id: string) => Promise<ReferenceCount[]>;
+  /**
+   * When true, ARCHIVE also requires zero inbound references — the
+   * §6 tenant-catalog semantics ("merge-first": a referenced catalog
+   * row can't be archived until a merge repoints its references).
+   * Default false — the org/employee/profile semantics (referenced
+   * rows archive fine; references stay valid as history).
+   */
+  archiveRequiresZeroReferences?: boolean;
+  /**
+   * The archive gate's reference list when it differs from the
+   * hard-delete set — e.g. scope_groups: only `user_roles` bindings
+   * block archive (a live grant still resolves through the group);
+   * member rows are the group's own content and block hard-delete
+   * only. Falls back to `references` when unset.
+   */
+  archiveReferences?: (tx: BusinessTx, id: string) => Promise<ReferenceCount[]>;
+  /**
+   * Domain fields this entity's restore clears alongside `deletedAt`
+   * — e.g. a catalog's `merged_*_id` alias marker, which the
+   * descriptor's `write` nulls on `deletedAt === null`. The restore
+   * audit lists them in `changedFields` and records each as explicit
+   * `null` in `newValues`, so the removal is an auditable fact rather
+   * than an inference from `previousValues` — but ONLY fields that
+   * actually transitioned non-null → null; a never-set field reports
+   * no phantom change.
+   */
+  restoreClearFields?: readonly string[];
   toDto: (row: Row) => Dto;
   errors: {
     notFound: (entity: string) => HttpException;
@@ -154,6 +182,10 @@ export async function visibilityArchive<Row extends VisibilityRow, Dto>(
         "archive",
         stateOf(ops, existing),
       );
+    }
+    if (ops.archiveRequiresZeroReferences === true) {
+      const refs = await (ops.archiveReferences ?? ops.references)(tx, id);
+      if (refs.length > 0) throw ops.errors.referenced(ops.entity, refs);
     }
     const patch: VisibilityPatch = ops.domainOwnedStatus
       ? { deletedAt: new Date() }
@@ -279,9 +311,28 @@ export async function visibilityRestoreRows<Row extends VisibilityRow, Dto>(
         : { deletedAt: null, active };
       const row = await ops.write(tx, existing.id, patch);
       if (row === undefined) throw ops.errors.notFound(ops.entity);
-      const changedFields = ops.domainOwnedStatus
-        ? ["deletedAt"]
-        : ["active", "deletedAt"];
+      // `restoreClearFields` are the descriptor-declared domain fields
+      // its write clears on restore (a catalog's merge pointer) — the
+      // audit records the removal explicitly: each name in
+      // `changedFields`, each `null` in `newValues`, the dropped value
+      // in `previousValues` (symmetric with `hardDeleted`). Only a
+      // field that transitioned non-null → null IS a change — a
+      // never-merged row's restore reports no phantom field change in
+      // the permanent audit record.
+      const wasSet = (v: unknown) => v !== null && v !== undefined;
+      const clearFields = (ops.restoreClearFields ?? []).filter(
+        (f) =>
+          wasSet((existing as Record<string, unknown>)[f]) &&
+          !wasSet((row as Record<string, unknown>)[f]),
+      );
+      const changedFields = [
+        ...(ops.domainOwnedStatus ? ["deletedAt"] : ["active", "deletedAt"]),
+        ...clearFields,
+      ];
+      const newValues = {
+        ...patch,
+        ...Object.fromEntries(clearFields.map((f) => [f, null])),
+      };
       await env.audit.append(
         tx,
         env.tenantId,
@@ -291,7 +342,11 @@ export async function visibilityRestoreRows<Row extends VisibilityRow, Dto>(
           existing.id,
           actor,
           meta,
-          { changedFields, newValues: patch },
+          {
+            changedFields,
+            newValues,
+            previousValues: ops.toDto(existing),
+          },
         ),
       );
       await ops.afterTransition?.(tx, row, "restored", actor);

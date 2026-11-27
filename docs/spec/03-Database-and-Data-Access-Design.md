@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 1.4
+version: 1.7
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
-last-updated: 2026-11-26
+last-updated: 2026-11-27
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -283,11 +283,53 @@ Permission:     id, tenant_id, key (resource:action, e.g. employee:read,
                 compensation:read, field:salary:read), description
 RolePermission: roleId, permissionId
 UserRole:       id, tenant_id, userId, roleId,
-                scopeDepartmentId?, scopeLocationId?, scopeManagerId?
-                -- nullable now; enables dept/location/manager-scoped roles
-                -- later without migration. scopeManagerId powers team:read —
-                -- resolves to the direct-report subtree via Employee.managerId
+                scopeDepartmentId?, scopeLocationId?, scopeManagerId?,
+                scopeGroupId?
+                -- nullable now; enables dept/location/manager/group-scoped
+                -- roles later without migration. scopeManagerId powers
+                -- team:read — resolves to the direct-report subtree via
+                -- Employee.managerId. scopeGroupId names a reusable scope
+                -- collection (ScopeGroup below) — assign once, maintain
+                -- centrally; membership resolves LIVE at read time, never
+                -- flattened into user_roles.
+                -- The scope-unique (tenant_id, user_id, role_id,
+                --   scope_department_id, scope_location_id, scope_manager_id,
+                --   scope_group_id) is NULLS NOT DISTINCT — identical
+                --   bindings collapse.
+                -- TRANSITION (0051, expand-contract): the prior
+                --   six-column unique (no scope_group_id) is KEPT as a
+                --   second arbiter — old writers' ON CONFLICT infers
+                --   by exact column match, so dropping it mid-rollout
+                --   fails N−1 provisioning. Window constraint: one
+                --   (user, role, dept, loc, mgr) key admits at most
+                --   ONE group binding until the contract migration
+                --   drops the old unique after all old writers retire.
+
+### ScopeGroup / ScopeGroupMember   (named scope collections — P2-T8 ext)
+```text
+ScopeGroup:       id, tenant_id, name, nameNormalized (GENERATED —
+                  live-only partial unique), description,
+                  active, deletedAt, purgedAt, createdBy, updatedAt
+                  -- §10 reference profile; archive is gated on
+                  -- user_roles bindings ONLY (members are the group's
+                  -- own content); hard-delete gates on both.
+ScopeGroupMember: id, tenant_id, scopeGroupId (RESTRICT),
+                  departmentId | locationId, createdAt
+                  -- ONE bound per row — exactly-one-of CHECK; composite
+                  -- FKs to departments/locations RESTRICT (a referenced
+                  -- org node can't be deleted while a group bounds on
+                  -- it). Partial uniques dedupe one bound per
+                  -- (group, target). Member = NODE-ONLY (no subtree
+                  -- expansion — a deferred "subtree groups" flag could
+                  -- widen a member later).
 ```
+A grant's bound set is `scope_department ∩ scope_location ∩
+scope_manager ∩ scope_group` — bounds on ONE row INTERSECT; across
+grant rows the resolved sets UNION (unchanged model). An unbounded
+grant still resolves "all". Group membership expands live:
+`scope_group_members` → member ids → `listEmployeeIdsByDepartment`/
+`…Location` — adding a member widens every grant bound to the group
+with zero `user_roles` writes.
 
 ### Session
 ```text
@@ -621,6 +663,43 @@ through the same AV pipeline, then an `EmployeeDocument` of a
 ### EmployeeNote / EmergencyContact / EmployeeDependent / EmployeeSkill / EmployeeQualification
 Shapes as in the original doc; all tenant-scoped. EmployeeNote content is
 field-group `notes`-restricted by default.
+
+`EmployeeSkill`/`EmployeeQualification` type their free-text fields
+through **tenant catalogs** (the tenant-catalog pattern —
+`employee-core` §6 records it as the repeatable rule): `EmployeeSkill`
+carries `skillId` → `Skill` (NOT NULL, RESTRICT), `EmployeeQualification`
+carries `qualificationTypeId` → `QualificationType` (NOT NULL, RESTRICT)
+while `title` stays free text (type is the class, title is the
+specifics).
+
+### Skill / QualificationType — tenant catalogs (reference entities)
+Curatable per-tenant vocabularies the §6 row set types through; the V2
+rule for every curatable string-domain — never a polymorphic catalog
+table, two concrete tables.
+
+```text
+id
+tenant_id
+name                    -- display, user-supplied
+name_normalized         -- GENERATED lower+trim+collapse-ws(punct→space)
+category                -- skills only, nullable free text
+is_default              -- picker-suggestion visibility ONLY, never an approval state
+merged_skill_id         -- skills: nullable self-FK → skills.id, redirect tombstone
+merged_type_id          -- qualification_types: nullable self-FK → qualification_types.id
+active, deleted_at, purged_at, created_by, updated_at   -- §10 reference profile
+```
+
+- `UNIQUE (tenant_id, name_normalized) WHERE deleted_at IS NULL` — the
+  namespace is live-rows-only: `name_normalized` is a search key, never
+  a §10-reserved code; archiving releases it.
+- One-hop merge pointer: `merged_*_id` redirects to the surviving row;
+  merge-into-archived is forbidden (no chains).
+- Catalogs tighten §10's archive rule: a REFERENCED catalog row cannot
+  archive — merge repoints references first (RESTRICT backstops).
+- `is_default` flips picker visibility only; profile display never
+  filters on it. The three emergent states are `{live, default}` =
+  suggested, `{live, non-default}` = usable-unsuggested, `{archived}` =
+  gone-or-merged — no status enum.
 
 ### Delegation
 Acting-approver coverage (leave/AO delegations).

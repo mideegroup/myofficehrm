@@ -1,13 +1,15 @@
 import { Module } from "@nestjs/common";
 
+import { AccessModule } from "./access/access.module.js";
 import { AuthModule } from "./auth/auth.module.js";
 
 /**
  * Business-DB platform services bucket (spec 02 §5) — services that
  * operate on tenant-scoped rows through `withTenant()`. P1-T4 lands the
- * first member: the auth surface.
+ * first member: the auth surface. P2-T8 adds the access-admin surface
+ * (scope groups — `03` §3's `scope_group_id` collections).
  */
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, AccessModule],
 })
 export class PlatformModule {}

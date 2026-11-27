@@ -200,6 +200,10 @@ export interface DocumentListOptions {
   /** §10's visibility view — defaults to "list". */
   view?: OrgView | undefined;
   documentType?: DocumentType | undefined;
+  /** §8.3's self column — withhold sensitive rows IN the query. A
+   *  post-limit filter would let a withheld row consume the lookahead
+   *  and strand the next-page cursor. */
+  excludeSensitive?: boolean | undefined;
 }
 
 export async function listEmployeeDocuments(
@@ -218,6 +222,9 @@ export async function listEmployeeDocuments(
         opts.documentType === undefined
           ? undefined
           : eq(employeeDocuments.documentType, opts.documentType),
+        opts.excludeSensitive === true
+          ? eq(employeeDocuments.sensitive, false)
+          : undefined,
         opts.cursor === undefined
           ? undefined
           : gt(employeeDocuments.id, opts.cursor),

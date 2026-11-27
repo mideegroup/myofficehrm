@@ -4,6 +4,16 @@ import type { AuditEntryInput } from "../../shared/audit/audit-writer.js";
 import { AuditWriter } from "../../shared/audit/audit-writer.js";
 import { permissionDenied } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import {
+  ScopeResolver,
+  scopeCovers,
+  scopeCoversAny,
+  scopeGroupRead,
+  scopeGroupWrite,
+  scopeHoldsKey,
+  scopeVisibleIds,
+  type EmployeeScope,
+} from "../../shared/auth/scope-resolver.js";
 import type { BusinessTx } from "../../shared/db/tenant-executor.js";
 import {
   EmployeeRepository,
@@ -334,6 +344,7 @@ export class EmployeeService {
   constructor(
     @Inject(EmployeeRepository) private readonly repo: EmployeeRepository,
     @Inject(OrgRepository) private readonly orgRepo: OrgRepository,
+    @Inject(ScopeResolver) private readonly scope: ScopeResolver,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(TenantContext) private readonly context: TenantContext,
@@ -380,26 +391,56 @@ export class EmployeeService {
     }
   }
 
-  /** §8.2 — `identity` group fields are omitted on reads without
-   *  `identity:read` (not a 403 — the group gates columns, not routes). */
-  private canReadIdentity(actor: AuthPrincipal): boolean {
-    return actor.permissions.has("identity:read");
-  }
+  // ── §8.2/§8.3 row-scope + field-group gates (P2-T8) ──────────────
+  //
+  // EVERY employee-row read/write runs through the resolved scope:
+  //   read keys  = `employee:read` | `team:read` (the subtree set) —
+  //                plus the §8.3 self axis (the actor's linked employee
+  //                is always self-readable for the base profile).
+  //   write keys = the specific permission the route gates on
+  //                (`employee:write`, `employee:archive`, …) — a bounded
+  //                grant's key only covers rows inside its bound.
+  // An out-of-scope row answers 404 — same posture as cross-tenant:
+  // the row isn't in the caller's readable world at all.
 
-  private assertIdentityRead(actor: AuthPrincipal): void {
-    if (!this.canReadIdentity(actor)) {
-      throw permissionDenied(["identity:read"]);
+  private static readonly READ_KEYS = ["employee:read", "team:read"];
+
+  /** Row-readable check (404 posture). `self` counts for the base
+   *  profile — the §8.3 self column. */
+  private assertRowReadable(scope: EmployeeScope, employeeId: string): void {
+    if (
+      !scopeCoversAny(scope, employeeId, EmployeeService.READ_KEYS) &&
+      employeeId !== scope.ownEmployeeId
+    ) {
+      throw employeeNotFound("Employee");
     }
   }
 
+  /** The actor holds NO employee-read path at all — a list surface
+   *  denies it (a row get maps to 404 instead). */
+  private assertSomeReadPath(scope: EmployeeScope): void {
+    if (
+      !scopeHoldsKey(scope, EmployeeService.READ_KEYS) &&
+      scope.ownEmployeeId === undefined
+    ) {
+      throw permissionDenied(["employee:read"]);
+    }
+  }
+
+  /** Flat `identity:write` for the CREATE path — a row that doesn't
+   *  exist yet can't be scope-checked; the flat key gate is the
+   *  create-time posture (scope bounds EXISTING rows). */
   private assertIdentityWrite(actor: AuthPrincipal): void {
     if (!actor.permissions.has("identity:write")) {
       throw permissionDenied(["identity:write"]);
     }
   }
 
-  private employeeDto(row: EmployeeRow, actor: AuthPrincipal): EmployeeDto {
-    const identity = this.canReadIdentity(actor);
+  /** The dto's `identity` group slice — §8.2's intersection: a grant
+   *  covering BOTH the row and `identity:read`, or the §8.3 self
+   *  column (identity read own). */
+  private employeeDto(row: EmployeeRow, scope: EmployeeScope): EmployeeDto {
+    const identity = scopeGroupRead(scope, "identity", row.id);
     return {
       id: row.id,
       employeeNumber: row.employeeNumber,
@@ -434,7 +475,25 @@ export class EmployeeService {
   async list(q: ListQuery, actor: AuthPrincipal, meta: EmployeeRequestMeta) {
     this.viewGate(q, actor);
     const tenantId = this.tenantId();
-    const rows = await this.repo.withTx(async (tx) => {
+    const { rows, scope } = await this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      this.assertSomeReadPath(scope);
+      // The resolved row set: every grant's bounded (or unbounded)
+      // union — `team:read` contributes its subtree, the self axis
+      // contributes the actor's own record.
+      const visible = scopeVisibleIds(scope, EmployeeService.READ_KEYS);
+      const ids =
+        visible === "all"
+          ? undefined
+          : [
+              ...visible,
+              ...(scope.ownEmployeeId === undefined
+                ? []
+                : [scope.ownEmployeeId]),
+            ];
+      if (ids !== undefined && ids.length === 0) {
+        return { rows: [] as EmployeeRow[], scope };
+      }
       const result = await this.repo.listEmployees(tx, {
         limit: (q.limit ?? 100) + 1,
         ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
@@ -444,35 +503,45 @@ export class EmployeeService {
         ...(q.departmentId === undefined
           ? {}
           : { departmentId: q.departmentId }),
+        ...(ids === undefined ? {} : { ids }),
       });
       // `07` §4 — restricted-group reads are audited. One entry per
-      // page carrying the id set — the exposure is the FIELDS going
-      // out, so the audit records which rows' identity data left.
-      if (this.canReadIdentity(actor) && result.length > 0) {
+      // page carrying the NON-OWN ids whose identity fields left (the
+      // documents precedent: an owner reading their own group data
+      // is routine, not an audited exposure).
+      const exposed = result
+        .slice(0, q.limit ?? 100)
+        .filter(
+          (r) =>
+            r.id !== scope.ownEmployeeId &&
+            scopeGroupRead(scope, "identity", r.id),
+        )
+        .map((r) => r.id);
+      if (exposed.length > 0) {
         await this.audit.append(
           tx,
           tenantId,
           this.auditEntry(
             "employee.identity.read",
             "employee",
-            result[0]!.id,
+            exposed[0]!,
             actor,
             meta,
             {
               newValues: {
                 view: q.view ?? "list",
-                ids: result.slice(0, q.limit ?? 100).map((r) => r.id),
+                ids: exposed,
               },
             },
           ),
         );
       }
-      return result;
+      return { rows: result, scope };
     });
     const limit = q.limit ?? 100;
     const items = rows.slice(0, limit);
     return {
-      items: items.map((r) => this.employeeDto(r, actor)),
+      items: items.map((r) => this.employeeDto(r, scope)),
       nextCursor: rows.length > limit ? (items.at(-1)?.id ?? null) : null,
     };
   }
@@ -482,7 +551,9 @@ export class EmployeeService {
     return this.repo.withTx(async (tx) => {
       const row = await this.repo.findEmployeeById(tx, id);
       if (row === undefined) throw employeeNotFound("Employee");
-      if (this.canReadIdentity(actor)) {
+      const scope = await this.scope.resolve(tx, actor);
+      this.assertRowReadable(scope, id);
+      if (id !== scope.ownEmployeeId && scopeGroupRead(scope, "identity", id)) {
         await this.audit.append(
           tx,
           tenantId,
@@ -496,25 +567,29 @@ export class EmployeeService {
           ),
         );
       }
-      return this.employeeDto(row, actor);
+      return this.employeeDto(row, scope);
     });
   }
 
-  async listEmployments(employeeId: string) {
+  async listEmployments(employeeId: string, actor: AuthPrincipal) {
     return this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, employeeId);
       if (employee === undefined) throw employeeNotFound("Employee");
+      const scope = await this.scope.resolve(tx, actor);
+      this.assertRowReadable(scope, employeeId);
       const rows = await this.repo.listEmploymentsByEmployee(tx, employeeId);
       return { items: rows.map(toEmploymentDto) };
     });
   }
 
-  async getEmployment(id: string) {
-    const row = await this.repo.withTx((tx) =>
-      this.repo.findEmploymentById(tx, id),
-    );
-    if (row === undefined) throw employeeNotFound("Employment");
-    return toEmploymentDto(row);
+  async getEmployment(id: string, actor: AuthPrincipal) {
+    return this.repo.withTx(async (tx) => {
+      const row = await this.repo.findEmploymentById(tx, id);
+      if (row === undefined) throw employeeNotFound("Employment");
+      const scope = await this.scope.resolve(tx, actor);
+      this.assertRowReadable(scope, row.employeeId);
+      return toEmploymentDto(row);
+    });
   }
 
   /** Employment History (the sidebar's write path) — records an ENDED
@@ -536,6 +611,10 @@ export class EmployeeService {
     const result = await this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, id, true);
       if (employee === undefined) throw employeeNotFound("Employee");
+      const scope = await this.scope.resolve(tx, actor);
+      if (!scopeCovers(scope, id, "employee:write")) {
+        throw employeeNotFound("Employee");
+      }
       if (employee.purgedAt !== null) {
         throw employeeInvalidTransition(
           "Employee",
@@ -559,10 +638,12 @@ export class EmployeeService {
     return result;
   }
 
-  async listLifecycleEvents(employeeId: string) {
+  async listLifecycleEvents(employeeId: string, actor: AuthPrincipal) {
     return this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, employeeId);
       if (employee === undefined) throw employeeNotFound("Employee");
+      const scope = await this.scope.resolve(tx, actor);
+      this.assertRowReadable(scope, employeeId);
       const rows = await this.repo.listLifecycleEventsByEmployee(
         tx,
         employeeId,
@@ -578,26 +659,37 @@ export class EmployeeService {
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
   ) {
-    this.assertIdentityRead(actor);
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, employeeId);
       if (employee === undefined) throw employeeNotFound("Employee");
+      const scope = await this.scope.resolve(tx, actor);
+      this.assertRowReadable(scope, employeeId);
+      // The whole sub-resource is the `identity` group — §8.2: the row
+      // stays readable, the group key decides whether it answers. The
+      // §8.3 self column covers an employee's own addresses.
+      if (!scopeGroupRead(scope, "identity", employeeId)) {
+        throw permissionDenied(["identity:read"]);
+      }
       const rows = await this.repo.listAddressesByEmployee(tx, employeeId);
       // `07` §4 — restricted-group reads are audited: who saw the
-      // protected sub-resource, which rows, from where.
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.addresses.read",
-          "address",
-          employeeId,
-          actor,
-          meta,
-          { newValues: { ids: rows.map((r) => r.id), count: rows.length } },
-        ),
-      );
+      // protected sub-resource, which rows, from where. An owner
+      // reading their own record is routine — no audit (the
+      // documents non-owner precedent).
+      if (employeeId !== scope.ownEmployeeId) {
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "employee.addresses.read",
+            "address",
+            employeeId,
+            actor,
+            meta,
+            { newValues: { ids: rows.map((r) => r.id), count: rows.length } },
+          ),
+        );
+      }
       return { items: rows.map(toAddressDto) };
     });
   }
@@ -609,11 +701,17 @@ export class EmployeeService {
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
   ) {
-    this.assertIdentityWrite(actor);
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, employeeId, true);
       if (employee === undefined) throw employeeNotFound("Employee");
+      const scope = await this.scope.resolve(tx, actor);
+      if (!scopeCovers(scope, employeeId, "employee:write")) {
+        throw employeeNotFound("Employee");
+      }
+      if (!scopeGroupWrite(scope, "identity", employeeId)) {
+        throw permissionDenied(["identity:write"]);
+      }
       if (employee.purgedAt !== null) {
         throw employeeInvalidTransition("Employee", "update", "purged");
       }
@@ -634,7 +732,7 @@ export class EmployeeService {
       // with `identity:write` but not `identity:read` must not learn
       // the stored row's prior contents through the upsert echo.
       return {
-        item: this.canReadIdentity(actor)
+        item: scopeGroupRead(scope, "identity", employeeId)
           ? toAddressDto(row)
           : { id: row.id, employeeId: row.employeeId, type: row.type },
       };
@@ -647,11 +745,17 @@ export class EmployeeService {
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
   ) {
-    this.assertIdentityWrite(actor);
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, employeeId, true);
       if (employee === undefined) throw employeeNotFound("Employee");
+      const scope = await this.scope.resolve(tx, actor);
+      if (!scopeCovers(scope, employeeId, "employee:write")) {
+        throw employeeNotFound("Employee");
+      }
+      if (!scopeGroupWrite(scope, "identity", employeeId)) {
+        throw permissionDenied(["identity:write"]);
+      }
       if (employee.purgedAt !== null) {
         throw employeeInvalidTransition("Employee", "update", "purged");
       }
@@ -1069,6 +1173,7 @@ export class EmployeeService {
             actorId: actor.userId,
           },
         });
+        const scope = await this.scope.resolve(tx, actor);
         await this.audit.append(
           tx,
           tenantId,
@@ -1078,11 +1183,11 @@ export class EmployeeService {
             employee.id,
             actor,
             meta,
-            { newValues: this.employeeDto(employee, actor) },
+            { newValues: this.employeeDto(employee, scope) },
           ),
         );
         return {
-          item: this.employeeDto(employee, actor),
+          item: this.employeeDto(employee, scope),
           employment: toEmploymentDto(employment),
           event: toEventDto(hireEvent),
         };
@@ -1169,6 +1274,7 @@ export class EmployeeService {
           actorId: actor.userId,
         },
       });
+      const scope = await this.scope.resolve(tx, actor);
       await this.audit.append(
         tx,
         tenantId,
@@ -1178,7 +1284,7 @@ export class EmployeeService {
           employee.id,
           actor,
           meta,
-          { newValues: this.employeeDto(row, actor) },
+          { newValues: this.employeeDto(row, scope) },
         ),
       );
       await this.audit.append(
@@ -1200,7 +1306,7 @@ export class EmployeeService {
         ),
       );
       return {
-        item: this.employeeDto(row, actor),
+        item: this.employeeDto(row, scope),
         employment: toEmploymentDto(employment),
         event: toEventDto(event),
       };
@@ -1218,19 +1324,24 @@ export class EmployeeService {
     meta: EmployeeRequestMeta,
   ) {
     const tenantId = this.tenantId();
-    // `identity:write` gates the PII fields AND the account link —
-    // link/unlink/relink is an identity operation, not a plain
-    // `employee:write` field edit.
-    if (
-      patch.personalEmail !== undefined ||
-      patch.dateOfBirth !== undefined ||
-      patch.userId !== undefined
-    ) {
-      this.assertIdentityWrite(actor);
-    }
     const result = await this.repo.withTx(async (tx) => {
       const existing = await this.repo.findEmployeeById(tx, id, true);
       if (existing === undefined) throw employeeNotFound("Employee");
+      const scope = await this.scope.resolve(tx, actor);
+      if (!scopeCovers(scope, id, "employee:write")) {
+        throw employeeNotFound("Employee");
+      }
+      // `identity:write` gates the PII fields AND the account link —
+      // link/unlink/relink is an identity operation, not a plain
+      // `employee:write` field edit. The group key must cover THIS row
+      // (a bounded grant's identity-write doesn't reach past its bound).
+      const touchesIdentity =
+        patch.personalEmail !== undefined ||
+        patch.dateOfBirth !== undefined ||
+        patch.userId !== undefined;
+      if (touchesIdentity && !scopeGroupWrite(scope, "identity", id)) {
+        throw permissionDenied(["identity:write"]);
+      }
       if (existing.purgedAt !== null) {
         throw employeeInvalidTransition("Employee", "update", "purged");
       }
@@ -1266,7 +1377,7 @@ export class EmployeeService {
         changed[f] = { from, to };
       }
       if (Object.keys(write).length === 0) {
-        return { item: this.employeeDto(existing, actor) };
+        return { item: this.employeeDto(existing, scope) };
       }
       let row;
       try {
@@ -1298,7 +1409,7 @@ export class EmployeeService {
           ),
         }),
       );
-      return { item: this.employeeDto(row, actor) };
+      return { item: this.employeeDto(row, scope) };
     });
     await this.outbox.drainPending(tenantId).catch(() => {});
     return result;
@@ -1322,6 +1433,10 @@ export class EmployeeService {
       }
       const employee = await this.repo.findEmployeeById(tx, employeeId, true);
       if (employee === undefined) throw employeeNotFound("Employee");
+      const scope = await this.scope.resolve(tx, actor);
+      if (!scopeCovers(scope, employeeId, "employee:write")) {
+        throw employeeNotFound("Employee");
+      }
       if (employee.purgedAt !== null) {
         throw employeeInvalidTransition(
           "Employee",
@@ -2408,6 +2523,7 @@ export class EmployeeService {
 
   private employeeOps(
     actor: AuthPrincipal,
+    scope: EmployeeScope,
   ): VisibilityDescriptor<EmployeeRow, EmployeeDto> {
     const tenantId = this.tenantId();
     return {
@@ -2424,7 +2540,7 @@ export class EmployeeService {
         }),
       hardDelete: (tx, id) => this.repo.hardDeleteEmployee(tx, id),
       references: (tx, id) => this.employeeReferences(tx, id),
-      toDto: (r) => this.employeeDto(r, actor),
+      toDto: (r) => this.employeeDto(r, scope),
       errors: {
         notFound: employeeNotFound,
         invalidTransition: employeeInvalidTransition,
@@ -2470,12 +2586,35 @@ export class EmployeeService {
     return refs;
   }
 
+  /**
+   * Row-scope pre-check for the engine-driven transitions — a bounded
+   * grant's transition key only reaches rows inside its bound
+   * (out-of-scope answers 404, the "not in your readable world"
+   * posture). Runs in its own read tx; the engine re-finds the row in
+   * its write tx — a scope change mid-request resolves against the
+   * snapshot, which is the same posture the guard's flat check has.
+   */
+  private async assertRowKey(
+    actor: AuthPrincipal,
+    employeeId: string,
+    key: string,
+  ): Promise<EmployeeScope> {
+    return this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      if (!scopeCovers(scope, employeeId, key)) {
+        throw employeeNotFound("Employee");
+      }
+      return scope;
+    });
+  }
+
   /** Live → Archived: `deleted_at` ONLY — `status` never moves (the
    *  two-layer rule: visibility is administrative, not business). */
   async archive(id: string, actor: AuthPrincipal, meta: EmployeeRequestMeta) {
+    const scope = await this.assertRowKey(actor, id, "employee:archive");
     return visibilityArchive(
       this.visibilityEnv(),
-      this.employeeOps(actor),
+      this.employeeOps(actor, scope),
       id,
       actor,
       meta,
@@ -2488,9 +2627,10 @@ export class EmployeeService {
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
   ) {
+    const scope = await this.assertRowKey(actor, id, "employee:purge");
     return visibilityPurge(
       this.visibilityEnv(),
-      this.employeeOps(actor),
+      this.employeeOps(actor, scope),
       id,
       reason,
       actor,
@@ -2501,9 +2641,10 @@ export class EmployeeService {
   /** Archived → cleared `deleted_at` ONLY — the row returns with its
    *  prior `status` intact; nothing writes it. */
   async restore(id: string, actor: AuthPrincipal, meta: EmployeeRequestMeta) {
+    const scope = await this.assertRowKey(actor, id, "employee:restore");
     const r = await visibilityRestoreRows(
       this.visibilityEnv(),
-      this.employeeOps(actor),
+      this.employeeOps(actor, scope),
       [id],
       undefined,
       actor,
@@ -2519,9 +2660,21 @@ export class EmployeeService {
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
   ) {
+    // Every id must sit inside a `employee:restore`-covering bound —
+    // one out-of-scope id 404s the whole bulk call (the honest read:
+    // partial restores would leak which ids exist).
+    const scope = await this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      for (const id of ids) {
+        if (!scopeCovers(scope, id, "employee:restore")) {
+          throw employeeNotFound("Employee");
+        }
+      }
+      return scope;
+    });
     return visibilityRestoreRows(
       this.visibilityEnv(),
-      this.employeeOps(actor),
+      this.employeeOps(actor, scope),
       ids,
       undefined,
       actor,
@@ -2529,10 +2682,13 @@ export class EmployeeService {
     );
   }
 
+  /** §10's unpurge is a `system-administrator` ROLE gate — roles are
+   *  not grants, so no scope bound applies. */
   async unpurge(id: string, actor: AuthPrincipal, meta: EmployeeRequestMeta) {
+    const scope = await this.repo.withTx((tx) => this.scope.resolve(tx, actor));
     return visibilityUnpurge(
       this.visibilityEnv(),
-      this.employeeOps(actor),
+      this.employeeOps(actor, scope),
       id,
       actor,
       meta,
@@ -2544,9 +2700,29 @@ export class EmployeeService {
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
   ) {
+    // §10's OR-gate: creator | `employee:hard-delete` | sysadmin role.
+    // Scope bounds the GRANT path only — creator is an attribute and
+    // sysadmin is a role; neither is a scoped grant. An out-of-scope
+    // row stays invisible (404); a readable row denied by the gate is
+    // PERMISSION_DENIED (the unpurge precedent — privilege gates
+    // answer 403, scope misses 404).
+    const scope = await this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      const employee = await this.repo.findEmployeeById(tx, id);
+      const privileged =
+        actor.roles.has(SEED_SYSADMIN_ROLE_KEY) ||
+        employee?.createdBy === actor.userId;
+      if (privileged) return scope;
+      if (employee === undefined) throw employeeNotFound("Employee");
+      this.assertRowReadable(scope, id);
+      if (!scopeCovers(scope, id, "employee:hard-delete")) {
+        throw permissionDenied(["employee:hard-delete"]);
+      }
+      return scope;
+    });
     const result = await visibilityHardDelete(
       this.visibilityEnv(),
-      this.employeeOps(actor),
+      this.employeeOps(actor, scope),
       id,
       actor,
       meta,

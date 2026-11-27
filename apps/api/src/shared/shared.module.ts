@@ -6,6 +6,7 @@ import { AuditWriter } from "./audit/audit-writer.js";
 import { AuthGuard } from "./auth/auth.guard.js";
 import { AuthRepository } from "./auth/auth.repository.js";
 import { AuthTokenService } from "./auth/auth.tokens.js";
+import { ScopeResolver } from "./auth/scope-resolver.js";
 import { CsrfGuard } from "./auth/csrf.guard.js";
 import { validateEnv } from "./config/env.schema.js";
 import { RuntimePoolLifecycle } from "./db/runtime-pool-lifecycle.js";
@@ -18,7 +19,10 @@ import { HealthController } from "./health.controller.js";
 import { avScannerBinding } from "./documents/av-scanner.js";
 import { DocumentRepository } from "./documents/document.repository.js";
 import { storageProviderBinding } from "./documents/storage-provider.js";
+import { ScopeGroupRepository } from "./access/scope-group.repository.js";
+import { CatalogRepository } from "./catalog/catalog.repository.js";
 import { EmployeeRepository } from "./employee/employee.repository.js";
+import { EmployeeRowsetRepository } from "./employee/rowset.repository.js";
 import { OrgRepository } from "./org/org.repository.js";
 import { OutboxService } from "./outbox/outbox.service.js";
 import { TenantSeedRepository } from "./provisioning/tenant-seed.repository.js";
@@ -76,6 +80,10 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     AuditWriter,
     OrgRepository,
     EmployeeRepository,
+    EmployeeRowsetRepository,
+    CatalogRepository,
+    ScopeGroupRepository,
+    ScopeResolver,
     DocumentRepository,
     storageProviderBinding,
     avScannerBinding,
@@ -97,6 +105,10 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     AuditWriter,
     OrgRepository,
     EmployeeRepository,
+    EmployeeRowsetRepository,
+    CatalogRepository,
+    ScopeGroupRepository,
+    ScopeResolver,
     DocumentRepository,
     storageProviderBinding.provide,
     avScannerBinding.provide,

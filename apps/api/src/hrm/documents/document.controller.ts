@@ -61,17 +61,23 @@ import { fileTokenInvalid } from "./document.errors.js";
  *     generated key BEFORE the service runs — a gate reject leaves no
  *     row and no bytes. `documents:write`.
  *   `GET    /employees/:id/documents`   — `?view=list|archived|purged`
- *     + `documentType` + cursor pagination (`documents:read`; the
- *     purged view is sysadmin-role-gated at the service).
+ *     + `documentType` + cursor pagination. No route permission
+ *     (P2-T8): `documents:read` must cover the PARENT row — a bounded
+ *     `scope_*` grant sees only its bound — OR the §8.3 self column
+ *     (`read:non-sensitive`) on the caller's own record; the purged
+ *     view stays sysadmin-role-gated at the service.
  *   `GET    /documents/:id`             — doc + its FileObject block
- *     (`documents:read`; a sensitive doc read by a non-owner audits).
+ *     (same gate; a sensitive doc read by a non-owner audits).
  *   `PATCH  /documents/:id`             — metadata only: documentType,
  *     issuingCountry, expiryDate, sensitive. `fileObjectId`, `status`,
- *     and the §10 columns are NEVER writable here (`documents:write`).
+ *     and the §10 columns are NEVER writable here (`documents:write`
+ *     covering the doc's row).
  *   `POST   /documents/:id/download`    — the §9 signed issuance:
  *     visibility-first then `status='clean'` (quarantined = 403,
  *     still-scanning = 409 + lazy rescan), then a short-TTL token +
- *     the `document.download.issued` audit row (`documents:download`).
+ *     the `document.download.issued` audit row. No route permission —
+ *     `documents:download` covering the row, or the §8.3 self column
+ *     (`download:non-sensitive` on the caller's own record).
  *   `GET    /files/:id/content?token=`  — `@Public`, the token IS the
  *     authorization (no session on a raw download); both gates are
  *     re-checked — the token never resurrects a file that left
@@ -139,7 +145,8 @@ export class DocumentController {
     );
   }
 
-  @RequiresPermissions("documents:read")
+  // No @RequiresPermissions — `documents:read` covering the parent row
+  // | the §8.3 self column is object-level (the service resolves scope).
   @Get("employees/:id/documents")
   async list(
     @CurrentUser() principal: AuthPrincipal,
@@ -159,7 +166,7 @@ export class DocumentController {
     );
   }
 
-  @RequiresPermissions("documents:read")
+  // No @RequiresPermissions — same object-level gate as the list.
   @Get("documents/:id")
   async get(
     @CurrentUser() principal: AuthPrincipal,
@@ -198,7 +205,8 @@ export class DocumentController {
 
   // ── The §9 signed path ────────────────────────────────────────────
 
-  @RequiresPermissions("documents:download")
+  // No @RequiresPermissions — `documents:download` covering the row |
+  // the self column (`download:non-sensitive`) is object-level.
   @Post("documents/:id/download")
   async issueDownload(
     @CurrentUser() principal: AuthPrincipal,

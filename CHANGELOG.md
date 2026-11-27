@@ -8,6 +8,263 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T8 — Field-group permissions live + the employee row set**
+  (2026-11-26) — two coupled halves: the `03` §9 field-group model
+  becomes the system-wide rule AND the employee-core §6 row set lands
+  the data it scopes (awaiting review on `feature/p2-field-groups`,
+  uncommitted). Six business-schema tables via migrations
+  `0045`–`0050` — `employee_notes` (author + body, `notes` group),
+  `emergency_contacts` (partial `UNIQUE(tenant_id,employee_id)
+  WHERE is_primary` — one primary, insert AND promote conflict
+  409s), `employee_dependants` (`coversFrom`/`coversTo` window
+  CHECK + merged-window 422 on partial patches),
+  `employee_skills` (level vocab CHECK), `employee_qualifications`
+  (+ attachment FileObject ref), `delegations` (`scope` enum incl.
+  `all`, `fromDate`/`toDate`, `revokedAt`, `actorId` audit
+  attribution) — `(tenant_id,id)` PKs, composite CASCADE FKs to the
+  parent employee (valueless-without-parent children die with the
+  row, `addresses` precedent — NO lifecycle columns), RLS+FORCE,
+  `policy-coverage.json`. **Scope dimension (`03` §3 consumed):**
+  `AuthPrincipal.scope.grants` carries `ScopedGrant[]` — role key +
+  permission keys + `scopeDepartmentId|scopeLocationId|
+  scopeManagerId` bounds loaded from real `user_roles` rows via
+  `listScopedUserGrants`; `assignUserRole` accepts the bounds.
+  `ScopeResolver` expands grants inside the caller's tenant tx —
+  each bound = one indexed read, bounds INTERSECT into one set,
+  unbounded = "all"; `team:read`'s set is the subtree rooted at
+  `scopeManagerId` else the actor's OWN linked employee
+  (`listSubtreeEmployeeIds` bounded recursive CTE, roots cached per
+  resolve) — never baked into the guard. `scopeCovers`/
+  `scopeVisibleIds`/`scopeGroupRead|Write|Download` are pure set
+  algebra over the resolved scope: row-miss = 404, group-miss =
+  403, self axis = `ownEmployeeId`. **Field-group mechanism
+  (`field-groups.ts`):** `FIELD_GROUP_KEYS` registry + `GRANT_MATRIX`
+  — §8.3 encoded as testable data (admin/manager/self ×
+  base/org/compensation/financial/identity/documents/notes);
+  `omitFields`/`selfGroupRead`/`selfGroupDownload`/`assertGroupWrite`
+  the one mechanism every group-gated surface rides — employee DTO,
+  the six §6 entities, documents. Omit-on-read (never 403 the row),
+  deny-on-write (`PERMISSION_DENIED`), `team:read` widens rows never
+  fields. **§6 entities:** EmployeeNote rides `notes:*`; contacts/
+  dependants/skills/qualifications ride `employee:*`; delegation =
+  coverage never a grant — `delegator→delegate` + window + scope,
+  app-enforced non-overlap per delegator (`findOverlappingDelegation`
+  + `acquireDelegationLock` in-tx), expiry date-driven (expired/
+  revoked rows never resolve — `resolveCoverage` returns DISTINCT
+  delegates, `all` covers every scope), zero `user_roles` writes,
+  `actorId` stays the real user. **Seed:** `manager` role (`team:read`
+  + `org:read` — exactly the matrix's manager column) via the
+  seed-refresh path. **Endpoints:** employee-scoped CRUD under
+  `/employees/:id/{notes,contacts,dependants,skills,qualifications,
+  delegations}` + `POST /delegations/:id/revoke` + coverage
+  resolution; documents surface scope-gated (`list`/`get`/`upload`/
+  `update`/`issueDownload` resolve scope in-tx — self reads own
+  non-sensitive, holders read covered rows, non-owner sensitive
+  audit retained). **Evidence:** DB-gated spec **15/15** on a fresh
+  migrated database — §8.3 matrix row-by-row (real seeded `manager`
+  role = `{team:read, org:read}` exactly, every matrix surface key a
+  real seeded permission, manager subtree + no-group-fields + write
+  deny, self column incl. sensitive-doc withholding + notes-never),
+  scope_* end-to-end through `loadPrincipal` (a real scoped
+  `user_roles` row → bounded principal → `scopeDepartmentId` bounds
+  `employee:read`, `scopeManagerId` roots the subtree at the BOUND
+  manager not the actor), field-group bypass (omit-on-read +
+  deny-on-write + notes whole-resource gate), §6 invariants (second
+  primary 409 insert + promote, inverted dependant window 422
+  create + merged patch, delegation overlap 409 + expired/revoked
+  inert + DISTINCT coverage + never a grant), §6 sub-resources
+  inherit parent scope.
+
+- **P2-T8 catalog retrofit — tenant-catalog pattern for skills +
+  qualification types** (2026-11-26, same branch, uncommitted) —
+  design-review ruling replacing P2-T8's free-text
+  `employee_skills.name` / `employee_qualifications.title` typing:
+  every curatable string-domain gets a per-tenant catalog —
+  `name_normalized` unique on LIVE rows + `is_default` suggestion
+  flag + `merged_*_id` redirect tombstone + §10 reference profile.
+  `business.skills` + `business.qualification_types` land by
+  AMENDING `0048`/`0049` in place (clean schema history; ledger
+  hashes change). `name_normalized` = generated
+  `lower(trim(collapse-ws(punct→space)))` — a search key NOT a
+  §10-reserved code (the partial live-only unique is deliberate);
+  `category` is nullable free text on `skills` only;
+  `qualification_types` seeds the starter vocab
+  (BSc|MSc|PhD|MBA|Professional Qualification|Higher Diploma|
+  Diploma|Certificate, `is_default=true`, system `createdBy`) at
+  tenant provisioning; `skills` starts EMPTY. `employee_skills`
+  reshapes to `skill_id` NOT NULL composite RESTRICT FK +
+  `UNIQUE(tenant_id,employee_id,skill_id)` — collision-free merge
+  target rule; `employee_qualifications` gains
+  `qualification_type_id` RESTRICT (`title` STAYS free text —
+  type = the class `BSc`, title = the specific `Computer
+  Science`; same-type quals co-exist, merge repoint is
+  collision-free). **Reuse-on-write** (`shared/catalog/`):
+  normalize → live exact → fuzzy candidates → else insert
+  `is_default=false` (`createdBy` = caller); one-hop redirect —
+  an archived-merged match attaches the target, archived-without-
+  merge re-creates fresh; `ON CONFLICT` returns the same row on
+  race. Fuzzy = app-side bigram-Dice (no `pg_trgm` on the shared
+  schema). **Merge tx order is fixed** — repoint references → set
+  tombstone → archive source (RESTRICT makes any other order fail
+  loudly); employee-skill collisions dedupe target-wins
+  `max(level, years)`; merge-into-archived FORBIDDEN (one-hop
+  pointer); promote/demote flip suggestion visibility only —
+  `is_default` is NEVER an approval gate (three states only:
+  live-default suggested | live-non-default usable | archived).
+  **Lifecycle:** catalogs ride `lifecycleOps` reference profile +
+  the new `archiveRequiresZeroReferences` descriptor flag — a
+  referenced catalog row must merge-first (tightens §10's
+  "references stay valid" default for catalogs; restore of a
+  name-reclaimed row is a domain 409, never a raw 23505).
+  **Permissions:** `skills:*` + `qualification-types:*`
+  (read|write|archive|restore|purge|hard-delete) seeded;
+  employee-facing add rides `employee:write` (§8.3 base surface).
+  REST: `GET|POST /skills`, `GET|POST /qualification-types`,
+  `PATCH`, `POST :id/merge|promote|demote` + §10 transitions.
+  `employee-core` §6 records the catalog pattern as the V2 rule;
+  `03` v1.5 §5 gains the catalog shapes.
+
+- **P2-T8 scope-group extension — named scope collections**
+  (2026-11-26, owner design-review ruling, same branch
+  `feature/p2-field-groups`, uncommitted) — `user_roles` gains
+  a fourth bound `scope_group_id` → `scope_groups`: one grant
+  row now binds a maintained set of departments/locations
+  (20 offices = one row; office #21 lands via a member insert,
+  zero `user_roles` writes). New tables via migration `0051`
+  (committed numbering untouched): `scope_groups` (name +
+  GENERATED `name_normalized` — the catalog normalization —
+  + `description` + §10 reference profile + live-only partial
+  name unique) and `scope_group_members` (one bound per row,
+  `department_id XOR location_id` CHECK, composite RESTRICT
+  FKs to group + org nodes, per-bound partial uniques);
+  `user_roles` gains the column + RESTRICT FK and the scope-
+  unique gains `scope_group_id` (NULLS NOT DISTINCT).
+  `ScopeResolver` expands the group LIVE — member bounds →
+  `listEmployeeIdsByDepartment`/`…Location` UNIONed into one
+  bound set, memoized per resolve, then intersected with the
+  row's other bounds (within-grant intersect / across-grant
+  union unchanged; NULL-bound still swallows to "all").
+  Recorded ruling: member = node-only (no subtree expansion —
+  deferred "subtree groups" flag). Admin surface under
+  `platform/access/` (`/scope-groups` + `/:id/members`): CRUD
+  + member add (live-node validated, idempotent) + remove;
+  §10 reference profile — archive gated on `user_roles` ONLY
+  (new `archiveReferences` descriptor slot; members are the
+  group's own content), hard-delete gated on both; restore-
+  after-reclaim → domain 409. `scope-groups:*` six-verb keys
+  seeded, tenant-admin holds all; org `references:` counts
+  `scopeGroupMember` bounds; `assignUserRole` accepts
+  `scopeGroupId`. DB-gated spec 8/8 — live widen/narrow
+  through the real `loadPrincipal` path, intersect/union,
+  NULL-swallow, node-only, RESTRICT + lifecycle gates.
+  `03` §3 → v1.6 (4th column + both table shapes);
+  `employee-core` §8 → v0.7 (§8.4 records the model).
+  Review-pass fixes: `active=false` now SUSPENDS a bound
+  group — `listScopeGroupMemberBounds` joins the group row
+  (`active AND deleted_at IS NULL`) so deactivation expands
+  to zero bounds (narrows to nobody, never widens);
+  delegation rejects dead parties (`deletedAt`/`purgedAt`
+  checks both sides — archived delegator 409, archived
+  delegate 422); qualification `attachmentFileObjectId`
+  validates the FileObject exists (domain 422, never a raw
+  23503); the suggestion ranker score-filters `default` +
+  `redirect` buckets once `q` is typed (non-matching rows
+  no longer flood the did-you-mean list) and `canCreateNew`
+  is false on an empty query; `employee-core` §8.2 records
+  that group keys never grant row visibility alone
+  (`documents:read`-only 404s the parent — spec-proven).
+  Devin-Review pass (2026-11-27): migration `0051` is now
+  EXPAND-ONLY — the six-column `user_roles` unique STAYS as
+  the N−1 upsert arbiter alongside the new seven-column key
+  (ON CONFLICT infers by exact column match; the old shape
+  replayed via `compat/005-user-roles.sql`), contract step
+  deferred until old writers retire — window constraint:
+  one (user, role, dept, loc, mgr) key admits at most ONE
+  group binding; merge now repoints inbound `merged_*_id`
+  tombstones before archiving the source (chained merges no
+  longer strand aliases on an archived intermediate) and
+  aliases count as references — an aliased merge target must
+  merge-first for archive AND hard-delete (never a raw
+  23503); `resolveCatalogRow` re-validates the resolved row
+  FOR UPDATE (merge/archive lock) and redirects when it
+  archived mid-wait — employee writes can't attach a row a
+  concurrent merge retired; delegation rejects `separated`
+  parties on BOTH sides (domain status, not just
+  `deletedAt`); the seed refresh skips starter
+  qualification types whose archived-merged tombstone still
+  resolves live (a merged default name is a redirect, not
+  free namespace); `canCreateNew` is false when the typed
+  name matches a live redirect (the write path would attach
+  the target, never create); document `list` pushes the
+  self column's `excludeSensitive` into the query (a
+  withheld row can't consume the lookahead and strand the
+  cursor); `issueDownload` runs `assertRowReadable` first
+  (a `documents:download` grant never substitutes for row
+  visibility — same rule as `documents:read`) AND
+  re-authorizes under the doc row lock at mint (a
+  sensitivity flip mid-issuance can no longer sneak a
+  self-service URL through); doc hard-delete counts
+  qualification `attachment_file_object_id`s on its
+  FileObject as references (409 DOCUMENT_REFERENCED, not a
+  raw 23503); `updateNote` withholds `body` from callers
+  lacking `notes:read` on the row (write ≠ read — a pin
+  echo can't leak restricted text). `03` → v1.7.
+  Devin-Review pass 2 (2026-11-27): `resolveCatalogRow` now
+  follows the locked row's committed `merged_*_id` forward —
+  a candidate retired mid-lock-wait hands the walk its new
+  target in pointer order (the merge's own lock order:
+  aliases then source), so a write never re-creates a name
+  through a redirect that still resolves live; hard-delete
+  dead-ends free the name (tombstone re-resolve, then
+  insert); restore CLEARS `merged_*_id` — a live row never
+  carries the alias marker (a revived tombstone would count
+  as its own inbound reference and self-reference on a
+  reverse merge) — and `repoint*Aliases` excludes the
+  target row outright (belt-and-braces), with alias counts
+  restricted to tombstones; the exact live redirect is
+  pinned ahead of the ranked buckets so the suggestion cap
+  can't drop the only matching option while
+  `canCreateNew=false`; `issueDownload`'s mint tx locks
+  doc → file (hardDelete's canonical teardown order — the
+  file-first shape deadlocked an overlapping removal) and
+  mints against `doc.fileObjectId` re-read under the doc
+  lock.
+  Devin-Review pass 3 (2026-11-27): the resolver's
+  archived-WITHOUT-merge dead end now re-resolves the
+  name's tombstone once before inserting — an older
+  same-name redirect can share the name (the live unique
+  doesn't cover archived rows), so a live candidate
+  archived mid-wait with no pointer no longer mints a
+  duplicate shadowing a live redirect; restore audit rows
+  carry `previousValues` (the removed redirect is
+  identifiable as the cleared `merged_*_id`, symmetric
+  with `hardDeleted`); the exact redirect pin yields to an
+  exact LIVE match — a redirect under a live-covered name
+  is history, not the resolution, and no longer displaces
+  a default/fuzzy suggestion.
+  Devin-Review pass 4 (2026-11-27): restore audit records
+  the redirect's removal EXPLICITLY —
+  `restoreClearFields` on the descriptor declares the
+  domain fields its write clears on `deletedAt === null`
+  (catalogs: `mergedSkillId`/`mergedTypeId`), so the
+  restore event lists the pointer in `changedFields`, its
+  `null` in `newValues`, and the dropped target in
+  `previousValues`.
+  Devin-Review pass 5 (2026-11-27): `restoreClearFields`
+  now reports only fields that actually transitioned
+  non-null → null — a never-merged row's restore no
+  longer writes a phantom `merged_*_id` change into the
+  permanent audit record.
+  Devin-Review pass 6 (2026-11-27): the catalog spec now
+  ASSERTS the restore audit — a merged tombstone's
+  restore lists `mergedSkillId`/`mergedTypeId` in
+  `changedFields`, `null` in `newValues`, and the dropped
+  target in `previousValues`; a never-merged restore
+  writes no phantom field. Both catalogs covered.
+  Devin-Review pass 7 (2026-11-27): the phantom-direction
+  assertion now covers the qualification-type twin too —
+  a never-merged type's restore writes no `mergedTypeId`.
+
 - **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
   — the file-security card: upload → AV-scan → signed-serve with
   bytes served ONLY from `clean` (awaiting review on

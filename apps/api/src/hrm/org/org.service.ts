@@ -764,6 +764,12 @@ export class OrgService {
     if (positions > 0) refs.push({ entity: "position", count: positions });
     const scopes = await this.repo.countUserRolesScopedToDepartment(tx, id);
     if (scopes > 0) refs.push({ entity: "userRole", count: scopes });
+    const groupBounds = await this.repo.countScopeGroupMembersByDepartment(
+      tx,
+      id,
+    );
+    if (groupBounds > 0)
+      refs.push({ entity: "scopeGroupMember", count: groupBounds });
     // P2-T6 — Employee/Employment inbound refs guard the gate.
     const employees = await this.repo.countEmployeesByDepartment(tx, id);
     if (employees > 0) refs.push({ entity: "employee", count: employees });
@@ -924,6 +930,8 @@ export class OrgService {
             const refs: { entity: string; count: number }[] = [];
             const n = await this.repo.countUserRolesScopedToLocation(tx, id);
             if (n > 0) refs.push({ entity: "userRole", count: n });
+            const g = await this.repo.countScopeGroupMembersByLocation(tx, id);
+            if (g > 0) refs.push({ entity: "scopeGroupMember", count: g });
             const e = await this.repo.countEmployeesByLocation(tx, id);
             if (e > 0) refs.push({ entity: "employee", count: e });
             const m = await this.repo.countEmploymentsByLocation(tx, id);
