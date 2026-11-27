@@ -9,8 +9,8 @@ versioning follows SemVer once tagged releases begin.
 ### Added
 
 - **P2-T9 — Tenant-scoped job runner + the §7 CSV employee import**
-  (2026-11-27, awaiting review on `feature/p2-jobs-import`,
-  uncommitted) — adr/0007 cond-11's acceptance card: the first
+  (2026-11-27, `feature/p2-jobs-import`, PR #54 in review) —
+  adr/0007 cond-11's acceptance card: the first
   background-job surface, so the runner contract itself ships here.
   **Tables (migrations `0052`–`0055`):** `business.scheduled_jobs`
   + `business.import_jobs` per `03` §8 — `(tenant_id,id)` PKs,

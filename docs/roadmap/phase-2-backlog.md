@@ -1592,6 +1592,74 @@ memory. **This card closes Phase 2.**
 
 ---
 
+## Deferred decision cards (surfaced in review — not Phase-2 gate scope)
+
+### D-P2-1 — Employee numbering policy + email identity rules (spec §§2–3, §7.3 amendment)
+
+**Objective:** settle the canonical identity + matching model that P2-T9's
+review surfaced — the shipped `stale-period`/`conflicting-keys`/
+`ambiguous-ref` behaviour is correct under `reuse_employee_number_on_rehire
+= false` (the only policy the current schema can express); this card
+records the decisions that make the model explicit and decides whether
+`true` ever ships.
+
+**Context:** employeeNumber lives on the EMPLOYMENT PERIOD
+(`employments.employee_number`, unique per tenant) — `employees.
+employee_number` is a mirror of the active period. `users.normalized_email`
+(unique per tenant) is already the sign-in identity, linked 1:1 to the
+employee via `employees.user_id`'s partial-unique index — **no new
+sign-in field is needed**. `work_email`/`personal_email` stay nullable
+non-unique HR contact attributes today; invites currently seed the account
+email from `workEmail`.
+
+**Business decisions required (product-level — they drive the
+implementation, promote into §7.3 canon, not implementation notes):**
+
+1. **`sign_in_email` as an import anchor** — expose the bound user's
+   `normalized_email` as a derived, anchor-only registry column (never
+   writable — an account is never created or renamed via CSV). Confirm it
+   participates in matching at all.
+2. **`work_email` uniqueness** — unique-when-populated (partial
+   `UNIQUE(tenant_id, normalized) WHERE live AND not null`, NULLs coexist)
+   vs. non-unique + `ambiguous-ref` forever. Restrictive migration — needs
+   a dedup story for existing tenants either way.
+3. **`reuse_employee_number_on_rehire = true`** — number becomes
+   employee-scoped; the `employments` unique cannot express it (needs an
+   `employee_numbers` entity the periods FK, keeping tenant-uniqueness at
+   the DB level); `stale-period` evaporates under it. Decide whether the
+   tenant setting ships at all.
+4. **`sendInvite` source email** — the invite mints an account, so it
+   should take the sign-in identifier (decision 1's column or `workEmail`
+   fallback), not unconditionally `workEmail` as today.
+5. **Anchor semantics to canonize in §7.3** (agreed in review — write
+   them down): anchors agree-or-error (`conflicting-keys`), never
+   precedence-pick; >1 resolution → `ambiguous-ref`; unresolved
+   `employeeNumber`/`sign_in_email` on an otherwise-matched row →
+   `conflicting-keys`, unresolved `workEmail` → a value to write; import
+   never creates periods for existing employees; strict employment-field
+   rule (a stale number + employment cells errors even when another
+   anchor agrees — a contradictory period pointer never retargets).
+
+**Supporting mechanics (implementation, follow the decisions):**
+`endDate ≥ startDate` CHECK; period non-overlap constraint (only the
+active-period unique is DB-level today); `consistency.check` sweep
+assertions for whichever numbering policy ships; §2.1/§7.3 spec
+amendments + version bumps.
+
+**Acceptance:** the five decisions recorded in the decision log + §7.3
+amended; schema/migration work lands only for decisions that require it;
+matching behaviour spec'd for both numbering modes.
+
+**Evidence (on completion):** decision-log entries + spec diffs +
+migration pointers.
+
+**Non-goals:** renaming `users.normalized_email` (already correctly
+named); a stored `sign_in_email` column (would duplicate the auth
+identifier); `personal_email` as an anchor (restricted-group data never
+drives matching).
+
+---
+
 ## Phase-2 gate — exit criteria ("Phase 2 done")
 
 Phase 2 exits when ALL of the following hold (`09` §4 scope + the
