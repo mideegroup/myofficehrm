@@ -3,7 +3,7 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 
 import type { INestApplicationContext } from "@nestjs/common";
-import { HttpException, Module } from "@nestjs/common";
+import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -18,6 +18,12 @@ import type {
 } from "../../shared/auth/principal.js";
 import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import type { UserRow } from "../../shared/auth/rows.js";
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "../../shared/crypto/env-kms.provider.js";
+import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { DocumentRepository } from "../../shared/documents/document.repository.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
 import { OrgRepository } from "../../shared/org/org.repository.js";
@@ -92,7 +98,26 @@ async function bootContext(): Promise<INestApplicationContext> {
     import("../../shared/shared.module.js"),
     import("../hrm.module.js"),
   ]);
-  @Module({ imports: [SharedModule, HrmModule] })
+  // Global like the prod CryptoModule — the suite can't reach
+  // catalog/'s CryptoModule (the element matrix); the in-memory key
+  // store over the real env KEK satisfies SharedModule's DEK
+  // consumers (the scope-groups shim, same shape).
+  @Global()
+  @Module({
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: (): TenantDekService =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({ imports: [SharedModule, HrmModule, SpecCryptoModule] })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
     logger: false,
@@ -321,6 +346,7 @@ beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
+  process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await bootContext();
   context = app.get(TenantContext);
   rowset = app.get(RowsetService);

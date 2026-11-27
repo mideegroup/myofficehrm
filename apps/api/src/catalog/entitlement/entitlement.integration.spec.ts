@@ -3,7 +3,7 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 
 import type { INestApplicationContext } from "@nestjs/common";
-import { Module } from "@nestjs/common";
+import { Global, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -15,6 +15,12 @@ import {
   updateEntitlement,
 } from "@myofficehrm/db-catalog";
 
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "../../shared/crypto/env-kms.provider.js";
+import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { EntitlementCheckService } from "../../shared/entitlement/entitlement-check.service.js";
 import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
 import { baselineSnapshot } from "../../shared/entitlement/snapshot.js";
@@ -34,6 +40,26 @@ import { EntitlementService } from "./entitlement.service.js";
  */
 const DB =
   !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+
+// Global like the prod CryptoModule — the suite can't reach
+// catalog/'s CryptoModule (the element matrix); the in-memory key
+// store over the real env KEK satisfies SharedModule's DEK
+// consumers (the scope-groups shim, same shape).
+@Global()
+@Module({
+  providers: [
+    {
+      provide: TenantDekService,
+      useFactory: (): TenantDekService =>
+        new TenantDekService(
+          new InMemoryTenantKeyStore(),
+          new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+        ),
+    },
+  ],
+  exports: [TenantDekService],
+})
+class SpecCryptoModule {}
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -48,10 +74,11 @@ const tenantIds: string[] = [];
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
+  process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
 
   const { SharedModule } = await import("../../shared/shared.module.js");
   @Module({
-    imports: [SharedModule],
+    imports: [SharedModule, SpecCryptoModule],
     providers: [
       platformExecutorProvider,
       PlatformAuditWriter,
@@ -188,7 +215,7 @@ describe("zero-catalog-read proof — the check path (spec 14 §4)", () => {
       // platformExecutorProvider exists here, so any code path reaching
       // for catalog would fail DI resolution outright.
       const { SharedModule } = await import("../../shared/shared.module.js");
-      @Module({ imports: [SharedModule] })
+      @Module({ imports: [SharedModule, SpecCryptoModule] })
       class BusinessOnlyModule {}
       const isolated = await NestFactory.createApplicationContext(
         BusinessOnlyModule,

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 
 import type { INestApplicationContext } from "@nestjs/common";
-import { HttpException, Module } from "@nestjs/common";
+import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -22,6 +22,12 @@ import type {
   ScopedGrant,
 } from "../../shared/auth/principal.js";
 import { normalizeEmail } from "../../shared/auth/password-policy.js";
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "../../shared/crypto/env-kms.provider.js";
+import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { contentDisposition } from "../../shared/documents/filename.js";
 import {
   DocumentRepository,
@@ -202,8 +208,27 @@ async function bootContext(): Promise<INestApplicationContext> {
     import("../../shared/shared.module.js"),
     import("../hrm.module.js"),
   ]);
+  // Global like the prod CryptoModule — the suite can't reach
+  // catalog/'s CryptoModule (the element matrix); the in-memory key
+  // store over the real env KEK satisfies SharedModule's DEK
+  // consumers (the scope-groups shim, same shape).
+  @Global()
   @Module({
-    imports: [SharedModule, HrmModule],
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: (): TenantDekService =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({
+    imports: [SharedModule, HrmModule, SpecCryptoModule],
   })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
@@ -443,6 +468,7 @@ beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
+  process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   storageRoot = mkdtempSync(join(tmpdir(), "p2t7-files-"));
   process.env.FILE_STORAGE_ROOT = storageRoot;
   process.env.FILE_MAX_BYTES = "1024";

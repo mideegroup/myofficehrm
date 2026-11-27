@@ -227,6 +227,7 @@ export class EmployeeController {
       await this.service.listLifecycleEvents(
         parseBody(uuidParam, id),
         principal,
+        meta(request),
       ),
     );
   }

@@ -1012,6 +1012,7 @@ describe("§2.3 — invariants", () => {
           META,
         ),
       );
+      if (!("value" in updated.item)) throw new Error("expected full DTO");
       expect(updated.item.value).toBe("NID-1-RENEWED");
       const raw = await run(tenantA, () =>
         sensitiveRepo.withTx(async (tx) =>
@@ -1222,13 +1223,16 @@ describe("§3.2 — promotion writes comp in the same tx", () => {
       );
 
       // A promotion whose comp collides with a CLOSED window fails
-      // the whole event in-tx — no comp row, no event row.
+      // the whole event in-tx — no comp row, no event row. The window
+      // sits INSIDE the employment period (start 2024-01-15) so the
+      // 409 — not the 422 employment-range check — is what fires.
+      const { item: collider } = await hire(tenantA);
       await run(tenantA, () =>
         sensitive.createCompensation(
-          employee.id,
+          collider.id,
           {
-            effectiveFrom: "2020-01-01",
-            effectiveTo: "2020-12-31",
+            effectiveFrom: "2024-02-01",
+            effectiveTo: "2024-06-30",
             amountMinor: "7000000",
             currencyCode: "LKR",
             payFrequency: "monthly",
@@ -1240,22 +1244,22 @@ describe("§3.2 — promotion writes comp in the same tx", () => {
       );
       const eventsBefore = (
         await run(tenantA, () =>
-          employees.listLifecycleEvents(employee.id, admin),
+          employees.listLifecycleEvents(collider.id, admin, META),
         )
       ).items.length;
       await expectHttpError(
         run(tenantA, () =>
           employees.recordEvent(
-            employee.id,
+            collider.id,
             {
               type: "promotion",
-              effectiveDate: "2020-06-01",
+              effectiveDate: "2024-03-01",
               jobTitle: "Retro Title",
               compensation: {
                 amountMinor: "1",
                 currencyCode: "LKR",
                 payFrequency: "monthly",
-                effectiveTo: "2020-06-30",
+                effectiveTo: "2024-03-15",
               },
             },
             admin,
@@ -1267,7 +1271,7 @@ describe("§3.2 — promotion writes comp in the same tx", () => {
       );
       const eventsAfter = (
         await run(tenantA, () =>
-          employees.listLifecycleEvents(employee.id, admin),
+          employees.listLifecycleEvents(collider.id, admin, META),
         )
       ).items;
       expect(eventsAfter).toHaveLength(eventsBefore);
@@ -1355,7 +1359,7 @@ describe("§3.2 — promotion writes comp in the same tx", () => {
       // The stored payload still carries the comp block for comp
       // readers; readers without `compensation:read` get it stripped.
       const listed = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id, admin),
+        employees.listLifecycleEvents(employee.id, admin, META),
       );
       const stored = listed.items.find(
         (e) =>
@@ -1368,7 +1372,7 @@ describe("§3.2 — promotion writes comp in the same tx", () => {
         grants: [grant(["employee:read"])],
       });
       const listedManager = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id, noComp),
+        employees.listLifecycleEvents(employee.id, noComp, META),
       );
       const stripped = listedManager.items.find((e) => e.id === stored!.id)!;
       const strippedPayload = stripped.payload as Record<string, unknown>;
@@ -1380,6 +1384,76 @@ describe("§3.2 — promotion writes comp in the same tx", () => {
       expect(
         (strippedPayload["changes"] as Record<string, unknown>)["jobTitle"],
       ).toBeDefined();
+    },
+  );
+
+  envIt(
+    "purged employee: a pending comp promotion can't apply — the sweep fails closed, the event stays pending, no comp row mints",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { item: employee, employment } = await hire(tenantA);
+      const admin = actor(tenantA);
+      const compId = randomUUID();
+      await run(tenantA, () =>
+        repo.withTx(async (tx) =>
+          repo.insertLifecycleEvent(tx, {
+            employeeId: employee.id,
+            type: "promotion",
+            effectiveDate: "2024-06-01",
+            payload: {
+              employmentId: employment.id,
+              changes: {
+                jobTitle: { from: null, to: "Ghost Lead" },
+                compensation: {
+                  to: {
+                    id: compId,
+                    amountMinor: "1",
+                    currencyCode: "LKR",
+                    payFrequency: "monthly",
+                    effectiveFrom: "2024-06-01",
+                    effectiveTo: null,
+                  },
+                },
+              },
+              compensationRecordId: compId,
+            },
+            reason: null,
+            actorId: admin.userId,
+            appliedAt: null,
+          }),
+        ),
+      );
+
+      // The purge freezes the row — the pending event survives (purge
+      // never deletes lifecycle_events / compensation_records) but the
+      // sweep's purgedAt guard must refuse to apply it.
+      await run(tenantA, () =>
+        employees.purge(employee.id, "spec purge", admin, META),
+      );
+      const applied = await run(tenantA, () =>
+        employees.applyPendingLifecycleEvents(META),
+      );
+      expect(applied.failed).toBe(1);
+
+      // No comp row — the throw rolled the tx back.
+      await expectHttpError(
+        run(tenantA, () =>
+          sensitive.getCompensation(employee.id, compId, admin, META),
+        ),
+        404,
+      );
+
+      // The event stays pending — the sysadmin unpurge path lets it
+      // land (recorded sweep semantics).
+      const listed = await run(tenantA, () =>
+        employees.listLifecycleEvents(employee.id, admin, META),
+      );
+      const ev = listed.items.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["compensationRecordId"] ===
+          compId,
+      )!;
+      expect(ev.appliedAt).toBeNull();
     },
   );
 });

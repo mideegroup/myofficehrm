@@ -167,6 +167,22 @@ function toCompensationDto(
   };
 }
 
+/** The §8.2 omit shape for a `identity:write`-only caller — the
+ *  row's identity (country/type) + bookkeeping, NEVER the §9 value
+ *  (there is no display-safe projection for it, unlike last4). */
+function toOmittedTaxDto(
+  row: TaxIdentifierRow,
+): Omit<TaxIdentifierDto, "value"> {
+  return {
+    id: row.id,
+    employeeId: row.employeeId,
+    country: row.country,
+    type: row.type,
+    expiryDate: row.expiryDate,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
 function toMaskedBankDto(row: BankAccountRow): BankAccountDto {
   return {
     id: row.id,
@@ -679,7 +695,15 @@ export class SensitiveService {
           },
         ),
       );
-      return { item: await this.toBankAccountDto(row) };
+      // §8.2's omit rule applies to WRITE responses (the upsertAddress
+      // precedent): a `financial:write`-only caller must not learn the
+      // STORED credentials through the update echo — the masked
+      // projection is display-class data, never a decrypt.
+      return {
+        item: scopeGroupRead(scope, "financial", employeeId)
+          ? await this.toBankAccountDto(row)
+          : toMaskedBankDto(row),
+      };
     });
   }
 
@@ -844,7 +868,10 @@ export class SensitiveService {
       try {
         row = await this.repo.insertTaxIdentifier(tx, {
           employeeId,
-          country: body.country,
+          // The (country,type) unique key is case-sensitive at the
+          // DB — normalize in the SERVICE too so a caller bypassing
+          // the DTO's transform can't split the key ("lk" vs "LK").
+          country: body.country.toUpperCase(),
           type: body.type,
           value: body.value,
           expiryDate: body.expiryDate ?? null,
@@ -889,6 +916,16 @@ export class SensitiveService {
       if (existing === undefined || existing.employeeId !== employeeId) {
         throw sensitiveNotFound("TaxIdentifier");
       }
+      const readProjection = (row: TaxIdentifierRow) =>
+        scopeGroupRead(scope, "identity", employeeId)
+          ? this.toTaxIdentifierDto(row)
+          : Promise.resolve(toOmittedTaxDto(row));
+      // A no-op PATCH: authorized + resolved, then the current shape —
+      // an all-undefined SET is a Drizzle 500 and there is nothing to
+      // audit (nothing changed). Explicit `expiryDate: null` IS a write.
+      if (patch.value === undefined && patch.expiryDate === undefined) {
+        return { item: await readProjection(existing) };
+      }
       const row = await this.repo.updateTaxIdentifier(tx, identifierId, {
         value: patch.value,
         expiryDate: patch.expiryDate,
@@ -909,7 +946,10 @@ export class SensitiveService {
           },
         ),
       );
-      return { item: await this.toTaxIdentifierDto(row) };
+      // §8.2's omit rule applies to WRITE responses too (the
+      // upsertAddress precedent): an `identity:write`-only caller must
+      // not learn the stored `value` through the update echo.
+      return { item: await readProjection(row) };
     });
   }
 
