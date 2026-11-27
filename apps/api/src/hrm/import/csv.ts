@@ -76,6 +76,7 @@ export function parseCsv(bytes: Buffer, opts?: { maxRows?: number }): CsvFile {
   let fieldStart = true; // first char of a cell — quote opens only there
   let parseError: string | undefined;
   let overRowCap = false;
+  let dataRecords = 0;
   const pushRecord = (): void => {
     cells.push(field);
     records.push({ line: recordLine, cells });
@@ -85,8 +86,13 @@ export function parseCsv(bytes: Buffer, opts?: { maxRows?: number }): CsvFile {
     recordLine += 1;
     // §7.4's row cap aborts the scan itself — an over-cap file must
     // not allocate its full record set in the api process before the
-    // validate gate checks the count.
-    if (maxRows !== undefined && records.length > maxRows + 1) {
+    // validate gate checks the count. Blank single-cell records (the
+    // same predicate recordsTrimmed drops below) don't count: 5,000
+    // data rows + trailing newlines stays under cap.
+    const rec = records[records.length - 1]!;
+    const blank = rec.cells.length === 1 && rec.cells[0]!.trim() === "";
+    if (!blank) dataRecords += 1;
+    if (maxRows !== undefined && dataRecords > maxRows + 1) {
       overRowCap = true;
     }
   };

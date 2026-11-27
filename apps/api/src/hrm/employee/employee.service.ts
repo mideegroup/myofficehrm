@@ -3295,7 +3295,11 @@ export class EmployeeService {
       };
       if (patch.address !== undefined) {
         // Merge — absent cells keep the existing 'home' row's values
-        // (empty cell never clears); only a real diff writes.
+        // (empty cell never clears). The write + the reported outcome
+        // are UNCONDITIONAL on a supplied patch: an actor holding
+        // identity:write without identity read could otherwise probe
+        // stored values through updated-vs-skipped — the summary's
+        // verdict must never depend on what the row currently stores.
         const home = (
           await this.repo.listAddressesByEmployee(tx, employeeId)
         ).find((a) => a.type === "home");
@@ -3307,31 +3311,21 @@ export class EmployeeService {
           postalCode: patch.address.postalCode ?? home?.postalCode ?? null,
           country: patch.address.country ?? home?.country ?? null,
         };
-        const differs =
-          home === undefined ||
-          merged.line1 !== home.line1 ||
-          merged.line2 !== home.line2 ||
-          merged.city !== home.city ||
-          merged.state !== home.state ||
-          merged.postalCode !== home.postalCode ||
-          merged.country !== home.country;
-        if (differs) {
-          await this.repo.upsertAddress(tx, employeeId, "home", merged);
-          changed["address"] = {
-            from:
-              home === undefined
-                ? undefined
-                : {
-                    line1: home.line1,
-                    line2: home.line2,
-                    city: home.city,
-                    state: home.state,
-                    postalCode: home.postalCode,
-                    country: home.country,
-                  },
-            to: merged,
-          };
-        }
+        await this.repo.upsertAddress(tx, employeeId, "home", merged);
+        changed["address"] = {
+          from:
+            home === undefined
+              ? undefined
+              : {
+                  line1: home.line1,
+                  line2: home.line2,
+                  city: home.city,
+                  state: home.state,
+                  postalCode: home.postalCode,
+                  country: home.country,
+                },
+          to: merged,
+        };
       }
       const changedFields = Object.keys(changed);
       if (changedFields.length === 0) return { changed: false };

@@ -855,11 +855,17 @@ export class ImportService {
       const workEmail = emails.get("workEmail") ?? cell("workEmail");
       let byNumber: string | undefined;
       let byEmail: string | undefined;
+      // The employment the number anchor resolved to — the update
+      // branch compares a supplied startDate against THIS period
+      // (any status — a future hire's date must compare or reject,
+      // never silently drop).
+      let numberEmployment: { startDate: string } | undefined;
       if (empNum !== undefined) {
         const emp = await this.employeeRepo.findEmploymentByEmployeeNumber(
           tx,
           empNum,
         );
+        numberEmployment = emp === undefined ? undefined : emp;
         if (emp !== undefined) {
           const holder = await this.employeeRepo.findEmployeeById(
             tx,
@@ -1022,6 +1028,11 @@ export class ImportService {
       // ── manager — employeeNumber or workEmail of a LIVE employee ──
       let managerId: string | undefined;
       {
+        // `managerResolved` marks "the error was already reported" —
+        // a local flag, NOT `plan.errors.length`, so a missing manager
+        // still reports alongside an unrelated earlier error (the
+        // preview must surface every row problem in one pass).
+        let managerResolved = false;
         const v = cell("manager");
         if (v !== undefined) {
           let holder: string | undefined;
@@ -1044,18 +1055,20 @@ export class ImportService {
                 "'manager' matches more than one live employee — use the manager's employeeNumber",
                 "manager",
               );
-              managerId = undefined;
+              managerResolved = true; // reported — don't double-error
             } else if (es[0] !== undefined) {
               holder = es[0].id;
             }
           }
-          if (holder === undefined && plan.errors.length === 0) {
-            err(
-              "unresolvable-ref",
-              "'manager' resolves to no live employee (the column " +
-                "names an existing row — an in-file manager must already exist)",
-              "manager",
-            );
+          if (holder === undefined) {
+            if (!managerResolved) {
+              err(
+                "unresolvable-ref",
+                "'manager' resolves to no live employee (the column " +
+                  "names an existing row — an in-file manager must already exist)",
+                "manager",
+              );
+            }
           } else {
             managerId = holder;
           }
@@ -1098,14 +1111,34 @@ export class ImportService {
         // the recorded value is a no-op; a differing cell is a row
         // error (never silent).
         if (dates.get("startDate") !== undefined) {
-          const employment = await this.employeeRepo.findActiveEmployment(
-            tx,
-            matched,
-          );
-          if (
-            employment !== undefined &&
-            dates.get("startDate") !== employment.startDate
-          ) {
+          // Compare against the period the row anchors: a number-
+          // anchored row names its employment directly (any status —
+          // findActiveEmployment alone would drop a FUTURE hire's
+          // period and silently swallow the date); an email-anchored
+          // row resolves the applicable period (active, else the
+          // latest — a future hire has exactly one).
+          const period =
+            byNumber !== undefined
+              ? numberEmployment
+              : (
+                  await this.employeeRepo.listEmploymentsByEmployee(tx, matched)
+                ).reduce<{ startDate: string } | undefined>(
+                  (best, e) =>
+                    e.status === "active"
+                      ? e
+                      : best === undefined || e.startDate > best.startDate
+                        ? e
+                        : best,
+                  undefined,
+                );
+          if (period === undefined) {
+            err(
+              "unsupported-on-update",
+              "'startDate' can't be validated — the employee has no " +
+                "employment period to compare against",
+              "startDate",
+            );
+          } else if (dates.get("startDate") !== period.startDate) {
             err(
               "unsupported-on-update",
               "'startDate' differs from the recorded hire date — " +

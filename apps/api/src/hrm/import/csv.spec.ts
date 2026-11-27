@@ -64,6 +64,20 @@ describe("parseCsv — RFC-4180 scanning (§7.1)", () => {
     expect(csv.rows[0]?.arityError).toBe(true);
     expect(csv.rows[1]?.arityError).toBe(false);
   });
+
+  it("the §7.4 row cap ignores blank records — 5,000 data rows + blank lines pass", () => {
+    const csv =
+      "employeeNumber,firstName\n" + "EMP-1,A\n".repeat(5000) + "\n\n\n";
+    const parsed = parseCsv(Buffer.from(csv), { maxRows: 5000 });
+    expect(parsed.fileErrors).toEqual([]);
+    expect(parsed.rows).toHaveLength(5000);
+  });
+
+  it("the §7.4 row cap rejects 5,001 actual data rows", () => {
+    const csv = "employeeNumber,firstName\n" + "EMP-1,A\n".repeat(5001);
+    const parsed = parseCsv(Buffer.from(csv), { maxRows: 5000 });
+    expect(parsed.fileErrors[0]?.code).toBe("too-many-rows");
+  });
 });
 
 describe("§7.2 header normalization + registry", () => {

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.7
+version: 0.8
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
@@ -14,7 +14,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14
             security, §8 privacy), 08 (§4 security tests, §7 DoD), 09 (§4
             phase scope), 13 (§1 ESS surface, §5 conventions), 14 (§4
             metering, §5 portability), adr/0007 (conditions 10–12)
-last-updated: 2026-11-26
+last-updated: 2026-11-27
 -->
 
 Phase-2 build spec per `09` §4. Entity shapes live in `03` §§4–5 — they are
@@ -636,7 +636,11 @@ named deliverable.
 - **Required:** `firstName`, `lastName`; plus at least one identity
   anchor column — `employeeNumber` or `workEmail`. `startDate` +
   `legalEntity` are required for insert rows (a new Employment needs
-  them); they MAY be absent on pure-update rows.
+  them); they MAY be absent on pure-update rows. Insert rows ALSO
+  require `employeeNumber` — `workEmail` is a match anchor, never an
+  allocation rule, and `employments.employee_number` is NOT NULL, so a
+  new hire's number always comes from the file (`required-empty` at
+  `validating`, never an execute-time surprise).
 - **Duplicate detection:** match `employeeNumber` (normalized, §2.1)
   first, then normalized `workEmail`. If both anchors appear, they MUST
   resolve to the same employee or the row errors `conflicting-keys`.
