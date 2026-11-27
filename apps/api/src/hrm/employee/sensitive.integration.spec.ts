@@ -1426,32 +1426,46 @@ describe("§3.2 — promotion writes comp in the same tx", () => {
 
       // The purge freezes the row — the pending event survives (purge
       // never deletes lifecycle_events / compensation_records) but the
-      // sweep's purgedAt guard must refuse to apply it.
+      // sweep's purgedAt guard must refuse to apply it. Purge needs
+      // employee:archive + employee:purge on an ARCHIVED row.
+      const purger = actor(tenantA, {
+        permissions: ["employee:read", "employee:archive", "employee:purge"],
+      });
+      await run(tenantA, () => employees.archive(employee.id, purger, META));
       await run(tenantA, () =>
-        employees.purge(employee.id, "spec purge", admin, META),
+        employees.purge(employee.id, "spec purge", purger, META),
       );
       const applied = await run(tenantA, () =>
         employees.applyPendingLifecycleEvents(META),
       );
-      expect(applied.failed).toBe(1);
+      // Frozen, not failed — a purged row's due event is SKIPPED (the
+      // consumer's `failed > 0` retry gate must not trip on it).
+      expect(applied.applied).toBe(0);
+      expect(applied.failed).toBe(0);
 
-      // No comp row — the throw rolled the tx back.
-      await expectHttpError(
-        run(tenantA, () =>
-          sensitive.getCompensation(employee.id, compId, admin, META),
+      // No comp row — proven at the row level (the service's row
+      // gates 404 a purged employee outright, so the absence proof
+      // belongs here).
+      const row = await run(tenantA, () =>
+        sensitiveRepo.withTx((tx) =>
+          sensitiveRepo.findCompensationById(tx, compId),
         ),
-        404,
       );
+      expect(row).toBeUndefined();
 
       // The event stays pending — the sysadmin unpurge path lets it
-      // land (recorded sweep semantics).
-      const listed = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id, admin, META),
+      // land (recorded sweep semantics); row-level read again because
+      // the service view gates purged rows out.
+      const rows = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          repo.listLifecycleEventsByEmployee(tx, employee.id),
+        ),
       );
-      const ev = listed.items.find(
+      const ev = rows.find(
         (e) =>
-          (e.payload as Record<string, unknown>)["compensationRecordId"] ===
-          compId,
+          ((e.payload ?? {}) as Record<string, unknown>)[
+            "compensationRecordId"
+          ] === compId,
       )!;
       expect(ev.appliedAt).toBeNull();
     },

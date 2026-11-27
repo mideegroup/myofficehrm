@@ -3026,6 +3026,7 @@ export class EmployeeService {
     let applied = 0;
     for (const event of due) {
       try {
+        let frozen = false;
         await this.repo.withTx(async (tx) => {
           const employee = await this.repo.findEmployeeById(
             tx,
@@ -3038,13 +3039,13 @@ export class EmployeeService {
           // landing between record and due-date must not let the
           // pending event still mutate (a scheduled raise can't close
           // a comp window on a frozen record). The event stays pending
-          // — not applied — so the sysadmin unpurge path lets it land.
+          // — SKIPPED, not failed: a frozen row is deferred intent,
+          // and counting it failed wedges the consumer's retry loop on
+          // an event that can never succeed (the sysadmin unpurge path
+          // lets it land on a later sweep).
           if (employee.purgedAt !== null) {
-            throw employeeInvalidTransition(
-              "Employee",
-              "apply pending lifecycle event",
-              "purged",
-            );
+            frozen = true;
+            return;
           }
           const actor = this.jobActor(event.actorId);
           const input = this.eventToInput(event);
@@ -3073,6 +3074,7 @@ export class EmployeeService {
             ),
           );
         });
+        if (frozen) continue;
         applied += 1;
       } catch (err) {
         errors.push({

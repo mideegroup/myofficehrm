@@ -662,6 +662,39 @@ export class SensitiveService {
       if (existing === undefined || existing.employeeId !== employeeId) {
         throw sensitiveNotFound("BankAccount");
       }
+      // A no-op PATCH: authorized + resolved, then the current
+      // (scope-shaped) projection — an all-undefined SET is a Drizzle
+      // 500 and there is nothing to audit as a write; a non-owner
+      // read-scoped caller still gets the disclosure audited (the
+      // `getBankAccount` action — auditRead self-gates on the owner).
+      if (
+        patch.accountHolder === undefined &&
+        patch.accountNumber === undefined &&
+        patch.routingCode === undefined &&
+        patch.bankName === undefined &&
+        patch.currencyCode === undefined &&
+        patch.isPrimary === undefined
+      ) {
+        const readable = scopeGroupRead(scope, "financial", employeeId);
+        if (readable) {
+          await this.auditRead(
+            tx,
+            scope,
+            employeeId,
+            "employee.bankAccount.read",
+            "bankAccount",
+            existing.id,
+            actor,
+            meta,
+            [existing.id],
+          );
+        }
+        return {
+          item: readable
+            ? await this.toBankAccountDto(existing)
+            : toMaskedBankDto(existing),
+        };
+      }
       if (patch.isPrimary === true && !existing.isPrimary) {
         await this.repo.demotePrimaryBankAccounts(tx, employeeId);
       }
@@ -922,8 +955,25 @@ export class SensitiveService {
           : Promise.resolve(toOmittedTaxDto(row));
       // A no-op PATCH: authorized + resolved, then the current shape —
       // an all-undefined SET is a Drizzle 500 and there is nothing to
-      // audit (nothing changed). Explicit `expiryDate: null` IS a write.
+      // audit AS A WRITE (nothing changed). Explicit `expiryDate:
+      // null` IS a write. But a no-op still DISCLOSES the stored row
+      // to a read-scoped non-owner — audit the read like
+      // `getTaxIdentifier` does (auditRead self-gates on the owner;
+      // the omitted projection carries nothing to disclose).
       if (patch.value === undefined && patch.expiryDate === undefined) {
+        if (scopeGroupRead(scope, "identity", employeeId)) {
+          await this.auditRead(
+            tx,
+            scope,
+            employeeId,
+            "employee.taxIdentifier.read",
+            "taxIdentifier",
+            existing.id,
+            actor,
+            meta,
+            [existing.id],
+          );
+        }
         return { item: await readProjection(existing) };
       }
       const row = await this.repo.updateTaxIdentifier(tx, identifierId, {
