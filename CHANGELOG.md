@@ -261,6 +261,9 @@ versioning follows SemVer once tagged releases begin.
   `changedFields`, `null` in `newValues`, and the dropped
   target in `previousValues`; a never-merged restore
   writes no phantom field. Both catalogs covered.
+  Devin-Review pass 7 (2026-11-27): the phantom-direction
+  assertion now covers the qualification-type twin too —
+  a never-merged type's restore writes no `mergedTypeId`.
 
 - **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
   — the file-security card: upload → AV-scan → signed-serve with

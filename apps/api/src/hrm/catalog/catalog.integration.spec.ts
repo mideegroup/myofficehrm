@@ -983,6 +983,38 @@ describe("§6 catalog — merge, promote/demote, §10 lifecycle", () => {
       expect(
         (plainRestore!.newValues as Record<string, unknown>).mergedSkillId,
       ).toBeUndefined();
+
+      // Same phantom check for the qualification-type twin — a
+      // never-merged type's restore must not log mergedTypeId either.
+      const qplain = await run(tenantA, () =>
+        catalogRepo.withTx((tx) =>
+          catalogRepo.insertQualificationType(tx, {
+            name: "Audit Type Plain",
+            createdBy: a.userId,
+          }),
+        ),
+      );
+      await run(tenantA, () =>
+        catalog.archive("qualification-types", qplain.id, a, META),
+      );
+      await run(tenantA, () =>
+        catalog.restore("qualification-types", qplain.id, a, META),
+      );
+      const logs4 = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      );
+      const qPlainRestore = logs4.findLast(
+        (l) =>
+          l.action === "qualification-type.restored" &&
+          l.entityId === qplain.id,
+      );
+      expect(qPlainRestore).toBeDefined();
+      expect(qPlainRestore!.changedFields as string[]).not.toContain(
+        "mergedTypeId",
+      );
+      expect(
+        (qPlainRestore!.newValues as Record<string, unknown>).mergedTypeId,
+      ).toBeUndefined();
     },
   );
 
