@@ -255,70 +255,85 @@ function driftTable(
   }
 }
 
+/**
+ * The pure half of the audit — posture snapshot × coverage baseline →
+ * DriftItem[]. Exported for the P2-T9 consistency-check consumer: the
+ * api's scheduled job inspects under app_runtime (world-readable
+ * catalogs) and runs this same diff, so the job's finding surface is
+ * identical to the CLI's (`last_error` carries the report).
+ */
+export function diffPosture(
+  posture: Posture,
+  cfg: CoverageConfig,
+): DriftItem[] {
+  const drifts: DriftItem[] = [];
+  const ctx = {
+    catalogTables: cfg.catalogTables,
+    exempt: new Set(cfg.businessRlsExemptions.map((e) => e.table)),
+    grantExceptions: cfg.grantExceptions,
+  };
+  for (const t of posture.tables) {
+    driftTable(t, ctx, drifts, posture);
+  }
+  // The reverse direction too — live→baseline alone cannot see a
+  // DROPPED table: it produces zero live rows to diff. Catalog
+  // expectation = the baseline's catalogTables enumeration (it
+  // exists precisely to name every platform table). Business has no
+  // baseline enumeration by design — a NEW business table is
+  // legitimate until it lacks posture — so the expected set there
+  // derives from src/schema.ts, the app's own table list (the
+  // enumeration source P1-T11 formalizes if a fuller baseline is
+  // wanted). A dropped table is the most damaging drift class.
+  const live = new Set(posture.tables.map((t) => `${t.schema}.${t.table}`));
+  for (const name of cfg.catalogTables) {
+    if (!live.has(`catalog.${name}`)) {
+      drifts.push({
+        kind: "table-missing",
+        object: `catalog.${name}`,
+        detail:
+          "enumerated in policy-coverage.json but absent from live " +
+          "posture — dropped outside a migration",
+      });
+    }
+  }
+  for (const name of expectedBusinessTables()) {
+    if (!live.has(`business.${name}`)) {
+      drifts.push({
+        kind: "table-missing",
+        object: `business.${name}`,
+        detail:
+          "in src/schema.ts (the app table set) but absent from live " +
+          "posture — dropped outside a migration",
+      });
+    }
+  }
+  for (const role of [MIGRATION_ROLE, RUNTIME_ROLE]) {
+    const r = posture.roles.find((x) => x.name === role);
+    if (r === undefined) {
+      drifts.push({
+        kind: "role-missing",
+        object: `role:${role}`,
+        detail: "role absent — bootstrap posture broken",
+      });
+    } else if (r.super || r.bypassRls) {
+      drifts.push({
+        kind: "role-attrs",
+        object: `role:${role}`,
+        detail:
+          `rolsuper=${r.super} rolbypassrls=${r.bypassRls} — both app roles ` +
+          `must be NOSUPERUSER NOBYPASSRLS (adr/0007 cond 2)`,
+      });
+    }
+  }
+  return drifts;
+}
+
 export async function drift(): Promise<DriftReport> {
   const cfg = loadCoverageConfig();
   const client = await connect(config.migrationUrl);
   try {
     const posture = await inspectPosture(client);
-    const drifts: DriftItem[] = [];
-    const ctx = {
-      catalogTables: cfg.catalogTables,
-      exempt: new Set(cfg.businessRlsExemptions.map((e) => e.table)),
-      grantExceptions: cfg.grantExceptions,
-    };
-    for (const t of posture.tables) {
-      driftTable(t, ctx, drifts, posture);
-    }
-    // The reverse direction too — live→baseline alone cannot see a
-    // DROPPED table: it produces zero live rows to diff. Catalog
-    // expectation = the baseline's catalogTables enumeration (it
-    // exists precisely to name every platform table). Business has no
-    // baseline enumeration by design — a NEW business table is
-    // legitimate until it lacks posture — so the expected set there
-    // derives from src/schema.ts, the app's own table list (the
-    // enumeration source P1-T11 formalizes if a fuller baseline is
-    // wanted). A dropped table is the most damaging drift class.
-    const live = new Set(posture.tables.map((t) => `${t.schema}.${t.table}`));
-    for (const name of cfg.catalogTables) {
-      if (!live.has(`catalog.${name}`)) {
-        drifts.push({
-          kind: "table-missing",
-          object: `catalog.${name}`,
-          detail:
-            "enumerated in policy-coverage.json but absent from live " +
-            "posture — dropped outside a migration",
-        });
-      }
-    }
-    for (const name of expectedBusinessTables()) {
-      if (!live.has(`business.${name}`)) {
-        drifts.push({
-          kind: "table-missing",
-          object: `business.${name}`,
-          detail:
-            "in src/schema.ts (the app table set) but absent from live " +
-            "posture — dropped outside a migration",
-        });
-      }
-    }
-    for (const role of [MIGRATION_ROLE, RUNTIME_ROLE]) {
-      const r = posture.roles.find((x) => x.name === role);
-      if (r === undefined) {
-        drifts.push({
-          kind: "role-missing",
-          object: `role:${role}`,
-          detail: "role absent — bootstrap posture broken",
-        });
-      } else if (r.super || r.bypassRls) {
-        drifts.push({
-          kind: "role-attrs",
-          object: `role:${role}`,
-          detail:
-            `rolsuper=${r.super} rolbypassrls=${r.bypassRls} — both app roles ` +
-            `must be NOSUPERUSER NOBYPASSRLS (adr/0007 cond 2)`,
-        });
-      }
-    }
+    const drifts = diffPosture(posture, cfg);
     return {
       ok: drifts.length === 0,
       checkedAt: new Date().toISOString(),

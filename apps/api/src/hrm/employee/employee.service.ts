@@ -2,8 +2,11 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import type { AuditEntryInput } from "../../shared/audit/audit-writer.js";
 import { AuditWriter } from "../../shared/audit/audit-writer.js";
+import { AuthRepository } from "../../shared/auth/auth.repository.js";
+import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
 import { permissionDenied } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 import {
   ScopeResolver,
   scopeCovers,
@@ -17,6 +20,7 @@ import {
 import type { BusinessTx } from "../../shared/db/tenant-executor.js";
 import {
   EmployeeRepository,
+  type AddressBody,
   type AddressType,
   type EmployeeRow,
   type EmployeeStatus,
@@ -38,6 +42,7 @@ import {
 import {
   isUniqueViolation,
   OrgRepository,
+  SEED_PLACEHOLDER_PASSWORD_HASH,
   SEED_SYSADMIN_ROLE_KEY,
 } from "../../shared/org/org.repository.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
@@ -348,6 +353,8 @@ export class EmployeeService {
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(TenantContext) private readonly context: TenantContext,
+    @Inject(AuthRepository) private readonly authRepo: AuthRepository,
+    @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
   ) {}
 
   private tenantId(): string {
@@ -1095,15 +1102,22 @@ export class EmployeeService {
   // ── Hire (§3.2 — creates Employee + Employment + event + outbox +
   //     audit in ONE tx) ─────────────────────────────────────────────
 
-  async hire(input: HireBody, actor: AuthPrincipal, meta: EmployeeRequestMeta) {
+  async hire(
+    input: HireBody,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+    opts: { sendInvite?: boolean; homeAddress?: AddressBody } = {},
+  ) {
     const tenantId = this.tenantId();
     // The `identity` group gates person-PII AND the account link — a
     // caller without `identity:write` must not bind a login account to
-    // the employee they're creating.
+    // the employee they're creating. The import's sendInvite carries
+    // the same requirement: it mints a user + binds user_id.
     if (
       input.personalEmail !== undefined ||
       input.dateOfBirth !== undefined ||
-      (input.userId !== undefined && input.userId !== null)
+      (input.userId !== undefined && input.userId !== null) ||
+      opts.sendInvite === true
     ) {
       this.assertIdentityWrite(actor);
     }
@@ -1224,6 +1238,26 @@ export class EmployeeService {
         holidayCalendarId: input.holidayCalendarId ?? null,
         createdBy: actor.userId,
       });
+      // §7.4 sendInvite (P2-T9) — the invite's three writes (User +
+      // UserToken + employee.user_id) land INSIDE the row's tx: an
+      // imported hire is one atomic unit, so a token that can't mint
+      // rolls the hire back with the row's error. Only the live path —
+      // a confirmed-historical hire gets no account.
+      if (opts.sendInvite === true) {
+        await this.issueImportInvite(tx, employee.id, input, actor, meta);
+      }
+      // §7.2's address.* columns land as the 'home' row INSIDE the
+      // hire's tx — the imported row is one atomic unit.
+      if (opts.homeAddress !== undefined) {
+        await this.repo.upsertAddress(tx, employee.id, "home", {
+          line1: opts.homeAddress.line1,
+          line2: opts.homeAddress.line2 ?? null,
+          city: opts.homeAddress.city ?? null,
+          state: opts.homeAddress.state ?? null,
+          postalCode: opts.homeAddress.postalCode ?? null,
+          country: opts.homeAddress.country ?? null,
+        });
+      }
       const employment = await this.repo.insertEmployment(tx, {
         employeeId: employee.id,
         legalEntityId: input.legalEntityId,
@@ -1436,6 +1470,21 @@ export class EmployeeService {
       const scope = await this.scope.resolve(tx, actor);
       if (!scopeCovers(scope, employeeId, "employee:write")) {
         throw employeeNotFound("Employee");
+      }
+      if (input.correctsEventId !== undefined) {
+        // The corrected event must belong to THIS employee — a scoped
+        // editor could otherwise suppress a pending event outside
+        // their scope by referencing its id (listDueLifecycleEvents
+        // honors correctsEventId across the whole tenant).
+        const events = await this.repo.listLifecycleEventsByEmployee(
+          tx,
+          employeeId,
+        );
+        if (!events.some((e) => e.id === input.correctsEventId)) {
+          throw employeeInvalidEvent(
+            "correctsEventId must reference a lifecycle event on the same employee",
+          );
+        }
       }
       if (employee.purgedAt !== null) {
         throw employeeInvalidTransition(
@@ -2730,4 +2779,634 @@ export class EmployeeService {
     await this.outbox.drainPending(this.tenantId()).catch(() => {});
     return result;
   }
+
+  // ── P2-T9 — the §3.3 pending-apply sweep + the §7 import write path ─
+
+  /** The sweep's apply principal — `actorId` is the event's author (the
+   *  system applies what the recorder authored; attribution stays).
+   *  `null` has no source today (only user writes record events) — a
+   *  zero uuid stands in so the audit row is never actor-less. */
+  private jobActor(actorId: string | null): AuthPrincipal {
+    return {
+      userId: (actorId ?? SYSTEM_JOB_USER_ID) as UserId,
+      sessionId: SYSTEM_JOB_USER_ID as SessionId,
+      tenantId: this.tenantId() as TenantId,
+      user: {
+        email: "",
+        displayName: "scheduled job",
+        status: "active",
+        emailVerified: false,
+        mfaEnabled: false,
+        passwordChangeRequired: false,
+      },
+      permissions: new Set(),
+      roles: new Set(),
+      scope: { grants: [] },
+    };
+  }
+
+  /**
+   * §3.3's sweep (the `lifecycle.apply-pending` consumer): due events
+   * apply through the SAME `planEvent` machinery `recordEvent` uses —
+   * never a parallel write path, so latest-mover rules bind identically.
+   * Each event is its own tx (one event's failure rolls back only
+   * itself — a bad row doesn't wedge the queue); `applied_at` marking
+   * rides the recorded `UPDATE (applied_at)` column grant (0055).
+   * The record-time outbox row already emitted `employee.<verb>`
+   * (pending:true) — apply writes the audit pair, not a second
+   * emission (§3.4: one event, one outbox row).
+   */
+  async applyPendingLifecycleEvents(meta: EmployeeRequestMeta): Promise<{
+    applied: number;
+    failed: number;
+    errors: { eventId: string; error: string }[];
+  }> {
+    const tenantId = this.tenantId();
+    const due = await this.repo.withTx((tx) =>
+      this.repo.listDueLifecycleEvents(tx, today()),
+    );
+    const errors: { eventId: string; error: string }[] = [];
+    let applied = 0;
+    for (const event of due) {
+      try {
+        await this.repo.withTx(async (tx) => {
+          const employee = await this.repo.findEmployeeById(
+            tx,
+            event.employeeId,
+            true,
+          );
+          if (employee === undefined) throw employeeNotFound("Employee");
+          const actor = this.jobActor(event.actorId);
+          const input = this.eventToInput(event);
+          const plan = await this.planEvent(tx, employee, input, actor, meta);
+          await plan.apply(tx);
+          const appliedAt = new Date();
+          await this.repo.markLifecycleEventApplied(tx, event.id, appliedAt);
+          await this.audit.append(
+            tx,
+            tenantId,
+            this.auditEntry(
+              `employee.${EVENT_VERB[event.type as LifecycleEventType]}`,
+              "lifecycleEvent",
+              event.id,
+              actor,
+              meta,
+              {
+                newValues: {
+                  employeeId: employee.id,
+                  type: event.type,
+                  effectiveDate: event.effectiveDate,
+                  applied: true,
+                  appliedAt: appliedAt.toISOString(),
+                },
+              },
+            ),
+          );
+        });
+        applied += 1;
+      } catch (err) {
+        errors.push({
+          eventId: event.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    // `errors` caps at 20 — the job row's finding surface is a digest,
+    // not a log; the event rows themselves remain pending for retry.
+    return { applied, failed: errors.length, errors: errors.slice(0, 20) };
+  }
+
+  /** The stored payload is "the pending event's durable input" (the
+   *  record-time comment at plan) — per type it reconstructs exactly
+   *  the `LifecycleEventBody` the recorder sent. */
+  private eventToInput(event: LifecycleEventRow): LifecycleEventBody {
+    const payload = (event.payload ?? {}) as Record<string, unknown>;
+    const changes = (payload["changes"] ?? {}) as Record<
+      string,
+      { to?: unknown }
+    >;
+    const base = {
+      effectiveDate: event.effectiveDate,
+      ...(event.reason === null ? {} : { reason: event.reason }),
+      ...(payload["correctsEventId"] === undefined
+        ? {}
+        : { correctsEventId: payload["correctsEventId"] as string }),
+    };
+    const to = (k: string): unknown => changes[k]?.to;
+    const fields = (...keys: string[]): Record<string, unknown> =>
+      Object.fromEntries(
+        keys.filter((k) => to(k) !== undefined).map((k) => [k, to(k)]),
+      );
+    const reassignments = payload["requestedReportReassignments"] as
+      { employeeId: string; toManagerId: string | null }[] | undefined;
+    switch (event.type) {
+      case "probation":
+        return {
+          type: "probation",
+          ...base,
+          probationEndDate: to("probationEndDate") as string,
+        };
+      case "confirmation":
+        return {
+          type: "confirmation",
+          ...base,
+          confirmationDate: to("confirmationDate") as string,
+        };
+      case "promotion":
+        return {
+          type: "promotion",
+          ...base,
+          ...(fields("positionId", "gradeId", "jobTitle", "managerId") as {
+            positionId?: string | null;
+            gradeId?: string | null;
+            jobTitle?: string;
+            managerId?: string | null;
+          }),
+        };
+      case "transfer":
+        return {
+          type: "transfer",
+          ...base,
+          ...(fields(
+            "departmentId",
+            "locationId",
+            "legalEntityId",
+            "managerId",
+          ) as {
+            departmentId?: string | null;
+            locationId?: string | null;
+            legalEntityId?: string;
+            managerId?: string | null;
+          }),
+        };
+      case "suspension":
+        return {
+          type: "suspension",
+          ...base,
+          fromDate: payload["fromDate"] as string,
+          toDate: (payload["toDate"] ?? null) as string | null,
+        };
+      case "reinstatement":
+        return {
+          type: "reinstatement",
+          ...base,
+          ...(payload["suspensionEventId"] === null ||
+          payload["suspensionEventId"] === undefined
+            ? {}
+            : { suspensionEventId: payload["suspensionEventId"] as string }),
+        };
+      case "resignation":
+        return {
+          type: "resignation",
+          ...base,
+          ...(payload["noticeDate"] === null ||
+          payload["noticeDate"] === undefined
+            ? {}
+            : { noticeDate: payload["noticeDate"] as string }),
+          lastWorkingDate: payload["lastWorkingDate"] as string,
+          ...(reassignments === undefined
+            ? {}
+            : { reportReassignments: reassignments }),
+        };
+      case "termination":
+        return {
+          type: "termination",
+          ...base,
+          reasonCode: payload["reasonCode"] as string,
+          ...(payload["lastWorkingDate"] === null ||
+          payload["lastWorkingDate"] === undefined
+            ? {}
+            : { lastWorkingDate: payload["lastWorkingDate"] as string }),
+          ...(payload["noticePeriodDays"] === null ||
+          payload["noticePeriodDays"] === undefined
+            ? {}
+            : { noticePeriodDays: payload["noticePeriodDays"] as number }),
+          ...(reassignments === undefined
+            ? {}
+            : { reportReassignments: reassignments }),
+        };
+      case "rehire": {
+        const emp = (payload["employment"] ?? {}) as Record<string, unknown>;
+        return {
+          type: "rehire",
+          ...base,
+          employeeNumber: emp["employeeNumber"] as string,
+          legalEntityId: emp["legalEntityId"] as string,
+          startDate: emp["startDate"] as string,
+          ...(emp["jobTitle"] === null || emp["jobTitle"] === undefined
+            ? {}
+            : { jobTitle: emp["jobTitle"] as string }),
+          employmentType: emp["employmentType"] as string | null,
+          employmentBasis: emp["employmentBasis"] as string | null,
+          departmentId: emp["departmentId"] as string | null,
+          positionId: emp["positionId"] as string | null,
+          gradeId: emp["gradeId"] as string | null,
+          costCenterId: emp["costCenterId"] as string | null,
+          locationId: emp["locationId"] as string | null,
+          managerId: emp["managerId"] as string | null,
+          probationEndDate: emp["probationEndDate"] as string | null,
+        };
+      }
+      default:
+        throw employeeInvalidEvent(
+          `unsupported pending event type '${event.type}'`,
+        );
+    }
+  }
+
+  /**
+   * §7.4's sendInvite composition (P2-T9): User + UserToken +
+   * `employee.user_id` INSIDE the row's tx — the AuthRepository's
+   * tx-parameterized seam makes the invite atomic with the hire (a
+   * nested `withTenant` would be a second connection = non-atomic).
+   * P1-T5's WELCOME_MAILER posture stands — the token mints and the
+   * issuance audits; delivery is the mailer's job (noop in Phase 2).
+   * An already-`active` account binds without a fresh invite (the link
+   * is the flag's intent); `disabled` is a row error.
+   */
+  private async issueImportInvite(
+    tx: BusinessTx,
+    employeeId: string,
+    input: HireBody,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ): Promise<void> {
+    const tenantId = this.tenantId();
+    const email = input.workEmail;
+    if (email === undefined || email === null || email.trim() === "") {
+      throw employeeInvalidEvent(
+        "sendInvite requires workEmail — the invite targets an account",
+      );
+    }
+    const normalized = email.trim().toLowerCase();
+    const existingUser = await this.authRepo.findUserByNormalizedEmailInTx(
+      tx,
+      normalized,
+    );
+    let userId: string;
+    if (existingUser !== undefined) {
+      if (existingUser.status === "disabled") {
+        throw employeeInvalidEvent(
+          "sendInvite: the workEmail's user account is disabled",
+        );
+      }
+      await this.assertLinkable(tx, existingUser.id, employeeId);
+      userId = existingUser.id;
+    } else {
+      const user = await this.authRepo.insertUserInTx(tx, {
+        email,
+        normalizedEmail: normalized,
+        passwordHash: SEED_PLACEHOLDER_PASSWORD_HASH,
+        displayName: `${input.firstName} ${input.lastName}`.trim(),
+        status: "invited",
+      });
+      userId = user.id;
+    }
+    try {
+      await this.repo.updateEmployee(tx, employeeId, { userId });
+    } catch (error) {
+      if (isUniqueViolation(error)) throw employeeUserLinked();
+      throw error;
+    }
+    if (existingUser !== undefined && existingUser.status !== "invited") {
+      return; // already-active account — the bind satisfies the flag
+    }
+    await this.authRepo.revokePendingUserTokensInTx(
+      tx,
+      userId,
+      "invite",
+      new Date(),
+    );
+    const raw = this.tokens.mintOpaqueToken();
+    await this.authRepo.insertUserTokenInTx(tx, {
+      userId,
+      email: normalized,
+      type: "invite",
+      tokenHash: this.tokens.hashToken(raw),
+      expiresAt: new Date(Date.now() + IMPORT_INVITE_TTL_MS),
+      invitedBy: actor.userId,
+      employeeId,
+    });
+    await this.audit.append(
+      tx,
+      tenantId,
+      this.auditEntry("user.invite.issue", "userToken", userId, actor, meta, {
+        changedFields: ["status"],
+        newValues: {
+          email: normalized,
+          type: "invite",
+          status: "pending",
+          employeeId,
+          via: "import",
+        },
+      }),
+    );
+  }
+
+  /**
+   * The import's UPDATE half (§7.3): matched rows patch through this
+   * path — `employee:import`-scoped (the seeded key IS the row-write
+   * grant; a bound import grant reaches only in-bound rows), person
+   * fields diff like `update()` (empty cell never clears — absent keys
+   * only), and the employment half writes the ACTIVE employment then
+   * re-syncs the mirrors (the mirrors are projections, never written
+   * directly). Org refs + the manager DAG check bind exactly as the
+   * request path — an import is not a bypass.
+   */
+  async applyImportUpdate(
+    employeeId: string,
+    patch: {
+      person: Partial<
+        Pick<
+          UpdateEmployeePatch,
+          | "firstName"
+          | "middleName"
+          | "lastName"
+          | "preferredName"
+          | "workEmail"
+          | "phone"
+          | "personalEmail"
+          | "dateOfBirth"
+          | "workScheduleId"
+          | "holidayCalendarId"
+        >
+      >;
+      employment: Partial<
+        Pick<
+          UpdateEmploymentPatch,
+          | "employeeNumber"
+          | "employmentType"
+          | "employmentBasis"
+          | "startDate"
+          | "endDate"
+          | "probationEndDate"
+          | "confirmationDate"
+          | "jobTitle"
+          | "legalEntityId"
+          | "departmentId"
+          | "positionId"
+          | "gradeId"
+          | "costCenterId"
+          | "locationId"
+          | "managerId"
+        >
+      >;
+      /** §7.2's address.* columns — a PARTIAL patch merged onto the
+       *  existing 'home' row inside the same tx (empty cell never
+       *  clears; §2.2 one-row-per-type). */
+      address?: Partial<AddressBody>;
+      /** The employment period the row's employeeNumber anchored —
+       *  when employment fields are present the write tx verifies the
+       *  anchor still IS the active period (a rehire between validate
+       *  and execute must not redirect the patch). */
+      employmentPeriodId?: string;
+      importJobId: string;
+    },
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ): Promise<{ changed: boolean }> {
+    const tenantId = this.tenantId();
+    const result = await this.repo.withTx(async (tx) => {
+      const existing = await this.repo.findEmployeeById(tx, employeeId, true);
+      if (existing === undefined) throw employeeNotFound("Employee");
+      const scope = await this.scope.resolve(tx, actor);
+      if (!scopeCovers(scope, employeeId, "employee:import")) {
+        throw permissionDenied(["employee:import"]);
+      }
+      const touchesIdentity =
+        patch.person.personalEmail !== undefined ||
+        patch.person.dateOfBirth !== undefined ||
+        patch.address !== undefined;
+      if (touchesIdentity && !scopeGroupWrite(scope, "identity", employeeId)) {
+        throw permissionDenied(["identity:write"]);
+      }
+      if (existing.purgedAt !== null) {
+        throw employeeInvalidTransition("Employee", "import update", "purged");
+      }
+
+      // Employment half first — mirrors re-sync off the written row.
+      const employmentChanged: Record<string, { from: unknown; to: unknown }> =
+        {};
+      let mirrorRow: EmployeeRow = existing;
+      if (Object.keys(patch.employment).length > 0) {
+        const employment = await this.repo.findActiveEmployment(
+          tx,
+          employeeId,
+          true,
+        );
+        if (employment === undefined) {
+          throw employeeInvalidEvent(
+            "import row carries employment fields but the employee has no active employment",
+          );
+        }
+        // stale-period fence: a number-anchored row names one period;
+        // if a rehire made it non-active since validate, the patch must
+        // not redirect onto the new period.
+        if (
+          patch.employmentPeriodId !== undefined &&
+          employment.id !== patch.employmentPeriodId
+        ) {
+          throw employeeInvalidEvent(
+            "import row's employeeNumber anchored an employment period that is no longer active (stale-period) — re-validate and retry",
+          );
+        }
+        if (
+          patch.employment.managerId !== undefined &&
+          patch.employment.managerId !== null
+        ) {
+          await this.repo.acquireManagerLock(tx);
+          await this.assertManagerValid(
+            tx,
+            patch.employment.managerId,
+            employeeId,
+            today(),
+          );
+        }
+        await this.assertOrgRefs(tx, {
+          legalEntityId: patch.employment.legalEntityId,
+          departmentId: patch.employment.departmentId,
+          positionId: patch.employment.positionId,
+          gradeId: patch.employment.gradeId,
+          costCenterId: patch.employment.costCenterId,
+          locationId: patch.employment.locationId,
+        });
+        const empWrite: UpdateEmploymentPatch = {};
+        // Anchors (employeeNumber) and lifecycle dates are EXCLUDED —
+        // an import update never renumbers or rewrites history.
+        const empFields = [
+          "employmentType",
+          "employmentBasis",
+          "jobTitle",
+          "legalEntityId",
+          "departmentId",
+          "positionId",
+          "gradeId",
+          "costCenterId",
+          "locationId",
+          "managerId",
+        ] as const;
+        const empExisting = employment as unknown as Record<string, unknown>;
+        for (const f of empFields) {
+          const to = patch.employment[f];
+          if (to === undefined) continue;
+          const from = empExisting[f];
+          if (from === to) continue;
+          (empWrite as Record<string, unknown>)[f] = to;
+          employmentChanged[f] = { from, to };
+        }
+        if (Object.keys(empWrite).length > 0) {
+          let written;
+          try {
+            written = await this.repo.updateEmployment(
+              tx,
+              employment.id,
+              empWrite,
+            );
+          } catch (error) {
+            if (isUniqueViolation(error)) {
+              throw employeeNumberTaken(
+                String(patch.employment.employeeNumber ?? ""),
+              );
+            }
+            throw error;
+          }
+          if (written !== undefined) {
+            mirrorRow = await this.syncMirrors(tx, employeeId, written);
+          }
+        }
+      }
+
+      // Person half — same diff discipline as update().
+      const personChanged: Record<string, { from: unknown; to: unknown }> = {};
+      const write: UpdateEmployeePatch = {};
+      const personFields = [
+        "firstName",
+        "middleName",
+        "lastName",
+        "preferredName",
+        "workEmail",
+        "phone",
+        "personalEmail",
+        "dateOfBirth",
+        "workScheduleId",
+        "holidayCalendarId",
+      ] as const;
+      const personExisting = mirrorRow as unknown as Record<string, unknown>;
+      for (const f of personFields) {
+        const to = patch.person[f];
+        if (to === undefined) continue;
+        const from = personExisting[f];
+        if (from === to) continue;
+        (write as Record<string, unknown>)[f] = to;
+        personChanged[f] = { from, to };
+      }
+      if (Object.keys(write).length > 0) {
+        await this.repo.updateEmployee(tx, employeeId, write);
+      }
+
+      const changed: Record<string, { from: unknown; to: unknown }> = {
+        ...employmentChanged,
+        ...personChanged,
+      };
+      if (patch.address !== undefined) {
+        // Merge — absent cells keep the existing 'home' row's values
+        // (empty cell never clears). The write + audit/outbox fire only
+        // on a REAL diff — but the verdict returned to the caller is
+        // unconditional (see below): an actor holding identity:write
+        // without identity read must not learn whether stored values
+        // matched via updated-vs-skipped, so the summary can't see the
+        // difference between "wrote" and "already equal".
+        const home = (
+          await this.repo.listAddressesByEmployee(tx, employeeId)
+        ).find((a) => a.type === "home");
+        const merged: AddressBody = {
+          line1: patch.address.line1 ?? home?.line1 ?? "",
+          line2: patch.address.line2 ?? home?.line2 ?? null,
+          city: patch.address.city ?? home?.city ?? null,
+          state: patch.address.state ?? home?.state ?? null,
+          postalCode: patch.address.postalCode ?? home?.postalCode ?? null,
+          country: patch.address.country ?? home?.country ?? null,
+        };
+        const differs =
+          home === undefined ||
+          merged.line1 !== home.line1 ||
+          merged.line2 !== home.line2 ||
+          merged.city !== home.city ||
+          merged.state !== home.state ||
+          merged.postalCode !== home.postalCode ||
+          merged.country !== home.country;
+        if (differs) {
+          await this.repo.upsertAddress(tx, employeeId, "home", merged);
+          changed["address"] = {
+            from:
+              home === undefined
+                ? undefined
+                : {
+                    line1: home.line1,
+                    line2: home.line2,
+                    city: home.city,
+                    state: home.state,
+                    postalCode: home.postalCode,
+                    country: home.country,
+                  },
+            to: merged,
+          };
+        }
+      }
+      const changedFields = Object.keys(changed);
+      if (changedFields.length === 0) {
+        // Nothing wrote — but a supplied address patch still reports
+        // `changed` to the caller so the import summary's verdict
+        // can't reveal whether stored (restricted-read) values
+        // matched. No audit/outbox fires: nothing actually changed.
+        return { changed: patch.address !== undefined };
+      }
+      await this.outbox.append(tx, tenantId, {
+        type: "employee.updated",
+        payload: {
+          tenant_id: tenantId,
+          employeeId,
+          changedFields,
+          actorId: actor.userId,
+          via: "import",
+          importJobId: patch.importJobId,
+        },
+      });
+      await this.audit.append(
+        tx,
+        tenantId,
+        this.auditEntry(
+          "employee.updated",
+          "employee",
+          employeeId,
+          actor,
+          meta,
+          {
+            changedFields,
+            previousValues: Object.fromEntries(
+              Object.entries(changed).map(([k, v]) => [k, v.from]),
+            ),
+            newValues: {
+              ...Object.fromEntries(
+                Object.entries(changed).map(([k, v]) => [k, v.to]),
+              ),
+              via: "import",
+              importJobId: patch.importJobId,
+            },
+          },
+        ),
+      );
+      return { changed: true };
+    });
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    return result;
+  }
 }
+
+/** The §3.3 sweep's apply actor — the recorded `actorId` is the event's
+ *  author (the system applies it; attribution stays with the recorder).
+ *  `null` actorId has no source today (only user writes record events);
+ *  a zero uuid stands in so the audit row is never actor-less. */
+const SYSTEM_JOB_USER_ID = "00000000-0000-0000-0000-000000000000";
+const IMPORT_INVITE_TTL_MS = 72 * 60 * 60 * 1000;

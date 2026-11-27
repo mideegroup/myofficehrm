@@ -15,6 +15,7 @@ import {
   findEmploymentById,
   findEmployeeById,
   findEmployeeByUserId,
+  listEmployeesByWorkEmail,
   findTerminationByEmployment,
   findUserById,
   hardDeleteEmployee,
@@ -26,12 +27,15 @@ import {
   insertTermination,
   lifecycleEventExists,
   listAddressesByEmployee,
+  markLifecycleEventApplied,
   listAppliedLifecycleEvents,
   listDirectReports,
+  listDueLifecycleEvents,
   listEmployeeIdsByDepartment,
   listEmployeeIdsByLocation,
   listEmployees,
   listEmploymentsByEmployee,
+  listExpiringQualifications,
   listLifecycleEventsByEmployee,
   listPendingAssignmentsToManager,
   listPendingEventsForEmployment,
@@ -96,6 +100,13 @@ export class EmployeeRepository {
 
   findEmployeeById(tx: BusinessTx, id: string, forUpdate = false) {
     return findEmployeeById(tx, id, forUpdate);
+  }
+  /** §7.3 — the import's second anchor: normalized work_email match on
+   *  live rows. */
+  /** Live-match list for the import's workEmail anchor — ≤2 rows so
+   *  a shared mailbox lands `ambiguous-ref` instead of a silent pick. */
+  listEmployeesByWorkEmail(tx: BusinessTx, email: string) {
+    return listEmployeesByWorkEmail(tx, email);
   }
   listEmployees(tx: BusinessTx, opts: EmployeeListOptions) {
     return listEmployees(tx, opts);
@@ -194,6 +205,21 @@ export class EmployeeRepository {
   listPendingEventsForEmployment(tx: BusinessTx, employmentId: string) {
     return listPendingEventsForEmployment(tx, employmentId);
   }
+  /** §3.3 (P2-T9) — the sweep's work set: due pending events, never
+   *  superseded ones. */
+  listDueLifecycleEvents(tx: BusinessTx, today: string) {
+    return listDueLifecycleEvents(tx, today);
+  }
+  /** §3.3 (P2-T9) — the applied_at seam (migration 0055's column
+   *  grant): the sweep's only permitted UPDATE on the append-only
+   *  table. */
+  markLifecycleEventApplied(tx: BusinessTx, id: string, appliedAt: Date) {
+    return markLifecycleEventApplied(tx, id, appliedAt);
+  }
+  /** §5.2/`06` §4 (P2-T9) — the expiring sweep's qualification half. */
+  listExpiringQualifications(tx: BusinessTx, fromDate: string, toDate: string) {
+    return listExpiringQualifications(tx, fromDate, toDate);
+  }
   lifecycleEventExists(
     tx: BusinessTx,
     key: {
@@ -284,6 +310,7 @@ export class EmployeeRepository {
 
 export {
   HIERARCHY_LOCK_MANAGERS,
+  type AddressBody,
   type AddressRow,
   type AddressType,
   type EmployeeListOptions,

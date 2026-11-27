@@ -16,6 +16,8 @@ import { EmployeeController } from "./employee/employee.controller.js";
 import { EmployeeService } from "./employee/employee.service.js";
 import { RowsetController } from "./employee/rowset.controller.js";
 import { RowsetService } from "./employee/rowset.service.js";
+import { ImportController } from "./import/import.controller.js";
+import { ImportService } from "./import/import.service.js";
 import { OrgController } from "./org/org.controller.js";
 import { OrgService } from "./org/org.service.js";
 
@@ -78,6 +80,7 @@ import { OrgService } from "./org/org.service.js";
     DocumentController,
     RowsetController,
     CatalogController,
+    ImportController,
   ],
   providers: [
     OrgService,
@@ -85,6 +88,11 @@ import { OrgService } from "./org/org.service.js";
     DocumentService,
     RowsetService,
     CatalogService,
+    ImportService,
   ],
+  // The composition root (`jobs.module.ts`) instantiates
+  // `JobConsumersService` — the element matrix bars `hrm → api`, so the
+  // runner's handler registrations arrive from outside the bucket.
+  exports: [EmployeeService, ImportService],
 })
 export class HrmModule {}

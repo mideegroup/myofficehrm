@@ -11,8 +11,11 @@ import {
   findFileObjectById,
   insertEmployeeDocument,
   insertFileObject,
+  listDocumentExpiringEmissions,
   listEmployeeDocuments,
+  listExpiringDocuments,
   listLiveDocumentsForFile,
+  listQuarantinedFileObjects,
   purgeDocumentData,
   updateEmployeeDocument,
   updateEmployeeDocumentVisibility,
@@ -74,6 +77,22 @@ export class DocumentRepository {
   }
   listLiveDocumentsForFile(tx: BusinessTx, fileObjectId: string) {
     return listLiveDocumentsForFile(tx, fileObjectId);
+  }
+
+  // ── P2-T9 sweep work sets ──────────────────────────────────────────
+
+  /** §5.2 — live documents whose expiry lands inside a notice window. */
+  listExpiringDocuments(tx: BusinessTx, fromDate: string, toDate: string) {
+    return listExpiringDocuments(tx, fromDate, toDate);
+  }
+  /** `document.expiring` dedupe — prior emissions' documentId+leadDays
+   *  so a document fires once per lead day, never twice per window. */
+  listDocumentExpiringEmissions(tx: BusinessTx, documentIds: string[]) {
+    return listDocumentExpiringEmissions(tx, documentIds);
+  }
+  /** `07` §8 — quarantined FileObjects past the 30-day retention. */
+  listQuarantinedFileObjects(tx: BusinessTx, quarantinedBefore: Date) {
+    return listQuarantinedFileObjects(tx, quarantinedBefore);
   }
 
   // ── EmployeeDocuments ────────────────────────────────────────────

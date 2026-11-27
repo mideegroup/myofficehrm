@@ -63,14 +63,20 @@ import {
   isHierarchyLockQueued,
   listAuditLogs,
   listCostCenters,
+  listCostCentersByName,
   listDepartmentChildren,
   listDepartments,
+  listDepartmentsByName,
   listGrades,
   listHolidayCalendars,
   listHolidays,
   listLegalEntities,
+  listLegalEntitiesByName,
   listLocations,
+  listLocationsByName,
   listPositions,
+  listPositionsByCode,
+  listPositionsByTitle,
   listWorkSchedules,
   positionExists,
   purgeOrgData,
@@ -499,6 +505,32 @@ export class OrgRepository {
   tryLockDepartment(tx: BusinessTx, id: string) {
     return tryLockDepartment(tx, this.tenantId(), id);
   }
+
+  // ── P2-T9 import resolution (§7.2) ─────────────────────────────────
+  //
+  // Org refs resolve normalized-code-then-exact-name — the code leg
+  // rides the finders above; these return every LIVE name match so the
+  // resolver picks on cardinality (0 → unresolvable, >1 → ambiguous,
+  // never auto-created). `active` is left to the write path's checks.
+
+  listLegalEntitiesByName(tx: BusinessTx, name: string) {
+    return listLegalEntitiesByName(tx, name);
+  }
+  listDepartmentsByName(tx: BusinessTx, name: string) {
+    return listDepartmentsByName(tx, name);
+  }
+  listCostCentersByName(tx: BusinessTx, name: string) {
+    return listCostCentersByName(tx, name);
+  }
+  listLocationsByName(tx: BusinessTx, name: string) {
+    return listLocationsByName(tx, name);
+  }
+  listPositionsByCode(tx: BusinessTx, code: string) {
+    return listPositionsByCode(tx, code);
+  }
+  listPositionsByTitle(tx: BusinessTx, title: string) {
+    return listPositionsByTitle(tx, title);
+  }
 }
 
 /**
@@ -511,6 +543,7 @@ export {
   HIERARCHY_LOCK_DEPARTMENTS,
   HIERARCHY_LOCK_LEGAL_ENTITIES,
   isUniqueViolation,
+  SEED_PLACEHOLDER_PASSWORD_HASH,
   SEED_SYSADMIN_ROLE_KEY,
 } from "@myofficehrm/db-business";
 

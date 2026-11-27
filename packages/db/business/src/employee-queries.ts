@@ -30,8 +30,10 @@ import {
   employeeSkills,
   employments,
   fileObjects,
+  importJobs,
   lifecycleEvents,
   outboxEvents,
+  scheduledJobs,
   terminations,
   userRoles,
   userTokens,
@@ -1013,6 +1015,10 @@ export function countEmployeesByHolidayCalendar(
  *  RESTRICT-blocks the spec-user teardown otherwise. */
 export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.delete(outboxEvents);
+  // P2-T9 — the job queue has no dependents; import_jobs RESTRICTs its
+  // FileObject, so it releases before the file row set below.
+  await tx.delete(scheduledJobs);
+  await tx.delete(importJobs);
   await tx.delete(terminations);
   await tx.delete(addresses);
   // P2-T8 — the §6 row set is CASCADE-parented (valueless without the
@@ -1038,4 +1044,99 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
     holidayCalendarId: null,
     userId: null,
   });
+}
+
+/** §7.3 — the second import anchor: normalized `lower(btrim(work_email))`
+ *  match against live employees. `work_email` has no generated column
+ *  (unlike employments.employee_number) so normalization is inline.
+ *  Live-only — a deleted/purged row isn't an import anchor target.
+ *  Returns the match LIST (≤2): work_email isn't unique — a shared
+ *  mailbox yields multiple live rows and the caller must reject the
+ *  anchor as ambiguous rather than silently pick one. */
+export async function listEmployeesByWorkEmail(
+  tx: BusinessTx,
+  email: string,
+): Promise<EmployeeRow[]> {
+  const normalized = email.trim().toLowerCase();
+  if (normalized === "") return [];
+  return tx
+    .select()
+    .from(employees)
+    .where(
+      and(
+        sql`lower(btrim(${employees.workEmail})) = ${normalized}`,
+        isNull(employees.deletedAt),
+        isNull(employees.purgedAt),
+      ),
+    )
+    .limit(2);
+}
+
+/** §3.3 (P2-T9) — the sweep's work set: pending events past their
+ *  effective date, excluding rows superseded by a newer event's
+ *  `correctsEventId` (a superseded event never applies — it stays
+ *  `applied_at` NULL forever, truthful to "the mutation never landed").
+ *  Application order is effective-date-then-record order so later
+ *  movers observe the earlier event's writes. */
+export async function listDueLifecycleEvents(
+  tx: BusinessTx,
+  today: string,
+): Promise<LifecycleEventRow[]> {
+  return tx
+    .select()
+    .from(lifecycleEvents)
+    .where(
+      and(
+        isNull(lifecycleEvents.appliedAt),
+        lte(lifecycleEvents.effectiveDate, today),
+        sql`NOT EXISTS (
+          SELECT 1 FROM business.lifecycle_events newer
+          WHERE newer.tenant_id = ${lifecycleEvents.tenantId}
+            AND newer.payload ->> 'correctsEventId' = ${lifecycleEvents.id}::text
+        )`,
+      ),
+    )
+    .orderBy(
+      asc(lifecycleEvents.effectiveDate),
+      asc(lifecycleEvents.createdAt),
+    );
+}
+
+/** §3.3 (P2-T9) — the recorded applied_at seam (migration 0055): the
+ *  table stays SELECT+INSERT append-only for app_runtime and the sweep
+ *  marks application through the narrow `UPDATE (applied_at)` column
+ *  grant. The event row is immutable otherwise — only its application
+ *  timestamp is a live value. */
+export async function markLifecycleEventApplied(
+  tx: BusinessTx,
+  id: string,
+  appliedAt: Date,
+): Promise<void> {
+  await tx
+    .update(lifecycleEvents)
+    .set({ appliedAt })
+    .where(eq(lifecycleEvents.id, id));
+}
+
+/** §5.2/`06` §4 (P2-T9) — the `document.expiring` sweep's SECOND work
+ *  set: qualifications whose `expiryDate` lands inside a notice window
+ *  fire the same event with `kind:'qualification'` (credential-expiry
+ *  notices — the §6 spec text's recorded scope). Qualification rows
+ *  aren't §10-profiled — live set is the whole table. */
+export async function listExpiringQualifications(
+  tx: BusinessTx,
+  fromDate: string,
+  toDate: string,
+): Promise<(typeof employeeQualifications.$inferSelect)[]> {
+  return tx
+    .select()
+    .from(employeeQualifications)
+    .where(
+      and(
+        isNotNull(employeeQualifications.expiryDate),
+        sql`${employeeQualifications.expiryDate} >= ${fromDate}`,
+        sql`${employeeQualifications.expiryDate} <= ${toDate}`,
+      ),
+    )
+    .orderBy(asc(employeeQualifications.expiryDate));
 }

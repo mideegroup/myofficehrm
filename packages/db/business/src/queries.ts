@@ -472,6 +472,8 @@ export interface InsertUserTokenInput {
   tokenHash: string;
   expiresAt: Date;
   invitedBy?: string;
+  employeeId?: string; // §7.4 sendInvite — the token is targeted at the
+  // employee it will bind (user_tokens.employee_id forward-ref).
 }
 
 export async function insertUserToken(
@@ -489,6 +491,9 @@ export async function insertUserToken(
       tokenHash: input.tokenHash,
       expiresAt: input.expiresAt,
       ...(input.invitedBy === undefined ? {} : { invitedBy: input.invitedBy }),
+      ...(input.employeeId === undefined
+        ? {}
+        : { employeeId: input.employeeId }),
       status: "pending",
     })
     .returning();
