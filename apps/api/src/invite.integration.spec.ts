@@ -1,6 +1,7 @@
 import "reflect-metadata";
 
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -86,20 +87,21 @@ interface RunResult {
  *  JOBS_RUNNER_ENABLED is DELETED from the child env on purpose: the
  *  operator-unset path is what the scripts' own `??= "false"` exists for,
  *  so injecting the var here would mask the code under test. (A caller
- *  may still set it explicitly via `env`.) A booted runner is invisible
- *  inside a child run anyway — the first tick is JOBS_POLL_INTERVAL_MS
- *  (15s default) out and the interval is unref'd — so the coverage here
- *  is that the unset path stays exercised, not tick observation. */
+ *  may still set it explicitly via `env`.) */
 async function runScript(
   file: string,
   args: string[],
   env: Record<string, string> = {},
 ): Promise<RunResult> {
+  const childEnv: Record<string, string | undefined> = {
+    ...process.env,
+    ...env,
+  };
+  if (!("JOBS_RUNNER_ENABLED" in env)) {
+    delete childEnv.JOBS_RUNNER_ENABLED;
+  }
+  let result: RunResult;
   try {
-    const childEnv = { ...process.env, ...env };
-    if (!("JOBS_RUNNER_ENABLED" in env)) {
-      delete childEnv.JOBS_RUNNER_ENABLED;
-    }
     const { stdout, stderr } = await execFileP(
       process.execPath,
       [TSX_CLI, file, ...args],
@@ -110,19 +112,20 @@ async function runScript(
         maxBuffer: 4 * 1024 * 1024,
       },
     );
-    return { code: 0, stdout, stderr };
+    result = { code: 0, stdout, stderr };
   } catch (error) {
     const e = error as {
       code?: number;
       stdout?: string;
       stderr?: string;
     };
-    return {
+    result = {
       code: typeof e.code === "number" ? e.code : -1,
       stdout: e.stdout ?? "",
       stderr: e.stderr ?? "",
     };
   }
+  return result;
 }
 
 /** Boot warnings share stdout — parse from the first `^{` line. */
@@ -425,4 +428,31 @@ describe("P2-T13 — operator invite.js/reset end-to-end", () => {
     },
     TEST_TIMEOUT,
   );
+
+  // The suppression guard is structural, not behavioral: a booted
+  // runner's first tick is JOBS_POLL_INTERVAL_MS (>=1s by schema) AFTER
+  // the late bootstrap hook — longer than the scripts' post-init work —
+  // so no in-child side effect can observe it. What the spec CAN pin is
+  // the mechanism: the ??= line must precede the AppModule import that
+  // freezes env (the R2 regression class), and job-runner's own spec
+  // covers that the bootstrap gate honors the flag.
+  it("scripts keep JOBS_RUNNER_ENABLED ??= ahead of the env freeze", () => {
+    for (const file of [INVITE_TS, PROVISION_TS]) {
+      const src = readFileSync(file, "utf8");
+      const suppress = src.indexOf('JOBS_RUNNER_ENABLED ??= "false"');
+      const freeze = src.indexOf('import("./app.module.js")');
+      expect(
+        suppress,
+        `${file}: missing the ??= suppression line`,
+      ).toBeGreaterThanOrEqual(0);
+      expect(
+        freeze,
+        `${file}: AppModule import not found`,
+      ).toBeGreaterThanOrEqual(0);
+      expect(
+        suppress,
+        `${file}: ??= must run BEFORE the AppModule import freezes env`,
+      ).toBeLessThan(freeze);
+    }
+  });
 });

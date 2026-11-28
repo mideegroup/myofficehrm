@@ -151,6 +151,9 @@ export class JobRunnerService
       });
     }, interval);
     this.timer.unref();
+    // Boot is otherwise silent — the line is what an operator checking
+    // "is the scheduler on?" sees in api logs.
+    this.log.log(`job runner enabled (interval=${interval}ms)`);
   }
 
   onApplicationShutdown(): void {

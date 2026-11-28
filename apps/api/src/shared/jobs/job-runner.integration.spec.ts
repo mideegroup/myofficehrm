@@ -333,3 +333,45 @@ describe("job runner — tenant isolation (adr/0007 cond 11)", () => {
     },
   );
 });
+
+// ── The bootstrap gate (not DB-gated — deps are stubs) ────────────────
+
+describe("job runner — bootstrap gate honors the flag", () => {
+  /** The operator CLIs suppress via process.env.JOBS_RUNNER_ENABLED
+   *  ??= "false"; this pins the gate the flag feeds. onApplicationBootstrap
+   *  reads only `config`, so the other deps stay dummy shells. */
+  const runnerWithFlag = (
+    flag: boolean | string | undefined,
+  ): JobRunnerService =>
+    new JobRunnerService(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      { get: () => flag } as never,
+    );
+  const timerOf = (r: JobRunnerService): unknown =>
+    (r as unknown as { timer?: unknown }).timer;
+
+  for (const [label, flag, armed] of [
+    ["raw 'false' (unvalidated env)", "false", false],
+    ["validated false", false, false],
+    ["raw 'true'", "true", true],
+    ["validated true", true, true],
+    ["unset (default true)", undefined, true],
+  ] as const) {
+    it(`${label}: ${armed ? "starts the interval" : "never arms the interval"}`, () => {
+      const r = runnerWithFlag(flag);
+      r.onApplicationBootstrap();
+      try {
+        if (armed) {
+          expect(timerOf(r)).toBeDefined();
+        } else {
+          expect(timerOf(r)).toBeUndefined();
+        }
+      } finally {
+        r.onApplicationShutdown();
+      }
+    });
+  }
+});
