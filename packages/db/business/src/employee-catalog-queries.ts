@@ -412,6 +412,13 @@ export async function deleteQualificationType(
   return rows.length > 0;
 }
 
+/** Purge the context tenant's qualification types — fixture/retention
+ *  cleanup (the `deleteTenantSettings` shape: the pinned tenant
+ *  context scopes the delete). */
+export async function deleteQualificationTypes(tx: BusinessTx): Promise<void> {
+  await tx.delete(qualificationTypes);
+}
+
 export async function countEmployeeQualificationsByType(
   tx: BusinessTx,
   typeId: string,

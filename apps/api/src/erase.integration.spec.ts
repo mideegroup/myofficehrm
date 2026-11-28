@@ -89,7 +89,12 @@ interface Seed {
   employeeId2: string;
   departmentId: string;
   fileIds: { doc: string; qual: string; imp: string; leave: string };
-  workflowInstanceIds: { bound: string; sibling: string };
+  workflowInstanceIds: {
+    bound: string;
+    sibling: string;
+    armFk: string;
+    armValue: string;
+  };
   dekCipher: string;
 }
 
@@ -194,6 +199,10 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
   const lr2 = randomUUID();
   const wi1 = randomUUID();
   const wi2 = randomUUID();
+  const lr3 = randomUUID();
+  const lr4 = randomUUID();
+  const wi3 = randomUUID();
+  const wi4 = randomUUID();
   const fLeave = randomUUID();
 
   await client.query("BEGIN");
@@ -563,12 +572,19 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     });
     // The fixture mints through the shared vocabulary constants —
     // producer and erasure-collector must agree on the SAME literals.
+    // wi3/wi4 isolate the collector's two arms independently: wi3 is
+    // reached ONLY through the FK (its subject_type carries the
+    // drifted dotted literal the constant exists to prevent — the
+    // value-ref arm can't match it), wi4 ONLY through the value ref
+    // (its request's workflow_instance_id is NULL).
     await q(
       `INSERT INTO business.workflow_instances
          (tenant_id, id, type, subject_type, subject_id, requested_by, status)
        VALUES ($1, $2, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${SUBJECT_TYPE_LEAVE_REQUEST}', $3, $4, 'pending'),
-              ($1, $5, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${SUBJECT_TYPE_LEAVE_REQUEST}', $6, $7, 'pending')`,
-      [tenantId, wi1, lr1, u1, wi2, lr2, u2],
+              ($1, $5, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${SUBJECT_TYPE_LEAVE_REQUEST}', $6, $7, 'pending'),
+              ($1, $8, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${WORKFLOW_TYPE_LEAVE_REQUEST}', $9, $4, 'pending'),
+              ($1, $10, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${SUBJECT_TYPE_LEAVE_REQUEST}', $11, $4, 'pending')`,
+      [tenantId, wi1, lr1, u1, wi2, lr2, u2, wi3, lr3, wi4, lr4],
     );
     await q(
       `INSERT INTO business.leave_requests
@@ -577,8 +593,12 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
        VALUES ($1, $2, $3, $4, '2026-06-01', '2026-06-03',
                'submitted', $5, $6),
               ($1, $7, $8, $4, '2026-07-01', '2026-07-02',
-               'submitted', $9, NULL)`,
-      [tenantId, lr1, e1, lt1, wi1, fLeave, lr2, e2, wi2],
+               'submitted', $9, NULL),
+              ($1, $10, $3, $4, '2026-08-01', '2026-08-02',
+               'submitted', $11, NULL),
+              ($1, $12, $3, $4, '2026-09-01', '2026-09-02',
+               'submitted', NULL, NULL)`,
+      [tenantId, lr1, e1, lt1, wi1, fLeave, lr2, e2, wi2, lr3, wi3, lr4],
     );
     await q(
       `INSERT INTO business.workflow_tasks
@@ -650,7 +670,12 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     employeeId2: e2,
     departmentId: d1,
     fileIds: { doc: fDoc, qual: fQual, imp: fImp, leave: fLeave },
-    workflowInstanceIds: { bound: wi1, sibling: wi2 },
+    workflowInstanceIds: {
+      bound: wi1,
+      sibling: wi2,
+      armFk: wi3,
+      armValue: wi4,
+    },
     dekCipher: cipher,
   };
 }
@@ -724,12 +749,21 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       expect(rows.business["business.users"]?.[0]?.["id"]).toBe(seed.userId1);
       expect(rows.business["business.tax_identifiers"]).toHaveLength(1);
       expect(rows.business["business.file_objects"]).toHaveLength(3);
-      // P3-T1 — the bound workflow instance exports through
-      // leave_request_subject (the subjectId value-ref join), and the
-      // request that carried the attachment ref lands too.
-      expect(rows.business["business.workflow_instances"]).toHaveLength(1);
-      expect(rows.business["business.workflow_instances"]?.[0]?.["id"]).toBe(
-        seed.workflowInstanceIds.bound,
+      // P3-T1 — the bound workflow instances export through
+      // leave_request_subject: BOTH collector arms proven — the
+      // FK-arm-only instance (drifted subject_type) and the
+      // value-ref-arm-only instance (NULL back-pointer) land with the
+      // both-arms row. The request set lands too (attachment carrier
+      // included).
+      const exportedWi = (rows.business["business.workflow_instances"] ?? [])
+        .map((r) => r["id"])
+        .sort();
+      expect(exportedWi).toEqual(
+        [
+          seed.workflowInstanceIds.bound,
+          seed.workflowInstanceIds.armFk,
+          seed.workflowInstanceIds.armValue,
+        ].sort(),
       );
       // Its task rides the bundle — the decision record OF the
       // subject's request (assignee is the sibling; the sibling's
@@ -742,7 +776,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       expect(
         rows.business["business.workflow_tasks"]?.[0]?.["assignee_employee_id"],
       ).toBe(seed.employeeId2);
-      expect(rows.business["business.leave_requests"]).toHaveLength(1);
+      expect(rows.business["business.leave_requests"]).toHaveLength(3);
       // Sealed at the engine boundary — the api layer decrypts.
       const tax = rows.business["business.tax_identifiers"]?.[0]?.["value"];
       expect(String(tax)).toMatch(/^dek1\./);
@@ -843,18 +877,30 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         ),
       ).toBe(0);
       // ── The leave/workflow binding (P3-T1) ──────────────────────
-      // The subject's bound instance died through its request (the
-      // leave_request_subject via — tasks cascaded with it); the
-      // sibling's instance survives — and the task the SUBJECT was
-      // assigned on it parked (subjectRelease NULL'd the assignee).
-      expect(
-        await count(
-          t,
-          "business.workflow_instances",
-          "tenant_id=$1 AND id=$2",
-          [t, seed.workflowInstanceIds.bound],
-        ),
-      ).toBe(0);
+      // The subject's bound instances died through their requests
+      // (the leave_request_subject via — tasks cascaded with it) —
+      // EACH collector arm proven on its own fixture: armFk was
+      // reachable only via leave_requests.workflow_instance_id (its
+      // subject_type is the drifted dotted literal), armValue only
+      // via subject_type/subject_id (its request holds no back-
+      // pointer). The sibling's instance survives — and the task the
+      // SUBJECT was assigned on it parked (subjectRelease NULL'd the
+      // assignee).
+      for (const wi of [
+        seed.workflowInstanceIds.bound,
+        seed.workflowInstanceIds.armFk,
+        seed.workflowInstanceIds.armValue,
+      ]) {
+        expect(
+          await count(
+            t,
+            "business.workflow_instances",
+            "tenant_id=$1 AND id=$2",
+            [t, wi],
+          ),
+          `bound workflow instance ${wi} survived`,
+        ).toBe(0);
+      }
       expect(
         await count(
           t,
@@ -1010,6 +1056,35 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         },
         userAgent: "erase.integration.spec",
       });
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "a table the manifest doesn't know refuses the walk — the version-skew guard fails loud, never silent-skip",
+    async () => {
+      // An older binary's manifest predates newer tables — without the
+      // pre-flight it would report success while rows it never heard
+      // of survive (the finding the guard exists to bound). A bare
+      // business-schema table stands in for "schema newer than
+      // binary": both export and erase must refuse naming it, and the
+      // refusal rolls back cleanly so the suite's own teardown still
+      // runs afterwards.
+      await client.query(
+        `CREATE TABLE business.spec_orphan (
+           tenant_id uuid NOT NULL, id uuid NOT NULL,
+           PRIMARY KEY (tenant_id, id))`,
+      );
+      try {
+        await expect(exportTenantRows(client, seed.tenant)).rejects.toThrow(
+          /spec_orphan/,
+        );
+        await expect(eraseTenantRows(client, seed.tenant)).rejects.toThrow(
+          /spec_orphan/,
+        );
+      } finally {
+        await client.query("DROP TABLE business.spec_orphan");
+      }
     },
     TEST_TIMEOUT,
   );

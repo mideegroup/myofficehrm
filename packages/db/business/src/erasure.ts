@@ -339,6 +339,37 @@ export async function resolveEraseSubject(
 // ── Export (read path — never pg_dump, always tenant-pinned) ────────
 
 /**
+ * Pre-flight: every walk below is manifest-driven — a table the
+ * manifest doesn't know would be SILENTLY skipped (the version-skew
+ * hazard: a binary older than the schema reports success while rows
+ * it never heard of survive — subject erasure leaving PII residue is
+ * the exact failure cond 12 exists to bound). The manifest coverage
+ * test pins the list to the schema at build time; this is its runtime
+ * shadow for deployment skew — refuse loudly and name the unknown
+ * tables rather than half-erase.
+ */
+async function assertSchemaCoveredByManifest(client: pg.Client): Promise<void> {
+  const known = new Set([
+    ...ERASURE_BUSINESS_ENTRIES.map((e) => `business.${e.table}`),
+    ...ERASURE_CATALOG_ENTRIES.map((e) => `catalog.${e.table}`),
+  ]);
+  const live = await client.query<{ name: string }>(
+    `SELECT table_schema || '.' || table_name AS name
+       FROM information_schema.tables
+      WHERE table_schema IN ('business', 'catalog')
+        AND table_type = 'BASE TABLE'`,
+  );
+  const unknown = live.rows.map((r) => r.name).filter((n) => !known.has(n));
+  if (unknown.length > 0) {
+    throw new Error(
+      `erasure: live schema has tables the manifest doesn't know: ` +
+        `${unknown.join(", ")} — refusing to erase (the walk would ` +
+        `skip them silently; run a binary at the schema's version)`,
+    );
+  }
+}
+
+/**
  * Per-tenant scoped export (`14` §5): every manifest `delete` table's
  * tenant rows + the tenant-keyed catalog set + the tombstone-eligible
  * `tenants` row itself. `tenant_deks` exports row METADATA only (no
@@ -352,6 +383,7 @@ export async function exportTenantRows(
 ): Promise<ErasureTableRows> {
   return tx(client, async () => {
     await pinTenant(client, tenant.id);
+    await assertSchemaCoveredByManifest(client);
     const business: Record<string, Record<string, unknown>[]> = {};
     for (const entry of ERASURE_BUSINESS_ENTRIES) {
       if (entry.tenant !== "delete") continue;
@@ -407,6 +439,7 @@ export async function exportSubjectRows(
 ): Promise<ErasureTableRows> {
   return tx(client, async () => {
     await pinTenant(client, tenantId);
+    await assertSchemaCoveredByManifest(client);
     const business: Record<string, Record<string, unknown>[]> = {};
     const catalog: Record<string, Record<string, unknown>[]> = {};
     for (const entry of ERASURE_BUSINESS_ENTRIES) {
@@ -531,6 +564,7 @@ export async function eraseSubjectRows(
 ): Promise<ErasureResult> {
   return tx(client, async () => {
     await pinTenant(client, tenantId);
+    await assertSchemaCoveredByManifest(client);
     const deleted: Record<string, number> = {};
     const retained: Record<string, number> = {};
     const notes: string[] = [];
@@ -825,6 +859,7 @@ export async function eraseTenantRows(
 ): Promise<ErasureResult> {
   return tx(client, async () => {
     await pinTenant(client, tenant.id);
+    await assertSchemaCoveredByManifest(client);
     const deleted: Record<string, number> = {};
     const retained: Record<string, number> = {};
     const notes: string[] = [];

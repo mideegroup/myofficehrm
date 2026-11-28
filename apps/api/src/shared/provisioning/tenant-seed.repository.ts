@@ -1,5 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import {
+  deleteLeaveTypes,
+  deleteQualificationTypes,
   ensureLeaveType,
   ensurePasswordPolicy,
   ensureRolePermission,
@@ -307,6 +309,20 @@ export class TenantSeedRepository {
         throw new Error("issueAdminInvite: admin user not found");
       }
       return this.mintInvite(tx, tenantId, user, user.email);
+    });
+  }
+
+  /**
+   * Fixture/teardown seam — the system-created vocabulary `seedTenant`
+   * writes that no domain repo owns (the §2.1 leave types + the
+   * employee-core qualification catalog). Every row for the tenant
+   * dies; the pinned tenant context scopes the delete. Sibling of the
+   * EntitlementRepository `deleteAllFor` precedent.
+   */
+  async deleteSeededVocabulary(tenantId: string): Promise<void> {
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await deleteLeaveTypes(tx);
+      await deleteQualificationTypes(tx);
     });
   }
 

@@ -128,3 +128,10 @@ export async function ensureLeaveType(
 ): Promise<LeaveTypeRow> {
   return insertLeaveType(tx, tenantId, input);
 }
+
+/** Purge the context tenant's leave types — fixture/retention cleanup
+ *  (the `deleteTenantSettings` shape: the pinned tenant context scopes
+ *  the delete). */
+export async function deleteLeaveTypes(tx: BusinessTx): Promise<void> {
+  await tx.delete(leaveTypes);
+}
