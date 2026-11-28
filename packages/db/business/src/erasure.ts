@@ -348,7 +348,9 @@ export async function resolveEraseSubject(
  * shadow for deployment skew — refuse loudly and name the unknown
  * tables rather than half-erase.
  */
-async function assertSchemaCoveredByManifest(client: pg.Client): Promise<void> {
+export async function assertSchemaCoveredByManifest(
+  client: pg.Client,
+): Promise<void> {
   const known = new Set([
     ...ERASURE_BUSINESS_ENTRIES.map((e) => `business.${e.table}`),
     ...ERASURE_CATALOG_ENTRIES.map((e) => `catalog.${e.table}`),

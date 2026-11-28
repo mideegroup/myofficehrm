@@ -48,6 +48,7 @@ export {
   type ErasureTenantDisposition,
 } from "./erasure-manifest.js";
 export {
+  assertSchemaCoveredByManifest,
   connectErasure,
   eraseSubjectRows,
   eraseTenantRows,

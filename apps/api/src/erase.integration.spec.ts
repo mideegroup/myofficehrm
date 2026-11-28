@@ -718,6 +718,11 @@ describe("cond-12 erasure arc (P2-T14)", () => {
     storage = app.get<StorageProvider>(STORAGE_PROVIDER);
     audit = app.get(PlatformAuditWriter);
     client = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+    // Self-heal: a prior run killed mid-guard-test leaves spec_orphan
+    // behind, and the manifest guard would then reject every erasure
+    // on this DB — drop the residue before seeding (same sweep
+    // convention as the catalog specs' stale-tenant cleanup).
+    await client.query("DROP TABLE IF EXISTS business.spec_orphan");
     seed = await seedScratchTenant();
   }, TEST_TIMEOUT);
 
