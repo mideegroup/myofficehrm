@@ -1,0 +1,559 @@
+# Phase-3 Backlog — Leave
+
+<!--
+status: normative
+version: 0.1
+owner: product owner
+class: process — execution-ready task list (spec 09 §11 task template)
+depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
+            definition, §6 Phase-4 scope, §11 task template),
+            spec/modules/leave (the build spec),
+            adr/0007 (deferred conditions 11–12), roadmap/development-
+            roadmap, roadmap/phase-2-backlog (gate carries + card
+            format)
+last-updated: 2026-11-28
+-->
+
+Spec `09` §5: "LeaveType · LeavePolicy (accrual, proration, carryover) ·
+LeaveEntitlement/LeaveBalance · LeaveRequest (draft → submitted →
+approved/rejected/cancelled) · LeaveAdjustment · **approvals via the
+workflow engine** (`06` §1 core: instance + tasks + assignment; Phase 5
+generalizes) · calendar · holidays · ESS self-service surface. Pipeline
+contracts stubbed (05 §4: Leave→Attendance, Leave→Payroll,
+Attendance→Leave)."
+
+The normative build spec is `docs/spec/modules/leave.md` (P2-T12 —
+authored per the roadmap §3 spec-one-phase-ahead rule). Cards reference
+its section numbers (`spec §N` below) rather than re-deciding scope
+here.
+
+> **Cards describe what is LEFT** — the convention carries over from
+> `phase-2-backlog`: each card is drafted from `09` §5 + the module
+> spec minus what earlier phases already consumed (job runner +
+> `consistency.check` consumer, outbox dispatcher, ScopeResolver +
+> `resolveCoverage` delegation, ESS surface + capabilities machinery,
+> FileObject AV pipeline + upload engine, seed/refresh permission
+> path).
+>
+> **Card format** (per `09` §11 + the carried convention): Objective /
+> Context / Requirements / Acceptance / Evidence-on-completion /
+> Non-goals. Evidence blocks land on completion in the awaiting-review
+> posture (`feature/*` branch + PR; `development` is PR-only).
+>
+> **UI convention:** leave web surfaces are net-new design on the
+> shipped design system (`packages/ui`/`packages/theme`, the P2-T1
+> chrome + nav-as-data gating) — no external prototype port exists for
+> leave; nav entries gate on the `leave:*`/capability axes the spec
+> defines.
+
+## Inherited gate — carried from Phase 2
+
+Phase-3 cards must not silently decide these. Status per `00` §6 —
+provisional items follow the recorded default or stop and raise per
+`00` §9.
+
+### `adr/0007` deferred conditions
+
+| Cond | Gate | Where it bites in Phase 3 | Ordering constraint |
+|------|------|---------------------------|---------------------|
+| 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context | **DISCHARGED in P2-T9** — the runner contract is live; Phase-3 sweeps (`leave.accrual`/`carryover`/`carryover-expiry`/`presence`) are consumers of it, not new machinery | none — land on the registry |
+| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | Leave rows are the second real-data module — the scoped-erasure path MUST cover `employeeId`-keyed leave tables (spec §15: the CASCADE posture is the shred path) | carried Phase-2 gate item — its discharge state at Phase-2 review closure is the authoritative status; if still open it becomes a Phase-3 gate item, not silent |
+| 5 | Nightly `pg_policies` drift audit | regression-watch only: the eleven new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §14) | every card adding a tenant-scoped table updates the baseline in the same change |
+
+### Pending owner (`00` §6)
+
+| ID | Decision | Cards it touches | Blocking? |
+|----|----------|------------------|-----------|
+| D8 | Self-hosted push relay | none — Phase-3 notifications are in-app only (spec §12.2); push is a mobile-era concern (`16`) | no — decide before the first push consumer |
+| D14 | Eventing (transactional outbox; in-process dispatch now, queue later) | `leave.*` is the second real consumer (`employee.*` first, P2-T6) — P3-T5/T6 emit on it | no hard block — cards follow the provisional default; choosing otherwise is a `00` §9 stop-and-raise |
+| D16 | Docs home | none — recorded decided | no |
+
+### Verification carried (owner action)
+
+- **Merge gating** (`08` §8 — six lanes must gate merges): the
+  recorded free-plan exception stands from Phase 1 — enforcement is
+  the local `pre-push` hook + PR convention until the plan upgrades
+  or the repo goes public.
+
+### Spec findings to dispose (leave.md §17 — recorded, not edited)
+
+P2-T12 authored four findings against `03` §6/§7 canon — each is an
+**additive expand-contract amendment**, disposed at P2-T12 review;
+P3-T1 lands whichever survive:
+
+| # | Finding | Fallback if rejected |
+|---|---|---|
+| F-LEAVE-1 | `leave_types.unit (day|hour) NOT NULL DEFAULT 'day'` — the type is the denomination point | per-type unit pinned by first request, enforced at write (spec §2.2) |
+| F-LEAVE-2 | `leave_requests.amount numeric(10,2)` — materialized charge frozen at submit | no fallback — the frozen-charge invariant needs the column; rejection = spec rewrite |
+| F-LEAVE-3 | `leave_requests.idempotency_key` + `workflow_tasks.decision_idempotency_key` partial uniques — the `13` §5 replay contract | re-decide the replay surface (`00` §9) — contract compliance isn't optional |
+| F-LEAVE-4 | `WorkflowInstance`/`WorkflowTask` column detail lands in spec §7.1 (`03` §7 lists names only) | none needed — module-spec latitude; `03` §7 mirrors at its next edit |
+
+### Phase-2 deferred cards carried (referenced, not re-litigated)
+
+- **D-P2-1** — employee numbering policy + email identity rules
+  (untouched by leave).
+- **D-P2-2** — "Ask MiDee AI" placement + execution model (V2; the
+  `capabilities.ask` advertisement hook already exists).
+
+---
+
+## Task cards
+
+### P3-T1 — Leave + workflow + notification schema foundation
+
+**Objective:** the eleven tenant-scoped tables land (`leave_types`,
+`leave_policies`, `leave_entitlements`, `leave_balances`,
+`leave_requests`, `leave_adjustments`, `workflow_instances`,
+`workflow_tasks`, `notifications`, `notification_preferences`,
+`notification_templates` — spec §14) plus the `leave:*` permission-key
+seeds, seeded leave types, and `leave.yearStart` TenantSetting.
+
+**Context:** spec §14 carries the shaping notes — PK/FK postures
+(employee refs CASCADE, type/policy refs RESTRICT, instance FK
+RESTRICT, `subjectId` value-ref), grant postures (append-only ledgers,
+`UPDATE(effective_to)` policies), uniques (`code_normalized` reserved
+forever, balance key, partial live-instance unique, idempotency
+partial uniques), `active` only on `leave_types`, §10 visibility layer
+everywhere. The F-LEAVE findings (inherited gate above) are the
+disposition this card consumes — expand-contract per `14` §3 (breaking
+migration = defect). `policy-coverage.json` gains every table in the
+same change (cond 5 carry). Seed lands `leave:*` keys via the
+seed-refresh path (`tenant-admin` all; `manager` unchanged —
+`{team:read, org:read}`, spec §9.1) + `ANNUAL`/`SICK`/`UNPAID` types +
+`leave.yearStart = '01-01'` (spec §§2.1, 4.1).
+
+**Requirements:** migrations expand-contract only; seeds idempotent +
+re-runnable through the refresh path; no service code beyond the
+schema package — service surfaces are T2+.
+
+**Acceptance:** migrations apply clean on a fresh + populated tenant;
+grants enumerated in `policy-coverage.json`; seeded rows present at
+provisioning; `pnpm turbo build typecheck lint` + format gate green.
+
+**Evidence (on completion):** commit pointer + migration filenames.
+
+**Non-goals:** any runtime surface; the F-LEAVE dispositions
+themselves (review output); notification derivation (T8 — schema
+only here).
+
+---
+
+### P3-T2 — LeaveType + LeavePolicy admin surfaces
+
+**Objective:** platform-REST CRUD + lifecycle for the two config
+entities — `GET/POST /leave/types` · `GET/PATCH /leave/types/:id` ·
+`:id/{archive,restore,purge,unpurge}` · `DELETE` (reference-gated
+hard-delete); `GET/POST /leave/policies` · `GET/PATCH
+/leave/policies/:id` (window-close only — spec §3.1).
+
+**Context:** spec §2 (seeded set, code normalization + reserved-forever
+unique, `active` posture, F-LEAVE-1 `unit`), §3 (effective-dated
+versioning — successor closes the predecessor's `effectiveTo` in the
+same tx, live-window fields immutable, `eligibility` JSONB grammar
+validated at write per §3.3). Permission axes `leave:read`/`leave:write`
++ lifecycle keys (spec §9). Error codes `LEAVE_TYPE_CODE_IN_USE`,
+`LEAVE_POLICY_OVERLAP` (spec §10.2 vocabulary).
+
+**Requirements:** `03` §10 reference-entity transitions on the type;
+policy non-overlap enforced app-side under a per-type advisory lock
+(the delegation/compensation precedent); eligibility JSONB schema-
+validated (reject malformed criteria `VALIDATION_FAILED`); audit rows
+`leave.type.*`/`leave.policy.*` same-tx.
+
+**Acceptance:** type lifecycle walks §10's transition set with
+reserved-code re-use denied; a mid-flight policy POST closes the live
+window atomically; overlapping windows 422; e2e covers admin-vs-
+manager-vs-self authorization on every route.
+
+**Evidence (on completion):** commit pointer + spec coverage.
+
+**Non-goals:** balance/entitlement surfaces (T3); accrual execution
+(T6); web UI (T9).
+
+---
+
+### P3-T3 — Ledger engine: entitlements, balances, adjustments
+
+**Objective:** the materialized-balance machinery + its admin
+surfaces — `GET/POST /leave/entitlements` (manual grants), `GET
+/leave/balances`, `GET/POST /leave/adjustments`; the §6.2 column
+semantics + §6.3 write discipline.
+
+**Context:** spec §6 — one balance row per `(employee, type, period)`
+(lazy insert-or-read on the unique, `FOR UPDATE` serialization);
+`entitled`/`adjusted`/`taken`/`pending` move only through causal rows;
+`available` derived; `allowNegativeBalance` gate (§4.6) on every
+write that would overdraw; `period` = business-date start under
+`leave.yearStart` (§4.1); append-only grants posture (§14); carry-in
+`carriedOver` semantics for T6.
+
+**Requirements:** balance columns recomputed from Σ sources inside the
+write tx (the row is a projection, never an input); `available`
+excludes `expiryUnposted` — the unposted carry-expiry residue (§4.6's
+term: a request can never consume expired-but-unadjusted carry in the
+boundary↔sweep gap); manual
+entitlement/adjustment posts emit `leave.entitlement.posted`/
+`leave.adjusted` + audit (`actorId` user or NULL-system); reads are
+`leave:read` + scope-intersected; `LEAVE_INSUFFICIENT_BALANCE` 422
+per the flag.
+
+**Acceptance:** a manual grant + adjustment + request-shape fixture
+produces exact materialized columns; concurrent same-key writes
+serialize on the row lock (spec proves no lost update); outbox + audit
+rows land in the causal tx.
+
+**Evidence (on completion):** commit pointer + spec coverage.
+
+**Non-goals:** accrual/carryover sweeps (T6 — this card ships the
+primitives they post through); request writes (T5); ESS reads (T7).
+
+---
+
+### P3-T4 — The approval core: `WorkflowInstance`/`WorkflowTask`
+
+**Objective:** `platform/workflows/` — the minimal approval
+abstraction Phase 5 generalizes (spec §7): instance/task repositories,
+the mint seam (one linear `approval` task per instance), the decide
+seam (assignee | `resolveCoverage` delegate | `leave:approve`
+override), parked NULL-assignee pool, status derivation.
+
+**Context:** spec §7.1 shapes verbatim (`type`, `subjectType`/
+`subjectId` value-refs, `workflowDefinitionId NULL`, task `sequence`/
+`kind`/`assigneeEmployeeId`/`decidedBy`/`comment`), §7.2 the Phase-5
+boundary (NO definitions graph, conditions, SLA, escalation, chains —
+under-specify rather than invent), §7.3 resolution (managerId mirror →
+live-employee check → NULL park; delegation at decide-time via
+`resolveCoverage(assignee,'leaveApprovals',today)` — never a mint-time
+retarget), §7.4 exclusions. `06` §1: this is THE abstraction — no
+leave-bespoke approval table.
+
+**Requirements:** domain-agnostic — the leave binding is `type
+'leave.request'` + subject registry entry, nothing in the core imports
+`hrm/leave`; decision writes land `workflow.task.decided` audit +
+instance status derivation in one tx; `decision_idempotency_key`
+replay returns the recorded outcome, foreign reuse 409
+`APPROVAL_TASK_STATE`-class; reject requires `comment`.
+
+**Acceptance:** a non-leave fixture subject (spec registry stub)
+mints/decides identically to leave — the generic shape proven;
+delegate decide records `decidedAsDelegateOf`; parked tasks answer to
+`leave:approve` principals whose scope covers the subject employee
+(the pool is scope-bounded, §7.3 — never an unfiltered pool); a
+decided task rejects re-decision.
+
+**Evidence (on completion):** commit pointer + spec coverage.
+
+**Non-goals:** the `leave.request` mint call-site (T5 wires submit);
+any Phase-5 machinery (definitions/nodes/conditions/SLA — spec §7.2's
+explicit boundary); the ESS `/approvals` routes (T7).
+
+---
+
+### P3-T5 — LeaveRequest write paths + the separation consumer
+
+**Objective:** `hrm/leave/` request lifecycle — create/submit/cancel
+per spec §8.1's transition table, day-counting per §5, the
+`employee.resigned`/`employee.terminated` outbox consumer per §8.3.
+
+**Context:** spec §5.1 composition (day vs hour, half flags, single-
+date hour requests), §5.2 chargeable-day computation (`weeklyPattern`
++ `holidays` + `workScheduleId`/`holidayCalendarId` reads,
+`LEAVE_SCHEDULE_MISSING`), §5.3 overlap (day-equivalent per-date cap),
+§5.4 period boundary, §8.1 write spine (request + `pending`/`taken`
+moves + instance mint + outbox + audit in one tx), §8.2 actors (self /
+admin-filed `leave:write` / `leave:approve` override decide), §8.3
+separation cascade (open requests → `cancelled` reason `separation`).
+Platform routes `GET /leave/requests…` + `POST` + `/:id/cancel` +
+`/:id/decision` (spec §10.1). Attachments per §11 (upload-engine
+reuse, `attachmentFileObjectId` ref, `LEAVE_ATTACHMENT_REQUIRED`).
+
+**Requirements:** `amount` computed server-side + frozen at submit
+(F-LEAVE-2); eligibility evaluated at submit (`LEAVE_NOT_ELIGIBLE`);
+balance gate at submit + re-check in the decide tx; `Idempotency-Key`
+replay (F-LEAVE-3); error vocabulary per spec §10.2; audit
+`leave.request.{created,submitted,approved,rejected,cancelled}` +
+outbox `leave.{requested,approved,rejected,cancelled}`.
+
+**Acceptance:** the full §8.1 matrix executable; separation cancels
+open requests atomically; overlap/eligibility/balance/attachment/
+period denies produce the named codes; an admin-filed request still
+routes to the employee's manager.
+
+**Evidence (on completion):** commit pointer + spec coverage.
+
+**Non-goals:** ESS routes (T7 — this card ships the domain service +
+admin REST); sweeps (T6); notifications derivation (T8 — outbox
+emitted, consumed later).
+
+---
+
+### P3-T6 — Leave sweeps + `consistency.check` assertions
+
+**Objective:** the four `leave.*` consumers on the job runner +
+drift assertions in the existing `consistency.check` consumer.
+
+**Context:** spec §13's job table — `leave.accrual` (§4.2 delta-
+posting, idempotent re-runs), `leave.carryover` (§4.4 rollover + new-
+period balances + stale-pending cancel), `leave.carryover-expiry`
+(§4.5 FIFO residue expiry via `LeaveAdjustment` — DAILY cadence;
+§4.6's `expiryUnposted` term already gates the read path, the sweep
+posts the durable marker), `leave.presence`
+(§8.4 `active ↔ onLeave` convergence + `leave.onleave.*` outbox);
+§6.4's assertion list rides `consistency.check` (read-only findings →
+`last_error`, never repair — the fix/report split).
+
+**Requirements:** the runner contract as-is (SWEEP_DEFS + handler
+registry entries — cond 11 already discharged); per-item tx
+granularity; sweep-originated writes audit `actorType 'system'`;
+presence writes ride the narrow `active↔onLeave` seam only (§8.4
+guards — `suspended`/`separated` untouched, hour-unit never flips).
+
+**Acceptance:** seeded accrual/eligibility/carryover/expiry scenarios
+produce spec-exact postings across re-runs (idempotent); presence
+converges edge cases (backdated approval, mid-leave cancel,
+reinstatement); consistency findings surface on injected drift and
+stay silent clean.
+
+**Evidence (on completion):** commit pointer + spec coverage.
+
+**Non-goals:** the request write paths they post beside (T5);
+scheduler/delivery work (notifications are outbox-derived, T8).
+
+---
+
+### P3-T7 — ESS leave + approvals surface
+
+**Objective:** the `13` §1 rows real — `GET /bff/v1/leave/balances`,
+`GET/POST /bff/v1/leave/requests` + `GET/DELETE …/{id}`, `GET
+/bff/v1/approvals` + `POST …/{id}/decision`, `GET /team/calendar`,
+`GET /team/balances`; `capabilities.modules.leave` + `.approvals` →
+`true`.
+
+**Context:** spec §10.2's verbatim-row semantics table — balances
+enumerate eligible live types (zero-materialized included), self-axis
+`employeeId` binds server-side (foreign id → 404), approvals list =
+assignee ∪ coverage ∪ `leave:approve`-scope-covered (the parked pool
+included — §7.3's bound), decision endpoint rides
+T4's seam, team surfaces ride `team:read` subtree. D13's embedded
+mount + P2-T11's capability/deny conventions.
+
+**Requirements:** e2e own-record denies (another employee's request →
+404; non-manager `/team/*` → 403 `PERMISSION_DENIED`; non-authorized
+decide → `APPROVAL_NOT_ASSIGNED`); capabilities flips asserted
+verbatim; `Idempotency-Key` on `POST /leave/requests` + decisions.
+
+**Acceptance:** an employee balances/lists/submits/cancels own leave;
+a manager sees assigned + coverable approvals and decides; a delegate
+decides inside the coverage window only; capability row truth on a
+minimal build.
+
+**Evidence (on completion):** commit pointer + spec coverage.
+
+**Non-goals:** `/notifications` endpoints (T8); admin REST (T2/T3/T5 —
+already shipped); web UI (T9 — the BFF is transport-complete without
+it); grouped-field PATCH approval consumer (D-P3-3 stretch).
+
+---
+
+### P3-T8 — Notifications core: in-app channel + derivation
+
+**Objective:** `03` §8's notification tables (landed in T1) gain their
+surface — the derivation consumer on `leave.*`/`document.expiring`
+outbox types, `GET /bff/v1/notifications` + `POST …/{id}/read`,
+`capabilities.modules.notifications` → `true`.
+
+**Context:** spec §12.2's derivation table (assignee+delegates on
+`leave.requested`; requester on decide/cancel; owner on
+`document.expiring`); `NotificationPreference` category-channel
+suppression (`security` unsuppressible); `NotificationTemplate` seeds
+(keyed by outbox type, in-app channel, `en`); `06` §4's event-named
+notifications; `06` §5's `NotificationProvider`/`EmailProvider` seam —
+email/push ride it when providers land, NOT this card.
+
+**Requirements:** derivation is a `registerHandler` consumer, not a
+poll; preferences consulted at derivation time; read-state via the
+`POST …/{id}/read` contract row; template seeds land through the
+seed-refresh path.
+
+**Acceptance:** a leave submit delivers the assignee (+covering
+delegates) an in-app notification; decide/cancel notify the
+requester; suppression honored per preference; capability flips.
+
+**Evidence (on completion):** commit pointer + spec coverage.
+
+**Non-goals:** email/push providers (recorded — `06` §5 seam);
+delivery-status webhooks; template admin UI (seeds only).
+
+---
+
+### P3-T9 — Leave web UI (admin + ESS + manager)
+
+**Objective:** the `apps/web` surfaces — admin leave config
+(types/policies incl. effective-window editing), employee ESS
+(balances, request list/create/cancel, attachment upload), manager
+(approvals inbox + decide, team calendar, team balances),
+notifications inbox.
+
+**Context:** no external prototype port (the P2 backlog convention
+doesn't apply — net-new design on `packages/ui`/`theme` + P2-T1
+chrome/nav gating); nav items gate on `leave:*` keys / `capabilities`
+modules; ESS pages consume the `/bff/v1` surface only (thin-client
+posture); admin pages consume platform REST.
+
+**Requirements:** capability-gated nav entries (`00` §3: gating is
+authorization enforcement, hiding alone never is); request form
+honors `requiresAttachment`/`allowHalfDay`/`unit` from the balances
+enumeration; the approvals inbox renders the subject block +
+delegation-parked items; notification read-state round-trips.
+
+**Acceptance:** the full §8.1 journey executable end-to-end in the
+browser; a `leave`-capability-false tenant shows no nav affordance.
+
+**Evidence (on completion):** commit pointer + screenshots.
+
+**Non-goals:** calendar aggregation beyond the spec's rows; reporting
+surfaces; mobile (`16`).
+
+---
+
+### P3-T10 — `docs/spec/modules/config-engine.md` authored (the Phase-4 gate)
+
+**Objective:** the Phase-4 module spec authored in the Phase-3 tail —
+the same authoring rule that produced this backlog's spec (roadmap §3,
+`spec/modules/README` schedule: author during Phase 3, gates Phase 4).
+
+**Context:** `09` §6's phase scope (config entities `03` §7, the
+studio declarative layer, field/layout registries); the studio-schemas
+package placeholder; `00` §3's "studio stores declarative JSON only —
+no executable content" boundary; mirrors P2-T12's mandate — Phase 4
+opens on spec + backlog, not chat memory.
+
+**Requirements:** normative spec with canon header + `depends-on`;
+`spec/modules/README` row flips; `phase-4-backlog.md` seeded from its
+sections; findings → deferred section, not canon edits.
+
+**Acceptance:** `config-engine.md` normative; Phase-4 backlog covers
+its surface; this card closes Phase 3.
+
+**Evidence (on completion):** commit pointer + the index diff.
+
+**Non-goals:** Phase-4 implementation; canon edits.
+
+---
+
+## Deferred decision cards (surfaced in spec authoring — not Phase-3 gate scope)
+
+### D-P3-1 — Period-boundary-spanning leave requests
+
+**Objective:** decide whether a request may span a `period` boundary
+in V1.1+ (spec §5.4 rejects it in V1 — `LEAVE_PERIOD_SPAN`).
+
+**Context:** V1 requires one request per period (the supported path —
+split at the boundary). The machinery for a spanning request exists
+conceptually (split `amount` across two balances, two `pending`/
+`taken` moves, two outbox payload rows) but every write-path and
+invariant gets harder; the spec records the restriction deliberately.
+
+**Acceptance (when its card lands):** decision logged in `00` §6 +
+spec amended (either path); if spanning ships — split-charge
+semantics, two-period balance discipline, carryover interplay defined.
+
+**Non-goals:** changing the V1 rejection ahead of the card.
+
+---
+
+### D-P3-2 — Hour-unit `onLeave` threshold
+
+**Objective:** decide whether a sufficiently-long approved hour-unit
+request flips `Employee.status` (spec §8.4 records: hour requests
+never flip in V1).
+
+**Context:** V1 posture — `onLeave` is a day-level signal; a 2-hour
+absence is not an on-leave day. A threshold rule (e.g. hours ≥
+scheduled/2) would need pattern-aware evaluation on the presence
+sweep's intraday axis — the sweep currently reconciles whole days.
+
+**Acceptance (when its card lands):** ruling recorded + spec §8.4
+amended; sweep semantics defined if approved.
+
+**Non-goals:** shipping a threshold ad-hoc inside T6.
+
+---
+
+### D-P3-3 — Approval-gated ESS profile PATCH consumer
+
+**Objective:** wire the `13` §1 life-events class — ESS PATCHes of
+grouped fields (`bank`, `tax`, `identity`…) mint
+`employee.profile-patch` workflow instances whose approval applies
+the patch (the stretch consumer spec §7.4 names).
+
+**Context:** the seam is ready — `subjectType`/`subjectId` binding +
+the decide machinery are generic (T4); employee-core §10 records the
+P2-T11 deferral ("grouped self-writes await the Phase-3 approval
+core"). The work is the pending-patch representation + apply-on-
+approve consumer, not new approval machinery.
+
+**Acceptance (when its card lands):** a grouped-field self-PATCH
+mints an instance, parks the patch, applies on approval, denies on
+reject — audited end-to-end.
+
+**Non-goals:** widening the field groups; retroactive application.
+
+---
+
+### D-P3-4 — `leave.yearStart` mid-flight migration semantics
+
+**Objective:** decide the operator-facing story for changing
+`leave.yearStart` once live periods exist (spec §4.1/§4.4 record:
+allowed, audited, produces a stub period — stale pending cancels,
+old rows settle).
+
+**Context:** the spec's recorded posture is honest but foot-gunny —
+an operator who changes the setting mid-year forks the running
+period. Options: keep recorded posture + doc note / gate the setting
+behind a "no live period" check / build a repartition migration.
+
+**Acceptance (when its card lands):** ruling in `00` §6 + spec
+amended; whichever mechanism ships is specified.
+
+**Non-goals:** per-type leave years (a separate product question —
+spec §4.1 records the tenant-wide default).
+
+---
+
+## Phase-3 gate — exit criteria ("Phase 3 done")
+
+Phase 3 exits when ALL of the following hold (`09` §5 scope + the
+inherited gates):
+
+- **Schema landed** — the eleven tables + seeds + `policy-coverage`
+  enumeration, expand-contract clean (P3-T1; F-LEAVE dispositions
+  recorded).
+- **Config surfaces live** — types + policies admin REST with §10
+  lifecycle + windowing invariants (P3-T2).
+- **Ledger live** — entitlements/balances/adjustments with the §6.2
+  materialization + §6.3 tx discipline proven under concurrency
+  (P3-T3).
+- **Approval core live** — `platform/workflows/` instance/task +
+  mint/decide/delegation/parked-pool; proven domain-agnostic (P3-T4).
+- **Requests live** — the §8.1 matrix + §5 day-counting + §8.3
+  separation cascade (P3-T5).
+- **Sweeps live** — accrual/carryover/expiry/presence on the runner +
+  §6.4 `consistency.check` assertions (P3-T6).
+- **ESS real** — the `13` §1 leave/approvals/team rows + capability
+  flips (P3-T7).
+- **Notifications in-app** — derivation + read surface (P3-T8).
+- **Web surfaces live** — admin + ESS + manager journeys (P3-T9).
+- **Spec ahead again** — `config-engine.md` normative (P3-T10).
+- **cond 12 closed** — scoped erasure covers the employee-keyed leave
+  tables (carried Phase-2 item if still open).
+- **Decision-log state current** — D14 still provisional-or-decided;
+  merge-gating exception still accurate (or re-verified on plan
+  change).
+
+## Phase-4 lookahead (not Phase 3 — listed so sequencing is visible)
+
+Config & UI engine build per `modules/config-engine.md` — config
+entities (`03` §7), the studio declarative layer + field/layout
+registries (`09` §6, `studio-schemas`); `workflow-reporting.md`
+authored in the Phase-4 tail (`spec/modules/README` schedule).

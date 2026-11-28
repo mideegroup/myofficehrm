@@ -2,14 +2,14 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§4 phase
             definition), spec/modules/employee-core (the build spec),
             adr/0007 (deferred conditions 10–12), roadmap/development-roadmap,
             roadmap/phase-1-backlog (gate carries + seed/provenance)
-last-updated: 2026-11-25
+last-updated: 2026-11-28
 -->
 
 Spec `09` §4: "Employee (+ userId link, lifecycle events, addresses,
@@ -1711,7 +1711,63 @@ split note + `06` §1); `spec/modules/README` row flips
 the Phase-3 backlog seeded; Phase 3 opens on spec + backlog, not chat
 memory. **This card closes Phase 2.**
 
-**Evidence (on completion):** commit pointer + the index diff.
+**Evidence (2026-11-28 — awaiting review on `feature/p2-leave-spec`;
+uncommitted per the card's review-first posture — commit pointer
+lands at merge):**
+
+- **`docs/spec/modules/leave.md` authored — normative** (canon header:
+  `status: normative`, `version: 0.1`, `depends-on` citing 00/01/02/
+  03/05/06/07/08/09/13/14 + employee-core + roadmap + adr/0007 with
+  section cites). 17 sections mirroring the employee-core structure;
+  MUST/SHOULD/MAY normative voice; `[DECIDED]` markers on every
+  resolved ambiguity.
+- **Resolutions recorded:** LeaveType posture (system-seeded
+  `ANNUAL`/`SICK`/`UNPAID` + tenant-authored, `code` reserved forever —
+  spec §2.1); per-type `unit` denomination (§2.2); LeavePolicy
+  effective-dated versioning = comp-record precedent (§3.1);
+  `accrualFrequency` four-way semantics (§3.2); `eligibility` JSONB
+  grammar — legalEntityIds/minTenureDays/employmentTypes (§3.3);
+  accrual math (§4): quantum-count integer arithmetic (0.5d/0.25h),
+  delta-posting idempotent accrual, three `prorationRule` modes,
+  carryover cap/FIFO/expiry semantics, `period` = tenant-wide
+  `leave.yearStart` boundary; `allowNegativeBalance` gate at submit +
+  in-tx at decide (§4.6); day-counting (§5.2 `weeklyPattern` +
+  holidays, `LEAVE_SCHEDULE_MISSING`), per-date charge-cap overlap
+  rule (§5.3), period-boundary rejection (§5.4); balance
+  materialization + write discipline + `consistency.check` assertion
+  list (§6.2–6.4); `draft|submitted|approved|rejected|cancelled`
+  state machine with per-transition write spines (§8.1); separation
+  cascade via outbox consumer (§8.3); `active ↔ onLeave` mechanism =
+  causal-tx edge writes + `leave.presence` reconciler, `suspended`/
+  `separated` guarded, hour-unit never flips (§8.4).
+- **The approval core is unambiguous** — spec §7: minimal
+  `WorkflowInstance`/`WorkflowTask` shapes defined column-by-column
+  in `platform/workflows/` (domain-agnostic `type`/`subjectType`/
+  `subjectId` binding — `06` §1's same-abstraction constraint held);
+  one linear manager task per instance; resolution consumes existing
+  machinery (`managerId` mirror → `resolveCoverage` delegates →
+  `leave:approve` parked pool); the Phase-5 boundary is an explicit
+  NOT-built table (§7.2 — no definitions graph, conditions, SLA,
+  escalation, chains); `workflowDefinitionId NULL` is the recorded
+  backfill seam.
+- **ESS surface:** `13` §1's rows verbatim with server-side semantics
+  per endpoint (spec §10.2); `leave`/`approvals`/`notifications`
+  capability flips named; error vocabulary enumerated; §8.3-style
+  permission matrix (self reads/submits/cancels own, manager approves
+  via task assignment + `team:read` scope, `leave:*` admin keys).
+- **Canon findings, not forks** — four additive `03` amendments
+  recorded in spec §17 (F-LEAVE-1 `leave_types.unit`, F-LEAVE-2
+  `leave_requests.amount`, F-LEAVE-3 idempotency columns, F-LEAVE-4
+  workflow-shapes detail), each with a recorded fallback; no canon
+  shape was re-decided.
+- **Index + backlog:** `spec/modules/README` row flipped
+  `scheduled → authored`; `docs/roadmap/phase-3-backlog.md` seeded —
+  ten cards P3-T1…T10 derived from the spec's sections (schema →
+  config surfaces → ledger → approval core → requests → sweeps →
+  ESS → notifications → web UI → `config-engine.md` gate), the
+  inherited-gate carries (cond 12 status, D8/D14, F-LEAVE
+  dispositions, merge-gating exception), four deferred cards
+  (D-P3-1…4), and the Phase-3 exit gate.
 
 **Non-goals:** Phase-3 implementation; `03`/`06`/`09` canon edits
 (findings, not edits).
@@ -1901,13 +1957,24 @@ inherited gates):
 - **DEK consumed** — bank/tax columns encrypted via per-tenant DEK
   (P2-T10; **cond 10 discharged** — ordering P2-T4 → P2-T10 held).
 - **ESS subset real** — the spec §10 surface on linked users (P2-T11).
-- **Spec ahead again** — `leave.md` normative (P2-T12).
+- **Spec ahead again** — `leave.md` normative (P2-T12 — **landed:
+  awaiting review on `feature/p2-leave-spec`**; spec §17's F-LEAVE
+  findings carry to the phase-3 backlog for disposition).
 - **cond 12 discharged at the gate** — scoped export/delete +
   crypto-shred exercised before real tenant data / first DSR (the
   erasure card is the gate's own work if no earlier card covered it —
-  recorded, never silent).
-- **Decision-log state current** — D13/D14 dispositions recorded;
-  merge-gating exception still accurate (or re-verified on plan change).
+  recorded, never silent; status at this gate check: **carried —
+  confirm discharge at review closure; if still open it is a Phase-3
+  gate item** per the phase-3 backlog's inherited-gate section).
+- **Decision-log state current** — D13 discharged (P2-T11); D14 still
+  provisional-on-default; merge-gating exception still accurate
+  (re-verify on plan change).
+
+**Gate status (2026-11-28):** every card carries landed or
+awaiting-review evidence; the phase's deliverables are complete
+pending review/merge of the outstanding evidence branches. Phase 2 is
+**closure-ready** — the gate formally exits when the review disposes
+the awaiting-review evidence and the cond-12 carry above is answered.
 
 ## Phase-3 lookahead (not Phase 2 — listed so sequencing is visible)
 

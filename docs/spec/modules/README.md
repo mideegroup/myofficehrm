@@ -13,7 +13,7 @@ phase ahead.
 | Spec | Author during | Gates build of | Status |
 |---|---|---|---|
 | `employee-core.md` | Phase 1 tail | Phase 2 — Employee Core | **authored** (P1-T13) |
-| `leave.md` | Phase 2 | Phase 3 — Leave | scheduled |
+| `leave.md` | Phase 2 | Phase 3 — Leave | **authored** (P2-T12) |
 | `config-engine.md` | Phase 3 | Phase 4 — Config & UI engine | scheduled |
 | `workflow-reporting.md` | Phase 4 | Phase 5 — Workflow + reporting | scheduled |
 | `attendance.md` | Phase 5 | Phase 6 — Attendance V1.1 | scheduled |
