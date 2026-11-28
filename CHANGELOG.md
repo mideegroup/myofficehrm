@@ -8,6 +8,53 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T2 — LeaveType + LeavePolicy admin surfaces**
+  (2026-11-29, prepared on `feature/p3-leave-admin` — uncommitted
+  pending owner review; merge SHA fills at merge) — the leave module's
+  first runtime surface on the P3-T1 schema: `GET/POST /leave/types`,
+  `GET/PATCH /leave/types/:id`,
+  `/leave/types/:id/{archive,restore,purge,unpurge}`,
+  `DELETE /leave/types/:id` (leave.md §10.1 verbatim) +
+  `GET/POST /leave/policies`, `GET/PATCH /leave/policies/:id`.
+  **`hrm/leave/`** (controller/service/dto/errors, the `hrm/org`
+  pattern — thin controllers on the §9.1 `leave:*` keys, canon
+  envelope + cursor pagination + request IDs) + the shared-side
+  **`shared/leave/leave.repository.ts`** mirror (the element matrix
+  bars `hrm → db-business`); all admin query helpers landed in
+  `leave-queries.ts` — no second vocabulary file.
+  **Type lifecycle** rides the shared `visibility-ops` engine
+  (reference profile — archive writes `deleted_at + active=false`,
+  purge carries the reason, unpurge is sysadmin-role, hard-delete is
+  the privilege OR-gate + the zero-reference check →
+  `LEAVE_REFERENCED`, never the RESTRICT FK). **Code posture:**
+  normalized server-side (`upper(btrim())`), reserved FOREVER —
+  duplicate `code_normalized` → `LEAVE_TYPE_CODE_IN_USE` naming the
+  holder's lifecycle state, incl. archived/purged; a raced create
+  surfaces 23505 via the strict-insert leg, never a silent converge.
+  **Frozen axes (the §2.2 ruling, recorded in `leave.md` v0.2):**
+  `code` immutable after create (shape-boundary reject naming §10);
+  `unit` PATCH-able only while unreferenced — the denomination point
+  can't drift under live references. **§3.1 succession:** `POST
+  /leave/policies` inside one tx under
+  `pg_advisory_xact_lock(hashtext(tenant|type))` — the open-ended
+  predecessor strictly before the new start closes at the new
+  `effectiveFrom` (the `UPDATE(effective_to)` column grant's whole
+  purpose); every other overlap → `LEAVE_POLICY_OVERLAP`; both sides
+  audited (`closedByPolicyId`/`supersedesPolicyId`). **PATCH is the
+  window-close only** — criteria/rate keys → `VALIDATION_FAILED`
+  naming §3.1; live windows early-close, future-window ends reshape
+  under non-overlap, closed windows are immutable history.
+  **Eligibility (§3.3):** closed grammar — `legalEntityIds` resolve
+  to live LegalEntity rows, `minTenureDays`/`employmentTypes` typed —
+  malformed → per-field `VALIDATION_FAILED`. **§2.1's active-reference
+  rule** blocks new references on inactive/archived types
+  (`LEAVE_INACTIVE_REFERENCE`); `findActiveLeaveTypeById` is the
+  recorded seam T3/T5 reuse. Spec: `leave.md` → v0.2 (two P3-T2
+  rulings); `phase-3-backlog` → v0.4 (P3-T2 evidence). Coverage:
+  `leave.integration.spec.ts` 23/23 DB-gated — full §10 transition
+  matrix, held-lock serialization + cross-type non-queue proofs,
+  concurrent-POST coherence, admin/manager/self deny matrix on every
+  verb.
 - **P3-T1 — Leave + workflow + notification schema foundation**
   (2026-11-28, prepared on `feature/p3-leave-schema` — uncommitted
   pending owner review; merge SHA fills at merge) — **Phase 3 opens**:

@@ -13,6 +13,7 @@ import {
   type VisibilityDescriptor,
   type VisibilityEnv,
 } from "../../shared/lifecycle/visibility-ops.js";
+import { LeaveRepository } from "../../shared/leave/leave.repository.js";
 import {
   HIERARCHY_LOCK_DEPARTMENTS,
   HIERARCHY_LOCK_LEGAL_ENTITIES,
@@ -161,6 +162,7 @@ function updateAction(
 export class OrgService {
   constructor(
     @Inject(OrgRepository) private readonly repo: OrgRepository,
+    @Inject(LeaveRepository) private readonly leave: LeaveRepository,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(TenantContext) private readonly context: TenantContext,
   ) {}
@@ -796,6 +798,11 @@ export class OrgService {
     const employments = await this.repo.countEmploymentsByLegalEntity(tx, id);
     if (employments > 0)
       refs.push({ entity: "employment", count: employments });
+    // P3-T2 — leave policies carry LegalEntity refs in eligibility
+    // JSONB (leave.md §3.3 — a VALUE ref, no FK): a policy naming this
+    // entity blocks hard-delete exactly like a column ref.
+    const policies = await this.leave.countLeavePoliciesByLegalEntity(tx, id);
+    if (policies > 0) refs.push({ entity: "leavePolicy", count: policies });
     return refs;
   }
 

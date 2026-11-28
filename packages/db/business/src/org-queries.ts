@@ -4,6 +4,7 @@ import {
   count,
   eq,
   gt,
+  inArray,
   isNotNull,
   isNull,
   sql,
@@ -112,6 +113,33 @@ export async function findLegalEntityById(
     .$dynamic();
   const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
+}
+
+/** The REFERENCE-VALIDATION lock — a write referencing a LegalEntity
+ *  (leave.md §3.3's eligibility ids) holds the row FOR NO KEY UPDATE
+ *  through commit: deletes, key-column updates (incl. reparent
+ *  writes), and non-key updates (archive's `deleted_at`/`active`) all
+ *  conflict and serialize. FOR KEY SHARE does NOT — Postgres takes it
+ *  implicitly validating the self-FK on reparent, so a reparent's
+ *  parent check coexists with a held NO KEY UPDATE instead of
+ *  cycling into a deadlock.
+ *  ONE statement, `ORDER BY id`: the documented ordering semantics
+ *  ("ORDER BY is applied first") mean LockRows pulls the SORTED row
+ *  stream — locks land in id order deterministically, which kills
+ *  writer/writer order cycles AND makes a later id's wait proof the
+ *  earlier ids are held. Ids are deduped — one round trip. */
+export async function lockLegalEntitiesByIds(
+  tx: BusinessTx,
+  ids: string[],
+): Promise<LegalEntityRow[]> {
+  const uniq = [...new Set(ids)];
+  if (uniq.length === 0) return [];
+  return tx
+    .select()
+    .from(legalEntities)
+    .where(inArray(legalEntities.id, uniq))
+    .orderBy(asc(legalEntities.id))
+    .for("no key update");
 }
 
 export async function findLegalEntityByCode(
