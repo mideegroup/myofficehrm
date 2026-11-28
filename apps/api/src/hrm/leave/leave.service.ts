@@ -289,24 +289,29 @@ export class LeaveService {
 
   /** §3.3 — `legalEntityIds` must resolve to live LegalEntity rows
    *  (the reference-validation convention: `active AND deletedAt IS
-   *  NULL`; §2.1's rule applies to config references too). Reads take
-   *  the entity row's FOR UPDATE lock in ID order — deterministic
-   *  acquisition so concurrent policy writes can't interlock, and the
-   *  held lock serializes against an in-flight entity delete/archive
-   *  (the lifecycle paths lock the same row): a reference validated
-   *  here can never dangle behind a concurrently-deleted entity.
-   *  Every bad entry reports its ORIGINAL index — per-field
-   *  VALIDATION_FAILED detail. */
+   *  NULL`; §2.1's rule applies to config references too). The rows
+   *  lock FOR NO KEY UPDATE in one id-ordered read — deletes, archive
+   *  writes, and key-column updates (incl. a reparent's own row
+   *  write) all conflict, so a reference validated here can never
+   *  dangle behind a concurrent lifecycle write. NO KEY UPDATE
+   *  specifically — not FOR UPDATE — because Postgres takes an
+   *  implicit FOR KEY SHARE on an FK's parent row validating the
+   *  self-FK during reparent: FOR UPDATE conflicts with it, and
+   *  eligibility {A,B} vs reparent B→A cycles into a deadlock; NO KEY
+   *  UPDATE coexists with KEY SHARE while still blocking every write
+   *  the reference cares about. Every bad entry reports its ORIGINAL
+   *  index — per-field VALIDATION_FAILED detail. */
   private async assertEligibilityReferences(
     tx: BusinessTx,
     eligibility: LeavePolicyCreateInput["eligibility"],
   ): Promise<void> {
-    const entries = (eligibility?.legalEntityIds ?? [])
-      .map((id, i) => ({ id, i }))
-      .sort((a, b) => a.id.localeCompare(b.id));
+    const ids = eligibility?.legalEntityIds ?? [];
+    const rows = new Map(
+      (await this.org.lockLegalEntitiesByIds(tx, ids)).map((r) => [r.id, r]),
+    );
     const issues: { path: string; message: string }[] = [];
-    for (const { id, i } of entries) {
-      const row = await this.org.findLegalEntityById(tx, id, true);
+    for (const [i, id] of ids.entries()) {
+      const row = rows.get(id);
       if (row === undefined) {
         issues.push({
           path: `eligibility.legalEntityIds.${i}`,

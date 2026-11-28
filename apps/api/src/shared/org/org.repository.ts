@@ -37,6 +37,7 @@ import {
   findLegalEntityByCode,
   findLegalEntityById,
   findLocationByCode,
+  lockLegalEntitiesByIds,
   findLocationById,
   findPositionById,
   findWorkScheduleById,
@@ -158,6 +159,9 @@ export class OrgRepository {
 
   findLegalEntityById(tx: BusinessTx, id: string, forUpdate = false) {
     return findLegalEntityById(tx, id, forUpdate);
+  }
+  lockLegalEntitiesByIds(tx: BusinessTx, ids: string[]) {
+    return lockLegalEntitiesByIds(tx, ids);
   }
   findLegalEntityByCode(tx: BusinessTx, code: string) {
     return findLegalEntityByCode(tx, code);

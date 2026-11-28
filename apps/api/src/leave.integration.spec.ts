@@ -67,8 +67,12 @@ import { TenantContext } from "./shared/tenancy/tenant-context.js";
  *    windows are history;
  *  • write-side serialization under the locks — a type archived while
  *    a POST queues rejects on the FOR UPDATE re-read; eligibility
- *    `legalEntityIds` take entity row locks in id order and COUNT at
- *    the org hard-delete gate (the JSONB value-ref posture);
+ *    `legalEntityIds` take entity FOR NO KEY UPDATE locks (NO KEY
+ *    UPDATE specifically — the reparent path's implicit FOR KEY SHARE
+ *    on the self-FK parent must coexist, not deadlock) and COUNT at
+ *    the org hard-delete gate (the JSONB value-ref posture) — both
+ *    races proven owner-side: a queued write sees the committed
+ *    delete, a queued delete sees the committed policy;
  *  • wire-level rejects — malformed cursors (uuid + impossible date),
  *    the `9999-12-31` sentinel as a business date;
  *  • the §3.3 eligibility grammar — unknown keys/bad types/dangling
@@ -1586,9 +1590,10 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
   );
 
   envIt(
-    "a legal entity named in policy eligibility can't hard-delete — the JSONB value-ref counts at the §10 zero-reference gate",
+    "a legal entity named in policy eligibility can't hard-delete — the JSONB value-ref counts at the §10 zero-reference gate, and the NO KEY UPDATE eligibility lock makes both races deterministic",
     { timeout: TEST_TIMEOUT },
     async () => {
+      const a = actor(tenantA);
       const t = await seedType(tenantA);
       const entity = await seedEntity(tenantA);
       await seedPolicy(tenantA, t.id, {
@@ -1605,6 +1610,96 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
         409,
         "ORG_REFERENCED",
       );
+
+      // Race 1 — a delete QUEUED behind a referencing write sees the
+      // committed policy: the owner holds the entity FOR NO KEY UPDATE
+      // (exactly the lock the eligibility check takes), the hardDelete's
+      // FOR UPDATE find waits on it, and on release the resumed tx's
+      // reference count reads post-commit state → ORG_REFERENCED, not
+      // a stale zero-count delete.
+      await owner!.query("BEGIN");
+      try {
+        await owner!.query(
+          "SELECT set_config('app.current_tenant_id', $1, true)",
+          [tenantA],
+        );
+        await owner!.query(
+          "SELECT id FROM business.legal_entities WHERE id = $1 FOR NO KEY UPDATE",
+          [entity.id],
+        );
+        const pending = run(tenantA, () =>
+          org.hardDelete("legal-entities", entity.id, sysadmin(tenantA), META),
+        );
+        let settled = false;
+        void Promise.resolve(pending).then(
+          () => {
+            settled = true;
+          },
+          () => {
+            settled = true;
+          },
+        );
+        await new Promise((r) => setTimeout(r, 500));
+        expect(
+          settled,
+          "the hardDelete must wait on the referencing write's row lock",
+        ).toBe(false);
+        await owner!.query("COMMIT");
+        await expectHttpError(pending, 409, "ORG_REFERENCED");
+      } finally {
+        await owner!.query("ROLLBACK").catch(() => {});
+      }
+
+      // Race 2 — a policy write QUEUED behind an in-flight delete sees
+      // the deleted state: the owner holds the entity FOR UPDATE (the
+      // lifecycle lock), the POST's FOR NO KEY UPDATE eligibility read
+      // waits, the delete commits, and EvalPlanQual re-evaluation means
+      // the resumed read finds no row → the write rejects, never
+      // inserts a dangling value-ref.
+      await owner!.query("BEGIN");
+      try {
+        await owner!.query(
+          "SELECT set_config('app.current_tenant_id', $1, true)",
+          [tenantA],
+        );
+        await owner!.query(
+          "SELECT id FROM business.legal_entities WHERE id = $1 FOR UPDATE",
+          [entity.id],
+        );
+        const pending = run(tenantA, () =>
+          leave.createPolicy(
+            {
+              leaveTypeId: t.id,
+              name: "Queued behind delete",
+              effectiveFrom: "2040-01-01",
+              eligibility: { legalEntityIds: [entity.id] },
+            },
+            a,
+            META,
+          ),
+        );
+        let settled = false;
+        void Promise.resolve(pending).then(
+          () => {
+            settled = true;
+          },
+          () => {
+            settled = true;
+          },
+        );
+        await new Promise((r) => setTimeout(r, 500));
+        expect(settled, "the POST must wait on the delete-side row lock").toBe(
+          false,
+        );
+        await owner!.query(
+          "DELETE FROM business.legal_entities WHERE id = $1",
+          [entity.id],
+        );
+        await owner!.query("COMMIT");
+        await expectHttpError(pending, 422, "VALIDATION_FAILED");
+      } finally {
+        await owner!.query("ROLLBACK").catch(() => {});
+      }
     },
   );
 });
