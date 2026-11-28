@@ -57,7 +57,7 @@ provisional items follow the recorded default or stop and raise per
 | Cond | Gate | Where it bites in Phase 3 | Ordering constraint |
 |------|------|---------------------------|---------------------|
 | 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context | **DISCHARGED in P2-T9** — the runner contract is live; Phase-3 sweeps (`leave.accrual`/`carryover`/`carryover-expiry`/`presence`) are consumers of it, not new machinery | none — land on the registry |
-| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | Leave rows are the second real-data module — the scoped-erasure path MUST cover `employeeId`-keyed leave tables (spec §15: the CASCADE posture is the shred path) | carried Phase-2 gate item — its discharge state at Phase-2 review closure is the authoritative status; if still open it becomes a Phase-3 gate item, not silent |
+| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | Leave rows are the second real-data module — the scoped-erasure path MUST cover `employeeId`-keyed leave tables (spec §15: the CASCADE posture is the shred path) | **owned by P2-T14** (seeded 2026-11-28 — lands before P3-T1 so leave's tables register into the erasure contract as they migrate, not retrofitted); if P2-T14 is still open at this gate check it is a Phase-3 blocker, not silent |
 | 5 | Nightly `pg_policies` drift audit | regression-watch only: the eleven new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §14) | every card adding a tenant-scoped table updates the baseline in the same change |
 
 ### Pending owner (`00` §6)
@@ -312,7 +312,12 @@ guards — `suspended`/`separated` untouched, hour-unit never flips).
 produce spec-exact postings across re-runs (idempotent); presence
 converges edge cases (backdated approval, mid-leave cancel,
 reinstatement); consistency findings surface on injected drift and
-stay silent clean.
+stay silent clean. **Carried from the 2026-11-28 review (S3):** the
+consumer also gains employee-core §11's data assertions —
+Employee↔active-Employment mirror drift, dangling org references,
+primary-flag violations — the job currently runs only the schema-
+posture half; findings need a surface beyond `scheduled_jobs.
+last_error` (recorded minimum: a queryable/admin-visible signal).
 
 **Evidence (on completion):** commit pointer + spec coverage.
 

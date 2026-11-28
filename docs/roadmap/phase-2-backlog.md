@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§4 phase
@@ -54,7 +54,7 @@ provisional items follow the recorded default or stop and raise per
 |------|------|---------------------------|---------------------|
 | 10 | Per-tenant DEK envelope encryption (`KMSProvider`, `03` §9/`07` §4) — acceptance: before the first sensitive-field consumer | employee-core's `BankAccount`/`TaxIdentifier` **are** the recorded first consumer (spec §2.3) | **HARD ORDER — P2-T4 MUST land before P2-T10** (the bank/tax write card); compensation gates on `compensation` keys only (`03` §9 — scoped + audited, not encrypted) |
 | 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context — acceptance: before the first background job ships | CSV import is the recorded likely first job (spec §7.4); lifecycle future-event sweep (spec §3.3), `document.expiring` sweep + quarantine purge (spec §5.2), consistency check (spec §11) ride the same runner | The runner + contract land with the first card to ship a `ScheduledJob` consumer — P2-T9 as ordered; if an earlier card ships a job first, cond 11 moves there (recorded, not silent) |
-| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | employee-core is the first real-data module — tenants' actual staff records land here | Phase-exit gate (below): the erasure path (filtered export + cascade delete + DEK shred, `03` §11/`14` §5) must exist before Phase 2 serves real tenant data; a DSR arriving earlier accelerates it, never relaxes it |
+| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | employee-core is the first real-data module — tenants' actual staff records land here | **Owned by P2-T14** (seeded by the 2026-11-28 review's B4): the erasure path (filtered export + cascade delete + DEK shred, `03` §11/`14` §5) lands before P3-T1 so leave's `employeeId`-keyed tables inherit the contract by construction; a DSR arriving earlier accelerates it, never relaxes it |
 | 5 | Nightly `pg_policies` drift audit — DONE in P1-T11 (`drift-audit.yml` + runbook) | regression-watch only: new employee-core tables enter `policy-coverage.json` enumeration as they migrate (spec §9) | every card adding a tenant-scoped table updates the baseline in the same change |
 
 ### Pending owner (`00` §6)
@@ -94,6 +94,34 @@ dispositions. Findings → dispositions:
 | S4 — spec vs shipped commit boundaries | **Fixed (P1-T14):** `14` §2 records tenant-birth on `PLATFORM_EXECUTOR` + the separate `withTenant()` seed step; shipped CLI/API path distinguished from wizard/invite-stub targets. |
 | N1 — protection wording contradicted | **Fixed (P1-T14):** `AGENTS.md` + the inherited-gate paragraphs reconciled to the recorded free-plan exception. |
 | N2 — "both directions" read as a symmetric matrix | **Fixed (P1-T14):** `multi-tenancy.md` §8 names the exact two e2e cases. |
+
+### Full-codebase review — `docs/reviews/2026-11-28-full-codebase-review.md`
+
+The cloud review of `development` @ `5a80983` (post-P2-T12 merge —
+Phase 0 + Phase 1 + Phase 2, migrations 0001→0060) was executed and
+its verdict recorded: **the gate does not close on the shipped
+evidence — two recorded proofs are dead (B2, B3), one exit criterion
+is unowned (B4), and hosted CI has not run since 2026-11-25 (B1 —
+owner action, not a code defect).** Two closure cards were seeded from
+it: **P2-T13** (evidence, posture & docs) and **P2-T14** (cond-12
+erasure). Findings → dispositions:
+
+| Finding | Disposition |
+|---------|-------------|
+| B1 — hosted Actions billing failure; Phase 2 merged ungated | **Owner action** (billing/plan — no code fix exists). Interim rule recorded in P2-T13: each card's evidence names who ran the DB-gated + e2e lanes and on what commit. Branch-protection exception stands (free private plan). |
+| B2 — `crypto.integration.spec.ts` can't resolve `TenantDekService` (P2-T10 added `SensitiveRepository` to `SharedModule`; the spec's root-module provider is invisible to it) — the P2-T4 real-row DEK proof is dead | **P2-T13** — import `CryptoModule` (it is `@Global`) or the `SpecCryptoModule` shim; the three tests must execute again. |
+| B3 — `documents.spec.ts` compares `response.status` (the method) to a number at lines 88/98 — the spec has never been green | **P2-T13** — `status()` calls; e2e 19/19. |
+| B4 — cond 12 unmet, recorded, unowned; DEK lifecycle ops write no `PlatformAuditLog` | **P2-T14** — the erasure card is the gate's own work; audit rows for `ensureDek`/`shred`/`rewrapStaleDeks` land there. |
+| S1 — outbox has no production subscriber; D14 still `provisional` | **P2-T13** — D14 flips `provisional → decided` (in-process dispatch IS the build); the gate bullet is reworded to "emitted; first consumer is P3-T8" rather than a token subscriber being built; outbox retention recorded as a deferral. |
+| S2 — posture inspector reads `pg_class.relacl` only — column-level grants invisible in BOTH directions (injected column grant uncaught; the two legitimate column grants unenumerated) | **P2-T13** — inspector enumerates column privileges; `grantExceptions` gains `lifecycle_events.applied_at` + `compensation_records.effective_to`. |
+| S3 — `consistency.check` is the posture audit, not employee-core §11's data job; findings surface only in `scheduled_jobs.last_error`; `14` §6 stale | **P2-T13** — `14` §6 rewrite + posture scope recorded; **P3-T6** — the §11 data assertions land there (explicitly assigned, not assumed). |
+| S4 — cookie flow returns the raw `refreshToken` in the body too (D7's httpOnly rationale defeated; the body token works off-origin 30 days) | **P2-T13** — omit the body token when the cookie is set (explicit opt-in for BFF/mobile body clients). |
+| S5 — `NoopAuthMailer` discards invite/reset/verify tokens; the canonical install has exactly one usable account | **P2-T13** — operator invite-link path (`invite.js` beside `provision.js`). Real mailer stays deferred — P3-T8 excludes email; trigger recorded. |
+| S6 — P2-T10/P2-T11 evidence recorded "not executed locally"; P2-T11's acceptance says 403 where the shipped (correct) posture is 404 | **P2-T13** — evidence blocks name who ran the suites + commit; the acceptance text is corrected to 404 (the code is right). |
+| S7 — spec `13` never updated when its first implementation shipped (missing rows, `capabilities` shape, §5 claims, §6 OpenAPI, `00` D9 stale) | **P2-T13** — `13` brought to shipped truth before P3-T7 adds leave endpoints to it. |
+| S8 — `.env.example` ↔ compose drift (`JOBS_*` unpassed; `WEB_MAX_BODY_SIZE`/`POSTGRES_PORT` undocumented) | **P2-T13** — align both directions. |
+| S9 — compat lane still replays Phase-1 shapes only (four Phase-2 expands on existing tables added no shapes) | **P2-T13** — backfill shapes for 0054/0055/0059/0060 + the Phase-2 table set. |
+| N1–N10 (stale README/"awaiting review" headings, AGENTS sdk-seam wording, KMS fixture note, own-read audit exemption, bounded-create semantics, install-surface items, `00` §9 mirroring of D-P2-1/D-P2-2, Node 22↔24, `ensureSweepJob` cancelled-resurrection note) | **P2-T13** nits batch — each fixed or decide-and-recorded. |
 
 ---
 
@@ -1709,7 +1737,9 @@ split note + `06` §1); `spec/modules/README` row flips
 
 **Acceptance:** `leave.md` normative with canon header + `depends-on`;
 the Phase-3 backlog seeded; Phase 3 opens on spec + backlog, not chat
-memory. **This card closes Phase 2.**
+memory. **This card closes Phase 2's build scope** — the gate's
+formal exit now also requires the two closure cards below (P2-T13,
+P2-T14), seeded by the 2026-11-28 full-codebase review.
 
 **Evidence (2026-11-28 — awaiting review on `feature/p2-leave-spec`;
 uncommitted per the card's review-first posture — commit pointer
@@ -1771,6 +1801,184 @@ lands at merge):**
 
 **Non-goals:** Phase-3 implementation; `03`/`06`/`09` canon edits
 (findings, not edits).
+
+---
+
+### P2-T13 — Gate closure: evidence, posture & docs (2026-11-28 review)
+
+**Objective:** repair every finding the full-codebase review routed to
+a code or docs fix — the two dead proofs (B2/B3), the posture blind
+spot (S2), the credential-leak path (S4), the operator invite path
+(S5), and the entire docs-drift + nits batch — so the Phase-2 gate
+exits on live evidence, not asserted evidence.
+
+**Context:** `docs/reviews/2026-11-28-full-codebase-review.md` — the
+disposition table above maps each finding to this card or to P2-T14.
+The review file itself lands on this branch. The review verified the
+shipped code is sound where executed (sensitive suite 10/10, bff
+suite 7/7, compose flows real) — this card repairs the *evidence and
+posture trail*, it does not re-litigate the build.
+
+**Requirements:**
+
+- **B2 — restore the dead DEK proof.** `shared/crypto/
+  crypto.integration.spec.ts` provides `TenantDekService` in the test
+  root module, which Nest module scoping keeps invisible to
+  `SharedModule`'s `SensitiveRepository` (injected at index [2]).
+  Import `CryptoModule` (it is `@Global()` — `catalog/crypto/
+  crypto.module.ts`) or reuse the `SpecCryptoModule` shim pattern
+  P2-T10 pass 2 established; the three real-row tests (A↛B isolation,
+  TOTP lazy re-seal, crypto-shred) must EXECUTE again.
+- **B3 — fix the e2e spec.** `documents.spec.ts` lines 88/98 compare
+  Playwright's `APIResponse.status` (the method) to a number — call
+  `status()`. Confirm the lane runs 19/19.
+- **S2 — column-grant posture.** Extend `posture.ts`'s inspector to
+  enumerate column-level ACLs (`pg_attribute.attacl` /
+  `has_column_privilege` per table/column/role); enumerate the two
+  legitimate column grants in `policy-coverage.json`'s
+  `grantExceptions` (`lifecycle_events.applied_at`,
+  `compensation_records.effective_to`). An injected
+  `GRANT UPDATE (new_values, hash, prev_hash) ON business.audit_logs`
+  MUST fail `migrate drift`.
+- **S4 — stop returning the refresh credential in the body on the
+  cookie flow.** When the `mohr_refresh` cookie is set, the response
+  body omits `refreshToken`; `/auth/refresh` stops preferring a body
+  token over the cookie on the web path. The BFF/mobile body form
+  survives only as an explicit opt-in (a request flag or client-type
+  signal — decide and record; `13` §4's token flow is the recorded
+  consumer).
+- **S5 — operator invite path.** `invite.js` beside `provision.js`:
+  mints an invite (or reset) `user_tokens` row and prints the
+  accept-link — the minimal unblock for multi-user installs (Phase-3
+  approvals need ≥2 users). The real mailer stays deferred (P3-T8
+  excludes email; record the trigger).
+- **S1 — honest outbox posture.** `00` §6: D14 flips
+  `provisional → decided` (in-process dispatch IS the shipped build;
+  its trigger — P2-T6's real consumer — has passed). Gate bullet
+  reworded: "`employee.*` types emitted; first consumer is P3-T8
+  notifications" — no token subscriber is built to satisfy wording.
+  Outbox retention recorded as a deferral (owner: P3-T8 or the
+  Phase-3 gate).
+- **S3 — `14` §6 rewrite + `consistency.check` honesty.** `14` §6
+  records the live in-app drift audit that now exists (the posture
+  half of `consistency.check`); the per-tenant-daily posture run is
+  recorded deployment-scoped or rescheduled; employee-core §11's data
+  assertions (Employee↔active-Employment mirror, dangling org refs,
+  primary flags) are explicitly assigned to P3-T6 — update that
+  card's acceptance to name them.
+- **S6 — evidence corrections.** P2-T10/P2-T11 evidence blocks name
+  who ran `sensitive.integration.spec.ts` (10/10) and
+  `bff.integration.spec.ts` (7/7) and on what commit. P2-T11's
+  "403" acceptance text → 404 (the shipped don't-disclose posture is
+  the CORRECT behavior — fix the text, never the code).
+- **S7 — spec `13` to shipped truth** (before P3-T7 appends leave
+  endpoints): the `/me/emergency-contacts` + `/me/dependants` rows;
+  `capabilities` shape + authenticated posture in §3; §5's
+  "Idempotency-Key on all mutations" + `429`/`X-RateLimit-*` claims
+  corrected to the shipped subset (or the gap recorded as
+  pending-endpoint scope); §6's OpenAPI claim and `00` D9 reconciled
+  (the shipped contract lane is `money.test.ts` — record the real
+  mechanism).
+- **S8 — `.env.example` ↔ compose alignment:** `JOBS_*` keys either
+  passed through or trimmed; `WEB_MAX_BODY_SIZE`/`POSTGRES_PORT`
+  documented; the `FILE_MAX_BYTES`↔proxy-cap relationship recorded.
+- **S9 — compat backfill:** pre-expand query shapes for the Phase-2
+  expands on existing tables (0054, 0055, 0059, 0060) + the Phase-2
+  table set, per `compat/README.md`'s own convention.
+- **Nits batch:** N1 README's Phase-0 text; N2 the "awaiting review/
+  uncommitted" evidence headings flipped at merge; N6 `AGENTS.md`'s
+  sdk-seam claim corrected to what exists (three provider interfaces,
+  no module registry); N8 D-P2-1/D-P2-2 rulings mirrored into `00`
+  §9's decision log (the constitution's own rule — rulings live in
+  the log, not only in backlog cards); N10 `ensureSweepJob`
+  cancelled-resurrection documented; N3 the `KMS_MASTER_KEY` fixture
+  constant reconciled with the recorded setup note; N4 own-read audit
+  exemption for compensation/bank/tax recorded in `03` §9 (or
+  implemented — decide); N5 bounded-grant create semantics decided
+  and recorded in employee-core §8.4; N7 api port binding /
+  `X-Powered-By` / duplicate `nosniff`; N9 Node 22↔24 alignment.
+- **Interim evidence discipline (B1 carry):** the review-execution
+  convention is recorded in this card's evidence — who ran which
+  DB-gated/e2e lane, on what commit — until hosted Actions resume
+  (owner action; the branch-protection exception stands).
+
+**Acceptance:** `pnpm -F @myofficehrm/api test` exits 0 on a fresh DB
+with the crypto spec's three tests EXECUTING (not skipped);
+`pnpm exec playwright test` 19/19; an injected column grant fails
+`migrate drift`; a cookie login returns no `refreshToken` in the body;
+`node dist/invite.js` prints a usable accept-link; `13`/`14`/`00` §6
+match shipped truth; every review finding carries a recorded
+disposition. **This card + P2-T14 close Phase 2.**
+
+**Evidence:** (lands on completion)
+
+**Non-goals:** the real mailer (deferred — trigger recorded); hosted
+Actions billing (owner action — B1); employee-core §11 data
+assertions (P3-T6); OpenAPI generation (recorded deferral — D9
+reconciled to the real mechanism); the cond-12 erasure build (P2-T14);
+outbox retention implementation (recorded); branch protection
+(recorded plan limitation).
+
+---
+
+### P2-T14 — cond 12: scoped erasure (export + cascade delete + DEK shred)
+
+**Objective:** discharge `adr/0007` condition 12 — the scoped
+export/delete + crypto-shred path exists, is operator-reachable, and
+is exercised on a seeded tenant — BEFORE Phase-3's eleven
+`employeeId`-keyed tables land on top of it.
+
+**Context:** adr/0007 cond 12 + `03` §11 + `14` §5 govern the shapes;
+the Phase-2 gate names it "the gate's own work if no earlier card
+covered it — recorded, never silent". What exists today: ONE
+primitive — `TenantDekService.shred` — with no production caller, no
+scoped export, no cascade-delete path, and DEK lifecycle ops writing
+no `PlatformAuditLog` (review B4). Leave spec §15's CASCADE posture is
+the forward reference — this card builds the contract P3 tables
+inherit.
+
+**Requirements:**
+
+- **Scoped export** — per-subject (employee) and per-tenant export
+  producing the subject's rows across the `employeeId`/`userId`-keyed
+  table set (employees, employments, addresses, contacts, dependants,
+  compensation, bank, tax, documents+file metadata, lifecycle events,
+  user/session rows as `03` §11 enumerates) — artifact format decided
+  and recorded (JSON bundle is the natural default).
+- **Cascade delete** — the subject-erasure path deleting the
+  subject's rows in FK-safe order under `withTenant()`, plus the
+  tenant-teardown path `14` §5 requires for tenant deletion; append-
+  only exceptions (`lifecycle_events`, `compensation_records`,
+  `audit_logs`) follow `03` §11's recorded posture (shred/purge, not
+  history rewrite).
+- **DEK shred wired** — erasure invokes `TenantDekService.shred` so
+  the tenant's DEK envelope is destroyed and `dek1.` ciphertext is
+  unrecoverable — the crypto-shred half of the condition.
+- **Operator reachability** — a `provision.js`-sibling operator
+  command (or recorded admin-surface posture if `14` §5 specifies
+  one); DSR-by-operator is the Phase-2 shape — no request workflow.
+- **DEK lifecycle audit** — `ensureDek`/`shred`/`rewrapStaleDeks`
+  write `PlatformAuditLog` rows (`14` §6 covers operator actions;
+  review B4's second half).
+- **Coverage registration** — the erasure table list is enumerated
+  somewhere a future card can't silently miss (a manifest or the
+  spec's table index) — Phase-3's leave tables register as they
+  migrate.
+
+**Acceptance:** on a seeded tenant: export returns the subject's
+rows; delete removes them (FK-complete — no orphans, no dangling
+composite refs); shred destroys the DEK and post-shred ciphertext is
+unreadable; `PlatformAuditLog` rows exist for the lifecycle ops;
+`migrate coverage`/`drift` still PASS afterward. The inherited-gate
+cond-12 row records **discharged**; the Phase-3 backlog's carry row
+is updated. **This card + P2-T13 close Phase 2.**
+
+**Evidence:** (lands on completion)
+
+**Non-goals:** a DSR request workflow/UI (operator-run only);
+retention-policy engine; anonymized analytics exports; bulk
+multi-subject erasure; leave-table coverage itself (P3 cards register
+into this contract as they migrate).
 
 ---
 
@@ -1961,20 +2169,27 @@ inherited gates):
   awaiting review on `feature/p2-leave-spec`**; spec §17's F-LEAVE
   findings carry to the phase-3 backlog for disposition).
 - **cond 12 discharged at the gate** — scoped export/delete +
-  crypto-shred exercised before real tenant data / first DSR (the
-  erasure card is the gate's own work if no earlier card covered it —
-  recorded, never silent; status at this gate check: **carried —
-  confirm discharge at review closure; if still open it is a Phase-3
-  gate item** per the phase-3 backlog's inherited-gate section).
-- **Decision-log state current** — D13 discharged (P2-T11); D14 still
-  provisional-on-default; merge-gating exception still accurate
-  (re-verify on plan change).
+  crypto-shred exercised before real tenant data / first DSR —
+  **owned by P2-T14** (the gate's own work; lands before P3-T1 so
+  leave's `employeeId`-keyed tables inherit the erasure contract by
+  construction).
+- **Review evidence live** — the 2026-11-28 full-codebase review's
+  pre-P3-T1 findings landed: dead proofs restored (B2/B3), column-
+  grant posture enumerated (S2), the cookie-flow credential path
+  closed (S4), `13`/`14`/`00` §6 reconciled to shipped truth (P2-T13).
+- **Decision-log state current** — D13 discharged (P2-T11); D14
+  flips `provisional → decided` in P2-T13 (in-process dispatch is the
+  build); merge-gating exception still accurate (re-verify on plan
+  change; **B1 — hosted Actions billing — is an owner action**, not a
+  card).
 
-**Gate status (2026-11-28):** every card carries landed or
-awaiting-review evidence; the phase's deliverables are complete
-pending review/merge of the outstanding evidence branches. Phase 2 is
-**closure-ready** — the gate formally exits when the review disposes
-the awaiting-review evidence and the cond-12 carry above is answered.
+**Gate status (2026-11-28, post full-codebase review):** the review's
+verdict stands — **the gate does NOT close on the shipped evidence**:
+two recorded proofs are dead (B2/B3), cond 12 was unowned (B4 —
+now P2-T14), and hosted CI has not executed since 2026-11-25 (B1 —
+owner action; the interim evidence-discipline rule is recorded in
+P2-T13). Phase 2 formally exits when **P2-T13 + P2-T14 merge** and
+the disposition table above is fully ruled on.
 
 ## Phase-3 lookahead (not Phase 2 — listed so sequencing is visible)
 
