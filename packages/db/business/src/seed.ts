@@ -152,6 +152,21 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "scope-groups:restore",
   "scope-groups:purge",
   "scope-groups:hard-delete",
+  // P3-T1 — the leave surface (leave.md §9.1): read/write gate the
+  // catalog + request surfaces; `approve` is the OVERRIDE-decide key —
+  // decides a task not assigned to the holder + scopes the parked
+  // NULL-assignee pool (§7.3); being a task's assignee needs no key
+  // (the assignment IS the decide grant). The lifecycle four ride
+  // §10's per-domain convention. `manager` stays {team:read, org:read}
+  // — team views ride `team:read`, not a leave key. Existing tenants
+  // converge via `seed refresh`.
+  "leave:read",
+  "leave:write",
+  "leave:approve",
+  "leave:archive",
+  "leave:restore",
+  "leave:purge",
+  "leave:hard-delete",
 ];
 
 /**
@@ -222,6 +237,49 @@ export const SEED_QUALIFICATION_TYPES: readonly string[] = [
   "Diploma",
   "Certificate",
 ];
+
+// ── Leave module (P3-T1, leave.md §2.1 + §4.1) ────────────────────────
+
+export interface SeedLeaveType {
+  code: string;
+  name: string;
+  paid: boolean;
+  requiresAttachment?: boolean;
+  allowHalfDay?: boolean;
+  allowNegativeBalance?: boolean;
+}
+
+/**
+ * The leave catalog's §2.1 starter set — written at tenant provisioning
+ * by the `seed` step, `created_by=NULL` (system write — the
+ * SEED_QUALIFICATION_TYPES precedent): ANNUAL + SICK paid with
+ * half-day support; UNPAID carries `allow_negative_balance` (§2.1's
+ * explicit exception — an unpaid request may draw a balance below
+ * zero where a paid one never can). The ensure pass converges on the
+ * forever-code unique — a tenant that archived a starter type keeps it
+ * archived.
+ */
+export const SEED_LEAVE_TYPES: readonly SeedLeaveType[] = [
+  { code: "ANNUAL", name: "Annual Leave", paid: true, allowHalfDay: true },
+  { code: "SICK", name: "Sick Leave", paid: true, allowHalfDay: true },
+  {
+    code: "UNPAID",
+    name: "Unpaid Leave",
+    paid: false,
+    allowHalfDay: true,
+    allowNegativeBalance: true,
+  },
+];
+
+/**
+ * §4.1 — the tenant's leave-year start (`MM-DD`), a TenantSetting the
+ * seed writes as an ensure-default: the tenant owns the row the
+ * instant it exists (a `seed refresh` never rewrites a value the
+ * tenant set). Entitlement windows + the §4.5 carryover sweep key off
+ * it; `'01-01'` is the canon default.
+ */
+export const SEED_LEAVE_YEAR_START_KEY = "leave.yearStart";
+export const SEED_LEAVE_YEAR_START = "01-01";
 
 // ── Demo org data (P2-T5, spec 08 §9) ────────────────────────────────
 //

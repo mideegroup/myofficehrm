@@ -317,6 +317,27 @@ export async function upsertTenantSetting(
     });
 }
 
+/**
+ * Seed-default variant — `ON CONFLICT (tenant_id, key) DO NOTHING`: the
+ * provisioning seed writes the DEFAULT only where the key is absent. A
+ * `seed refresh` must never clobber a value the tenant already set
+ * (leave.md §4.1's `leave.yearStart` is the first consumer — the tenant
+ * owns the row once it exists).
+ */
+export async function ensureTenantSetting(
+  tx: BusinessTx,
+  tenantId: string,
+  key: string,
+  value: unknown,
+): Promise<void> {
+  await tx
+    .insert(tenantSettings)
+    .values({ tenantId, key, value })
+    .onConflictDoNothing({
+      target: [tenantSettings.tenantId, tenantSettings.key],
+    });
+}
+
 /** Purge the context tenant's settings — fixture/retention cleanup. */
 export async function deleteTenantSettings(tx: BusinessTx): Promise<void> {
   await tx.delete(tenantSettings);

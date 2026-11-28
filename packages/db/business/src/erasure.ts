@@ -6,6 +6,7 @@ import {
   ERASURE_MANIFEST,
   type ErasureSubjectRule,
 } from "./erasure-manifest.js";
+import { SUBJECT_TYPE_LEAVE_REQUEST } from "./leave-queries.js";
 import { optional, required } from "./migrate/config.js";
 import { connect, tx } from "./migrate/db.js";
 
@@ -206,6 +207,13 @@ function subjectPredicate(
       // Resolved through collectSubjectFileRefs — the id list the
       // caller already holds; never a live predicate.
       throw new Error("subject_file_refs has no row predicate");
+    case "leave_request_subject":
+      // Resolved through collectSubjectWorkflowInstanceIds — the
+      // bound instance ids are collected before the subject's
+      // leave_requests die (the RESTRICT child-FK only unblocks
+      // after the request rows are gone, so a live predicate would
+      // find nothing at delete time).
+      throw new Error("leave_request_subject has no row predicate");
     case "identity_stub":
       return {
         where: `tenant_id = $1 AND (user_id = $2 OR normalized_email = $3)`,
@@ -221,6 +229,9 @@ function ruleApplies(
   subject: ErasureSubject,
 ): boolean {
   if (rule.via.kind === "subject_file_refs") return true;
+  if (rule.via.kind === "leave_request_subject") {
+    return subject.employeeId !== null;
+  }
   if (rule.via.kind === "audit_subject") return true;
   if (rule.via.kind === "identity_stub") {
     return subject.userId !== null || subject.userEmail !== null;
@@ -233,7 +244,8 @@ function ruleApplies(
 
 /** The subject's own file objects — collected BEFORE the referencing
  *  rows die: `employee_documents.file_object_id` +
- *  `employee_qualifications.attachment_file_object_id` (RESTRICT —
+ *  `employee_qualifications.attachment_file_object_id` +
+ *  `leave_requests.attachment_file_object_id` (RESTRICT —
  *  the refs must be held by value, not re-derived mid-walk). */
 async function collectSubjectFileRefs(
   client: pg.Client,
@@ -250,10 +262,48 @@ async function collectSubjectFileRefs(
           OR f.id IN (SELECT attachment_file_object_id
                         FROM business.employee_qualifications
                        WHERE tenant_id = $1 AND employee_id = $2
+                         AND attachment_file_object_id IS NOT NULL)
+          OR f.id IN (SELECT attachment_file_object_id
+                        FROM business.leave_requests
+                       WHERE tenant_id = $1 AND employee_id = $2
                          AND attachment_file_object_id IS NOT NULL))`,
     [tenantId, employeeId],
   );
   return rows.rows;
+}
+
+/** The workflow instances bound to the subject's leave_requests —
+ *  collected BEFORE the requests die. The pair carries TWO bindings:
+ *  the value-ref `subject_type`/`subject_id` (no FK, polymorphic) and
+ *  the FK `leave_requests.workflow_instance_id`. Collecting BOTH arms
+ *  is deliberate: a writer that mints an instance with a drifted
+ *  `subject_type` literal is still reached through the FK arm (an
+ *  instance that survives its subject's erasure leaves a dangling
+ *  value-ref pointing at a deleted request — the defect the binding
+ *  exists to prevent). Held by value like the file refs — the RESTRICT
+ *  child-FK unblocks only after `leave_requests` deletes (manifest
+ *  order keeps them first). Tasks die via the instance's CASCADE. */
+async function collectSubjectWorkflowInstanceIds(
+  client: pg.Client,
+  tenantId: string,
+  employeeId: string,
+): Promise<string[]> {
+  const rows = await client.query<{ id: string }>(
+    `SELECT i.id
+       FROM business.workflow_instances i
+      WHERE i.tenant_id = $1
+        AND (i.id IN (SELECT r.workflow_instance_id
+                        FROM business.leave_requests r
+                       WHERE r.tenant_id = $1 AND r.employee_id = $2
+                         AND r.workflow_instance_id IS NOT NULL)
+          OR (i.subject_type = '${SUBJECT_TYPE_LEAVE_REQUEST}'
+              AND i.subject_id IN (SELECT r2.id
+                                     FROM business.leave_requests r2
+                                    WHERE r2.tenant_id = $1
+                                      AND r2.employee_id = $2)))`,
+    [tenantId, employeeId],
+  );
+  return rows.rows.map((r) => r.id);
 }
 
 /** Resolve the subject: the employee row (any state — erasure is the
@@ -289,6 +339,39 @@ export async function resolveEraseSubject(
 // ── Export (read path — never pg_dump, always tenant-pinned) ────────
 
 /**
+ * Pre-flight: every walk below is manifest-driven — a table the
+ * manifest doesn't know would be SILENTLY skipped (the version-skew
+ * hazard: a binary older than the schema reports success while rows
+ * it never heard of survive — subject erasure leaving PII residue is
+ * the exact failure cond 12 exists to bound). The manifest coverage
+ * test pins the list to the schema at build time; this is its runtime
+ * shadow for deployment skew — refuse loudly and name the unknown
+ * tables rather than half-erase.
+ */
+export async function assertSchemaCoveredByManifest(
+  client: pg.Client,
+): Promise<void> {
+  const known = new Set([
+    ...ERASURE_BUSINESS_ENTRIES.map((e) => `business.${e.table}`),
+    ...ERASURE_CATALOG_ENTRIES.map((e) => `catalog.${e.table}`),
+  ]);
+  const live = await client.query<{ name: string }>(
+    `SELECT table_schema || '.' || table_name AS name
+       FROM information_schema.tables
+      WHERE table_schema IN ('business', 'catalog')
+        AND table_type = 'BASE TABLE'`,
+  );
+  const unknown = live.rows.map((r) => r.name).filter((n) => !known.has(n));
+  if (unknown.length > 0) {
+    throw new Error(
+      `erasure: live schema has tables the manifest doesn't know: ` +
+        `${unknown.join(", ")} — refusing to erase (the walk would ` +
+        `skip them silently; run a binary at the schema's version)`,
+    );
+  }
+}
+
+/**
  * Per-tenant scoped export (`14` §5): every manifest `delete` table's
  * tenant rows + the tenant-keyed catalog set + the tombstone-eligible
  * `tenants` row itself. `tenant_deks` exports row METADATA only (no
@@ -302,6 +385,7 @@ export async function exportTenantRows(
 ): Promise<ErasureTableRows> {
   return tx(client, async () => {
     await pinTenant(client, tenant.id);
+    await assertSchemaCoveredByManifest(client);
     const business: Record<string, Record<string, unknown>[]> = {};
     for (const entry of ERASURE_BUSINESS_ENTRIES) {
       if (entry.tenant !== "delete") continue;
@@ -357,6 +441,7 @@ export async function exportSubjectRows(
 ): Promise<ErasureTableRows> {
   return tx(client, async () => {
     await pinTenant(client, tenantId);
+    await assertSchemaCoveredByManifest(client);
     const business: Record<string, Record<string, unknown>[]> = {};
     const catalog: Record<string, Record<string, unknown>[]> = {};
     for (const entry of ERASURE_BUSINESS_ENTRIES) {
@@ -367,6 +452,7 @@ export async function exportSubjectRows(
           );
         }
         if (rule.via.kind === "subject_file_refs") continue;
+        if (rule.via.kind === "leave_request_subject") continue;
         if (!ruleApplies(rule, subject)) continue;
         const pred = subjectPredicate(rule, subject);
         const rows = (
@@ -379,12 +465,48 @@ export async function exportSubjectRows(
         const key = `business.${entry.table}`;
         business[key] = [...(business[key] ?? []), ...rows];
       }
+      if (entry.table === "workflow_instances") {
+        const ids =
+          subject.employeeId === null
+            ? []
+            : await collectSubjectWorkflowInstanceIds(
+                client,
+                tenantId,
+                subject.employeeId,
+              );
+        if (ids.length > 0) {
+          business["business.workflow_instances"] = (
+            await client.query(
+              `SELECT * FROM business.workflow_instances
+                WHERE tenant_id = $1 AND id = ANY($2) ${EXPORT_ORDER}`,
+              [tenantId, ids],
+            )
+          ).rows as Record<string, unknown>[];
+          // The decision record rides with the instance — the task
+          // rows (sequence/kind/status/decidedBy/decidedAt/comment)
+          // are the approval history OF the subject's request. Only
+          // the collected instances' tasks: tasks the subject was
+          // ASSIGNED on others' requests stay out (the requester's
+          // data, per the subjectRelease note).
+          business["business.workflow_tasks"] = (
+            await client.query(
+              `SELECT * FROM business.workflow_tasks
+                WHERE tenant_id = $1 AND workflow_instance_id = ANY($2)
+                ${EXPORT_ORDER}`,
+              [tenantId, ids],
+            )
+          ).rows as Record<string, unknown>[];
+        }
+      }
       if (entry.table === "file_objects") {
-        const refs = await collectSubjectFileRefs(
-          client,
-          tenantId,
-          subject.employeeId,
-        );
+        const refs =
+          subject.employeeId === null
+            ? []
+            : await collectSubjectFileRefs(
+                client,
+                tenantId,
+                subject.employeeId,
+              );
         if (refs.length > 0) {
           business["business.file_objects"] = (
             await client.query(
@@ -444,6 +566,7 @@ export async function eraseSubjectRows(
 ): Promise<ErasureResult> {
   return tx(client, async () => {
     await pinTenant(client, tenantId);
+    await assertSchemaCoveredByManifest(client);
     const deleted: Record<string, number> = {};
     const retained: Record<string, number> = {};
     const notes: string[] = [];
@@ -487,6 +610,15 @@ export async function eraseSubjectRows(
       tenantId,
       subject.employeeId,
     );
+    // The bound workflow-instance ids are likewise held by value —
+    // the requests they bind die earlier in the walk, and the
+    // instance's subjectId value-ref can't re-derive the employee
+    // binding afterwards.
+    const workflowInstanceIds = await collectSubjectWorkflowInstanceIds(
+      client,
+      tenantId,
+      subject.employeeId,
+    );
     // The byte-sweep list is what the file delete actually removes —
     // populated inside the walk (shared refs stay tenant-side).
     let deletedFileRefs: ErasureFileRef[] = [];
@@ -521,6 +653,10 @@ export async function eraseSubjectRows(
                   AND NOT EXISTS (
                     SELECT 1 FROM business.import_jobs j
                      WHERE j.tenant_id = $1 AND j.file_object_id = f.id)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM business.leave_requests r
+                     WHERE r.tenant_id = $1
+                       AND r.attachment_file_object_id = f.id)
                 RETURNING f.id, f.bucket,
                           f.storage_key AS "storageKey",
                           f.original_name AS "originalName"`,
@@ -534,6 +670,52 @@ export async function eraseSubjectRows(
                 `${kept} file_objects row(s) retained — still ` +
                   `referenced by other rows (shared attachment); ` +
                   `bytes kept`,
+              );
+            }
+          }
+          continue;
+        }
+        if (rule.via.kind === "leave_request_subject") {
+          if (workflowInstanceIds.length > 0) {
+            // The subject's requests are already gone (manifest
+            // order) — the collected ids delete by value. The
+            // NOT-EXISTS guard keeps an instance a SURVIVING request
+            // still binds (the file_objects shared-ref precedent):
+            // an anomalous second binding keeps the row rather than
+            // RESTRICT-blocking the walk. Tasks cascade — counted
+            // first so the delete ledger reports them (the CASCADE
+            // removes them silently; a zero-count task line would
+            // read as nothing dying).
+            const doomed = await client.query<{ n: number }>(
+              `SELECT count(*)::int AS n FROM business.workflow_tasks wt
+                WHERE wt.tenant_id = $1
+                  AND wt.workflow_instance_id IN (
+                    SELECT i.id FROM business.workflow_instances i
+                     WHERE i.tenant_id = $1 AND i.id = ANY($2)
+                       AND NOT EXISTS (
+                         SELECT 1 FROM business.leave_requests r
+                          WHERE r.tenant_id = $1
+                            AND r.workflow_instance_id = i.id))`,
+              [tenantId, workflowInstanceIds],
+            );
+            const res = await client.query(
+              `DELETE FROM business.workflow_instances i
+                WHERE i.tenant_id = $1 AND i.id = ANY($2)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM business.leave_requests r
+                     WHERE r.tenant_id = $1
+                       AND r.workflow_instance_id = i.id)`,
+              [tenantId, workflowInstanceIds],
+            );
+            deleted[key] = (deleted[key] ?? 0) + (res.rowCount ?? 0);
+            deleted["business.workflow_tasks"] =
+              (deleted["business.workflow_tasks"] ?? 0) +
+              (doomed.rows[0]?.n ?? 0);
+            const kept = workflowInstanceIds.length - (res.rowCount ?? 0);
+            if (kept > 0) {
+              notes.push(
+                `${kept} workflow_instances row(s) retained — still ` +
+                  `bound by a surviving leave_request`,
               );
             }
           }
@@ -603,7 +785,11 @@ export async function eraseSubjectRows(
     const stragglers: string[] = [];
     for (const entry of ERASURE_BUSINESS_ENTRIES) {
       for (const rule of entry.subject ?? []) {
-        if (rule.mode !== "delete" || rule.via.kind === "subject_file_refs") {
+        if (
+          rule.mode !== "delete" ||
+          rule.via.kind === "subject_file_refs" ||
+          rule.via.kind === "leave_request_subject"
+        ) {
           continue;
         }
         if (!ruleApplies(rule, subject)) continue;
@@ -675,6 +861,7 @@ export async function eraseTenantRows(
 ): Promise<ErasureResult> {
   return tx(client, async () => {
     await pinTenant(client, tenant.id);
+    await assertSchemaCoveredByManifest(client);
     const deleted: Record<string, number> = {};
     const retained: Record<string, number> = {};
     const notes: string[] = [];

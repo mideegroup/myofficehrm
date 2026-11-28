@@ -32,6 +32,7 @@ import {
   employments,
   fileObjects,
   importJobs,
+  leaveRequests,
   lifecycleEvents,
   locations,
   outboxEvents,
@@ -1137,6 +1138,16 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.delete(bankAccounts);
   await tx.delete(taxIdentifiers);
   await tx.delete(addresses);
+  // P3-T1 — the leave set is entirely grant-exempt here: NONE of the
+  // six employeeId-keyed tables carries a DELETE grant at runtime
+  // (entitlements/adjustments are append-only SELECT,INSERT; requests/
+  // balances/workflow pair/notifications are SELECT,INSERT,UPDATE —
+  // leave.md §14). The REVOKEs hold even for fixtures, so those rows
+  // stay with the surviving employees row — the owner-tier engine is
+  // their shred path. But leave_requests' attachment ref RESTRICTs its
+  // FileObject, so it releases (UPDATE is granted) before the file row
+  // set below — the same pointer-release stance as the employees row.
+  await tx.update(leaveRequests).set({ attachmentFileObjectId: null });
   // P2-T8 — the §6 row set is CASCADE-parented (valueless without the
   // employee); the qualification's FileObject RESTRICTs, so the qual
   // rows release their file references first.

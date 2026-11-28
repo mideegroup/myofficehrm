@@ -102,7 +102,20 @@ export type ErasureSubjectVia =
    * them (`entity_id` = the employee OR the linked user). Retained
    * at subject scope, exported with the bundle.
    */
-  | { kind: "audit_subject" };
+  | { kind: "audit_subject" }
+  /**
+   * `workflow_instances` — the instance's `subjectId` is a
+   * polymorphic VALUE ref, so the employee binding can't live on the
+   * instance row: a leave-bound instance is reached through the
+   * subject's `leave_requests` (`subject_type='leaveRequest' AND
+   * subject_id ∈ leave_requests of the employee`). Resolved through
+   * `collectSubjectWorkflowInstanceIds` — the bound ids are
+   * collected BEFORE the subject's requests die (manifest order puts
+   * the requests' delete first; the RESTRICT child-FK unblocks only
+   * then). Tasks die via the instance's CASCADE. Future subject
+   * types get their own kinds as their tables land.
+   */
+  | { kind: "leave_request_subject" };
 
 export interface ErasureSubjectRule {
   readonly scope: ErasureScope;
@@ -258,6 +271,76 @@ export const ERASURE_MANIFEST = {
       ],
     },
     { table: "scope_group_members", tenant: "delete" },
+    // ── Leave + workflow + notifications (P3-T1 — leave.md §6/§7,
+    //    `03` §8). FK order: tasks/requests before the instance they
+    //    bind, requests before the file_objects they RESTRICT, all
+    //    leave_* before leave_types, entitlements before leave_policies.
+    {
+      table: "workflow_tasks",
+      tenant: "delete",
+      note: "no subject rule — subject-scope rows die via the instance CASCADE (the leave_request_subject rule on workflow_instances); export emits them WITH the subject's collected instances (the decidedBy/decidedAt/comment decision record is part of the subject's bundle); a MANAGER's erasure parks their assigned tasks instead — subjectRelease NULLs assignee_employee_id to the §7.3 parked state (the requester's approval history is never the assignee's data — their assigned tasks on others' requests neither export nor delete)",
+    },
+    {
+      table: "leave_requests",
+      tenant: "delete",
+      subject: [
+        {
+          ...EMP,
+          note: "attachment file refs are collected before this delete (subject_file_refs on file_objects covers leave_requests.attachment_file_object_id); the bound workflow_instances die right after — the RESTRICT child-FK unblocks only once the request row is gone",
+        },
+      ],
+    },
+    {
+      table: "workflow_instances",
+      tenant: "delete",
+      subject: [
+        {
+          scope: "employee",
+          mode: "delete",
+          via: { kind: "leave_request_subject" },
+          note: "the subjectId value-ref can't carry the employee binding — a leave-bound instance dies when its subject leave_request's employee is erased (ids collected BEFORE the requests' delete; the manifest order keeps requests first — the RESTRICT child-FK is the proof). Instances bound to OTHER subject types stay — their own kinds land with their tables",
+        },
+      ],
+    },
+    {
+      table: "leave_adjustments",
+      tenant: "delete",
+      subject: [
+        {
+          ...EMP,
+          note: "append-only for app_runtime by grant (§14) — the erasure delete is the owner-tier act the grant discipline exists to bound; a subject's correction history is PII-adjacent and dies with them",
+        },
+      ],
+    },
+    {
+      table: "leave_entitlements",
+      tenant: "delete",
+      subject: [
+        {
+          ...EMP,
+          note: "append-only for app_runtime by grant (§14) — same posture as compensation_records: the grant ledger dies with the subject (never anonymize — the amounts tie to the person)",
+        },
+      ],
+    },
+    { table: "leave_balances", tenant: "delete", subject: [EMP] },
+    { table: "leave_policies", tenant: "delete" },
+    { table: "leave_types", tenant: "delete" },
+    {
+      table: "notifications",
+      tenant: "delete",
+      subject: [
+        {
+          ...USER_ID,
+          note: "the recipient's rows die with the linked user; notifications naming the subject in ANOTHER user's payload stay (the outbox/audit precedent — transport history, not the subject's rows)",
+        },
+      ],
+    },
+    {
+      table: "notification_preferences",
+      tenant: "delete",
+      subject: [USER_ID],
+    },
+    { table: "notification_templates", tenant: "delete" },
     {
       table: "file_objects",
       tenant: "delete",
@@ -430,6 +513,15 @@ export const ERASURE_MANIFEST = {
     { scope: "employee", table: "employments", column: "manager_id" },
     { scope: "employee", table: "departments", column: "manager_id" },
     { scope: "employee", table: "user_roles", column: "scope_manager_id" },
+    // leave.md §7.3 — a manager's erasure parks their assigned
+    // approval tasks (NULL = the recorded parked state) rather than
+    // deleting the requester's approval history; tasks bound to the
+    // subject's OWN requests die via the instance cascade anyway.
+    {
+      scope: "employee",
+      table: "workflow_tasks",
+      column: "assignee_employee_id",
+    },
   ] as const satisfies readonly ErasureSubjectRelease[],
 
   /**

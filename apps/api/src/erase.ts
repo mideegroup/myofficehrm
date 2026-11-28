@@ -8,6 +8,7 @@ import { NestFactory } from "@nestjs/core";
 import type { LogLevel } from "@nestjs/common";
 
 import {
+  assertSchemaCoveredByManifest,
   connectErasure,
   ERASURE_MANIFEST,
   eraseSubjectRows,
@@ -369,6 +370,10 @@ async function main(): Promise<void> {
     // snapshots a frozen tenant — a live write can no longer slip a
     // file in between the snapshot and the delete walk.
     if (verb === "tenant") {
+      // The manifest guard runs BEFORE the tombstone commits — a
+      // schema-older-binary refusal after quiesce would strand the
+      // tenant inaccessible with all its data intact.
+      await assertSchemaCoveredByManifest(client);
       await tombstoneTenant(client, tenant);
     }
 

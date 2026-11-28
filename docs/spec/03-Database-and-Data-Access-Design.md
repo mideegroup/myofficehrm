@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 1.10
+version: 1.11
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-28
@@ -734,6 +734,9 @@ color
 requiresAttachment
 allowHalfDay
 allowNegativeBalance
+unit                    -- day | hour (F-LEAVE-1 — the type is the sole
+                        --   denomination point; NOT NULL DEFAULT 'day',
+                        --   code_normalized reserved forever)
 active
 ```
 
@@ -764,9 +767,13 @@ LeaveBalance:     id, tenant_id, employeeId, leaveTypeId, period,
                   entitled, taken, pending, adjusted   -- materialized
 LeaveRequest:     id, tenant_id, employeeId, leaveTypeId, startDate, endDate,
                   startHalf?, endHalf?, unit (day|hour), hours?,
+                  amount,             -- materialized charge, frozen at submit
+                                      --   (F-LEAVE-2, numeric(10,2))
                   reason, attachmentFileObjectId?,
                   status (draft|submitted|approved|rejected|cancelled),
-                  workflowInstanceId, decidedBy, decidedAt
+                  workflowInstanceId, decidedBy, decidedAt,
+                  idempotencyKey?     -- partial unique (F-LEAVE-3 — the
+                                      --   13 §5 replay contract)
 LeaveAdjustment:  id, tenant_id, employeeId, leaveTypeId, period, amount,
                   reason, actorId, createdAt
 ```
@@ -804,6 +811,31 @@ Carried over from the original doc — `CustomFieldDefinition`,
   per-entity value tables or a JSONB column on the entity during Phase-3
   design; whichever wins, uniqueness is `(tenant_id, fieldDefinitionId,
   entityId)` and the value column supports typed coercion.
+
+### WorkflowInstance / WorkflowTask (Phase-3 minimal approval core)
+
+The Phase-3 shape mirrors `spec/modules/leave` §7.1 verbatim (F-LEAVE-4 —
+this is the recorded next-edit mirror): one linear `approval` task per
+instance; `workflowDefinitionId` stays NULL until the Phase-5 definitions
+graph backfills it; `subjectType`/`subjectId` bind the subject BY VALUE —
+polymorphic, no FK (the `IdentityStub.userId` precedent — §12's
+composite-FK exception class is for independently-owned history only).
+ONE live process per subject: `UNIQUE (tenant_id, subjectType, subjectId)
+WHERE status='pending'`.
+
+```text
+WorkflowInstance:  id, tenant_id, type, workflowDefinitionId?,
+                   subjectType, subjectId,      -- value refs, NO FK
+                   requestedBy?,                -- NULL = system
+                   status (pending|approved|rejected|cancelled),
+                   createdAt, completedAt
+WorkflowTask:      id, tenant_id, workflowInstanceId,
+                   sequence, kind ('approval'),
+                   assigneeEmployeeId?,         -- NULL = parked
+                   status (pending|approved|rejected|skipped|cancelled),
+                   decidedBy?, decidedAt?, comment?,
+                   decisionIdempotencyKey?      -- partial unique (F-LEAVE-3)
+```
 
 ### Announcement
 ```text

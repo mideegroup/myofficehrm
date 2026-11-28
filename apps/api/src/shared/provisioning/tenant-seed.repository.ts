@@ -1,7 +1,11 @@
 import { Inject, Injectable } from "@nestjs/common";
 import {
+  deleteLeaveTypes,
+  deleteQualificationTypes,
+  ensureLeaveType,
   ensurePasswordPolicy,
   ensureRolePermission,
+  ensureTenantSetting,
   ensureUserRole,
   findCostCenterByCode,
   findDepartmentByCode,
@@ -41,6 +45,9 @@ import {
   SEED_DEMO_LIFECYCLE_EVENTS,
   SEED_DEMO_ORG,
   SEED_QUALIFICATION_TYPES,
+  SEED_LEAVE_TYPES,
+  SEED_LEAVE_YEAR_START,
+  SEED_LEAVE_YEAR_START_KEY,
   findEmployeeById,
   findEmploymentByEmployeeNumber,
   findEmploymentById,
@@ -183,6 +190,33 @@ export class TenantSeedRepository {
         });
       }
 
+      // 2c. The leave module's seed surface (P3-T1): the §2.1 starter
+      //     types + the §4.1 `leave.yearStart` default. The type ensure
+      //     converges on the FOREVER-code unique (leave.md §2.1/§10 —
+      //     an archived starter type still reserves its code, so a
+      //     tenant that archived one keeps it archived; the ensure
+      //     returns the row, never resurrects). `leave.yearStart` is
+      //     ensure-if-absent — the tenant owns the value the instant
+      //     the row exists (ensureTenantSetting is DO-NOTHING, not the
+      //     upsert's DO-UPDATE).
+      for (const t of SEED_LEAVE_TYPES) {
+        await ensureLeaveType(tx, tenantId, {
+          code: t.code,
+          name: t.name,
+          paid: t.paid,
+          requiresAttachment: t.requiresAttachment ?? false,
+          allowHalfDay: t.allowHalfDay ?? false,
+          allowNegativeBalance: t.allowNegativeBalance ?? false,
+          createdBy: null,
+        });
+      }
+      await ensureTenantSetting(
+        tx,
+        tenantId,
+        SEED_LEAVE_YEAR_START_KEY,
+        SEED_LEAVE_YEAR_START,
+      );
+
       // 3. The initial admin — T4 invite model: `invited` user + bound
       //    invite token; the admin sets the real password through
       //    /auth/invite/accept.
@@ -275,6 +309,20 @@ export class TenantSeedRepository {
         throw new Error("issueAdminInvite: admin user not found");
       }
       return this.mintInvite(tx, tenantId, user, user.email);
+    });
+  }
+
+  /**
+   * Fixture/teardown seam — the system-created vocabulary `seedTenant`
+   * writes that no domain repo owns (the §2.1 leave types + the
+   * employee-core qualification catalog). Every row for the tenant
+   * dies; the pinned tenant context scopes the delete. Sibling of the
+   * EntitlementRepository `deleteAllFor` precedent.
+   */
+  async deleteSeededVocabulary(tenantId: string): Promise<void> {
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await deleteLeaveTypes(tx);
+      await deleteQualificationTypes(tx);
     });
   }
 

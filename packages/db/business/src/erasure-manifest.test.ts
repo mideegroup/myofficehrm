@@ -154,6 +154,27 @@ describe("erasure manifest (adr/0007 cond 12)", () => {
       ["api_keys", "users"],
       ["mfa_recovery_codes", "users"],
       ["password_history", "users"],
+      // P3-T1 — the leave/workflow/notification set: children precede
+      // their referents. workflow_tasks→instances is CASCADE but the
+      // pair ordering holds anyway (the walk deletes tasks before the
+      // instance mass-delete); leave_requests must precede the
+      // workflow_instances they RESTRICT AND the file_objects their
+      // attachments RESTRICT.
+      ["workflow_tasks", "workflow_instances"],
+      ["leave_requests", "workflow_instances"],
+      ["leave_requests", "leave_types"],
+      ["leave_requests", "employees"],
+      ["leave_requests", "file_objects"],
+      ["leave_adjustments", "employees"],
+      ["leave_adjustments", "leave_types"],
+      ["leave_entitlements", "employees"],
+      ["leave_entitlements", "leave_types"],
+      ["leave_entitlements", "leave_policies"],
+      ["leave_balances", "employees"],
+      ["leave_balances", "leave_types"],
+      ["leave_policies", "leave_types"],
+      ["notifications", "users"],
+      ["notification_preferences", "users"],
     ] as const) {
       expect(
         pos(dependent),

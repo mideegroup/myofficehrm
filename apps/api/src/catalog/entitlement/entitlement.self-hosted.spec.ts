@@ -54,6 +54,7 @@ let entitlement: EntitlementService;
 let check: EntitlementCheckService;
 let settings: EntitlementRepository;
 let signingKey: CryptoKey;
+let ambientFixedId: string | undefined;
 
 async function mintLicense(claims: Record<string, unknown>): Promise<string> {
   return new SignJWT(claims)
@@ -74,6 +75,7 @@ function errorCode(error: unknown): string | undefined {
 beforeAll(async () => {
   if (!DB) return;
   // Fixed-topology env BEFORE the first SharedModule import freezes it.
+  ambientFixedId = process.env.TENANT_FIXED_ID;
   process.env.TENANT_FIXED_ID = FIXED_TENANT;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
@@ -142,7 +144,11 @@ afterAll(async () => {
     );
   } finally {
     await app.close();
-    delete process.env.TENANT_FIXED_ID;
+    if (ambientFixedId !== undefined) {
+      process.env.TENANT_FIXED_ID = ambientFixedId;
+    } else {
+      delete process.env.TENANT_FIXED_ID;
+    }
   }
 });
 

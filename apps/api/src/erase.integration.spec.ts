@@ -21,6 +21,8 @@ import {
   exportTenantRows,
   findTenantForErasure,
   resolveEraseSubject,
+  SUBJECT_TYPE_LEAVE_REQUEST,
+  WORKFLOW_TYPE_LEAVE_REQUEST,
   type ErasureSubject,
   type ErasureTenant,
 } from "@myofficehrm/db-business";
@@ -86,7 +88,13 @@ interface Seed {
   employeeId1: string;
   employeeId2: string;
   departmentId: string;
-  fileIds: { doc: string; qual: string; imp: string };
+  fileIds: { doc: string; qual: string; imp: string; leave: string };
+  workflowInstanceIds: {
+    bound: string;
+    sibling: string;
+    armFk: string;
+    armValue: string;
+  };
   dekCipher: string;
 }
 
@@ -185,6 +193,17 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
   const fDoc = randomUUID();
   const fQual = randomUUID();
   const fImp = randomUUID();
+  const lt1 = randomUUID();
+  const lp1 = randomUUID();
+  const lr1 = randomUUID();
+  const lr2 = randomUUID();
+  const wi1 = randomUUID();
+  const wi2 = randomUUID();
+  const lr3 = randomUUID();
+  const lr4 = randomUUID();
+  const wi3 = randomUUID();
+  const wi4 = randomUUID();
+  const fLeave = randomUUID();
 
   await client.query("BEGIN");
   try {
@@ -506,6 +525,115 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
        VALUES ($1, 12, true, true, true, false, 90, 5, 5, 15)`,
       [tenantId],
     );
+    // ── Leave module (P3-T1) — the new subject-binding shapes:
+    //    the request's attachment ref RESTRICTs its FileObject
+    //    (collected pre-delete); the instance binds its subject
+    //    request BY VALUE (the leave_request_subject via joins
+    //    through the request rows); a task on the SUBJECT's own
+    //    instance dies via the instance CASCADE; a task assigned TO
+    //    the subject on the SIBLING's instance survives parked
+    //    (subjectRelease NULLs assignee_employee_id, §7.3).
+    await q(
+      `INSERT INTO business.leave_types (tenant_id, id, code, name)
+       VALUES ($1, $2, 'ANNUAL', 'Annual Leave')`,
+      [tenantId, lt1],
+    );
+    await q(
+      `INSERT INTO business.leave_policies
+         (tenant_id, id, leave_type_id, name, accrual_frequency,
+          accrual_rate, effective_from)
+       VALUES ($1, $2, $3, 'Standard', 'yearly', 20, '2026-01-01')`,
+      [tenantId, lp1, lt1],
+    );
+    await q(
+      `INSERT INTO business.leave_entitlements
+         (tenant_id, employee_id, leave_type_id, period, amount, source_policy_id)
+       VALUES ($1, $2, $3, '2026-01-01', 20, $4),
+              ($1, $5, $3, '2026-01-01', 20, $4)`,
+      [tenantId, e1, lt1, lp1, e2],
+    );
+    await q(
+      `INSERT INTO business.leave_balances
+         (tenant_id, employee_id, leave_type_id, period, entitled)
+       VALUES ($1, $2, $3, '2026-01-01', 20),
+              ($1, $4, $3, '2026-01-01', 20)`,
+      [tenantId, e1, lt1, e2],
+    );
+    await q(
+      `INSERT INTO business.file_objects
+         (tenant_id, id, bucket, storage_key, original_name, size_bytes, status)
+       VALUES ($1, $2, 'employee-documents', $3, 'leave.pdf', 4, 'clean')`,
+      [tenantId, fLeave, fLeave],
+    );
+    await storage.put({
+      bucket: "employee-documents",
+      key: fLeave,
+      stream: Readable.from(Buffer.from("spec")),
+    });
+    // The fixture mints through the shared vocabulary constants —
+    // producer and erasure-collector must agree on the SAME literals.
+    // wi3/wi4 isolate the collector's two arms independently: wi3 is
+    // reached ONLY through the FK (its subject_type carries the
+    // drifted dotted literal the constant exists to prevent — the
+    // value-ref arm can't match it), wi4 ONLY through the value ref
+    // (its request's workflow_instance_id is NULL).
+    await q(
+      `INSERT INTO business.workflow_instances
+         (tenant_id, id, type, subject_type, subject_id, requested_by, status)
+       VALUES ($1, $2, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${SUBJECT_TYPE_LEAVE_REQUEST}', $3, $4, 'pending'),
+              ($1, $5, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${SUBJECT_TYPE_LEAVE_REQUEST}', $6, $7, 'pending'),
+              ($1, $8, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${WORKFLOW_TYPE_LEAVE_REQUEST}', $9, $4, 'pending'),
+              ($1, $10, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${SUBJECT_TYPE_LEAVE_REQUEST}', $11, $4, 'pending')`,
+      [tenantId, wi1, lr1, u1, wi2, lr2, u2, wi3, lr3, wi4, lr4],
+    );
+    await q(
+      `INSERT INTO business.leave_requests
+         (tenant_id, id, employee_id, leave_type_id, start_date, end_date,
+          status, workflow_instance_id, attachment_file_object_id)
+       VALUES ($1, $2, $3, $4, '2026-06-01', '2026-06-03',
+               'submitted', $5, $6),
+              ($1, $7, $8, $4, '2026-07-01', '2026-07-02',
+               'submitted', $9, NULL),
+              ($1, $10, $3, $4, '2026-08-01', '2026-08-02',
+               'submitted', $11, NULL),
+              ($1, $12, $3, $4, '2026-09-01', '2026-09-02',
+               'submitted', NULL, NULL)`,
+      [tenantId, lr1, e1, lt1, wi1, fLeave, lr2, e2, wi2, lr3, wi3, lr4],
+    );
+    await q(
+      `INSERT INTO business.workflow_tasks
+         (tenant_id, workflow_instance_id, sequence, kind, assignee_employee_id)
+       VALUES ($1, $2, 1, 'approval', $3),
+              ($1, $4, 1, 'approval', $5)`,
+      // wi1's task (assigned to e2) dies via the instance cascade;
+      // wi2's task (assigned to e1) survives parked — NULL assignee.
+      [tenantId, wi1, e2, wi2, e1],
+    );
+    await q(
+      `INSERT INTO business.leave_adjustments
+         (tenant_id, employee_id, leave_type_id, period, amount, reason)
+       VALUES ($1, $2, $3, '2026-01-01', -2, 'spec correction')`,
+      [tenantId, e1, lt1],
+    );
+    await q(
+      `INSERT INTO business.notifications
+         (tenant_id, user_id, type, channel, payload)
+       VALUES ($1, $2, 'leave.requested', 'inapp', '{}'::jsonb),
+              ($1, $3, 'leave.requested', 'inapp', '{}'::jsonb)`,
+      [tenantId, u1, u2],
+    );
+    await q(
+      `INSERT INTO business.notification_preferences
+         (tenant_id, user_id, category, channel, enabled)
+       VALUES ($1, $2, 'leave', 'inapp', true)`,
+      [tenantId, u1],
+    );
+    await q(
+      `INSERT INTO business.notification_templates
+         (tenant_id, key, channel, locale, body)
+       VALUES ($1, 'leave.requested', 'inapp', 'en', 'spec body')`,
+      [tenantId],
+    );
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK");
@@ -541,7 +669,13 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     employeeId1: e1,
     employeeId2: e2,
     departmentId: d1,
-    fileIds: { doc: fDoc, qual: fQual, imp: fImp },
+    fileIds: { doc: fDoc, qual: fQual, imp: fImp, leave: fLeave },
+    workflowInstanceIds: {
+      bound: wi1,
+      sibling: wi2,
+      armFk: wi3,
+      armValue: wi4,
+    },
     dekCipher: cipher,
   };
 }
@@ -557,6 +691,12 @@ const EMPLOYEE_KEYED = [
   "employee_qualifications",
   "employee_skills",
   "lifecycle_events",
+  // P3-T1 — the leave module's employee_id-keyed set (the append-only
+  // grants hold for app_runtime, never for the owner-tier walk).
+  "leave_adjustments",
+  "leave_balances",
+  "leave_entitlements",
+  "leave_requests",
 ] as const;
 
 describe("cond-12 erasure arc (P2-T14)", () => {
@@ -578,6 +718,11 @@ describe("cond-12 erasure arc (P2-T14)", () => {
     storage = app.get<StorageProvider>(STORAGE_PROVIDER);
     audit = app.get(PlatformAuditWriter);
     client = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+    // Self-heal: a prior run killed mid-guard-test leaves spec_orphan
+    // behind, and the manifest guard would then reject every erasure
+    // on this DB — drop the residue before seeding (same sweep
+    // convention as the catalog specs' stale-tenant cleanup).
+    await client.query("DROP TABLE IF EXISTS business.spec_orphan");
     seed = await seedScratchTenant();
   }, TEST_TIMEOUT);
 
@@ -608,7 +753,35 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       );
       expect(rows.business["business.users"]?.[0]?.["id"]).toBe(seed.userId1);
       expect(rows.business["business.tax_identifiers"]).toHaveLength(1);
-      expect(rows.business["business.file_objects"]).toHaveLength(2);
+      expect(rows.business["business.file_objects"]).toHaveLength(3);
+      // P3-T1 — the bound workflow instances export through
+      // leave_request_subject: BOTH collector arms proven — the
+      // FK-arm-only instance (drifted subject_type) and the
+      // value-ref-arm-only instance (NULL back-pointer) land with the
+      // both-arms row. The request set lands too (attachment carrier
+      // included).
+      const exportedWi = (rows.business["business.workflow_instances"] ?? [])
+        .map((r) => r["id"])
+        .sort();
+      expect(exportedWi).toEqual(
+        [
+          seed.workflowInstanceIds.bound,
+          seed.workflowInstanceIds.armFk,
+          seed.workflowInstanceIds.armValue,
+        ].sort(),
+      );
+      // Its task rides the bundle — the decision record OF the
+      // subject's request (assignee is the sibling; the sibling's
+      // instance's task — assigned TO the subject — stays out: the
+      // requester's data).
+      expect(rows.business["business.workflow_tasks"]).toHaveLength(1);
+      expect(
+        rows.business["business.workflow_tasks"]?.[0]?.["workflow_instance_id"],
+      ).toBe(seed.workflowInstanceIds.bound);
+      expect(
+        rows.business["business.workflow_tasks"]?.[0]?.["assignee_employee_id"],
+      ).toBe(seed.employeeId2);
+      expect(rows.business["business.leave_requests"]).toHaveLength(3);
       // Sealed at the engine boundary — the api layer decrypts.
       const tax = rows.business["business.tax_identifiers"]?.[0]?.["value"];
       expect(String(tax)).toMatch(/^dek1\./);
@@ -708,13 +881,79 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           [t, seed.employeeId1],
         ),
       ).toBe(0);
+      // ── The leave/workflow binding (P3-T1) ──────────────────────
+      // The subject's bound instances died through their requests
+      // (the leave_request_subject via — tasks cascaded with it) —
+      // EACH collector arm proven on its own fixture: armFk was
+      // reachable only via leave_requests.workflow_instance_id (its
+      // subject_type is the drifted dotted literal), armValue only
+      // via subject_type/subject_id (its request holds no back-
+      // pointer). The sibling's instance survives — and the task the
+      // SUBJECT was assigned on it parked (subjectRelease NULL'd the
+      // assignee).
+      for (const wi of [
+        seed.workflowInstanceIds.bound,
+        seed.workflowInstanceIds.armFk,
+        seed.workflowInstanceIds.armValue,
+      ]) {
+        expect(
+          await count(
+            t,
+            "business.workflow_instances",
+            "tenant_id=$1 AND id=$2",
+            [t, wi],
+          ),
+          `bound workflow instance ${wi} survived`,
+        ).toBe(0);
+      }
+      expect(
+        await count(
+          t,
+          "business.workflow_instances",
+          "tenant_id=$1 AND id=$2",
+          [t, seed.workflowInstanceIds.sibling],
+        ),
+      ).toBe(1);
+      expect(
+        await count(
+          t,
+          "business.workflow_tasks",
+          "tenant_id=$1 AND workflow_instance_id=$2",
+          [t, seed.workflowInstanceIds.bound],
+        ),
+      ).toBe(0);
+      const parked = await sel<{ assignee_employee_id: string | null }>(
+        t,
+        `SELECT assignee_employee_id FROM business.workflow_tasks
+          WHERE tenant_id=$1 AND workflow_instance_id=$2`,
+        [t, seed.workflowInstanceIds.sibling],
+      );
+      expect(parked).toHaveLength(1);
+      expect(parked[0]?.assignee_employee_id).toBeNull();
+      // The linked user's notification rows die; the sibling's survive.
+      expect(
+        await count(
+          t,
+          "business.notifications",
+          "tenant_id=$1 AND user_id=$2",
+          [t, seed.userId1],
+        ),
+      ).toBe(0);
+      expect(
+        await count(
+          t,
+          "business.notification_preferences",
+          "tenant_id=$1 AND user_id=$2",
+          [t, seed.userId1],
+        ),
+      ).toBe(0);
       // The subject's file rows die; the import-owned file survives.
       expect(
         await count(
           t,
           "business.file_objects",
           "tenant_id=$1 AND id = ANY($2)",
-          [t, [seed.fileIds.doc, seed.fileIds.qual]],
+          [t, [seed.fileIds.doc, seed.fileIds.qual, seed.fileIds.leave]],
         ),
       ).toBe(0);
       expect(
@@ -751,6 +990,9 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         "tax_identifiers",
         "addresses",
         "employments",
+        "leave_entitlements",
+        "leave_balances",
+        "leave_requests",
       ] as const) {
         expect(
           await count(
@@ -802,7 +1044,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       )[0]?.account_number;
       expect(stillSealed).toBe("plain-999");
       expect(result.fileRefs.map((f) => f.id).sort()).toEqual(
-        [seed.fileIds.doc, seed.fileIds.qual].sort(),
+        [seed.fileIds.doc, seed.fileIds.qual, seed.fileIds.leave].sort(),
       );
       // The operator-side audit seam erase.ts uses — the destructive
       // verb lands on the GLOBAL platform chain (14 §6).
@@ -819,6 +1061,35 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         },
         userAgent: "erase.integration.spec",
       });
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "a table the manifest doesn't know refuses the walk — the version-skew guard fails loud, never silent-skip",
+    async () => {
+      // An older binary's manifest predates newer tables — without the
+      // pre-flight it would report success while rows it never heard
+      // of survive (the finding the guard exists to bound). A bare
+      // business-schema table stands in for "schema newer than
+      // binary": both export and erase must refuse naming it, and the
+      // refusal rolls back cleanly so the suite's own teardown still
+      // runs afterwards.
+      await client.query(
+        `CREATE TABLE business.spec_orphan (
+           tenant_id uuid NOT NULL, id uuid NOT NULL,
+           PRIMARY KEY (tenant_id, id))`,
+      );
+      try {
+        await expect(exportTenantRows(client, seed.tenant)).rejects.toThrow(
+          /spec_orphan/,
+        );
+        await expect(eraseTenantRows(client, seed.tenant)).rejects.toThrow(
+          /spec_orphan/,
+        );
+      } finally {
+        await client.query("DROP TABLE business.spec_orphan");
+      }
     },
     TEST_TIMEOUT,
   );

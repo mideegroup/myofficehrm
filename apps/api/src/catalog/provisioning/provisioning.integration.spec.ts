@@ -32,6 +32,7 @@ import type { TenantId } from "@myofficehrm/types";
 
 import { EntitlementCheckService } from "../../shared/entitlement/entitlement-check.service.js";
 import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
+import { TenantSeedRepository } from "../../shared/provisioning/tenant-seed.repository.js";
 import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import { EntitlementService } from "../entitlement/entitlement.service.js";
 import {
@@ -120,10 +121,12 @@ let context: TenantContext;
 let repo: AuthRepository;
 let entitlementCheck: EntitlementCheckService;
 let entitlementRepo: EntitlementRepository;
+let seedRepo: TenantSeedRepository;
 // Second context for the TENANT_FIXED_ID suite — shares the URL-keyed
 // runtime pool, so it stays open until the outer afterAll (closing it
 // early would end the pool the main context still uses).
 let fixedApp: INestApplicationContext | undefined;
+let ambientFixedId: string | undefined;
 
 // Fixture bookkeeping — every tenant the suite creates, for teardown.
 const fixtureTenants: { tenantId: string; adminEmail: string }[] = [];
@@ -270,6 +273,10 @@ async function cleanupTenant(
     await repo.deletePasswordPolicy();
     await repo.deleteAllEvents();
     await entitlementRepo.deleteAllFor(tenantId);
+    // The seeded vocabulary (leave types + qualification types) —
+    // seed-written catalogs no domain repo owns; orphaned rows would
+    // be invisible to the catalog-tenant sweep on later runs.
+    await seedRepo.deleteSeededVocabulary(tenantId);
   });
   await platform.run((db) => deleteProvisioningFixtureRows(db, [tenantId]));
 }
@@ -279,6 +286,13 @@ beforeAll(async () => {
   process.env.PROVISIONING_SETUP_TOKEN = SETUP_TOKEN;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
+  // The SaaS-topology describes need TENANT_FIXED_ID unset — a
+  // self-host .env pinning the fixed deployment would leak the fixed
+  // path into every provision + entitlement assertion (the
+  // fixed-tenant describe sets its own). Save + restore: the afterAll
+  // hands the ambient value back to the shared worker.
+  ambientFixedId = process.env.TENANT_FIXED_ID;
+  delete process.env.TENANT_FIXED_ID;
   app = await boot();
   platform = app.get<PlatformExecutor>(PLATFORM_EXECUTOR);
   provisioner = app.get(ProvisioningService);
@@ -287,6 +301,7 @@ beforeAll(async () => {
   repo = app.get(AuthRepository);
   entitlementCheck = app.get(EntitlementCheckService);
   entitlementRepo = app.get(EntitlementRepository);
+  seedRepo = app.get(TenantSeedRepository);
 
   // Self-healing sweep: any spec-prefixed tenant left by a crashed run
   // goes away before the gate can see it.
@@ -319,7 +334,11 @@ afterAll(async () => {
     }
   } finally {
     delete process.env.PROVISIONING_SETUP_TOKEN;
-    delete process.env.TENANT_FIXED_ID;
+    if (ambientFixedId !== undefined) {
+      process.env.TENANT_FIXED_ID = ambientFixedId;
+    } else {
+      delete process.env.TENANT_FIXED_ID;
+    }
     await fixedApp?.close();
     await app.close();
   }
