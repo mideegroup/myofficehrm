@@ -18,6 +18,7 @@ import {
   latestMigrationName,
   resolveEraseSubject,
   resolveErasureDsn,
+  tombstoneTenant,
   type ErasureFileRef,
   type ErasureResult,
   type ErasureSubject,
@@ -97,7 +98,7 @@ function usage(): never {
       "       erase subject --tenant <slug> --employee <id> " +
       "--confirm <employee-id> [--skip-export] [--out …]\n" +
       "       erase tenant  --tenant <slug> --confirm <slug> " +
-      "[--skip-export] [--out …]\n" +
+      "[--skip-export] [--out …] [--id <tenant-uuid>]\n" +
       "       [--dsn <url>] overrides ERASURE_DATABASE_URL → " +
       "MIGRATION_DATABASE_URL",
   );
@@ -207,8 +208,13 @@ async function writeArtifact(
     out !== undefined && out.endsWith(".json")
       ? out
       : join(out ?? ".", `${stem}.json`);
-  await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, `${JSON.stringify(bundle, null, 2)}\n`, "utf8");
+  // The artifact holds DECRYPTED credentials + PII — operator-only
+  // permissions from creation (a shared --out dir must not expose it).
+  await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+  await writeFile(target, `${JSON.stringify(bundle, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
   return target;
 }
 
@@ -296,16 +302,13 @@ async function main(): Promise<void> {
   if (verb === "tenant" && employeeId !== undefined) usage();
   const skipExport = flagSet("--skip-export");
   const out = flagValue("--out");
+  // --id binds a specific tenants row when a tombstone released the
+  // slug and a replacement claimed it — slug-only resolution refuses
+  // ambiguous matches (see findTenantForErasure).
+  const id = flagValue("--id");
   const dsn = resolveErasureDsn(flagValue("--dsn"));
 
-  // --confirm must re-type the destruction target: the slug for the
-  // tenant verb, the employee id for subject. A bare flag or a wrong
-  // value refuses — one mistyped slug must not wipe a tenant.
   const confirm = flagValue("--confirm");
-  if (verb === "tenant" && confirm !== slug) {
-    console.error("erase tenant requires --confirm <slug> re-typed verbatim");
-    process.exit(1);
-  }
   if (verb === "subject" && confirm !== employeeId) {
     console.error(
       "erase subject requires --confirm <employee-id> re-typed verbatim",
@@ -333,9 +336,18 @@ async function main(): Promise<void> {
       // `erase tenant` resolves tombstones: a run that died between
       // the row delete and the DEK shred re-drives idempotently.
       includeDeleting: verb === "tenant",
+      ...(id === undefined ? {} : { id }),
     });
     if (tenant === undefined) {
       throw new Error(`erase: no live tenant for slug '${slug}'`);
+    }
+    // --confirm re-types the destruction target — checked against the
+    // RESOLVED slug so `--id` binding can't launder a stale `--tenant`
+    // into the wrong confirmation.
+    if (verb === "tenant" && confirm !== tenant.slug) {
+      throw new Error(
+        "erase tenant requires --confirm <slug> re-typed verbatim",
+      );
     }
     const subject: ErasureSubject | null =
       employeeId === undefined
@@ -352,6 +364,14 @@ async function main(): Promise<void> {
       );
     }
 
+    // Quiesce BEFORE export: the committed tombstone stops new
+    // requests/jobs re-establishing tenant context, so the export
+    // snapshots a frozen tenant — a live write can no longer slip a
+    // file in between the snapshot and the delete walk.
+    if (verb === "tenant") {
+      await tombstoneTenant(client, tenant);
+    }
+
     let artifact: string | undefined;
     let exportFailures: string[] = [];
     let filesExported: number | undefined;
@@ -360,6 +380,18 @@ async function main(): Promise<void> {
       artifact = exported.artifact;
       exportFailures = exported.failures;
       filesExported = exported.files;
+    }
+    // A file that failed to export (decrypt failure, unreadable
+    // storage object) is one the archive DOESN'T hold — deleting it
+    // anyway is permanent data loss. Destructive verbs refuse;
+    // --skip-export is the recorded waiver. Tombstoned tenants stay
+    // quiesced for the re-run.
+    if (verb !== "export" && exportFailures.length > 0) {
+      throw new Error(
+        `erase: ${exportFailures.length} file(s) failed to export — ` +
+          `refusing to delete unarchived bytes; fix the failure or ` +
+          `re-run with --skip-export`,
+      );
     }
 
     let result: ErasureResult | undefined;

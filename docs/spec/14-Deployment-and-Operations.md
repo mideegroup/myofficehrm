@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.7
+version: 0.8
 class: normative
 owner: product owner
 depends-on: 00 (F3, F6–F8, F13, D4, D8, D19), 03 (catalog schema, §11 RLS/migration rules),
@@ -194,11 +194,18 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
   - *Operator surface:* `apps/api/src/erase.ts` (the `invite.ts`
     sibling — AppModule context, no HTTP) — `erase export
     --tenant <slug> [--employee <id>]` / `erase subject
-    --tenant <slug> --employee <id> --confirm <slug>` / `erase tenant
-    --tenant <slug> --confirm <slug> [--skip-export]`; in-image:
-    `docker compose exec api node dist/erase.js …`. Stdout-only JSON
-    report — the export artifact's path is printed, never its
-    contents (it is a credential-bearing artifact).
+    --tenant <slug> --employee <id> --confirm <employee-id>` /
+    `erase tenant --tenant <slug> --confirm <slug> [--skip-export]
+    [--id <tenant-uuid>]`; in-image: `docker compose exec api node
+    dist/erase.js export --tenant <slug> --out /tmp` — the image runs
+    as `node`, `/app` is unwritable, so in-image runs ALWAYS pass
+    `--out` at a writable path (`/tmp`, or a mounted export volume —
+    the artifact is credential-bearing, collect it out-of-band).
+    `--confirm` re-types the destruction target: the employee id for
+    `subject`, the resolved slug for `tenant`; `--id` binds a
+    specific tenants row when a tombstone released the slug and a
+    replacement claimed it. Stdout-only JSON report — the export
+    artifact's path is printed, never its contents.
 - Upgrade runbooks + SaaS maintenance-window policy.
 
 ## 6. Observability & Compliance Ops

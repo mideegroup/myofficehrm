@@ -177,6 +177,9 @@ describe("erasure manifest (adr/0007 cond 12)", () => {
     expect(selfNull.get("employees")).toContain("manager_id");
     expect(selfNull.get("departments")).toContain("parent_department_id");
     expect(selfNull.get("legal_entities")).toContain("parent_entity_id");
-    expect(selfNull.get("compensation_records")).toContain("supersedes_id");
+    // supersedes_id is deliberately absent: migration 0056's CHECK
+    // ((reason='correction') = (supersedes_id IS NOT NULL)) rejects
+    // the NULL — the NO ACTION self-FK passes on a whole-set delete.
+    expect(selfNull.has("compensation_records")).toBe(false);
   });
 });

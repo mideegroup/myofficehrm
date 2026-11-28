@@ -44,8 +44,10 @@
  *             RESTRICT/NO ACTION self-references can't mass-delete
  *             mid-statement (the dropTenantFixtures precedent —
  *             employees.manager_id, departments/legal_entities
- *             parents, skills/qualification_types merge tombstones,
- *             compensation_records.supersedes_id).
+ *             parents, skills/qualification_types merge tombstones).
+ *             compensation_records.supersedes_id is deliberately NOT
+ *             here — migration 0056's CHECK rejects the NULL; its
+ *             NO ACTION self-FK passes on a whole-set delete.
  *   subjectRelease — inbound pointer columns OTHER entities hold at
  *             the subject: nulled where they equal the subject id
  *             (the surviving row keeps its data; the dangling
@@ -219,7 +221,12 @@ export const ERASURE_MANIFEST = {
     {
       table: "compensation_records",
       tenant: "delete",
-      selfNull: ["supersedes_id"],
+      // NO selfNull on supersedes_id: migration 0056's CHECK
+      // ((reason='correction') = (supersedes_id IS NOT NULL)) rejects
+      // the NULL itself. The self-FK is ON DELETE NO ACTION, so a
+      // whole-set delete (correction + target in one statement)
+      // satisfies the FK — and a subject-scoped delete where the
+      // target survives fails LOUDLY, which is the honest outcome.
       subject: [
         {
           ...EMP,

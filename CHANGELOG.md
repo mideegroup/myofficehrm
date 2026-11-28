@@ -42,9 +42,23 @@ versioning follows SemVer once tagged releases begin.
   collected `fileRefs` (`id`/`bucket`/`storageKey`) and is written
   before the byte sweep — the recovery handle for storage bytes
   orphaned by a mid-sweep crash (a re-driven erase re-collects zero
-  refs once the rows are gone). Docs: `14` → v0.7 (§5 credential rule
-  + terminal state + verbs, §6 DEK/erasure audit rows); `03` → v1.10
-  (§11 the manifest + the two deletion tiers); `employee-core` →
+  refs once the rows are gone). **PR-60 review hardening** —
+  `tombstoneTenant` quiesces the tenant (committed `deleting`) BEFORE
+  the export so live writes can't slip a file between snapshot and
+  delete; both walks carry a straggler sweep that aborts on rows
+  landed mid-walk (an in-flight write racing the erase); subject
+  erasure re-checks `employees.user_id` FOR UPDATE (a mid-walk relink
+  keeps the account); subject file-refs delete only unreferenced
+  `file_objects` rows (shared attachments survive, byte sweep
+  reflects the deleted set); slug-ambiguous tenants refuse and `--id`
+  binds by uuid; `supersedes_id` leaves `selfNull` (0056's CHECK
+  rejects the NULL — the NO ACTION self-FK passes whole-set);
+  destructive verbs refuse on export file failures; artifacts write
+  `0o600` under `0o700` dirs; `purgeEmployeeData`'s comment records
+  the dual-coverage seam honestly. Docs: `14` → v0.8 (§5 credential
+  rule + terminal state + verbs incl. `--id`/docker `--out`, §6
+  DEK/erasure audit rows); `03` → v1.10 (§11 the manifest + the two
+  deletion tiers); `employee-core` →
   v0.9.3 (§11 the one-registry rule); both backlogs' cond-12 rows →
   discharged; **Phase 2's gate exits on this card's merge.**
 

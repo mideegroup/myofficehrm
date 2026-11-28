@@ -50,6 +50,7 @@ export {
   connectErasure,
   eraseSubjectRows,
   eraseTenantRows,
+  tombstoneTenant,
   exportSubjectRows,
   exportTenantRows,
   findTenantForErasure,

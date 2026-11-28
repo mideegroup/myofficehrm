@@ -1,10 +1,13 @@
 import "reflect-metadata";
 
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
 
 import type { INestApplicationContext } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -137,12 +140,12 @@ async function sel<T extends Record<string, unknown>>(
   }
 }
 
-async function seedScratchTenant(): Promise<Seed> {
+async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
   const tenantId = randomUUID();
   await q(
     `INSERT INTO catalog.tenants (id, slug, name, status, region, plan_code)
      VALUES ($1, $2, 'Erasure Spec', 'active', 'dev', 'free')`,
-    [tenantId, slug],
+    [tenantId, seedSlug],
   );
   // The real DEK + its lifecycle audit row (CatalogDekAudit lands
   // `tenant.dek.ensure` on the platform chain).
@@ -197,10 +200,10 @@ async function seedScratchTenant(): Promise<Seed> {
       [
         tenantId,
         u1,
-        `e1@${slug}.invalid`,
+        `e1@${seedSlug}.invalid`,
         totpCipher,
         u2,
-        `e2@${slug}.invalid`,
+        `e2@${seedSlug}.invalid`,
       ],
     );
     // Org nodes first — employees FKs them; departments.manager_id
@@ -342,6 +345,19 @@ async function seedScratchTenant(): Promise<Seed> {
        VALUES ($1, $2, '2025-01-01', 100000, 'LKR', 'monthly', 'hire'),
               ($1, $3, '2025-01-02', 90000, 'LKR', 'monthly', 'hire')`,
       [tenantId, e1, e2],
+    );
+    // A correction chain — 0056's CHECK makes supersedes_id
+    // non-nullable on corrections (why the manifest can't selfNull
+    // it); the row proves a whole-set delete passes the NO ACTION FK.
+    await q(
+      `INSERT INTO business.compensation_records
+         (tenant_id, employee_id, effective_from, amount_minor, currency_code,
+          pay_frequency, reason, supersedes_id)
+       SELECT $1, employee_id, '2025-02-01', 110000, 'LKR', 'monthly',
+              'correction', id
+         FROM business.compensation_records
+        WHERE tenant_id = $1 AND employee_id = $2 AND reason = 'hire'`,
+      [tenantId, e1],
     );
     await q(
       `INSERT INTO business.bank_accounts
@@ -500,7 +516,7 @@ async function seedScratchTenant(): Promise<Seed> {
   await q(
     `INSERT INTO catalog.identity_stubs (normalized_email, tenant_id, user_id)
      VALUES ($1, $2, $3), ($4, $2, $5)`,
-    [`e1@${slug}.invalid`, tenantId, u1, `e2@${slug}.invalid`, u2],
+    [`e1@${seedSlug}.invalid`, tenantId, u1, `e2@${seedSlug}.invalid`, u2],
   );
   await q(
     `INSERT INTO catalog.entitlements (tenant_id, plan_code) VALUES ($1, 'free')`,
@@ -517,7 +533,7 @@ async function seedScratchTenant(): Promise<Seed> {
     [tenantId],
   );
 
-  const tenant = (await findTenantForErasure(client, slug))!;
+  const tenant = (await findTenantForErasure(client, seedSlug))!;
   return {
     tenant,
     userId1: u1,
@@ -959,6 +975,61 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       const posture = await inspectPosture(client);
       const drifts = diffPosture(posture, loadCoverageConfig());
       expect(drifts.map((d) => `${d.kind}:${d.object}`)).toEqual([]);
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "the CLI surface — `erase export` resolves flags + env, mints the report + artifact",
+    async () => {
+      // The arc above exercised the ENGINE directly; this drives the
+      // real operator surface — arg parsing, the DSN env chain, the
+      // Nest boot, the artifact write — on its own seeded tenant (the
+      // arc's tenant is already tombstoned).
+      const cliSlug = `era-cli-${randomUUID().slice(0, 8)}`;
+      await seedScratchTenant(cliSlug);
+      const outDir = mkdtempSync(join(tmpdir(), "era-cli-"));
+      try {
+        const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
+        const run = spawnSync(
+          process.execPath,
+          [
+            tsxCli,
+            "src/erase.ts",
+            "export",
+            "--tenant",
+            cliSlug,
+            "--out",
+            outDir,
+          ],
+          {
+            cwd: fileURLToPath(new URL("..", import.meta.url)),
+            env: process.env,
+            encoding: "utf8",
+            timeout: TEST_TIMEOUT,
+          },
+        );
+        expect(run.error, String(run.error)).toBeUndefined();
+        expect(run.status, run.stderr).toBe(0);
+        // Warn-level Nest lines can precede the JSON — take from the
+        // first brace.
+        const report = JSON.parse(
+          run.stdout.slice(run.stdout.indexOf("{")),
+        ) as {
+          ok: boolean;
+          verb: string;
+          tenant: { slug: string; status: string };
+          artifact: string;
+          exportSkipped: boolean;
+        };
+        expect(report.ok).toBe(true);
+        expect(report.verb).toBe("export");
+        expect(report.tenant.slug).toBe(cliSlug);
+        expect(report.exportSkipped).toBe(false);
+        expect(existsSync(report.artifact)).toBe(true);
+      } finally {
+        rmSync(outDir, { recursive: true, force: true });
+      }
     },
     TEST_TIMEOUT,
   );

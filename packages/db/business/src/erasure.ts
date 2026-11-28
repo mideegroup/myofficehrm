@@ -102,8 +102,17 @@ export async function connectErasure(dsn: string): Promise<pg.Client> {
 export async function findTenantForErasure(
   client: pg.Client,
   slug: string,
-  opts: { includeDeleting?: boolean } = {},
+  opts: { includeDeleting?: boolean; id?: string } = {},
 ): Promise<ErasureTenant | undefined> {
+  if (opts.id !== undefined) {
+    const rows = await client.query<ErasureTenant>(
+      `SELECT id, slug, name, status,
+              deleted_at::text AS "deletedAt"
+         FROM catalog.tenants WHERE id = $1`,
+      [opts.id],
+    );
+    return rows.rows[0];
+  }
   const rows = await client.query<ErasureTenant>(
     `SELECT id, slug, name, status,
             deleted_at::text AS "deletedAt"
@@ -111,6 +120,18 @@ export async function findTenantForErasure(
       WHERE slug = $1 ${opts.includeDeleting ? "" : "AND deleted_at IS NULL"}`,
     [slug],
   );
+  // A tombstone releases its slug (partial unique) — a replacement can
+  // claim it, leaving slug + includeDeleting matching BOTH rows.
+  // Slug-only resolution is ambiguous there: refusing beats guessing
+  // which tenant the operator meant to destroy.
+  if (rows.rows.length > 1) {
+    throw new Error(
+      `erase: slug '${slug}' is ambiguous — ${rows.rows.length} tenants ` +
+        `share it (a tombstone released the slug for reuse). Re-run ` +
+        `with --id to bind one: ` +
+        rows.rows.map((r) => `${r.id} (${r.status})`).join(", "),
+    );
+  }
   return rows.rows[0];
 }
 
@@ -427,6 +448,29 @@ export async function eraseSubjectRows(
     const retained: Record<string, number> = {};
     const notes: string[] = [];
 
+    // Re-read + lock the subject row inside THIS tx — the operator
+    // command resolved the account at export time and an HR relink in
+    // the gap must abort, not erase the now-unlinked old account while
+    // the replacement survives. FOR UPDATE holds the lock to commit.
+    const live = await client.query<{ user_id: string | null }>(
+      `SELECT user_id FROM business.employees
+        WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+      [tenantId, subject.employeeId],
+    );
+    if (live.rows[0] === undefined) {
+      throw new Error(
+        `erasure: employee ${subject.employeeId} vanished mid-run`,
+      );
+    }
+    const liveUserId = live.rows[0].user_id;
+    if (liveUserId !== subject.userId) {
+      throw new Error(
+        `erasure: employee ${subject.employeeId} relinked since ` +
+          `resolution (${subject.userId ?? "none"} → ` +
+          `${liveUserId ?? "none"}) — re-run to erase the current account`,
+      );
+    }
+
     // Pointer release FIRST — NULL the inbound columns that RESTRICT
     // the subject's own row delete (self-FKs, scope_manager_id).
     for (const rel of ERASURE_MANIFEST.subjectRelease) {
@@ -443,6 +487,9 @@ export async function eraseSubjectRows(
       tenantId,
       subject.employeeId,
     );
+    // The byte-sweep list is what the file delete actually removes —
+    // populated inside the walk (shared refs stay tenant-side).
+    let deletedFileRefs: ErasureFileRef[] = [];
 
     let userRetainedByLink = false;
     for (const entry of ERASURE_BUSINESS_ENTRIES) {
@@ -455,12 +502,40 @@ export async function eraseSubjectRows(
         }
         if (rule.via.kind === "subject_file_refs") {
           if (fileRefs.length > 0) {
-            const res = await client.query(
-              `DELETE FROM business.file_objects
-                WHERE tenant_id = $1 AND id = ANY($2)`,
+            // Delete ONLY refs no surviving row still needs — a file
+            // shared across employees (the same certificate on two
+            // qualifications) RESTRICT-blocks the delete otherwise.
+            // The byte-sweep list is the rows ACTUALLY deleted: a
+            // shared file keeps its bytes too — another employee's
+            // record still resolves it.
+            const res = await client.query<ErasureFileRef>(
+              `DELETE FROM business.file_objects f
+                WHERE f.tenant_id = $1 AND f.id = ANY($2)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM business.employee_documents d
+                     WHERE d.tenant_id = $1 AND d.file_object_id = f.id)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM business.employee_qualifications q
+                     WHERE q.tenant_id = $1
+                       AND q.attachment_file_object_id = f.id)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM business.import_jobs j
+                     WHERE j.tenant_id = $1 AND j.file_object_id = f.id)
+                RETURNING f.id, f.bucket,
+                          f.storage_key AS "storageKey",
+                          f.original_name AS "originalName"`,
               [tenantId, fileRefs.map((r) => r.id)],
             );
             deleted[key] = (deleted[key] ?? 0) + (res.rowCount ?? 0);
+            deletedFileRefs = res.rows;
+            const kept = fileRefs.length - res.rows.length;
+            if (kept > 0) {
+              notes.push(
+                `${kept} file_objects row(s) retained — still ` +
+                  `referenced by other rows (shared attachment); ` +
+                  `bytes kept`,
+              );
+            }
           }
           continue;
         }
@@ -521,6 +596,38 @@ export async function eraseSubjectRows(
       deleted["catalog.identity_stubs"] = res.rowCount ?? 0;
     }
 
+    // Straggler sweep — a row for this subject committed MID-WALK
+    // (a write raced the erase) survives its table's delete statement.
+    // Any covered-table survivor aborts the walk — the rollback leaves
+    // the subject intact and the retry re-takes it.
+    const stragglers: string[] = [];
+    for (const entry of ERASURE_BUSINESS_ENTRIES) {
+      for (const rule of entry.subject ?? []) {
+        if (rule.mode !== "delete" || rule.via.kind === "subject_file_refs") {
+          continue;
+        }
+        if (!ruleApplies(rule, subject)) continue;
+        const pred = subjectPredicate(rule, subject);
+        if (entry.table === "users" && rule.via.kind === "self") {
+          if (userRetainedByLink || subject.userId === null) continue;
+        }
+        const res = await client.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM business.${entry.table}
+            WHERE ${pred.where}`,
+          [tenantId, ...pred.params],
+        );
+        if ((res.rows[0]?.n ?? 0) > 0) {
+          stragglers.push(`business.${entry.table}`);
+        }
+      }
+    }
+    if (stragglers.length > 0) {
+      throw new Error(
+        `erasure: subject rows landed mid-walk (${stragglers.join(", ")}) ` +
+          `— an in-flight write raced the erase; re-run`,
+      );
+    }
+
     const auditRows = retained["business.audit_logs"];
     if (auditRows !== undefined && auditRows > 0) {
       notes.push(
@@ -528,7 +635,7 @@ export async function eraseSubjectRows(
           `posture (hash chain integrity)`,
       );
     }
-    return { deleted, retained, fileRefs, notes };
+    return { deleted, retained, fileRefs: deletedFileRefs, notes };
   });
 }
 
@@ -543,6 +650,25 @@ export async function eraseSubjectRows(
  * if the process dies between). `platform_audit_logs` is exempt —
  * the erasure itself lands there.
  */
+/** The quiescence commit — `status='deleting'` resolves as
+ *  TENANT_UNRESOLVED at the api layer (tenant resolution fails closed
+ *  on any non-'active' status), so requests/jobs stop re-establishing
+ *  tenant context the moment this commits. It runs in its OWN
+ *  transaction BEFORE the export/delete sequence so the write-block
+ *  is committed-visible to writers, not private to the walk tx.
+ *  Idempotent — a re-driven erasure no-ops. */
+export async function tombstoneTenant(
+  client: pg.Client,
+  tenant: ErasureTenant,
+): Promise<void> {
+  await client.query(
+    `UPDATE catalog.tenants
+        SET status = 'deleting', deleted_at = now(), updated_at = now()
+      WHERE id = $1 AND status <> 'deleting'`,
+    [tenant.id],
+  );
+}
+
 export async function eraseTenantRows(
   client: pg.Client,
   tenant: ErasureTenant,
@@ -577,9 +703,47 @@ export async function eraseTenantRows(
       );
       deleted[`catalog.${entry.table}`] = res.rowCount ?? 0;
     }
+    // Straggler sweep — a row committed MID-WALK by an in-flight
+    // write (admitted before the tombstone landed) survives its
+    // table's delete statement. Any covered-table survivor aborts
+    // the walk: the rollback leaves the tenant's rows intact and the
+    // tombstone holds the write-block, so the retry is a clean no-op
+    // re-drive.
+    const stragglers: string[] = [];
+    for (const entry of ERASURE_BUSINESS_ENTRIES) {
+      if (entry.tenant !== "delete") continue;
+      const res = await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM business.${entry.table}
+          WHERE tenant_id = $1`,
+        [tenant.id],
+      );
+      if ((res.rows[0]?.n ?? 0) > 0) {
+        stragglers.push(`business.${entry.table}`);
+      }
+    }
+    for (const entry of ERASURE_CATALOG_ENTRIES) {
+      if (entry.tenant !== "delete") continue;
+      const res = await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM catalog.${entry.table}
+          WHERE tenant_id = $1`,
+        [tenant.id],
+      );
+      if ((res.rows[0]?.n ?? 0) > 0) {
+        stragglers.push(`catalog.${entry.table}`);
+      }
+    }
+    if (stragglers.length > 0) {
+      throw new Error(
+        `erasure: tenant rows landed mid-walk (${stragglers.join(", ")}) ` +
+          `— an in-flight write raced the erase; re-run`,
+      );
+    }
+
     // Tombstone — `deleting` is the CHECK's terminal vocabulary; the
     // row stays as the erasure's marker (a hard delete would erase
-    // the only record that a tenant ever existed here).
+    // the only record that a tenant ever existed here). Normally
+    // already set by `tombstoneTenant` pre-walk — kept here so the
+    // engine stays whole when invoked without it.
     await client.query(
       `UPDATE catalog.tenants
           SET status = 'deleting', deleted_at = now(), updated_at = now()
