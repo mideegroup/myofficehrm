@@ -4,7 +4,6 @@ import {
   count,
   eq,
   gt,
-  inArray,
   isNotNull,
   isNull,
   sql,
@@ -122,19 +121,26 @@ export async function findLegalEntityById(
  *  conflict and serialize. FOR KEY SHARE does NOT — Postgres takes it
  *  implicitly validating the self-FK on reparent, so a reparent's
  *  parent check coexists with a held NO KEY UPDATE instead of
- *  cycling into a deadlock. Id order keeps multi-entity acquisitions
- *  deterministic. */
+ *  cycling into a deadlock.
+ *  Per-id reads in SORTED id order — NOT one IN-list statement: the
+ *  engine locks a multi-row FOR-* read in scan order, which callers
+ *  can't predict; sorted sequential acquisition is what makes
+ *  writer/writer order cycles impossible AND makes "waiting on a
+ *  later id" proof that earlier ids are already held. */
 export async function lockLegalEntitiesByIds(
   tx: BusinessTx,
   ids: string[],
 ): Promise<LegalEntityRow[]> {
-  if (ids.length === 0) return [];
-  return tx
-    .select()
-    .from(legalEntities)
-    .where(inArray(legalEntities.id, ids))
-    .orderBy(asc(legalEntities.id))
-    .for("no key update");
+  const rows: LegalEntityRow[] = [];
+  for (const id of [...new Set(ids)].sort((a, b) => a.localeCompare(b))) {
+    const found = await tx
+      .select()
+      .from(legalEntities)
+      .where(eq(legalEntities.id, id))
+      .for("no key update");
+    if (found[0] !== undefined) rows.push(found[0]);
+  }
+  return rows;
 }
 
 export async function findLegalEntityByCode(

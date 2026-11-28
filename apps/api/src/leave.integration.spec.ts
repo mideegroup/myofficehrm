@@ -67,14 +67,18 @@ import { TenantContext } from "./shared/tenancy/tenant-context.js";
  *    windows are history;
  *  • write-side serialization under the locks — a type archived while
  *    a POST queues rejects on the FOR UPDATE re-read; eligibility
- *    `legalEntityIds` take entity FOR NO KEY UPDATE locks — proven
- *    against the exact lock the distinction turns on: a held FOR KEY
- *    SHARE (the reparent's implicit self-FK parent check) COEXISTS
- *    with the read where FOR UPDATE would queue, and the full
- *    reparent lock set {child FOR UPDATE + parent KEY SHARE} never
- *    deadlocks the write — while a queued write still sees a
- *    committed delete, and a queued delete counts a policy that
- *    commits mid-wait (the JSONB value-ref posture);
+ *    `legalEntityIds` take entity FOR NO KEY UPDATE locks in SORTED
+ *    id order — proven against the exact lock the distinction turns
+ *    on: a held FOR KEY SHARE (the reparent's implicit self-FK
+ *    parent check) COEXISTS with the read where FOR UPDATE would
+ *    queue, and the full reparent lock set {child FOR UPDATE + parent
+ *    KEY SHARE} never deadlocks the write. `pg_locks` xid-wait
+ *    checkpoints prove each queued tx is stopped on the owner-held
+ *    row (sorted acquisition ⇒ waiting on the later id proves the
+ *    earlier is held): a queued write sees a committed delete, a
+ *    queued delete
+ *    counts a policy that commits mid-wait (the JSONB value-ref
+ *    posture);
  *  • wire-level rejects — malformed cursors (uuid + impossible date),
  *    the `9999-12-31` sentinel as a business date;
  *  • the §3.3 eligibility grammar — unknown keys/bad types/dangling
@@ -254,6 +258,37 @@ async function expectHttpError(
   expect(err).toBeInstanceOf(HttpException);
   expect((err as HttpException).getStatus()).toBe(status);
   if (code !== undefined) expect(errorCode(err)).toBe(code);
+}
+
+/** The lock-WAIT checkpoint: polls `pg_locks` until a NON-owner
+ *  session is waiting on the owner's transaction (`locktype =
+ *  'transactionid'`, `granted = false`) — how Postgres records a
+ *  row-lock wait: the blocked FOR-read or DELETE sleeps on the
+ *  HOLDER's xid, not on a tuple lock. While the owner's tx holds
+ *  exactly the contested row, an xid waiter IS proof the other tx is
+ *  stopped at that row — "unsettled" alone can't tell where. Runs
+ *  inside the owner's open tx; `txid_current()` reads the xid the
+ *  lock reads already assigned. */
+async function waitForLockWaiter(timeoutMs = 4000): Promise<void> {
+  const { rows } = await owner!.query("SELECT txid_current() AS xid");
+  const xid = (rows[0] as { xid: string }).xid;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const waiting = await owner!.query(
+      `SELECT 1 FROM pg_locks
+        WHERE locktype = 'transactionid' AND transactionid = $1
+          AND granted = false AND pid <> pg_backend_pid()
+        LIMIT 1`,
+      [xid],
+    );
+    if (waiting.rows.length > 0) return;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `no session waited on the owner tx (xid ${xid}) in ${timeoutMs}ms`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, 60));
+  }
 }
 
 /** A mock ExecutionContext carrying a bare request for the real guard. */
@@ -1615,12 +1650,15 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
 
       // Race 1 — the delete's reference count must read AFTER the
       // row-lock wait, or a reference that commits DURING the wait is
-      // invisible: entityB carries NO committed refs — the owner holds
-      // it FOR NO KEY UPDATE (the eligibility lock) AND inserts the
-      // policy UNCOMMITTED. The hardDelete's FOR UPDATE find waits; on
-      // COMMIT the resumed count must see the new row → ORG_REFERENCED.
-      // A count-before-lock ordering would have read zero mid-wait and
-      // deleted — the committed-at-start fixture above can't tell.
+      // invisible: entityB carries NO committed refs. The owner holds
+      // it FOR UPDATE (the lifecycle lock); the hardDelete's FOR
+      // UPDATE find blocks; the pg_locks CHECKPOINT proves it is
+      // waiting on the owner's tx — the only thing the owner holds is
+      // this row — where an unsettled promise can't tell it stopped.
+      // Only then does the owner insert the policy and commit: the
+      // resumed count must read it → ORG_REFERENCED. A
+      // count-before-lock ordering ran before the checkpoint and
+      // deleted on a stale zero — observable now.
       const entityB = await seedEntity(tenantA);
       await owner!.query("BEGIN");
       try {
@@ -1629,32 +1667,19 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
           [tenantA],
         );
         await owner!.query(
-          "SELECT id FROM business.legal_entities WHERE id = $1 FOR NO KEY UPDATE",
+          "SELECT id FROM business.legal_entities WHERE id = $1 FOR UPDATE",
           [entityB.id],
         );
+        const pending = run(tenantA, () =>
+          org.hardDelete("legal-entities", entityB.id, sysadmin(tenantA), META),
+        );
+        await waitForLockWaiter();
         await owner!.query(
           `INSERT INTO business.leave_policies
              (tenant_id, leave_type_id, name, effective_from, eligibility)
            VALUES ($1, $2, 'Uncommitted ref', '2031-01-01', $3::jsonb)`,
           [tenantA, t.id, JSON.stringify({ legalEntityIds: [entityB.id] })],
         );
-        const pending = run(tenantA, () =>
-          org.hardDelete("legal-entities", entityB.id, sysadmin(tenantA), META),
-        );
-        let settled = false;
-        void Promise.resolve(pending).then(
-          () => {
-            settled = true;
-          },
-          () => {
-            settled = true;
-          },
-        );
-        await new Promise((r) => setTimeout(r, 500));
-        expect(
-          settled,
-          "the hardDelete must wait on the referencing write's row lock",
-        ).toBe(false);
         await owner!.query("COMMIT");
         await expectHttpError(pending, 409, "ORG_REFERENCED");
       } finally {
@@ -1663,10 +1688,12 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
 
       // Race 2 — a policy write QUEUED behind an in-flight delete sees
       // the deleted state: the owner holds the entity FOR UPDATE (the
-      // lifecycle lock), the POST's FOR NO KEY UPDATE eligibility read
-      // waits, the delete commits, and EvalPlanQual re-evaluation means
-      // the resumed read finds no row → the write rejects, never
-      // inserts a dangling value-ref.
+      // lifecycle lock); the checkpoint proves the POST's
+      // FOR NO KEY UPDATE eligibility read waits on the owner's tx —
+      // the only thing the owner holds is this row; the delete
+      // commits; EvalPlanQual re-evaluation means the resumed read
+      // finds no row → the write rejects, never inserts a dangling
+      // value-ref.
       await owner!.query("BEGIN");
       try {
         await owner!.query(
@@ -1689,19 +1716,7 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
             META,
           ),
         );
-        let settled = false;
-        void Promise.resolve(pending).then(
-          () => {
-            settled = true;
-          },
-          () => {
-            settled = true;
-          },
-        );
-        await new Promise((r) => setTimeout(r, 500));
-        expect(settled, "the POST must wait on the delete-side row lock").toBe(
-          false,
-        );
+        await waitForLockWaiter();
         await owner!.query(
           "DELETE FROM business.legal_entities WHERE id = $1",
           [entity.id],
@@ -1720,11 +1735,17 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
     async () => {
       const a = actor(tenantA);
       const t = await seedType(tenantA);
-      // eA plays the reparent's NEW PARENT, eB the moved CHILD. eA is
-      // seeded first so a heap-order scan of the single eligibility
-      // statement locks A before contending on B.
+      // Sorted per-id locking takes the LOWER uuid first — assign the
+      // reparent roles by sort position, not insertion order: parentE
+      // is the new parent (locked first), childE the moved child
+      // (locked second). Reaching the child wait then PROVES the
+      // parent lock is already held — the old scan-order caveat is
+      // gone.
       const eA = await seedEntity(tenantA);
       const eB = await seedEntity(tenantA);
+      const sorted = [eA, eB].sort((x, y) => x.id.localeCompare(y.id));
+      const parentE = sorted[0]!;
+      const childE = sorted[1]!;
       await seedPolicy(tenantA, t.id, { effectiveFrom: "2025-01-01" });
 
       // The reparent's parent lock is an IMPLICIT `FOR KEY SHARE` —
@@ -1740,7 +1761,7 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
         );
         await owner!.query(
           "SELECT id FROM business.legal_entities WHERE id = $1 FOR KEY SHARE",
-          [eA.id],
+          [parentE.id],
         );
         const pending = run(tenantA, () =>
           leave.createPolicy(
@@ -1748,7 +1769,7 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
               leaveTypeId: t.id,
               name: "Under key share",
               effectiveFrom: "2030-01-01",
-              eligibility: { legalEntityIds: [eA.id] },
+              eligibility: { legalEntityIds: [parentE.id] },
             },
             a,
             META,
@@ -1775,10 +1796,14 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
 
       // The full reparent shape — {child: FOR UPDATE} + {new parent:
       // FOR KEY SHARE} held together, exactly the reparent's lock set
-      // mid-write: the policy write wanting BOTH entities must block
-      // on the child and never deadlock. The owner's KEY SHARE
-      // statement must return — under a FOR UPDATE eligibility lock it
-      // would wait on the write's held parent lock and the
+      // mid-write. The write locks parentE FIRST (sorted order), then
+      // waits on childE — the pg_locks checkpoint (a session waiting
+      // on the owner's xid, whose only held row is childE) is
+      // therefore PROOF the parent lock is already held when the
+      // reparent's KEY SHARE arrives. That statement must return:
+      // under a FOR UPDATE eligibility lock it waits on the write's
+      // held parent lock while the write waits on the owner-held
+      // child — the deadlock cycle the r2 fix eliminated — and the
       // lock_timeout aborts it as the regression signal.
       await owner!.query("BEGIN");
       try {
@@ -1789,7 +1814,7 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
         await owner!.query("SET LOCAL lock_timeout = '4000'");
         await owner!.query(
           "SELECT id FROM business.legal_entities WHERE id = $1 FOR UPDATE",
-          [eB.id],
+          [childE.id],
         );
         const pending = run(tenantA, () =>
           leave.createPolicy(
@@ -1797,31 +1822,18 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
               leaveTypeId: t.id,
               name: "Under reparent",
               effectiveFrom: "2040-01-01",
-              eligibility: { legalEntityIds: [eA.id, eB.id] },
+              eligibility: { legalEntityIds: [parentE.id, childE.id] },
             },
             a,
             META,
           ),
         );
-        let settled = false;
-        void Promise.resolve(pending).then(
-          () => {
-            settled = true;
-          },
-          () => {
-            settled = true;
-          },
-        );
-        await new Promise((r) => setTimeout(r, 500));
-        expect(
-          settled,
-          "the POST must wait on the reparent-held child row",
-        ).toBe(false);
+        await waitForLockWaiter();
         // The FK check's own lock — must not conflict with the
         // write's held NO KEY UPDATE on the parent.
         await owner!.query(
           "SELECT id FROM business.legal_entities WHERE id = $1 FOR KEY SHARE",
-          [eA.id],
+          [parentE.id],
         );
         await owner!.query("COMMIT");
         expect((await pending).item.id).toBeDefined();
