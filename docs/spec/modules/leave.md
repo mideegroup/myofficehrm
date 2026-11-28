@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             D14, D18, §9 change control), 01 (§4 V1 scope), 02 (§2
@@ -24,7 +24,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             import, §8 permission model, §10 ESS subset),
             roadmap/development-roadmap (§2 approval-core split, §3
             authoring rule), adr/0007 (conds 6–8, 11–12)
-last-updated: 2026-11-28
+last-updated: 2026-11-29
 -->
 
 Phase-3 build spec per `09` §5. Entity shapes live in `03` §6 — they are
@@ -147,6 +147,17 @@ is the only coherent denomination point.
   preferred): a type's effective unit is pinned by its first request
   and enforced uniform at write (`LEAVE_UNIT_MISMATCH` 422) — the
   denomination invariant still holds, just without a declared column.
+- **Frozen-axes boundary [P3-T2 ruling]:** `code` and `unit` are the
+  type's two frozen axes. `code` is immutable after create — §10's
+  forever-reservation makes the normalized code a permanent key, so a
+  `code`-carrying PATCH rejects `422 VALIDATION_FAILED` naming §10.
+  `unit` is PATCH-able ONLY while the type is unreferenced; the moment
+  any inbound reference exists (a policy, entitlement, balance,
+  request, or adjustment — the §10 hard-delete reference set) it
+  freezes — a live balance/request denominated in `day` must never
+  see the type flip to `hour`. The check is reference-gated, not
+  state-gated: an unreferenced `day → hour` PATCH stays legal at any
+  point before first use.
 
 ## 3. LeavePolicy (`03` §6 — canon fields stand)
 
@@ -169,6 +180,16 @@ the effective window IS its domain state).
   its window closed early, not rewritten (audit needs the trail).
   Fields on a FUTURE window (`effectiveFrom > today`) MAY still edit —
   the version hasn't taken effect.
+- **PATCH boundary [P3-T2 ruling]:** the `UPDATE(effective_to)` column
+  grant is the physical line — `effective_to` is the ONLY PATCH-
+  writable field on `leave_policies` (any criteria key in a PATCH body
+  → `422 VALIDATION_FAILED` naming §3.1, on every window class). On a
+  LIVE window `effective_to` accepts an early-close ONLY — moving it
+  outward is a criteria change (a POST supersedes). On a FUTURE window
+  (`effectiveFrom > today`) the end reshapes freely, subject to the
+  same non-overlap rule — that IS the "future-window edit" the grant
+  admits; `effective_from` and criteria never PATCH anywhere (the
+  grant can't express them). A closed window is immutable history.
 - Window-less types are legal: no live policy ⇒ no accrual and no
   eligibility criteria — requests are gated only by balance (§3.4).
 

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
@@ -11,7 +11,7 @@ depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
             adr/0007 (deferred conditions 11–12), roadmap/development-
             roadmap, roadmap/phase-2-backlog (gate carries + card
             format)
-last-updated: 2026-11-28
+last-updated: 2026-11-29
 -->
 
 Spec `09` §5: "LeaveType · LeavePolicy (accrual, proration, carryover) ·
@@ -268,7 +268,86 @@ reserved-code re-use denied; a mid-flight policy POST closes the live
 window atomically; overlapping windows 422; e2e covers admin-vs-
 manager-vs-self authorization on every route.
 
-**Evidence (on completion):** commit pointer + spec coverage.
+**Evidence (2026-11-29 — prepared on `feature/p3-leave-admin` @
+`development` tip `8d01392` post-T1-merge — uncommitted pending owner
+review):**
+
+- **Surface** — `apps/api/src/hrm/leave/` (controller/service/dto/
+  errors) registered in `hrm.module.ts`; the shared-side
+  `shared/leave/leave.repository.ts` (the `OrgRepository` mirror —
+  hrm/ can't reach `db-business`) + all admin query helpers landed in
+  `leave-queries.ts` (no second vocabulary file — T5 consumes the
+  same constants).
+- **Type routes (§10.1 verbatim)** — cursor-paginated list with the
+  §10 view partition (`purged` sysadmin-role-gated); create
+  normalizes `code` server-side + duplicate `code_normalized` →
+  `LEAVE_TYPE_CODE_IN_USE` across ALL states (archived/purged holders
+  named in `details.holderState`); the strict-insert leg
+  (`convergeOnConflict: false`) makes a raced duplicate surface
+  23505 → the domain error, never a silent converge onto a concurrent
+  writer's row. PATCH edits config only — `code` rejected at the
+  shape boundary naming §10; `unit` PATCH-able while unreferenced,
+  frozen on first inbound reference (the recorded §2.2 ruling —
+  policies/entitlements/balances/requests/adjustments all count).
+  Lifecycle rides the shared `visibility-ops` engine (reference
+  profile — archive writes `deleted_at + active=false`); hard-delete
+  is the privilege OR-gate + zero-reference check → `LEAVE_REFERENCED`
+  (the RESTRICT FK never fires — proven in spec).
+- **Policy routes (§3.1)** — POST is the succession write: ONE tx
+  under `pg_advisory_xact_lock(hashtext(tenant|type))` (per-type
+  keying — a held lock on type A never queues type B's POST, proven
+  owner-side); the comp-record rule absorbs exactly one overlap —
+  the open-ended predecessor strictly before the new start — every
+  other overlap → `LEAVE_POLICY_OVERLAP`. PATCH is the window-close
+  ONLY: criteria/rate keys → `VALIDATION_FAILED` naming §3.1 (the
+  `UPDATE(effective_to)` column grant is the physical boundary),
+  live windows early-close, future-window ends reshape under
+  non-overlap, closed windows are history. Audit names both
+  succession sides (`closedByPolicyId` / `supersedesPolicyId`).
+- **Eligibility (§3.3)** — `strictObject` grammar (unknown keys name
+  themselves); `legalEntityIds` resolve to live LegalEntity rows via
+  `OrgRepository` (§2.1's rule on config references — dangling /
+  inactive → per-field `VALIDATION_FAILED`).
+- **Authz** — real `AuthGuard` on real `LeaveController` metadata:
+  admin (`leave:*`) passes, manager (`team:read`/`org:read`) and self
+  deny on EVERY verb; `hardDelete`/`unpurge` asserted undecorated
+  (§10's gates are not keys).
+- **Rulings recorded in `leave.md` → v0.2** — the §2.2 frozen-axes
+  boundary (`code` immutable by shape; `unit` reference-frozen) and
+  the §3.1 PATCH boundary (`effective_to` sole writable — the grant
+  IS the line; live=early-close only, future=end reshape, closed=
+  history).
+- **Lanes run (interim discipline — fresh scratch DB `leave_t2_spec`
+  on the local postgres):**
+  - `migrate bootstrap` + `migrate apply` — clean through `0071`.
+  - `pnpm -F @myofficehrm/api exec vitest run
+    src/leave.integration.spec.ts` — **23/23** incl. the DB-gated
+    succession tx (pred closes at `newFrom` in one tx), the
+    held-lock serialization proof + cross-type non-queue,
+    concurrent-POST coherence (no double-close / overlap residue),
+    `LEAVE_POLICY_OVERLAP` rejections, PATCH legality matrix,
+    eligibility rejects, and the full §10 transition set.
+  - `pnpm turbo build typecheck lint` · `pnpm test` · `pnpm
+    format:check` — all green.
+- **Post-review (2026-11-29, verdict approve — no blockers; nits
+  landed same day):** `patchPolicy`'s lifecycle guard now checks
+  `deletedAt` alongside `purgedAt` (§10 symmetry — both columns are
+  structural carry-overs on policies; fixture-stamped rows now reject
+  domain-cleanly rather than half-guarding); `carryoverCap` tightened
+  `.min(0)` → `.positive()` (one spelling for "zero carryover" —
+  `null`/absent — matching `rateField`; a literal `0` now
+  VALIDATION_FAILEDs instead of storing a second spelling of NULL);
+  `updateType` lazy-caches `leaveTypeReferences` across the unit-freeze
+  check + deactivate warnings (one reference read per PATCH, not two).
+  Leave spec re-run post-fixes: **23/23** on `leave_t2_spec`.
+- **Environment:** the dev-DB drift attributed to `p1t9` was actually
+  `myofficehrm` (the `.env` target — ledger `398a02d1f902` ≠ file
+  `a3ac9421a9bf`; `p1t9` was a stale 27-migration relic that never
+  applied 0052). Rebuilt `myofficehrm` (drop/create → bootstrap → all
+  71 → `migrate drift` PASS → `provision` acme tenant on the fixed
+  TENANT_FIXED_ID; seeds verified — 3 §2.1 types + 7 `leave:*` keys);
+  stale scratch DBs dropped (`p1t9`, `myofficehrm_p2t9`, `p3t1`,
+  `p2t13`, `erasure_scratch`, `leave_t2_spec`).
 
 **Non-goals:** balance/entitlement surfaces (T3); accrual execution
 (T6); web UI (T9).

@@ -26,6 +26,7 @@ import { EmployeeRowsetRepository } from "./employee/rowset.repository.js";
 import { SensitiveRepository } from "./employee/sensitive.repository.js";
 import { JobRepository } from "./jobs/job.repository.js";
 import { PostureAuditService } from "./jobs/posture-audit.service.js";
+import { LeaveRepository } from "./leave/leave.repository.js";
 import { OrgRepository } from "./org/org.repository.js";
 import { OutboxService } from "./outbox/outbox.service.js";
 import { TenantSeedRepository } from "./provisioning/tenant-seed.repository.js";
@@ -97,6 +98,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     licenseVerificationKeyProvider,
     JobRepository,
     PostureAuditService,
+    LeaveRepository,
   ],
   // TenantResolver is deliberately NOT provided/exported here: its
   // TENANT_DIRECTORY dependency is catalog/-provided, so CatalogModule
@@ -125,6 +127,7 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     licenseVerificationKeyProvider.provide,
     JobRepository,
     PostureAuditService,
+    LeaveRepository,
   ],
 })
 export class SharedModule {}

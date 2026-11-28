@@ -14,6 +14,8 @@ import { SensitiveController } from "./employee/sensitive.controller.js";
 import { SensitiveService } from "./employee/sensitive.service.js";
 import { ImportController } from "./import/import.controller.js";
 import { ImportService } from "./import/import.service.js";
+import { LeaveController } from "./leave/leave.controller.js";
+import { LeaveService } from "./leave/leave.service.js";
 import { OrgController } from "./org/org.controller.js";
 import { OrgService } from "./org/org.service.js";
 
@@ -42,6 +44,11 @@ import { OrgService } from "./org/org.service.js";
  * curatable normalized-unique vocab + is_default suggestion +
  * merged_*_id redirect + §10 lifecycle, which the §6 rows' writes
  * resolve through.
+ *
+ * P3-T2 adds the leave admin surface (`/leave/types`,
+ * `/leave/policies`) — the module's first runtime surface on the
+ * P3-T1 schema: §10 lifecycle on the reference entity + §3.1's
+ * effective-dated succession under a per-type advisory lock.
  */
 @Module({
   imports: [SharedModule, documentUploadModule()],
@@ -53,6 +60,7 @@ import { OrgService } from "./org/org.service.js";
     SensitiveController,
     CatalogController,
     ImportController,
+    LeaveController,
   ],
   providers: [
     OrgService,
@@ -62,6 +70,7 @@ import { OrgService } from "./org/org.service.js";
     SensitiveService,
     CatalogService,
     ImportService,
+    LeaveService,
   ],
   // The composition root (`jobs.module.ts`) instantiates
   // `JobConsumersService` — the element matrix bars `hrm → api`, so the
