@@ -8,6 +8,24 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **Phase-2 closure cards seeded from the full-codebase review**
+  (2026-11-28, `feature/p2-gate-closure`) —
+  `docs/reviews/2026-11-28-full-codebase-review.md` landed (the cloud
+  review of `development` @ `5a80983`, Phase 0+1+2, migrations
+  0001→0060 — verdict: the gate does not close on shipped evidence)
+  + the finding→disposition table in `phase-2-backlog.md`, and two
+  cards ahead of P3-T1: **P2-T13** (evidence, posture & docs — the
+  dead `crypto.integration.spec.ts` DEK proof, the `status()` e2e
+  fix, column-grant posture enumeration + `grantExceptions` baselined,
+  cookie-flow refresh-token omitted from the body, the `invite.js`
+  operator path, D14 `provisional → decided`, `13`/`14`/`00`
+  reconciled to shipped truth, compat backfill, the nits batch) and
+  **P2-T14** (`adr/0007` cond 12 — scoped export + cascade delete +
+  DEK shred operator path, `PlatformAuditLog` on DEK lifecycle ops,
+  before leave's `employeeId`-keyed tables land). Phase-3 backlog:
+  cond-12 row names P2-T14; P3-T6's acceptance carries employee-core
+  §11's data assertions + a findings surface (review S3).
+
 - **P2-T12 — `docs/spec/modules/leave.md` authored (the Phase-3 gate —
   closes Phase 2)** (2026-11-28, `feature/p2-leave-spec`, awaiting
   review — uncommitted) — the normative Phase-3 module spec per the
