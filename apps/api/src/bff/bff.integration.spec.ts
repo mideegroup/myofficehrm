@@ -37,6 +37,7 @@ import { TenantContext } from "../shared/tenancy/tenant-context.js";
 import type { RequestWithId } from "../shared/request-id/request-id.interceptor.js";
 import type { Request } from "express";
 import { EMPLOYEE_ERROR_CODES } from "../hrm/employee/employee.errors.js";
+import { ROWSET_ERROR_CODES } from "../hrm/employee/rowset.errors.js";
 import { EmployeeService } from "../hrm/employee/employee.service.js";
 import { RowsetService } from "../hrm/employee/rowset.service.js";
 import { SensitiveService } from "../hrm/employee/sensitive.service.js";
@@ -646,6 +647,25 @@ describe("P2-T11 ESS surface", () => {
       expect(
         (await run(tenantA, () => essMe.listContacts(self, req()))).data.items,
       ).toHaveLength(1);
+      // A DIFFERENT key colliding on the one-primary index answers
+      // the primary conflict 409 — not a 500, not a replay.
+      await expectHttpError(
+        run(tenantA, () =>
+          essMe.createContact(
+            self,
+            {
+              name: "Eve Other",
+              relationship: "parent",
+              phone: "+94-77-9999",
+              isPrimary: true,
+            },
+            "key-c2",
+            req(),
+          ),
+        ),
+        409,
+        ROWSET_ERROR_CODES.CONTACT_PRIMARY_CONFLICT,
+      );
       const updated = await run(tenantA, () =>
         essMe.updateContact(
           self,

@@ -592,6 +592,21 @@ export class RowsetService {
     idempotencyKey?: string,
   ): Promise<EmergencyContactRow> {
     let row;
+    // §13 §5 replay — check BEFORE the insert: a unique violation
+    // aborts the whole tx in PostgreSQL, so a post-failure lookup
+    // inside it can never run. The keyed path rides the caller's
+    // employee-row lock (`assertSelfWritable` takes it FOR UPDATE),
+    // which serializes same-employee creates — check-first is
+    // race-free there. A hit answers the first mint's row and writes
+    // no second audit entry — the first mint's is the one true event.
+    if (idempotencyKey !== undefined) {
+      const replayed = await this.repo.findEmergencyContactByIdempotencyKey(
+        tx,
+        employeeId,
+        idempotencyKey,
+      );
+      if (replayed !== undefined) return replayed;
+    }
     try {
       row = await this.repo.insertEmergencyContact(tx, {
         employeeId,
@@ -599,22 +614,7 @@ export class RowsetService {
         idempotencyKey: idempotencyKey ?? null,
       });
     } catch (error) {
-      if (isUniqueViolation(error)) {
-        // §13 §5 replay — the (tenant, employee, key) unique means a
-        // collision can only be the caller's own prior mint; answer
-        // that row instead of the primary-conflict 409 a second
-        // is_primary insert would otherwise throw, and write no
-        // second audit entry — the first mint's is the one true event.
-        if (idempotencyKey !== undefined) {
-          const replayed = await this.repo.findEmergencyContactByIdempotencyKey(
-            tx,
-            employeeId,
-            idempotencyKey,
-          );
-          if (replayed !== undefined) return replayed;
-        }
-        throw contactPrimaryConflict();
-      }
+      if (isUniqueViolation(error)) throw contactPrimaryConflict();
       throw error;
     }
     await this.audit.append(
@@ -860,26 +860,23 @@ export class RowsetService {
     meta: RowsetRequestMeta,
     idempotencyKey?: string,
   ): Promise<EmployeeDependantRow> {
-    let row;
-    try {
-      row = await this.repo.insertEmployeeDependant(tx, {
+    // §13 §5 replay — same shape as the contact twin: check BEFORE
+    // the insert (a unique violation aborts the tx, so a post-failure
+    // lookup can't run); the caller's employee-row lock serializes
+    // same-employee creates.
+    if (idempotencyKey !== undefined) {
+      const replayed = await this.repo.findEmployeeDependantByIdempotencyKey(
+        tx,
         employeeId,
-        ...body,
-        idempotencyKey: idempotencyKey ?? null,
-      });
-    } catch (error) {
-      // §13 §5 replay — same shape as the contact twin: the unique
-      // can only collide with the caller's own prior mint.
-      if (isUniqueViolation(error) && idempotencyKey !== undefined) {
-        const replayed = await this.repo.findEmployeeDependantByIdempotencyKey(
-          tx,
-          employeeId,
-          idempotencyKey,
-        );
-        if (replayed !== undefined) return replayed;
-      }
-      throw error;
+        idempotencyKey,
+      );
+      if (replayed !== undefined) return replayed;
     }
+    const row = await this.repo.insertEmployeeDependant(tx, {
+      employeeId,
+      ...body,
+      idempotencyKey: idempotencyKey ?? null,
+    });
     await this.audit.append(
       tx,
       this.tenantId(),

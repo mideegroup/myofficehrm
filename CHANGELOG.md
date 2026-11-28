@@ -95,7 +95,14 @@ versioning follows SemVer once tagged releases begin.
   as UUIDs at the DTO. Replied no-change: bootContext seam posture
   (matches every gated suite), bank-mask `via` resolution
   (authorized, not a leak), upload rate-limit (platform-level
-  concern, recorded).
+  concern, recorded). Devin-Review pass 2 (2026-11-28, PR #56):
+  the keyed contact/dependant replay moved to check-BEFORE-insert
+  under `assertSelfWritable`'s employee-row lock — a PostgreSQL
+  unique violation aborts the transaction, so the in-tx replay
+  lookup could never have run (retries 500'd); the unique catch
+  keeps only the one-primary conflict mapping (a different key on
+  a second primary now answers `CONTACT_PRIMARY_CONFLICT` 409,
+  spec-asserted).
 
 - **P2-T10 — Sensitive records: compensation + bank accounts + tax
   identifiers** (2026-11-28, `feature/p2-sensitive-records`, awaiting
