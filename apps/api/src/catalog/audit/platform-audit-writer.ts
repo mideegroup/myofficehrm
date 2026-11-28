@@ -1,14 +1,8 @@
-import { randomUUID } from "node:crypto";
-
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
-  acquirePlatformAuditLock,
-  canonicalPlatformInet,
-  insertPlatformAuditLog,
   listPlatformAuditLogs,
   listTenants,
-  selectPlatformAuditHead,
   type PlatformAuditLogRow,
   type PlatformExecutor,
   type PlatformTx,
@@ -19,18 +13,11 @@ import {
   type AuditEntryInput,
 } from "../../shared/audit/audit-writer.js";
 import {
-  computeAuditHash,
-  normalizeOptionalUuid,
-  normalizeUuid,
-  toIsoMs,
-  type AuditEnvelope,
-} from "../../shared/audit/canonical.js";
-import { redactAuditValues } from "../../shared/audit/redact.js";
-import {
   verifyChain,
   type ChainVerifyResult,
 } from "../../shared/audit/verify.js";
 import { PLATFORM_EXECUTOR } from "../platform-executor.js";
+import { appendPlatformAuditEntry } from "./platform-audit-entry.js";
 
 /**
  * The catalog-side audit writer (P1-T7, spec 03 §8 PlatformAuditLog):
@@ -65,60 +52,7 @@ export class PlatformAuditWriter {
     tx: PlatformTx,
     input: AuditEntryInput,
   ): Promise<PlatformAuditLogRow> {
-    await acquirePlatformAuditLock(tx);
-    const head = await selectPlatformAuditHead(tx);
-    const seq = (head?.seq ?? 0) + 1;
-    const id = randomUUID();
-    const timestamp = input.timestamp ?? new Date();
-    const ip =
-      input.ip === undefined ? null : await canonicalPlatformInet(tx, input.ip);
-    const envelope: AuditEnvelope = {
-      v: 1,
-      chain: "catalog.platform_audit_logs",
-      id: normalizeUuid(id, "id"),
-      tenantId: null,
-      seq,
-      actorId: normalizeOptionalUuid(input.actorId, "actorId"),
-      actorType: input.actorType,
-      action: input.action,
-      entityType: input.entityType ?? null,
-      entityId: normalizeOptionalUuid(input.entityId, "entityId"),
-      timestamp: toIsoMs(timestamp),
-      changedFields:
-        input.changedFields === undefined
-          ? null
-          : [...input.changedFields].sort(),
-      previousValues:
-        input.previousValues === undefined
-          ? null
-          : redactAuditValues(input.previousValues),
-      newValues:
-        input.newValues === undefined
-          ? null
-          : redactAuditValues(input.newValues),
-      requestId: input.requestId ?? null,
-      ip,
-      userAgent: input.userAgent ?? null,
-      prevHash: head?.hash ?? null,
-    };
-    return insertPlatformAuditLog(tx, {
-      id: envelope.id,
-      seq,
-      actorId: envelope.actorId,
-      actorType: envelope.actorType,
-      action: envelope.action,
-      entityType: envelope.entityType,
-      entityId: envelope.entityId,
-      timestamp,
-      changedFields: envelope.changedFields,
-      previousValues: envelope.previousValues,
-      newValues: envelope.newValues,
-      requestId: envelope.requestId,
-      ip,
-      userAgent: envelope.userAgent,
-      prevHash: envelope.prevHash,
-      hash: computeAuditHash(envelope),
-    });
+    return appendPlatformAuditEntry(tx, input);
   }
 
   /** Own-tx convenience — a platform write that isn't joining one. */

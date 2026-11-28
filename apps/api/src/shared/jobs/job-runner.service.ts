@@ -183,6 +183,14 @@ export class JobRunnerService
    *  interval driver fans out per tenant, and DB-gated specs drive a
    *  single tenant's queue deterministically. */
   async tickTenant(tenantId: TenantId): Promise<void> {
+    // Re-verify 'active' per tenant — `tick`'s list is a snapshot taken
+    // before earlier tenants were processed; a tenant tombstoned
+    // mid-tick (scoped erasure's committed `deleting`) must not get
+    // reclaim/ensure/claim writes recreating rows the erase just
+    // deleted. Cheap catalog read per tick-tenant, same port the list
+    // came through.
+    const tenant = await this.directory.findTenantById(tenantId);
+    if (tenant === undefined || tenant.status !== "active") return;
     const staleBefore = new Date(
       Date.now() - this.config.get<number>("JOBS_STALE_SECONDS", 600) * 1000,
     );

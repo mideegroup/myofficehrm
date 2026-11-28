@@ -8,6 +8,60 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T14 — cond 12: scoped erasure (export + cascade delete + DEK
+  shred)** (2026-11-28, prepared on `feature/p2-cond12-erasure` —
+  `adr/0007` cond 12 discharged; merge SHA fills at merge) —
+  **`ERASURE_MANIFEST`** (`packages/db/business/src/
+  erasure-manifest.ts`): the one enumerated registry — all 45
+  business + 11 catalog tables in FK-safe delete order with scope/
+  mode/`selfNull`/`subject`/`subjectRelease` rules, or a recorded
+  exemption (`platform_audit_logs`, the `tenants` tombstone); the
+  schema-diff test fails on any unregistered table (P3 registers
+  leave's `employeeId`-keyed set as it migrates). **Engine**
+  (`erasure.ts`): owner/migration-tier scoped export + erase —
+  `app_runtime` lawfully deletes only the runtime set; the
+  append-only trio dies nowhere in the runtime tier by grant design
+  (`audit_logs`: leave-append-only at subject scope, delete at
+  tenant scope). Export decrypts `dek1.` columns under the tenant
+  DEK into a single JSON bundle (file bytes base64+sha256, counts,
+  ledger position); tenant erasure exports first, walks the
+  manifest, shreds the DEK, deletes file bytes, and tombstones the
+  tenant (`status='deleting'` + `deleted_at` — slug released).
+  `dropTenantFixtures` now consumes the manifest (one ordering);
+  `purgeEmployeeData` stays THE runtime-tier seam (leave §15 — both
+  tiers read the one registry). **DEK lifecycle audit (B4 closed)** —
+  `DEK_AUDIT` port → `CatalogDekAudit` writing `tenant.dek.ensure|
+  shred|rewrap` `PlatformAuditLog` rows (chain-append core extracted
+  to `platform-audit-entry.ts`). **Operator surface** —
+  `apps/api/src/erase.ts` (`pnpm -F api erase export|subject|tenant`;
+  `node dist/erase.js` in-image): `--confirm <slug>` on the
+  destructive verbs, `--skip-export` an explicit acknowledgement,
+  DSN chain `--dsn`→`ERASURE_DATABASE_URL`→`MIGRATION_DATABASE_URL`→
+  repo `.env` (never the api's standing env — cond 3), stdout-only
+  JSON report. The `tenant.erase.*` platform-audit row carries the
+  collected `fileRefs` (`id`/`bucket`/`storageKey`) and is written
+  before the byte sweep — the recovery handle for storage bytes
+  orphaned by a mid-sweep crash (a re-driven erase re-collects zero
+  refs once the rows are gone). **PR-60 review hardening** —
+  `tombstoneTenant` quiesces the tenant (committed `deleting`) BEFORE
+  the export so live writes can't slip a file between snapshot and
+  delete; both walks carry a straggler sweep that aborts on rows
+  landed mid-walk (an in-flight write racing the erase); subject
+  erasure re-checks `employees.user_id` FOR UPDATE (a mid-walk relink
+  keeps the account); subject file-refs delete only unreferenced
+  `file_objects` rows (shared attachments survive, byte sweep
+  reflects the deleted set); slug-ambiguous tenants refuse and `--id`
+  binds by uuid; `supersedes_id` leaves `selfNull` (0056's CHECK
+  rejects the NULL — the NO ACTION self-FK passes whole-set);
+  destructive verbs refuse on export file failures; artifacts write
+  `0o600` under `0o700` dirs; `purgeEmployeeData`'s comment records
+  the dual-coverage seam honestly. Docs: `14` → v0.8 (§5 credential
+  rule + terminal state + verbs incl. `--id`/docker `--out`, §6
+  DEK/erasure audit rows); `03` → v1.10 (§11 the manifest + the two
+  deletion tiers); `employee-core` →
+  v0.9.3 (§11 the one-registry rule); both backlogs' cond-12 rows →
+  discharged; **Phase 2's gate exits on this card's merge.**
+
 - **P2-T13 — Gate closure: evidence, posture & docs** (2026-11-28,
   prepared on `feature/p2-evidence-posture` — review findings landed;
   merge SHA fills at merge) — repairs the evidence/posture trail from

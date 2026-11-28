@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 1.9
+version: 1.10
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-28
@@ -1208,6 +1208,28 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   delete with `ON DELETE CASCADE` discipline; crypto-shred via the
   per-tenant DEK (§9) for erasure. This is a recorded capability
   regression vs drop-database (`adr/0007`).
+- **Erasure machinery (shipped P2-T14, `adr/0007` cond 12):** one
+  enumerated registry — `packages/db/business/src/erasure-manifest.ts`
+  (`ERASURE_MANIFEST`) — lists every business + catalog erasure-covered
+  table in FK-safe delete order with scope (`tenant`/`subject:
+  employee`/`subject:user`) and mode (`delete`/`leave-append-only`),
+  or exempts it with a recorded reason; the schema-diff test fails on
+  any unregistered table (a missing entry is a failure, not a
+  silence — the `policy-coverage.json` posture). `dropTenantFixtures`,
+  the scoped-erasure engine (`erasure.ts`), and the subject-release
+  rules all consume THIS manifest — a new tenant-scoped table
+  registers an entry (or a documented exemption) in the same change
+  that migrates it.
+- **Two deletion tiers** — `app_runtime` lawfully deletes only the
+  runtime set (`purgeEmployeeData`'s list — leave §15's purge seam);
+  scoped erasure (subject + tenant) is **owner/migration-tier only**
+  (`14` §5's credential rule): the append-only trio (`audit_logs`,
+  `lifecycle_events`, `compensation_records`) is deletable nowhere in
+  the runtime tier by grant design. Subject scope **leaves
+  `audit_logs` append-only** (the hash chain cannot be selectively
+  pruned — redacted payloads + opaque uuid refs are the recorded
+  residual); tenant scope deletes them (the whole chain dies with the
+  tenant — no history to protect).
 - Transactions stay inside one DB/one executor. Cross-domain writes
   (invite → tenant-scoped User + IdentityStub-in-catalog) are orchestrated
   with reconciliation, not 2PC.

@@ -16,9 +16,9 @@ import {
  */
 export function specTenantDirectory(tenants: TenantRecord[]): Provider {
   const directory: TenantDirectory = {
-    findTenantById: async () => undefined,
-    findTenantBySlug: async () => undefined,
-    listActiveTenants: async () => tenants,
+    findTenantById: async (id) => tenants.find((t) => t.id === id),
+    findTenantBySlug: async (slug) => tenants.find((t) => t.slug === slug),
+    listActiveTenants: async () => tenants.filter((t) => t.status === "active"),
   };
   return { provide: TENANT_DIRECTORY, useValue: directory };
 }

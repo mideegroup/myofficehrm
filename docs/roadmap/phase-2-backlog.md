@@ -54,7 +54,7 @@ provisional items follow the recorded default or stop and raise per
 |------|------|---------------------------|---------------------|
 | 10 | Per-tenant DEK envelope encryption (`KMSProvider`, `03` §9/`07` §4) — acceptance: before the first sensitive-field consumer | employee-core's `BankAccount`/`TaxIdentifier` **are** the recorded first consumer (spec §2.3) | **HARD ORDER — P2-T4 MUST land before P2-T10** (the bank/tax write card); compensation gates on `compensation` keys only (`03` §9 — scoped + audited, not encrypted) |
 | 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context — acceptance: before the first background job ships | CSV import is the recorded likely first job (spec §7.4); lifecycle future-event sweep (spec §3.3), `document.expiring` sweep + quarantine purge (spec §5.2), consistency check (spec §11) ride the same runner | The runner + contract land with the first card to ship a `ScheduledJob` consumer — P2-T9 as ordered; if an earlier card ships a job first, cond 11 moves there (recorded, not silent) |
-| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | employee-core is the first real-data module — tenants' actual staff records land here | **Owned by P2-T14** (seeded by the 2026-11-28 review's B4): the erasure path (filtered export + cascade delete + DEK shred, `03` §11/`14` §5) lands before P3-T1 so leave's `employeeId`-keyed tables inherit the contract by construction; a DSR arriving earlier accelerates it, never relaxes it |
+| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | employee-core is the first real-data module — tenants' actual staff records land here | **DISCHARGED in P2-T14** — `ERASURE_MANIFEST` + the owner-tier erasure engine + `apps/api/src/erase.ts` landed (scoped export + cascade delete + DEK shred, `03` §11/`14` §5); Phase-3's `employeeId`-keyed leave tables register into the manifest as they migrate — the coverage test fails a missing entry |
 | 5 | Nightly `pg_policies` drift audit — DONE in P1-T11 (`drift-audit.yml` + runbook) | regression-watch only: new employee-core tables enter `policy-coverage.json` enumeration as they migrate (spec §9) | every card adding a tenant-scoped table updates the baseline in the same change |
 
 ### Pending owner (`00` §6)
@@ -2082,7 +2082,110 @@ unreadable; `PlatformAuditLog` rows exist for the lifecycle ops;
 cond-12 row records **discharged**; the Phase-3 backlog's carry row
 is updated. **This card + P2-T13 close Phase 2.**
 
-**Evidence:** (lands on completion)
+**Evidence (2026-11-28 — prepared on `feature/p2-cond12-erasure` @
+`f4aaad0` + this card's diff, uncommitted pending owner review; the
+landed SHA fills at merge):**
+
+- **The erasure contract** — `packages/db/business/src/
+  erasure-manifest.ts` (`ERASURE_MANIFEST`): all 45 business tables +
+  11 catalog tables either listed in FK-safe delete order with scope
+  (`tenant`/`subject:employee`/`subject:user`), mode
+  (`delete`/`leave-append-only`), and optional `selfNull`/
+  `subject`/`subjectRelease` rules — or exempted with a recorded
+  reason (`platform_audit_logs`, the `tenants` tombstone row).
+  `erasure-manifest.test.ts` diffs the manifest against the live
+  drizzle schema exports — **a missing entry fails the suite** (the
+  `policy-coverage.json` posture; P3 cards register leave's
+  `employeeId`-keyed tables as they migrate). `dropTenantFixtures`
+  now iterates the manifest (deduplicated — one ordering, no second
+  list); `purgeEmployeeData`'s header records the two-tier seam.
+- **Two tiers, recorded** — `app_runtime` lawfully deletes only the
+  runtime set; scoped erasure is **owner/migration-tier only** (the
+  append-only grants exist precisely to bound it — `14` §5 records
+  the credential rule). `audit_logs`: `leave-append-only` at subject
+  scope (the hash chain can't be selectively pruned — redacted
+  payloads + uuid refs are the residual), `delete` at tenant scope.
+- **Engine** — `packages/db/business/src/erasure.ts` (`exportSubjectRows`/
+  `eraseSubject`/`exportTenant`/`eraseTenant`): raw `pg` client via
+  `migrate/db.ts` (the api element is lint-banned from `pg` — decrypt
+  + file-byte callbacks are injected, `erase.ts` supplies them from
+  `TenantDekService`/`STORAGE_PROVIDER`); tenant context pinned via
+  `set_config('app.current_tenant_id', …, true)` inside tx AND
+  explicit `tenant_id` filters (FORCE RLS applies to the owner too —
+  belt-and-suspenders, never context-as-substitute). Subject erasure
+  NULLs the `subjectRelease` pointer set (manager/scope refs) before
+  row deletes — no dangling composite refs.
+- **Artifact** — single JSON bundle (`formatVersion`, decrypted
+  `dek1.` columns, base64 file bytes + sha256, per-table counts,
+  migration-ledger position); path printed, contents never (the
+  artifact is credential-bearing).
+- **Tenant terminal state** — `status='deleting'` + `deleted_at`
+  tombstone (the lifecycle CHECK admits no `'deleted'`; the partial
+  unique releases the slug). Export-before-delete is the default —
+  `--skip-export` is an explicit acknowledgement; `--confirm <slug>`
+  required for the destructive verbs.
+- **DEK lifecycle audit (B4's second half)** — `DEK_AUDIT` port
+  (`shared/crypto/dek-audit.ts`, the `TENANT_KEY_STORE` DI shape) →
+  `CatalogDekAudit` (`catalog/crypto/dek-audit.ts`) appending
+  `tenant.dek.ensure|shred|rewrap` rows via the chain-append core
+  extracted to `platform-audit-entry.ts` (`PlatformAuditWriter`
+  delegates — avoids CatalogModule circularity); `TenantDekService`
+  takes it `@Optional()` (spec shims unaffected). `erase.ts` records
+  `tenant.erase.export|subject|tenant` through `PlatformAuditWriter`.
+- **Operator command** — `apps/api/src/erase.ts` (the `invite.ts`
+  sibling): `erase export|subject|tenant --tenant <slug> [--employee
+  <id>] [--confirm <slug>] [--skip-export] [--dsn …]`; DSN chain
+  `--dsn` → `ERASURE_DATABASE_URL` → `MIGRATION_DATABASE_URL` → repo
+  `.env` (never in the api's standing env — cond 3); stdout-only JSON
+  report; `pnpm -F @myofficehrm/api erase` script wired.
+- **Lanes run (interim discipline — who/what/on what):**
+  - `pnpm -F @myofficehrm/db-business test` — manifest coverage test
+    green (45 business + 11 catalog tables covered, FK order proven).
+  - `pnpm turbo build typecheck lint` — clean (api + db-business
+    typechecks; boundary lint clean — no `pg` symbols cross into
+    `api`).
+  - `pnpm -F @myofficehrm/api test` — full suite green (453 + this
+    card's 5 DB-gated tests executing on the scratch DB).
+  - Migrate lanes on scratch DB `erasure_scratch` (fresh, bootstrapped
+    + applied through 0060, `TENANT_FIXED_ID` unset, generated scratch
+    `KMS_MASTER_KEY`): `coverage` / `isolation` / `compat` / `drift`
+    all **PASS** — `dropTenantFixtures` tearing down through the
+    manifest leaves the posture audit clean (no baseline damage).
+  - `apps/api/src/erase.integration.spec.ts` — **5/5 on the real
+    scratch DB**: subject export returns the rowset with `dek1.`
+    columns decrypted + file bytes; subject erasure is FK-complete
+    (zero `employeeId`-keyed rows, release NULLs applied, sibling
+    employee's rows + DEK untouched, `audit_logs` chain retained);
+    tenant erasure exports first, removes every tenant-keyed row,
+    tombstones (`deleting` + `deleted_at`), shreds the DEK
+    (post-shred ciphertext read → `DekNotFoundError`), deletes file
+    bytes via the provider, and lands the `tenant.erase.*` +
+    `tenant.dek.*` platform-audit rows; posture intact afterward.
+  - `node dist/erase.js` — `export` and `tenant` verbs minted the
+    JSON report end-to-end (incl. idempotent re-drive on a
+    tombstoned tenant — resolves include-deleting, re-walks cleanly).
+  - `pnpm format:check` — clean.
+- **Review pass (same branch, uncommitted) — 4 findings, all
+  applied-or-confirmed:** (1) the `tenant.erase.*` audit row now
+  carries `fileRefs` (`id`/`bucket`/`storageKey` — never
+  `originalName`, filename is subject PII) and the audit write was
+  moved BEFORE `deleteFileBytes`, so the byte-recovery handle is
+  durable through the sweep — the residual crash window is
+  erase-commit→audit-record, recorded in the code comment (the api-
+  side writer can't join the engine's pg tx); (2) `exportSubjectRows`
+  dedupes per-table by `id` (serialized-row fallback for composite-PK
+  tables) — a `user_tokens` row matching both `employee_id` and
+  `user_id` rules exports once; (3) `scheduled_jobs` carries a
+  subject-coverage note via a new entry-level `note` field
+  (rationale, not a gate — `reason` stays the exempt contract);
+  (4) user-scope deletes preceding the `users` retention check
+  confirmed intentional — per-scope, not per-account, recorded in the
+  engine notes. Post-fix re-verification: typecheck clean, eslint
+  clean, erase spec 5/5 re-run on the scratch DB.
+- **Recorded seams/non-goals honoured** — external-storage byte
+  deletion beyond the local provider's `delete()` recorded as the
+  non-goal seam; no DSR workflow (operator-run only); leave-table
+  coverage is P3 registration, not this card.
 
 **Non-goals:** a DSR request workflow/UI (operator-run only);
 retention-policy engine; anonymized analytics exports; bulk
@@ -2280,9 +2383,11 @@ inherited gates):
   findings carry to the phase-3 backlog for disposition).
 - **cond 12 discharged at the gate** — scoped export/delete +
   crypto-shred exercised before real tenant data / first DSR —
-  **owned by P2-T14** (the gate's own work; lands before P3-T1 so
-  leave's `employeeId`-keyed tables inherit the erasure contract by
-  construction).
+  **landed in P2-T14** (`feature/p2-cond12-erasure`): the erasure
+  contract (`ERASURE_MANIFEST`), the owner-tier engine, the `erase`
+  operator command, and DEK-lifecycle `PlatformAuditLog` rows exist;
+  leave's `employeeId`-keyed tables register into the manifest by
+  construction.
 - **Review evidence live** — the 2026-11-28 full-codebase review's
   pre-P3-T1 findings landed: dead proofs restored (B2/B3), column-
   grant posture enumerated (S2), the cookie-flow credential path
@@ -2294,12 +2399,17 @@ inherited gates):
   card).
 
 **Gate status (2026-11-28, post full-codebase review):** the review's
-verdict stands — **the gate does NOT close on the shipped evidence**:
-two recorded proofs are dead (B2/B3), cond 12 was unowned (B4 —
-now P2-T14), and hosted CI has not executed since 2026-11-25 (B1 —
-owner action; the interim evidence-discipline rule is recorded in
-P2-T13). Phase 2 formally exits when **P2-T13 + P2-T14 merge** and
-the disposition table above is fully ruled on.
+verdict stood at the time — **the gate did not close on the shipped
+evidence** (two recorded proofs dead — B2/B3, cond 12 unowned — B4,
+hosted CI silent since 2026-11-25 — B1). Since then: **P2-T13 merged**
+(`f4aaad0` on `development` — dead proofs restored, posture
+enumerated, docs reconciled) and **P2-T14 landed** on
+`feature/p2-cond12-erasure` (cond 12 discharged — evidence below,
+uncommitted pending owner review). B1 remains an **owner action**
+(hosted Actions billing; the interim evidence-discipline rule stands
+— each card's evidence names who ran which lane on what commit).
+**Phase 2 formally exits when P2-T14 merges** — every gate bullet is
+then landed, not open.
 
 ## Phase-3 lookahead (not Phase 2 — listed so sequencing is visible)
 
