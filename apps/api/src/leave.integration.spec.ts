@@ -67,12 +67,14 @@ import { TenantContext } from "./shared/tenancy/tenant-context.js";
  *    windows are history;
  *  • write-side serialization under the locks — a type archived while
  *    a POST queues rejects on the FOR UPDATE re-read; eligibility
- *    `legalEntityIds` take entity FOR NO KEY UPDATE locks (NO KEY
- *    UPDATE specifically — the reparent path's implicit FOR KEY SHARE
- *    on the self-FK parent must coexist, not deadlock) and COUNT at
- *    the org hard-delete gate (the JSONB value-ref posture) — both
- *    races proven owner-side: a queued write sees the committed
- *    delete, a queued delete sees the committed policy;
+ *    `legalEntityIds` take entity FOR NO KEY UPDATE locks — proven
+ *    against the exact lock the distinction turns on: a held FOR KEY
+ *    SHARE (the reparent's implicit self-FK parent check) COEXISTS
+ *    with the read where FOR UPDATE would queue, and the full
+ *    reparent lock set {child FOR UPDATE + parent KEY SHARE} never
+ *    deadlocks the write — while a queued write still sees a
+ *    committed delete, and a queued delete counts a policy that
+ *    commits mid-wait (the JSONB value-ref posture);
  *  • wire-level rejects — malformed cursors (uuid + impossible date),
  *    the `9999-12-31` sentinel as a business date;
  *  • the §3.3 eligibility grammar — unknown keys/bad types/dangling
@@ -1611,12 +1613,15 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
         "ORG_REFERENCED",
       );
 
-      // Race 1 — a delete QUEUED behind a referencing write sees the
-      // committed policy: the owner holds the entity FOR NO KEY UPDATE
-      // (exactly the lock the eligibility check takes), the hardDelete's
-      // FOR UPDATE find waits on it, and on release the resumed tx's
-      // reference count reads post-commit state → ORG_REFERENCED, not
-      // a stale zero-count delete.
+      // Race 1 — the delete's reference count must read AFTER the
+      // row-lock wait, or a reference that commits DURING the wait is
+      // invisible: entityB carries NO committed refs — the owner holds
+      // it FOR NO KEY UPDATE (the eligibility lock) AND inserts the
+      // policy UNCOMMITTED. The hardDelete's FOR UPDATE find waits; on
+      // COMMIT the resumed count must see the new row → ORG_REFERENCED.
+      // A count-before-lock ordering would have read zero mid-wait and
+      // deleted — the committed-at-start fixture above can't tell.
+      const entityB = await seedEntity(tenantA);
       await owner!.query("BEGIN");
       try {
         await owner!.query(
@@ -1625,10 +1630,16 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
         );
         await owner!.query(
           "SELECT id FROM business.legal_entities WHERE id = $1 FOR NO KEY UPDATE",
-          [entity.id],
+          [entityB.id],
+        );
+        await owner!.query(
+          `INSERT INTO business.leave_policies
+             (tenant_id, leave_type_id, name, effective_from, eligibility)
+           VALUES ($1, $2, 'Uncommitted ref', '2031-01-01', $3::jsonb)`,
+          [tenantA, t.id, JSON.stringify({ legalEntityIds: [entityB.id] })],
         );
         const pending = run(tenantA, () =>
-          org.hardDelete("legal-entities", entity.id, sysadmin(tenantA), META),
+          org.hardDelete("legal-entities", entityB.id, sysadmin(tenantA), META),
         );
         let settled = false;
         void Promise.resolve(pending).then(
@@ -1697,6 +1708,123 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
         );
         await owner!.query("COMMIT");
         await expectHttpError(pending, 422, "VALIDATION_FAILED");
+      } finally {
+        await owner!.query("ROLLBACK").catch(() => {});
+      }
+    },
+  );
+
+  envIt(
+    "the eligibility lock is NO KEY UPDATE — it coexists with a reparent's implicit FOR KEY SHARE (the FOR UPDATE ancestor deadlocked)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      // eA plays the reparent's NEW PARENT, eB the moved CHILD. eA is
+      // seeded first so a heap-order scan of the single eligibility
+      // statement locks A before contending on B.
+      const eA = await seedEntity(tenantA);
+      const eB = await seedEntity(tenantA);
+      await seedPolicy(tenantA, t.id, { effectiveFrom: "2025-01-01" });
+
+      // The reparent's parent lock is an IMPLICIT `FOR KEY SHARE` —
+      // Postgres takes it on the new parent validating the self-FK.
+      // Held owner-side, it must coexist with the eligibility read:
+      // FOR NO KEY UPDATE proceeds; FOR UPDATE queues here — the one
+      // observable that separates the lock levels.
+      await owner!.query("BEGIN");
+      try {
+        await owner!.query(
+          "SELECT set_config('app.current_tenant_id', $1, true)",
+          [tenantA],
+        );
+        await owner!.query(
+          "SELECT id FROM business.legal_entities WHERE id = $1 FOR KEY SHARE",
+          [eA.id],
+        );
+        const pending = run(tenantA, () =>
+          leave.createPolicy(
+            {
+              leaveTypeId: t.id,
+              name: "Under key share",
+              effectiveFrom: "2030-01-01",
+              eligibility: { legalEntityIds: [eA.id] },
+            },
+            a,
+            META,
+          ),
+        );
+        let settled = false;
+        void Promise.resolve(pending).then(
+          () => {
+            settled = true;
+          },
+          () => {
+            settled = true;
+          },
+        );
+        await new Promise((r) => setTimeout(r, 1500));
+        expect(
+          settled,
+          "NO KEY UPDATE coexists with the reparent's implicit FOR KEY SHARE — FOR UPDATE would queue on it",
+        ).toBe(true);
+        expect((await pending).item.id).toBeDefined();
+      } finally {
+        await owner!.query("ROLLBACK").catch(() => {});
+      }
+
+      // The full reparent shape — {child: FOR UPDATE} + {new parent:
+      // FOR KEY SHARE} held together, exactly the reparent's lock set
+      // mid-write: the policy write wanting BOTH entities must block
+      // on the child and never deadlock. The owner's KEY SHARE
+      // statement must return — under a FOR UPDATE eligibility lock it
+      // would wait on the write's held parent lock and the
+      // lock_timeout aborts it as the regression signal.
+      await owner!.query("BEGIN");
+      try {
+        await owner!.query(
+          "SELECT set_config('app.current_tenant_id', $1, true)",
+          [tenantA],
+        );
+        await owner!.query("SET LOCAL lock_timeout = '4000'");
+        await owner!.query(
+          "SELECT id FROM business.legal_entities WHERE id = $1 FOR UPDATE",
+          [eB.id],
+        );
+        const pending = run(tenantA, () =>
+          leave.createPolicy(
+            {
+              leaveTypeId: t.id,
+              name: "Under reparent",
+              effectiveFrom: "2040-01-01",
+              eligibility: { legalEntityIds: [eA.id, eB.id] },
+            },
+            a,
+            META,
+          ),
+        );
+        let settled = false;
+        void Promise.resolve(pending).then(
+          () => {
+            settled = true;
+          },
+          () => {
+            settled = true;
+          },
+        );
+        await new Promise((r) => setTimeout(r, 500));
+        expect(
+          settled,
+          "the POST must wait on the reparent-held child row",
+        ).toBe(false);
+        // The FK check's own lock — must not conflict with the
+        // write's held NO KEY UPDATE on the parent.
+        await owner!.query(
+          "SELECT id FROM business.legal_entities WHERE id = $1 FOR KEY SHARE",
+          [eA.id],
+        );
+        await owner!.query("COMMIT");
+        expect((await pending).item.id).toBeDefined();
       } finally {
         await owner!.query("ROLLBACK").catch(() => {});
       }
