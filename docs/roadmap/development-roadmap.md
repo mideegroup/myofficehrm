@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 class: process — build sequence + gates; scope lives in spec 05, order in spec 09
 depends-on: 00 (decision log), 02, 03, 05, 08, 09, 14, 15, 17,
             reviews/2026-11-architecture-readiness
-last-updated: 2026-11-22
+last-updated: 2026-11-28
 -->
 
 This roadmap operationalizes spec `09` into an executable plan: repo and
@@ -157,6 +157,7 @@ spec-then-wait or build-then-document.
 | `modules/employee-core.md` | Phase 1 tail | Phase 2 | entity detail beyond `03` §§4–5; lifecycle event taxonomy; CSV import mapping rules; field-group defaults |
 | `modules/leave.md` | Phase 2 | Phase 3 | Phase-3 approval-core scope (§2 note); accrual/proration math; hourly-leave unit; ESS leave surface detail |
 | `modules/config-engine.md` | Phase 3 | Phase 4 | `CustomFieldValue` shape decision (`03` §7 eval); D-th-4 `ThemeToken` shape; component-registry contract |
+| `modules/checklists.md` | Phase 3 tail | Phase 4 (pull-forward — D-P3-5, not Phase-3 gate) | checklist primitive ≠ approval core; lifecycle-event triggers (`hired`/`separated`); template→item seeding; notification + automated-deactivation hooks; onboarding/offboarding consumer scope per `05` §2 |
 | `modules/workflow-reporting.md` | Phase 4 | Phase 5 | node semantics + SLA/escalation mechanics; migration of Phase-3 approvals; report-definition schema + governor limits |
 | `modules/attendance.md` | Phase 5 | Phase 6 (V1.1) | clock-event model, timesheet aggregation, correction flow, roster/day-status tri-source resolution, TOIL accrual rules — consumes the `03` seams, leverages roster + correction placeholders per V1.1 scope |
 | `modules/payroll-engine.md` | Phase 6 | Phase 7 | entity detail from `15` §1; **formula DSL choice** (`15` §5 open); rounding matrix; YTD snapshot design; run lifecycle + immutability |

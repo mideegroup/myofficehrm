@@ -8,6 +8,24 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **Pre-Phase-3 requirements review → D-P3-5 dispositions**
+  (2026-11-28, `feature/p3-prereq-cards`) — three proposals reviewed
+  before Phase-3 entry; rulings recorded in `phase-3-backlog` → v0.2
+  (D-P3-5 + the D-P2-1 carry note + Phase-4 lookahead rows):
+  `sign_in_email` stays with D-P2-1 (its recorded open remainder —
+  discharge targeted early Phase 3, no standalone rename); the
+  `addresses` model hardens (required locality/state/postal/country)
+  with ISO-3166 countries + states as catalog-schema reference tables
+  — localities/postal stay free-text (dataset-scale/licensed; format
+  validation is `15` pack territory); `AddressLookupProvider` rides
+  the sdk provider seam (Google Places ToS review prerequisite,
+  Nominatim self-hostable, manual entry always); localized labels use
+  the `02` i18n seam + `TenantSetting` overrides, not bespoke
+  config; onboarding/offboarding is a **checklist primitive**
+  distinct from the approval core — `checklists.md` authored in the
+  Phase-3 tail (roadmap §3 + `spec/modules/README` rows added),
+  build Phase 4; **expenses stays V2** (multi-level approval is the
+  Phase-5 generalization — `06` §1 forbids a parallel sidecar).
 - **P2-T14 — cond 12: scoped erasure (export + cascade delete + DEK
   shred)** (2026-11-28, prepared on `feature/p2-cond12-erasure` —
   `adr/0007` cond 12 discharged; merge SHA fills at merge) —
