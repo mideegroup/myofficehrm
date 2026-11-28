@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
@@ -79,14 +79,15 @@ provisional items follow the recorded default or stop and raise per
 
 P2-T12 authored four findings against `03` §6/§7 canon — each is an
 **additive expand-contract amendment**, disposed at P2-T12 review;
-P3-T1 lands whichever survive:
+all four survived and **landed in P3-T1** (migrations `0061`/`0064`/
+`0067` carry them — `03` §6/§7 mirrors at its next edit):
 
-| # | Finding | Fallback if rejected |
+| # | Finding | Disposition |
 |---|---|---|
-| F-LEAVE-1 | `leave_types.unit (day|hour) NOT NULL DEFAULT 'day'` — the type is the denomination point | per-type unit pinned by first request, enforced at write (spec §2.2) |
-| F-LEAVE-2 | `leave_requests.amount numeric(10,2)` — materialized charge frozen at submit | no fallback — the frozen-charge invariant needs the column; rejection = spec rewrite |
-| F-LEAVE-3 | `leave_requests.idempotency_key` + `workflow_tasks.decision_idempotency_key` partial uniques — the `13` §5 replay contract | re-decide the replay surface (`00` §9) — contract compliance isn't optional |
-| F-LEAVE-4 | `WorkflowInstance`/`WorkflowTask` column detail lands in spec §7.1 (`03` §7 lists names only) | none needed — module-spec latitude; `03` §7 mirrors at its next edit |
+| F-LEAVE-1 | `leave_types.unit (day|hour) NOT NULL DEFAULT 'day'` — the type is the denomination point | **landed** — `0061` (column + CHECK + drizzle `default("day")`) |
+| F-LEAVE-2 | `leave_requests.amount numeric(10,2)` — materialized charge frozen at submit | **landed** — `0067` (nullable pending the T5 write paths — the column exists, the freeze is a write-path rule) |
+| F-LEAVE-3 | `leave_requests.idempotency_key` + `workflow_tasks.decision_idempotency_key` partial uniques — the `13` §5 replay contract | **landed** — `0067`/`0064` (the `0059` partial-unique precedent, `WHERE … IS NOT NULL`) |
+| F-LEAVE-4 | `WorkflowInstance`/`WorkflowTask` column detail lands in spec §7.1 (`03` §7 lists names only) | **landed** — `0063`/`0064` carry spec §7.1 verbatim (`03` §7 mirrors at its next edit) |
 
 ### Phase-2 deferred cards carried (referenced, not re-litigated)
 
@@ -131,7 +132,108 @@ schema package — service surfaces are T2+.
 grants enumerated in `policy-coverage.json`; seeded rows present at
 provisioning; `pnpm turbo build typecheck lint` + format gate green.
 
-**Evidence (on completion):** commit pointer + migration filenames.
+**Evidence (2026-11-28 — prepared on `feature/p3-leave-schema` @
+`c23318d` + this card's diff, uncommitted pending owner review; the
+landed SHA fills at merge):**
+
+- **Eleven tables** — migrations `0061`–`0071` (one table per file, FK
+  order): `leave_types` · `leave_policies` · `workflow_instances` ·
+  `workflow_tasks` · `leave_entitlements` · `leave_balances` ·
+  `leave_requests` · `leave_adjustments` · `notifications` ·
+  `notification_preferences` · `notification_templates`. All
+  `(tenant_id, id)` composite PKs, RLS + `FORCE` + the canonical
+  tenant policy, §10 visibility layer everywhere, `active` ONLY on
+  `leave_types` (spec §14). F-LEAVE-1…4 land in-migration:
+  `leave_types.unit ('day'|'hour') NOT NULL DEFAULT 'day'`;
+  `leave_requests.amount numeric(10,2)`; the `leave_requests.
+  idempotency_key` + `workflow_tasks.decision_idempotency_key`
+  partial uniques (the `0059` precedent); the §7.1 workflow column
+  detail verbatim.
+- **FK/unique postures (spec §14 verbatim)** — employee refs composite
+  CASCADE; `leave_type_id` everywhere + `source_policy_id` RESTRICT;
+  `workflow_tasks.workflow_instance_id` CASCADE;
+  `leave_requests.workflow_instance_id` composite RESTRICT (the `03`
+  §12 exception class); `attachment_file_object_id` RESTRICT;
+  `subject_id`/`requested_by`/`created_by`/`actor_id` value refs (no
+  FK). Uniques: `leave_types (tenant_id, code_normalized)` FULL —
+  reserved forever, NOT partial; `leave_balances (tenant_id,
+  employee_id, leave_type_id, period)`;
+  `workflow_instances (tenant_id, subject_type, subject_id) WHERE
+  status='pending'` — one live process.
+- **Grants (spec §14 verbatim)** — `leave_entitlements` +
+  `leave_adjustments` `SELECT, INSERT` exactly (append-only —
+  REVOKE UPDATE,DELETE recorded in-migration); `leave_policies`
+  `SELECT, INSERT` + column-grant `UPDATE(effective_to)`;
+  requests/balances/workflow pair/notifications `SELECT, INSERT,
+  UPDATE`; `leave_types` + notification trio standard DML. All eight
+  restricted postures enumerated in `policy-coverage.json`
+  `grantExceptions` (incl. `columns: {effective_to: [UPDATE]}` —
+  the attacl baseline).
+- **`03` amendments (spec §17's recorded disposition)** — `03` → v1.11:
+  `LeaveType.unit`, `LeaveRequest.amount`/`idempotencyKey` land in §6;
+  `WorkflowInstance`/`WorkflowTask` get their §7.1-mirroring shape
+  block in `03` §7 (F-LEAVE-4's recorded "mirror at next edit").
+- **`ERASURE_MANIFEST`** — all eleven registered in FK-safe order;
+  new `via` kind `leave_request_subject` resolves the workflow
+  instance's subject-binding (`subjectId` is a polymorphic value ref —
+  bound ids are collected through BOTH arms of the request↔instance
+  pair: `subject_type='leaveRequest' AND subject_id ∈ subject's
+  requests` OR the FK `leave_requests.workflow_instance_id`, held by
+  value BEFORE the requests' delete since the RESTRICT child-FK only
+  unblocks afterwards; tasks die via the instance CASCADE, counted in
+  the delete ledger). `subjectRelease` gains `workflow_tasks.
+  assignee_employee_id` (a manager's erasure parks their assigned
+  tasks to NULL per spec §7.3 — the requester's approval history is
+  never the assignee's data). The file-refs collector + file-delete
+  NOT-EXISTS guard now cover `leave_requests.
+  attachment_file_object_id`. `SUBJECT_TYPE_LEAVE_REQUEST` /
+  `WORKFLOW_TYPE_LEAVE_REQUEST` constants pin the §7.1 vocabulary
+  across mint and collector. Subject export emits the collected
+  instances' `workflow_tasks` with the bundle — the
+  decidedBy/decidedAt/comment decision record is the subject's data;
+  tasks the subject was merely ASSIGNED on others' requests stay out.
+  The manifest test's FK-pair invariant list gained the 15 new edges.
+- **`purgeEmployeeData` (runtime tier)** — the whole leave set is
+  grant-exempt (no DELETE privilege anywhere in the module — the
+  owner-tier engine is the shred path); `leave_requests.
+  attachment_file_object_id` releases to NULL before the `fileObjects`
+  delete (UPDATE is granted — the RESTRICT ref would otherwise block
+  fixture teardown).
+- **Seeds** — `leave:{read,write,approve,archive,restore,purge,
+  hard-delete}` land in `SEED_PERMISSIONS`; tenant-admin + sysadmin
+  hold all (the shared `SEED_ROLE_PERMISSIONS` map), `manager`
+  unchanged. `SEED_LEAVE_TYPES` = §2.1's `ANNUAL`/`SICK`/`UNPAID`
+  (`createdBy: null` system write); `leave.yearStart='01-01'` via the
+  new `ensureTenantSetting` (DO-NOTHING — a refresh never clobbers a
+  tenant-set value). `leave-queries.ts` carries the seed narrow
+  surface (`ensureLeaveType` converging on the forever-code unique —
+  all-states, never resurrects an archived starter type).
+- **Lanes run (interim discipline — fresh scratch DB `p3t1` on the
+  local postgres):**
+  - `migrate bootstrap` + `migrate apply` — all 71 migrations apply
+    clean on a fresh DB.
+  - `migrate coverage` — PASS (11 new tables enumerated: RLS+FORCE +
+    canonical policy each).
+  - `migrate isolation` — all assertions pass; `dropTenantFixtures`
+    walks the 56-table manifest cleanly at teardown.
+  - `migrate compat` — 14/14 replay PASS (no `015` file — new tables
+    add no contract-affecting shape; the inbound RESTRICT on
+    `file_objects` can't fire for old code).
+  - `migrate drift` — PASS; drift-injection sanity proven
+    (`GRANT UPDATE ON leave_entitlements` → flagged
+    `grant-unexpected`, revoked → PASS).
+  - `pnpm -F @myofficehrm/api seed refresh` on a scratch tenant —
+    three starter types land (system `created_by`), `leave.yearStart`
+    =`'01-01'`, 7 `leave:*` keys bound to both admin roles (manager
+    untouched); re-run converges idempotent.
+  - `pnpm -F @myofficehrm/db-business test` — 19/19 (manifest
+    coverage + FK-order invariants green).
+  - `pnpm -F @myofficehrm/api exec vitest run
+    src/erase.integration.spec.ts` — 6/6 incl. the new leave fixtures:
+    bound instance dies through the subject's request, the sibling's
+    parked-assignee task NULLs, attachment file refs collect.
+  - `pnpm turbo build typecheck lint` · `pnpm test` · `pnpm
+    format:check` — all green.
 
 **Non-goals:** any runtime surface; the F-LEAVE dispositions
 themselves (review output); notification derivation (T8 — schema

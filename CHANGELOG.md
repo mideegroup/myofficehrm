@@ -8,6 +8,45 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T1 — Leave + workflow + notification schema foundation**
+  (2026-11-28, prepared on `feature/p3-leave-schema` — uncommitted
+  pending owner review; merge SHA fills at merge) — **Phase 3 opens**:
+  migrations `0061`–`0071` land the eleven tenant-scoped tables
+  (`leave_types`/`leave_policies`/`workflow_instances`/
+  `workflow_tasks`/`leave_entitlements`/`leave_balances`/
+  `leave_requests`/`leave_adjustments`/`notifications`/
+  `notification_preferences`/`notification_templates`) — all
+  `(tenant_id, id)` composite PKs, RLS + `FORCE`, §10 visibility
+  layer, `active` only on `leave_types`. F-LEAVE-1…4 ride the
+  migrations (`leave_types.unit`, `leave_requests.amount`, the
+  idempotency partial uniques, spec §7.1 workflow column detail).
+  FK postures per spec §14 verbatim (employee refs CASCADE;
+  type/policy/attachment refs RESTRICT; `workflow_instance_id`
+  RESTRICT; polymorphic `subject_id` value-ref — no FK); grants per
+  §14 (append-only ledgers `SELECT,INSERT`; `UPDATE(effective_to)`
+  column grant on `leave_policies`; status-only `UPDATE` sets) — all
+  enumerated in `policy-coverage.json` `grantExceptions` incl. the
+  attacl column baseline. **`ERASURE_MANIFEST` registers all eleven**
+  (cond-12 stays discharged): new `via` kind `leave_request_subject`
+  resolves the workflow instance's subject binding (the polymorphic
+  `subjectId` can't carry the employee ref — bound ids are collected
+  through the subject's `leave_requests` before their delete, the
+  RESTRICT child-FK's unblock order); `subjectRelease` parks a
+  manager's `workflow_tasks.assignee_employee_id`; the file-refs
+  collector + shared-ref delete guard cover `leave_requests.
+  attachment_file_object_id`. `purgeEmployeeData` releases the
+  attachment ref (the whole leave set is runtime-grant-exempt — no
+  DELETE privilege). **Seeds:** `leave:{read,write,approve,archive,
+  restore,purge,hard-delete}` permission keys (tenant-admin +
+  sysadmin all; manager unchanged); §2.1 starter types
+  `ANNUAL`/`SICK`/`UNPAID` via `ensureLeaveType` on the forever-code
+  unique (all-states — an archived starter stays archived);
+  `leave.yearStart='01-01'` via new `ensureTenantSetting`
+  (insert-if-absent — never clobbers a tenant-set value). Spec
+  amendments: `03` → v1.11 (`LeaveType.unit`,
+  `LeaveRequest.amount`/`idempotencyKey` in §6; the §7.1
+  `WorkflowInstance`/`WorkflowTask` shape mirror in §7);
+  `phase-3-backlog` → v0.3 (P3-T1 evidence + F-LEAVE rows → landed).
 - **Pre-Phase-3 requirements review → D-P3-5 dispositions**
   (2026-11-28, `feature/p3-prereq-cards`) — three proposals reviewed
   before Phase-3 entry; rulings recorded in `phase-3-backlog` → v0.2

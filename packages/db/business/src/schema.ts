@@ -1899,3 +1899,669 @@ export const taxIdentifiers = business.table(
     }).onDelete("cascade"),
   ],
 );
+
+// ── Leave module (spec modules/leave.md — P3-T1) ────────────────────
+
+/** leave.md §2 LeaveType — the tenant's leave catalog: a system-seeded
+ *  starter set (§2.1) + tenant-authored rows, each carrying behavior
+ *  config, not a curatable string domain. `code_normalized` reserves
+ *  the code FOREVER across the visibility lifecycle — the unique is
+ *  deliberately NOT partial (§2.1/§10: an archived type still holds
+ *  its code). `unit` is the F-LEAVE-1 denomination point — a type's
+ *  balances are exactly one unit (`day|hour`). The module's SOLE
+ *  reference-entity `active` flag lives here (§14 — policy/request/
+ *  balance domain state is windows/status/derived). `color` is
+ *  `#rrggbb` display metadata, never an authorization input; `paid`
+ *  is the `05` §4 Leave→Payroll plug (the flag is the seam — no
+ *  deduction writes this phase). */
+export const leaveTypes = business.table(
+  "leave_types",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    code: text("code").notNull(),
+    codeNormalized: text("code_normalized").generatedAlwaysAs(
+      (): SQL => sql`upper(btrim(${leaveTypes.code}))`,
+    ),
+    name: text("name").notNull(),
+    paid: boolean("paid").notNull().default(true),
+    color: text("color"),
+    requiresAttachment: boolean("requires_attachment").notNull().default(false),
+    allowHalfDay: boolean("allow_half_day").notNull().default(false),
+    allowNegativeBalance: boolean("allow_negative_balance")
+      .notNull()
+      .default(false),
+    unit: text("unit").notNull().default("day"),
+    active: boolean("active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // value ref → users; NULL = system/seed
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("leave_types_tenant_id_code_normalized_key").on(
+      t.tenantId,
+      t.codeNormalized,
+    ),
+    check("leave_types_unit_check", sql`${t.unit} IN ('day', 'hour')`),
+    check(
+      "leave_types_color_check",
+      sql`${t.color} IS NULL OR ${t.color} ~ '^#[0-9a-fA-F]{6}$'`,
+    ),
+  ],
+);
+
+/** leave.md §3 LeavePolicy — accrual + eligibility rules, effective-
+ *  dated per §3.1 (the compensation_records versioning precedent):
+ *  `[effective_from, effective_to)` windows for one type MUST NOT
+ *  overlap — app-enforced under a per-type advisory lock (§14: no
+ *  exclusion constraint this card); NULL `effective_to` = open-ended
+ *  = the current policy. Grant posture: SELECT, INSERT +
+ *  UPDATE(effective_to) — criteria/rate fields on a LIVE window are
+ *  immutable (a change is a new version); the narrow column grant is
+ *  the succession write's window-close seam (§14). `accrualRate`
+ *  stays NULL-able — a `none` policy legitimately has no per-tick
+ *  amount; the CHECK binds it for the accruing frequencies.
+ *  `carryoverCap` NULL = ZERO carryover (§3.4's explicit default,
+ *  not "unlimited"); NULL `carryoverExpiryMonths` = the carry doesn't
+ *  expire inside the period. `eligibility` is the §3.3 JSONB grammar —
+ *  absent/empty object = everyone eligible. A history entity: the
+ *  effective window IS its domain state — no `active`. */
+export const leavePolicies = business.table(
+  "leave_policies",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    leaveTypeId: uuid("leave_type_id").notNull(),
+    name: text("name").notNull(),
+    accrualRate: numeric("accrual_rate", { precision: 10, scale: 2 }),
+    accrualFrequency: text("accrual_frequency").notNull().default("none"),
+    prorationRule: text("proration_rule").notNull().default("none"),
+    carryoverCap: numeric("carryover_cap", { precision: 10, scale: 2 }),
+    carryoverExpiryMonths: integer("carryover_expiry_months"),
+    eligibility: jsonb("eligibility"),
+    effectiveFrom: date("effective_from", { mode: "string" }).notNull(),
+    effectiveTo: date("effective_to", { mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // value ref → users
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("leave_policies_tenant_type_idx").on(t.tenantId, t.leaveTypeId),
+    check(
+      "leave_policies_accrual_frequency_check",
+      sql`${t.accrualFrequency} IN ('none', 'monthly', 'yearly',
+                                  'perPeriod')`,
+    ),
+    check(
+      "leave_policies_proration_rule_check",
+      sql`${t.prorationRule} IN ('none', 'daily', 'completed-months')`,
+    ),
+    check(
+      "leave_policies_rate_check",
+      sql`(${t.accrualFrequency} = 'none') = (${t.accrualRate} IS NULL)`,
+    ),
+    check(
+      "leave_policies_carryover_expiry_check",
+      sql`${t.carryoverExpiryMonths} IS NULL OR ${t.carryoverExpiryMonths} > 0`,
+    ),
+    check(
+      "leave_policies_window_check",
+      sql`${t.effectiveTo} IS NULL OR ${t.effectiveTo} > ${t.effectiveFrom}`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.leaveTypeId],
+      foreignColumns: [leaveTypes.tenantId, leaveTypes.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** leave.md §7.1 WorkflowInstance — the minimal approval core: one
+ *  live approval process per subject (the partial unique `WHERE
+ *  status='pending'` — §7.1's one-live-process rule). `type` is an
+ *  OPEN registry vocabulary ('leave.request' now;
+ *  'attendance.correction'/'employee.profile-patch' land later — no
+ *  CHECK: a new type is a code change, not a contract migration).
+ *  `subjectType`/`subjectId` bind BY VALUE — polymorphic, no FK
+ *  (§14; the IdentityStub.userId precedent — `03` §12's exception
+ *  class is for independently-owned history only). Same row shape
+ *  later binds AttendanceCorrection/Termination/expenses.
+ *  `workflowDefinitionId` stays NULL in Phase 3 — the built-in
+ *  linear type; the Phase-5 `WorkflowDefinition` graph backfills it
+ *  as a data migration, not a shape change (§7.2). `requestedBy` is a
+ *  value ref → users (NULL = system). Status derives from the task
+ *  set (§7.1): pending while any task pending; a rejected task →
+ *  rejected; all approved → approved; cancel → cancelled. */
+export const workflowInstances = business.table(
+  "workflow_instances",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    type: text("type").notNull(),
+    workflowDefinitionId: uuid("workflow_definition_id"), // NULL: built-in linear (Phase-5 graph backfills)
+    subjectType: text("subject_type").notNull(),
+    subjectId: uuid("subject_id").notNull(), // polymorphic value ref — NO FK
+    requestedBy: uuid("requested_by"), // value ref → users; NULL = system
+    status: text("status").notNull().default("pending"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    createdBy: uuid("created_by"), // value ref → users
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("workflow_instances_tenant_subject_idx").on(
+      t.tenantId,
+      t.subjectType,
+      t.subjectId,
+    ),
+    uniqueIndex("workflow_instances_one_pending_per_subject_key")
+      .on(t.tenantId, t.subjectType, t.subjectId)
+      .where(sql`${t.status} = 'pending'`),
+    check(
+      "workflow_instances_status_check",
+      sql`${t.status} IN ('pending', 'approved', 'rejected', 'cancelled')`,
+    ),
+    check(
+      "workflow_instances_completed_check",
+      sql`(${t.status} = 'pending') = (${t.completedAt} IS NULL)`,
+    ),
+  ],
+);
+
+/** leave.md §7.1 WorkflowTask — the minted approval step. Phase 3
+ *  mints exactly one per instance (`sequence=1, kind='approval'` —
+ *  §7.2); the shape carries the ordering for the Phase-5 chains.
+ *  `kind` is an open vocabulary (Phase-5 adds update-field/create-
+ *  task/notification node kinds — no CHECK). `assigneeEmployeeId` is a
+ *  VALUE ref → employees, deliberately NOT an FK: §14's posture table
+ *  doesn't enumerate it, and a dangling assignee resolves to no live
+ *  employee — the §7.3 parked state that NULL already models. Erasure
+ *  releases it via `subjectRelease` (a manager's erasure parks their
+ *  pending work rather than deleting the requester's approval
+ *  history). `decidedBy` records the REAL deciding user (delegate
+ *  decisions keep the actual actor — §7.3). `comment` is REQUIRED on
+ *  reject (§7.3 — the CHECK binds the decided-state invariant).
+ *  `decision_idempotency_key` is the F-LEAVE-3 replay seam (the
+ *  employee_documents 0059 precedent — a replayed decision returns
+ *  the recorded outcome). */
+export const workflowTasks = business.table(
+  "workflow_tasks",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    workflowInstanceId: uuid("workflow_instance_id").notNull(),
+    sequence: integer("sequence").notNull(),
+    kind: text("kind").notNull(),
+    assigneeEmployeeId: uuid("assignee_employee_id"), // value ref → employees; NULL = parked (§7.3)
+    status: text("status").notNull().default("pending"),
+    decidedBy: uuid("decided_by"), // value ref → users — the real actor
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    comment: text("comment"),
+    decisionIdempotencyKey: text("decision_idempotency_key"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // value ref → users
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("workflow_tasks_tenant_instance_idx").on(
+      t.tenantId,
+      t.workflowInstanceId,
+    ),
+    index("workflow_tasks_tenant_assignee_idx").on(
+      t.tenantId,
+      t.assigneeEmployeeId,
+    ),
+    unique("workflow_tasks_tenant_instance_sequence_key").on(
+      t.tenantId,
+      t.workflowInstanceId,
+      t.sequence,
+    ),
+    uniqueIndex("workflow_tasks_tenant_decision_idempotency_key")
+      .on(t.tenantId, t.decisionIdempotencyKey)
+      .where(isNotNull(t.decisionIdempotencyKey)),
+    check(
+      "workflow_tasks_status_check",
+      sql`${t.status} IN ('pending', 'approved', 'rejected', 'skipped',
+                          'cancelled')`,
+    ),
+    check("workflow_tasks_sequence_check", sql`${t.sequence} > 0`),
+    check(
+      "workflow_tasks_decided_check",
+      sql`${t.status} NOT IN ('approved', 'rejected') OR ${t.decidedAt} IS NOT NULL`,
+    ),
+    check(
+      "workflow_tasks_reject_comment_check",
+      sql`${t.status} <> 'rejected' OR ${t.comment} IS NOT NULL`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.workflowInstanceId],
+      foreignColumns: [workflowInstances.tenantId, workflowInstances.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** leave.md §6.1 LeaveEntitlement — the posted grant ledger: accrual
+ *  slices, front-loads, carry-ins, manual admin grants. APPEND-ONLY
+ *  (`SELECT, INSERT` — §14; the comp/LifecycleEvent precedent): a
+ *  wrong posting is corrected by a LeaveAdjustment, never edited —
+ *  so no `updated_at` (the row never moves under a runtime grant;
+ *  the §10 visibility markers are owner-tier writes). `period` is the
+ *  leave-year's start business-date (§4.1 — `leave.yearStart` MM-DD,
+ *  default '01-01'). `sourcePolicyId` names the authoring policy
+ *  (NULL = manual post; RESTRICT — a policy is never hard-deleted
+ *  under posted rows). `carriedOver` marks the carry-in component of
+ *  `amount` (NULL = not carry — the §4.5 expiry sweep's Σ source). */
+export const leaveEntitlements = business.table(
+  "leave_entitlements",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    leaveTypeId: uuid("leave_type_id").notNull(),
+    period: date("period", { mode: "string" }).notNull(),
+    amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+    carriedOver: numeric("carried_over", { precision: 10, scale: 2 }),
+    sourcePolicyId: uuid("source_policy_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // posting actor — NULL for system sweeps
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("leave_entitlements_tenant_employee_idx").on(
+      t.tenantId,
+      t.employeeId,
+    ),
+    index("leave_entitlements_tenant_type_period_idx").on(
+      t.tenantId,
+      t.leaveTypeId,
+      t.period,
+    ),
+    check("leave_entitlements_amount_check", sql`${t.amount} > 0`),
+    check(
+      "leave_entitlements_carried_over_check",
+      sql`${t.carriedOver} IS NULL OR (${t.carriedOver} >= 0 AND
+           ${t.carriedOver} <= ${t.amount})`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.leaveTypeId],
+      foreignColumns: [leaveTypes.tenantId, leaveTypes.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.sourcePolicyId],
+      foreignColumns: [leavePolicies.tenantId, leavePolicies.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** leave.md §6.1/§6.2 LeaveBalance — the materialized read model: one
+ *  row per `(tenant_id, employeeId, leaveTypeId, period)` (the unique),
+ *  created lazily by the first touching write (entitlement,
+ *  adjustment, or request submit). Columns move ONLY through the
+ *  §6.3 write discipline — `SELECT … FOR UPDATE` inside the write tx,
+ *  every mutation re-asserting its column's Σ-source; the row is a
+ *  projection, never an input (`available` is derived per §6.2 —
+ *  never stored). */
+export const leaveBalances = business.table(
+  "leave_balances",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    leaveTypeId: uuid("leave_type_id").notNull(),
+    period: date("period", { mode: "string" }).notNull(),
+    entitled: numeric("entitled", { precision: 10, scale: 2 })
+      .notNull()
+      .default("0"),
+    taken: numeric("taken", { precision: 10, scale: 2 }).notNull().default("0"),
+    pending: numeric("pending", { precision: 10, scale: 2 })
+      .notNull()
+      .default("0"),
+    adjusted: numeric("adjusted", { precision: 10, scale: 2 })
+      .notNull()
+      .default("0"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // value ref → users
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("leave_balances_tenant_employee_type_period_key").on(
+      t.tenantId,
+      t.employeeId,
+      t.leaveTypeId,
+      t.period,
+    ),
+    check("leave_balances_entitled_check", sql`${t.entitled} >= 0`),
+    check("leave_balances_taken_check", sql`${t.taken} >= 0`),
+    check("leave_balances_pending_check", sql`${t.pending} >= 0`),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.leaveTypeId],
+      foreignColumns: [leaveTypes.tenantId, leaveTypes.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** leave.md §6.1/§8.1 LeaveRequest — the domain entity (`status` IS
+ *  the domain state — `active` deliberately absent per §14). `unit`
+ *  is the type's denormalized mirror (§2.2 — MUST equal the type's
+ *  unit at write). `amount` is the F-LEAVE-2 materialized charge:
+ *  computed while `draft`, frozen at `submitted` — the charge basis
+ *  never re-derives under a schedule/calendar edit (the frozen amount
+ *  IS what `pending`/`taken` move). Shape CHECKs encode §5.1: a day
+ *  request may halve the edge days and carries NULL `hours`; an hour
+ *  request is single-date with `hours` set and halves NULL.
+ *  `workflowInstanceId` binds the approval — NULL while `draft`,
+ *  composite RESTRICT (the `03` §12 exception class — same-schema,
+ *  independently-owned history). `attachmentFileObjectId` RESTRICT
+ *  (the existence-check precedent — §11). `decidedBy`/`decidedAt`
+ *  are the decision stamp (value ref → users). `idempotency_key` is
+ *  the F-LEAVE-3 replay seam — partial unique, same-key replay
+ *  returns the first mint (the employee_documents 0059 precedent). */
+export const leaveRequests = business.table(
+  "leave_requests",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    leaveTypeId: uuid("leave_type_id").notNull(),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }).notNull(),
+    startHalf: boolean("start_half"),
+    endHalf: boolean("end_half"),
+    unit: text("unit").notNull().default("day"),
+    hours: numeric("hours", { precision: 10, scale: 2 }),
+    amount: numeric("amount", { precision: 10, scale: 2 }),
+    reason: text("reason"), // required non-empty AT SUBMIT — app gate; NULL legal on drafts
+    attachmentFileObjectId: uuid("attachment_file_object_id"),
+    status: text("status").notNull().default("draft"),
+    workflowInstanceId: uuid("workflow_instance_id"),
+    decidedBy: uuid("decided_by"), // value ref → users
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    idempotencyKey: text("idempotency_key"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // the filing user (self or leave:write clerk) — §8.1
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("leave_requests_tenant_employee_idx").on(t.tenantId, t.employeeId),
+    index("leave_requests_tenant_type_idx").on(t.tenantId, t.leaveTypeId),
+    index("leave_requests_tenant_workflow_instance_idx").on(
+      t.tenantId,
+      t.workflowInstanceId,
+    ),
+    uniqueIndex("leave_requests_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
+    check(
+      "leave_requests_status_check",
+      sql`${t.status} IN ('draft', 'submitted', 'approved', 'rejected',
+                          'cancelled')`,
+    ),
+    check("leave_requests_unit_check", sql`${t.unit} IN ('day', 'hour')`),
+    check("leave_requests_window_check", sql`${t.endDate} >= ${t.startDate}`),
+    check(
+      "leave_requests_shape_check",
+      sql`(${t.unit} = 'day' AND ${t.hours} IS NULL)
+          OR (${t.unit} = 'hour' AND ${t.hours} IS NOT NULL
+              AND ${t.hours} > 0 AND ${t.startDate} = ${t.endDate}
+              AND ${t.startHalf} IS NULL AND ${t.endHalf} IS NULL)`,
+    ),
+    check(
+      "leave_requests_amount_check",
+      sql`${t.amount} IS NULL OR ${t.amount} >= 0`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.leaveTypeId],
+      foreignColumns: [leaveTypes.tenantId, leaveTypes.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.attachmentFileObjectId],
+      foreignColumns: [fileObjects.tenantId, fileObjects.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.workflowInstanceId],
+      foreignColumns: [workflowInstances.tenantId, workflowInstances.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** leave.md §6.1 LeaveAdjustment — the correction ledger: manual
+ *  adjustments + the carryover-expiry sweep's `−expired` rows.
+ *  APPEND-ONLY (`SELECT, INSERT` — §14). `amount` is signed non-zero
+ *  (the CHECK); `reason` is required free text (vocabulary convention
+ *  `manual | correction | carryover-expiry` — recorded, not a DB
+ *  enum); `actorId` = the posting user, NULL for system sweeps. */
+export const leaveAdjustments = business.table(
+  "leave_adjustments",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    employeeId: uuid("employee_id").notNull(),
+    leaveTypeId: uuid("leave_type_id").notNull(),
+    period: date("period", { mode: "string" }).notNull(),
+    amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
+    reason: text("reason").notNull(),
+    actorId: uuid("actor_id"), // value ref → users; NULL = system sweep
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // §10 visibility layer
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("leave_adjustments_tenant_employee_idx").on(t.tenantId, t.employeeId),
+    index("leave_adjustments_tenant_type_period_idx").on(
+      t.tenantId,
+      t.leaveTypeId,
+      t.period,
+    ),
+    check("leave_adjustments_amount_check", sql`${t.amount} <> 0`),
+    check("leave_adjustments_reason_check", sql`btrim(${t.reason}) <> ''`),
+    foreignKey({
+      columns: [t.tenantId, t.employeeId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.leaveTypeId],
+      foreignColumns: [leaveTypes.tenantId, leaveTypes.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+// ── Notifications (`03` §8 — leave.md §12.2's in-app channel) ───────
+
+/** `03` §8 Notification — one row per recipient per event; `type` is
+ *  the outbox event type (open vocabulary — `leave.requested`,
+ *  `document.expiring`, … — no CHECK), `channel` the canon trio
+ *  (`inapp` lands Phase 3; `email`/`push` ride `06` §5's provider seam
+ *  when they land — the column already models them). `payload`
+ *  carries the render inputs (event refs by value). `readAt` is the
+ *  read-state; `deliveryStatus` the provider-class state — NULL legal
+ *  (in-app rows have no delivery pipeline). `userId` CASCADE — a
+ *  notification is valueless without its recipient (the sessions
+ *  precedent). */
+export const notifications = business.table(
+  "notifications",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    userId: uuid("user_id").notNull(),
+    type: text("type").notNull(),
+    channel: text("channel").notNull(),
+    payload: jsonb("payload").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    deliveryStatus: text("delivery_status"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // value ref → users
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("notifications_tenant_user_idx").on(t.tenantId, t.userId),
+    index("notifications_tenant_user_unread_idx")
+      .on(t.tenantId, t.userId)
+      .where(isNull(t.readAt)),
+    check(
+      "notifications_channel_check",
+      sql`${t.channel} IN ('inapp', 'email', 'push')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** `03` §8 NotificationPreference — the per-user category×channel
+ *  suppression matrix. `category` is an open vocabulary
+ *  (`approval | leave | security | announcement | documents | …` —
+ *  §12.2's list is deliberately extensible; `security` stays
+ *  unsuppressible, app-enforced). The (user, category, channel)
+ *  unique keeps the matrix a single row per cell. */
+export const notificationPreferences = business.table(
+  "notification_preferences",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    userId: uuid("user_id").notNull(),
+    category: text("category").notNull(),
+    channel: text("channel").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // value ref → users
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    index("notification_preferences_tenant_user_idx").on(t.tenantId, t.userId),
+    unique("notification_preferences_tenant_user_category_channel_key").on(
+      t.tenantId,
+      t.userId,
+      t.category,
+      t.channel,
+    ),
+    check(
+      "notification_preferences_channel_check",
+      sql`${t.channel} IN ('inapp', 'email', 'push')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** `03` §8 NotificationTemplate — tenant-editable notification copy
+ *  per channel + locale (`locale` mandatory — `02` §8's i18n
+ *  foundation). `key` = the outbox event type name (§12.2 —
+ *  `leave.approved`, `invite.sent`, …); `subject` is email-channel
+ *  only. UNIQUE `(tenant_id, key, channel, locale)` (canon). Runtime
+ *  table, not studio config — templates are tenant-edited data with
+ *  per-channel rendering. No `active` column: §14's posture reserves
+ *  the flag for `leave_types` (the module's sole reference entity) —
+ *  the `03` §8 canon `active` is superseded by that ruling, the
+ *  disable path is §10's archive (`deleted_at`). */
+export const notificationTemplates = business.table(
+  "notification_templates",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    key: text("key").notNull(),
+    channel: text("channel").notNull(),
+    locale: text("locale").notNull(),
+    subject: text("subject"),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"), // value ref → users
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("notification_templates_tenant_key_channel_locale_key").on(
+      t.tenantId,
+      t.key,
+      t.channel,
+      t.locale,
+    ),
+    check(
+      "notification_templates_channel_check",
+      sql`${t.channel} IN ('inapp', 'email', 'push')`,
+    ),
+  ],
+);

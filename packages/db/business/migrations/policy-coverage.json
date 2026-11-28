@@ -32,6 +32,39 @@
       "privileges": ["SELECT", "INSERT"],
       "columns": { "effective_to": ["UPDATE"] },
       "reason": "append-only compensation log (P2-T10, employee-core §2.3 — the AuditLog stance): a correction is a new row naming the superseded one (supersedes_id), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: 0056's recorded seam — app_runtime holds column-level UPDATE (effective_to) so a succession write closes the open-ended predecessor's window in the same tx"
+    },
+    "business.leave_entitlements": {
+      "privileges": ["SELECT", "INSERT"],
+      "reason": "append-only grant ledger (P3-T1, leave.md §6.1/§14 — the compensation_records stance): accrual slices, front-loads, carry-ins and manual grants post once; a wrong posting is corrected by a leave_adjustments row, never an edit — UPDATE/DELETE are the history-rewrite vectors"
+    },
+    "business.leave_adjustments": {
+      "privileges": ["SELECT", "INSERT"],
+      "reason": "append-only correction ledger (P3-T1, leave.md §6.1/§14): manual adjustments + carryover-expiry rows post once — UPDATE/DELETE are the history-rewrite vectors"
+    },
+    "business.leave_policies": {
+      "privileges": ["SELECT", "INSERT"],
+      "columns": { "effective_to": ["UPDATE"] },
+      "reason": "effective-dated policy versioning (P3-T1, leave.md §3.1/§14 — the compensation_records stance): criteria/rate fields on a live window are immutable — a change is a new version; the narrow UPDATE(effective_to) column grant is the succession write's window-close seam (0062)"
+    },
+    "business.leave_requests": {
+      "privileges": ["SELECT", "INSERT", "UPDATE"],
+      "reason": "status/visibility transitions only (P3-T1, leave.md §8.1/§14): draft→submitted→approved|rejected|cancelled + §10 lifecycle moves are UPDATEs; DELETE is never a runtime path — cancelled is the terminal vocabulary"
+    },
+    "business.leave_balances": {
+      "privileges": ["SELECT", "INSERT", "UPDATE"],
+      "reason": "materialized-column movement only (P3-T1, leave.md §6.2/§14): UPDATEs happen inside the §6.3 write tx (SELECT … FOR UPDATE, Σ-source re-asserted); INSERT opens the lazy row; DELETE never — the row is the running projection"
+    },
+    "business.workflow_instances": {
+      "privileges": ["SELECT", "INSERT", "UPDATE"],
+      "reason": "status-derivation transitions only (P3-T1, leave.md §7.1/§14): pending→approved|rejected|cancelled + completed_at are UPDATEs; DELETE never — instances die with their subject or tenant, owner-tier"
+    },
+    "business.workflow_tasks": {
+      "privileges": ["SELECT", "INSERT", "UPDATE"],
+      "reason": "decision/status transitions only (P3-T1, leave.md §7.1/§14): pending→approved|rejected|skipped|cancelled + decided_*/comment are UPDATEs; DELETE never — tasks die with their instance (CASCADE, owner-tier)"
+    },
+    "business.notifications": {
+      "privileges": ["SELECT", "INSERT", "UPDATE"],
+      "reason": "read-state transitions only (P3-T1, leave.md §12.2/§14): INSERT derives the notification, UPDATE marks read_at/delivery_status; DELETE never — notification history is the recipient's record"
     }
   }
 }

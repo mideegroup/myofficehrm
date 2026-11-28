@@ -21,6 +21,8 @@ import {
   exportTenantRows,
   findTenantForErasure,
   resolveEraseSubject,
+  SUBJECT_TYPE_LEAVE_REQUEST,
+  WORKFLOW_TYPE_LEAVE_REQUEST,
   type ErasureSubject,
   type ErasureTenant,
 } from "@myofficehrm/db-business";
@@ -86,7 +88,8 @@ interface Seed {
   employeeId1: string;
   employeeId2: string;
   departmentId: string;
-  fileIds: { doc: string; qual: string; imp: string };
+  fileIds: { doc: string; qual: string; imp: string; leave: string };
+  workflowInstanceIds: { bound: string; sibling: string };
   dekCipher: string;
 }
 
@@ -185,6 +188,13 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
   const fDoc = randomUUID();
   const fQual = randomUUID();
   const fImp = randomUUID();
+  const lt1 = randomUUID();
+  const lp1 = randomUUID();
+  const lr1 = randomUUID();
+  const lr2 = randomUUID();
+  const wi1 = randomUUID();
+  const wi2 = randomUUID();
+  const fLeave = randomUUID();
 
   await client.query("BEGIN");
   try {
@@ -506,6 +516,104 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
        VALUES ($1, 12, true, true, true, false, 90, 5, 5, 15)`,
       [tenantId],
     );
+    // ── Leave module (P3-T1) — the new subject-binding shapes:
+    //    the request's attachment ref RESTRICTs its FileObject
+    //    (collected pre-delete); the instance binds its subject
+    //    request BY VALUE (the leave_request_subject via joins
+    //    through the request rows); a task on the SUBJECT's own
+    //    instance dies via the instance CASCADE; a task assigned TO
+    //    the subject on the SIBLING's instance survives parked
+    //    (subjectRelease NULLs assignee_employee_id, §7.3).
+    await q(
+      `INSERT INTO business.leave_types (tenant_id, id, code, name)
+       VALUES ($1, $2, 'ANNUAL', 'Annual Leave')`,
+      [tenantId, lt1],
+    );
+    await q(
+      `INSERT INTO business.leave_policies
+         (tenant_id, id, leave_type_id, name, accrual_frequency,
+          accrual_rate, effective_from)
+       VALUES ($1, $2, $3, 'Standard', 'yearly', 20, '2026-01-01')`,
+      [tenantId, lp1, lt1],
+    );
+    await q(
+      `INSERT INTO business.leave_entitlements
+         (tenant_id, employee_id, leave_type_id, period, amount, source_policy_id)
+       VALUES ($1, $2, $3, '2026-01-01', 20, $4),
+              ($1, $5, $3, '2026-01-01', 20, $4)`,
+      [tenantId, e1, lt1, lp1, e2],
+    );
+    await q(
+      `INSERT INTO business.leave_balances
+         (tenant_id, employee_id, leave_type_id, period, entitled)
+       VALUES ($1, $2, $3, '2026-01-01', 20),
+              ($1, $4, $3, '2026-01-01', 20)`,
+      [tenantId, e1, lt1, e2],
+    );
+    await q(
+      `INSERT INTO business.file_objects
+         (tenant_id, id, bucket, storage_key, original_name, size_bytes, status)
+       VALUES ($1, $2, 'employee-documents', $3, 'leave.pdf', 4, 'clean')`,
+      [tenantId, fLeave, fLeave],
+    );
+    await storage.put({
+      bucket: "employee-documents",
+      key: fLeave,
+      stream: Readable.from(Buffer.from("spec")),
+    });
+    // The fixture mints through the shared vocabulary constants —
+    // producer and erasure-collector must agree on the SAME literals.
+    await q(
+      `INSERT INTO business.workflow_instances
+         (tenant_id, id, type, subject_type, subject_id, requested_by, status)
+       VALUES ($1, $2, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${SUBJECT_TYPE_LEAVE_REQUEST}', $3, $4, 'pending'),
+              ($1, $5, '${WORKFLOW_TYPE_LEAVE_REQUEST}', '${SUBJECT_TYPE_LEAVE_REQUEST}', $6, $7, 'pending')`,
+      [tenantId, wi1, lr1, u1, wi2, lr2, u2],
+    );
+    await q(
+      `INSERT INTO business.leave_requests
+         (tenant_id, id, employee_id, leave_type_id, start_date, end_date,
+          status, workflow_instance_id, attachment_file_object_id)
+       VALUES ($1, $2, $3, $4, '2026-06-01', '2026-06-03',
+               'submitted', $5, $6),
+              ($1, $7, $8, $4, '2026-07-01', '2026-07-02',
+               'submitted', $9, NULL)`,
+      [tenantId, lr1, e1, lt1, wi1, fLeave, lr2, e2, wi2],
+    );
+    await q(
+      `INSERT INTO business.workflow_tasks
+         (tenant_id, workflow_instance_id, sequence, kind, assignee_employee_id)
+       VALUES ($1, $2, 1, 'approval', $3),
+              ($1, $4, 1, 'approval', $5)`,
+      // wi1's task (assigned to e2) dies via the instance cascade;
+      // wi2's task (assigned to e1) survives parked — NULL assignee.
+      [tenantId, wi1, e2, wi2, e1],
+    );
+    await q(
+      `INSERT INTO business.leave_adjustments
+         (tenant_id, employee_id, leave_type_id, period, amount, reason)
+       VALUES ($1, $2, $3, '2026-01-01', -2, 'spec correction')`,
+      [tenantId, e1, lt1],
+    );
+    await q(
+      `INSERT INTO business.notifications
+         (tenant_id, user_id, type, channel, payload)
+       VALUES ($1, $2, 'leave.requested', 'inapp', '{}'::jsonb),
+              ($1, $3, 'leave.requested', 'inapp', '{}'::jsonb)`,
+      [tenantId, u1, u2],
+    );
+    await q(
+      `INSERT INTO business.notification_preferences
+         (tenant_id, user_id, category, channel, enabled)
+       VALUES ($1, $2, 'leave', 'inapp', true)`,
+      [tenantId, u1],
+    );
+    await q(
+      `INSERT INTO business.notification_templates
+         (tenant_id, key, channel, locale, body)
+       VALUES ($1, 'leave.requested', 'inapp', 'en', 'spec body')`,
+      [tenantId],
+    );
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK");
@@ -541,7 +649,8 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     employeeId1: e1,
     employeeId2: e2,
     departmentId: d1,
-    fileIds: { doc: fDoc, qual: fQual, imp: fImp },
+    fileIds: { doc: fDoc, qual: fQual, imp: fImp, leave: fLeave },
+    workflowInstanceIds: { bound: wi1, sibling: wi2 },
     dekCipher: cipher,
   };
 }
@@ -557,6 +666,12 @@ const EMPLOYEE_KEYED = [
   "employee_qualifications",
   "employee_skills",
   "lifecycle_events",
+  // P3-T1 — the leave module's employee_id-keyed set (the append-only
+  // grants hold for app_runtime, never for the owner-tier walk).
+  "leave_adjustments",
+  "leave_balances",
+  "leave_entitlements",
+  "leave_requests",
 ] as const;
 
 describe("cond-12 erasure arc (P2-T14)", () => {
@@ -608,7 +723,26 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       );
       expect(rows.business["business.users"]?.[0]?.["id"]).toBe(seed.userId1);
       expect(rows.business["business.tax_identifiers"]).toHaveLength(1);
-      expect(rows.business["business.file_objects"]).toHaveLength(2);
+      expect(rows.business["business.file_objects"]).toHaveLength(3);
+      // P3-T1 — the bound workflow instance exports through
+      // leave_request_subject (the subjectId value-ref join), and the
+      // request that carried the attachment ref lands too.
+      expect(rows.business["business.workflow_instances"]).toHaveLength(1);
+      expect(rows.business["business.workflow_instances"]?.[0]?.["id"]).toBe(
+        seed.workflowInstanceIds.bound,
+      );
+      // Its task rides the bundle — the decision record OF the
+      // subject's request (assignee is the sibling; the sibling's
+      // instance's task — assigned TO the subject — stays out: the
+      // requester's data).
+      expect(rows.business["business.workflow_tasks"]).toHaveLength(1);
+      expect(
+        rows.business["business.workflow_tasks"]?.[0]?.["workflow_instance_id"],
+      ).toBe(seed.workflowInstanceIds.bound);
+      expect(
+        rows.business["business.workflow_tasks"]?.[0]?.["assignee_employee_id"],
+      ).toBe(seed.employeeId2);
+      expect(rows.business["business.leave_requests"]).toHaveLength(1);
       // Sealed at the engine boundary — the api layer decrypts.
       const tax = rows.business["business.tax_identifiers"]?.[0]?.["value"];
       expect(String(tax)).toMatch(/^dek1\./);
@@ -708,13 +842,67 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           [t, seed.employeeId1],
         ),
       ).toBe(0);
+      // ── The leave/workflow binding (P3-T1) ──────────────────────
+      // The subject's bound instance died through its request (the
+      // leave_request_subject via — tasks cascaded with it); the
+      // sibling's instance survives — and the task the SUBJECT was
+      // assigned on it parked (subjectRelease NULL'd the assignee).
+      expect(
+        await count(
+          t,
+          "business.workflow_instances",
+          "tenant_id=$1 AND id=$2",
+          [t, seed.workflowInstanceIds.bound],
+        ),
+      ).toBe(0);
+      expect(
+        await count(
+          t,
+          "business.workflow_instances",
+          "tenant_id=$1 AND id=$2",
+          [t, seed.workflowInstanceIds.sibling],
+        ),
+      ).toBe(1);
+      expect(
+        await count(
+          t,
+          "business.workflow_tasks",
+          "tenant_id=$1 AND workflow_instance_id=$2",
+          [t, seed.workflowInstanceIds.bound],
+        ),
+      ).toBe(0);
+      const parked = await sel<{ assignee_employee_id: string | null }>(
+        t,
+        `SELECT assignee_employee_id FROM business.workflow_tasks
+          WHERE tenant_id=$1 AND workflow_instance_id=$2`,
+        [t, seed.workflowInstanceIds.sibling],
+      );
+      expect(parked).toHaveLength(1);
+      expect(parked[0]?.assignee_employee_id).toBeNull();
+      // The linked user's notification rows die; the sibling's survive.
+      expect(
+        await count(
+          t,
+          "business.notifications",
+          "tenant_id=$1 AND user_id=$2",
+          [t, seed.userId1],
+        ),
+      ).toBe(0);
+      expect(
+        await count(
+          t,
+          "business.notification_preferences",
+          "tenant_id=$1 AND user_id=$2",
+          [t, seed.userId1],
+        ),
+      ).toBe(0);
       // The subject's file rows die; the import-owned file survives.
       expect(
         await count(
           t,
           "business.file_objects",
           "tenant_id=$1 AND id = ANY($2)",
-          [t, [seed.fileIds.doc, seed.fileIds.qual]],
+          [t, [seed.fileIds.doc, seed.fileIds.qual, seed.fileIds.leave]],
         ),
       ).toBe(0);
       expect(
@@ -751,6 +939,9 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         "tax_identifiers",
         "addresses",
         "employments",
+        "leave_entitlements",
+        "leave_balances",
+        "leave_requests",
       ] as const) {
         expect(
           await count(
@@ -802,7 +993,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       )[0]?.account_number;
       expect(stillSealed).toBe("plain-999");
       expect(result.fileRefs.map((f) => f.id).sort()).toEqual(
-        [seed.fileIds.doc, seed.fileIds.qual].sort(),
+        [seed.fileIds.doc, seed.fileIds.qual, seed.fileIds.leave].sort(),
       );
       // The operator-side audit seam erase.ts uses — the destructive
       // verb lands on the GLOBAL platform chain (14 §6).
