@@ -82,23 +82,30 @@ interface RunResult {
   stderr: string;
 }
 
-/** Spawn the script exactly as an operator would — node + tsx cli. */
+/** Spawn the script exactly as an operator would — node + tsx cli.
+ *  JOBS_RUNNER_ENABLED is DELETED from the child env on purpose: the
+ *  operator-unset path is what the scripts' own `??= "false"` exists for,
+ *  so injecting the var here would mask the code under test. (A caller
+ *  may still set it explicitly via `env`.) A booted runner is invisible
+ *  inside a child run anyway — the first tick is JOBS_POLL_INTERVAL_MS
+ *  (15s default) out and the interval is unref'd — so the coverage here
+ *  is that the unset path stays exercised, not tick observation. */
 async function runScript(
   file: string,
   args: string[],
   env: Record<string, string> = {},
 ): Promise<RunResult> {
   try {
+    const childEnv = { ...process.env, ...env };
+    if (!("JOBS_RUNNER_ENABLED" in env)) {
+      delete childEnv.JOBS_RUNNER_ENABLED;
+    }
     const { stdout, stderr } = await execFileP(
       process.execPath,
       [TSX_CLI, file, ...args],
       {
         cwd: apiSrc,
-        env: {
-          ...process.env,
-          JOBS_RUNNER_ENABLED: "false",
-          ...env,
-        },
+        env: childEnv,
         timeout: TEST_TIMEOUT,
         maxBuffer: 4 * 1024 * 1024,
       },
