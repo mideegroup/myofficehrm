@@ -3,7 +3,7 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 
 import type { INestApplicationContext } from "@nestjs/common";
-import { Module } from "@nestjs/common";
+import { Global, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -17,6 +17,12 @@ import {
 } from "@myofficehrm/db-business";
 
 import { AuthRepository } from "../auth/auth.repository.js";
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "../crypto/env-kms.provider.js";
+import { TenantDekService } from "../crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "../crypto/tenant-key-store.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
 import { AuditWriter, type AuditEntryInput } from "./audit-writer.js";
@@ -64,7 +70,26 @@ let repo: AuthRepository;
 
 async function boot(): Promise<INestApplicationContext> {
   const [{ SharedModule }] = await Promise.all([import("../shared.module.js")]);
-  @Module({ imports: [SharedModule] })
+  // Global like the prod CryptoModule — the suite can't reach
+  // catalog/'s CryptoModule (the element matrix); the in-memory key
+  // store over the real env KEK satisfies SharedModule's DEK
+  // consumers (the scope-groups shim, same shape).
+  @Global()
+  @Module({
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: (): TenantDekService =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({ imports: [SharedModule, SpecCryptoModule] })
   class TestAuditModule {}
   const ctx = await NestFactory.createApplicationContext(TestAuditModule, {
     logger: false,
@@ -104,6 +129,7 @@ function pgCode(error: unknown): string | undefined {
 
 beforeAll(async () => {
   if (!DB) return;
+  process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await boot();
   context = app.get(TenantContext);
   executor = app.get(TENANT_EXECUTOR);

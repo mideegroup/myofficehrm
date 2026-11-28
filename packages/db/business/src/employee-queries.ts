@@ -19,6 +19,7 @@ import type { BusinessTx } from "./executor.js";
 import type { OrgView } from "./org-queries.js";
 import {
   addresses,
+  bankAccounts,
   delegations,
   departments,
   emergencyContacts,
@@ -34,6 +35,7 @@ import {
   lifecycleEvents,
   outboxEvents,
   scheduledJobs,
+  taxIdentifiers,
   terminations,
   userRoles,
   userTokens,
@@ -1004,9 +1006,10 @@ export function countEmployeesByHolidayCalendar(
 // ── Fixture seam (integration specs only) ───────────────────────────
 
 /** Deletes what app_runtime lawfully CAN of the CURRENT TENANT's
- *  people rows — spec teardown only (mirrors `purgeOrgData`). Two
- *  tables stay by design: `lifecycle_events` is append-only by grant
- *  (§3.1 — REVOKE DELETE holds even for fixtures, same posture as
+ *  people rows — spec teardown only (mirrors `purgeOrgData`). Three
+ *  tables stay by design: `lifecycle_events` and
+ *  `compensation_records` are append-only by grant (§3.1/§2.3 —
+ *  REVOKE DELETE holds even for fixtures, same posture as
  *  `audit_logs`), and `employees` is anchored by the events' RESTRICT
  *  FK. The surviving employees RELEASE their org references so
  *  `purgeOrgData` can still retire the org set — a leaked employee
@@ -1020,6 +1023,14 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.delete(scheduledJobs);
   await tx.delete(importJobs);
   await tx.delete(terminations);
+  // P2-T10 — the sensitive trio is CASCADE-parented (valueless-child).
+  // compensation_records is NOT deleted here: its app_runtime grant is
+  // SELECT,INSERT + UPDATE(effective_to) — append-only like
+  // lifecycle_events, so the REVOKE holds even for fixtures and its
+  // rows stay with the (surviving) employees row. bank/tax ARE
+  // mutable rows — the deletes are lawful.
+  await tx.delete(bankAccounts);
+  await tx.delete(taxIdentifiers);
   await tx.delete(addresses);
   // P2-T8 — the §6 row set is CASCADE-parented (valueless without the
   // employee); the qualification's FileObject RESTRICTs, so the qual

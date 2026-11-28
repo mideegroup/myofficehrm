@@ -1,10 +1,15 @@
+import { randomUUID } from "node:crypto";
+
 import { Inject, Injectable } from "@nestjs/common";
 
 import type { AuditEntryInput } from "../../shared/audit/audit-writer.js";
 import { AuditWriter } from "../../shared/audit/audit-writer.js";
 import { AuthRepository } from "../../shared/auth/auth.repository.js";
 import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
-import { permissionDenied } from "../../shared/auth/errors.js";
+import {
+  permissionDenied,
+  validationFailed,
+} from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 import {
@@ -46,6 +51,7 @@ import {
   SEED_SYSADMIN_ROLE_KEY,
 } from "../../shared/org/org.repository.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
+import { SensitiveService } from "./sensitive.service.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type {
   AddressBodyInput,
@@ -216,13 +222,50 @@ function toEmploymentDto(row: EmploymentRow): EmploymentDto {
   };
 }
 
-function toEventDto(row: LifecycleEventRow): LifecycleEventDto {
+/**
+ * §3.2's promotion payload carries `changes.compensation` (the pending
+ * apply's durable input) + `compensationRecordId` — compensation-group
+ * data inside an event any row-readable principal can fetch. The
+ * projection strips both unless the caller holds `compensation:read`
+ * covering the row (§8.3 — a manager must not learn a report's raise
+ * from the event log). The stored row is untouched; this is a DTO
+ * projection only.
+ */
+function toEventDto(
+  row: LifecycleEventRow,
+  revealCompensation = false,
+): LifecycleEventDto {
+  let payload = row.payload;
+  if (
+    !revealCompensation &&
+    payload !== null &&
+    typeof payload === "object" &&
+    !Array.isArray(payload)
+  ) {
+    const p = payload as Record<string, unknown>;
+    const changes = p["changes"] as Record<string, unknown> | undefined;
+    if (
+      p["compensationRecordId"] !== undefined ||
+      changes?.["compensation"] !== undefined
+    ) {
+      const prunedChanges = { ...(changes ?? {}) };
+      delete prunedChanges["compensation"];
+      const pruned: Record<string, unknown> = { ...p };
+      delete pruned["compensationRecordId"];
+      if (Object.keys(prunedChanges).length === 0) {
+        delete pruned["changes"];
+      } else {
+        pruned["changes"] = prunedChanges;
+      }
+      payload = pruned;
+    }
+  }
   return {
     id: row.id,
     employeeId: row.employeeId,
     type: row.type,
     effectiveDate: row.effectiveDate,
-    payload: row.payload,
+    payload,
     reason: row.reason,
     actorId: row.actorId,
     appliedAt: iso(row.appliedAt),
@@ -355,6 +398,7 @@ export class EmployeeService {
     @Inject(TenantContext) private readonly context: TenantContext,
     @Inject(AuthRepository) private readonly authRepo: AuthRepository,
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
+    @Inject(SensitiveService) private readonly sensitive: SensitiveService,
   ) {}
 
   private tenantId(): string {
@@ -645,7 +689,12 @@ export class EmployeeService {
     return result;
   }
 
-  async listLifecycleEvents(employeeId: string, actor: AuthPrincipal) {
+  async listLifecycleEvents(
+    employeeId: string,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ) {
+    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, employeeId);
       if (employee === undefined) throw employeeNotFound("Employee");
@@ -655,7 +704,54 @@ export class EmployeeService {
         tx,
         employeeId,
       );
-      return { items: rows.map(toEventDto) };
+      const revealCompensation = scopeGroupRead(
+        scope,
+        "compensation",
+        employeeId,
+      );
+      // `07` §4 — projecting a promotion's comp block discloses
+      // restricted-group data through the events surface; the read
+      // audits exactly like the dedicated comp list does (non-owner
+      // only, the `employee.notes.read` precedent — an owner reading
+      // their own record is routine).
+      if (revealCompensation && employeeId !== scope.ownEmployeeId) {
+        const compEventIds = rows
+          .filter((r) => {
+            const payload = (r.payload ?? {}) as Record<string, unknown>;
+            const changes = (payload["changes"] ?? {}) as Record<
+              string,
+              unknown
+            >;
+            return (
+              payload["compensationRecordId"] !== undefined ||
+              changes["compensation"] !== undefined
+            );
+          })
+          .map((r) => r.id);
+        if (compEventIds.length > 0) {
+          await this.audit.append(
+            tx,
+            tenantId,
+            this.auditEntry(
+              "employee.compensation.read",
+              "lifecycleEvent",
+              employeeId,
+              actor,
+              meta,
+              {
+                newValues: {
+                  employeeId,
+                  ids: compEventIds,
+                  count: compEventIds.length,
+                },
+              },
+            ),
+          );
+        }
+      }
+      return {
+        items: rows.map((r) => toEventDto(r, revealCompensation)),
+      };
     });
   }
 
@@ -1471,6 +1567,14 @@ export class EmployeeService {
       if (!scopeCovers(scope, employeeId, "employee:write")) {
         throw employeeNotFound("Employee");
       }
+      // §3.2/§8.3 — touching a compensation write needs the group's
+      // write key covering the row ON TOP of employee:write: either the
+      // event carries one, OR it supersedes a PENDING event that does
+      // (a comp-free "correction" would otherwise silently cancel a
+      // scheduled raise — the pending row drops out of the due set).
+      // The pending-apply path replays under the job actor, whose
+      // gates ran here.
+      let supersedesCompWrite = false;
       if (input.correctsEventId !== undefined) {
         // The corrected event must belong to THIS employee — a scoped
         // editor could otherwise suppress a pending event outside
@@ -1480,11 +1584,31 @@ export class EmployeeService {
           tx,
           employeeId,
         );
-        if (!events.some((e) => e.id === input.correctsEventId)) {
+        const corrected = events.find((e) => e.id === input.correctsEventId);
+        if (corrected === undefined) {
           throw employeeInvalidEvent(
             "correctsEventId must reference a lifecycle event on the same employee",
           );
         }
+        const correctedPayload = (corrected.payload ?? {}) as Record<
+          string,
+          unknown
+        >;
+        const correctedChanges = (correctedPayload["changes"] ?? {}) as Record<
+          string,
+          unknown
+        >;
+        supersedesCompWrite =
+          corrected.appliedAt === null &&
+          (correctedPayload["compensationRecordId"] !== undefined ||
+            correctedChanges["compensation"] !== undefined);
+      }
+      if (
+        ((input.type === "promotion" && input.compensation !== undefined) ||
+          supersedesCompWrite) &&
+        !scopeGroupWrite(scope, "compensation", employeeId)
+      ) {
+        throw permissionDenied(["compensation:write"]);
       }
       if (employee.purgedAt !== null) {
         throw employeeInvalidTransition(
@@ -1566,7 +1690,12 @@ export class EmployeeService {
           },
         ),
       );
-      return { item: toEventDto(event) };
+      return {
+        item: toEventDto(
+          event,
+          scopeGroupRead(scope, "compensation", employeeId),
+        ),
+      };
     });
     await this.outbox.drainPending(tenantId).catch(() => {});
     return result;
@@ -1693,8 +1822,29 @@ export class EmployeeService {
         if (input.gradeId !== undefined) fields.gradeId = input.gradeId;
         if (input.jobTitle !== undefined) fields.jobTitle = input.jobTitle;
         if (input.managerId !== undefined) fields.managerId = input.managerId;
-        if (Object.keys(fields).length === 0) {
+        const comp = input.compensation;
+        if (Object.keys(fields).length === 0 && comp === undefined) {
           throw employeeInvalidEvent("promotion changes nothing");
+        }
+        // §2.3 — the window order is a RECORD-time invariant, not an
+        // apply-time one: minting `effectiveTo <= effectiveDate` into
+        // the payload would wedge a pending event (the apply guard can
+        // never pass — the stored dates are fixed). Reject up front;
+        // `applyCompensationWrite` keeps its own guard for the direct
+        // POST path.
+        if (
+          comp !== undefined &&
+          comp.effectiveTo !== undefined &&
+          comp.effectiveTo !== null &&
+          comp.effectiveTo <= input.effectiveDate
+        ) {
+          throw validationFailed([
+            {
+              path: "compensation.effectiveTo",
+              message:
+                "effectiveTo must be after the promotion's effectiveDate",
+            },
+          ]);
         }
         await this.assertOrgRefs(tx, {
           positionId: fields.positionId,
@@ -1708,18 +1858,45 @@ export class EmployeeService {
             input.effectiveDate,
           );
         }
-        const changes = Object.fromEntries(
-          Object.entries(fields).map(([k, to]) => [
-            k,
-            {
-              from: (employment as unknown as Record<string, unknown>)[k],
-              to,
+        const changes: Record<string, { from?: unknown; to: unknown }> =
+          Object.fromEntries(
+            Object.entries(fields).map(([k, to]) => [
+              k,
+              {
+                from: (employment as unknown as Record<string, unknown>)[k],
+                to,
+              },
+            ]),
+          );
+        // §3.2 — MAY write a CompensationRecord (reason=promotion) in
+        // the SAME tx as the state mutation. The id is pre-minted into
+        // the payload now (§3.2's "+ comp ref") so a pending event's
+        // reconstruction re-uses it; `changes.compensation` is the
+        // pending event's durable input — `toEventDto` strips both
+        // from readers without `compensation:read` on the row.
+        let compensationRecordId: string | undefined;
+        if (comp !== undefined) {
+          compensationRecordId = comp.id ?? randomUUID();
+          changes["compensation"] = {
+            to: {
+              id: compensationRecordId,
+              amountMinor: comp.amountMinor,
+              currencyCode: comp.currencyCode,
+              payFrequency: comp.payFrequency,
+              effectiveFrom: input.effectiveDate,
+              effectiveTo: comp.effectiveTo ?? null,
             },
-          ]),
-        );
+          };
+        }
         return {
           employmentId: employment.id,
-          payload: { employmentId: employment.id, changes },
+          payload: {
+            employmentId: employment.id,
+            changes,
+            ...(compensationRecordId === undefined
+              ? {}
+              : { compensationRecordId }),
+          },
           apply: async (t) => {
             await this.applyEmploymentChanges(
               t,
@@ -1737,6 +1914,26 @@ export class EmployeeService {
             // denormalized present.
             if (current !== undefined && current.status === "active") {
               await this.syncMirrors(t, employee.id, current);
+            }
+            // The §2.3 no-overlap guard runs INSIDE this tx — a
+            // retroactive promotion colliding with an existing window
+            // fails the whole event loudly (the recorded rule).
+            if (comp !== undefined && compensationRecordId !== undefined) {
+              await this.sensitive.applyCompensationWrite(
+                t,
+                {
+                  id: compensationRecordId,
+                  employeeId: employee.id,
+                  effectiveFrom: input.effectiveDate,
+                  effectiveTo: comp.effectiveTo ?? null,
+                  amountMinor: BigInt(comp.amountMinor),
+                  currencyCode: comp.currencyCode,
+                  payFrequency: comp.payFrequency,
+                  reason: "promotion",
+                },
+                actor,
+                meta,
+              );
             }
           },
         };
@@ -2829,6 +3026,7 @@ export class EmployeeService {
     let applied = 0;
     for (const event of due) {
       try {
+        let frozen = false;
         await this.repo.withTx(async (tx) => {
           const employee = await this.repo.findEmployeeById(
             tx,
@@ -2836,6 +3034,19 @@ export class EmployeeService {
             true,
           );
           if (employee === undefined) throw employeeNotFound("Employee");
+          // §10 — recordEvent refuses events on a purged row; the
+          // sweep honors the same freeze under the row lock: a purge
+          // landing between record and due-date must not let the
+          // pending event still mutate (a scheduled raise can't close
+          // a comp window on a frozen record). The event stays pending
+          // — SKIPPED, not failed: a frozen row is deferred intent,
+          // and counting it failed wedges the consumer's retry loop on
+          // an event that can never succeed (the sysadmin unpurge path
+          // lets it land on a later sweep).
+          if (employee.purgedAt !== null) {
+            frozen = true;
+            return;
+          }
           const actor = this.jobActor(event.actorId);
           const input = this.eventToInput(event);
           const plan = await this.planEvent(tx, employee, input, actor, meta);
@@ -2863,6 +3074,7 @@ export class EmployeeService {
             ),
           );
         });
+        if (frozen) continue;
         applied += 1;
       } catch (err) {
         errors.push({
@@ -2913,7 +3125,19 @@ export class EmployeeService {
           ...base,
           confirmationDate: to("confirmationDate") as string,
         };
-      case "promotion":
+      case "promotion": {
+        // §3.2's comp block is the pending apply's durable input —
+        // `changes.compensation.to` round-trips the pre-minted record
+        // id so the apply writes THE ref the payload already named.
+        const comp = changes["compensation"]?.to as
+          | {
+              id?: string;
+              amountMinor: string;
+              currencyCode: string;
+              payFrequency: "hourly" | "monthly" | "annual";
+              effectiveTo?: string | null;
+            }
+          | undefined;
         return {
           type: "promotion",
           ...base,
@@ -2923,7 +3147,19 @@ export class EmployeeService {
             jobTitle?: string;
             managerId?: string | null;
           }),
+          ...(comp === undefined
+            ? {}
+            : {
+                compensation: {
+                  ...(comp.id === undefined ? {} : { id: comp.id }),
+                  amountMinor: comp.amountMinor,
+                  currencyCode: comp.currencyCode,
+                  payFrequency: comp.payFrequency,
+                  effectiveTo: comp.effectiveTo ?? undefined,
+                },
+              }),
         };
+      }
       case "transfer":
         return {
           type: "transfer",

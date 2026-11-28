@@ -1519,8 +1519,61 @@ append-only comp history.
 DB, not the DTO); A↛B DEK isolation holds on real rows; masked self-
 read shape verified; audit payloads carry redaction markers.
 
-**Evidence (on completion):** commit pointer + DB-level ciphertext
-proof + suite runs.
+**Evidence (2026-11-28 — awaiting review on
+`feature/p2-sensitive-records`; uncommitted per the card's
+review-first posture — commit pointer lands at merge):**
+
+- **DB-level ciphertext proof** (`sensitive.integration.spec.ts`,
+  DB-gated on `BUSINESS_DATABASE_URL`+`CATALOG_DATABASE_URL` +
+  `KMS_MASTER_KEY`): the repository's raw read of
+  `bank_accounts`/`tax_identifiers` returns `dek1.` envelopes on
+  `accountNumber`/`routingCode`/`value` — asserted `startsWith("dek1.")`
+  AND `not.toContain(plaintext)`; `account_number_last4` is the only
+  plaintext bank column (the decided masked-projection store). Holder
+  reads decrypt; masked reads never do.
+- **DEK isolation on real rows:** tenant A's bank envelope fails to
+  open under tenant B's `TenantDekService` (`FieldCipherError`) AND
+  under A's own DEK with the tax column's AAD — {tenant,field} binding
+  proven both ways.
+- **§8.3 matrix rows asserted on seeded principals:** admin rw
+  (plaintext round-trip); manager (`team:read` on a direct report) →
+  403 read / 404 write on all three surfaces (empty cells); self →
+  masked bank (`••••`+last4, `masked: true`, no decrypt), plain comp +
+  plain tax. Scoped `financial:read` bound to the covering department
+  decrypts; an out-of-scope bound 404s at the parent gate.
+- **Invariants:** succession closes the open window in-tx (predecessor's
+  `effectiveTo` = successor's `effectiveFrom`); residual + backwards
+  overlaps → 409 `COMPENSATION_OVERLAP`; `correction` on a dead or
+  foreign row → 422; single-primary swap demotes-then-promotes in one
+  tx on POST and PATCH alike; tax `(country,type)` second-row → 409
+  `TAX_IDENTIFIER_EXISTS`, value rotation via PATCH re-seals the
+  envelope.
+- **Audit:** `employee.{bankAccount,taxIdentifier,compensation}.created`
+  rows carry `[REDACTED]` for every encrypted column + `amountMinor`
+  (§11's grouped-values rule); the full serialized payload scan finds
+  no plaintext cred, no `dek1.` substring, no amount; non-owner reads
+  audit `employee.<surface>.read`, the owner's never do.
+- **§3.2 promotion seam:** immediate apply writes the record
+  (`reason=promotion`, `effectiveFrom` = event date) in the event's tx
+  with `payload.compensationRecordId` pre-minted; a colliding closed
+  window fails the WHOLE event (no comp row, no event row — 409);
+  `compensation` on the body requires `compensation:write` (403 for
+  `employee:write`-only actors); a crafted pending row flows through
+  `applyPendingLifecycleEvents` → re-plan → apply, landing the record
+  with the payload's id; `listLifecycleEvents` strips
+  `compensationRecordId` + `changes.compensation` for readers without
+  `compensation:read`.
+- **Recorded decisions** (spec bumps `employee-core` 0.9 / `03` 1.8):
+  masked read = stored `account_number_last4` column (never derive,
+  never decrypt-for-mask); comp append-only = `SELECT,INSERT` +
+  `UPDATE(effective_to)` column grant (policy-coverage reason
+  recorded); `supersedes_id` on the new row (read-time `supersededBy`
+  derivation — no second UPDATE seam); delete = admin DELETE on
+  bank/tax (scoped gate + redacted audit) and NONE on comp (the
+  employee CASCADE is the only comp removal path).
+- **Suite runs:** `tsc --noEmit` clean; `eslint` clean on the new
+  surface; DB-gated specs authored but not executed locally (no DB env
+  in this workspace — they run in CI's `integration` lane).
 
 **Non-goals:** payroll consumption (`15`/`03` §13); multi-bank payout
 splitting; crypto-shred ops (phase gate).

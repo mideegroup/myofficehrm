@@ -8,6 +8,59 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T10 — Sensitive records: compensation + bank accounts + tax
+  identifiers** (2026-11-28, `feature/p2-sensitive-records`, awaiting
+  review — uncommitted) — the DEK layer's first consumers (adr/0007
+  cond-10's hard order satisfied: `TenantDekService.encryptField`/
+  `decryptField` from P2-T4 is the only path plaintext takes).
+  **Tables (migrations `0056`–`0058`):**
+  `business.compensation_records` (append-only per §2.3 — `SELECT,
+  INSERT` on `app_runtime` + the single recorded column-grant seam
+  `UPDATE(effective_to)`, mirroring `0055`'s `applied_at` precedent;
+  `supersedes_id` names the row a `correction` replaces — written at
+  INSERT on the new row, `supersededBy` derived at read),
+  `business.bank_accounts` (+ `account_number_last4` plaintext display
+  column — the `financial` self-axis `read:masked` never decrypts;
+  partial `UNIQUE(tenant_id, employee_id) WHERE is_primary`, the
+  `emergency_contacts` precedent — raced primaries floor to 409),
+  `business.tax_identifiers`
+  (`UNIQUE(tenant_id, employee_id, country, type)` → 409). All:
+  `(tenant_id,id)` PKs, composite FKs to `employees` CASCADE (§10's
+  valueless-child rule), RLS+FORCE + tenant-isolation policy,
+  `policy-coverage.json` rows (`compensation_records` enters
+  `grantExceptions` with the append-only reason recorded).
+  **Encryption seam:** `SensitiveRepository` (tx-parameterized, the
+  rowset precedent) writes `accountNumber`/`routingCode`/`value`
+  through `TenantDekService` only — `dek1.` envelopes at the row level,
+  plaintext exists only inside `SensitiveService`; AAD binds
+  {tenant,field} so a bank ciphertext can't open under the tax column's
+  context (proven on real rows). **§8.3 gates:** reads run the parent
+  `assertRowReadable` (404 on an uncovered row) → `scopeGroupRead`
+  (403 on a covered row with a group miss); writes run
+  `assertRowWritable` + `scopeGroupWrite`. The self axis gets the
+  masked bank projection (`••••`+last4 — a readable row, never a 403)
+  and plain comp/tax reads. Admin DELETE on bank/tax only — comp has
+  no update or delete route. **Invariants:** comp windows never overlap
+  — a succession write closes the open-ended predecessor in the same
+  tx under a per-employee advisory lock; a residual overlap → 409
+  `COMPENSATION_OVERLAP`; a `correction` must name a live row on the
+  same employee → 422. Primary-bank swap demotes-then-promotes in one
+  tx. **Audit:** writes carry `[REDACTED]` markers for every encrypted
+  column AND `amountMinor` (§11's grouped-values rule); a non-owner
+  read of any surface audits `employee.<surface>.read`, the owner's
+  doesn't; no ciphertext/plaintext in any audit row, DTO, or log.
+  **§3.2 promotion seam:** `lifecycleEventBody`'s `promotion` variant
+  gained a `compensation` block (13 §5 money shape) — `planEvent`
+  mints the record id + stores `changes.compensation.to` +
+  `compensationRecordId` in the payload (the pending-apply sweep's
+  durable input), `apply` writes the record through
+  `applyCompensationWrite` in the SAME tx (a colliding window fails
+  the whole event loudly); the returned event payload strips both
+  comp keys for readers without `compensation:read` on the row.
+  `purgeEmployeeData` covers all three tables. `employee-core` → 0.9
+  (§2.3 landed mechanics + delete posture + §3.2 payload shape),
+  `03` → 1.8 (§5 column lists: `supersedesId`, `accountNumberLast4`).
+
 - **P2-T9 — Tenant-scoped job runner + the §7 CSV employee import**
   (2026-11-27, `feature/p2-jobs-import`, PR #54 in review) —
   adr/0007 cond-11's acceptance card: the first

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { validationFailed } from "../../shared/auth/errors.js";
+import { compensationBlock } from "./sensitive.dto.js";
 
 /**
  * Employee request DTOs (P2-T6, spec 13 §5 + employee-core §§2–3, §10)
@@ -206,6 +207,12 @@ export const lifecycleEventBody = z.discriminatedUnion("type", [
     gradeId: nullableRef,
     jobTitle: optionalName,
     managerId: nullableRef,
+    /** §3.2 — MAY also write a CompensationRecord (`reason=promotion`)
+     *  in the same tx. `effectiveFrom` is the event's effectiveDate;
+     *  the block's `id` is server-managed (the pending-apply path
+     *  round-trips the pre-minted ref). Carrying it requires
+     *  `compensation:write` on the row — the service gates. */
+    compensation: compensationBlock.optional(),
   }),
   z.object({
     type: z.literal("transfer"),

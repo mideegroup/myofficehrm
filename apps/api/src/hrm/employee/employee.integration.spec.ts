@@ -3,7 +3,7 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 
 import type { ExecutionContext, INestApplicationContext } from "@nestjs/common";
-import { HttpException, Module } from "@nestjs/common";
+import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -19,6 +19,12 @@ import type {
 } from "../../shared/auth/principal.js";
 import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import type { UserRow } from "../../shared/auth/rows.js";
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "../../shared/crypto/env-kms.provider.js";
+import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
 import { OrgRepository } from "../../shared/org/org.repository.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
@@ -112,7 +118,26 @@ async function bootContext(): Promise<INestApplicationContext> {
     import("../../shared/shared.module.js"),
     import("../hrm.module.js"),
   ]);
-  @Module({ imports: [SharedModule, HrmModule] })
+  // Global like the prod CryptoModule — the suite can't reach
+  // catalog/'s CryptoModule (the element matrix); the in-memory key
+  // store over the real env KEK satisfies SharedModule's DEK
+  // consumers (the scope-groups shim, same shape).
+  @Global()
+  @Module({
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: (): TenantDekService =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({ imports: [SharedModule, HrmModule, SpecCryptoModule] })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
     logger: false,
@@ -414,6 +439,7 @@ beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
+  process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await bootContext();
   context = app.get(TenantContext);
   employees = app.get(EmployeeService);
@@ -1001,7 +1027,7 @@ describe("§3.3 temporal semantics — the event log is the truth", () => {
       // The event itself is still on the log — insert/adjust, never
       // clobber: both events exist.
       const events = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id, actor(tenantA)),
+        employees.listLifecycleEvents(employee.id, actor(tenantA), META),
       );
       expect(events.items.filter((e) => e.type === "promotion").length).toBe(2);
     },
@@ -1278,7 +1304,7 @@ describe("two-layer lifecycle — archive/purge never touch status (§10)", () =
       const a = actor(tenantA);
       const { item: employee } = await hire(tenantA);
       const before = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id, actor(tenantA)),
+        employees.listLifecycleEvents(employee.id, actor(tenantA), META),
       );
 
       // Suspend first — the domain state under test is NOT 'active'.
@@ -1309,7 +1335,7 @@ describe("two-layer lifecycle — archive/purge never touch status (§10)", () =
       // Visibility transitions are audit events — NOT domain events:
       // no lifecycle_events row was written for archive.
       const mid = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id, actor(tenantA)),
+        employees.listLifecycleEvents(employee.id, actor(tenantA), META),
       );
       expect(mid.items.length).toBe(before.items.length + 1); // only suspension
       const logs = await run(tenantA, () =>
@@ -1710,7 +1736,7 @@ describe("cross-tenant — RLS invisibility (00 §3)", () => {
       expect(listB.items.some((e) => e.id === employee.id)).toBe(false);
       await expectHttpError(
         run(tenantB, () =>
-          employees.listLifecycleEvents(employee.id, actor(tenantB)),
+          employees.listLifecycleEvents(employee.id, actor(tenantB), META),
         ),
         404,
         EMPLOYEE_ERROR_CODES.NOT_FOUND,
@@ -3012,7 +3038,7 @@ describe("employment history — addEmployment on an existing employee", () => {
       expect(termination?.lastWorkingDate).toBe("2020-12-31");
       // The reconstructed event pair — hire@start + termination@end.
       const events = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id, actor(tenantA)),
+        employees.listLifecycleEvents(employee.id, actor(tenantA), META),
       );
       const histHire = events.items.find(
         (e) => e.type === "hire" && e.effectiveDate === "2020-01-01",
@@ -3189,7 +3215,7 @@ describe("employment history — addEmployment on an existing employee", () => {
       expect(termination?.reasonCode).toBe("career-break");
       expect(termination?.lastWorkingDate).toBe("2020-12-20");
       const events = await run(tenantA, () =>
-        employees.listLifecycleEvents(employee.id, actor(tenantA)),
+        employees.listLifecycleEvents(employee.id, actor(tenantA), META),
       );
       expect(
         events.items.some(
@@ -3304,7 +3330,7 @@ describe("employment history — the former-employee door (confirmed hire)", () 
       expect(result.item.status).toBe("separated");
       expect(result.employment.status).toBe("ended");
       const events = await run(tenantA, () =>
-        employees.listLifecycleEvents(result.item.id, actor(tenantA)),
+        employees.listLifecycleEvents(result.item.id, actor(tenantA), META),
       );
       expect(
         events.items.some(

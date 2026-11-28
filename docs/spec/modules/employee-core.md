@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.8
+version: 0.9
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
@@ -14,7 +14,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14
             security, §8 privacy), 08 (§4 security tests, §7 DoD), 09 (§4
             phase scope), 13 (§1 ESS surface, §5 conventions), 14 (§4
             metering, §5 portability), adr/0007 (conditions 10–12)
-last-updated: 2026-11-27
+last-updated: 2026-11-28
 -->
 
 Phase-2 build spec per `09` §4. Entity shapes live in `03` §§4–5 — they are
@@ -165,15 +165,35 @@ fields + field-group tags stand):
   exactly one open-ended (`effectiveTo IS NULL`) row = the current
   compensation. `reason` `hire|review|promotion|correction`; `correction`
   supersedes, never edits, a prior row (append-only — audit needs the
-  trail). `amountMinor bigint` + `currencyCode char(3)` per `03` §10 /
-  `00` D18 — wire shape per `13` §5, never major-unit floats.
+  trail). The mechanics landed in P2-T10: a correction's `supersedesId`
+  is written at INSERT on the NEW row (never an edit — `supersededBy`
+  derives at read), and a succession write closes the open-ended
+  predecessor's `effectiveTo` in the same transaction — the single
+  `UPDATE(effective_to)` column-grant seam on an otherwise
+  `SELECT, INSERT` table. A non-correction insert overlapping any live
+  window it cannot close → `409`; a `correction` must name a LIVE row on
+  the same employee → `422` otherwise. `amountMinor bigint` +
+  `currencyCode char(3)` per `03` §10 / `00` D18 — wire shape per `13`
+  §5, never major-unit floats. No update or delete route exists — a
+  wrong record is corrected, never removed; removal only rides the
+  `Employee` CASCADE (`03` §10's valueless-child rule).
 - `BankAccount` — `accountNumber`/`routingCode` encrypted at rest
   (`03` §5/§9). **[DECIDED]** at most one `isPrimary = true` per
   employee — setting a new primary clears the old in the same
-  transaction.
+  transaction (create + PATCH promote alike; raced primaries floor on
+  the partial `UNIQUE ... WHERE is_primary` → `409`, the
+  `emergency_contacts` precedent). **[DECIDED]** the masked self-read
+  (`financial` self = `read:masked`) is served by a stored
+  `accountNumberLast4` plaintext display column — masking never
+  decrypts and the ciphertext envelope itself never leaves the service
+  boundary.
 - `TaxIdentifier` — `value` encrypted at rest (`03` §5/§9).
   **[DECIDED]** `UNIQUE (tenant_id, employeeId, country, type)` — one row
-  per (country, type) per employee.
+  per (country, type) per employee; a rotated credential is a PATCH on
+  the existing row (re-seals the envelope), a second row of the same
+  (country, type) → `409`. `(country, type)` is the row's identity —
+  PATCH covers `value`/`expiryDate` only; a miskeyed identifier is
+  deleted + recreated (two audited actions), never mutated in place.
 - **Encryption gate (adr/0007 cond 10 — the phase's hardest ordering
   constraint):** `financial` and `identity` column encryption rides the
   per-tenant-DEK `KMSProvider` layer (`03` §9, `07` §4, roadmap §5). The
@@ -184,6 +204,12 @@ fields + field-group tags stand):
   gates on permissions only.
 - Writes to all three tables are audited with redacted payloads
   (`03` §8, `07` §4/§7) and carry `actorId` (`03` §10).
+- **Delete posture (`03` §10 record lifecycle) — [DECIDED]:**
+  `BankAccount`/`TaxIdentifier` carry an admin DELETE (the restricted
+  group's scoped write gate + audited redacted `previousValues`) —
+  removing a superseded account or an expired credential is legitimate
+  record hygiene, and the employee CASCADE still shreds on the parent.
+  `CompensationRecord` has no delete route (append-only above).
 
 ## 3. Lifecycle Events
 
@@ -217,7 +243,7 @@ mutation + the outbox event + audit rows commit together or not at all
 | `hire` | creates `Employee` + `Employment` (startDate, employeeNumber, org pointers); `status=active` | initial employment snapshot |
 | `probation` | `Employment.probationEndDate` | `{ probationEndDate }` |
 | `confirmation` | `Employment.confirmationDate` | `{ confirmationDate }` |
-| `promotion` | `Employment.positionId/gradeId/jobTitle` + `Employee` mirrors; MAY also write a `CompensationRecord` (`reason=promotion`) in the same tx | from/to for each changed field (+ comp ref) |
+| `promotion` | `Employment.positionId/gradeId/jobTitle` + `Employee` mirrors; MAY also write a `CompensationRecord` (`reason=promotion`) in the same tx | from/to for each changed field (+ comp ref: `changes.compensation.to` = the durable comp input + `compensationRecordId`, pre-minted at plan so the §3.3 pending-apply sweep re-uses it; both are stripped from the returned payload for readers without `compensation:read` on the row — P2-T10) |
 | `transfer` | `Employment.departmentId/locationId/legalEntityId/managerId` + `Employee` mirrors | from/to for each moved field |
 | `suspension` | `Employee.status = suspended`; `Employment.status` stays `active` (the employment continues) | `{ fromDate, toDate? }` (indefinite allowed) |
 | `reinstatement` | `Employee.status = active` — returns from suspension only (a `separated` employee returns via `rehire`, never this) | `{ suspensionEventId }` |

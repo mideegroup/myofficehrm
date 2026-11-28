@@ -3,7 +3,7 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 
 import type { INestApplicationContext } from "@nestjs/common";
-import { HttpException, Module } from "@nestjs/common";
+import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { generateKeyPair, SignJWT, type CryptoKey } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -15,6 +15,12 @@ import {
   insertTenant,
 } from "@myofficehrm/db-catalog";
 
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "../../shared/crypto/env-kms.provider.js";
+import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { EntitlementCheckService } from "../../shared/entitlement/entitlement-check.service.js";
 import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
 import {
@@ -70,14 +76,34 @@ beforeAll(async () => {
   // Fixed-topology env BEFORE the first SharedModule import freezes it.
   process.env.TENANT_FIXED_ID = FIXED_TENANT;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
+  process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
 
   const pair = await generateKeyPair("EdDSA", { extractable: true });
   signingKey = pair.privateKey as CryptoKey;
   const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey as CryptoKey);
 
   const { SharedModule } = await import("../../shared/shared.module.js");
+  // Global like the prod CryptoModule — the suite can't reach
+  // catalog/'s CryptoModule (the element matrix); the in-memory key
+  // store over the real env KEK satisfies SharedModule's DEK
+  // consumers (the scope-groups shim, same shape).
+  @Global()
   @Module({
-    imports: [SharedModule],
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: (): TenantDekService =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({
+    imports: [SharedModule, SpecCryptoModule],
     providers: [
       platformExecutorProvider,
       PlatformAuditWriter,

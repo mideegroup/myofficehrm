@@ -3,12 +3,18 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 
 import type { INestApplicationContext } from "@nestjs/common";
-import { Module } from "@nestjs/common";
+import { Global, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { TenantId } from "@myofficehrm/types";
 
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "../crypto/env-kms.provider.js";
+import { TenantDekService } from "../crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "../crypto/tenant-key-store.js";
 import { EmployeeRepository } from "../employee/employee.repository.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
 import { JobRepository } from "./job.repository.js";
@@ -74,8 +80,27 @@ const directoryProvider = specTenantDirectory([
 
 async function bootContext(): Promise<INestApplicationContext> {
   const { SharedModule } = await import("../shared.module.js");
+  // Global like the prod CryptoModule — the suite can't reach
+  // catalog/'s CryptoModule (the element matrix); the in-memory key
+  // store over the real env KEK satisfies SharedModule's DEK
+  // consumers (the scope-groups shim, same shape).
+  @Global()
   @Module({
-    imports: [SharedModule],
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: (): TenantDekService =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({
+    imports: [SharedModule, SpecCryptoModule],
     providers: [JobRunnerService, directoryProvider],
   })
   class TestModule {}
@@ -93,6 +118,7 @@ function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
+  process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   process.env.JOBS_MAX_ATTEMPTS = "2";
   process.env.JOBS_RUNNER_ENABLED = "false";
   app = await bootContext();

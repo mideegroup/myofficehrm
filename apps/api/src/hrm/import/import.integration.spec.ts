@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 
 import type { INestApplicationContext } from "@nestjs/common";
-import { Module } from "@nestjs/common";
+import { Global, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -19,6 +19,12 @@ import type {
   AuthPrincipal,
   ScopedGrant,
 } from "../../shared/auth/principal.js";
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "../../shared/crypto/env-kms.provider.js";
+import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { DocumentRepository } from "../../shared/documents/document.repository.js";
 import { STORAGE_PROVIDER } from "../../shared/documents/storage-provider.js";
 import type { StoredUpload } from "../../shared/documents/upload-storage.engine.js";
@@ -105,8 +111,27 @@ const directoryProvider = specTenantDirectory([
 async function bootContext(): Promise<INestApplicationContext> {
   const { SharedModule } = await import("../../shared/shared.module.js");
   const { HrmModule } = await import("../hrm.module.js");
+  // Global like the prod CryptoModule — the suite can't reach
+  // catalog/'s CryptoModule (the element matrix); the in-memory key
+  // store over the real env KEK satisfies SharedModule's DEK
+  // consumers (the scope-groups shim, same shape).
+  @Global()
   @Module({
-    imports: [SharedModule, HrmModule],
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: (): TenantDekService =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({
+    imports: [SharedModule, HrmModule, SpecCryptoModule],
     providers: [JobRunnerService, JobConsumersService, directoryProvider],
   })
   class TestModule {}
@@ -232,6 +257,7 @@ async function readJob(
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
+  process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   process.env.AV_SCANNER = "disabled";
   process.env.JOBS_RUNNER_ENABLED = "false";
   storageRoot = await mkdtemp(join(tmpdir(), "myofficehrm-import-"));
