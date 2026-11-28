@@ -1,5 +1,5 @@
 {
-  "$comment": "adr/0007 cond 4 / spec 03 §11 — schema-policy coverage config, reviewed alongside the migration set. catalogTables: the enumerated platform-global list — a catalog table missing from it fails the check; every listed table is asserted RLS-/FORCE-/policy-free. businessRlsExemptions: business-schema tables legitimately platform-global (the spec expects none at V1) — an exemption is a visible, reviewable change, never a silent absence. Each entry needs a reason. grantExceptions: per-table app_runtime privilege sets replacing the uniform DML default — the per-table exception the T3 posture review anticipated. Each entry names the exact expected privilege list + a reason; both `coverage` (build gate) and `drift` (posture audit) assert app_runtime holds exactly that set — no more, no less.",
+  "$comment": "adr/0007 cond 4 / spec 03 §11 — schema-policy coverage config, reviewed alongside the migration set. catalogTables: the enumerated platform-global list — a catalog table missing from it fails the check; every listed table is asserted RLS-/FORCE-/policy-free. businessRlsExemptions: business-schema tables legitimately platform-global (the spec expects none at V1) — an exemption is a visible, reviewable change, never a silent absence. Each entry needs a reason. grantExceptions: per-table app_runtime privilege sets replacing the uniform DML default — the per-table exception the T3 posture review anticipated. Each entry names the exact expected privilege list + a reason; `drift` (posture audit) asserts app_runtime holds exactly that set — no more, no less. An entry's optional `columns` map enumerates legitimate COLUMN-level grants (pg_attribute.attacl — e.g. lifecycle_events.applied_at) the same way: enumerated here, drift everywhere else.",
   "catalogTables": [
     "schema_migrations",
     "tenants",
@@ -25,11 +25,13 @@
     },
     "business.lifecycle_events": {
       "privileges": ["SELECT", "INSERT"],
-      "reason": "append-only transition log (P2-T6, employee-core §3.1 — the AuditLog stance): a correction is a new event naming the superseded row (payload.correctsEventId), never an edit — UPDATE/DELETE are the history-rewrite vectors"
+      "columns": { "applied_at": ["UPDATE"] },
+      "reason": "append-only transition log (P2-T6, employee-core §3.1 — the AuditLog stance): a correction is a new event naming the superseded row (payload.correctsEventId), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: 0055's recorded seam — app_runtime holds column-level UPDATE (applied_at) so the pending-event sweep marks application without a table-level UPDATE grant"
     },
     "business.compensation_records": {
       "privileges": ["SELECT", "INSERT"],
-      "reason": "append-only compensation log (P2-T10, employee-core §2.3 — the AuditLog stance): a correction is a new row naming the superseded one (supersedes_id), never an edit — UPDATE/DELETE are the history-rewrite vectors. The single recorded exception is a COLUMN grant, UPDATE (effective_to) (attacl — invisible to this relacl audit, same as 0055's applied_at): a succession write closes the open-ended predecessor's window in the same tx"
+      "columns": { "effective_to": ["UPDATE"] },
+      "reason": "append-only compensation log (P2-T10, employee-core §2.3 — the AuditLog stance): a correction is a new row naming the superseded one (supersedes_id), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: 0056's recorded seam — app_runtime holds column-level UPDATE (effective_to) so a succession write closes the open-ended predecessor's window in the same tx"
     }
   }
 }

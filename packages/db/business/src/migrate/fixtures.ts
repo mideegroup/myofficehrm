@@ -90,19 +90,40 @@ export async function dropTenantFixtures(
   // but the ADMIN-owned teardown path keeps full rights, so fixture
   // chain rows still die with their tenant. Employee tables precede
   // users (employees.user_id RESTRICTs user teardown); dependents
-  // order before their referents.
+  // order before their referents. The compat replay's probe files can
+  // land a row in nearly every Phase-2 table — the org tail deletes
+  // what the head's references RESTRICT (employees → org nodes,
+  // scope_group_members → departments/locations).
   // When a fixture seeds more entity types (roles, permissions,
   // password_policies…), extend this list — omitting a table silently
   // leaks its rows past teardown.
   for (const table of [
     "audit_logs",
     "outbox_events",
+    "scheduled_jobs",
+    // import_jobs → file_objects is RESTRICT — dependents first.
+    "import_jobs",
     "lifecycle_events",
     "terminations",
+    "delegations",
+    "employee_notes",
+    "emergency_contacts",
+    "employee_dependants",
+    // employee_skills/employee_qualifications RESTRICT their catalogs.
+    "employee_skills",
+    "employee_qualifications",
+    "compensation_records",
+    "bank_accounts",
+    "tax_identifiers",
+    "skills",
+    "qualification_types",
     "addresses",
     // P2-T7 — document rows RESTRICT both file_objects and employees;
     // dependents order before their referents.
     "employee_documents",
+    // scope_group_members RESTRICTs departments/locations — before the
+    // org tail.
+    "scope_group_members",
     "file_objects",
     "employments",
     "employees",
@@ -111,9 +132,24 @@ export async function dropTenantFixtures(
     "user_tokens",
     "mfa_recovery_codes",
     "user_roles",
+    // scope_groups RESTRICTs under live user_roles bindings.
+    "scope_groups",
     "sessions",
     "api_keys",
     "users",
+    // Org tail — employees/employments already gone; positions RESTRICT
+    // departments + grades, departments RESTRICT legal_entities,
+    // cost_centers RESTRICT legal_entities, holidays RESTRICT
+    // holiday_calendars.
+    "positions",
+    "departments",
+    "grades",
+    "cost_centers",
+    "locations",
+    "holidays",
+    "holiday_calendars",
+    "work_schedules",
+    "legal_entities",
   ]) {
     if (table === "employees") {
       // employees.manager_id is a self-FK under RESTRICT — a manager +
@@ -122,6 +158,18 @@ export async function dropTenantFixtures(
       // departments/entities self-FKs in purgeOrgData).
       await admin.query(
         `UPDATE business.employees SET manager_id = NULL WHERE tenant_id = ANY($1)`,
+        [ids],
+      );
+    }
+    if (table === "departments") {
+      await admin.query(
+        `UPDATE business.departments SET parent_department_id = NULL WHERE tenant_id = ANY($1)`,
+        [ids],
+      );
+    }
+    if (table === "legal_entities") {
+      await admin.query(
+        `UPDATE business.legal_entities SET parent_entity_id = NULL WHERE tenant_id = ANY($1)`,
         [ids],
       );
     }

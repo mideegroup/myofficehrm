@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 1.8
+version: 1.9
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
 last-updated: 2026-11-28
@@ -1015,6 +1015,15 @@ Field groups are permission scopes beyond entity-level RBAC (`07`):
 | `identity` | TaxIdentifier, dateOfBirth, personalEmail, Address | scoped permission; column encryption applies to `TaxIdentifier.value` only |
 | `documents` | sensitive EmployeeDocument, FileObject | scoped permission + download audit |
 | `notes` | EmployeeNote | scoped permission |
+
+**Own-read exemption (recorded P2-T13):** "full audit on read/write" and
+"download audit" mean **non-owner** reads. A principal reading their own
+record's grouped data (compensation, bank, tax — the `*Own` self axis)
+writes no `*.read` audit row — self-access is the baseline entitlement,
+auditing it would flood the log with signal-free rows. The same
+exemption already governed document reads; this records it uniformly
+for `compensation`/`financial`/`identity`. Non-owner reads — admin,
+manager, scoped-holder — always audit (`employee.<surface>.read`).
 
 **Manager scope**: `UserRole.scopeManagerId` / permission `team:read`
 resolves to the holder's direct-report subtree (Employee.managerId chain) —

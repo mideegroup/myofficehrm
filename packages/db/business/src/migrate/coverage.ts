@@ -37,10 +37,18 @@ export interface CoverageConfig {
    * default — the per-table exception the T3 posture review anticipated
    * (P1-T7: append-only audit chains — UPDATE is the tamper vector the
    * hash chain exists to detect; a tail DELETE is the one it cannot
-   * prove). Keyed `schema.table`; both coverage (build gate) and drift
-   * assert app_runtime holds exactly the listed privileges.
+   * prove). Keyed `schema.table`; drift asserts app_runtime holds
+   * exactly the listed privileges. `columns` enumerates the table's
+   * legitimate COLUMN-level grants (pg_attribute.attacl —
+   * `lifecycle_events.applied_at`, `compensation_records.effective_to`):
+   * the baseline records them so any OTHER column grant on a protected
+   * column is drift (review 2026-11-28 S2 — the relacl-only inspector
+   * missed this surface in both directions).
    */
-  grantExceptions: Record<string, { privileges: string[]; reason: string }>;
+  grantExceptions: Record<
+    string,
+    { privileges: string[]; columns?: Record<string, string[]>; reason: string }
+  >;
 }
 
 export function loadCoverageConfig(): CoverageConfig {
@@ -79,7 +87,7 @@ export function loadCoverageConfig(): CoverageConfig {
   for (const [table, e] of Object.entries(
     grantExceptions as Record<
       string,
-      { privileges?: unknown; reason?: unknown }
+      { privileges?: unknown; columns?: unknown; reason?: unknown }
     >,
   )) {
     if (
@@ -91,6 +99,21 @@ export function loadCoverageConfig(): CoverageConfig {
         `policy-coverage.json: grantExceptions['${table}'] needs ` +
           `{ privileges: string[], reason }`,
       );
+    }
+    if (e.columns !== undefined) {
+      if (
+        typeof e.columns !== "object" ||
+        e.columns === null ||
+        Array.isArray(e.columns) ||
+        !Object.values(e.columns).every(
+          (ps) => Array.isArray(ps) && ps.every((p) => typeof p === "string"),
+        )
+      ) {
+        throw new Error(
+          `policy-coverage.json: grantExceptions['${table}'].columns ` +
+            `must map column names to privilege string[]`,
+        );
+      }
     }
   }
   return {

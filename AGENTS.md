@@ -14,7 +14,8 @@ absorbed into `00`).
 apps/
 ├── api/src/
 │   ├── catalog/    catalog-DB modules only (platform executor)
-│   ├── shared/     infra + module registry/loader + DB executors
+│   ├── shared/     infra + DB executors (the job runner, crypto,
+│   │               providers, auth/scope machinery live here too)
 │   ├── platform/   business-DB platform services (incl. workflows)
 │   ├── studio/     configuration layer (declarative org customization)
 │   ├── hrm/        core HR (employees, org, leave, attendance, documents)
@@ -25,8 +26,9 @@ apps/
 └── storybook/      design-system preview over `packages/ui` (spec 17)
 
 packages/
-├── sdk/            module interface + provider interfaces — THE premium seam
-│                   (versioned like spec 13; breaking changes are majors)
+├── sdk/            THE premium seam — today: three provider interfaces
+│                   (kms/storage/av); the module-registration interface
+│                   lands with its first consumer (`00` §6 D21)
 ├── contracts/      REST/BFF API types (spec 13 canon shapes)
 ├── types/          domain primitives — money, business dates, i18n,
 │                   branded ids (02 §8 / 03 §10; P0-T10)
@@ -87,7 +89,9 @@ apps/*/Dockerfile             production multi-stage images (api + web)
 - `studio/` stores declarative JSON only — no executable content (spec 00 §3)
   *(review-only — content-level, not expressible as an import boundary)*
 - premium code never lives in this repo; registered via the `packages/sdk`
-  module interface (versioned — breaking it is a major)
+  seam — today the provider interfaces (kms/storage/av); the
+  module-registration interface lands with its first consumer
+  (versioned — breaking it is a major)
   *(lint: `myofficehrm-premium-*`/`@myofficehrm/premium-*` ban — the same
   policy also denies api→web)*
 - `packages/types` never imports `packages/contracts` — the `Money` wire

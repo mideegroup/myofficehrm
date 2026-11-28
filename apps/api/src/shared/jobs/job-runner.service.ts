@@ -121,7 +121,7 @@ export class JobRunnerService
     @Inject(TenantContext) private readonly context: TenantContext,
     @Inject(TENANT_DIRECTORY) private readonly directory: TenantDirectory,
     @Inject(JobRepository) private readonly jobRepo: JobRepository,
-    private readonly config: ConfigService,
+    @Inject(ConfigService) private readonly config: ConfigService,
   ) {}
 
   registerHandler(

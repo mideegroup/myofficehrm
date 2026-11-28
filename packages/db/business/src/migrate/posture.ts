@@ -56,11 +56,30 @@ export interface GrantPosture {
   grantable: boolean;
 }
 
+/**
+ * A non-owner COLUMN grant — `pg_attribute.attacl`, the surface relacl
+ * cannot see (review 2026-11-28 S2): `GRANT UPDATE (col)` rewrites a
+ * protected column while every table-level check stays green. The two
+ * legitimate grants (`lifecycle_events.applied_at`,
+ * `compensation_records.effective_to`) are enumerated in
+ * policy-coverage.json; anything else on a protected column is drift.
+ */
+export interface ColumnGrantPosture {
+  schema: string;
+  table: string;
+  column: string;
+  /** 'PUBLIC' when the grantee oid is 0 (not a named role). */
+  grantee: string;
+  privilege: string;
+  grantable: boolean;
+}
+
 export interface Posture {
   tables: TablePosture[];
   policies: PolicyPosture[];
   roles: RolePosture[];
   grants: GrantPosture[];
+  columnGrants: ColumnGrantPosture[];
 }
 
 /**
@@ -179,10 +198,42 @@ export async function inspectPosture(
         AND a.grantee <> c.relowner
       ORDER BY n.nspname, c.relname, grantee, privilege`,
   );
+  // Column privileges live on pg_attribute.attacl — a separate ACL a
+  // relacl read NEVER sees (review 2026-11-28 S2: an injected
+  // `GRANT UPDATE (new_values, hash, prev_hash)` on the audit chain
+  // passed both gates while has_column_privilege confirmed the write).
+  // Same conventions as the table read: attnum > 0 drops system
+  // columns, attisdropped drops dead ones, aclexplode skips NULL
+  // attacls, grantee <> relowner keeps only grants to others. The
+  // runtime role sees pg_attribute the same way the owner does —
+  // catalogs are world-readable.
+  const columnGrants = await client.query<{
+    schema: string;
+    table: string;
+    column: string;
+    grantee: string;
+    privilege: string;
+    grantable: boolean;
+  }>(
+    `SELECT n.nspname AS schema, c.relname AS table,
+            att.attname AS column,
+            coalesce(g.rolname, 'PUBLIC') AS grantee,
+            a.privilege_type AS privilege, a.is_grantable AS grantable
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       JOIN pg_attribute att ON att.attrelid = c.oid
+       CROSS JOIN LATERAL aclexplode(att.attacl) a
+       LEFT JOIN pg_roles g ON g.oid = a.grantee
+      WHERE n.nspname IN ('catalog', 'business') AND c.relkind IN ('r', 'p')
+        AND att.attnum > 0 AND NOT att.attisdropped
+        AND a.grantee <> c.relowner
+      ORDER BY n.nspname, c.relname, att.attname, grantee, privilege`,
+  );
   return {
     tables: tables.rows,
     policies: policies.rows,
     roles: roles.rows,
     grants: grants.rows,
+    columnGrants: columnGrants.rows,
   };
 }

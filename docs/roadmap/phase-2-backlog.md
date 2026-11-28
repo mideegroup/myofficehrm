@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.5
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§4 phase
@@ -63,7 +63,7 @@ provisional items follow the recorded default or stop and raise per
 |----|----------|------------------|-----------|
 | D8 | Self-hosted push relay | none — push is a mobile-era concern (`16`, Phase 7); Phase-2 notifications are in-app/email | no — decide before the first push consumer |
 | D13 | BFF deployment (embedded / separately deployable) | **DISCHARGED in P2-T11** — embedded confirmed: the `13` §1 subset mounts inside the api (`apps/api/src/bff/` → `/bff/v1/`), no separate deployable | decided |
-| D14 | Eventing (transactional outbox; in-process dispatch now, queue later) | P2-T6 — lifecycle events are the **first real outbox consumer** (spec §3.4): `OutboxEvent` gets its expand migration + dispatcher here | no hard block — cards follow the provisional default; choosing otherwise is a `00` §9 stop-and-raise |
+| D14 | Eventing (transactional outbox; in-process dispatch IS the build) | **DISCHARGED in P2-T13** — decided: the P2-T6 trigger fired and passed (lifecycle events emit + drain via `outbox.drain`); queue/broker is a future scaling option | decided |
 | D16 | Docs home | none — recorded decided in Phase 1; this repo IS the docs home | no |
 
 ### Verification carried (owner action)
@@ -109,19 +109,19 @@ erasure). Findings → dispositions:
 | Finding | Disposition |
 |---------|-------------|
 | B1 — hosted Actions billing failure; Phase 2 merged ungated | **Owner action** (billing/plan — no code fix exists). Interim rule recorded in P2-T13: each card's evidence names who ran the DB-gated + e2e lanes and on what commit. Branch-protection exception stands (free private plan). |
-| B2 — `crypto.integration.spec.ts` can't resolve `TenantDekService` (P2-T10 added `SensitiveRepository` to `SharedModule`; the spec's root-module provider is invisible to it) — the P2-T4 real-row DEK proof is dead | **P2-T13** — import `CryptoModule` (it is `@Global`) or the `SpecCryptoModule` shim; the three tests must execute again. |
-| B3 — `documents.spec.ts` compares `response.status` (the method) to a number at lines 88/98 — the spec has never been green | **P2-T13** — `status()` calls; e2e 19/19. |
+| B2 — `crypto.integration.spec.ts` can't resolve `TenantDekService` (P2-T10 added `SensitiveRepository` to `SharedModule`; the spec's root-module provider is invisible to it) — the P2-T4 real-row DEK proof is dead | **Landed in P2-T13** — the `SpecCryptoModule` `@Global()` shim (the P2-T10 pass-2 pattern) replaces the root-scope provider; the three tests execute. |
+| B3 — `documents.spec.ts` compares `response.status` (the method) to a number at lines 88/98 — the spec has never been green | **Landed in P2-T13** — `status()` calls; e2e 19/19. |
 | B4 — cond 12 unmet, recorded, unowned; DEK lifecycle ops write no `PlatformAuditLog` | **P2-T14** — the erasure card is the gate's own work; audit rows for `ensureDek`/`shred`/`rewrapStaleDeks` land there. |
-| S1 — outbox has no production subscriber; D14 still `provisional` | **P2-T13** — D14 flips `provisional → decided` (in-process dispatch IS the build); the gate bullet is reworded to "emitted; first consumer is P3-T8" rather than a token subscriber being built; outbox retention recorded as a deferral. |
-| S2 — posture inspector reads `pg_class.relacl` only — column-level grants invisible in BOTH directions (injected column grant uncaught; the two legitimate column grants unenumerated) | **P2-T13** — inspector enumerates column privileges; `grantExceptions` gains `lifecycle_events.applied_at` + `compensation_records.effective_to`. |
-| S3 — `consistency.check` is the posture audit, not employee-core §11's data job; findings surface only in `scheduled_jobs.last_error`; `14` §6 stale | **P2-T13** — `14` §6 rewrite + posture scope recorded; **P3-T6** — the §11 data assertions land there (explicitly assigned, not assumed). |
-| S4 — cookie flow returns the raw `refreshToken` in the body too (D7's httpOnly rationale defeated; the body token works off-origin 30 days) | **P2-T13** — omit the body token when the cookie is set (explicit opt-in for BFF/mobile body clients). |
-| S5 — `NoopAuthMailer` discards invite/reset/verify tokens; the canonical install has exactly one usable account | **P2-T13** — operator invite-link path (`invite.js` beside `provision.js`). Real mailer stays deferred — P3-T8 excludes email; trigger recorded. |
-| S6 — P2-T10/P2-T11 evidence recorded "not executed locally"; P2-T11's acceptance says 403 where the shipped (correct) posture is 404 | **P2-T13** — evidence blocks name who ran the suites + commit; the acceptance text is corrected to 404 (the code is right). |
-| S7 — spec `13` never updated when its first implementation shipped (missing rows, `capabilities` shape, §5 claims, §6 OpenAPI, `00` D9 stale) | **P2-T13** — `13` brought to shipped truth before P3-T7 adds leave endpoints to it. |
-| S8 — `.env.example` ↔ compose drift (`JOBS_*` unpassed; `WEB_MAX_BODY_SIZE`/`POSTGRES_PORT` undocumented) | **P2-T13** — align both directions. |
-| S9 — compat lane still replays Phase-1 shapes only (four Phase-2 expands on existing tables added no shapes) | **P2-T13** — backfill shapes for 0054/0055/0059/0060 + the Phase-2 table set. |
-| N1–N10 (stale README/"awaiting review" headings, AGENTS sdk-seam wording, KMS fixture note, own-read audit exemption, bounded-create semantics, install-surface items, `00` §9 mirroring of D-P2-1/D-P2-2, Node 22↔24, `ensureSweepJob` cancelled-resurrection note) | **P2-T13** nits batch — each fixed or decide-and-recorded. |
+| S1 — outbox has no production subscriber; D14 still `provisional` | **Landed in P2-T13** — D14 flipped `provisional → decided` (in-process dispatch IS the build); the gate bullet reads "emitted; first consumer is P3-T8"; outbox retention recorded as a deferral (owner: P3-T8 / Phase-3 gate). |
+| S2 — posture inspector reads `pg_class.relacl` only — column-level grants invisible in BOTH directions (injected column grant uncaught; the two legitimate column grants unenumerated) | **Landed in P2-T13** — the inspector enumerates `attacl` column privileges per table/column/role; `grantExceptions` gained `columns` entries for `lifecycle_events.applied_at` + `compensation_records.effective_to`; an unlisted column grant fails `drift` (proof test in `checks.test.ts`). |
+| S3 — `consistency.check` is the posture audit, not employee-core §11's data job; findings surface only in `scheduled_jobs.last_error`; `14` §6 stale | **Landed in P2-T13** — `14` §6 rewritten: `consistency.check`'s posture half IS the cond-5 live telemetry (deployment-scoped sweep); **P3-T6**'s acceptance names the §11 data assertions. |
+| S4 — cookie flow returns the raw `refreshToken` in the body too (D7's httpOnly rationale defeated; the body token works off-origin 30 days) | **Landed in P2-T13** — opt-in flag `tokenTransport: "body"` on session-issuing routes; a present `mohr_refresh` cookie always forces the cookie path (no body credential returned, no body token preferred on `/auth/refresh`). |
+| S5 — `NoopAuthMailer` discards invite/reset/verify tokens; the canonical install has exactly one usable account | **Landed in P2-T13** — `apps/api/src/invite.ts` (`node dist/invite.js`, the `provision.js` sibling): mints the invite/reset `user_tokens` row and prints the accept-link. Real mailer stays deferred — P3-T8 excludes email; trigger recorded. |
+| S6 — P2-T10/P2-T11 evidence recorded "not executed locally"; P2-T11's acceptance says 403 where the shipped (correct) posture is 404 | **Landed in P2-T13** — evidence blocks record the cloud review ran `sensitive` 10/10 + `bff` 7/7 on `5a80983`; the acceptance text is corrected to 404 (the code was right). |
+| S7 — spec `13` never updated when its first implementation shipped (missing rows, `capabilities` shape, §5 claims, §6 OpenAPI, `00` D9 stale) | **Landed in P2-T13** — `13` at shipped truth: `/me/*` rowset rows, `capabilities` shape + authenticated posture, §5 subset + recorded gaps, §6 real mechanism; `00` D9 reconciled + D20/D21 mirror the D-P2-1/D-P2-2 rulings. |
+| S8 — `.env.example` ↔ compose drift (`JOBS_*` unpassed; `WEB_MAX_BODY_SIZE`/`POSTGRES_PORT` undocumented) | **Landed in P2-T13** — `JOBS_*` keys pass through to the compose api; `POSTGRES_PORT`/`WEB_MAX_BODY_SIZE` documented; the `FILE_MAX_BYTES`↔proxy-cap relationship noted. |
+| S9 — compat lane still replays Phase-1 shapes only (four Phase-2 expands on existing tables added no shapes) | **Landed in P2-T13** — `compat/` files 006–014 backfill the pre-expand shapes (0054/0055/0059/0060) + the Phase-2 table set. |
+| N1–N10 (stale README/"awaiting review" headings, AGENTS sdk-seam wording, KMS fixture note, own-read audit exemption, bounded-create semantics, install-surface items, `00` §9 mirroring of D-P2-1/D-P2-2, Node 22↔24, `ensureSweepJob` cancelled-resurrection note) | **Landed in P2-T13** — each fixed or decide-and-recorded (see the card's evidence). |
 
 ---
 
@@ -165,7 +165,7 @@ only (`00` §3: hiding UI is not authorization).
 nav reflects permission + feature flags; env banner config-driven; ⌘K
 skeleton works or deferral recorded; e2e lane green incl. the nav spec.
 
-**Evidence (awaiting review — `feature/p2-app-shell`, uncommitted):**
+**Evidence (landed — PR #46 @ `a4a719a` on `development`):**
 
 - Gate: `pnpm turbo build typecheck lint` 45/45; `pnpm test` 31/31
   (incl. `config/nav.test.ts` — 6 gate cases: ungated-shows-all,
@@ -265,7 +265,7 @@ the UI surfaces didn't) — `forgot-password` lands it.
 **Acceptance:** all existing auth e2e specs stay green against the
 reskin; forgot-password + error pages live; no transport diff.
 
-**Evidence (awaiting review — `feature/p2-auth-reskin`, uncommitted):**
+**Evidence (landed — PR #47 @ `51b0025` on `development`):**
 
 - Gate: `pnpm turbo build typecheck lint` green; `pnpm test` 151
   passed (integration specs DB-gated as usual); `pnpm format:check`
@@ -391,8 +391,7 @@ belong there.
 **Acceptance:** ported patterns in `packages/ui` + stories; guard wired
 in `apps/web`; e2e pattern assertions green.
 
-**Evidence (awaiting review — `feature/p2-screen-patterns`,
-uncommitted):**
+**Evidence (landed — PR #48 @ `032b29c` on `development`):**
 
 - Gate: `pnpm turbo build typecheck lint` 45/45 green (the graph
   includes `@myofficehrm/storybook` build — the 14 new story sets
@@ -553,7 +552,7 @@ consumes; the TOTP disposition is decided and covered — migrated under
 `KMSProvider` (legacy read → re-encrypt → interim-key retired) or the
 recorded permanent-deployment-key exception.
 
-**Evidence (awaiting review — `feature/p2-dek-kms`, uncommitted):**
+**Evidence (landed — PR #49 @ `8f7e161` on `development`):**
 
 - Gate: `pnpm turbo build typecheck lint` 45/45; `pnpm format:check`
   clean; `pnpm -F @myofficehrm/api vitest run` **235 passed** against a
@@ -680,8 +679,8 @@ uniques, retirement-over-deletion); seed/demo fictional data only
 deny matrix on `org:*`; new tables in coverage + drift baselines; e2e
 exercises at least the dept tree.
 
-**Evidence (awaiting review — `feature/p2-org-structure`,
-uncommitted; scope expanded mid-card to land the platform-wide
+**Evidence (landed — PR #50 @ `7e4d180` on `development`;
+scope expanded mid-card to land the platform-wide
 `03` §10 four-state record lifecycle):**
 
 - Gate: `pnpm turbo build typecheck lint` 61/61; `pnpm -F
@@ -806,7 +805,7 @@ dispatch (`02` §7).
 `employee.*` outbox events write + dispatch in-process; audit rows
 chained; mirrors drift-free; deny matrix + field filtering per §8.2.
 
-**Evidence (awaiting review — `feature/p2-employee`, uncommitted;
+**Evidence (landed — PR #51 @ `bdbf7c6` on `development`;
 the owner ruling shipped verbatim: the record-lifecycle model is
 TWO ORTHOGONAL LAYERS — domain lifecycle (`status` via §3.2 events,
 business truth) vs visibility lifecycle (`deletedAt`/`purgedAt`,
@@ -949,7 +948,7 @@ disposition, starter `documentType` vocabulary).
 unreachable (403 at issuance); clean-file signed download audited;
 type/size gates enforced; e2e exercises upload + download.
 
-**Evidence (awaiting review — `feature/p2-documents`, uncommitted):**
+**Evidence (landed — PR #52 @ `7049050` on `development`):**
 
 - Gate: `pnpm turbo build typecheck lint` 45/45 green;
   `pnpm format:check` clean; `pnpm test` green workspace-wide
@@ -1092,8 +1091,7 @@ re-apply path for pre-existing tenants (P1-T6 recorded precedent).
 matrix asserted row-by-row; §6 rules enforced; manager-scope tests
 (`/team/*`-class reads never leak outside the reporting line).
 
-**Evidence (awaiting review — `feature/p2-field-groups`,
-uncommitted):**
+**Evidence (landed — PR #53 @ `c504cf1` on `development`):**
 
 - Gate: `pnpm turbo build typecheck lint` **45/45 green**;
   `pnpm format:check` clean; `pnpm test` — workspace unit suites pass
@@ -1407,7 +1405,7 @@ report; cond-11 isolation test green; sweeps apply on schedule;
 `import` rows audited + `employee.hired` events emitted per inserted
 row (spec §7.3).
 
-**Evidence (awaiting review — `feature/p2-jobs-import`, uncommitted):**
+**Evidence (landed — PR #54 @ `63ca76b` on `development`):**
 
 - **Tables.** Migrations `0052`–`0055`: `business.scheduled_jobs` +
   `business.import_jobs` (`03` §8 verbatim — `(tenant_id,id)` PK,
@@ -1547,9 +1545,7 @@ append-only comp history.
 DB, not the DTO); A↛B DEK isolation holds on real rows; masked self-
 read shape verified; audit payloads carry redaction markers.
 
-**Evidence (2026-11-28 — awaiting review on
-`feature/p2-sensitive-records`; uncommitted per the card's
-review-first posture — commit pointer lands at merge):**
+**Evidence (landed — PR #55 @ `70823c5` on `development`):**
 
 - **DB-level ciphertext proof** (`sensitive.integration.spec.ts`,
   DB-gated on `BUSINESS_DATABASE_URL`+`CATALOG_DATABASE_URL` +
@@ -1602,6 +1598,9 @@ review-first posture — commit pointer lands at merge):**
 - **Suite runs:** `tsc --noEmit` clean; `eslint` clean on the new
   surface; DB-gated specs authored but not executed locally (no DB env
   in this workspace — they run in CI's `integration` lane).
+  **2026-11-28 full-codebase review (P2-T13, B1 interim discipline):**
+  the cloud review ran `sensitive.integration.spec.ts` **10/10 green**
+  on `5a80983` — the DB-gated suite is executed, not just authored.
 
 **Non-goals:** payroll consumption (`15`/`03` §13); multi-bank payout
 splitting; crypto-shred ops (phase gate).
@@ -1634,11 +1633,10 @@ own-record self-service.
 **Acceptance:** a linked user reads own profile/documents/directory/
 team within grants; unlinked user gets a clean no-employee response;
 capabilities honest; e2e covers the own-record deny cases (another
-employee's doc → 403).
+employee's doc → 404 — the don't-disclose posture; acceptance text
+corrected in P2-T13, the shipped code was always right).
 
-**Evidence (2026-11-28 — awaiting review on `feature/p2-ess-surface`;
-uncommitted per the card's review-first posture — commit pointer
-lands at merge):**
+**Evidence (landed — PR #56 @ `899df17` on `development`):**
 
 - **D13 discharged — embedded confirmed.** `BffModule` mounts
   `EssController` + `EssMeController` inside the api under `/bff/v1/`
@@ -1711,6 +1709,9 @@ lands at merge):**
   self-test 42/42 (no matrix change — `bff → bff|shared|DOMAIN` was
   already the allow-list); DB-gated spec authored but not executed
   locally (no DB env — runs in CI's integration lane).
+  **2026-11-28 full-codebase review (P2-T13, B1 interim discipline):**
+  the cloud review ran `bff.integration.spec.ts` **7/7 green** on
+  `5a80983` — the DB-gated suite is executed, not just authored.
 
 **Non-goals:** approval-gated self-writes (Phase-3 core); leave/
 attendance/payslip endpoints; the mobile client (`16`).
@@ -1741,9 +1742,7 @@ memory. **This card closes Phase 2's build scope** — the gate's
 formal exit now also requires the two closure cards below (P2-T13,
 P2-T14), seeded by the 2026-11-28 full-codebase review.
 
-**Evidence (2026-11-28 — awaiting review on `feature/p2-leave-spec`;
-uncommitted per the card's review-first posture — commit pointer
-lands at merge):**
+**Evidence (landed — PR #57 @ `5a80983` on `development`):**
 
 - **`docs/spec/modules/leave.md` authored — normative** (canon header:
   `status: normative`, `version: 0.1`, `depends-on` citing 00/01/02/
@@ -1910,7 +1909,114 @@ with the crypto spec's three tests EXECUTING (not skipped);
 match shipped truth; every review finding carries a recorded
 disposition. **This card + P2-T14 close Phase 2.**
 
-**Evidence:** (lands on completion)
+**Evidence (2026-11-28 — prepared on `feature/p2-evidence-posture` @
+`d41fbb7` + this card's diff, uncommitted for review; the landed SHA
+fills at merge):**
+
+- **B2 — dead DEK proof restored.** `shared/crypto/crypto.integration
+  .spec.ts` now composes a `SpecCryptoModule` shim (the P2-T10 pass-2
+  pattern: `TenantDekService` is exported from a `@Global()`-registered
+  module so `SharedModule`'s `SensitiveRepository` sees it). The three
+  real-row tests **execute** — A↛B envelope isolation, TOTP lazy
+  re-seal, crypto-shred — inside the DB-gated run below.
+- **B3 — e2e spec fixed.** `documents.spec.ts` calls
+  `APIResponse.status()` (was comparing the method to a number —
+  dead asserts). The lane runs **19/19** on the rebuilt e2e images
+  (below).
+- **S2 — column-grant posture.** `posture.ts` now enumerates
+  column-level ACLs via `pg_attribute.attacl` per protected
+  table/column/role; `policy-coverage.json`'s `grantExceptions` gained
+  a `columns` map recording the two legitimate grants
+  (`lifecycle_events.applied_at`, `compensation_records
+  .effective_to`); `drift.ts` diffs observed-vs-baseline as
+  `grant-unexpected`/`grant-missing` items; `coverage.ts` validates the
+  new map shape; `checks.test.ts` gained the live injection test.
+  **Injection proof (this session, `p2t13` on dek-review-pg):**
+  `GRANT UPDATE (new_values,hash,prev_hash) ON business.audit_logs TO
+  app_runtime` → `migrate drift` FAIL with 3 `grant-unexpected` items;
+  `REVOKE` → PASS.
+- **S4 — refresh credential stays out of the cookie path.** Contracts:
+  `refreshToken` optional on session responses. DTOs: `tokenTransport:
+  "body"` opt-in on `login` + `mfa/verify`. Controller: cookie-present
+  requests never carry the body credential and `/auth/refresh` never
+  prefers a body token on the cookie path; the opt-in mints
+  body-transport without setting `mohr_refresh`. **Live-verified on the
+  rebuilt e2e api:** cookie login → `Set-Cookie: mohr_refresh` +
+  `refreshToken` absent from the body; `tokenTransport:"body"` → body
+  credential, no cookie; cookie + opt-in + bogus body token → cookie
+  wins, rotated session, no body credential.
+- **S5 — operator invite path.** `apps/api/src/invite.ts` +
+  `pnpm -F @myofficehrm/api invite <invite|reset>` and
+  `node dist/invite.js` in the image (the `provision.js` sibling).
+  Run-verified this session on `p2t13` AND inside `e2e-api-1`: invite
+  mints an email-addressed pending token + accept shape
+  (`POST /api/auth/invite/accept`); reset mints a user-bound token +
+  the real `/reset-password?token=` link; unknown user/tenant → usage
+  error; raw token is response-only.
+- **Latent DI gap fixed (found while proving S5).**
+  `JobRunnerService`/`JobConsumersService` injected `ConfigService` via
+  a bare constructor param — fine under `tsc`/`vitest` metadata, but
+  `tsx` emits no `design:paramtypes`, so the dev-workspace boot
+  (`pnpm -F api provision|invite`) injected `undefined` and crashed in
+  `onApplicationBootstrap`. Explicit `@Inject(ConfigService)` on both —
+  every other injection site already uses it. Fixes the pre-existing
+  `provision.ts` dev path too.
+- **S1/S3 — docs reconciled.** `00` §6: D14 `provisional → decided`
+  (in-process dispatch IS the build), D9 row reconciled to the real
+  mechanism (contracts package + `money.test.ts` lane), D-P2-1/D-P2-2
+  rulings mirrored into §9's log; backlog gate bullet reworded to
+  "`employee.*` emitted; first consumer is P3-T8"; D14's pending-owner
+  row discharged. `14` §6: drift-audit bullet rewritten to shipped
+  truth (nightly CI fixture audit + api-side `consistency.check`
+  consumer + recorded live-drift pre-production gate); P3-T6's
+  acceptance already names §11's data assertions — verified.
+- **S7 — spec `13` at shipped truth.** `/me/emergency-contacts` +
+  `/me/dependants` + the `me` rowset rows; §3 capabilities rewritten to
+  the literal shipped module map (authenticated endpoint, unshipped =
+  present-but-false); §4 documents `tokenTransport:"body"` +
+  cookie-wins precedence; §5 idempotency/422/rate-limit wording
+  corrected to the shipped subset; §6 OpenAPI claim reconciled.
+- **S8 — env pass-through.** `JOBS_*` keys reach the compose api;
+  `POSTGRES_PORT`/`WEB_MAX_BODY_SIZE` documented in `.env.example`;
+  the `FILE_MAX_BYTES` ↔ `WEB_MAX_BODY_SIZE` relationship noted.
+- **S9 — compat backfill.** `compat/` files 006–014 cover the Phase-2
+  query shapes + expand migrations 0054/0055/0059/0060;
+  `dropTenantFixtures` extended for the Phase-2 table set (FK-respecting
+  order — probe rows leaked before). Replay on a fresh migrated DB:
+  **14/14 PASS**.
+- **S6 — evidence corrections.** P2-T10/P2-T11 blocks record the cloud
+  review ran `sensitive` 10/10 + `bff` 7/7 on `5a80983`; P2-T11's
+  acceptance text corrected 403→404 (text-only — the shipped
+  don't-disclose code was right); every "awaiting review" heading in
+  the backlog/CHANGELOG/docs-README flipped to landed pointers.
+- **Nits N1–N10** — README Phase-0 text refreshed; AGENTS sdk-seam
+  corrected (three provider interfaces, no module registry);
+  `KMS_MASTER_KEY` fixture constant now reads the effective key; `03`
+  §9 records the own-read audit exemption; employee-core §8.4 records
+  the bounded-create ruling; compose api binds `127.0.0.1:3000`,
+  `X-Powered-By` off, `/files/` nosniff deduped via
+  `proxy_hide_header`; Dockerfile + ci.yml on Node 24; `job-queries.ts`
+  documents the `ensureSweepJob` cancelled-resurrection.
+- **Suite runs (this session, cloud agent):** `turbo build` 15/15,
+  `typecheck` + `lint` clean, `pnpm format:check` clean. Fresh scratch
+  DB `p2t13` (dek-review-pg:55439, `TENANT_FIXED_ID` unset,
+  `KMS_MASTER_KEY` set): all 60 migrations applied → `coverage` PASS,
+  `isolation` PASS, `compat` 14/14, `drift` PASS; `db-business` vitest
+  **26/26**; api vitest **440/440** (crypto spec 3/3 EXECUTE — the B2
+  proof); `pnpm exec playwright test` **19/19** on the rebuilt
+  e2e-api/e2e-web images (`e2e` project lane, fresh `down -v`
+  deployment). Drift-injection proof above. **Interim discipline
+  (B1):** all DB-gated + e2e lanes named here ran this session on the
+  `feature/p2-evidence-posture` working tree; CI's lanes re-verify at
+  merge.
+
+  *Ops note:* `docker exec` on this Docker Desktop detaches ~1.3 s into
+  a session — long-running `node dist/*.js` completes in the container
+  but the CLI stream drops late stdout; redirect inside the container
+  (`> /tmp/out.json`) and `cat` in a second exec to read operator
+  output. The shipped path (`docker compose exec api node dist/…`)
+  behaves identically on this machine; Linux/Docker Engine streams
+  are unaffected (CI's lane runs there).
 
 **Non-goals:** the real mailer (deferred — trigger recorded); hosted
 Actions billing (owner action — B1); employee-core §11 data
@@ -2153,8 +2259,9 @@ inherited gates):
   locations/schedules/calendars with the spec §4 invariants (P2-T5).
 - **Employee core live** — CRUD, `userId` link, employeeNumber rules,
   lifecycle events append-only + same-tx mirrors (P2-T6).
-- **Outbox real** — `employee.*` types emitted + dispatched in-process
-  (P2-T6; D14 default confirmed or `00` §9'd).
+- **Outbox real** — `employee.*` types emitted; first consumer is
+  P3-T8 notifications (P2-T6; D14 decided — in-process dispatch IS the
+  build; outbox retention/purge policy recorded as a deferral).
 - **Documents through AV** — FileObject state machine, clean-only
   downloads, issuance audited (P2-T7).
 - **Field groups enforced** — §8.3 default matrix asserted; bypass
@@ -2165,8 +2272,8 @@ inherited gates):
 - **DEK consumed** — bank/tax columns encrypted via per-tenant DEK
   (P2-T10; **cond 10 discharged** — ordering P2-T4 → P2-T10 held).
 - **ESS subset real** — the spec §10 surface on linked users (P2-T11).
-- **Spec ahead again** — `leave.md` normative (P2-T12 — **landed:
-  awaiting review on `feature/p2-leave-spec`**; spec §17's F-LEAVE
+- **Spec ahead again** — `leave.md` normative (P2-T12 — **landed —
+  PR #57 @ `5a80983` on `development`**; spec §17's F-LEAVE
   findings carry to the phase-3 backlog for disposition).
 - **cond 12 discharged at the gate** — scoped export/delete +
   crypto-shred exercised before real tenant data / first DSR —

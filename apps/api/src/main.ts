@@ -37,6 +37,9 @@ async function bootstrap(): Promise<void> {
   // trusted proxy — default off so self-host clients can't spoof the
   // addresses that feed rate-limit keys + AuthenticationEvent rows.
   app.set("trust proxy", config.get("TRUST_PROXY", { infer: true }));
+  // No `X-Powered-By: Express` — the framework banner is free
+  // fingerprinting surface for zero value (review N7).
+  app.disable("x-powered-by");
 
   app.enableShutdownHooks();
   await app.listen(port);

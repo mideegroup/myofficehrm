@@ -190,6 +190,19 @@ services:
       # Non-compose deployments set CLAMAV_HOST/PORT env directly.
       - CLAMAV_PORT=3310
       - CLAMAV_TIMEOUT_MS
+      # Job runner (P2-T9, adr/0007 cond 11) — the in-process interval
+      # driver. Bare pass-throughs like the other tunables so a .env
+      # set actually reaches the api (review S8); the api's own schema
+      # defaults apply when unset. JOBS_RUNNER_ENABLED=false is the
+      # documented way to run a second api replica without a second
+      # scheduler (SKIP LOCKED makes a duplicate safe, but one driver
+      # is the canonical install's shape).
+      - JOBS_RUNNER_ENABLED
+      - JOBS_POLL_INTERVAL_MS
+      - JOBS_CLAIM_BATCH
+      - JOBS_STALE_SECONDS
+      - JOBS_MAX_ATTEMPTS
+      - JOBS_DOC_EXPIRING_LEAD_DAYS
     volumes:
       # FileObject bytes live here (local-disk StorageProvider —
       # `<root>/<bucket>/<generated-key>`); survives api restarts +
@@ -207,9 +220,11 @@ services:
         condition: service_started
     ports:
       # API_PORT is the HOST publish port only — the container always
-      # listens on 3000 (the app has no port env; same host-side
-      # mapping pattern as web's "80:80").
-      - "${API_PORT:-3000}:3000"
+      # listens on 3000. Loopback-bound like postgres (review N7): the
+      # canonical install fronts the api through the web tier's /api/
+      # proxy, so the published port exists for host-side ops (curl,
+      # pg-connected tooling) — nothing external should reach it.
+      - "127.0.0.1:${API_PORT:-3000}:3000"
     restart: unless-stopped
 
   web:

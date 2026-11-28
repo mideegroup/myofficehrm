@@ -76,7 +76,7 @@ export class JobConsumersService implements OnModuleInit {
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(TenantContext) private readonly context: TenantContext,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
-    private readonly config: ConfigService,
+    @Inject(ConfigService) private readonly config: ConfigService,
   ) {}
 
   onModuleInit(): void {

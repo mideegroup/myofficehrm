@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.6
 class: normative
 owner: product owner
 depends-on: 00 (F3, F6–F8, F13, D4, D8, D19), 03 (catalog schema, §11 RLS/migration rules),
             adr/0007 (placement + isolation tiers), 12 (procurement assets)
-last-updated: 2026-11-25
+last-updated: 2026-11-28
 -->
 
 Deployment topology and the operations layer for all three modes. One
@@ -171,21 +171,33 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
 - **Health**: app + database connectivity; alerting on provisioning
   failures, failed migration applies, metering-pipeline lag, backup
   failures, restore-drill failures.
-- **`pg_policies` drift audit** (`adr/0007` condition 5): the shipped
-  scope is the **scheduled CI fixture audit** —
-  `.github/workflows/drift-audit.yml` runs `pnpm -F
-  @myofficehrm/db-business migrate drift` nightly against a fresh
-  per-run Postgres service container, diffing `pg_policies`/
-  `pg_class.relrowsecurity`/`relforcerowsecurity`/grants posture against
-  the `policy-coverage.json` baseline — a red run IS the alert;
-  runbook: `docs/architecture/drift-audit.md` (P1-T11). The fixture
-  proves the audit mechanism and guards the reviewed baseline between
-  builds; it is NOT live-deployment telemetry — a fresh container
-  cannot observe a manual grant or policy drop on an installed
-  deployment. **Recorded pre-production gate:** scheduled `migrate
-  drift` against each live deployment's database, with a surfaced
-  alert path, MUST exist before Phase 7 / the first install — that is
-  cond 5's operational intent (recorded from the Phase-1 review, R2).
+- **Drift/posture audit** (`adr/0007` condition 5) — two shipped lanes,
+  one mechanism (`inspectPosture` + `diffPosture` against the reviewed
+  `policy-coverage.json` baseline; the surface is `pg_policies`/
+  `pg_class.relrowsecurity`/`relforcerowsecurity`, table grants, and
+  column-level `attacl` grants):
+  - **Live telemetry (cond 5's intent):** the `consistency.check` sweep
+    job runs the api-side `PostureAuditService` daily inside every
+    deployment, inspecting the LIVE schema under `app_runtime` (the
+    posture catalogs are world-readable — the runtime role sees the
+    same posture the migration-role CLI does) and surfacing findings
+    through the job contract (`last_error` + `failed` on the
+    `scheduled_jobs` row — the canary: `ensureSweepJob` resurrects a
+    dead row, so the audit cannot be silenced by cancelling it). The
+    inspection is **deployment-scoped** — it reads the whole
+    `business` schema's posture, not one tenant's rows; per-tenant
+    scheduling is the sweep registry's mechanism, not the audit's
+    scope. This IS the live-deployment drift telemetry cond 5 asked
+    for — a manual grant or policy drop on an installed deployment is
+    a next-day `consistency.check` failure.
+  - **CI baseline guard:** `.github/workflows/drift-audit.yml` runs
+    `pnpm -F @myofficehrm/db-business migrate drift` nightly against a
+    fresh per-run Postgres service container — a red run IS the alert
+    for the reviewed baseline drifting between builds; runbook:
+    `docs/architecture/drift-audit.md` (P1-T11).
+  - employee-core §11's **data assertions** (row-level consistency
+    findings) ride the same `consistency.check` consumer — carried
+    into P3-T6's acceptance.
 - **`PlatformAuditLog`** (`03` §2) covers all operator actions — provisioning,
   entitlement changes, suspensions, support access.
 - **Support/break-glass access** (F7 consequence): platform staff have no

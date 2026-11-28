@@ -65,6 +65,11 @@ server {
   # so the proxy adds nothing but path pass-through.
   location ^~ /files/ {
     access_log off;
+    # The api sets nosniff itself on file-content responses and the
+    # server-level add_header above would stack a second copy — hide
+    # upstream's so exactly ONE X-Content-Type-Options goes out
+    # (review N7: downloads carried "nosniff, nosniff").
+    proxy_hide_header X-Content-Type-Options;
     # Same reason at a different layer: on upstream failures nginx's
     # error log records the request line — args included — which would
     # capture the bearer token too. This location's error reporting is

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5.6
+version: 0.5.7
 owner: product owner
 last-updated: 2026-11-28
 -->
@@ -167,17 +167,19 @@ must resolve by deadline.
 | D6 | Pricing model | decided | per-employee everywhere — hosted PEPM; self-hosted annual per-employee on gated entitlements (mobile app first); dedicated = PEPM floor + infra. Numbers deferred to pre-launch | `12` |
 | D7 | Web auth model | decided | httpOnly cookie + CSRF (web); OIDC-shaped token flow (mobile/BFF) | `07`,`13`,`adr/0006` |
 | D8 | Self-hosted push | provisional | vendor-operated push relay (instances register → relay → FCM/APNs); trigger-deferral recorded (R3, P1-T14): decide before the first push consumer / Phase-7 mobile | `16` |
-| D9 | Repo structure | decided | pnpm + Turborepo monorepo; shared types via generated OpenAPI client | `02` |
+| D9 | Repo structure | decided | pnpm + Turborepo monorepo; shared types via `packages/contracts` — hand-versioned contract package (`13` canon shapes), pinned by the contract test lane (`contracts` `money.test.ts` asserts wire shapes; `pnpm test`'s contract lane is a merge gate) | `02`,`13` |
 | D10 | Launch jurisdictions | decided | Sri Lanka = statutory pack #1 (free, V1.5): APIT, EPF 8%/12%, ETF 3%, gratuity as F&F input. Australia = pack #2 (first premium, V2): PAYG, Super Guarantee, STP, NES floors — validates the pack interface | `15` |
 | D11 | Design system | decided | Tailwind + Radix (token-native, maps to ThemeToken) | `04` |
 | D12 | Target segment | decided | SMB-land → expand mid-market (GitLab playbook): LK SMBs adopt via OSS self-serve; AU SMBs = paid expansion tier — matches pack #1/#2 split | `12` |
 | D13 | BFF deployment | decided | embedded in core API — confirmed at P2-T11: the `13` §1 subset mounts in `apps/api/src/bff/` under `/bff/v1/`, no separate deployable; the boundary stays separable only if a later card needs it | `02`,`13` |
-| D14 | Eventing | provisional | transactional outbox; in-process dispatch now, queue later; powers webhooks; trigger-deferral recorded (R3, P1-T14): first real consumer = P2-T6 lifecycle events | `02`,`06` |
+| D14 | Eventing | decided | transactional outbox + in-process dispatch IS the build — the P2-T6 trigger fired and passed (lifecycle events emit + drain via `outbox.drain`); a queue/broker is a future scaling option, not a pending decision; powers webhooks | `02`,`06` |
 | D15 | Doc governance | decided | status/version/owner headers; MUST/SHOULD language; README index + changelog | `README` |
 | D16 | Docs home | decided | this repo is the docs home — planning folder migrated to `docs/` at creation (done) | `10` |
 | D17 | Premium distribution | decided | premium modules ship as private packages (pluggable per D3) under commercial license terms | `12` |
 | D18 | `Money` serialization | decided | wire: `{ "amountMinor": "<int-string>", "currencyCode": "<ISO-4217>" }` — decimal-string integer minor units, scale-blind + lossless past 2^53 (`13` §5); DB: `amountMinor bigint` + `currencyCode` (`03` §10); one integer-minor-unit model end-to-end — domain `bigint`, column `bigint`, wire string; float/major-decimal wire forms rejected; `packages/contracts` owns `MoneyDto` + helpers, `types` never imports `contracts` | `02`,`03`,`13` |
 | D19 | Web↔api reachability | decided | same-origin `/api/` reverse proxy in every web serving tier — the bundle carries no api URL and calls `/api/*`; `vite dev` proxies to `API_UPSTREAM` (default `http://localhost:3000`), the web image's nginx envsubsts `API_UPSTREAM` (default `http://api:3000`) with `proxy_cookie_path / /api/` re-scoping the auth cookies; `VITE_API_URL` = optional bundle-baked **browser-facing** api base — browser-direct needs api-side CORS + cross-site cookies, deliberately absent (deferred, no consumer). Rejected: build-time bake (URL married to the image; still honored as the escape hatch), runtime `config.js` injection (machinery for a value the proxy already knows), `enableCors` allowlist (widens surface — the absent CORS policy is itself a csrf-guard defence) | `02`,`13`,`14` |
+| D20 | Employee identity matching | narrowed | shipped semantics decided (D-P2-1 mirror): `employeeNumber` lives on the EMPLOYMENT PERIOD (`employments.employee_number`, tenant-unique — the schema expresses `reuse_employee_number_on_rehire = false` only); sign-in identity is `users.normalized_email` bound 1:1 via `employees.user_id` partial-unique (no stored `sign_in_email`); import anchors agree-or-error (`conflicting-keys`), never precedence-pick — >1 resolution → `ambiguous-ref`; import never creates periods for existing employees; a contradictory period pointer never retargets (strict employment-field rule). Open remainder: `work_email` uniqueness policy, `reuse_employee_number_on_rehire = true` (needs an `employee_numbers` entity), `sign_in_email` derived anchor column — D-P2-1, Phase-3 | `employee-core` §§2–3,7.3 |
+| D21 | "Ask MiDee AI" | decided | rulings recorded (D-P2-2 mirror, V2): core product feature AND closed-source — private package `@myofficehrm/premium-midee-ai` (name TBD) registered via `packages/sdk`; AGPL artifact ships zero midee-ai code, `capabilities` (`13` §3) advertises `ask` only when registered; execution never bypasses `AuthPrincipal → ScopeResolver → domain service → withTenant/RLS` (no AI-bypass context; deny mirrors UI disclose-order); intent catalog, never NL→SQL — parameterized calls into published domain surfaces; AGPL side owns `LlmProvider` (sdk provider family) + ask wire types in `contracts` + thin ask controllers (`/bff/v1/ask` + platform-REST); `/bff/v1/` is first-party `13` namespace ONLY — third-party consumers get their own surface + machine principals later; the sdk module/capability-registration interface is the real prerequisite (today: provider interfaces only) | `12`,`13`,`02` |
 
 ### Superseded (kept so alternatives are never re-litigated blindly)
 
@@ -189,6 +191,8 @@ must resolve by deadline.
 | Express | NestJS (F9) | 2026-11 | structural discipline for module/guard/interceptor invariants |
 | "Open-Source HRM" generic name | myOfficeHRM (F1) | 2026-11 | product identity |
 | In-repo `ee/` namespace | Private packages `myofficehrm-premium` (D17) | 2026-11 | premium artifact ≠ OSS artifact — the OSS image ships zero premium code |
+| Shared types via generated OpenAPI client | `packages/contracts` hand-versioned contract package (D9) | 2026-11 | OpenAPI generation never built; the contract package + contract test lane is the shipped mechanism — D9's value corrected to shipped truth (P2-T13 review S1) |
+| D14 provisional (in-process dispatch "now", queue later) | D14 decided — in-process dispatch IS the build | 2026-11 | the P2-T6 trigger fired and passed; queue/broker is a future scaling option, not a pending decision (P2-T13 review S1) |
 
 ## 7. Doc Map
 

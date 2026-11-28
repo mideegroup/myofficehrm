@@ -8,6 +8,42 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T13 — Gate closure: evidence, posture & docs** (2026-11-28,
+  prepared on `feature/p2-evidence-posture` — review findings landed;
+  merge SHA fills at merge) — repairs the evidence/posture trail from
+  `docs/reviews/2026-11-28-full-codebase-review.md`: **dead proofs
+  restored** — `shared/crypto/crypto.integration.spec.ts` composes the
+  `SpecCryptoModule` shim so the three DEK tests (A↛B isolation, TOTP
+  lazy re-seal, crypto-shred) EXECUTE; `documents.spec.ts` calls
+  `APIResponse.status()` (was comparing the method to a number).
+  **Posture** — `migrate drift` now enumerates column-level privileges
+  (`pg_attribute.attacl`); `policy-coverage.json`'s `grantExceptions`
+  baselines the two legitimate grants (`lifecycle_events.applied_at`,
+  `compensation_records.effective_to`); injected
+  `GRANT UPDATE (…) ON audit_logs` fails drift (proven live).
+  **Credential fix** — cookie-session responses omit `refreshToken` on
+  `login`/`mfa.verify`/`refresh`/`invite.accept`/`password-reset`; the
+  BFF/mobile body form survives as explicit `tokenTransport: "body"`
+  opt-in; a present `mohr_refresh` cookie always wins. **Operator
+  path** — `apps/api/src/invite.ts` (`pnpm -F api invite
+  <invite|reset>` / `node dist/invite.js` in the image): mints
+  invite/reset `user_tokens` rows + prints the accept-link — unblocks
+  multi-user installs while the mailer stays deferred. **Docs
+  reconciliation** — `00` §6 D14 → decided + D-P2-1/2 mirrored into §9;
+  spec `13` rewritten to shipped truth (`/me` rowsets, `capabilities`,
+  §4 token transports, §5 subset, §6 real mechanism); `14` §6 records
+  the live `consistency.check` drift audit; `03` §9 records the
+  own-read audit exemption; employee-core §8.4 records bounded-create
+  semantics; compat `006–014` backfill Phase-2 shapes + expand
+  migrations. **Latent fixes found proving the card** —
+  `JobRunnerService`/`JobConsumersService` gained explicit
+  `@Inject(ConfigService)` (tsx emits no `design:paramtypes`; the
+  dev-workspace `provision`/`invite` boot injected `undefined`);
+  `dropTenantFixtures` extended to the Phase-2 table set (probe rows
+  leaked). Verification: api **440/440**, db-business **26/26**,
+  e2e **19/19** on rebuilt images, compat **14/14**, drift-injection
+  PASS — per-lane evidence in the card's block.
+
 - **Phase-2 closure cards seeded from the full-codebase review**
   (2026-11-28, `feature/p2-gate-closure`) —
   `docs/reviews/2026-11-28-full-codebase-review.md` landed (the cloud
@@ -27,8 +63,8 @@ versioning follows SemVer once tagged releases begin.
   §11's data assertions + a findings surface (review S3).
 
 - **P2-T12 — `docs/spec/modules/leave.md` authored (the Phase-3 gate —
-  closes Phase 2)** (2026-11-28, `feature/p2-leave-spec`, awaiting
-  review — uncommitted) — the normative Phase-3 module spec per the
+  closes Phase 2)** (2026-11-28, landed —
+  PR #57 @ `5a80983`) — the normative Phase-3 module spec per the
   roadmap §3 spec-one-phase-ahead rule (the P1-T13 mandate that
   produced `employee-core.md`). 17 sections, MUST/SHOULD normative
   voice, `[DECIDED]` markers on every resolution the roadmap row
@@ -81,8 +117,8 @@ versioning follows SemVer once tagged releases begin.
   — no code changes.
 
 - **P2-T11 — ESS surface: the `13` §1 Phase-2 subset on real employee
-  data** (2026-11-28, `feature/p2-ess-surface`, awaiting review —
-  uncommitted) — `BffModule` fills its D13 shell: `EssController` +
+  data** (2026-11-28, landed —
+  PR #56 @ `899df17`) — `BffModule` fills its D13 shell: `EssController` +
   `EssMeController` mount embedded inside the api under `/bff/v1/`
   (**D13 discharged** — embedded confirmed, no separate deployable),
   riding the cookie-session web auth surface (`13` §4; the OIDC token
@@ -177,8 +213,8 @@ versioning follows SemVer once tagged releases begin.
   spec-asserted).
 
 - **P2-T10 — Sensitive records: compensation + bank accounts + tax
-  identifiers** (2026-11-28, `feature/p2-sensitive-records`, awaiting
-  review — uncommitted) — the DEK layer's first consumers (adr/0007
+  identifiers** (2026-11-28, landed —
+  PR #55 @ `70823c5`) — the DEK layer's first consumers (adr/0007
   cond-10's hard order satisfied: `TenantDekService.encryptField`/
   `decryptField` from P2-T4 is the only path plaintext takes).
   **Tables (migrations `0056`–`0058`):**
@@ -328,8 +364,7 @@ versioning follows SemVer once tagged releases begin.
 - **P2-T8 — Field-group permissions live + the employee row set**
   (2026-11-26) — two coupled halves: the `03` §9 field-group model
   becomes the system-wide rule AND the employee-core §6 row set lands
-  the data it scopes (awaiting review on `feature/p2-field-groups`,
-  uncommitted). Six business-schema tables via migrations
+  the data it scopes (landed — PR #53 @ `c504cf1`). Six business-schema tables via migrations
   `0045`–`0050` — `employee_notes` (author + body, `notes` group),
   `emergency_contacts` (partial `UNIQUE(tenant_id,employee_id)
   WHERE is_primary` — one primary, insert AND promote conflict
@@ -393,7 +428,7 @@ versioning follows SemVer once tagged releases begin.
   inherit parent scope.
 
 - **P2-T8 catalog retrofit — tenant-catalog pattern for skills +
-  qualification types** (2026-11-26, same branch, uncommitted) —
+  qualification types** (2026-11-26, same branch — landed PR #53) —
   design-review ruling replacing P2-T8's free-text
   `employee_skills.name` / `employee_qualifications.title` typing:
   every curatable string-domain gets a per-tenant catalog —
@@ -443,7 +478,7 @@ versioning follows SemVer once tagged releases begin.
 
 - **P2-T8 scope-group extension — named scope collections**
   (2026-11-26, owner design-review ruling, same branch
-  `feature/p2-field-groups`, uncommitted) — `user_roles` gains
+  `feature/p2-field-groups` — landed PR #53) — `user_roles` gains
   a fourth bound `scope_group_id` → `scope_groups`: one grant
   row now binds a maintained set of departments/locations
   (20 offices = one row; office #21 lands via a member insert,
@@ -584,8 +619,7 @@ versioning follows SemVer once tagged releases begin.
 
 - **P2-T7 — Documents + FileObject pipeline** (2026-11-26)
   — the file-security card: upload → AV-scan → signed-serve with
-  bytes served ONLY from `clean` (awaiting review on
-  `feature/p2-documents`, uncommitted). Two business-schema tables
+  bytes served ONLY from `clean` (landed — PR #52 @ `7049050`). Two business-schema tables
   via migrations `0043`/`0044` — `file_objects` (generated
   `storageKey`, `bucket`, display-only `originalName`,
   `mimeDeclared`/`mimeDetected`, `sizeBytes`, `status`
@@ -652,8 +686,7 @@ versioning follows SemVer once tagged releases begin.
 
 - **P2-T6 — Employee + Employment + lifecycle events** (2026-11-26)
   — the phase keystone: first real domain entity AND D14's first
-  real `OutboxEvent` consumer (awaiting review on
-  `feature/p2-employee`, uncommitted). Six business-schema tables via
+  real `OutboxEvent` consumer (landed — PR #51 @ `bdbf7c6`). Six business-schema tables via
   migrations `0037`–`0042` — `employees`, `addresses`, `employments`,
   `lifecycle_events` (append-only `SELECT,INSERT` grant +
   `applied_at` pending marker), `terminations`, `outbox_events` —
@@ -728,8 +761,7 @@ versioning follows SemVer once tagged releases begin.
 - **P2-T5 — Org structure + the four-state record lifecycle**
   (2026-11-26) — the first business-domain card: the org scaffolding
   every later module hangs off, PLUS the platform-wide `03` §10
-  lifecycle the expansion landed mid-card (awaiting review on
-  `feature/p2-org-structure`, uncommitted). Nine business-schema
+  lifecycle the expansion landed mid-card (landed — PR #50 @ `7e4d180`). Nine business-schema
   tables via migrations `0028`–`0036` — `legal_entities`,
   `departments`, `grades`, `positions`, `cost_centers`, `locations`,
   `work_schedules`, `holiday_calendars`, `holidays` — all on the `03`
@@ -858,8 +890,7 @@ versioning follows SemVer once tagged releases begin.
   `tryLockDepartment` + `isLockNotAvailable` `55P03` cause-walk) +
   repo passthroughs alongside `purgeOrgData`.
 - **P2-T4 — Per-tenant DEK envelope encryption / `KMSProvider`**
-  (2026-11-25) — the cond-10 encryption layer (awaiting review on
-  `feature/p2-dek-kms`, uncommitted): `KMSProvider` seam in
+  (2026-11-25) — the cond-10 encryption layer (landed — PR #49 @ `8f7e161`): `KMSProvider` seam in
   `packages/sdk` (`06` §5 — generate/wrap/unwrap/rewrap + `keyId`,
   context → AAD); `EnvKmsProvider` self-hosted deployment master key
   (`KMS_MASTER_KEY` env-sealed, never a row — `07` §4) +
@@ -891,8 +922,7 @@ versioning follows SemVer once tagged releases begin.
   `docs/architecture/dek-envelope-encryption.md` is the explainer.
 - **P2-T3 — Screen-pattern substrate** (2026-11-25) — the
   `myofficehrm-theme` `feature/portal-ui` shared screen layer ported
-  into `packages/ui` (awaiting review on `feature/p2-screen-patterns`,
-  uncommitted): `StatusPill` + the `statusTints`/`statusTone` registry
+  into `packages/ui` (landed — PR #48 @ `032b29c`): `StatusPill` + the `statusTints`/`statusTone` registry
   (`lib/status.ts` — the prototype's `--status-*` ramp does not exist
   here; tones resolve to the canon roles — `success`/`warning`/`danger`
   ride the `17` §4 enumerated status-tint fills on the global
@@ -973,7 +1003,7 @@ versioning follows SemVer once tagged releases begin.
   after the pass.
 - **P2-T2 — Auth surface reskin** (2026-11-25) — the `myofficehrm-theme`
   `feature/portal-ui` auth pages ported onto the live P1-T9 flow
-  (awaiting review on `feature/p2-auth-reskin`, uncommitted):
+  (landed — PR #47 @ `51b0025`):
   `BrandPanel` split-layout — the radial `accent-*` washes + dot
   texture expressed as Tailwind arbitrary classes on theme tokens,
   no prototype CSS — and the prototype's form language (field sizing,
