@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.6
+version: 0.7
 class: normative
 owner: product owner
 depends-on: 00 (F3, F6–F8, F13, D4, D8, D19), 03 (catalog schema, §11 RLS/migration rules),
@@ -161,9 +161,44 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
   whole-database) + file objects + manifest with versions — produced on
   request and automatically before deletion; this is also the GDPR
   org-erasure and churned-customer offboarding artifact.
+  - *Shipped shape (P2-T14):* one JSON bundle — `formatVersion`, the
+    table list with per-table row counts, `dek1.`-sealed columns
+    **decrypted under the tenant DEK** (the export is the subject's
+    data in usable form — sealing it would make it useless), file
+    bytes base64 + sha256, and the migration-ledger position the
+    export was taken at. Per-subject export is the same machinery
+    scoped to one employee (`03` §11's table set + linked-user rows).
 - **Tenant delete/erasure**: scoped row delete with `ON DELETE CASCADE`
   discipline + crypto-shred of the tenant DEK (`03` §9/§11) — a recorded
   capability regression vs drop-database.
+  - *Credential rule (decided P2-T14):* scoped erasure is an
+    **owner/migration-tier operation** — `app_runtime` holds no DELETE
+    on the append-only set (`audit_logs`/`lifecycle_events`/
+    `compensation_records`; the grants exist precisely so runtime
+    can't rewrite history) and plaintext subject PII sits in
+    `compensation_records`. The operator path runs on the migration/
+    admin DSN (`--dsn` → `ERASURE_DATABASE_URL` →
+    `MIGRATION_DATABASE_URL` → repo `.env`; **never** exported to the
+    api's standing env — `adr/0007` cond 3), pins
+    `app.current_tenant_id` inside the transaction (RLS + FORCE apply
+    to the owner too) AND filters `tenant_id` explicitly as
+    belt-and-suspenders. The append-only posture is **tiered, never
+    weakened** — don't relax a grant to make erasure convenient;
+    elevate the operator path.
+  - *Terminal state:* `tenants.status='deleting'` +
+    `deleted_at` tombstone (the lifecycle CHECK admits no `'deleted'`
+    status; the tombstone releases the slug via the partial unique).
+    Export-before-delete is the default — `erase tenant` produces the
+    artifact first; `--skip-export` is an explicit acknowledgement,
+    never the implicit path.
+  - *Operator surface:* `apps/api/src/erase.ts` (the `invite.ts`
+    sibling — AppModule context, no HTTP) — `erase export
+    --tenant <slug> [--employee <id>]` / `erase subject
+    --tenant <slug> --employee <id> --confirm <slug>` / `erase tenant
+    --tenant <slug> --confirm <slug> [--skip-export]`; in-image:
+    `docker compose exec api node dist/erase.js …`. Stdout-only JSON
+    report — the export artifact's path is printed, never its
+    contents (it is a credential-bearing artifact).
 - Upgrade runbooks + SaaS maintenance-window policy.
 
 ## 6. Observability & Compliance Ops
@@ -199,7 +234,12 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
     findings) ride the same `consistency.check` consumer — carried
     into P3-T6's acceptance.
 - **`PlatformAuditLog`** (`03` §2) covers all operator actions — provisioning,
-  entitlement changes, suspensions, support access.
+  entitlement changes, suspensions, support access — **plus the DEK
+  lifecycle and erasure ops (P2-T14):** `tenant.dek.ensure|shred|rewrap`
+  (wired into `TenantDekService` via the `DEK_AUDIT` port →
+  `CatalogDekAudit`) and `tenant.erase.export|subject|tenant` (the
+  `erase.ts` operator path) — crypto-shred and erasure are never
+  silent.
 - **Support/break-glass access** (F7 consequence): platform staff have no
   standing credentials in tenant scopes. Support access is either a
   per-tenant time-boxed support account or audited signed tokens — every

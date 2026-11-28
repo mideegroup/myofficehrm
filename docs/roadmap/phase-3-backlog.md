@@ -57,7 +57,7 @@ provisional items follow the recorded default or stop and raise per
 | Cond | Gate | Where it bites in Phase 3 | Ordering constraint |
 |------|------|---------------------------|---------------------|
 | 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context | **DISCHARGED in P2-T9** — the runner contract is live; Phase-3 sweeps (`leave.accrual`/`carryover`/`carryover-expiry`/`presence`) are consumers of it, not new machinery | none — land on the registry |
-| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | Leave rows are the second real-data module — the scoped-erasure path MUST cover `employeeId`-keyed leave tables (spec §15: the CASCADE posture is the shred path) | **owned by P2-T14** (seeded 2026-11-28 — lands before P3-T1 so leave's tables register into the erasure contract as they migrate, not retrofitted); if P2-T14 is still open at this gate check it is a Phase-3 blocker, not silent |
+| 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | Leave rows are the second real-data module — the scoped-erasure path MUST cover `employeeId`-keyed leave tables (spec §15: the CASCADE posture is the shred path) | **DISCHARGED in P2-T14** — the contract is `ERASURE_MANIFEST` (`packages/db/business/src/erasure-manifest.ts`): leave's eleven `employeeId`-keyed tables register an entry (scope/mode/FK position) in the same change that migrates them — the manifest coverage test fails a missing table, so registration is structural, not a reminder |
 | 5 | Nightly `pg_policies` drift audit | regression-watch only: the eleven new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §14) | every card adding a tenant-scoped table updates the baseline in the same change |
 
 ### Pending owner (`00` §6)
@@ -550,8 +550,10 @@ inherited gates):
 - **Notifications in-app** — derivation + read surface (P3-T8).
 - **Web surfaces live** — admin + ESS + manager journeys (P3-T9).
 - **Spec ahead again** — `config-engine.md` normative (P3-T10).
-- **cond 12 closed** — scoped erasure covers the employee-keyed leave
-  tables (carried Phase-2 item if still open).
+- **cond 12 stays discharged** — the employee-keyed leave tables
+  registered into `ERASURE_MANIFEST` as they migrated (P2-T14 landed
+  the contract; the coverage test makes a missing entry a build
+  failure).
 - **Decision-log state current** — D14 still provisional-or-decided;
   merge-gating exception still accurate (or re-verified on plan
   change).

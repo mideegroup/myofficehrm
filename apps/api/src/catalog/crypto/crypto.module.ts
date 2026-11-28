@@ -1,5 +1,6 @@
 import { Global, Module } from "@nestjs/common";
 
+import { DEK_AUDIT } from "../../shared/crypto/dek-audit.js";
 import {
   KMS_PROVIDER,
   kmsProviderBinding,
@@ -8,6 +9,7 @@ import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
 import { TENANT_KEY_STORE } from "../../shared/crypto/tenant-key-store.js";
 import { platformExecutorProvider } from "../platform-executor.js";
 import { CatalogTenantKeyStore } from "./catalog-tenant-key-store.js";
+import { CatalogDekAudit } from "./dek-audit.js";
 
 /**
  * The envelope-encryption module (adr/0007 cond 10 / spec `07` §4).
@@ -30,6 +32,11 @@ import { CatalogTenantKeyStore } from "./catalog-tenant-key-store.js";
     platformExecutorProvider,
     kmsProviderBinding,
     { provide: TENANT_KEY_STORE, useClass: CatalogTenantKeyStore },
+    // P2-T14 — DEK lifecycle events land on the platform audit chain
+    // (14 §6). Binding stays module-internal: the writer can't be
+    // injected here (SharedModule dep would cycle the graph), so the
+    // audit uses the extracted append core over the same executor.
+    { provide: DEK_AUDIT, useClass: CatalogDekAudit },
     TenantDekService,
   ],
   exports: [TenantDekService, TENANT_KEY_STORE, KMS_PROVIDER],

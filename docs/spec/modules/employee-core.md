@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.9.2
+version: 0.9.3
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
@@ -888,8 +888,15 @@ Recorded rulings:
 - **Erasure**: employee rows are tenant-scoped — cond-12 scoped
   erasure/export covers them; crypto-shred of the tenant DEK takes
   `financial`/`identity` ciphertext with it (`03` §9/§11, `14` §5).
-  Retention/legal-hold spec precedes the first DSR (`07` §8 — carried
-  gate).
+  Shipped machinery (P2-T14): ONE registry —
+  `ERASURE_MANIFEST` (`03` §11) — drives the runtime-tier purge
+  (`purgeEmployeeData`, leave §15's named seam) AND the owner-tier
+  subject/tenant erasure engine; a new `employeeId`-keyed table
+  registers there once and both tiers pick it up. Subject erasure
+  NULLs the recorded pointer set (manager/scope refs) before row
+  deletes — no dangling composite refs; `audit_logs` stays
+  append-only at subject scope (`03` §11). Retention/legal-hold spec
+  precedes the first DSR (`07` §8 — carried gate).
 - **Seeds/fixtures**: fictional only (`00` §3, `08` §9) — demo
   employees are invented people.
 

@@ -29,3 +29,36 @@ export {
   type DriftReport,
 } from "./migrate/drift.js";
 export { loadCoverageConfig, type CoverageConfig } from "./migrate/coverage.js";
+
+// P2-T14 / adr/0007 cond 12 — the erasure manifest (the enumerated
+// contract Phase-3 tables register into) + the owner-tier erasure
+// engine. The engine's `pg`-typed surface stays inside the migrate
+// lane's posture: api code calls it but never imports the driver.
+export {
+  ERASURE_MANIFEST,
+  TENANT_DELETE_TABLES,
+  type ErasureManifest,
+  type ErasureTableEntry,
+  type ErasureSubjectRule,
+  type ErasureSubjectVia,
+  type ErasureSubjectRelease,
+  type ErasureScope,
+  type ErasureSubjectMode,
+  type ErasureTenantDisposition,
+} from "./erasure-manifest.js";
+export {
+  connectErasure,
+  eraseSubjectRows,
+  eraseTenantRows,
+  exportSubjectRows,
+  exportTenantRows,
+  findTenantForErasure,
+  latestMigrationName,
+  resolveEraseSubject,
+  resolveErasureDsn,
+  type ErasureFileRef,
+  type ErasureResult,
+  type ErasureSubject,
+  type ErasureTableRows,
+  type ErasureTenant,
+} from "./erasure.js";

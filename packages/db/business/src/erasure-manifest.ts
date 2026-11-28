@@ -1,0 +1,460 @@
+/**
+ * The erasure manifest (adr/0007 cond 12, spec `03` §11, `14` §5 —
+ * P2-T14): ONE enumerated registry of erasure-covered tables — the
+ * contract Phase-3's `employeeId`-keyed tables register into as they
+ * migrate (leave.md §15's forward reference).
+ *
+ * A typed TS module, deliberately not JSON: the registry is compiled
+ * into the package's own type surface, consumed by
+ * `migrate/fixtures.ts` (tenant teardown ordering), `erasure.ts` (the
+ * export/delete engine), and `apps/api/src/erase.ts` (the operator
+ * command) — three callers, one list, no drift.
+ *
+ * REGISTRATION RULE (mirror in AGENTS.md + the phase-3 backlog):
+ * a card adding a business-schema table MUST register it here in the
+ * same change — array order IS the FK-delete order — or grant the
+ * table an explicit `exempt` disposition with a reason. A new table
+ * missing from `ERASURE_MANIFEST.business` is a build failure, the
+ * same posture `policy-coverage.json` holds for RLS coverage: the
+ * erasure unit test (`checks.test.ts`/`manifest spec) diffs this
+ * list against the live schema and fails on silence.
+ *
+ * Disposition vocabulary:
+ *   tenant:  "delete"              — the row dies with the tenant
+ *            "shred"               — tenant DEK rows die via
+ *                                     TenantDekService.shred (crypto-
+ *                                     shred, never a plain delete)
+ *            "tombstone"           — the catalog row stays as a
+ *                                     terminal marker (tenants)
+ *            "exempt" + reason     — survives erasure by design
+ *   subject (scope employee|user):
+ *            "delete"              — the subject's rows die
+ *            "leave-append-only"   — the append-only chain is NOT
+ *                                     pruned (hash-chain integrity —
+ *                                     a selective delete corrupts
+ *                                     seq/prev_hash linkage and is
+ *                                     indistinguishable from tamper)
+ *            "anonymize"           — row survives, identifying
+ *                                     columns scrubbed (reserved —
+ *                                     no table uses it at Phase 2;
+ *                                     e.g. payroll-derived rows whose
+ *                                     aggregate value outlives the
+ *                                     person are the intended case)
+ *   selfNull — self-FK columns NULL-ed before the table's delete:
+ *             RESTRICT/NO ACTION self-references can't mass-delete
+ *             mid-statement (the dropTenantFixtures precedent —
+ *             employees.manager_id, departments/legal_entities
+ *             parents, skills/qualification_types merge tombstones,
+ *             compensation_records.supersedes_id).
+ *   subjectRelease — inbound pointer columns OTHER entities hold at
+ *             the subject: nulled where they equal the subject id
+ *             (the surviving row keeps its data; the dangling
+ *             manager/scope pointer is scrubbed). Value-ref actor
+ *             columns (createdBy/actorId/authorId/uploadedBy/
+ *             invitedBy) are NOT listed — they dangle by recorded
+ *             design ("telemetry survives user delete").
+ */
+
+export type ErasureTenantDisposition =
+  "delete" | "shred" | "tombstone" | "exempt";
+
+export type ErasureSubjectMode = "delete" | "leave-append-only" | "anonymize";
+
+/** The subject kinds the erasure verbs resolve to row ids. */
+export type ErasureScope = "employee" | "user";
+
+/**
+ * HOW a subject rule reaches its rows — a closed union the erasure
+ * engine interprets; new shapes register by extending the union +
+ * engine together (never a free-form predicate string).
+ */
+export type ErasureSubjectVia =
+  /** `WHERE <col> = $subject` on the named column. */
+  | { kind: "column"; column: string }
+  /** The subject's own row (`employees.id` / `users.id`). */
+  | { kind: "self" }
+  /**
+   * Rows reached through the subject's employments
+   * (`WHERE employment_id IN (SELECT id FROM employments …)`).
+   */
+  | { kind: "employment_ids" }
+  /** `delegations` — either chair of the coverage pair. */
+  | { kind: "delegation_pair" }
+  /** `outbox_events` — `payload->>'employeeId' = $subject`. */
+  | { kind: "payload_employee" }
+  /**
+   * `file_objects` — the subject's OWN files, collected from its
+   * `employee_documents`/`employee_qualifications` references before
+   * those rows die (bytes follow the row delete via the storage
+   * provider — the erasure engine returns them for the caller).
+   */
+  | { kind: "subject_file_refs" }
+  /**
+   * `catalog.identity_stubs` — the linked user's sign-in discovery
+   * row (`user_id` value-ref OR the user's normalized email).
+   */
+  | { kind: "identity_stub" }
+  /**
+   * `audit_logs` — the subject's footprint on BOTH reference axes:
+   * rows they authored (`actor_id` = linked user) and rows naming
+   * them (`entity_id` = the employee OR the linked user). Retained
+   * at subject scope, exported with the bundle.
+   */
+  | { kind: "audit_subject" };
+
+export interface ErasureSubjectRule {
+  readonly scope: ErasureScope;
+  readonly mode: ErasureSubjectMode;
+  readonly via: ErasureSubjectVia;
+  readonly note?: string;
+}
+
+export interface ErasureTableEntry {
+  /** Physical table name — `business.<table>` / `catalog.<table>`. */
+  readonly table: string;
+  /** Tenant-scope disposition. */
+  readonly tenant: ErasureTenantDisposition;
+  /** Required when `tenant === "exempt"`. */
+  readonly reason?: string;
+  /** Operator-facing rationale — recorded context for future readers
+   *  scanning subject coverage; not a gate (unlike `reason`, which is
+   *  the exempt contract). */
+  readonly note?: string;
+  /** Self-FK columns NULL-ed before this table's tenant delete. */
+  readonly selfNull?: readonly string[];
+  /** Subject-scope rules, evaluated in manifest order. */
+  readonly subject?: readonly ErasureSubjectRule[];
+}
+
+export interface ErasureSubjectRelease {
+  /** Which subject id the column points at. */
+  readonly scope: ErasureScope;
+  readonly table: string;
+  readonly column: string;
+}
+
+const EMP: Pick<ErasureSubjectRule, "scope" | "mode" | "via"> = {
+  scope: "employee",
+  mode: "delete",
+  via: { kind: "column", column: "employee_id" },
+};
+
+const USER_ID: ErasureSubjectRule = {
+  scope: "user",
+  mode: "delete",
+  via: { kind: "column", column: "user_id" },
+};
+
+export const ERASURE_MANIFEST = {
+  $schema:
+    "https://myofficehrm.local/schemas/erasure-manifest.json (logical id)",
+  version: 1 as const,
+  /**
+   * Array order IS the FK-safe delete order for the tenant walk and
+   * the anchor position for subject rules — `dropTenantFixtures`,
+   * tenant erasure, and the export table list all read this order.
+   */
+  business: [
+    // ── Platform entities inside the business schema (`03` §8) ──────
+    {
+      table: "audit_logs",
+      tenant: "delete",
+      subject: [
+        {
+          scope: "employee",
+          mode: "leave-append-only",
+          via: { kind: "audit_subject" },
+          note: "tenant-scoped hash chain (P1-T7) — a selective row delete corrupts seq/prev_hash linkage and is indistinguishable from tamper; payload values were redacted at write (07 §7) and the residual is uuid actor/entity references — the erasure's own proof lives here AND in catalog.platform_audit_logs",
+        },
+      ],
+    },
+    {
+      table: "outbox_events",
+      tenant: "delete",
+      subject: [
+        {
+          scope: "employee",
+          mode: "delete",
+          via: { kind: "payload_employee" },
+          note: "transport history — rows naming the subject die; events about others stay (actor refs dangle by design)",
+        },
+      ],
+    },
+    {
+      table: "scheduled_jobs",
+      tenant: "delete",
+      note: "no subject rules — tenant-scoped sweep ledger; a payload naming the erased employee fail-safe no-ops on the runner's guard (the employee lookup misses), actor refs dangle by design",
+    },
+    {
+      table: "import_jobs",
+      tenant: "delete",
+      subject: [
+        {
+          scope: "user",
+          mode: "delete",
+          via: { kind: "column", column: "actor_id" },
+          note: "the subject's staged import runs die with their account — the staged CSV file stays tenant-side (file_objects row + bytes are tenant artifacts)",
+        },
+      ],
+    },
+    // ── People — employee-keyed domain rows (`03` §5) ───────────────
+    { table: "lifecycle_events", tenant: "delete", subject: [EMP] },
+    {
+      table: "terminations",
+      tenant: "delete",
+      subject: [{ ...EMP, via: { kind: "employment_ids" } }],
+    },
+    {
+      table: "delegations",
+      tenant: "delete",
+      subject: [
+        { scope: "employee", mode: "delete", via: { kind: "delegation_pair" } },
+      ],
+    },
+    { table: "employee_notes", tenant: "delete", subject: [EMP] },
+    { table: "emergency_contacts", tenant: "delete", subject: [EMP] },
+    { table: "employee_dependants", tenant: "delete", subject: [EMP] },
+    { table: "employee_skills", tenant: "delete", subject: [EMP] },
+    { table: "employee_qualifications", tenant: "delete", subject: [EMP] },
+    {
+      table: "compensation_records",
+      tenant: "delete",
+      selfNull: ["supersedes_id"],
+      subject: [
+        {
+          ...EMP,
+          note: "append-only for app_runtime by grant — the erasure delete is the owner-tier act the grant discipline exists to bound; subject PII is plaintext (R1) so the rows MUST die, never anonymize",
+        },
+      ],
+    },
+    { table: "bank_accounts", tenant: "delete", subject: [EMP] },
+    { table: "tax_identifiers", tenant: "delete", subject: [EMP] },
+    {
+      table: "skills",
+      tenant: "delete",
+      selfNull: ["merged_skill_id"],
+    },
+    {
+      table: "qualification_types",
+      tenant: "delete",
+      selfNull: ["merged_type_id"],
+    },
+    { table: "addresses", tenant: "delete", subject: [EMP] },
+    {
+      table: "employee_documents",
+      tenant: "delete",
+      subject: [
+        {
+          ...EMP,
+          note: "document rows RESTRICT their file_objects — the file refs are collected before this delete (subject_file_refs)",
+        },
+      ],
+    },
+    { table: "scope_group_members", tenant: "delete" },
+    {
+      table: "file_objects",
+      tenant: "delete",
+      subject: [
+        {
+          scope: "employee",
+          mode: "delete",
+          via: { kind: "subject_file_refs" },
+          note: "the subject's document/qualification files die as rows AND storage bytes (provider.delete per ref) — files reached only via import_jobs/legal_entities.logo stay tenant-side",
+        },
+      ],
+    },
+    { table: "employments", tenant: "delete", subject: [EMP] },
+    {
+      table: "employees",
+      tenant: "delete",
+      selfNull: ["manager_id"],
+      subject: [{ scope: "employee", mode: "delete", via: { kind: "self" } }],
+    },
+    // ── Identity & access — the linked user's account rows (`03` §3,
+    //    adr/0007 F7 amendment: tenant-scoped business rows) ──────────
+    {
+      table: "authentication_events",
+      tenant: "delete",
+      subject: [
+        {
+          ...USER_ID,
+          note: "sign-in telemetry (ip/user-agent) IS personal data — erasure removes the linked user's rows (the 'telemetry survives user delete' posture covers lifecycle delete, not cond-12 erasure)",
+        },
+      ],
+    },
+    { table: "password_history", tenant: "delete", subject: [USER_ID] },
+    {
+      table: "user_tokens",
+      tenant: "delete",
+      subject: [
+        {
+          ...EMP,
+          note: "pending invite/reset tokens anchored to the subject's employee die — a minted link must never activate post-erasure",
+        },
+        USER_ID,
+      ],
+    },
+    { table: "mfa_recovery_codes", tenant: "delete", subject: [USER_ID] },
+    { table: "user_roles", tenant: "delete", subject: [USER_ID] },
+    { table: "scope_groups", tenant: "delete" },
+    { table: "sessions", tenant: "delete", subject: [USER_ID] },
+    {
+      table: "api_keys",
+      tenant: "delete",
+      subject: [
+        {
+          scope: "user",
+          mode: "delete",
+          via: { kind: "column", column: "created_by" },
+          note: "a key dies with its creator — migration 0019's recorded CASCADE policy",
+        },
+      ],
+    },
+    { table: "role_permissions", tenant: "delete" },
+    { table: "roles", tenant: "delete" },
+    { table: "permissions", tenant: "delete" },
+    {
+      table: "users",
+      tenant: "delete",
+      subject: [{ scope: "user", mode: "delete", via: { kind: "self" } }],
+    },
+    { table: "tenant_settings", tenant: "delete" },
+    { table: "password_policies", tenant: "delete" },
+    // ── Org tail — RESTRICT chains after the people set (`03` §4) ───
+    { table: "positions", tenant: "delete" },
+    {
+      table: "departments",
+      tenant: "delete",
+      selfNull: ["parent_department_id"],
+    },
+    { table: "grades", tenant: "delete" },
+    { table: "cost_centers", tenant: "delete" },
+    { table: "locations", tenant: "delete" },
+    { table: "holidays", tenant: "delete" },
+    { table: "holiday_calendars", tenant: "delete" },
+    { table: "work_schedules", tenant: "delete" },
+    {
+      table: "legal_entities",
+      tenant: "delete",
+      selfNull: ["parent_entity_id"],
+    },
+  ] as const satisfies readonly ErasureTableEntry[],
+
+  /**
+   * Catalog/platform tables — platform-global (no RLS); tenant_id
+   * where present is a plain Tenant reference. Mirrored against
+   * `policy-coverage.json`'s `catalogTables` — the coverage test
+   * asserts every catalog table lands here with a disposition.
+   */
+  catalog: [
+    {
+      table: "tenants",
+      tenant: "tombstone",
+      reason:
+        "terminal marker — `status='deleting'` + `deleted_at` set (the lifecycle CHECK has no 'deleted' status; the partial slug unique releases the name)",
+    },
+    {
+      table: "identity_stubs",
+      tenant: "delete",
+      subject: [
+        { scope: "user", mode: "delete", via: { kind: "identity_stub" } },
+      ],
+      reason:
+        "sign-in discovery index — the subject's stub dies at subject scope (org discovery must never resurrect an erased sign-in); the whole set dies at tenant scope",
+    },
+    {
+      table: "entitlements",
+      tenant: "delete",
+      reason: "plan/license rows are the tenant's — export covers them",
+    },
+    {
+      table: "usage_records",
+      tenant: "delete",
+      reason: "metering rows are the tenant's — export covers them",
+    },
+    {
+      table: "provisioning_jobs",
+      tenant: "delete",
+      reason: "the tenant's provisioning ledger — part of the export",
+    },
+    {
+      table: "tenant_deks",
+      tenant: "shred",
+      reason:
+        "crypto-shred via TenantDekService.shred — wrapped key material dies with the tenant (the cond-12 primitive); subject erasure NEVER shreds (other subjects' ciphertext depends on it)",
+    },
+    {
+      table: "platform_audit_logs",
+      tenant: "exempt",
+      reason:
+        "the GLOBAL operator chain — records the erasure itself (tenant.dek.*/tenant.erase.* actions, `14` §6); deleting it would be the tamper the append-only posture exists to bound",
+    },
+    {
+      table: "platform_users",
+      tenant: "exempt",
+      reason: "vendor operator accounts — never tenant data",
+    },
+    {
+      table: "platform_sessions",
+      tenant: "exempt",
+      reason: "operator sessions — never tenant data",
+    },
+    {
+      table: "platform_settings",
+      tenant: "exempt",
+      reason: "deployment-global config — not tenant-keyed",
+    },
+    {
+      table: "schema_migrations",
+      tenant: "exempt",
+      reason: "the migration ledger — platform-internal, owner-only",
+    },
+  ] as const satisfies readonly ErasureTableEntry[],
+
+  /**
+   * Inbound pointer release — SET NULL where the column equals the
+   * subject, run BEFORE the subject's own row dies (RESTRICT on
+   * employees.manager_id/employments.manager_id; semantic release on
+   * the value refs). The surviving row keeps its data — the dangling
+   * pointer is the scrub.
+   */
+  subjectRelease: [
+    { scope: "employee", table: "employees", column: "manager_id" },
+    { scope: "employee", table: "employments", column: "manager_id" },
+    { scope: "employee", table: "departments", column: "manager_id" },
+    { scope: "employee", table: "user_roles", column: "scope_manager_id" },
+  ] as const satisfies readonly ErasureSubjectRelease[],
+
+  /**
+   * Encrypted columns exported DECRYPTED under the tenant DEK (the
+   * export is the subject's data in usable form — `dek1.` ciphertext
+   * in the artifact would be useless). Decrypt is gated to the
+   * operator path — never a runtime API surface (`EncryptedField`
+   * names the closed union; webhook/integration tables register when
+   * they land).
+   */
+  encryptedColumns: {
+    "users.totp_secret": "users.totp_secret",
+    "bank_accounts.account_number": "bank_accounts.account_number",
+    "bank_accounts.routing_code": "bank_accounts.routing_code",
+    "tax_identifiers.value": "tax_identifiers.value",
+  } as const,
+} as const;
+
+export type ErasureManifest = typeof ERASURE_MANIFEST;
+
+/** Widened views over the literal tuples — consumers iterate these so
+ *  optional fields (`subject`/`selfNull`/`reason`) resolve on every
+ *  entry. */
+export const ERASURE_BUSINESS_ENTRIES: readonly ErasureTableEntry[] =
+  ERASURE_MANIFEST.business;
+export const ERASURE_CATALOG_ENTRIES: readonly ErasureTableEntry[] =
+  ERASURE_MANIFEST.catalog;
+
+/** `delete`-disposition business tables in manifest order — the
+ *  tenant teardown + fixture teardown + export table list all derive
+ *  from this one enumeration. */
+export const TENANT_DELETE_TABLES: readonly string[] =
+  ERASURE_BUSINESS_ENTRIES.filter((e) => e.tenant === "delete").map(
+    (e) => e.table,
+  );

@@ -1,7 +1,8 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 
 import { KmsUnavailableError, type KMSProvider } from "@myofficehrm/sdk";
 
+import { DEK_AUDIT, NOOP_DEK_AUDIT, type DekAudit } from "./dek-audit.js";
 import { contextAad, DEK_FIELD_VERSION, openGcm, sealGcm } from "./envelope.js";
 import { DekNotFoundError, FieldCipherError } from "./errors.js";
 import { KMS_PROVIDER } from "./kms.provider.js";
@@ -59,7 +60,20 @@ export class TenantDekService {
     private readonly store: TenantKeyStore,
     @Inject(KMS_PROVIDER)
     private readonly kms: KMSProvider,
+    /**
+     * P2-T14 — the DEK lifecycle audit port (`14` §6). Optional so
+     * specs constructing the service by hand (InMemoryTenantKeyStore
+     * posture) keep their two-argument shape; CryptoModule binds
+     * `CatalogDekAudit` in production.
+     */
+    @Optional()
+    @Inject(DEK_AUDIT)
+    private readonly dekAudit?: DekAudit,
   ) {}
+
+  private audit(): DekAudit {
+    return this.dekAudit ?? NOOP_DEK_AUDIT;
+  }
 
   /**
    * Provision the tenant's DEK for `purpose` if absent — the
@@ -92,7 +106,24 @@ export class TenantDekService {
           "DEK claim raced and no active row exists — retry",
         );
       }
+      return;
     }
+    // `14` §6 — a real provisioning event lands on the platform chain;
+    // the idempotent path above stays silent (lazy encryptField calls
+    // ensure on every write — auditing those would spam the chain).
+    await this.audit().record({
+      action: "tenant.dek.ensure",
+      actorType: "system",
+      entityType: "tenantDek",
+      entityId: inserted.id,
+      changedFields: ["wrappedDek", "kekId", "status"],
+      newValues: {
+        tenantId,
+        purpose,
+        kekId: inserted.kekId,
+        status: inserted.status,
+      },
+    });
   }
 
   /** Plaintext in → `dek1.` ciphertext out. Auto-provisions the DEK. */
@@ -157,6 +188,14 @@ export class TenantDekService {
     for (const key of this.dekCache.keys()) {
       if (key.startsWith(prefix)) this.dekCache.delete(key);
     }
+    await this.audit().record({
+      action: "tenant.dek.shred",
+      actorType: "system",
+      entityType: "tenant",
+      entityId: tenantId,
+      changedFields: ["status"],
+      newValues: { tenantId, dekRowsDeleted: deleted },
+    });
     return deleted;
   }
 
@@ -178,6 +217,19 @@ export class TenantDekService {
       await this.store.updateWrap(row.id, {
         wrappedDek: wrapped,
         kekId: this.kms.keyId,
+      });
+      await this.audit().record({
+        action: "tenant.dek.rewrap",
+        actorType: "system",
+        entityType: "tenantDek",
+        entityId: row.id,
+        changedFields: ["wrappedDek", "kekId", "rotatedAt"],
+        previousValues: { kekId: row.kekId, tenantId: row.tenantId },
+        newValues: {
+          kekId: this.kms.keyId,
+          tenantId: row.tenantId,
+          purpose: row.purpose,
+        },
       });
     }
     return stale.length;

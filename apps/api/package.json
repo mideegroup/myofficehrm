@@ -14,6 +14,7 @@
     "invite": "tsx src/invite.ts",
     "entitlement": "tsx src/entitlement.ts",
     "audit": "tsx src/audit.ts",
+    "erase": "tsx src/erase.ts",
     "seed": "tsx src/seed.ts"
   },
   "dependencies": {

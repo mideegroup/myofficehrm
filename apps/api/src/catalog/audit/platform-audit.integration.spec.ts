@@ -116,7 +116,14 @@ describe("platform audit chain (P1-T7)", () => {
       );
       const after = await platformAudit.verify();
       expect(after.ok).toBe(true);
-      expect(after.rows).toBe(before + N);
+      // `>= before + N`, not `===`: the chain is a SHARED global ledger —
+      // a parallel spec file legitimately appends its own rows into the
+      // same window (P2-T14's erase spec writes tenant.dek.*/tenant.erase.*
+      // rows through the real PlatformAuditWriter). Chain validity
+      // (`after.ok` — contiguous prev_hash linkage) is the serialization
+      // proof; the count only bounds that all N of THIS spec's appends
+      // landed, which foreign appends can only increase.
+      expect(after.rows).toBeGreaterThanOrEqual(before + N);
     },
     TEST_TIMEOUT,
   );

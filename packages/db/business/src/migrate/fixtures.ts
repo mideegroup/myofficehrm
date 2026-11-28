@@ -1,5 +1,6 @@
 import type pg from "pg";
 
+import { ERASURE_BUSINESS_ENTRIES } from "../erasure-manifest.js";
 import { tx } from "./db.js";
 
 /**
@@ -92,98 +93,32 @@ export async function dropTenantFixtures(
   );
   const ids = tenants.rows.map((r) => r.id);
   if (ids.length === 0) return;
-  // Deletion list covers exactly what fixtures can seed transitively:
-  // user children cascade from users, authentication_events has no FK
-  // by design (listed explicitly — telemetry would otherwise survive),
-  // and audit_logs + lifecycle_events — append-only for app_runtime
-  // but the ADMIN-owned teardown path keeps full rights, so fixture
-  // chain rows still die with their tenant. Employee tables precede
-  // users (employees.user_id RESTRICTs user teardown); dependents
-  // order before their referents. The compat replay's probe files can
-  // land a row in nearly every Phase-2 table — the org tail deletes
-  // what the head's references RESTRICT (employees → org nodes,
-  // scope_group_members → departments/locations).
-  // When a fixture seeds more entity types (roles, permissions,
-  // password_policies…), extend this list — omitting a table silently
-  // leaks its rows past teardown.
-  for (const table of [
-    "audit_logs",
-    "outbox_events",
-    "scheduled_jobs",
-    // import_jobs → file_objects is RESTRICT — dependents first.
-    "import_jobs",
-    "lifecycle_events",
-    "terminations",
-    "delegations",
-    "employee_notes",
-    "emergency_contacts",
-    "employee_dependants",
-    // employee_skills/employee_qualifications RESTRICT their catalogs.
-    "employee_skills",
-    "employee_qualifications",
-    "compensation_records",
-    "bank_accounts",
-    "tax_identifiers",
-    "skills",
-    "qualification_types",
-    "addresses",
-    // P2-T7 — document rows RESTRICT both file_objects and employees;
-    // dependents order before their referents.
-    "employee_documents",
-    // scope_group_members RESTRICTs departments/locations — before the
-    // org tail.
-    "scope_group_members",
-    "file_objects",
-    "employments",
-    "employees",
-    "authentication_events",
-    "password_history",
-    "user_tokens",
-    "mfa_recovery_codes",
-    "user_roles",
-    // scope_groups RESTRICTs under live user_roles bindings.
-    "scope_groups",
-    "sessions",
-    "api_keys",
-    "users",
-    // Org tail — employees/employments already gone; positions RESTRICT
-    // departments + grades, departments RESTRICT legal_entities,
-    // cost_centers RESTRICT legal_entities, holidays RESTRICT
-    // holiday_calendars.
-    "positions",
-    "departments",
-    "grades",
-    "cost_centers",
-    "locations",
-    "holidays",
-    "holiday_calendars",
-    "work_schedules",
-    "legal_entities",
-  ]) {
-    if (table === "employees") {
-      // employees.manager_id is a self-FK under RESTRICT — a manager +
-      // report pair deleted in one statement can still fire the check
-      // mid-statement; null the chain first (same posture as the
-      // departments/entities self-FKs in purgeOrgData).
+  // The delete walk is `ERASURE_MANIFEST.business` (P2-T14): the same
+  // enumerated ordering the erasure engine and the export table list
+  // consume — one registry, three readers, no drift. Manifest order IS
+  // the FK-safe order: user children cascade from users,
+  // authentication_events has no FK by design (listed explicitly —
+  // telemetry would otherwise survive), audit_logs/lifecycle_events/
+  // compensation_records are append-only for app_runtime but the
+  // ADMIN-owned teardown keeps full rights so fixture chain rows still
+  // die with their tenant, employee tables precede users
+  // (employees.user_id RESTRICTs), dependents order before referents,
+  // and the org tail deletes what the head's references RESTRICT.
+  // `selfNull` columns are NULL-ed before their table's delete — the
+  // RESTRICT/NO ACTION self-FKs (employees.manager_id, departments/
+  // legal_entities parents, merge tombstones, supersedes chains)
+  // can't mass-delete mid-statement.
+  for (const entry of ERASURE_BUSINESS_ENTRIES) {
+    if (entry.tenant !== "delete") continue;
+    for (const col of entry.selfNull ?? []) {
       await admin.query(
-        `UPDATE business.employees SET manager_id = NULL WHERE tenant_id = ANY($1)`,
-        [ids],
-      );
-    }
-    if (table === "departments") {
-      await admin.query(
-        `UPDATE business.departments SET parent_department_id = NULL WHERE tenant_id = ANY($1)`,
-        [ids],
-      );
-    }
-    if (table === "legal_entities") {
-      await admin.query(
-        `UPDATE business.legal_entities SET parent_entity_id = NULL WHERE tenant_id = ANY($1)`,
+        `UPDATE business.${entry.table} SET ${col} = NULL
+          WHERE tenant_id = ANY($1) AND ${col} IS NOT NULL`,
         [ids],
       );
     }
     await admin.query(
-      `DELETE FROM business.${table} WHERE tenant_id = ANY($1)`,
+      `DELETE FROM business.${entry.table} WHERE tenant_id = ANY($1)`,
       [ids],
     );
   }

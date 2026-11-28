@@ -163,6 +163,14 @@ proves every denied edge fires and every allowed edge stays silent
   (`MIGRATION_ADMIN_URL`, `MIGRATION_DATABASE_URL`,
   `BUSINESS_DATABASE_URL`; never exported to the api env — adr/0007
   cond 3). `drift` is the posture-audit seam the P1-T11 scheduler wraps.
+- **Erasure manifest (`packages/db/business/src/erasure-manifest.ts`):**
+  every new business/catalog table registers an `ERASURE_MANIFEST`
+  entry (scope + deletion mode + FK position) or a documented
+  exemption in the SAME change that migrates it — the manifest
+  coverage test fails on an unregistered table. `dropTenantFixtures`,
+  the owner-tier erasure engine (`erasure.ts`), and the `erase`
+  operator path all consume it; `app_runtime` never runs erasure
+  (`14` §5's credential rule).
 - **Spikes (`tooling/`):** `migration-spike` (single-DB runner proof) and
   `orm-spike` (ORM decision evidence — `adr/0003`) are Phase-0 prototypes;
   product code never imports them. Run them with

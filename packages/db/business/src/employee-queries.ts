@@ -1107,7 +1107,14 @@ export function countEmployeesByHolidayCalendar(
  *  `purgeOrgData` can still retire the org set — a leaked employee
  *  holding positionId/departmentId would otherwise RESTRICT-block the
  *  org teardown. `userId` releases the same way: a linked employee
- *  RESTRICT-blocks the spec-user teardown otherwise. */
+ *  RESTRICT-blocks the spec-user teardown otherwise.
+ *
+ *  This is the RUNTIME-tier purge — what `app_runtime` lawfully can.
+ *  P2-T14 (adr/0007 cond 12): the owner-tier scoped-erasure engine
+ *  lives in `./erasure.ts` and shares ONE registry with this list —
+ *  `ERASURE_MANIFEST` — so leave.md §15's "the purge seam" stays
+ *  singular: a new `employeeId`-keyed table registers there once and
+ *  both tiers pick it up (P3 cards register as they migrate). */
 export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.delete(outboxEvents);
   // P2-T9 — the job queue has no dependents; import_jobs RESTRICTs its
