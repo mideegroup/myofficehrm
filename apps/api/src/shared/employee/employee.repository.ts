@@ -29,6 +29,7 @@ import {
   listAddressesByEmployee,
   markLifecycleEventApplied,
   listAppliedLifecycleEvents,
+  listDirectoryEntries,
   listDirectReports,
   listDueLifecycleEvents,
   listEmployeeIdsByDepartment,
@@ -49,6 +50,8 @@ import {
   type AddressRow,
   type AddressType,
   type BusinessTx,
+  type DirectoryEntryRow,
+  type DirectoryListOptions,
   type EmployeeListOptions,
   type EmployeeRow,
   type EmployeeStatus,
@@ -113,6 +116,11 @@ export class EmployeeRepository {
   }
   listDirectReports(tx: BusinessTx, managerId: string) {
     return listDirectReports(tx, managerId);
+  }
+  /** §8.3's org-read directory subset (P2-T11) — live coworkers +
+   *  display names for the ESS directory/team surfaces. */
+  listDirectoryEntries(tx: BusinessTx, opts: DirectoryListOptions) {
+    return listDirectoryEntries(tx, opts);
   }
 
   // ── Row-scope reads (P2-T8 — `team:read` subtree + scope_* bounds) ──
@@ -313,6 +321,8 @@ export {
   type AddressBody,
   type AddressRow,
   type AddressType,
+  type DirectoryEntryRow,
+  type DirectoryListOptions,
   type EmployeeListOptions,
   type EmployeeRow,
   type EmployeeStatus,

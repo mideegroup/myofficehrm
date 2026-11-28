@@ -23,10 +23,12 @@ import {
   type EmployeeScope,
 } from "../../shared/auth/scope-resolver.js";
 import type { BusinessTx } from "../../shared/db/tenant-executor.js";
+import type { EssDirectoryEntry } from "@myofficehrm/contracts";
 import {
   EmployeeRepository,
   type AddressBody,
   type AddressType,
+  type DirectoryEntryRow,
   type EmployeeRow,
   type EmployeeStatus,
   type EmploymentRow,
@@ -60,6 +62,7 @@ import type {
   HireBody,
   LifecycleEventBody,
   ListQuery,
+  SelfProfilePatchBody,
 } from "./employee.dto.js";
 import {
   employeeAssignmentConflict,
@@ -69,6 +72,7 @@ import {
   employeeInvalidTransition,
   employeeManagerSeparated,
   employeeNotFound,
+  employeeNotLinked,
   employeeNumberTaken,
   employeePastPeriod,
   employeePurgeReasonRequired,
@@ -115,7 +119,7 @@ function today(): string {
 const iso = (d: Date | null | undefined): string | null =>
   d === null || d === undefined ? null : d.toISOString();
 
-export interface EmployeeDto {
+export type EmployeeDto = {
   id: string;
   employeeNumber: string | null;
   userId: string | null;
@@ -140,7 +144,7 @@ export interface EmployeeDto {
   purgedAt: string | null;
   personalEmail?: string | null;
   dateOfBirth?: string | null;
-}
+};
 
 export interface EmploymentDto {
   id: string;
@@ -455,6 +459,22 @@ export class EmployeeService {
   // the row isn't in the caller's readable world at all.
 
   private static readonly READ_KEYS = ["employee:read", "team:read"];
+
+  /** The person/link/assignment fields `PATCH /employees/:id` may
+   *  write — the admin allowlist feeding the shared write tail. */
+  private static readonly EMPLOYEE_PATCH_FIELDS = [
+    "firstName",
+    "middleName",
+    "lastName",
+    "preferredName",
+    "workEmail",
+    "phone",
+    "personalEmail",
+    "dateOfBirth",
+    "userId",
+    "workScheduleId",
+    "holidayCalendarId",
+  ] as const;
 
   /** Row-readable check (404 posture). `self` counts for the base
    *  profile — the §8.3 self column. */
@@ -1482,67 +1502,256 @@ export class EmployeeService {
         workScheduleId: patch.workScheduleId,
         holidayCalendarId: patch.holidayCalendarId,
       });
-      const changed: Record<string, { from: unknown; to: unknown }> = {};
-      const write: UpdateEmployeePatch = {};
-      const fields = [
-        "firstName",
-        "middleName",
-        "lastName",
-        "preferredName",
-        "workEmail",
-        "phone",
-        "personalEmail",
-        "dateOfBirth",
-        "userId",
-        "workScheduleId",
-        "holidayCalendarId",
-      ] as const;
-      const existingRow = existing as unknown as Record<string, unknown>;
-      for (const f of fields) {
-        const to = patch[f];
-        if (to === undefined) continue;
-        const from = existingRow[f];
-        if (from === to) continue;
-        (write as Record<string, unknown>)[f] = to;
-        changed[f] = { from, to };
-      }
-      if (Object.keys(write).length === 0) {
-        return { item: this.employeeDto(existing, scope) };
-      }
-      let row;
-      try {
-        row = await this.repo.updateEmployee(tx, id, write);
-      } catch (error) {
-        if (isUniqueViolation(error)) throw employeeUserLinked();
-        throw error;
-      }
-      if (row === undefined) throw employeeNotFound("Employee");
-      await this.outbox.append(tx, tenantId, {
-        type: "employee.updated",
-        payload: {
-          tenant_id: tenantId,
-          employeeId: id,
-          changedFields: Object.keys(changed),
-          actorId: actor.userId,
-        },
-      });
-      await this.audit.append(
+      return this.writeEmployeeFields(
         tx,
-        tenantId,
-        this.auditEntry("employee.updated", "employee", id, actor, meta, {
-          changedFields: Object.keys(changed),
-          previousValues: Object.fromEntries(
-            Object.entries(changed).map(([k, v]) => [k, v.from]),
-          ),
-          newValues: Object.fromEntries(
-            Object.entries(changed).map(([k, v]) => [k, v.to]),
-          ),
-        }),
+        id,
+        existing,
+        scope,
+        patch,
+        EmployeeService.EMPLOYEE_PATCH_FIELDS,
+        actor,
+        meta,
       );
-      return { item: this.employeeDto(row, scope) };
     });
     await this.outbox.drainPending(tenantId).catch(() => {});
     return result;
+  }
+
+  /** The shared person-field write tail — diff the allowlisted
+   *  `fields` against the stored row, write, land the
+   *  `employee.updated` outbox + audit pair in the same tx, return the
+   *  caller-scoped dto. `update` (admin-side `employee:write`) and
+   *  `updateSelfProfile` (§10's self axis) ride it with different
+   *  field allowlists — the gate differs, the write never does. */
+  private async writeEmployeeFields(
+    tx: BusinessTx,
+    id: string,
+    existing: EmployeeRow,
+    scope: EmployeeScope,
+    patch: Record<string, unknown>,
+    fields: readonly string[],
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ): Promise<{ item: EmployeeDto }> {
+    const tenantId = this.tenantId();
+    const changed: Record<string, { from: unknown; to: unknown }> = {};
+    const write: UpdateEmployeePatch = {};
+    const existingRow = existing as unknown as Record<string, unknown>;
+    for (const f of fields) {
+      const to = patch[f];
+      if (to === undefined) continue;
+      const from = existingRow[f];
+      if (from === to) continue;
+      (write as Record<string, unknown>)[f] = to;
+      changed[f] = { from, to };
+    }
+    if (Object.keys(write).length === 0) {
+      return { item: this.employeeDto(existing, scope) };
+    }
+    let row;
+    try {
+      row = await this.repo.updateEmployee(tx, id, write);
+    } catch (error) {
+      if (isUniqueViolation(error)) throw employeeUserLinked();
+      throw error;
+    }
+    if (row === undefined) throw employeeNotFound("Employee");
+    await this.outbox.append(tx, tenantId, {
+      type: "employee.updated",
+      payload: {
+        tenant_id: tenantId,
+        employeeId: id,
+        changedFields: Object.keys(changed),
+        actorId: actor.userId,
+      },
+    });
+    await this.audit.append(
+      tx,
+      tenantId,
+      this.auditEntry("employee.updated", "employee", id, actor, meta, {
+        changedFields: Object.keys(changed),
+        previousValues: Object.fromEntries(
+          Object.entries(changed).map(([k, v]) => [k, v.from]),
+        ),
+        newValues: Object.fromEntries(
+          Object.entries(changed).map(([k, v]) => [k, v.to]),
+        ),
+      }),
+    );
+    return { item: this.employeeDto(row, scope) };
+  }
+
+  // ── §10's ESS surface (P2-T11 — `/bff/v1/` delegates here) ───────
+  //
+  // The self axis IS the authorization: `ScopeResolver`'s
+  // `ownEmployeeId` + the §8.3 self column, never a parallel path and
+  // never "skip authz". The Phase-2 write carve-out is the two
+  // non-grouped fields (preferredName/phone) + the §6 contacts/
+  // dependants rows (RowsetService's `*Own` methods); grouped self-
+  // writes stay Phase-3's approval-gated PATCH.
+
+  /** The fields §10 lets a linked employee write on their own row —
+   *  the `base` self cell is `read`-only, so this set is the WHOLE
+   *  Phase-2 self-write vocabulary. */
+  private static readonly SELF_WRITE_FIELDS = [
+    "preferredName",
+    "phone",
+  ] as const;
+
+  /** §2.1's link chain materialized — the caller's own employee DTO
+   *  projected through their resolved scope, `null` unlinked (the
+   *  ESS `me` block; `/me/profile` wraps it + the sub-resources). */
+  async selfProfile(actor: AuthPrincipal): Promise<EmployeeDto | null> {
+    return this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      if (scope.ownEmployeeId === undefined) return null;
+      const row = await this.repo.findEmployeeById(tx, scope.ownEmployeeId);
+      return row === undefined ? null : this.employeeDto(row, scope);
+    });
+  }
+
+  /** `PATCH /bff/v1/me/profile` — the actor's own row + the
+   *  SELF_WRITE_FIELDS allowlist. The field gate is upstream (the
+   *  BFF's per-field 422); whatever reaches here writes through the
+   *  SAME machinery as an admin PATCH (diff → row + outbox + audit). */
+  async updateSelfProfile(
+    patch: SelfProfilePatchBody,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ) {
+    const tenantId = this.tenantId();
+    const result = await this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      const id = scope.ownEmployeeId;
+      if (id === undefined) throw employeeNotLinked();
+      const existing = await this.repo.findEmployeeById(tx, id, true);
+      if (existing === undefined) throw employeeNotFound("Employee");
+      // Re-verify the §2.1 link UNDER the row lock — an unlink
+      // landing between `scope.resolve` and the lock must not let a
+      // former owner write (EvalPlanQual's locked read sees the
+      // latest committed userId; the check serializes against the
+      // unlink itself).
+      if (existing.userId !== actor.userId) throw employeeNotLinked();
+      if (existing.purgedAt !== null) {
+        throw employeeInvalidTransition("Employee", "update", "purged");
+      }
+      return this.writeEmployeeFields(
+        tx,
+        id,
+        existing,
+        scope,
+        patch,
+        EmployeeService.SELF_WRITE_FIELDS,
+        actor,
+        meta,
+      );
+    });
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    return result;
+  }
+
+  /** §8.3's directory-subset projection — base profile fields only,
+   *  NEVER grouped data (the joined read carries no grouped columns,
+   *  so a leak is impossible by construction). Org refs resolve to
+   *  `{id, display}` so clients never follow-up-fetch names. */
+  private directoryEntryDto(row: DirectoryEntryRow): EssDirectoryEntry {
+    const e = row.employee;
+    return {
+      id: e.id,
+      employeeNumber: e.employeeNumber,
+      firstName: e.firstName,
+      preferredName: e.preferredName,
+      lastName: e.lastName,
+      workEmail: e.workEmail,
+      status: e.status,
+      jobTitle: row.jobTitle,
+      department:
+        e.departmentId === null
+          ? null
+          : { id: e.departmentId, name: row.departmentName ?? "" },
+      position:
+        e.positionId === null
+          ? null
+          : { id: e.positionId, title: row.positionTitle ?? "" },
+      location:
+        e.locationId === null
+          ? null
+          : { id: e.locationId, name: row.locationName ?? "" },
+      managerId: e.managerId,
+    };
+  }
+
+  private pageDirectoryRows(
+    rows: DirectoryEntryRow[],
+    limit: number,
+  ): { items: EssDirectoryEntry[]; nextCursor: string | null } {
+    const items = rows.slice(0, limit);
+    return {
+      items: items.map((r) => this.directoryEntryDto(r)),
+      nextCursor:
+        rows.length > limit ? (items.at(-1)?.employee.id ?? null) : null,
+    };
+  }
+
+  /**
+   * `GET /bff/v1/directory` — §10's org-scoped subset. Recorded Phase-2
+   *  scope decision: the directory is the tenant's LIVE employee set
+   *  (`separated` excluded — a directory lists current coworkers;
+   *  "org-scoped" means the tenant's org, not a narrower bound). Gate:
+   *  any linked employee (§8.3's org self cell IS the directory read)
+   *  or an `org:read` holder — an unlinked, grant-less principal 403s.
+   */
+  async directory(
+    q: { cursor?: string | undefined; limit?: number | undefined },
+    actor: AuthPrincipal,
+  ) {
+    const limit = q.limit ?? 100;
+    const rows = await this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      if (
+        !scopeHoldsKey(scope, ["org:read"]) &&
+        scope.ownEmployeeId === undefined
+      ) {
+        throw permissionDenied(["org:read"]);
+      }
+      return this.repo.listDirectoryEntries(tx, {
+        limit: limit + 1,
+        ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
+      });
+    });
+    return this.pageDirectoryRows(rows, limit);
+  }
+
+  /**
+   * `GET /bff/v1/team` — `13` §1's manager-self-service subtree via
+   *  the existing scope mechanics: the `team:read` resolved set
+   *  (manager's own subtree when `scopeManagerId` binds, else rooted
+   *  at the actor's own employee). A holder with an empty subtree
+   *  answers an empty page; a principal holding NO `team:read` grant
+   *  denies 403 — the recorded non-manager shape (manager-self-service
+   *  is a granted capability, not an every-employee surface).
+   */
+  async team(
+    q: { cursor?: string | undefined; limit?: number | undefined },
+    actor: AuthPrincipal,
+  ) {
+    const limit = q.limit ?? 100;
+    const rows = await this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      if (!scopeHoldsKey(scope, ["team:read"])) {
+        throw permissionDenied(["team:read"]);
+      }
+      const visible = scopeVisibleIds(scope, ["team:read"]);
+      if (visible !== "all" && visible.size === 0) {
+        return [] as DirectoryEntryRow[];
+      }
+      return this.repo.listDirectoryEntries(tx, {
+        limit: limit + 1,
+        ...(visible === "all" ? {} : { ids: [...visible] }),
+        ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
+      });
+    });
+    return this.pageDirectoryRows(rows, limit);
   }
 
   // ── §3.2 lifecycle events — the card's spine ─────────────────────

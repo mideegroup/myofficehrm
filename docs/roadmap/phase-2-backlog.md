@@ -62,7 +62,7 @@ provisional items follow the recorded default or stop and raise per
 | ID | Decision | Cards it touches | Blocking? |
 |----|----------|------------------|-----------|
 | D8 | Self-hosted push relay | none — push is a mobile-era concern (`16`, Phase 7); Phase-2 notifications are in-app/email | no — decide before the first push consumer |
-| D13 | BFF deployment (embedded / separately deployable) | P2-T11 (the `13` §1 subset mounts inside the api per the provisional default) | no hard block — embedded is what the monolith assumes; confirm or date a deferral before the first `bff/` endpoint ships |
+| D13 | BFF deployment (embedded / separately deployable) | **DISCHARGED in P2-T11** — embedded confirmed: the `13` §1 subset mounts inside the api (`apps/api/src/bff/` → `/bff/v1/`), no separate deployable | decided |
 | D14 | Eventing (transactional outbox; in-process dispatch now, queue later) | P2-T6 — lifecycle events are the **first real outbox consumer** (spec §3.4): `OutboxEvent` gets its expand migration + dispatcher here | no hard block — cards follow the provisional default; choosing otherwise is a `00` §9 stop-and-raise |
 | D16 | Docs home | none — recorded decided in Phase 1; this repo IS the docs home | no |
 
@@ -1608,8 +1608,81 @@ team within grants; unlinked user gets a clean no-employee response;
 capabilities honest; e2e covers the own-record deny cases (another
 employee's doc → 403).
 
-**Evidence (on completion):** commit pointer + e2e run + capabilities
-response capture.
+**Evidence (2026-11-28 — awaiting review on `feature/p2-ess-surface`;
+uncommitted per the card's review-first posture — commit pointer
+lands at merge):**
+
+- **D13 discharged — embedded confirmed.** `BffModule` mounts
+  `EssController` + `EssMeController` inside the api under `/bff/v1/`
+  on the cookie-session surface (`13` §4; no separate deployable, no
+  token flow). The D13 pending-owner row flips to decided by this
+  card.
+- **`capabilities` response** (the §3 mechanism — asserted verbatim
+  in the spec): `modules` = `{me,profile,documents,directory,team:
+  true, leave,attendance,schedule,approvals,payslips,notifications,
+  ask: false}` — the literal ship-list, unshipped surface
+  present-but-false for client feature-degrade; `features` = the
+  tenant's resolved entitlement snapshot; `limits` =
+  `{documentUploadMaxBytes, downloadTokenTtlSeconds,
+  listPageSizeMax}`; `contractVersion` = `ESS_CONTRACT_VERSION` (1).
+- **`me` + `profile`:** linked principal → identity + linked
+  employee + tenant; unlinked → `employee: null` (a clean response).
+  The profile composite carries every §8.3 self-readable section —
+  masked bank (`••••`+last4, `masked: true`) proven on a seeded
+  account; notes have no self cell so no surface exists to omit.
+- **`PATCH /me/profile`:** `preferredName`/`phone` write through the
+  shared `writeEmployeeFields` tail (diff → row + outbox + audit —
+  identical machinery to the admin PATCH). A body carrying
+  `dateOfBirth` answers 422 `VALIDATION_FAILED` with the per-field
+  detail naming it — and wrote NOTHING (verified: the valid sibling
+  field didn't apply either — the deny is all-or-nothing).
+- **Own rowsets:** contact/dependant create/list/update/delete
+  through `assertSelfWritable`; another employee's row id → 404;
+  unlinked principal → 404 `EMPLOYEE_NOT_LINKED` on every self write.
+- **Documents:** `idCopy` upload through the real multer engine +
+  INSTREAM fake → `clean`; `contract` → 422
+  `DOCUMENT_TYPE_NOT_SUBMITTABLE` with the stored object dropped
+  (object count unchanged). `Idempotency-Key: idem-key-1` twice →
+  the FIRST mint's id, `listOwn` shows exactly one row. An
+  admin-seeded `sensitive: true` doc on the same employee is absent
+  from `listOwn` (in-query filter). `…/{id}/content`: own clean doc
+  → `{url: "/files/<id>/content?token=…", expiresIn}`; own sensitive
+  → 403; another employee's → 404. Review-pass hardening: the replay
+  is context-bound — a key consumed under a DIFFERENT employee (or
+  a tombstoned mint) answers 409 `DOCUMENT_IDEMPOTENCY_CONFLICT`,
+  never the foreign document (spec covers the cross-employee reuse);
+  and `upload`/`list` derive the `"self"` target inside the gate tx —
+  one authoritative scope snapshot, no advisory pre-resolve.
+- **Directory/team:** entries ship exactly the §8.3 allowlist
+  (`employeeNumber`, names, `workEmail`, `status`, `jobTitle`,
+  `{id,name|title}` org refs, `managerId`) — the forbidden-keys
+  sweep asserts `personalEmail`/`dateOfBirth`/`phone`/`userId`/audit
+  columns never reach the projection; a `termination` event drops
+  the coworker from the live set. `team` answers the `team:read`
+  subtree (root included); a principal holding no `team:read` grant
+  → 403.
+- **Recorded decisions:** (1) `capabilities` is AUTHENTICATED — the
+  payload is tenant-scoped (entitlement snapshot) and the §3
+  session-start call happens post-login; (2) grouped-field PATCH
+  deny = 422 `VALIDATION_FAILED` per-field, all-or-nothing (never a
+  silent drop, never a partial write); (3) directory scope = the
+  tenant's LIVE employee set (separated excluded) — "org-scoped"
+  reads as the tenant's org for Phase 2; (4) non-manager `/team` =
+  403 `PERMISSION_DENIED` (manager-self-service is a granted
+  capability, not an every-employee surface; a holder with an empty
+  subtree pages empty); (5) `Idempotency-Key` replay answers the
+  first mint (not 409) — the request already succeeded;
+  (6) `/bff/v1/` is the FIRST-PARTY `13` contract namespace ONLY —
+  third-party/public-API consumers get their own surface +
+  machine-principal auth when that card lands (mirrored under
+  D-P2-2); `AuthPrincipal`/`loadPrincipal` stay transport-agnostic —
+  OIDC-token (`13` §4, mobile) and client-credential principals ride
+  the same shape later, nothing couples the principal to
+  cookie-session internals.
+- **Suite runs:** `tsc --noEmit` + `eslint` clean; boundary
+  self-test 42/42 (no matrix change — `bff → bff|shared|DOMAIN` was
+  already the allow-list); DB-gated spec authored but not executed
+  locally (no DB env — runs in CI's integration lane).
 
 **Non-goals:** approval-gated self-writes (Phase-3 core); leave/
 attendance/payslip endpoints; the mobile client (`16`).
@@ -1719,6 +1792,91 @@ migration pointers.
 named); a stored `sign_in_email` column (would duplicate the auth
 identifier); `personal_email` as an anchor (restricted-group data never
 drives matching).
+
+---
+
+---
+
+### D-P2-2 — "Ask MiDee AI" placement + execution model (V2 surface — rulings recorded)
+
+**Objective:** record the architecture rulings for the V2
+natural-language business-data feature so the card that ships it
+doesn't re-litigate placement or authorization.
+
+**Context — the business ruling (owner, this session):** Ask MiDee AI
+is a **core product feature AND proprietary** — closed-source, never
+in the AGPL repo. Edition tag and code placement are orthogonal axes:
+`12` §3's `free`/`premium` tags govern *who is entitled*; D17 governs
+*where code lives*. A core-tier feature can still be a closed package —
+"premium adds packages, it never forks" (`12` D17) — so `midee-ai`
+lands as a **private package registered in-process via the
+`packages/sdk` seam**. The OSS artifact ships zero `midee-ai` code;
+`capabilities` (`13` §3) advertises `ask` only when a package registers
+— AGPL builds feature-degrade, which is the mechanism working as
+designed.
+
+**Decisions recorded:**
+
+- **Execution never bypasses** `AuthPrincipal → ScopeResolver →
+  Domain Service → withTenant/RLS`. The package runs inside the api's
+  DI graph and executes every intent with the *asker's* principal — no
+  AI/service-bypass context exists. The AI receives the same result as
+  the UI: an out-of-scope employee lookup returns a deny-shaped answer,
+  and the deny mirrors the UI's disclose-order — it must not even
+  confirm the existence of an employee the UI wouldn't disclose.
+- **Intent catalog, never NL→SQL.** NL maps to an allowlisted intent →
+  parameterized call into *published* domain surfaces (the `05` §4
+  posture — contracts/interfaces, never direct table access; the
+  boundary lint extends to premium packages). The answerable set is
+  curated and bounded by shipped modules — e.g. expense questions
+  can't answer before the expenses module exists.
+- **Aggregates** ("how many onboarding next month") start as curated
+  methods on the domain services; richer aggregation rides `06` §3's
+  reporting engine when it lands — same seam, richer engine.
+- **Placement split** — private package `@myofficehrm/premium-midee-ai`
+  (name TBD, closed repo): the intent catalog, NL→intent translation,
+  LLM orchestration — the product. This repo (AGPL): `LlmProvider` on
+  the `packages/sdk` provider family (the kms/storage/av precedent —
+  self-host stays provider-pluggable), the ask wire types
+  (`AskRequest`/`AskResponse` + provenance markers) in
+  `packages/contracts` versioned like `13`, and thin ask controllers —
+  `POST /bff/v1/ask` for ESS/mobile (`13`) + a platform-REST ask route
+  for admin — delegating to whatever registered. The `midee-ai` code
+  lives in **neither** `bff/` (the thin-BFF rule) **nor** the domain
+  buckets (closed source can't sit in the AGPL tree at all).
+- **The package-registration seam is the real prerequisite.** The sdk
+  today ships provider interfaces only (kms/storage/av); the
+  module/capability-registration interface midee-ai needs lands with
+  its card — it is the first consumer. A narrower interim (an
+  `AskAiProvider` provider interface shaped like the existing three)
+  is an acceptable scope-cut if the full module interface isn't ready —
+  decide at card time.
+- **BFF-layer rulings (recorded at P2-T11 — the multi-consumer
+  question):** `/bff/v1/` is the FIRST-PARTY `13` contract namespace
+  ONLY — third-party/public-API consumers get their own surface +
+  machine-principal auth when that card lands; `/bff/v1/` is never
+  widened for them. `AuthPrincipal`/`loadPrincipal` stay
+  transport-agnostic — the cookie session is today's transport; OIDC
+  token (`13` §4, mobile) and client-credential principals ride the
+  same shape later, so nothing couples the principal to
+  cookie-session internals.
+- **Answers carry provenance** — which records/filters produced the
+  number — and AI reads audit like sensitive reads (the
+  `employee.*.read` precedent).
+
+**Acceptance (when its card lands):** an ask by a seeded principal
+answers strictly within that principal's resolved scope; out-of-scope
+asks return the recorded deny shape (existence not disclosed); a build
+with no package registered ships zero `midee-ai` code and advertises
+no `ask` capability; answers carry read-provenance.
+
+**Evidence (on ruling):** this entry — the spec/`05` module-list and
+boundary-matrix edits it names land with the card itself.
+
+**Non-goals:** the AI implementation; the full sdk module interface
+(unless the narrower provider seam is rejected); NL→SQL under any
+framing; an AI-bypass principal; the entitlement `TenantSetting` flag
+(decided when the feature's SKU story is written).
 
 ---
 

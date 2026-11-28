@@ -18,6 +18,8 @@ export const DOCUMENT_ERROR_CODES = {
   DOCUMENT_INVALID_TRANSITION: "DOCUMENT_INVALID_TRANSITION",
   DOCUMENT_PURGE_REASON_REQUIRED: "DOCUMENT_PURGE_REASON_REQUIRED",
   DOCUMENT_TYPE_NOT_ALLOWED: "DOCUMENT_TYPE_NOT_ALLOWED",
+  DOCUMENT_TYPE_NOT_SUBMITTABLE: "DOCUMENT_TYPE_NOT_SUBMITTABLE",
+  DOCUMENT_IDEMPOTENCY_CONFLICT: "DOCUMENT_IDEMPOTENCY_CONFLICT",
   DOCUMENT_MIME_MISMATCH: "DOCUMENT_MIME_MISMATCH",
   DOCUMENT_TOO_LARGE: "DOCUMENT_TOO_LARGE",
   DOCUMENT_QUARANTINED: "DOCUMENT_QUARANTINED",
@@ -90,6 +92,37 @@ export function documentTypeNotAllowed(detail: {
       details: detail,
     },
     HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §5.2/`13` §1 — the ESS upload gate: the type isn't
+ *  `employeeSubmittable` (HR-issued contract/policy are never
+ *  self-created). 422-class like the sibling type gates — the
+ *  request is rejected, not forbidden. */
+export function documentTypeNotSubmittable(
+  documentType: string,
+): HttpException {
+  return new HttpException(
+    {
+      code: DOCUMENT_ERROR_CODES.DOCUMENT_TYPE_NOT_SUBMITTABLE,
+      message: "documentType is not employee-submittable",
+      details: { documentType },
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §13 §5 — the `Idempotency-Key` is already claimed by a DIFFERENT
+ *  request context (another employee's mint, or a row since removed):
+ *  the replay can never answer this upload, so 409 — never the other
+ *  mint's document. */
+export function documentIdempotencyConflict(): HttpException {
+  return new HttpException(
+    {
+      code: DOCUMENT_ERROR_CODES.DOCUMENT_IDEMPOTENCY_CONFLICT,
+      message: "Idempotency-Key already consumed by a different upload",
+    },
+    HttpStatus.CONFLICT,
   );
 }
 

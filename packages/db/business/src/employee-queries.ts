@@ -33,7 +33,9 @@ import {
   fileObjects,
   importJobs,
   lifecycleEvents,
+  locations,
   outboxEvents,
+  positions,
   scheduledJobs,
   taxIdentifiers,
   terminations,
@@ -142,6 +144,96 @@ export async function listEmployees(
         opts.departmentId === undefined
           ? undefined
           : eq(employees.departmentId, opts.departmentId),
+        opts.ids === undefined ? undefined : inArray(employees.id, opts.ids),
+        opts.cursor === undefined ? undefined : gt(employees.id, opts.cursor),
+      ),
+    )
+    .orderBy(asc(employees.id))
+    .limit(opts.limit);
+}
+
+/** §8.3's org-surface `read` cell — the ESS directory/team entry set
+ *  (P2-T11): the tenant's LIVE coworkers (`separated` excluded — a
+ *  directory lists current people, and `listDirectReports` already
+ *  encodes that rule) joined to the display names a base-fields entry
+ *  carries. Grouped columns are structurally absent from the
+ *  projection — nothing downstream can leak them. */
+export interface DirectoryListOptions {
+  cursor?: string | undefined;
+  limit: number;
+  /** The resolved bound — the `team:read` subtree ids for `/team`;
+   *  absent = the tenant-wide directory set. */
+  ids?: readonly string[] | undefined;
+}
+
+/** The §8.3 directory-subset column set — `listDirectoryEntries`
+ *  projects EXACTLY these and nothing more: a grouped column the DTO
+ *  can't ship is never fetched (fetch-nothing-you-can't-serve, not
+ *  fetch-and-withhold). */
+export type DirectoryEntryEmployee = Pick<
+  EmployeeRow,
+  | "id"
+  | "employeeNumber"
+  | "firstName"
+  | "preferredName"
+  | "lastName"
+  | "workEmail"
+  | "status"
+  | "departmentId"
+  | "positionId"
+  | "locationId"
+  | "managerId"
+>;
+
+export interface DirectoryEntryRow {
+  employee: DirectoryEntryEmployee;
+  /** The ACTIVE employment's title (the employee row's mirrors carry
+   *  the org refs but not this field). */
+  jobTitle: string | null;
+  departmentName: string | null;
+  positionTitle: string | null;
+  locationName: string | null;
+}
+
+export async function listDirectoryEntries(
+  tx: BusinessTx,
+  opts: DirectoryListOptions,
+): Promise<DirectoryEntryRow[]> {
+  return tx
+    .select({
+      employee: {
+        id: employees.id,
+        employeeNumber: employees.employeeNumber,
+        firstName: employees.firstName,
+        preferredName: employees.preferredName,
+        lastName: employees.lastName,
+        workEmail: employees.workEmail,
+        status: employees.status,
+        departmentId: employees.departmentId,
+        positionId: employees.positionId,
+        locationId: employees.locationId,
+        managerId: employees.managerId,
+      },
+      jobTitle: employments.jobTitle,
+      departmentName: departments.name,
+      positionTitle: positions.title,
+      locationName: locations.name,
+    })
+    .from(employees)
+    .leftJoin(
+      employments,
+      and(
+        eq(employments.employeeId, employees.id),
+        eq(employments.status, "active"),
+      ),
+    )
+    .leftJoin(departments, eq(departments.id, employees.departmentId))
+    .leftJoin(positions, eq(positions.id, employees.positionId))
+    .leftJoin(locations, eq(locations.id, employees.locationId))
+    .where(
+      where(
+        isNull(employees.deletedAt),
+        ne(employees.status, "separated"),
         opts.ids === undefined ? undefined : inArray(employees.id, opts.ids),
         opts.cursor === undefined ? undefined : gt(employees.id, opts.cursor),
       ),

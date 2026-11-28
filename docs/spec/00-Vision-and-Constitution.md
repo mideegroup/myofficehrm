@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.5.5
+version: 0.5.6
 owner: product owner
-last-updated: 2026-11-25
+last-updated: 2026-11-28
 -->
 
 This is the read-first document — the product's constitution. Everything else in
@@ -171,7 +171,7 @@ must resolve by deadline.
 | D10 | Launch jurisdictions | decided | Sri Lanka = statutory pack #1 (free, V1.5): APIT, EPF 8%/12%, ETF 3%, gratuity as F&F input. Australia = pack #2 (first premium, V2): PAYG, Super Guarantee, STP, NES floors — validates the pack interface | `15` |
 | D11 | Design system | decided | Tailwind + Radix (token-native, maps to ThemeToken) | `04` |
 | D12 | Target segment | decided | SMB-land → expand mid-market (GitLab playbook): LK SMBs adopt via OSS self-serve; AU SMBs = paid expansion tier — matches pack #1/#2 split | `12` |
-| D13 | BFF deployment | provisional | embedded in core API by default; separately deployable boundary; trigger-deferral recorded (R3, P1-T14): confirm before the first `bff/` endpoint ships (= P2-T11) | `02`,`13` |
+| D13 | BFF deployment | decided | embedded in core API — confirmed at P2-T11: the `13` §1 subset mounts in `apps/api/src/bff/` under `/bff/v1/`, no separate deployable; the boundary stays separable only if a later card needs it | `02`,`13` |
 | D14 | Eventing | provisional | transactional outbox; in-process dispatch now, queue later; powers webhooks; trigger-deferral recorded (R3, P1-T14): first real consumer = P2-T6 lifecycle events | `02`,`06` |
 | D15 | Doc governance | decided | status/version/owner headers; MUST/SHOULD language; README index + changelog | `README` |
 | D16 | Docs home | decided | this repo is the docs home — planning folder migrated to `docs/` at creation (done) | `10` |

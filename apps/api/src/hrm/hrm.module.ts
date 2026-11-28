@@ -1,12 +1,6 @@
 import { Module } from "@nestjs/common";
-import { ConfigService } from "@nestjs/config";
-import { MulterModule } from "@nestjs/platform-express";
 
-import type { StorageProvider } from "@myofficehrm/sdk";
-
-import type { Env } from "../shared/config/env.schema.js";
-import { storageProviderBinding } from "../shared/documents/storage-provider.js";
-import { StorageProviderMulterEngine } from "../shared/documents/upload-storage.engine.js";
+import { documentUploadModule } from "../shared/documents/upload-module.js";
 import { SharedModule } from "../shared/shared.module.js";
 import { CatalogController } from "./catalog/catalog.controller.js";
 import { CatalogService } from "./catalog/catalog.service.js";
@@ -50,32 +44,7 @@ import { OrgService } from "./org/org.service.js";
  * resolve through.
  */
 @Module({
-  imports: [
-    SharedModule,
-    MulterModule.registerAsync({
-      imports: [SharedModule],
-      inject: [storageProviderBinding.provide, ConfigService],
-      useFactory: (
-        storage: StorageProvider,
-        config: ConfigService<Env, true>,
-      ) => ({
-        storage: new StorageProviderMulterEngine(storage),
-        // `fileSize` bounds the file part only — busboy buffers TEXT
-        // fields in memory regardless, so unbounded fields are a
-        // memory-DoS surface on an authenticated route. The DTO takes
-        // ≤4 text fields (documentType/issuingCountry/expiryDate/
-        // sensitive) + 1 file part; the limits carry headroom, never
-        // unlimited.
-        limits: {
-          fileSize: config.get("FILE_MAX_BYTES", { infer: true }),
-          files: 1,
-          fields: 8,
-          fieldSize: 8192,
-          parts: 12,
-        },
-      }),
-    }),
-  ],
+  imports: [SharedModule, documentUploadModule()],
   controllers: [
     OrgController,
     EmployeeController,
@@ -97,6 +66,15 @@ import { OrgService } from "./org/org.service.js";
   // The composition root (`jobs.module.ts`) instantiates
   // `JobConsumersService` — the element matrix bars `hrm → api`, so the
   // runner's handler registrations arrive from outside the bucket.
-  exports: [EmployeeService, ImportService],
+  // DocumentService/RowsetService/SensitiveService export for
+  // `bff/`'s ESS delegation (P2-T11 — the thin layer calls domain
+  // services, it never re-implements their reads).
+  exports: [
+    EmployeeService,
+    ImportService,
+    DocumentService,
+    RowsetService,
+    SensitiveService,
+  ],
 })
 export class HrmModule {}
