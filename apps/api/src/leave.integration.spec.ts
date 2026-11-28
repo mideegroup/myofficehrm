@@ -62,8 +62,15 @@ import { TenantContext } from "./shared/tenancy/tenant-context.js";
  *    the same `hashtext(tenant|type)` lock owner-side), and a
  *    different type never queues;
  *  • PATCH-as-window-close — live early-close works, future-window
- *    end-reshapes work under non-overlap, criteria/rate keys →
- *    `VALIDATION_FAILED` naming §3.1, closed windows are history;
+ *    end-reshapes (bounded AND null→open-ended) work under non-overlap,
+ *    criteria/rate keys → `VALIDATION_FAILED` naming §3.1, closed
+ *    windows are history;
+ *  • write-side serialization under the locks — a type archived while
+ *    a POST queues rejects on the FOR UPDATE re-read; eligibility
+ *    `legalEntityIds` take entity row locks in id order and COUNT at
+ *    the org hard-delete gate (the JSONB value-ref posture);
+ *  • wire-level rejects — malformed cursors (uuid + impossible date),
+ *    the `9999-12-31` sentinel as a business date;
  *  • the §3.3 eligibility grammar — unknown keys/bad types/dangling
  *    entity ids → `VALIDATION_FAILED`;
  *  • the real `AuthGuard` deny matrix on REAL `LeaveController`
@@ -259,6 +266,14 @@ function guardCtx(
 const code = (prefix: string) =>
   `${prefix}-${randomUUID().slice(0, 8)}`.toUpperCase();
 
+/** Today-relative ISO date — the PATCH legality classes ("live"/
+ *  "future"/"closed") are computed off `businessToday()`, so fixtures
+ *  that name a class must move with the clock (a literal `2026-12-31`
+ *  silently becomes "closed" the day after — the test then fails on
+ *  unchanged behavior). */
+const day = (offsetDays: number): string =>
+  new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
+
 async function seedType(
   tenantId: string,
   extra: {
@@ -288,6 +303,11 @@ async function seedPolicy(
     name?: string;
     accrualRate?: number;
     accrualFrequency?: "none" | "monthly" | "yearly" | "perPeriod";
+    eligibility?: {
+      legalEntityIds?: string[];
+      minTenureDays?: number;
+      employmentTypes?: string[];
+    } | null;
   } = {},
 ) {
   const created = await run(tenantId, () =>
@@ -1127,6 +1147,45 @@ describe("leave policies — §3.1 succession + window writes", () => {
   );
 
   envIt(
+    "a type archived while a POST queues behind the advisory lock rejects — the FOR UPDATE re-read, never the stale check",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      await seedPolicy(tenantA, t.id, { effectiveFrom: "2025-01-01" });
+
+      // Hold the per-type advisory lock owner-side — the POST queues.
+      await owner!.query("BEGIN");
+      try {
+        await owner!.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+          `${tenantA}|${t.id}`,
+        ]);
+        const pending = run(tenantA, () =>
+          leave.createPolicy(
+            { leaveTypeId: t.id, name: "Queued", effectiveFrom: "2027-01-01" },
+            a,
+            META,
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 500));
+        // Archive the type while the POST waits — lifecycle writes
+        // don't hold the advisory lock, so this commits.
+        await run(tenantA, () => leave.archiveType(t.id, a, META));
+        await owner!.query("ROLLBACK");
+        // The queued POST's post-lock FOR UPDATE read sees the
+        // archived type → domain reject, not a stale-check insert.
+        await expectHttpError(
+          pending,
+          422,
+          LEAVE_ERROR_CODES.LEAVE_INACTIVE_REFERENCE,
+        );
+      } finally {
+        await owner!.query("ROLLBACK").catch(() => {});
+      }
+    },
+  );
+
+  envIt(
     "PATCH on a live window's criteria → VALIDATION_FAILED naming §3.1; window-close works; extensions reject",
     { timeout: TEST_TIMEOUT },
     async () => {
@@ -1155,10 +1214,11 @@ describe("leave policies — §3.1 succession + window writes", () => {
       }
 
       // The window-close — the one legal PATCH. Lands + audits.
+      const bound = day(365);
       const closed = await run(tenantA, () =>
-        leave.patchPolicy(live.id, { effectiveTo: "2026-12-31" }, a, META),
+        leave.patchPolicy(live.id, { effectiveTo: bound }, a, META),
       );
-      expect(closed.item.effectiveTo).toBe("2026-12-31");
+      expect(closed.item.effectiveTo).toBe(bound);
       const logs = await auditLog(tenantA);
       expect(
         logs.some(
@@ -1166,20 +1226,30 @@ describe("leave policies — §3.1 succession + window writes", () => {
         ),
       ).toBe(true);
 
+      // Clearing a live window to open-ended un-closes the span —
+      // an extension → POST supersession, never a PATCH.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.patchPolicy(live.id, { effectiveTo: null }, a, META),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+
       // The now-bounded live window can't EXTEND — that's a criteria
       // change (a new version → POST).
       await expectHttpError(
         run(tenantA, () =>
-          leave.patchPolicy(live.id, { effectiveTo: "2027-01-01" }, a, META),
+          leave.patchPolicy(live.id, { effectiveTo: day(400) }, a, META),
         ),
         422,
         "VALIDATION_FAILED",
       );
       // Shrinking it further is still a legal early-close.
       const shrunk = await run(tenantA, () =>
-        leave.patchPolicy(live.id, { effectiveTo: "2026-06-30" }, a, META),
+        leave.patchPolicy(live.id, { effectiveTo: day(180) }, a, META),
       );
-      expect(shrunk.item.effectiveTo).toBe("2026-06-30");
+      expect(shrunk.item.effectiveTo).toBe(day(180));
 
       // A window whose end already passed is immutable history (its
       // own type — a closed-window seed can't overlap t's live row).
@@ -1205,37 +1275,57 @@ describe("leave policies — §3.1 succession + window writes", () => {
       const a = actor(tenantA);
       const t = await seedType(tenantA);
       // A FUTURE open-ended window — the live window ends before it,
-      // so no succession overlap.
+      // so no succession overlap. Dates ride `day()` — the live/
+      // future/closed classes move with the clock.
       await seedPolicy(tenantA, t.id, {
         effectiveFrom: "2020-01-01",
-        effectiveTo: "2027-12-31",
+        effectiveTo: day(365),
       });
       const future = await seedPolicy(tenantA, t.id, {
-        effectiveFrom: "2028-01-01",
+        effectiveFrom: day(366),
       });
 
       // Shrink the future window's end (null → bounded).
       const bounded = await run(tenantA, () =>
-        leave.patchPolicy(future.id, { effectiveTo: "2029-01-01" }, a, META),
+        leave.patchPolicy(future.id, { effectiveTo: day(730) }, a, META),
       );
-      expect(bounded.item.effectiveTo).toBe("2029-01-01");
+      expect(bounded.item.effectiveTo).toBe(day(730));
 
       // Extend again — a future window has no "current span" to stay
       // inside; only non-overlap binds.
       const extended = await run(tenantA, () =>
-        leave.patchPolicy(future.id, { effectiveTo: "2031-01-01" }, a, META),
+        leave.patchPolicy(future.id, { effectiveTo: day(1095) }, a, META),
       );
-      expect(extended.item.effectiveTo).toBe("2031-01-01");
+      expect(extended.item.effectiveTo).toBe(day(1095));
+
+      // Explicit null CLEARS the end back to open-ended — a legal
+      // future reshape with no later sibling in the way.
+      const cleared = await run(tenantA, () =>
+        leave.patchPolicy(future.id, { effectiveTo: null }, a, META),
+      );
+      expect(cleared.item.effectiveTo).toBeNull();
 
       // Extending into a sibling future window → LEAVE_POLICY_OVERLAP.
+      // The sibling's POST closes the open-ended future at its start
+      // (the one legal succession absorb) — leaving the future
+      // bounded and the reshape surface intact.
       const sibling = await seedPolicy(tenantA, t.id, {
-        effectiveFrom: "2032-01-01",
-        effectiveTo: "2033-01-01",
+        effectiveFrom: day(2000),
+        effectiveTo: day(2360),
       });
-      expect(sibling.effectiveFrom).toBe("2032-01-01");
+      expect(sibling.effectiveFrom).toBe(day(2000));
       await expectHttpError(
         run(tenantA, () =>
-          leave.patchPolicy(future.id, { effectiveTo: "2032-06-01" }, a, META),
+          leave.patchPolicy(future.id, { effectiveTo: day(2010) }, a, META),
+        ),
+        422,
+        LEAVE_ERROR_CODES.LEAVE_POLICY_OVERLAP,
+      );
+      // Clearing to open-ended would swallow the sibling window —
+      // the same non-overlap rule.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.patchPolicy(future.id, { effectiveTo: null }, a, META),
         ),
         422,
         LEAVE_ERROR_CODES.LEAVE_POLICY_OVERLAP,
@@ -1244,7 +1334,7 @@ describe("leave policies — §3.1 succession + window writes", () => {
       // effectiveTo <= effectiveFrom — shape-invalid anywhere.
       await expectHttpError(
         run(tenantA, () =>
-          leave.patchPolicy(future.id, { effectiveTo: "2027-12-31" }, a, META),
+          leave.patchPolicy(future.id, { effectiveTo: day(300) }, a, META),
         ),
         422,
         "VALIDATION_FAILED",
@@ -1296,6 +1386,22 @@ describe("leave policies — §3.1 succession + window writes", () => {
         422,
         "VALIDATION_FAILED",
       );
+      // Format-right-but-impossible date → same 422 (regex alone
+      // lets "2026-02-30" through to the `date` cast).
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listPolicies({ cursor: `2026-02-30~${randomUUID()}` }, a),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      // The types list's id-keyset — a non-uuid cursor would reach
+      // the `uuid` cast.
+      await expectHttpError(
+        run(tenantA, () => leave.listTypes({ cursor: "not-a-uuid" }, a)),
+        422,
+        "VALIDATION_FAILED",
+      );
     },
   );
 });
@@ -1331,6 +1437,11 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
           effectiveFrom: "2025-01-01",
           accrualFrequency: "monthly",
           accrualRate: 1.234, // > 2dp would silently round at numeric(10,2)
+        },
+        {
+          leaveTypeId: randomUUID(),
+          name: "N",
+          effectiveFrom: "9999-12-31", // the open-ended sentinel, not a business date
         },
       ]) {
         expect(leavePolicyCreateBody.safeParse(body).success).toBe(false);
@@ -1470,6 +1581,29 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
         ),
         404,
         LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+    },
+  );
+
+  envIt(
+    "a legal entity named in policy eligibility can't hard-delete — the JSONB value-ref counts at the §10 zero-reference gate",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const t = await seedType(tenantA);
+      const entity = await seedEntity(tenantA);
+      await seedPolicy(tenantA, t.id, {
+        effectiveFrom: "2030-01-01",
+        eligibility: { legalEntityIds: [entity.id] },
+      });
+
+      // eligibility->legalEntityIds is a VALUE ref — no RESTRICT FK
+      // can see it, so the domain count must block the delete.
+      await expectHttpError(
+        run(tenantA, () =>
+          org.hardDelete("legal-entities", entity.id, sysadmin(tenantA), META),
+        ),
+        409,
+        "ORG_REFERENCED",
       );
     },
   );

@@ -5,6 +5,7 @@ import {
   countLeaveAdjustmentsByType,
   countLeaveBalancesByType,
   countLeaveEntitlementsByType,
+  countLeavePoliciesByLegalEntity,
   countLeavePoliciesByType,
   countLeaveRequestsByType,
   deleteLeaveTypes,
@@ -141,6 +142,12 @@ export class LeaveRepository {
     return countLeaveAdjustmentsByType(tx, leaveTypeId);
   }
 
+  /** §3.3's LegalEntity value-refs (JSONB — no FK) — the org
+   *  hard-delete gate counts policies naming the entity. */
+  countLeavePoliciesByLegalEntity(tx: BusinessTx, legalEntityId: string) {
+    return countLeavePoliciesByLegalEntity(tx, legalEntityId);
+  }
+
   // ── LeavePolicy ───────────────────────────────────────────────────
 
   /** `GET /leave/policies` — window-ordered composite keyset. */
@@ -167,7 +174,7 @@ export class LeaveRepository {
   updateLeavePolicyEffectiveTo(
     tx: BusinessTx,
     id: string,
-    effectiveTo: string,
+    effectiveTo: string | null,
   ) {
     return updateLeavePolicyEffectiveTo(tx, id, effectiveTo);
   }

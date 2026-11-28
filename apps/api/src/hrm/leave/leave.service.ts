@@ -31,13 +31,14 @@ import {
 import { OrgRepository } from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 
-import type {
-  LeavePolicyCreateInput,
-  LeavePolicyPatchInput,
-  LeaveTypeCreateInput,
-  LeaveTypePatchInput,
-  ListPoliciesQuery,
-  ListTypesQuery,
+import {
+  businessDate,
+  type LeavePolicyCreateInput,
+  type LeavePolicyPatchInput,
+  type LeaveTypeCreateInput,
+  type LeaveTypePatchInput,
+  type ListPoliciesQuery,
+  type ListTypesQuery,
 } from "./leave.dto.js";
 import {
   leaveInactiveReference,
@@ -220,6 +221,22 @@ export class LeaveService {
 
   /** A malformed keyset cursor is a 422, never a driver-level cast
    *  error — cursors are opaque to callers but still validated shape. */
+  /** The id-keyset cursor (types list) — a non-uuid value would
+   *  otherwise reach the `uuid` cast as a driver-level error. */
+  private decodeIdCursor(cursor: string | undefined): string | undefined {
+    if (cursor === undefined) return undefined;
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        cursor,
+      )
+    ) {
+      throw validationFailed([
+        { path: "cursor", message: "malformed pagination cursor" },
+      ]);
+    }
+    return cursor.toLowerCase();
+  }
+
   private decodePolicyCursor(
     cursor: string | undefined,
   ): { effectiveFrom: string; id: string } | undefined {
@@ -228,7 +245,7 @@ export class LeaveService {
     const from = idx > 0 ? cursor.slice(0, idx) : "";
     const id = idx > 0 ? cursor.slice(idx + 1) : "";
     if (
-      !/^\d{4}-\d{2}-\d{2}$/.test(from) ||
+      !businessDate.safeParse(from).success ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
         id,
       )
@@ -272,16 +289,24 @@ export class LeaveService {
 
   /** §3.3 — `legalEntityIds` must resolve to live LegalEntity rows
    *  (the reference-validation convention: `active AND deletedAt IS
-   *  NULL`; §2.1's rule applies to config references too). Every bad
-   *  entry reports its index — per-field VALIDATION_FAILED detail. */
+   *  NULL`; §2.1's rule applies to config references too). Reads take
+   *  the entity row's FOR UPDATE lock in ID order — deterministic
+   *  acquisition so concurrent policy writes can't interlock, and the
+   *  held lock serializes against an in-flight entity delete/archive
+   *  (the lifecycle paths lock the same row): a reference validated
+   *  here can never dangle behind a concurrently-deleted entity.
+   *  Every bad entry reports its ORIGINAL index — per-field
+   *  VALIDATION_FAILED detail. */
   private async assertEligibilityReferences(
     tx: BusinessTx,
     eligibility: LeavePolicyCreateInput["eligibility"],
   ): Promise<void> {
-    const ids = eligibility?.legalEntityIds ?? [];
+    const entries = (eligibility?.legalEntityIds ?? [])
+      .map((id, i) => ({ id, i }))
+      .sort((a, b) => a.id.localeCompare(b.id));
     const issues: { path: string; message: string }[] = [];
-    for (const [i, id] of ids.entries()) {
-      const row = await this.org.findLegalEntityById(tx, id);
+    for (const { id, i } of entries) {
+      const row = await this.org.findLegalEntityById(tx, id, true);
       if (row === undefined) {
         issues.push({
           path: `eligibility.legalEntityIds.${i}`,
@@ -302,10 +327,11 @@ export class LeaveService {
 
   async listTypes(q: ListTypesQuery, actor: AuthPrincipal) {
     this.viewGate(q, actor);
+    const cursor = this.decodeIdCursor(q.cursor);
     const rows = await this.repo.withTx((tx) =>
       this.repo.listLeaveTypesPage(tx, {
         limit: (q.limit ?? 100) + 1, // one past the page for nextCursor
-        ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
+        ...(cursor === undefined ? {} : { cursor }),
         ...(q.active === undefined ? {} : { active: q.active === "true" }),
         ...(q.view === undefined ? {} : { view: q.view }),
       }),
@@ -613,14 +639,25 @@ export class LeaveService {
   ): Promise<LeaveResult<LeavePolicyDto>> {
     const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
-      const type = await this.repo.findLeaveTypeById(tx, input.leaveTypeId);
+      // Lock order is the serialization story: per-type advisory →
+      // type row → entity rows (eligibility). The advisory lock is
+      // keyed on the id alone (no row needed); the FOR UPDATE type
+      // read under it re-validates state at decision time — a type
+      // archived or hard-deleted while this POST queued behind another
+      // window write surfaces here, never as a stale-check insert or
+      // an FK violation. Lifecycle writes hold the same row lock, so
+      // one side always sees the other's committed state.
+      await this.repo.acquireLeavePolicyLock(tx, input.leaveTypeId);
+      const type = await this.repo.findLeaveTypeByIdForUpdate(
+        tx,
+        input.leaveTypeId,
+      );
       if (type === undefined) throw leaveNotFound("LeaveType");
       if (!type.active || type.deletedAt !== null) {
         throw leaveInactiveReference("leaveTypeId");
       }
       await this.assertEligibilityReferences(tx, input.eligibility);
 
-      await this.repo.acquireLeavePolicyLock(tx, input.leaveTypeId);
       const windows = await this.repo.listLeavePoliciesByType(
         tx,
         input.leaveTypeId,
@@ -785,7 +822,13 @@ export class LeaveService {
         // the row answers as-is (foreign keys already rejected above).
         return { item: toLeavePolicyDto(existing) };
       }
-      if (newTo <= existing.effectiveFrom) {
+      // `null` CLEARS the end — a §3.1 reshape legal only on a FUTURE
+      // window. On an already-open-ended row it changes nothing → the
+      // row answers as-is.
+      if (newTo === null && existing.effectiveTo === null) {
+        return { item: toLeavePolicyDto(existing) };
+      }
+      if (newTo !== null && newTo <= existing.effectiveFrom) {
         throw validationFailed([
           {
             path: "effectiveTo",
@@ -806,8 +849,9 @@ export class LeaveService {
       }
 
       if (existing.effectiveFrom > today) {
-        // FUTURE window — the end reshapes freely, subject to the
-        // same §3.1 non-overlap rule a POST answers to.
+        // FUTURE window — the end reshapes freely (a bounded date OR
+        // a clear to open-ended), subject to the same §3.1
+        // non-overlap rule a POST answers to.
         const siblings = await this.repo.listLeavePoliciesByType(
           tx,
           existing.leaveTypeId,
@@ -824,9 +868,19 @@ export class LeaveService {
         );
         if (clash) throw leavePolicyOverlap();
       } else {
-        // LIVE window — §3.1's "early-close ONLY": the new end may not
-        // push past the current span (an extension is a new version →
+        // LIVE window — §3.1's "early-close ONLY": clearing to
+        // open-ended would un-close the live span, and a new end may
+        // not push past the current span (either is a new version →
         // POST). An open-ended window accepts any valid close.
+        if (newTo === null) {
+          throw validationFailed([
+            {
+              path: "effectiveTo",
+              message:
+                "a live window may only be early-closed — clearing to open-ended is a POST supersession (leave.md §3.1)",
+            },
+          ]);
+        }
         const currentEnd = existing.effectiveTo ?? OPEN_ENDED;
         if (newTo > currentEnd) {
           throw validationFailed([

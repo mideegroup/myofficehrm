@@ -460,6 +460,23 @@ export async function listLeavePoliciesByType(
     .orderBy(asc(leavePolicies.effectiveFrom), asc(leavePolicies.id));
 }
 
+/** §3.3's eligibility JSONB carries LegalEntity VALUE refs — no FK,
+ *  so the org hard-delete gate counts them here (the same posture the
+ *  FK RESTRICTs give column refs). Containment on the id-list: rows
+ *  without the key answer NULL, never match. */
+export async function countLeavePoliciesByLegalEntity(
+  tx: BusinessTx,
+  legalEntityId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ n: count() })
+    .from(leavePolicies)
+    .where(
+      sql`${leavePolicies.eligibility} -> 'legalEntityIds' @> ${JSON.stringify([legalEntityId])}::jsonb`,
+    );
+  return rows[0]?.n ?? 0;
+}
+
 export async function findLeavePolicyById(
   tx: BusinessTx,
   id: string,
@@ -520,7 +537,7 @@ export async function insertLeavePolicy(
 export async function updateLeavePolicyEffectiveTo(
   tx: BusinessTx,
   id: string,
-  effectiveTo: string,
+  effectiveTo: string | null,
 ): Promise<LeavePolicyRow | undefined> {
   const rows = await tx
     .update(leavePolicies)

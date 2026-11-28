@@ -24,12 +24,19 @@ const nameField = z.string().trim().min(1).max(200);
 
 // A REAL calendar date — `z.iso.date()` validates the calendar
 // (format-only regexes let 02-29 non-leap through to a driver-level
-// 500); the year-0 guard is the holidayCreateBody convention.
-const businessDate = z.iso
+// 500); the year-0 guard is the holidayCreateBody convention. The
+// upper cap keeps the service's `9999-12-31` open-ended sentinel
+// strictly above every LEGAL bound — a literal sentinel on the wire
+// would collide with the +∞ substitution in window math.
+export const businessDate = z.iso
   .date()
   .refine(
     (value) => !value.startsWith("0000-"),
     "Year must be greater than zero",
+  )
+  .refine(
+    (value) => value < "9999-12-31",
+    "9999-12-31 is the open-ended sentinel, not a business date",
   );
 
 export const uuidParam = uuid;
@@ -214,7 +221,9 @@ export type LeavePolicyCreateInput = z.infer<typeof leavePolicyCreateBody>;
  * window class.
  */
 export const leavePolicyPatchBody = z.looseObject({
-  effectiveTo: businessDate.optional(),
+  /** Explicit `null` clears the end — legal ONLY on a FUTURE window
+   *  (§3.1's reshape; the service classifies). Absent = no-op. */
+  effectiveTo: businessDate.nullish(),
 });
 export type LeavePolicyPatchInput = z.infer<typeof leavePolicyPatchBody>;
 
