@@ -8,6 +8,60 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T12 — `docs/spec/modules/leave.md` authored (the Phase-3 gate —
+  closes Phase 2)** (2026-11-28, `feature/p2-leave-spec`, awaiting
+  review — uncommitted) — the normative Phase-3 module spec per the
+  roadmap §3 spec-one-phase-ahead rule (the P1-T13 mandate that
+  produced `employee-core.md`). 17 sections, MUST/SHOULD normative
+  voice, `[DECIDED]` markers on every resolution the roadmap row
+  named: **LeaveType** — system-seeded `ANNUAL`/`SICK`/`UNPAID` +
+  tenant-authored, `code_normalized` reserved forever, per-type `unit`
+  denomination (§2); **LeavePolicy** — effective-dated versioning on
+  the comp-record precedent (window-close PATCH, live-window fields
+  immutable), `accrualFrequency ∈ none|monthly|yearly|perPeriod`
+  anchor semantics, `eligibility` JSONB grammar
+  (legalEntityIds/minTenureDays/employmentTypes) (§3); **the math** —
+  integer quantum-count arithmetic (0.5d/0.25h, no floats),
+  delta-posting idempotent accrual, `none|daily|completed-months`
+  proration on point grants, carryover cap + FIFO + expiry-residue
+  semantics, `period` = `leave.yearStart` boundary (§4);
+  **day-counting** — `weeklyPattern` + holidays from the employee's
+  org placement (`LEAVE_SCHEDULE_MISSING` recorded, no invented
+  default), per-date charge-cap overlap rule, period-boundary
+  rejection (§5); **the ledger** — `entitled/taken/pending/adjusted`
+  materialization table, one-tx write spine (row + balance + workflow
+  + outbox + audit), `FOR UPDATE` serialization, `consistency.check`
+  drift assertions enumerated (§6); **the approval core** — minimal
+  `WorkflowInstance`/`WorkflowTask` shapes defined column-by-column in
+  `platform/workflows/` (domain-agnostic binding — `06` §1's
+  same-abstraction constraint), one linear manager task, resolution
+  via `managerId` → `resolveCoverage` delegates → `leave:approve`
+  parked pool, the Phase-5 boundary an explicit NOT-built table (§7);
+  **lifecycle** — five-state machine with per-transition write spines,
+  separation cascade on `employee.resigned|terminated`, `active ↔
+  onLeave` = causal-tx edge writes + `leave.presence` reconciler
+  (suspended/separated guarded, hour-unit never flips) (§8);
+  **permissions** — `leave:{read,write,approve,archive,restore,purge,
+  hard-delete}`, self reads+submits own, manager approves via task
+  assignment + `team:read` (§9); **surfaces** — `13` §1 rows verbatim
+  with per-endpoint server semantics + capability flips + the full
+  error-code vocabulary (§10); **attachments** — the shared upload
+  engine + clean-gated issuance (§11); **events/notifications/audit**
+  — `leave.*` outbox types, in-app derivation table (`06` §2/§4),
+  audit vocabulary incl. `workflow.task.decided` + delegate/override
+  attribution (§12); **jobs** — four `leave.*` sweeps on the existing
+  runner (§13); **migration shaping** — FK/grant/unique postures per
+  table (§14). **Findings, not forks** — four additive `03` §6/§7
+  amendments recorded in spec §17 (F-LEAVE-1 `leave_types.unit`,
+  F-LEAVE-2 `leave_requests.amount`, F-LEAVE-3 idempotency columns,
+  F-LEAVE-4 workflow-shape detail) each with a recorded fallback.
+  `spec/modules/README` row flipped `scheduled → authored`;
+  `docs/roadmap/phase-3-backlog.md` seeded — ten cards P3-T1…T10
+  (schema → config surfaces → ledger → approval core → requests →
+  sweeps → ESS → notifications → web UI → `config-engine.md` gate) +
+  inherited-gate carries + D-P3-1…4 + the Phase-3 exit gate. Docs-only
+  — no code changes.
+
 - **P2-T11 — ESS surface: the `13` §1 Phase-2 subset on real employee
   data** (2026-11-28, `feature/p2-ess-surface`, awaiting review —
   uncommitted) — `BffModule` fills its D13 shell: `EssController` +

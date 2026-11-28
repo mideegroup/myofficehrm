@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.9
+version: 0.9.1
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
@@ -85,8 +85,9 @@ mirrors atomically; a drift between `Employee` mirrors and the active
 **`status` transitions.** `active | onLeave | suspended | separated`
 (`03` §5). Lifecycle events drive `active ↔ suspended` and
 `→ separated` (§3); `onLeave` is set by the leave module from approved
-leave, never by a lifecycle event (Phase-3 consumer — recorded so no
-employee-core UI offers it as a manual transition).
+leave, never by a lifecycle event (Phase-3 consumer — mechanism in
+`modules/leave.md` §8.4; recorded so no employee-core UI offers it as a
+manual transition).
 
 **`userId` link semantics — [DECIDED]**
 
@@ -771,8 +772,9 @@ configuration — the defaults are the floor, not the ceiling.
 Timing note on the self-service write column: `13` §1's approval-gated
 PATCH is the *grant target* — the approval mechanism itself rides the
 Phase-3 `WorkflowInstance/Task` core (`06` §1, roadmap §2 sequencing
-note). Phase-2 ESS writes cover non-grouped own fields only (§10);
-grouped self-writes stay admin-side until that core lands.
+note — the core's minimal shape is `modules/leave.md` §7). Phase-2 ESS
+writes cover non-grouped own fields only (§10); grouped self-writes stay
+admin-side until that core lands.
 
 ### 8.4 Scope bounds & named scope collections — [DECIDED] (P2-T8 ext)
 
@@ -885,7 +887,8 @@ Recorded rulings:
 - Payroll-domain fields and entities (`03` §13, `15`) — comp records
   are payroll's *plugs*, not its engine.
 - Leave/attendance/shifts — `03` §§4–6 placeholders consumed by later
-  phases; `status=onLeave` transitions are leave-driven (§2.1).
+  phases; `status=onLeave` transitions are leave-driven (§2.1 —
+  `modules/leave.md` §8.4 owns the mechanism).
 - Approval routing of lifecycle events — `Termination.workflowInstanceId`
   is the seam (`03` §5); workflows land Phase 3/5 (`06` §1).
 - Custom fields on employee entities — Phase-4 `04` scope.
