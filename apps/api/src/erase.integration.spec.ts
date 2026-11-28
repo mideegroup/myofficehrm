@@ -989,6 +989,9 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       const cliSlug = `era-cli-${randomUUID().slice(0, 8)}`;
       await seedScratchTenant(cliSlug);
       const outDir = mkdtempSync(join(tmpdir(), "era-cli-"));
+      // Cleanup lives in finally: a failed export or a failed
+      // assertion must not leave the tenant active with file rows
+      // pointing into the removed storage root.
       try {
         const tsxCli = createRequire(import.meta.url).resolve("tsx/cli");
         const run = spawnSync(
@@ -1029,13 +1032,19 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         expect(existsSync(report.artifact)).toBe(true);
       } finally {
         rmSync(outDir, { recursive: true, force: true });
+        // Retire the seeded tenant even when the run/assertions fail
+        // — same path as the rewrap fixture (rows + DEK), swallowing
+        // cleanup errors so they don't mask the real failure.
+        try {
+          const cliTenant = await findTenantForErasure(client, cliSlug);
+          if (cliTenant !== undefined) {
+            await eraseTenantRows(client, cliTenant);
+            await dek.shred(cliTenant.id);
+          }
+        } catch {
+          // cleanup only — never mask the spec's own failure
+        }
       }
-      // The export leaves the tenant LIVE — retire it the same way the
-      // rewrap fixture does (rows + DEK) or the suite leaves an active
-      // tenant whose file rows point into the removed storage root.
-      const cliTenant = (await findTenantForErasure(client, cliSlug))!;
-      await eraseTenantRows(client, cliTenant);
-      await dek.shred(cliTenant.id);
     },
     TEST_TIMEOUT,
   );
