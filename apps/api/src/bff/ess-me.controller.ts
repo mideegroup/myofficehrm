@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Inject,
   Param,
   Patch,
@@ -182,6 +183,7 @@ export class EssMeController {
   async createContact(
     @CurrentUser() principal: AuthPrincipal,
     @Body() body: unknown,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
     @Req() request: Request & RequestWithId,
   ) {
     const input: ContactBody = parseBody(contactBody, body ?? {});
@@ -191,6 +193,7 @@ export class EssMeController {
         input,
         principal,
         requestMeta(request),
+        idempotencyKey,
       ),
     );
   }
@@ -247,6 +250,7 @@ export class EssMeController {
   async createDependant(
     @CurrentUser() principal: AuthPrincipal,
     @Body() body: unknown,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
     @Req() request: Request & RequestWithId,
   ) {
     const input: DependantBody = parseBody(dependantBody, body ?? {});
@@ -256,6 +260,7 @@ export class EssMeController {
         input,
         principal,
         requestMeta(request),
+        idempotencyKey,
       ),
     );
   }

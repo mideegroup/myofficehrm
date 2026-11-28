@@ -1626,6 +1626,12 @@ export class EmployeeService {
       if (id === undefined) throw employeeNotLinked();
       const existing = await this.repo.findEmployeeById(tx, id, true);
       if (existing === undefined) throw employeeNotFound("Employee");
+      // Re-verify the §2.1 link UNDER the row lock — an unlink
+      // landing between `scope.resolve` and the lock must not let a
+      // former owner write (EvalPlanQual's locked read sees the
+      // latest committed userId; the check serializes against the
+      // unlink itself).
+      if (existing.userId !== actor.userId) throw employeeNotLinked();
       if (existing.purgedAt !== null) {
         throw employeeInvalidTransition("Employee", "update", "purged");
       }

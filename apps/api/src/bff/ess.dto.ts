@@ -56,7 +56,7 @@ export type EssUploadFields = z.infer<typeof essUploadFields>;
  *  caller's own LIVE non-sensitive set (no `view`/`status` knobs —
  *  §10's visibility views aren't an ESS surface). */
 export const essDocumentQuery = z.object({
-  cursor: z.string().optional(),
+  cursor: uuid.optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
   documentType: documentTypeField.optional(),
 });
@@ -64,7 +64,7 @@ export type EssDocumentQuery = z.infer<typeof essDocumentQuery>;
 
 /** `GET /bff/v1/directory` + `GET /bff/v1/team` — §5's cursor page. */
 export const pageQuery = z.object({
-  cursor: z.string().optional(),
+  cursor: uuid.optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 export type PageQuery = z.infer<typeof pageQuery>;

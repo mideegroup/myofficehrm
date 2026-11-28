@@ -143,6 +143,7 @@ export interface InsertEmergencyContactInput {
   altPhone?: string | null | undefined;
   email?: string | null | undefined;
   isPrimary?: boolean | undefined;
+  idempotencyKey?: string | null | undefined;
 }
 
 export async function insertEmergencyContact(
@@ -155,6 +156,27 @@ export async function insertEmergencyContact(
     .values({ tenantId, ...input })
     .returning();
   return rows[0]!;
+}
+
+/** The §13 §5 replay lookup — the ESS create's `Idempotency-Key`
+ *  scoped to the caller's own employee (the unique's scope): a retry
+ *  re-reads its first mint by key instead of inserting a sibling. */
+export async function findEmergencyContactByIdempotencyKey(
+  tx: BusinessTx,
+  employeeId: string,
+  idempotencyKey: string,
+): Promise<EmergencyContactRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(emergencyContacts)
+    .where(
+      and(
+        eq(emergencyContacts.employeeId, employeeId),
+        eq(emergencyContacts.idempotencyKey, idempotencyKey),
+      ),
+    )
+    .limit(1);
+  return rows[0];
 }
 
 export interface UpdateEmergencyContactPatch {
@@ -225,6 +247,7 @@ export interface InsertEmployeeDependantInput {
   dateOfBirth: string;
   coversFrom?: string | null | undefined;
   coversTo?: string | null | undefined;
+  idempotencyKey?: string | null | undefined;
 }
 
 export async function insertEmployeeDependant(
@@ -237,6 +260,25 @@ export async function insertEmployeeDependant(
     .values({ tenantId, ...input })
     .returning();
   return rows[0]!;
+}
+
+/** The §13 §5 replay lookup — same scoping as the contact twin. */
+export async function findEmployeeDependantByIdempotencyKey(
+  tx: BusinessTx,
+  employeeId: string,
+  idempotencyKey: string,
+): Promise<EmployeeDependantRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(employeeDependants)
+    .where(
+      and(
+        eq(employeeDependants.employeeId, employeeId),
+        eq(employeeDependants.idempotencyKey, idempotencyKey),
+      ),
+    )
+    .limit(1);
+  return rows[0];
 }
 
 export interface UpdateEmployeeDependantPatch {

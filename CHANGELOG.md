@@ -79,7 +79,23 @@ versioning follows SemVer once tagged releases begin.
   "self"` — the linked employee resolves INSIDE the gate tx (one
   authoritative scope snapshot for gate + row), so `uploadOwn`/
   `listOwn` collapse to thin delegates with no advisory
-  pre-resolve tx.
+  pre-resolve tx. Devin-Review pass (2026-11-28, PR #56 — 9
+  comments, 6 fixed/3 replied): migration `0060` adds
+  `idempotency_key` to `emergency_contacts` + `employee_dependants`
+  (partial unique; retry replays the first mint — no duplicate
+  rows); `documentContent` rides `issueDownloadOwn` (ownership
+  gated under the doc lock BEFORE grant checks — platform
+  `documents:download` no longer mints coworker links on the self
+  route); the idempotent replay re-applies the sensitive read gate
+  at replay time (a doc flipped sensitive mid-flight is withheld);
+  `assertSelfWritable`/`updateSelfProfile`/`upload`'s self branch
+  re-check `employee.userId === actor.userId` under the FOR UPDATE
+  lock (unlink race closed); `listDirectoryEntries` selects a slim
+  column subset (grouped columns never fetched); cursors validate
+  as UUIDs at the DTO. Replied no-change: bootContext seam posture
+  (matches every gated suite), bank-mask `via` resolution
+  (authorized, not a leak), upload rate-limit (platform-level
+  concern, recorded).
 
 - **P2-T10 — Sensitive records: compensation + bank accounts + tax
   identifiers** (2026-11-28, `feature/p2-sensitive-records`, awaiting

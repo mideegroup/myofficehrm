@@ -166,8 +166,27 @@ export interface DirectoryListOptions {
   ids?: readonly string[] | undefined;
 }
 
+/** The §8.3 directory-subset column set — `listDirectoryEntries`
+ *  projects EXACTLY these and nothing more: a grouped column the DTO
+ *  can't ship is never fetched (fetch-nothing-you-can't-serve, not
+ *  fetch-and-withhold). */
+export type DirectoryEntryEmployee = Pick<
+  EmployeeRow,
+  | "id"
+  | "employeeNumber"
+  | "firstName"
+  | "preferredName"
+  | "lastName"
+  | "workEmail"
+  | "status"
+  | "departmentId"
+  | "positionId"
+  | "locationId"
+  | "managerId"
+>;
+
 export interface DirectoryEntryRow {
-  employee: EmployeeRow;
+  employee: DirectoryEntryEmployee;
   /** The ACTIVE employment's title (the employee row's mirrors carry
    *  the org refs but not this field). */
   jobTitle: string | null;
@@ -182,7 +201,19 @@ export async function listDirectoryEntries(
 ): Promise<DirectoryEntryRow[]> {
   return tx
     .select({
-      employee: employees,
+      employee: {
+        id: employees.id,
+        employeeNumber: employees.employeeNumber,
+        firstName: employees.firstName,
+        preferredName: employees.preferredName,
+        lastName: employees.lastName,
+        workEmail: employees.workEmail,
+        status: employees.status,
+        departmentId: employees.departmentId,
+        positionId: employees.positionId,
+        locationId: employees.locationId,
+        managerId: employees.managerId,
+      },
       jobTitle: employments.jobTitle,
       departmentName: departments.name,
       positionTitle: positions.title,

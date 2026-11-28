@@ -351,6 +351,13 @@ export class DocumentService {
           true,
         );
         if (employee === undefined) throw documentNotFound("Employee");
+        // Re-verify the §2.1 link UNDER the row lock — an unlink
+        // landing between `scope.resolve` and the lock must not let a
+        // former owner upload (the locked read sees the latest
+        // committed userId; the check serializes against the unlink).
+        if (self && employee.userId !== actor.userId) {
+          throw employeeNotLinked();
+        }
         if (!self && !scopeCovers(scope, targetId, "documents:write")) {
           throw documentNotFound("Employee");
         }
@@ -432,6 +439,14 @@ export class DocumentService {
         ) {
           throw documentIdempotencyConflict();
         }
+        // §8.3 — a self replay must honor the read gate at REPLAY
+        // time: an own doc since flipped `sensitive` is withheld from
+        // the self column (`read:non-sensitive`), same posture as
+        // `get`'s group-miss — the mint already succeeded, the
+        // metadata is what stays withheld.
+        if (employeeId === "self" && replayed.document.sensitive) {
+          throw permissionDenied(["documents:read"]);
+        }
         const scanned = await this.driveScan(replayed.file, actor, meta);
         return {
           item: documentDto({ document: replayed.document, file: scanned }),
@@ -495,6 +510,23 @@ export class DocumentService {
     meta: DocumentRequestMeta,
   ) {
     return this.list("self", q, actor, meta);
+  }
+
+  /**
+   * `GET /bff/v1/documents/{id}/content` — the ESS issuance mode:
+   *  the row must be the caller's OWN document (`13` §1) — covering
+   *  `documents:download` grants never mint on this surface — and
+   *  `download:non-sensitive` still applies (own sensitive → 403).
+   *  The ownership check runs at the pre-check AND under the mint
+   *  lock, so a mid-flight re-assignment can't mint against stale
+   *  state either.
+   */
+  async issueDownloadOwn(
+    id: string,
+    actor: AuthPrincipal,
+    meta: DocumentRequestMeta,
+  ) {
+    return this.issueDownload(id, actor, meta, { self: true });
   }
 
   /**
@@ -842,6 +874,7 @@ export class DocumentService {
     id: string,
     actor: AuthPrincipal,
     meta: DocumentRequestMeta,
+    opts: { self?: boolean } = {},
   ) {
     const tenantId = this.tenantId();
     const joined = await this.repo.withTx((tx) =>
@@ -864,6 +897,16 @@ export class DocumentService {
     // Group-miss on a readable row → 403.
     await this.repo.withTx(async (tx) => {
       const scope = await this.scope.resolve(tx, actor);
+      // §10's ESS issuance mode — own documents ONLY (`13` §1): a
+      // covering `documents:download` grant never mints on the
+      // self surface. Don't-disclose: a foreign id 404s before the
+      // group gates evaluate.
+      if (
+        opts.self === true &&
+        joined.document.employeeId !== scope.ownEmployeeId
+      ) {
+        throw documentNotFound("EmployeeDocument");
+      }
       this.assertRowReadable(scope, joined.document.employeeId);
       if (
         !scopeGroupDownload(scope, joined.document.employeeId, {
@@ -906,6 +949,9 @@ export class DocumentService {
       // visibility itself). The mint's grant must reflect the doc's
       // state at mint, not at the earlier read.
       const scope = await this.scope.resolve(tx, actor);
+      if (opts.self === true && doc.employeeId !== scope.ownEmployeeId) {
+        throw documentNotFound("EmployeeDocument");
+      }
       this.assertRowReadable(scope, doc.employeeId);
       if (
         !scopeGroupDownload(scope, doc.employeeId, {

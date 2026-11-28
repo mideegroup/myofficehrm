@@ -185,7 +185,7 @@ export class EssController {
   ) {
     return this.envelope(
       request,
-      await this.documents.issueDownload(
+      await this.documents.issueDownloadOwn(
         parseBody(uuidParam, id),
         principal,
         requestMeta(request),

@@ -340,6 +340,13 @@ export class RowsetService {
       true,
     );
     if (employee === undefined) throw employeeNotFound("Employee");
+    // Re-verify the §2.1 link UNDER the row lock — an unlink landing
+    // between `scope.resolve` and the lock leaves `ownEmployeeId`
+    // pointing at a row the caller no longer owns. The FOR UPDATE
+    // read sees the latest committed userId (EvalPlanQual), so this
+    // check is serialized against the unlink itself; a former owner
+    // denies, never writes.
+    if (employee.userId !== actor.userId) throw employeeNotLinked();
     if (employee.purgedAt !== null) {
       throw employeeInvalidTransition("Employee", "update", "purged");
     }
@@ -582,15 +589,32 @@ export class RowsetService {
     body: ContactBody,
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
+    idempotencyKey?: string,
   ): Promise<EmergencyContactRow> {
     let row;
     try {
       row = await this.repo.insertEmergencyContact(tx, {
         employeeId,
         ...body,
+        idempotencyKey: idempotencyKey ?? null,
       });
     } catch (error) {
-      if (isUniqueViolation(error)) throw contactPrimaryConflict();
+      if (isUniqueViolation(error)) {
+        // §13 §5 replay — the (tenant, employee, key) unique means a
+        // collision can only be the caller's own prior mint; answer
+        // that row instead of the primary-conflict 409 a second
+        // is_primary insert would otherwise throw, and write no
+        // second audit entry — the first mint's is the one true event.
+        if (idempotencyKey !== undefined) {
+          const replayed = await this.repo.findEmergencyContactByIdempotencyKey(
+            tx,
+            employeeId,
+            idempotencyKey,
+          );
+          if (replayed !== undefined) return replayed;
+        }
+        throw contactPrimaryConflict();
+      }
       throw error;
     }
     await this.audit.append(
@@ -749,12 +773,20 @@ export class RowsetService {
     body: ContactBody,
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
+    idempotencyKey?: string,
   ) {
     return this.repo.withTx(async (tx) => {
       const employeeId = await this.assertSelfWritable(tx, actor);
       return {
         item: toContactDto(
-          await this.insertContactRow(tx, employeeId, body, actor, meta),
+          await this.insertContactRow(
+            tx,
+            employeeId,
+            body,
+            actor,
+            meta,
+            idempotencyKey,
+          ),
         ),
       };
     });
@@ -826,11 +858,28 @@ export class RowsetService {
     body: DependantBody,
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
+    idempotencyKey?: string,
   ): Promise<EmployeeDependantRow> {
-    const row = await this.repo.insertEmployeeDependant(tx, {
-      employeeId,
-      ...body,
-    });
+    let row;
+    try {
+      row = await this.repo.insertEmployeeDependant(tx, {
+        employeeId,
+        ...body,
+        idempotencyKey: idempotencyKey ?? null,
+      });
+    } catch (error) {
+      // §13 §5 replay — same shape as the contact twin: the unique
+      // can only collide with the caller's own prior mint.
+      if (isUniqueViolation(error) && idempotencyKey !== undefined) {
+        const replayed = await this.repo.findEmployeeDependantByIdempotencyKey(
+          tx,
+          employeeId,
+          idempotencyKey,
+        );
+        if (replayed !== undefined) return replayed;
+      }
+      throw error;
+    }
     await this.audit.append(
       tx,
       this.tenantId(),
@@ -993,12 +1042,20 @@ export class RowsetService {
     body: DependantBody,
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
+    idempotencyKey?: string,
   ) {
     return this.repo.withTx(async (tx) => {
       const employeeId = await this.assertSelfWritable(tx, actor);
       return {
         item: toDependantDto(
-          await this.insertDependantRow(tx, employeeId, body, actor, meta),
+          await this.insertDependantRow(
+            tx,
+            employeeId,
+            body,
+            actor,
+            meta,
+            idempotencyKey,
+          ),
         ),
       };
     });

@@ -1351,6 +1351,9 @@ export const emergencyContacts = business.table(
     altPhone: text("alt_phone"),
     email: text("email"),
     isPrimary: boolean("is_primary").notNull().default(false),
+    /** §13 §5's dedupe column — the ESS create's `Idempotency-Key`;
+     *  partial unique per (tenant, employee) (0060). */
+    idempotencyKey: text("idempotency_key"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1367,6 +1370,9 @@ export const emergencyContacts = business.table(
     uniqueIndex("emergency_contacts_one_primary_key")
       .on(t.tenantId, t.employeeId)
       .where(sql`${t.isPrimary}`),
+    uniqueIndex("emergency_contacts_tenant_employee_idempotency_key")
+      .on(t.tenantId, t.employeeId, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} is not null`),
     foreignKey({
       columns: [t.tenantId, t.employeeId],
       foreignColumns: [employees.tenantId, employees.id],
@@ -1389,6 +1395,9 @@ export const employeeDependants = business.table(
     dateOfBirth: date("date_of_birth").notNull(),
     coversFrom: date("covers_from"),
     coversTo: date("covers_to"),
+    /** §13 §5's dedupe column — the ESS create's `Idempotency-Key`;
+     *  partial unique per (tenant, employee) (0060). */
+    idempotencyKey: text("idempotency_key"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1402,6 +1411,9 @@ export const employeeDependants = business.table(
       t.tenantId,
       t.employeeId,
     ),
+    uniqueIndex("employee_dependants_tenant_employee_idempotency_key")
+      .on(t.tenantId, t.employeeId, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} is not null`),
     check(
       "employee_dependants_covers_window",
       sql`${t.coversTo} is null or ${t.coversFrom} is null or ${t.coversTo} >= ${t.coversFrom}`,

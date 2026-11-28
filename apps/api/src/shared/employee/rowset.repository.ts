@@ -9,7 +9,9 @@ import {
   deleteEmployeeSkill,
   findDelegationById,
   findEmergencyContactById,
+  findEmergencyContactByIdempotencyKey,
   findEmployeeDependantById,
+  findEmployeeDependantByIdempotencyKey,
   findEmployeeNoteById,
   findEmployeeQualificationById,
   findEmployeeSkillById,
@@ -112,6 +114,13 @@ export class EmployeeRowsetRepository {
   findEmergencyContactById(tx: BusinessTx, id: string, forUpdate = false) {
     return findEmergencyContactById(tx, id, forUpdate);
   }
+  findEmergencyContactByIdempotencyKey(
+    tx: BusinessTx,
+    employeeId: string,
+    idempotencyKey: string,
+  ) {
+    return findEmergencyContactByIdempotencyKey(tx, employeeId, idempotencyKey);
+  }
   insertEmergencyContact(tx: BusinessTx, input: InsertEmergencyContactInput) {
     return insertEmergencyContact(tx, this.tenantId(), input);
   }
@@ -133,6 +142,17 @@ export class EmployeeRowsetRepository {
   }
   findEmployeeDependantById(tx: BusinessTx, id: string, forUpdate = false) {
     return findEmployeeDependantById(tx, id, forUpdate);
+  }
+  findEmployeeDependantByIdempotencyKey(
+    tx: BusinessTx,
+    employeeId: string,
+    idempotencyKey: string,
+  ) {
+    return findEmployeeDependantByIdempotencyKey(
+      tx,
+      employeeId,
+      idempotencyKey,
+    );
   }
   insertEmployeeDependant(tx: BusinessTx, input: InsertEmployeeDependantInput) {
     return insertEmployeeDependant(tx, this.tenantId(), input);

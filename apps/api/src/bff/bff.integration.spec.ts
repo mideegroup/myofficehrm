@@ -622,10 +622,30 @@ describe("P2-T11 ESS surface", () => {
             phone: "+94-77-1111",
             isPrimary: true,
           },
+          "key-c1",
           req(),
         ),
       );
       expect(created.data.item.employeeId).toBe(mine.id);
+      // §13 §5 retry — the same Idempotency-Key replays the FIRST
+      // mint, never a sibling row (and never a primary 409).
+      const cReplay = await run(tenantA, () =>
+        essMe.createContact(
+          self,
+          {
+            name: "Eve Contact",
+            relationship: "sibling",
+            phone: "+94-77-1111",
+            isPrimary: true,
+          },
+          "key-c1",
+          req(),
+        ),
+      );
+      expect(cReplay.data.item.id).toBe(created.data.item.id);
+      expect(
+        (await run(tenantA, () => essMe.listContacts(self, req()))).data.items,
+      ).toHaveLength(1);
       const updated = await run(tenantA, () =>
         essMe.updateContact(
           self,
@@ -644,9 +664,23 @@ describe("P2-T11 ESS surface", () => {
             relationship: "child",
             dateOfBirth: "2020-03-03",
           },
+          "key-d1",
           req(),
         ),
       );
+      const depReplay = await run(tenantA, () =>
+        essMe.createDependant(
+          self,
+          {
+            name: "Kid Dep",
+            relationship: "child",
+            dateOfBirth: "2020-03-03",
+          },
+          "key-d1",
+          req(),
+        ),
+      );
+      expect(depReplay.data.item.id).toBe(dep.data.item.id);
       const listed = await run(tenantA, () =>
         essMe.listDependants(self, req()),
       );
@@ -688,6 +722,7 @@ describe("P2-T11 ESS surface", () => {
           essMe.createContact(
             unlinked,
             { name: "X", relationship: "parent", phone: "+94-1" },
+            undefined,
             req(),
           ),
         ),
@@ -863,6 +898,17 @@ describe("P2-T11 ESS surface", () => {
       );
       await expectHttpError(
         run(tenantA, () => ess.documentContent(self, otherDoc.item.id, req())),
+        404,
+        DOCUMENT_ERROR_CODES.NOT_FOUND,
+      );
+      // The ESS surface is own-document ONLY — a principal whose
+      // platform grants WOULD mint on the admin route 404s here too
+      // (the §13 §1 issuance mode gates ownership before file state).
+      const holder = actor(tenantA);
+      await expectHttpError(
+        run(tenantA, () =>
+          ess.documentContent(holder, otherDoc.item.id, req()),
+        ),
         404,
         DOCUMENT_ERROR_CODES.NOT_FOUND,
       );
