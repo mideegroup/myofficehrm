@@ -261,6 +261,9 @@ export interface InsertEmployeeDocumentInput {
   expiryDate?: string | null | undefined;
   sensitive?: boolean | undefined;
   createdBy?: string | null | undefined;
+  /** `13` §5's Idempotency-Key — NULL when the request carried none;
+   *  the partial unique index dedupes key-bearing creates. */
+  idempotencyKey?: string | null | undefined;
 }
 
 export async function insertEmployeeDocument(
@@ -279,9 +282,33 @@ export async function insertEmployeeDocument(
       expiryDate: input.expiryDate ?? null,
       sensitive: input.sensitive ?? false,
       createdBy: input.createdBy ?? null,
+      idempotencyKey: input.idempotencyKey ?? null,
     })
     .returning();
   return rows[0]!;
+}
+
+/** The idempotency replay lookup (P2-T11, `13` §5) — a double-
+ *  submitted upload re-reads its first mint by key instead of
+ *  creating a sibling. LIVE rows only: a key a tombstoned mint still
+ *  claims (the unique doesn't release it) must never answer the
+ *  replay — the service surfaces the consumed-key conflict instead. */
+export async function findEmployeeDocumentByIdempotencyKey(
+  tx: BusinessTx,
+  idempotencyKey: string,
+): Promise<EmployeeDocumentRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(employeeDocuments)
+    .where(
+      and(
+        eq(employeeDocuments.idempotencyKey, idempotencyKey),
+        isNull(employeeDocuments.deletedAt),
+        isNull(employeeDocuments.purgedAt),
+      ),
+    )
+    .limit(1);
+  return rows[0];
 }
 
 export interface UpdateEmployeeDocumentPatch {

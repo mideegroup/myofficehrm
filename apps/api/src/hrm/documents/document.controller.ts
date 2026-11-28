@@ -5,6 +5,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Inject,
   Param,
   Patch,
@@ -112,6 +113,7 @@ export class DocumentController {
     @Param("id") id: string,
     @Body() body: unknown,
     @UploadedFile() file: StoredUpload | undefined,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
     @Req() request: Request & RequestWithId,
   ) {
     if (file === undefined) {
@@ -133,6 +135,8 @@ export class DocumentController {
         .catch(() => {});
       throw error;
     }
+    // §13 §5 — `Idempotency-Key` is honored on every document create;
+    // a replayed key answers the first mint, never a second upload.
     return this.envelope(
       request,
       await this.service.upload(
@@ -141,6 +145,7 @@ export class DocumentController {
         file,
         principal,
         meta(request),
+        idempotencyKey === undefined ? {} : { idempotencyKey },
       ),
     );
   }

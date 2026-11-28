@@ -169,6 +169,19 @@ export const employeePatchBody = z.object({
 });
 export type EmployeePatchBody = z.infer<typeof employeePatchBody>;
 
+/** §10's Phase-2 self-PATCH (P2-T11) — the ESS `me/profile` write
+ *  vocabulary is these two non-grouped fields. `passthrough` keeps
+ *  extra keys in the output so the BFF can name them in the per-field
+ *  deny (grouped self-writes are Phase-3's approval-gated PATCH — a
+ *  stripped-by-zod silent drop would be the defect this refuses). */
+export const selfProfilePatchBody = z
+  .object({
+    preferredName: optionalName,
+    phone: phoneField,
+  })
+  .passthrough();
+export type SelfProfilePatchBody = z.infer<typeof selfProfilePatchBody>;
+
 // ── Lifecycle events (POST /employees/:id/lifecycle-events — the §3.2
 //    write path; `hire` is POST /employees — it creates the row) ──────
 

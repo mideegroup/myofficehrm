@@ -27,6 +27,7 @@ import type { Env } from "../../shared/config/env.schema.js";
 import { AV_SCANNER } from "../../shared/documents/av-scanner.js";
 import {
   DocumentRepository,
+  documentTypeDef,
   type DocumentWithFile,
   type EmployeeDocumentRow,
   type FileObjectRow,
@@ -48,7 +49,10 @@ import {
   type VisibilityDescriptor,
   type VisibilityEnv,
 } from "../../shared/lifecycle/visibility-ops.js";
-import { SEED_SYSADMIN_ROLE_KEY } from "../../shared/org/org.repository.js";
+import {
+  isUniqueViolation,
+  SEED_SYSADMIN_ROLE_KEY,
+} from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type {
   DocumentPatchBody,
@@ -56,6 +60,7 @@ import type {
   UploadFields,
 } from "./document.dto.js";
 import {
+  documentIdempotencyConflict,
   documentInactiveReference,
   documentInvalidTransition,
   documentMimeMismatch,
@@ -66,8 +71,10 @@ import {
   documentScanning,
   documentTooLarge,
   documentTypeNotAllowed,
+  documentTypeNotSubmittable,
   fileTokenInvalid,
 } from "./document.errors.js";
+import { employeeNotLinked } from "../employee/employee.errors.js";
 
 /**
  * The documents surface (P2-T7 — spec `03` §5/§8/§9/§10 + employee-
@@ -269,11 +276,12 @@ export class DocumentService {
    *   5. The AV scan drives post-commit → verdict write + audit.
    */
   async upload(
-    employeeId: string,
+    employeeId: string | "self",
     fields: UploadFields,
     file: StoredUpload,
     actor: AuthPrincipal,
     meta: DocumentRequestMeta,
+    opts: { idempotencyKey?: string } = {},
   ) {
     const ref: StorageRef = { bucket: file.bucket, key: file.storageKey };
     const drop = async (): Promise<void> => {
@@ -319,18 +327,31 @@ export class DocumentService {
 
     const tenantId = this.tenantId();
     let joined: DocumentWithFile;
+    // The resolved target escapes the tx for the replay catch — under
+    // `"self"` it isn't the parameter.
+    let targetEmployeeId: string | undefined;
     try {
       joined = await this.repo.withTx(async (tx) => {
+        // P2-T8 — `documents:write` must cover THIS row: a bounded
+        // grant (scope_*) writes only inside its bound. §10's self
+        // axis (the `"self"` target): the row IS the actor's linked
+        // employee, derived HERE in the write tx so the link check
+        // and the write are one snapshot — the §8.3 self cell's
+        // `write:submittable` (the submittable-type check already ran
+        // in {@link uploadOwn}), `sensitive` forced off below so the
+        // self column never writes a row it can't read back.
+        const scope = await this.scope.resolve(tx, actor);
+        const self = employeeId === "self";
+        const targetId = self ? scope.ownEmployeeId : employeeId;
+        if (targetId === undefined) throw employeeNotLinked();
+        targetEmployeeId = targetId;
         const employee = await this.employeeRepo.findEmployeeById(
           tx,
-          employeeId,
+          targetId,
           true,
         );
         if (employee === undefined) throw documentNotFound("Employee");
-        // P2-T8 — `documents:write` must cover THIS row: a bounded
-        // grant (scope_*) writes only inside its bound.
-        const scope = await this.scope.resolve(tx, actor);
-        if (!scopeCovers(scope, employeeId, "documents:write")) {
+        if (!self && !scopeCovers(scope, targetId, "documents:write")) {
           throw documentNotFound("Employee");
         }
         if (employee.deletedAt !== null || employee.purgedAt !== null) {
@@ -347,13 +368,14 @@ export class DocumentService {
           uploadedBy: actor.userId,
         });
         const doc = await this.repo.insertEmployeeDocument(tx, {
-          employeeId,
+          employeeId: targetId,
           fileObjectId: fileRow.id,
           documentType: fields.documentType,
           issuingCountry: fields.issuingCountry ?? null,
           expiryDate: fields.expiryDate ?? null,
-          sensitive: fields.sensitive ?? false,
+          sensitive: self ? false : (fields.sensitive ?? false),
           createdBy: actor.userId,
+          idempotencyKey: opts.idempotencyKey ?? null,
         });
         await this.audit.append(
           tx,
@@ -366,7 +388,7 @@ export class DocumentService {
             meta,
             {
               newValues: {
-                employeeId,
+                employeeId: targetId,
                 fileObjectId: fileRow.id,
                 documentType: doc.documentType,
                 sensitive: doc.sensitive,
@@ -380,11 +402,99 @@ export class DocumentService {
       });
     } catch (error) {
       await drop();
+      // §13 §5's idempotency replay — the double-submit's insert hit
+      // the partial unique; answer the FIRST mint's document (its own
+      // FileObject — this attempt's bytes were just dropped) instead
+      // of a 409: the request already succeeded, the retry is the same
+      // upload. The replay writes no audit row — the original
+      // `document.uploaded` entry is the one true event.
+      if (opts.idempotencyKey !== undefined && isUniqueViolation(error)) {
+        const replayed = await this.repo.withTx(async (tx) => {
+          const doc = await this.repo.findEmployeeDocumentByIdempotencyKey(
+            tx,
+            opts.idempotencyKey!,
+          );
+          if (doc === undefined) return undefined;
+          const f = await this.repo.findFileObjectById(tx, doc.fileObjectId);
+          return f === undefined
+            ? undefined
+            : ({ document: doc, file: f } satisfies DocumentWithFile);
+        });
+        // The unique just proved the key is CLAIMED — by a live row
+        // for a different employee (keys are client-supplied; a buggy
+        // or shared generator collides across employees), or only by
+        // a tombstone the live-filter excluded. Either way the replay
+        // can never answer THIS upload: 409 the consumed key — never
+        // return another employee's document, never a dead row.
+        if (
+          replayed === undefined ||
+          replayed.document.employeeId !== targetEmployeeId
+        ) {
+          throw documentIdempotencyConflict();
+        }
+        const scanned = await this.driveScan(replayed.file, actor, meta);
+        return {
+          item: documentDto({ document: replayed.document, file: scanned }),
+        };
+      }
       throw error;
     }
 
     const scanned = await this.driveScan(joined.file, actor, meta);
     return { item: documentDto({ document: joined.document, file: scanned }) };
+  }
+
+  // ── §10's ESS surface (P2-T11 — `/bff/v1/documents` delegates) ───
+
+  /**
+   * `POST /bff/v1/documents` — §5.2's self half: the row is the
+   *  actor's own linked employee, the type must be
+   *  `employeeSubmittable` (HR-issued `contract`/`policy` are never
+   *  self-created — a hard 422, the recorded ESS gate), `sensitive`
+   *  stays off (a self upload must always read back under
+   *  `read:non-sensitive`). The pipeline half — §5.1 gates, generated
+   *  key, FileObject + doc + audit in one tx, post-commit AV drive —
+   *  is {@link upload}'s unchanged.
+   */
+  async uploadOwn(
+    fields: Omit<UploadFields, "sensitive">,
+    file: StoredUpload,
+    actor: AuthPrincipal,
+    meta: DocumentRequestMeta,
+    idempotencyKey?: string,
+  ) {
+    const ref: StorageRef = { bucket: file.bucket, key: file.storageKey };
+    if (!documentTypeDef(fields.documentType).employeeSubmittable) {
+      // The engine stored the bytes before the service gates — same
+      // drop-on-reject ownership as {@link upload}.
+      await this.storage.delete(ref).catch(() => {});
+      throw documentTypeNotSubmittable(fields.documentType);
+    }
+    // The `"self"` target resolves the linked employee INSIDE the
+    // write tx — one authoritative scope snapshot for the gate + the
+    // row, no advisory pre-resolve.
+    return this.upload(
+      "self",
+      { ...fields, sensitive: false },
+      file,
+      actor,
+      meta,
+      idempotencyKey === undefined ? {} : { idempotencyKey },
+    );
+  }
+
+  /**
+   * `GET /bff/v1/documents` — the §8.3 self column: the caller's own
+   *  non-sensitive documents, the sensitivity filter applied IN the
+   *  query by {@link list}'s self branch (never a post-filter — a
+   *  withheld row must not eat the page budget).
+   */
+  async listOwn(
+    q: Pick<ListQuery, "cursor" | "limit" | "documentType">,
+    actor: AuthPrincipal,
+    meta: DocumentRequestMeta,
+  ) {
+    return this.list("self", q, actor, meta);
   }
 
   /**
@@ -558,7 +668,7 @@ export class DocumentService {
   }
 
   async list(
-    employeeId: string,
+    employeeId: string | "self",
     q: ListQuery,
     actor: AuthPrincipal,
     meta: DocumentRequestMeta,
@@ -566,12 +676,18 @@ export class DocumentService {
     this.viewGate(q, actor);
     const tenantId = this.tenantId();
     const rows = await this.repo.withTx(async (tx) => {
-      const employee = await this.employeeRepo.findEmployeeById(tx, employeeId);
-      if (employee === undefined) throw documentNotFound("Employee");
       const scope = await this.scope.resolve(tx, actor);
-      this.assertRowReadable(scope, employeeId);
-      const via = this.assertDocumentsRead(scope, employeeId);
-      const result = await this.repo.listEmployeeDocuments(tx, employeeId, {
+      // `"self"` — §10's own-documents list: the caller's linked
+      // employee resolved in THIS tx (one authoritative snapshot;
+      // `assertDocumentsRead` below still lands the self branch, so
+      // `excludeSensitive` applies in the query).
+      const targetId = employeeId === "self" ? scope.ownEmployeeId : employeeId;
+      if (targetId === undefined) throw employeeNotLinked();
+      const employee = await this.employeeRepo.findEmployeeById(tx, targetId);
+      if (employee === undefined) throw documentNotFound("Employee");
+      this.assertRowReadable(scope, targetId);
+      const via = this.assertDocumentsRead(scope, targetId);
+      const result = await this.repo.listEmployeeDocuments(tx, targetId, {
         limit: (q.limit ?? 100) + 1,
         ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
         ...(q.view === undefined ? {} : { view: q.view }),

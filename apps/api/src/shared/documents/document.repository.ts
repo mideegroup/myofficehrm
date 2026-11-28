@@ -7,6 +7,7 @@ import {
   deleteFileObject,
   findEmployeeDocumentByFile,
   findEmployeeDocumentById,
+  findEmployeeDocumentByIdempotencyKey,
   findEmployeeDocumentWithFile,
   findFileObjectById,
   insertEmployeeDocument,
@@ -107,6 +108,10 @@ export class DocumentRepository {
   /** FileObject → its owning doc (the signed-fetch back-resolution). */
   findEmployeeDocumentByFile(tx: BusinessTx, fileObjectId: string) {
     return findEmployeeDocumentByFile(tx, fileObjectId);
+  }
+  /** `13` §5's idempotency replay — the first mint under this key. */
+  findEmployeeDocumentByIdempotencyKey(tx: BusinessTx, idempotencyKey: string) {
+    return findEmployeeDocumentByIdempotencyKey(tx, idempotencyKey);
   }
   listEmployeeDocuments(
     tx: BusinessTx,

@@ -33,7 +33,9 @@ import {
   fileObjects,
   importJobs,
   lifecycleEvents,
+  locations,
   outboxEvents,
+  positions,
   scheduledJobs,
   taxIdentifiers,
   terminations,
@@ -142,6 +144,65 @@ export async function listEmployees(
         opts.departmentId === undefined
           ? undefined
           : eq(employees.departmentId, opts.departmentId),
+        opts.ids === undefined ? undefined : inArray(employees.id, opts.ids),
+        opts.cursor === undefined ? undefined : gt(employees.id, opts.cursor),
+      ),
+    )
+    .orderBy(asc(employees.id))
+    .limit(opts.limit);
+}
+
+/** §8.3's org-surface `read` cell — the ESS directory/team entry set
+ *  (P2-T11): the tenant's LIVE coworkers (`separated` excluded — a
+ *  directory lists current people, and `listDirectReports` already
+ *  encodes that rule) joined to the display names a base-fields entry
+ *  carries. Grouped columns are structurally absent from the
+ *  projection — nothing downstream can leak them. */
+export interface DirectoryListOptions {
+  cursor?: string | undefined;
+  limit: number;
+  /** The resolved bound — the `team:read` subtree ids for `/team`;
+   *  absent = the tenant-wide directory set. */
+  ids?: readonly string[] | undefined;
+}
+
+export interface DirectoryEntryRow {
+  employee: EmployeeRow;
+  /** The ACTIVE employment's title (the employee row's mirrors carry
+   *  the org refs but not this field). */
+  jobTitle: string | null;
+  departmentName: string | null;
+  positionTitle: string | null;
+  locationName: string | null;
+}
+
+export async function listDirectoryEntries(
+  tx: BusinessTx,
+  opts: DirectoryListOptions,
+): Promise<DirectoryEntryRow[]> {
+  return tx
+    .select({
+      employee: employees,
+      jobTitle: employments.jobTitle,
+      departmentName: departments.name,
+      positionTitle: positions.title,
+      locationName: locations.name,
+    })
+    .from(employees)
+    .leftJoin(
+      employments,
+      and(
+        eq(employments.employeeId, employees.id),
+        eq(employments.status, "active"),
+      ),
+    )
+    .leftJoin(departments, eq(departments.id, employees.departmentId))
+    .leftJoin(positions, eq(positions.id, employees.positionId))
+    .leftJoin(locations, eq(locations.id, employees.locationId))
+    .where(
+      where(
+        isNull(employees.deletedAt),
+        ne(employees.status, "separated"),
         opts.ids === undefined ? undefined : inArray(employees.id, opts.ids),
         opts.cursor === undefined ? undefined : gt(employees.id, opts.cursor),
       ),

@@ -8,6 +8,79 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P2-T11 — ESS surface: the `13` §1 Phase-2 subset on real employee
+  data** (2026-11-28, `feature/p2-ess-surface`, awaiting review —
+  uncommitted) — `BffModule` fills its D13 shell: `EssController` +
+  `EssMeController` mount embedded inside the api under `/bff/v1/`
+  (**D13 discharged** — embedded confirmed, no separate deployable),
+  riding the cookie-session web auth surface (`13` §4; the OIDC token
+  flow is a later card and `AuthPrincipal`/`loadPrincipal` stay
+  transport-agnostic for it). **Surface:** `GET /capabilities`
+  advertises exactly the shipped subset — `me`/`profile`/`documents`/
+  `directory`/`team` true, leave/attendance/schedule/approvals/
+  payslips/notifications/`ask` present-but-false, plus the tenant's
+  entitlement `features` snapshot + upload/page `limits`
+  (authenticated — the payload is tenant-scoped; recorded decision);
+  `GET /me` resolves the §2.1 `userId` link chain (unlinked →
+  `employee: null`, never an error); `GET /me/profile` is the
+  own-record composite — employee DTO + addresses + contacts +
+  dependants + compensation + MASKED bank + tax identifiers, every
+  section re-gated through the §8.3 self column (notes structurally
+  absent — the self cell is `never`); `PATCH /me/profile` writes
+  §10's Phase-2 carve-out ONLY (`preferredName`/`phone` via
+  `EmployeeService.SELF_WRITE_FIELDS` — any other key answers a
+  per-field `VALIDATION_FAILED` 422, never a silent drop; grouped
+  self-writes ride Phase-3's approval-gated PATCH); own
+  `emergency-contacts`/`dependants` CRUD through `RowsetService`'s
+  new self axis (`assertSelfWritable` + `*Own` variants sharing the
+  holder impls — another employee's row id 404s); `GET /documents`
+  lists the caller's own non-sensitive docs (the `sensitive` filter
+  is IN THE QUERY — a withheld row never eats the page); `POST
+  /documents` gates `documentType.employeeSubmittable` → 422
+  `DOCUMENT_TYPE_NOT_SUBMITTABLE` + stored-bytes drop, forces
+  `sensitive: false`, and honors §5's `Idempotency-Key` — migration
+  `0059` adds `employee_documents.idempotency_key` (partial
+  `UNIQUE(tenant_id, idempotency_key)`), a raced resubmit replays the
+  FIRST mint's document instead of a 409 (the admin upload route
+  reads the same header); `GET /documents/{id}/content` mints the §9
+  signed descriptor — another employee's id 404s before any group
+  gate, an own SENSITIVE doc 403s on `download:non-sensitive`; `GET
+  /directory` is the tenant's LIVE employee set (separated excluded)
+  projected through §8.3's directory allowlist — the joined read
+  carries no grouped columns, so a leak is impossible by construction;
+  `GET /team` answers the `team:read` subtree via the existing
+  `ScopeResolver` mechanics — a holder with an empty subtree pages
+  empty, a non-holder 403s (recorded non-manager shape). **New
+  seams:** `packages/contracts/src/ess.ts` (`ESS_CONTRACT_VERSION = 1`
+  + the capabilities/me/directory wire shapes — versioned like `13`);
+  `shared/documents/upload-module.ts` `documentUploadModule()` — the
+  multer registration extracted so BFF and HRM mount the identical
+  engine + limits; `EmployeeService.selfProfile`/`updateSelfProfile`
+  (the PATCH's write tail extracted to `writeEmployeeFields` — admin
+  and self share diff → row + outbox + audit), `directory`/`team` on
+  the new `listDirectoryEntries` joined read; `employeeNotLinked`
+  404 + `documentTypeNotSubmittable` 422 error helpers; `EmployeeDto`
+  is now a `type` alias (the implicit index signature the
+  `Record<string, unknown>` wire needs). **Recorded decisions**
+  (backlog evidence): authenticated capabilities; grouped-PATCH deny
+  shape = 422 per-field; directory scope = tenant-wide live set;
+  non-manager `/team` = 403; `/bff/v1/` is the FIRST-PARTY `13`
+  namespace only (third-party consumers get their own surface when
+  that card lands — D-P2-2 note). `bff.integration.spec.ts` — 7
+  DB-gated cases covering the full acceptance list on the real seam
+  stack + the spec-local INSTREAM fake (authored; DB env absent
+  locally, runs in CI's integration lane). Review pass (2026-11-28):
+  the idempotent replay is now context-bound — the lookup filters
+  live rows and the service checks `employeeId` on the first mint,
+  so a key consumed by another employee's upload (or a tombstoned
+  mint) answers 409 `DOCUMENT_IDEMPOTENCY_CONFLICT` instead of
+  replaying the foreign document into the wrong session. Review
+  pass 2 (2026-11-28): `upload`/`list` take `employeeId: string |
+  "self"` — the linked employee resolves INSIDE the gate tx (one
+  authoritative scope snapshot for gate + row), so `uploadOwn`/
+  `listOwn` collapse to thin delegates with no advisory
+  pre-resolve tx.
+
 - **P2-T10 — Sensitive records: compensation + bank accounts + tax
   identifiers** (2026-11-28, `feature/p2-sensitive-records`, awaiting
   review — uncommitted) — the DEK layer's first consumers (adr/0007

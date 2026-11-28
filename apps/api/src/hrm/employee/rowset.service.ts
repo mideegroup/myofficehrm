@@ -58,6 +58,7 @@ import {
 import {
   employeeInvalidTransition,
   employeeNotFound,
+  employeeNotLinked,
 } from "./employee.errors.js";
 
 /**
@@ -73,8 +74,11 @@ import {
  *           resource is simply group-gated entirely, the `addresses`
  *           precedent). Self never reads notes (§8.3's matrix).
  *   write — `employee:write` covering the row (+ `notes:write` for
- *           notes). There is NO self write anywhere in Phase 2 —
- *           grouped self-edits are the Phase-3 approval-gated PATCH.
+ *           notes). §10 carves ONE self-write exception (P2-T11): a
+ *           linked employee's OWN contacts/dependants ride the `*Own`
+ *           methods' `assertSelfWritable` gate — every other entity
+ *           stays holder-only; grouped self-edits are the Phase-3
+ *           approval-gated PATCH.
  *
  *   Delegation is coverage, never a grant: creation is the delegator
  *   (self-service) or an `employee:write` admin; resolution is the
@@ -317,6 +321,31 @@ export class RowsetService {
     return scope;
   }
 
+  /** §10's self-write axis (P2-T11) — the actor's OWN linked employee
+   *  row, `employee:write` never consulted: the §8.3 self column is
+   *  the authorization for own contacts/dependants. Resolves to the
+   *  own employee id under the same lock + purged check as the
+   *  holder-side gate; entities outside the §10 carve-out (notes,
+   *  skills, qualifications, delegations, addresses) keep denying. */
+  private async assertSelfWritable(
+    tx: BusinessTx,
+    actor: AuthPrincipal,
+  ): Promise<string> {
+    const scope = await this.scope.resolve(tx, actor);
+    const employeeId = scope.ownEmployeeId;
+    if (employeeId === undefined) throw employeeNotLinked();
+    const employee = await this.employeeRepo.findEmployeeById(
+      tx,
+      employeeId,
+      true,
+    );
+    if (employee === undefined) throw employeeNotFound("Employee");
+    if (employee.purgedAt !== null) {
+      throw employeeInvalidTransition("Employee", "update", "purged");
+    }
+    return employeeId;
+  }
+
   /** A qualification attachment must name a real FileObject — a bogus
    *  id otherwise surfaces as a raw 23503 on the insert. `null` clears
    *  the attachment (unchecked); the file's pipeline state
@@ -547,38 +576,120 @@ export class RowsetService {
     });
   }
 
+  private async insertContactRow(
+    tx: BusinessTx,
+    employeeId: string,
+    body: ContactBody,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ): Promise<EmergencyContactRow> {
+    let row;
+    try {
+      row = await this.repo.insertEmergencyContact(tx, {
+        employeeId,
+        ...body,
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) throw contactPrimaryConflict();
+      throw error;
+    }
+    await this.audit.append(
+      tx,
+      this.tenantId(),
+      this.auditEntry(
+        "employee.contact.created",
+        "emergencyContact",
+        row.id,
+        actor,
+        meta,
+        { newValues: { employeeId, ...body } },
+      ),
+    );
+    return row;
+  }
+
+  private async updateContactRow(
+    tx: BusinessTx,
+    employeeId: string,
+    contactId: string,
+    patch: ContactPatchBody,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ): Promise<EmergencyContactRow> {
+    const existing = await this.repo.findEmergencyContactById(
+      tx,
+      contactId,
+      true,
+    );
+    if (existing === undefined || existing.employeeId !== employeeId) {
+      throw rowsetNotFound("EmergencyContact");
+    }
+    let row;
+    try {
+      row = await this.repo.updateEmergencyContact(tx, contactId, patch);
+    } catch (error) {
+      if (isUniqueViolation(error)) throw contactPrimaryConflict();
+      throw error;
+    }
+    if (row === undefined) throw rowsetNotFound("EmergencyContact");
+    await this.audit.append(
+      tx,
+      this.tenantId(),
+      this.auditEntry(
+        "employee.contact.updated",
+        "emergencyContact",
+        contactId,
+        actor,
+        meta,
+        { changedFields: Object.keys(patch) },
+      ),
+    );
+    return row;
+  }
+
+  private async deleteContactRow(
+    tx: BusinessTx,
+    employeeId: string,
+    contactId: string,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ): Promise<void> {
+    const existing = await this.repo.findEmergencyContactById(
+      tx,
+      contactId,
+      true,
+    );
+    if (existing === undefined || existing.employeeId !== employeeId) {
+      throw rowsetNotFound("EmergencyContact");
+    }
+    await this.repo.deleteEmergencyContact(tx, contactId);
+    await this.audit.append(
+      tx,
+      this.tenantId(),
+      this.auditEntry(
+        "employee.contact.deleted",
+        "emergencyContact",
+        contactId,
+        actor,
+        meta,
+        { previousValues: { employeeId } },
+      ),
+    );
+  }
+
   async createContact(
     employeeId: string,
     body: ContactBody,
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
   ) {
-    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       await this.assertRowWritable(tx, actor, employeeId);
-      let row;
-      try {
-        row = await this.repo.insertEmergencyContact(tx, {
-          employeeId,
-          ...body,
-        });
-      } catch (error) {
-        if (isUniqueViolation(error)) throw contactPrimaryConflict();
-        throw error;
-      }
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.contact.created",
-          "emergencyContact",
-          row.id,
-          actor,
-          meta,
-          { newValues: { employeeId, ...body } },
+      return {
+        item: toContactDto(
+          await this.insertContactRow(tx, employeeId, body, actor, meta),
         ),
-      );
-      return { item: toContactDto(row) };
+      };
     });
   }
 
@@ -589,38 +700,20 @@ export class RowsetService {
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
   ) {
-    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       await this.assertRowWritable(tx, actor, employeeId);
-      const existing = await this.repo.findEmergencyContactById(
-        tx,
-        contactId,
-        true,
-      );
-      if (existing === undefined || existing.employeeId !== employeeId) {
-        throw rowsetNotFound("EmergencyContact");
-      }
-      let row;
-      try {
-        row = await this.repo.updateEmergencyContact(tx, contactId, patch);
-      } catch (error) {
-        if (isUniqueViolation(error)) throw contactPrimaryConflict();
-        throw error;
-      }
-      if (row === undefined) throw rowsetNotFound("EmergencyContact");
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.contact.updated",
-          "emergencyContact",
-          contactId,
-          actor,
-          meta,
-          { changedFields: Object.keys(patch) },
+      return {
+        item: toContactDto(
+          await this.updateContactRow(
+            tx,
+            employeeId,
+            contactId,
+            patch,
+            actor,
+            meta,
+          ),
         ),
-      );
-      return { item: toContactDto(row) };
+      };
     });
   }
 
@@ -630,30 +723,74 @@ export class RowsetService {
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
   ) {
-    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       await this.assertRowWritable(tx, actor, employeeId);
-      const existing = await this.repo.findEmergencyContactById(
-        tx,
-        contactId,
-        true,
-      );
-      if (existing === undefined || existing.employeeId !== employeeId) {
-        throw rowsetNotFound("EmergencyContact");
-      }
-      await this.repo.deleteEmergencyContact(tx, contactId);
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.contact.deleted",
-          "emergencyContact",
-          contactId,
-          actor,
-          meta,
-          { previousValues: { employeeId } },
+      await this.deleteContactRow(tx, employeeId, contactId, actor, meta);
+      return { item: { deleted: true } };
+    });
+  }
+
+  // ── §10's self-write axis (P2-T11) — the ESS `me` contact/dependant
+  //    rows. `assertSelfWritable` IS the gate: the actor's own linked
+  //    employee, locked + live. The write itself is the shared impl —
+  //    holder and self write identically, the authorization differs.
+
+  async listOwnContacts(actor: AuthPrincipal) {
+    return this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      const employeeId = scope.ownEmployeeId;
+      if (employeeId === undefined) throw employeeNotLinked();
+      const rows = await this.repo.listEmergencyContacts(tx, employeeId);
+      return { items: rows.map(toContactDto) };
+    });
+  }
+
+  async createOwnContact(
+    body: ContactBody,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ) {
+    return this.repo.withTx(async (tx) => {
+      const employeeId = await this.assertSelfWritable(tx, actor);
+      return {
+        item: toContactDto(
+          await this.insertContactRow(tx, employeeId, body, actor, meta),
         ),
-      );
+      };
+    });
+  }
+
+  async updateOwnContact(
+    contactId: string,
+    patch: ContactPatchBody,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ) {
+    return this.repo.withTx(async (tx) => {
+      const employeeId = await this.assertSelfWritable(tx, actor);
+      return {
+        item: toContactDto(
+          await this.updateContactRow(
+            tx,
+            employeeId,
+            contactId,
+            patch,
+            actor,
+            meta,
+          ),
+        ),
+      };
+    });
+  }
+
+  async deleteOwnContact(
+    contactId: string,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ) {
+    return this.repo.withTx(async (tx) => {
+      const employeeId = await this.assertSelfWritable(tx, actor);
+      await this.deleteContactRow(tx, employeeId, contactId, actor, meta);
       return { item: { deleted: true } };
     });
   }
@@ -683,32 +820,123 @@ export class RowsetService {
     });
   }
 
+  private async insertDependantRow(
+    tx: BusinessTx,
+    employeeId: string,
+    body: DependantBody,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ): Promise<EmployeeDependantRow> {
+    const row = await this.repo.insertEmployeeDependant(tx, {
+      employeeId,
+      ...body,
+    });
+    await this.audit.append(
+      tx,
+      this.tenantId(),
+      this.auditEntry(
+        "employee.dependant.created",
+        "employeeDependant",
+        row.id,
+        actor,
+        meta,
+        { newValues: { employeeId, ...body } },
+      ),
+    );
+    return row;
+  }
+
+  private async updateDependantRow(
+    tx: BusinessTx,
+    employeeId: string,
+    dependantId: string,
+    patch: DependantPatchBody,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ): Promise<EmployeeDependantRow> {
+    const existing = await this.repo.findEmployeeDependantById(
+      tx,
+      dependantId,
+      true,
+    );
+    if (existing === undefined || existing.employeeId !== employeeId) {
+      throw rowsetNotFound("EmployeeDependant");
+    }
+    // §6 validity window — the patch's partial fields merge against
+    // the stored row (`undefined` = keep, explicit `null` = clear);
+    // the CHECK backs this up but the 422 is the honest envelope.
+    const coversFrom =
+      patch.coversFrom !== undefined ? patch.coversFrom : existing.coversFrom;
+    const coversTo =
+      patch.coversTo !== undefined ? patch.coversTo : existing.coversTo;
+    if (coversFrom !== null && coversTo !== null && coversTo < coversFrom) {
+      throw validationFailed([
+        {
+          path: "coversTo",
+          message: "coversTo must be on or after coversFrom",
+        },
+      ]);
+    }
+    const row = await this.repo.updateEmployeeDependant(tx, dependantId, patch);
+    if (row === undefined) throw rowsetNotFound("EmployeeDependant");
+    await this.audit.append(
+      tx,
+      this.tenantId(),
+      this.auditEntry(
+        "employee.dependant.updated",
+        "employeeDependant",
+        dependantId,
+        actor,
+        meta,
+        { changedFields: Object.keys(patch) },
+      ),
+    );
+    return row;
+  }
+
+  private async deleteDependantRow(
+    tx: BusinessTx,
+    employeeId: string,
+    dependantId: string,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ): Promise<void> {
+    const existing = await this.repo.findEmployeeDependantById(
+      tx,
+      dependantId,
+      true,
+    );
+    if (existing === undefined || existing.employeeId !== employeeId) {
+      throw rowsetNotFound("EmployeeDependant");
+    }
+    await this.repo.deleteEmployeeDependant(tx, dependantId);
+    await this.audit.append(
+      tx,
+      this.tenantId(),
+      this.auditEntry(
+        "employee.dependant.deleted",
+        "employeeDependant",
+        dependantId,
+        actor,
+        meta,
+        { previousValues: { employeeId } },
+      ),
+    );
+  }
+
   async createDependant(
     employeeId: string,
     body: DependantBody,
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
   ) {
-    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       await this.assertRowWritable(tx, actor, employeeId);
-      const row = await this.repo.insertEmployeeDependant(tx, {
-        employeeId,
-        ...body,
-      });
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.dependant.created",
-          "employeeDependant",
-          row.id,
-          actor,
-          meta,
-          { newValues: { employeeId, ...body } },
+      return {
+        item: toDependantDto(
+          await this.insertDependantRow(tx, employeeId, body, actor, meta),
         ),
-      );
-      return { item: toDependantDto(row) };
+      };
     });
   }
 
@@ -719,51 +947,20 @@ export class RowsetService {
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
   ) {
-    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       await this.assertRowWritable(tx, actor, employeeId);
-      const existing = await this.repo.findEmployeeDependantById(
-        tx,
-        dependantId,
-        true,
-      );
-      if (existing === undefined || existing.employeeId !== employeeId) {
-        throw rowsetNotFound("EmployeeDependant");
-      }
-      // §6 validity window — the patch's partial fields merge against
-      // the stored row (`undefined` = keep, explicit `null` = clear);
-      // the CHECK backs this up but the 422 is the honest envelope.
-      const coversFrom =
-        patch.coversFrom !== undefined ? patch.coversFrom : existing.coversFrom;
-      const coversTo =
-        patch.coversTo !== undefined ? patch.coversTo : existing.coversTo;
-      if (coversFrom !== null && coversTo !== null && coversTo < coversFrom) {
-        throw validationFailed([
-          {
-            path: "coversTo",
-            message: "coversTo must be on or after coversFrom",
-          },
-        ]);
-      }
-      const row = await this.repo.updateEmployeeDependant(
-        tx,
-        dependantId,
-        patch,
-      );
-      if (row === undefined) throw rowsetNotFound("EmployeeDependant");
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.dependant.updated",
-          "employeeDependant",
-          dependantId,
-          actor,
-          meta,
-          { changedFields: Object.keys(patch) },
+      return {
+        item: toDependantDto(
+          await this.updateDependantRow(
+            tx,
+            employeeId,
+            dependantId,
+            patch,
+            actor,
+            meta,
+          ),
         ),
-      );
-      return { item: toDependantDto(row) };
+      };
     });
   }
 
@@ -773,30 +970,71 @@ export class RowsetService {
     actor: AuthPrincipal,
     meta: RowsetRequestMeta,
   ) {
-    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       await this.assertRowWritable(tx, actor, employeeId);
-      const existing = await this.repo.findEmployeeDependantById(
-        tx,
-        dependantId,
-        true,
-      );
-      if (existing === undefined || existing.employeeId !== employeeId) {
-        throw rowsetNotFound("EmployeeDependant");
-      }
-      await this.repo.deleteEmployeeDependant(tx, dependantId);
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.dependant.deleted",
-          "employeeDependant",
-          dependantId,
-          actor,
-          meta,
-          { previousValues: { employeeId } },
+      await this.deleteDependantRow(tx, employeeId, dependantId, actor, meta);
+      return { item: { deleted: true } };
+    });
+  }
+
+  // ── §10 self axis — own dependants, same carve-out as contacts.
+
+  async listOwnDependants(actor: AuthPrincipal) {
+    return this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      const employeeId = scope.ownEmployeeId;
+      if (employeeId === undefined) throw employeeNotLinked();
+      const rows = await this.repo.listEmployeeDependants(tx, employeeId);
+      return { items: rows.map(toDependantDto) };
+    });
+  }
+
+  async createOwnDependant(
+    body: DependantBody,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ) {
+    return this.repo.withTx(async (tx) => {
+      const employeeId = await this.assertSelfWritable(tx, actor);
+      return {
+        item: toDependantDto(
+          await this.insertDependantRow(tx, employeeId, body, actor, meta),
         ),
-      );
+      };
+    });
+  }
+
+  async updateOwnDependant(
+    dependantId: string,
+    patch: DependantPatchBody,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ) {
+    return this.repo.withTx(async (tx) => {
+      const employeeId = await this.assertSelfWritable(tx, actor);
+      return {
+        item: toDependantDto(
+          await this.updateDependantRow(
+            tx,
+            employeeId,
+            dependantId,
+            patch,
+            actor,
+            meta,
+          ),
+        ),
+      };
+    });
+  }
+
+  async deleteOwnDependant(
+    dependantId: string,
+    actor: AuthPrincipal,
+    meta: RowsetRequestMeta,
+  ) {
+    return this.repo.withTx(async (tx) => {
+      const employeeId = await this.assertSelfWritable(tx, actor);
+      await this.deleteDependantRow(tx, employeeId, dependantId, actor, meta);
       return { item: { deleted: true } };
     });
   }

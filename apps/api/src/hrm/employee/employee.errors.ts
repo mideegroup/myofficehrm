@@ -22,6 +22,7 @@ export const EMPLOYEE_ERROR_CODES = {
   EMPLOYEE_PAST_PERIOD: "EMPLOYEE_PAST_PERIOD",
   EMPLOYEE_MANAGER_SEPARATED: "EMPLOYEE_MANAGER_SEPARATED",
   EMPLOYEE_ASSIGNMENT_CONFLICT: "EMPLOYEE_ASSIGNMENT_CONFLICT",
+  EMPLOYEE_NOT_LINKED: "EMPLOYEE_NOT_LINKED",
 } as const;
 
 export function employeeNotFound(entity: string): HttpException {
@@ -195,6 +196,20 @@ export function employeeAssignmentConflict(details: {
       details,
     },
     HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §2.1 — the ESS self axis needs a `user_id → employee` link; an
+ *  unlinked principal has no profile to read or write (`/me` itself
+ *  answers `employee: null`, never this — the error is for the
+ *  self-scoped resources past it). */
+export function employeeNotLinked(): HttpException {
+  return new HttpException(
+    {
+      code: EMPLOYEE_ERROR_CODES.EMPLOYEE_NOT_LINKED,
+      message: "no employee record is linked to this user",
+    },
+    HttpStatus.NOT_FOUND,
   );
 }
 

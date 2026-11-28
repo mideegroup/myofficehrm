@@ -1251,6 +1251,11 @@ export const employeeDocuments = business.table(
     issuingCountry: text("issuing_country"),
     expiryDate: date("expiry_date", { mode: "string" }),
     sensitive: boolean("sensitive").notNull().default(false),
+    // `13` §5's Idempotency-Key on document creates (P2-T11) — a
+    // replayed upload resolves to the first mint, never a sibling.
+    // NULL = the request carried no key; the partial unique below
+    // makes only key-bearing rows compete.
+    idempotencyKey: text("idempotency_key"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1286,6 +1291,9 @@ export const employeeDocuments = business.table(
       t.tenantId,
       t.employeeId,
     ),
+    uniqueIndex("employee_documents_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} is not null`),
   ],
 );
 
