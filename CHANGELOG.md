@@ -13,8 +13,9 @@ versioning follows SemVer once tagged releases begin.
   merge SHA fills at merge) — repairs the evidence/posture trail from
   `docs/reviews/2026-11-28-full-codebase-review.md`: **dead proofs
   restored** — `shared/crypto/crypto.integration.spec.ts` composes the
-  `SpecCryptoModule` shim so the three DEK tests (A↛B isolation, TOTP
-  lazy re-seal, crypto-shred) EXECUTE; `documents.spec.ts` calls
+  `SpecCryptoModule` shim so the three DEK tests (A↛B isolation,
+  crypto-shred, audit redaction on real `dek1.` ciphertext) EXECUTE;
+  `documents.spec.ts` calls
   `APIResponse.status()` (was comparing the method to a number).
   **Posture** — `migrate drift` now enumerates column-level privileges
   (`pg_attribute.attacl`); `policy-coverage.json`'s `grantExceptions`

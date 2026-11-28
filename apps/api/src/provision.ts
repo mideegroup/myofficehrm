@@ -75,6 +75,10 @@ async function main(): Promise<void> {
       : { setupToken: flagValue("--setup-token") }),
   };
 
+  // Same suppression as invite.ts: a seconds-long operator run must not
+  // claim real jobs beside the live runner. An operator-set value wins.
+  process.env.JOBS_RUNNER_ENABLED ??= "false";
+
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: [...LOG_LEVELS],
   });

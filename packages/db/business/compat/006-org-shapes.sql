@@ -46,7 +46,7 @@ SELECT id, name, code, code_normalized, country, timezone, address,
  WHERE deleted_at IS NULL
  ORDER BY code_normalized;
 
-SELECT id, name, weekly_pattern, timezone, active,
+SELECT id, name, weekly_pattern, hours_per_week, timezone, active,
        created_at, updated_at, created_by, deleted_at, purged_at
   FROM business.work_schedules
  WHERE deleted_at IS NULL

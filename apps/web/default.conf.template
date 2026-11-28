@@ -83,6 +83,19 @@ server {
     proxy_set_header X-Forwarded-Proto $scheme;
   }
 
+  # Token-bearing SPA route — same posture as /files/ above: the reset
+  # link carries a live credential in `?token=`, and the default access
+  # log would persist it for every page load (and the error log on a
+  # failed fetch). Suppress both; the page is static index.html either
+  # way. Only /reset-password carries a query credential today — when
+  # the mailer ships, any future invite-accept page needs the same
+  # treatment.
+  location = /reset-password {
+    access_log off;
+    error_log /dev/null crit;
+    try_files /index.html =404;
+  }
+
   # SPA fallback — direct navigation / refresh on a client route serves
   # index.html, not nginx's stock 404 (browser-router app).
   location / {

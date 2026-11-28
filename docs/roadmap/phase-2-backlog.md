@@ -1917,8 +1917,11 @@ fills at merge):**
   .spec.ts` now composes a `SpecCryptoModule` shim (the P2-T10 pass-2
   pattern: `TenantDekService` is exported from a `@Global()`-registered
   module so `SharedModule`'s `SensitiveRepository` sees it). The three
-  real-row tests **execute** — A↛B envelope isolation, TOTP lazy
-  re-seal, crypto-shred — inside the DB-gated run below.
+  real-row tests **execute** — A↛B envelope isolation, crypto-shred,
+  audit redaction on real `dek1.` ciphertext — inside the DB-gated run
+  below. (The review file's "TOTP lazy re-seal" is a different spec —
+  `auth-flows` covers that path; the card text below records it as the
+  review named it.)
 - **B3 — e2e spec fixed.** `documents.spec.ts` calls
   `APIResponse.status()` (was comparing the method to a number —
   dead asserts). The lane runs **19/19** on the rebuilt e2e images

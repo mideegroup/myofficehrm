@@ -230,9 +230,16 @@ const envSchema = z.object({
   // The in-process interval driver — Phase-2's scheduler IS the api
   // (a second replica claiming concurrently is safe via SKIP LOCKED).
   // Disabled in specs so the spec drives `runOnce()` deterministically.
+  // Explicit enum + transform — NOT coerce.boolean(): JS truthiness
+  // maps the string "false" to true, which would silently keep a
+  // scheduler-off replica claiming jobs (and defeat the operator
+  // scripts' `??= "false"` suppression).
   JOBS_RUNNER_ENABLED: z.preprocess(
     (v) => (v === "" ? undefined : v),
-    z.coerce.boolean().default(true),
+    z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((v) => v === "true"),
   ),
   JOBS_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).default(15000),
   JOBS_CLAIM_BATCH: z.coerce.number().int().min(1).max(500).default(25),

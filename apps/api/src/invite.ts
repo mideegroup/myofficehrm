@@ -41,9 +41,20 @@ import type { TenantRecord } from "./shared/tenancy/tenant-directory.js";
  *
  * invite: email-addressed token for a new user; a still-`invited`
  * existing user gets a user-bound re-issue (the seeded-admin shape) —
- * an `active`/`suspended` row is a usage error, never a silent rebind.
- * reset: bound to an EXISTING user — the operator path needs no
- * no-enumeration shape (it answers the operator, not a stranger).
+ * an `active`/`disabled` row is a usage error, never a silent rebind.
+ * reset: bound to an EXISTING `active` user — `resetPassword` rejects
+ * non-active accounts, so minting for `invited`/`disabled`
+ * would print a dead link. The operator path needs no no-enumeration
+ * shape (it answers the operator, not a stranger).
+ *
+ * Supersession: a minted link dies when a NEWER pending token of the
+ * same type lands for the user — the public `password-reset/request`
+ * route shares that semantic, so a stranger who knows the address can
+ * invalidate an operator reset link (same exposure the mailed path
+ * carries; re-run `reset` to recover). And the printed link is a live
+ * credential in a URL — the web proxy keeps `/reset-password` page
+ * loads out of its access log, but don't drop the link into ticket
+ * systems/chat where it lingers past the 30-minute TTL.
  */
 const LOG_LEVELS: readonly LogLevel[] = ["warn", "error", "fatal"];
 /** Same 72h window as the T4 invite flow (platform/auth keeps its own). */
@@ -176,10 +187,14 @@ async function main(): Promise<void> {
             // Still-invited user (e.g. the seeded admin): user-bound
             // re-issue — revoke pending, mint one live token (the same
             // rule issueAdminInvite applies on provision finalize).
+            // `email` carries the NORMALIZED address — `acceptInvite`
+            // runs it through `findUserByNormalizedEmail` verbatim, so
+            // the display-case original would miss the invited row and
+            // mint a duplicate account instead of activating this one.
             await repo.issueUserToken(
               {
                 userId: user.id,
-                email: user.email,
+                email: normalized,
                 type: "invite",
                 tokenHash: tokens.hashToken(raw),
                 expiresAt,
@@ -191,7 +206,7 @@ async function main(): Promise<void> {
                 changedFields: ["status"],
                 newValues: {
                   userId: user.id,
-                  email: user.email,
+                  email: normalized,
                   type: "invite",
                   status: "pending",
                   via: "invite.js",
@@ -226,11 +241,22 @@ async function main(): Promise<void> {
           };
         }
 
-        // reset — bound to an existing user only.
+        // reset — bound to an existing ACTIVE user only.
         if (user === undefined) {
           throw new Error(
             `invite: no user for ${normalized} — reset is bound to an ` +
               `existing user`,
+          );
+        }
+        // resetPassword rejects every non-active account — minting here
+        // would report success on a link the accept path then refuses.
+        if (user.status !== "active") {
+          throw new Error(
+            `invite: ${normalized} is status '${user.status}' — reset ` +
+              `links only complete for active accounts` +
+              (user.status === "invited"
+                ? ` (use 'invite' — the account still carries its invite)`
+                : ""),
           );
         }
         const expiresAt = new Date(now.getTime() + RESET_TTL_MINUTES * 60_000);

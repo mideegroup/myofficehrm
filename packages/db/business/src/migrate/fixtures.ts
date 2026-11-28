@@ -71,6 +71,14 @@ export async function seedTenantFixture(
  * (the check harness's teardown, not a product path). tenant_id carries
  * no cross-schema FK (spec 03 §12), so business rows are deleted
  * explicitly before the catalog row.
+ *
+ * The `LIKE 'chk-%'` guard is load-bearing: teardown deletes every
+ * business row under the matched tenants, so it must only ever be able
+ * to reach fixture tenants. Provisioning reserves the `chk-` prefix
+ * (provisionBody rejects it on both the HTTP seam and the provision
+ * script), making every live `chk-*` tenant check-owned by convention —
+ * but this function stays the last line of defense regardless of what
+ * a caller passes.
  */
 export async function dropTenantFixtures(
   admin: pg.Client,
@@ -78,7 +86,8 @@ export async function dropTenantFixtures(
 ): Promise<void> {
   if (slugs.length === 0) return;
   const tenants = await admin.query<{ id: string }>(
-    `SELECT id FROM catalog.tenants WHERE slug = ANY($1)`,
+    `SELECT id FROM catalog.tenants
+      WHERE slug = ANY($1) AND slug LIKE '${FIXTURE_SLUG_PREFIX}%'`,
     [slugs],
   );
   const ids = tenants.rows.map((r) => r.id);

@@ -54,7 +54,7 @@ one-shot `migrate` service (bootstrap — roles/`catalog`+`business`
 schemas/ledger, `docs/architecture/migration-runner.md` D3 — then the
 full migration apply), then serves the api + web over the migrated
 schema. The api is a working product surface, not a skeleton —
-auth/MFA, tenant provisioning (`POST /setup`), employee + org
+auth/MFA, tenant provisioning (`POST /api/setup/provision`), employee + org
 management, documents, sensitive records, the tenant-scoped job
 runner, and the `/bff/v1/` ESS subset all ship. Web talks to the api
 same-origin through the `/api/` reverse proxy (`00` §6 D19 — the

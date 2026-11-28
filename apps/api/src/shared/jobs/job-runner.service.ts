@@ -136,7 +136,14 @@ export class JobRunnerService
   }
 
   onApplicationBootstrap(): void {
-    if (!this.config.get<boolean>("JOBS_RUNNER_ENABLED", true)) return;
+    // Accept the raw string too — env "false" must always mean off,
+    // including boot paths that skip validateEnv and hand ConfigService
+    // the unparsed process.env value.
+    const enabled = this.config.get<boolean | string>(
+      "JOBS_RUNNER_ENABLED",
+      true,
+    );
+    if (enabled === false || enabled === "false") return;
     const interval = this.config.get<number>("JOBS_POLL_INTERVAL_MS", 15000);
     this.timer = setInterval(() => {
       void this.tick().catch((err: unknown) => {
