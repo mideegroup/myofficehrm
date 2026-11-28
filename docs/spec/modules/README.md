@@ -15,6 +15,7 @@ phase ahead.
 | `employee-core.md` | Phase 1 tail | Phase 2 — Employee Core | **authored** (P1-T13) |
 | `leave.md` | Phase 2 | Phase 3 — Leave | **authored** (P2-T12) |
 | `config-engine.md` | Phase 3 | Phase 4 — Config & UI engine | scheduled |
+| `checklists.md` | Phase 3 tail | Phase 4 — checklists/onboarding-offboarding | scheduled (D-P3-5 pull-forward — not Phase-3 gate scope) |
 | `workflow-reporting.md` | Phase 4 | Phase 5 — Workflow + reporting | scheduled |
 | `attendance.md` | Phase 5 | Phase 6 — Attendance V1.1 | scheduled |
 | `payroll-engine.md` | Phase 6 | Phase 7 — payroll engine | scheduled |

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
@@ -91,7 +91,8 @@ P3-T1 lands whichever survive:
 ### Phase-2 deferred cards carried (referenced, not re-litigated)
 
 - **D-P2-1** — employee numbering policy + email identity rules
-  (untouched by leave).
+  (untouched by leave) — the `sign_in_email` ruling is its recorded
+  open remainder (D20); discharge targeted early Phase 3 (D-P3-5).
 - **D-P2-2** — "Ask MiDee AI" placement + execution model (V2; the
   `capabilities.ask` advertisement hook already exists).
 
@@ -526,6 +527,75 @@ spec §4.1 records the tenant-wide default).
 
 ---
 
+### D-P3-5 — Pre-Phase-3 review dispositions: `sign_in_email`, addresses, checklists
+
+**Objective:** land the five dispositions from the pre-Phase-3
+requirements review — recorded here so the rulings aren't
+re-litigated; each names its owning seam and landing phase.
+
+**Context:** three proposals reviewed against canon before Phase-3
+entry — an auth-identifier rename (`users.normalized_email` →
+`sign_in_email`), a global address model + geo reference data +
+Places-style autocomplete + tenant-localized labels, and two core
+modules (onboarding/offboarding, expense reimbursements). The
+recorded dispositions:
+
+- **`sign_in_email` — D-P2-1 owns the ruling.** D20 records
+  "`sign_in_email` derived anchor column" as D-P2-1's open
+  remainder; the column already IS the sign-in identity
+  (`auth.service.ts` `findUserByNormalizedEmail()`). The open
+  question: identity and mailbox stay one column (rename =
+  vocabulary) or split (`sign_in_email` as a derived anchor —
+  identity ≠ mailbox). Either outcome is expand-contract; no
+  standalone rename ahead of the card — it prejudges the design.
+- **Address model — a Phase-4 schema card.** `addresses` (0038):
+  `line1` NOT NULL; `city`/`state`/`postal_code`/`country` nullable
+  text. Land: the four nullable fields → required (backfill-aware
+  expand-contract); countries + states/provinces as catalog-schema
+  reference tables (ISO-3166-1/-2) value-ref'd per `03` §12's
+  no-cross-domain-FK rule; localities/postal stay free-text — geo
+  normalization at that depth is dataset-scale and licensed
+  (e.g. UK PAF), and per-country format validation is statutory-
+  pack territory (`15`), not core.
+- **`AddressLookupProvider` — the sdk provider seam; ToS review
+  first.** Google Places = one impl (Maps Platform terms restrict
+  storing Places-derived data — licensing review before any
+  build); OSM/Nominatim = the self-hostable impl; `none` = manual
+  entry (always available). The D-P2-2 provider-family precedent
+  applies — no vendor dependency a self-hosted install can't
+  satisfy. Phase 4/5-era UX, not Phase-3 scope.
+- **Localized labels — the i18n seam, not bespoke config.**
+  "Suburb/Postcode" vs "City/ZIP" is a locale-keyed label resource
+  (`02`'s i18n service) + `TenantSetting` overrides; the schema
+  stays standardized. Rides the Phase-4 i18n/config surfaces.
+- **Onboarding/offboarding — a checklist primitive, not
+  approvals.** Checklists (template-seeded items: assignee, due,
+  completed — triggered on `employee.hired`/`separated` lifecycle
+  events) are a distinct primitive from `WorkflowTask`'s
+  decide-action — no `06` §1 parallel-systems violation. Welcome
+  comms consume P3-T8's notifications; automated deactivation =
+  lifecycle event + scheduled job. `checklists.md` is authored in
+  the Phase-3 tail (companion to P3-T10 — the roadmap §3 table);
+  the build lands Phase 4 alongside or after config-engine per the
+  phase-4 seeding. F&F → payroll stays V2 (`05` §2 — payroll is
+  Phase 7 anyway).
+- **Expenses stays V2.** Multi-level approval is the Phase-5
+  generalization — a Phase-3 shoehorn produces the parallel
+  approval sidecar `06` §1 forbids; the payroll component is
+  Phase 7. Spec card in the Phase-5/6 authoring window, not now.
+
+**Acceptance (when its items land):** D-P2-1 closes with a `00` §6
+ruling; the address schema card + catalog references landed;
+`checklists.md` normative with a build card in its phase's
+backlog; the provider seam registered only after the ToS review.
+
+**Non-goals:** Phase-3 gate scope (none of these gate Phase 3); a
+Google impl without the licensing review; bespoke address-label
+configuration; checklists built as approval-shaped
+`WorkflowTask`s; locality/postal lookup tables.
+
+---
+
 ## Phase-3 gate — exit criteria ("Phase 3 done")
 
 Phase 3 exits when ALL of the following hold (`09` §5 scope + the
@@ -564,3 +634,9 @@ Config & UI engine build per `modules/config-engine.md` — config
 entities (`03` §7), the studio declarative layer + field/layout
 registries (`09` §6, `studio-schemas`); `workflow-reporting.md`
 authored in the Phase-4 tail (`spec/modules/README` schedule).
+Recorded pull-forward candidates (D-P3-5): `checklists.md` —
+authored in the Phase-3 tail alongside P3-T10 — lands the
+onboarding/offboarding checklist primitive; `addresses` hardening
+(required fields + ISO country/state catalog refs) as a schema
+card; `AddressLookupProvider` + localized labels per the recorded
+seams.
