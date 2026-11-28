@@ -67,16 +67,17 @@ import { TenantContext } from "./shared/tenancy/tenant-context.js";
  *    windows are history;
  *  • write-side serialization under the locks — a type archived while
  *    a POST queues rejects on the FOR UPDATE re-read; eligibility
- *    `legalEntityIds` take entity FOR NO KEY UPDATE locks in SORTED
- *    id order — proven against the exact lock the distinction turns
- *    on: a held FOR KEY SHARE (the reparent's implicit self-FK
+ *    `legalEntityIds` lock FOR NO KEY UPDATE in ONE sorted read
+ *    (ORDER BY feeds LockRows — sorted acquisition, not scan order).
+ *    The level is proven against the exact lock the distinction
+ *    turns on: a held FOR KEY SHARE (the reparent's implicit self-FK
  *    parent check) COEXISTS with the read where FOR UPDATE would
- *    queue, and the full reparent lock set {child FOR UPDATE + parent
- *    KEY SHARE} never deadlocks the write. `pg_locks` xid-wait
+ *    queue; the full reparent lock set {child FOR UPDATE + parent
+ *    KEY SHARE} never deadlocks on UNSORTED input; and the sort is
+ *    proven by a conflicting parent write that MUST deadlock (an
+ *    unsorted impl leaves the parent free). `pg_locks` xid-wait
  *    checkpoints prove each queued tx is stopped on the owner-held
- *    row (sorted acquisition ⇒ waiting on the later id proves the
- *    earlier is held): a queued write sees a committed delete, a
- *    queued delete
+ *    row: a queued write sees a committed delete, a queued delete
  *    counts a policy that commits mid-wait (the JSONB value-ref
  *    posture);
  *  • wire-level rejects — malformed cursors (uuid + impossible date),
@@ -1651,14 +1652,16 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
       // Race 1 — the delete's reference count must read AFTER the
       // row-lock wait, or a reference that commits DURING the wait is
       // invisible: entityB carries NO committed refs. The owner holds
-      // it FOR UPDATE (the lifecycle lock); the hardDelete's FOR
-      // UPDATE find blocks; the pg_locks CHECKPOINT proves it is
-      // waiting on the owner's tx — the only thing the owner holds is
-      // this row — where an unsettled promise can't tell it stopped.
-      // Only then does the owner insert the policy and commit: the
-      // resumed count must read it → ORG_REFERENCED. A
-      // count-before-lock ordering ran before the checkpoint and
-      // deleted on a stale zero — observable now.
+      // it FOR NO KEY UPDATE — the EXACT lock a real policy write
+      // holds, not a stronger stand-in: a delete-side read weaker
+      // than FOR UPDATE (KEY SHARE, plain) slips under it, counts a
+      // stale zero, and the DELETE still waits — but the row is gone
+      // instead of ORG_REFERENCED, so the outcome asserts catch it.
+      // The correct FOR UPDATE find blocks on the NKU hold; the
+      // pg_locks CHECKPOINT proves the delete is waiting on the
+      // owner's tx — the only thing the owner holds is this row —
+      // and only then does the owner insert the policy and commit:
+      // the resumed count must read it → ORG_REFERENCED.
       const entityB = await seedEntity(tenantA);
       await owner!.query("BEGIN");
       try {
@@ -1667,7 +1670,7 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
           [tenantA],
         );
         await owner!.query(
-          "SELECT id FROM business.legal_entities WHERE id = $1 FOR UPDATE",
+          "SELECT id FROM business.legal_entities WHERE id = $1 FOR NO KEY UPDATE",
           [entityB.id],
         );
         const pending = run(tenantA, () =>
@@ -1796,15 +1799,15 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
 
       // The full reparent shape — {child: FOR UPDATE} + {new parent:
       // FOR KEY SHARE} held together, exactly the reparent's lock set
-      // mid-write. The write locks parentE FIRST (sorted order), then
-      // waits on childE — the pg_locks checkpoint (a session waiting
-      // on the owner's xid, whose only held row is childE) is
-      // therefore PROOF the parent lock is already held when the
-      // reparent's KEY SHARE arrives. That statement must return:
-      // under a FOR UPDATE eligibility lock it waits on the write's
-      // held parent lock while the write waits on the owner-held
-      // child — the deadlock cycle the r2 fix eliminated — and the
-      // lock_timeout aborts it as the regression signal.
+      // mid-write. The ids arrive UNSORTED (child first) — the impl's
+      // own sort must still take the parent first. The pg_locks
+      // checkpoint (a session waiting on the owner's xid, whose only
+      // held row is childE) proves the write is stopped on the
+      // child. That statement must return: under a FOR UPDATE
+      // eligibility lock it waits on the write's held parent lock
+      // while the write waits on the owner-held child — the deadlock
+      // cycle the r2 fix eliminated — and the lock_timeout aborts it
+      // as the regression signal.
       await owner!.query("BEGIN");
       try {
         await owner!.query(
@@ -1822,7 +1825,7 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
               leaveTypeId: t.id,
               name: "Under reparent",
               effectiveFrom: "2040-01-01",
-              eligibility: { legalEntityIds: [parentE.id, childE.id] },
+              eligibility: { legalEntityIds: [childE.id, parentE.id] },
             },
             a,
             META,
@@ -1830,13 +1833,96 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
         );
         await waitForLockWaiter();
         // The FK check's own lock — must not conflict with the
-        // write's held NO KEY UPDATE on the parent.
+        // write's held NO KEY UPDATE on the parent. (Its return alone
+        // can't prove the parent was held — phase 3's conflicting
+        // write does.)
         await owner!.query(
           "SELECT id FROM business.legal_entities WHERE id = $1 FOR KEY SHARE",
           [parentE.id],
         );
         await owner!.query("COMMIT");
         expect((await pending).item.id).toBeDefined();
+      } finally {
+        await owner!.query("ROLLBACK").catch(() => {});
+      }
+
+      // Phase 3 — the SORT itself, proven by a conflicting write.
+      // Same unsorted input, same held child: if the impl sorts, the
+      // policy holds parentE (NO KEY UPDATE) while it waits — the
+      // owner's non-key-column UPDATE on parentE then conflicts and
+      // the pair closes the wait cycle: deadlock → the cycle-closer
+      // (the owner's write) aborts. An unsorted impl locks the child
+      // first, never holds the parent, and this write sails through —
+      // sort-removal is caught, not assumed.
+      await owner!.query("BEGIN");
+      try {
+        await owner!.query(
+          "SELECT set_config('app.current_tenant_id', $1, true)",
+          [tenantA],
+        );
+        await owner!.query("SET LOCAL lock_timeout = '4000'");
+        await owner!.query(
+          "SELECT id FROM business.legal_entities WHERE id = $1 FOR UPDATE",
+          [childE.id],
+        );
+        const pending = run(tenantA, () =>
+          leave.createPolicy(
+            {
+              leaveTypeId: t.id,
+              name: "Order proof",
+              effectiveFrom: "2050-01-01",
+              eligibility: { legalEntityIds: [childE.id, parentE.id] },
+            },
+            a,
+            META,
+          ),
+        );
+        await waitForLockWaiter();
+        let policyOutcome: "pending" | "ok" | "err" = "pending";
+        let policyErr: unknown;
+        void Promise.resolve(pending).then(
+          () => {
+            policyOutcome = "ok";
+          },
+          (e: unknown) => {
+            policyOutcome = "err";
+            policyErr = e;
+          },
+        );
+        const writeResult = await owner!
+          .query(
+            "UPDATE business.legal_entities SET name = name WHERE id = $1",
+            [parentE.id],
+          )
+          .then(() => "committed")
+          .catch((e: Error) => `aborted: ${e.message}`);
+        if (writeResult === "committed") {
+          // PG picked the POLICY as the deadlock victim — the cycle's
+          // existence is still the proof (it only forms because the
+          // parent is held); pending is already dead.
+          await new Promise((r) => setTimeout(r, 300));
+          expect(
+            policyOutcome,
+            "one side must deadlock — the parent is held (an unsorted impl leaves it free and neither side errors)",
+          ).toBe("err");
+          const cause = (policyErr as { cause?: { code?: string } } | null)
+            ?.cause;
+          expect(
+            cause?.code ?? String((policyErr as Error)?.message ?? policyErr),
+            "the policy must die on the deadlock itself (40P01)",
+          ).toMatch(/40P01|deadlock/i);
+        } else {
+          // The write was the cycle-closer: it aborts BECAUSE the
+          // policy holds the parent — an unsorted impl leaves the
+          // parent free and this write commits instead. Releasing
+          // the child then lets the policy complete.
+          expect(
+            writeResult,
+            "the parent's held lock must deadlock the conflicting write",
+          ).toMatch(/deadlock|lock timeout/i);
+          await owner!.query("ROLLBACK");
+          expect((await pending).item.id).toBeDefined();
+        }
       } finally {
         await owner!.query("ROLLBACK").catch(() => {});
       }
