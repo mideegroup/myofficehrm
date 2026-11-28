@@ -240,6 +240,89 @@ describe("posture drift audit (adr/0007 cond 5, spec 14 §6)", () => {
   );
 
   envIt(
+    "an injected COLUMN grant on the audit chain is flagged — the attacl surface relacl cannot see (review S2)",
+    async () => {
+      const client = await connect(config.migrationUrl);
+      try {
+        // The review's exact injection: column-level UPDATE on the hash
+        // chain passed both gates while the runtime role could rewrite
+        // history. attacl now enumerates, so all three columns drift.
+        await client.query(
+          `GRANT UPDATE (new_values, hash, prev_hash) ON business.audit_logs TO app_runtime`,
+        );
+        const r = await drift();
+        expect(r.ok).toBe(false);
+        for (const column of ["new_values", "hash", "prev_hash"]) {
+          expect(r.drifts).toContainEqual(
+            expect.objectContaining({
+              kind: "grant-unexpected",
+              object: `business.audit_logs.${column}`,
+            }),
+          );
+        }
+      } finally {
+        await client
+          .query(
+            "REVOKE UPDATE (new_values, hash, prev_hash) ON business.audit_logs FROM app_runtime",
+          )
+          .catch(() => {});
+        await client.end().catch(() => {});
+      }
+      const after = await drift();
+      expect(after.ok).toBe(true);
+    },
+  );
+
+  envIt(
+    "the two legitimate column grants enumerate — revocation is drift too (both directions)",
+    async () => {
+      const client = await connect(config.migrationUrl);
+      try {
+        const posture = await inspectPosture(client);
+        // Baseline grants visible (enumeration, not inference).
+        expect(posture.columnGrants).toContainEqual(
+          expect.objectContaining({
+            table: "lifecycle_events",
+            column: "applied_at",
+            grantee: "app_runtime",
+            privilege: "UPDATE",
+          }),
+        );
+        expect(posture.columnGrants).toContainEqual(
+          expect.objectContaining({
+            table: "compensation_records",
+            column: "effective_to",
+            grantee: "app_runtime",
+            privilege: "UPDATE",
+          }),
+        );
+        // …and removing one is grant-missing drift, the removal-
+        // direction blind spot the review recorded.
+        await client.query(
+          `REVOKE UPDATE (applied_at) ON business.lifecycle_events FROM app_runtime`,
+        );
+        const r = await drift();
+        expect(r.ok).toBe(false);
+        expect(r.drifts).toContainEqual(
+          expect.objectContaining({
+            kind: "grant-missing",
+            object: "business.lifecycle_events.applied_at",
+          }),
+        );
+      } finally {
+        await client
+          .query(
+            "GRANT UPDATE (applied_at) ON business.lifecycle_events TO app_runtime",
+          )
+          .catch(() => {});
+        await client.end().catch(() => {});
+      }
+      const after = await drift();
+      expect(after.ok).toBe(true);
+    },
+  );
+
+  envIt(
     "a wrong-but-identifier-complete predicate is policy-shape drift — the audit checks the predicate, not the identifiers",
     async () => {
       const client = await connect(config.migrationUrl);

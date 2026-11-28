@@ -65,6 +65,11 @@ server {
   # so the proxy adds nothing but path pass-through.
   location ^~ /files/ {
     access_log off;
+    # The api sets nosniff itself on file-content responses and the
+    # server-level add_header above would stack a second copy — hide
+    # upstream's so exactly ONE X-Content-Type-Options goes out
+    # (review N7: downloads carried "nosniff, nosniff").
+    proxy_hide_header X-Content-Type-Options;
     # Same reason at a different layer: on upstream failures nginx's
     # error log records the request line — args included — which would
     # capture the bearer token too. This location's error reporting is
@@ -76,6 +81,19 @@ server {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+  }
+
+  # Token-bearing SPA route — same posture as /files/ above: the reset
+  # link carries a live credential in `?token=`, and the default access
+  # log would persist it for every page load (and the error log on a
+  # failed fetch). Suppress both; the page is static index.html either
+  # way. Only /reset-password carries a query credential today — when
+  # the mailer ships, any future invite-accept page needs the same
+  # treatment.
+  location = /reset-password {
+    access_log off;
+    error_log /dev/null crit;
+    try_files /index.html =404;
   }
 
   # SPA fallback — direct navigation / refresh on a client route serves

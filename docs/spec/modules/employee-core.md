@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.9.1
+version: 0.9.2
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
@@ -822,6 +822,17 @@ Recorded rulings:
   hard-delete` seeded via `seed refresh`; tenant-admin holds all.
   Grant assignment rides the existing user-role write surface —
   `assignUserRole` accepts `scopeGroupId`.
+- **Bounded grants do not bound CREATE** — recorded ruling (P2-T13,
+  review N5). Scope bounds govern reads/writes on EXISTING rows;
+  `employee:create` mints a row that does not exist yet, so there is
+  nothing to bound — a department-bounded `employee:create` holder can
+  hire anywhere in the tenant by design (the hire's own org placement
+  is payload, not scope). Consequence recorded, not hidden: a creator
+  who lands the row outside their bounds cannot subsequently read or
+  write it — post-create access is scope-gated normally. Bounding
+  create (e.g. "hire only into a bound department") is a future
+  capability if a real deployment asks; the flat-key check is the
+  shipped posture, not a gap.
 
 ## 9. Import → Database Notes (migration-shaping detail)
 

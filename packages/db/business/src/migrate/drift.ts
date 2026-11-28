@@ -15,8 +15,9 @@ import * as businessSchema from "../schema.js";
  * `pg_policies` audit's runnable skeleton: diffs LIVE database posture
  * against the reviewed `policy-coverage.json` baseline — policies
  * (name/table/command/roles/expressions), `relrowsecurity` +
- * `relforcerowsecurity` per table, role attributes, and table-level
- * grants — and reports every deviation as a structured DriftItem.
+ * `relforcerowsecurity` per table, role attributes, and table- AND
+ * column-level grants — and reports every deviation as a structured
+ * DriftItem.
  *
  * What it catches that CI's `coverage` gate cannot: drift BETWEEN
  * builds — a hand-added policy, a manual GRANT, an ALTER ROLE …
@@ -217,6 +218,48 @@ function driftTable(
   const expectedPrivileges = new Set(
     (exception?.privileges ?? [...EXPECTED_DML]).map((p) => p.toUpperCase()),
   );
+  // Column grants (attacl — the relacl-blind surface, review
+  // 2026-11-28 S2): the baseline ENUMERATES the legitimate set under
+  // grantExceptions[table].columns; every other column grant on the
+  // table — and every grantee except app_runtime on an enumerated one —
+  // is drift. A column privilege the baseline expects but the live DB
+  // lacks is a silent break the same way a revoked table grant is.
+  const columnGrants = posture.columnGrants.filter(
+    (g) => g.schema === t.schema && g.table === t.table,
+  );
+  const expectedColumns = exception?.columns ?? {};
+  for (const [column, privs] of Object.entries(expectedColumns)) {
+    for (const priv of privs) {
+      if (
+        !columnGrants.some(
+          (g) =>
+            g.column === column &&
+            g.grantee === RUNTIME_ROLE &&
+            g.privilege === priv.toUpperCase(),
+        )
+      ) {
+        drifts.push({
+          kind: "grant-missing",
+          object: `${obj}.${column}`,
+          detail: `${RUNTIME_ROLE} lacks ${priv.toUpperCase()} on the column — a revoked column grant breaks the recorded seam`,
+        });
+      }
+    }
+  }
+  for (const g of columnGrants) {
+    const expected = expectedColumns[g.column] ?? [];
+    if (
+      g.grantee !== RUNTIME_ROLE ||
+      !expected.some((p) => p.toUpperCase() === g.privilege) ||
+      g.grantable
+    ) {
+      drifts.push({
+        kind: "grant-unexpected",
+        object: `${obj}.${g.column}`,
+        detail: `${g.grantee} holds column-level ${g.privilege}${g.grantable ? " WITH GRANT OPTION" : ""} — column grants are migration-owned`,
+      });
+    }
+  }
   if (isLedger) {
     for (const g of grants) {
       drifts.push({

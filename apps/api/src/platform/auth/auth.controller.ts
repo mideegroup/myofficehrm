@@ -85,8 +85,19 @@ import { UserTokenService } from "./user-token.service.js";
  *
  * Web clients: login/refresh set the `mohr_refresh` httpOnly cookie +
  * `mohr_csrf` cookie and return the derived `csrfToken`; subsequent
- * mutating calls send `X-CSRF-Token`. BFF/mobile clients keep
- * `refreshToken` from the body — same rows, same rotation.
+ * mutating calls send `X-CSRF-Token`. The cookie flow NEVER returns
+ * `refreshToken` in the response body (review 2026-11-28 S4 — D7's
+ * httpOnly rationale is defeated the moment a same-origin script can
+ * read a 30-day credential that works off-origin).
+ *
+ * BFF/mobile clients opt into the body credential explicitly:
+ * `tokenTransport: "body"` on login/mfa-verify keeps `refreshToken`
+ * in the body and sets no refresh cookie, so the client's refreshes
+ * stay on the body path (`13` §4's recorded token flow). A presented
+ * `mohr_refresh` cookie always forces the cookie path — on
+ * `/auth/refresh` the cookie credential wins over any body token, and
+ * the flag cannot re-open the body-credential hole on a
+ * cookie-carrying request.
  */
 @Controller("auth")
 export class AuthController {
@@ -139,9 +150,15 @@ export class AuthController {
         requestId: requestIdOf(request),
       };
     }
+    if (this.bodyTransport(request, input.tokenTransport)) {
+      return {
+        data: { mfaRequired: false, ...outcome.issued.tokens },
+        requestId: requestIdOf(request),
+      };
+    }
     this.setAuthCookies(response, outcome.issued);
     return {
-      data: { mfaRequired: false, ...outcome.issued.tokens },
+      data: { mfaRequired: false, ...cookieTokens(outcome.issued) },
       requestId: requestIdOf(request),
     };
   }
@@ -155,12 +172,23 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<DataEnvelope<IssuedTokens["tokens"]>> {
     const input = parseBody(refreshBody, body ?? {});
-    const presented = input.refreshToken ?? refreshCookieValue(request);
-    if (presented === undefined) {
+    const cookie = refreshCookieValue(request);
+    if (cookie !== undefined) {
+      // Cookie path: the httpOnly credential is authoritative — a body
+      // token is never preferred and never echoed (S4).
+      const issued = await this.auth.refresh(cookie, requestMeta(request));
+      this.setAuthCookies(response, issued);
+      return { data: cookieTokens(issued), requestId: requestIdOf(request) };
+    }
+    if (input.refreshToken === undefined) {
       throw unauthenticated("No refresh credential presented");
     }
-    const issued = await this.auth.refresh(presented, requestMeta(request));
-    this.setAuthCookies(response, issued);
+    // Body path (BFF/mobile): no cookie was ever set — the rotated
+    // credential continues in the body. No cookies are minted.
+    const issued = await this.auth.refresh(
+      input.refreshToken,
+      requestMeta(request),
+    );
     return { data: issued.tokens, requestId: requestIdOf(request) };
   }
 
@@ -172,7 +200,7 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<DataEnvelope<{ ok: true }>> {
     const input = parseBody(logoutBody, body ?? {});
-    const presented = input.refreshToken ?? refreshCookieValue(request);
+    const presented = refreshCookieValue(request) ?? input.refreshToken;
     await this.auth.logout(presented, requestMeta(request));
     clearAuthCookies(response, this.cookieOptions);
     return { data: { ok: true }, requestId: requestIdOf(request) };
@@ -257,8 +285,11 @@ export class AuthController {
       },
       requestMeta(request),
     );
+    if (this.bodyTransport(request, input.tokenTransport)) {
+      return { data: issued.tokens, requestId: requestIdOf(request) };
+    }
     this.setAuthCookies(response, issued);
-    return { data: issued.tokens, requestId: requestIdOf(request) };
+    return { data: cookieTokens(issued), requestId: requestIdOf(request) };
   }
 
   /**
@@ -358,6 +389,22 @@ export class AuthController {
 
   // ── Cookie plumbing ────────────────────────────────────────────────
 
+  /**
+   * The recorded BFF/mobile opt-in (S4): `tokenTransport: "body"`
+   * keeps the refresh credential in the response body and no refresh
+   * cookie is set — UNLESS the request already carries `mohr_refresh`,
+   * in which case the cookie path wins unconditionally: the flag can
+   * never smuggle the credential onto a cookie-carrying request.
+   */
+  private bodyTransport(
+    request: Request,
+    tokenTransport: "body" | undefined,
+  ): boolean {
+    return (
+      tokenTransport === "body" && refreshCookieValue(request) === undefined
+    );
+  }
+
   private setAuthCookies(response: Response, issued: IssuedTokens): void {
     const maxAgeMs = REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000;
     setRefreshCookie(response, issued.refreshToken, {
@@ -369,6 +416,18 @@ export class AuthController {
       maxAgeMs,
     });
   }
+}
+
+/**
+ * Cookie-path token body (S4): the raw refresh credential never
+ * leaves the api on a response that set `mohr_refresh` — it rides the
+ * httpOnly cookie. `IssuedTokens.tokens` keeps the field server-side
+ * (the cookie setter + the specs read it from `IssuedTokens`).
+ */
+function cookieTokens(issued: IssuedTokens): IssuedTokens["tokens"] {
+  const tokens = { ...issued.tokens };
+  delete tokens.refreshToken;
+  return tokens;
 }
 
 function requestMeta(request: Request): RequestMeta {

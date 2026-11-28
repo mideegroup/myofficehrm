@@ -11,11 +11,18 @@ export const loginBody = z.object({
   email: z.string().min(3).max(320),
   password: z.string().min(1).max(256),
   deviceInfo: z.string().max(200).optional(),
+  // Explicit BFF/mobile opt-in (review S4, spec 13 §4): "body" keeps
+  // the refresh credential in the response body and no refresh cookie
+  // is set. Absent → the cookie flow, which never returns the body
+  // credential. A presented `mohr_refresh` cookie always forces the
+  // cookie flow — the flag cannot smuggle the credential out on a
+  // cookie-carrying request.
+  tokenTransport: z.literal("body").optional(),
 });
 
 export const refreshBody = z.object({
   // BFF/mobile path — the web path reads the httpOnly cookie when the
-  // body field is absent.
+  // body field is absent; when the cookie IS present it wins (S4).
   refreshToken: z.string().min(1).optional(),
 });
 
@@ -60,6 +67,8 @@ export const mfaVerifyBody = z
       .regex(/^\d{6}$/)
       .optional(),
     recoveryCode: z.string().min(1).max(64).optional(),
+    // Same opt-in as loginBody.tokenTransport (S4).
+    tokenTransport: z.literal("body").optional(),
   })
   .refine((v) => v.code !== undefined || v.recoveryCode !== undefined, {
     message: "code or recoveryCode is required",

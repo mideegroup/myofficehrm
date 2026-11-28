@@ -85,7 +85,7 @@ test("documents: multipart upload → scan → signed link serves bytes through 
     { documentType: "other" },
     { name: "fake.pdf", mimeType: "application/pdf", buffer: PNG_BYTES },
   );
-  expect(mismatch.status).toBe(422);
+  expect(mismatch.status()).toBe(422);
 
   // The upload — csv bytes declared text/csv (detected text/plain is
   // the recorded equivalence).
@@ -95,7 +95,7 @@ test("documents: multipart upload → scan → signed link serves bytes through 
     { documentType: "other" },
     { name: `${runTag}.csv`, mimeType: "text/csv", buffer: CSV_BYTES },
   );
-  expect(upload.status).toBe(201);
+  expect(upload.status()).toBe(201);
   const uploaded = (await upload.json()) as EnvelopeItem<{
     id: string;
     file: { status: string };

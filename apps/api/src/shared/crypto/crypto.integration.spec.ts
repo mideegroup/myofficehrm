@@ -3,7 +3,7 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 
 import type { INestApplicationContext } from "@nestjs/common";
-import { Module } from "@nestjs/common";
+import { Global, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -60,8 +60,13 @@ const specUsers: { tenantId: string; userId: string }[] = [];
 
 async function boot(): Promise<INestApplicationContext> {
   const [{ SharedModule }] = await Promise.all([import("../shared.module.js")]);
+  // Global like the prod CryptoModule — the suite can't reach
+  // catalog/'s CryptoModule (the element matrix); the in-memory key
+  // store over the real env KEK satisfies SharedModule's DEK
+  // consumers (SensitiveRepository injects TenantDekService at
+  // index [2] — a root-scope provider is invisible to it).
+  @Global()
   @Module({
-    imports: [SharedModule],
     providers: [
       {
         provide: TenantDekService,
@@ -72,7 +77,10 @@ async function boot(): Promise<INestApplicationContext> {
           ),
       },
     ],
+    exports: [TenantDekService],
   })
+  class SpecCryptoModule {}
+  @Module({ imports: [SharedModule, SpecCryptoModule] })
   class TestCryptoModule {}
   const ctx = await NestFactory.createApplicationContext(TestCryptoModule, {
     logger: false,

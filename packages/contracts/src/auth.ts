@@ -49,10 +49,14 @@ export interface AuthTokensData {
   /** Seconds until the access token expires. */
   accessTokenExpiresIn: number;
   /**
-   * Opaque rotating refresh credential (`<sessionId>.<secret>`) — mirrored
-   * into the httpOnly refresh cookie for web clients; BFF/mobile keep it.
+   * Opaque rotating refresh credential (`<sessionId>.<secret>`) —
+   * present ONLY on the explicit body-transport flow
+   * (`tokenTransport: "body"` opt-in, spec 13 §4). The default cookie
+   * flow omits it: the credential rides the httpOnly `mohr_refresh`
+   * cookie and a body token is never preferred where the cookie is
+   * presented (review 2026-11-28 S4 / P2-T13).
    */
-  refreshToken: string;
+  refreshToken?: string;
   /** Value to send as `X-CSRF-Token` on cookie-authenticated mutations. */
   csrfToken: string;
   user: AuthUserView;

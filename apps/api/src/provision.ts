@@ -3,7 +3,6 @@ import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import type { LogLevel } from "@nestjs/common";
 
-import { AppModule } from "./app.module.js";
 import { provisionBody } from "./catalog/provisioning/provisioning.dto.js";
 import {
   ProvisioningService,
@@ -74,6 +73,17 @@ async function main(): Promise<void> {
       ? {}
       : { setupToken: flagValue("--setup-token") }),
   };
+
+  // Same suppression as invite.ts: a seconds-long operator run must not
+  // claim real jobs beside the live runner (an operator-set value wins).
+  // ORDERING IS LOAD-BEARING: ConfigModule's forRoot validates env when
+  // SharedModule is IMPORTED and writes validated defaults back into
+  // process.env — a static AppModule import would backfill
+  // JOBS_RUNNER_ENABLED="true" before this line ever ran, making the
+  // ??= dead code (R2 finding). The dynamic import keeps the env
+  // assignment ahead of the freeze.
+  process.env.JOBS_RUNNER_ENABLED ??= "false";
+  const { AppModule } = await import("./app.module.js");
 
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: [...LOG_LEVELS],

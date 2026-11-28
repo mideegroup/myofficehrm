@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
-depends-on: 00 (F5, F7, F13, D7, D8, D13, D18, D19), 03 (entities it exposes)
-last-updated: 2026-11-24
+depends-on: 00 (F5, F7, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes)
+last-updated: 2026-11-28
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -31,6 +31,8 @@ Written as a public spec:
 | `GET /bff/v1/capabilities` | Contract version, enabled modules, feature flags, limits — §3's whole mechanism |
 | `GET /bff/v1/me` | Identity + linked employee + tenant info |
 | `GET/PATCH /bff/v1/me/profile` | ESS self-edit (PATCH fields may be approval-gated server-side) |
+| `GET/POST /bff/v1/me/emergency-contacts` · `PATCH/DELETE …/{id}` | Own emergency contacts (POST honors `Idempotency-Key` — §5) |
+| `GET/POST /bff/v1/me/dependants` · `PATCH/DELETE …/{id}` | Own dependants (POST honors `Idempotency-Key` — §5) |
 | `GET /bff/v1/leave/balances` | Balances per type/period |
 | `GET/POST /bff/v1/leave/requests` · `GET/DELETE …/{id}` | Submit, view, cancel |
 | `GET /bff/v1/attendance/today` · `POST /clock-events` | Day status + clock in/out (attendance module enabled → advertised via capabilities) |
@@ -74,6 +76,33 @@ config.
 `GET /bff/v1/capabilities` returns contract version, enabled modules
 (leave/attendance/payroll…), feature flags, limits, and deprecation notices.
 
+The reference implementation's shape (shipped, `ESS_CONTRACT_VERSION`
+rides the wire in `packages/contracts`):
+
+```json
+{
+  "contractVersion": 1,
+  "modules": { "me": true, "profile": true, "documents": true,
+               "directory": true, "team": true, "leave": false,
+               "attendance": false, "schedule": false,
+               "approvals": false, "payslips": false,
+               "notifications": false, "ask": false },
+  "features": { "module:leave": false, "…": "…" },
+  "limits": { "documentUploadMaxBytes": 10485760,
+              "downloadTokenTtlSeconds": 60,
+              "listPageSizeMax": 500 },
+  "deprecations": []
+}
+```
+
+`modules` is the literal ship-list — unshipped surface reads `false`,
+never absent (the key set is contract vocabulary); `ask` flips only
+when an `midee-ai` package registers (`00` §6 D21). `features` is the
+caller's tenant entitlement snapshot verbatim. **The endpoint is
+authenticated** (recorded decision): the payload is tenant-scoped — an
+unauthenticated call has no snapshot to describe, and the session-start
+call happens post-login anyway.
+
 Rules:
 
 - Servers MUST implement it — it's the one endpoint that exists from v1.0.
@@ -96,6 +125,17 @@ Rules:
   same-origin: the web tier reverse-proxies `/api/` to the api (`14` §1,
   `00` §6 D19), so the web surface needs no CORS policy and the
   cookie-scoped paths are re-prefixed at the proxy, never in the bundle.
+- **Token transport (shipped rule):** session-issuing routes
+  (`POST /auth/login`, `POST /auth/mfa/verify`) accept an explicit
+  `tokenTransport: "body"` opt-in — the response body then carries
+  `refreshToken` and no `mohr_refresh` cookie is set. That is the
+  BFF/mobile consumer path this spec assumes. **Cookie-present always
+  wins:** a request already carrying the `mohr_refresh` cookie takes
+  the cookie path regardless of the flag — the body credential is
+  never returned on a cookie-authenticated exchange, and
+  `/auth/refresh` never prefers a body token when the cookie is
+  present (the opt-in can never re-open the credential path the
+  cookie closes).
 - **TLS only.** Clients MUST refuse `http://` base URLs (localhost/dev
   exception allowed).
 - Revocation: refresh rotation detects reuse → session family revoked
@@ -107,10 +147,19 @@ Rules:
   "requestId" } }` — machine `code` stable within a version.
 - **Pagination**: cursor-based (`?cursor=`, `?limit=`, response
   `nextCursor`) — offsets forbidden on unbounded collections.
-- **Idempotency**: `Idempotency-Key` header on all mutations; retries are
-  safe by contract.
+- **Idempotency**: `Idempotency-Key` on row-minting mutations — shipped
+  on `POST /bff/v1/documents`, `POST /me/emergency-contacts`,
+  `POST /me/dependants` (a replayed key resolves to the FIRST mint,
+  never a sibling; DB-level partial unique is the primitive). The
+  contract direction is every row-minting mutation; coverage widens as
+  the mutation surface grows (recorded gap, not a normative claim on
+  today's PATCH/DELETE surface — idempotent-by-shape verbs need no key).
 - **Request IDs**: `X-Request-Id` echoed everywhere for support/debugging.
-- **Rate limiting**: `429` + `Retry-After` + `X-RateLimit-*` headers.
+- **Rate limiting**: `429` + `Retry-After` + `X-RateLimit-*` headers —
+  shipped on the auth credential routes (`/auth/login`,
+  `/auth/mfa/*`, `/auth/refresh` — `AuthRateLimitGuard`) and the
+  provisioning setup routes; NOT yet a blanket convention on data
+  endpoints (recorded gap — widens with the abuse-case review).
 - **Validation**: 422 with per-field error details; consistent shape.
 - **Vendor extension namespacing**: implementation-specific fields under
   `x-<vendor>-*` so third-party backends can add data without polluting the
@@ -145,11 +194,18 @@ Rules:
 
 ## 6. Governance
 
-- **OpenAPI-first**: the spec is an OpenAPI document maintained
-  contract-first; server implementation and generated clients derive from it.
-- **Contract tests** (Pact or equivalent) between the mobile app and the
-  reference implementation — a release breaks either side visibly, in CI,
-  not in production.
+- **Contract source**: the canon is this document + the hand-versioned
+  `packages/contracts` package (`ESS_CONTRACT_VERSION` + the DTO
+  types both sides compile against — `00` §6 D9's shipped mechanism).
+  An OpenAPI document is a recorded deferral, NOT a shipped artifact —
+  the generated-client premise was superseded when the contracts
+  package landed; if OpenAPI generation lands later this section gains
+  the derivation rules then.
+- **Contract tests** pin the wire shapes in CI (`contracts` test lane —
+  `money.test.ts` and siblings assert canonical serialization; the api
+  integration lane asserts the envelope + error shapes end-to-end). A
+  Pact-style consumer-driven suite is the recorded future for the
+  mobile pairing.
 - **Changelog**: every contract change is versioned and documented; the spec
   lives in its own repo eventually (`00` F5's generic-contract direction).
 - **Stability tiers**: mark endpoints `stable` / `beta` in the spec; beta

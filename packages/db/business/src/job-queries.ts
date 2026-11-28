@@ -286,6 +286,12 @@ export async function ensureSweepJob(
     await insertScheduledJob(tx, tenantId, { type, payload, runAt });
     return;
   }
+  // `cancelled` resurrects the same as `failed` — DELIBERATE (review
+  // N10): a sweep is infrastructure, not user work — the runner
+  // re-ensures it per tick, so an operator cannot keep one cancelled.
+  // Cancelling a sweep is not a supported operator act; if one is ever
+  // wanted it needs an off-switch the ensure loop consults (a
+  // tenant_settings flag), not a row state the next tick resurrects.
   if (row.status === "failed" || row.status === "cancelled") {
     await tx
       .update(scheduledJobs)

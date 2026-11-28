@@ -21,7 +21,7 @@ env:
 #   security/dependency (+ SBOM) → multi-arch images
 #
 # `gate` is the single fast lane every expensive stage hangs off:
-# ubuntu-latest × node 22 — install, format:check, typecheck, lint.
+# ubuntu-latest × node 24 — install, format:check, typecheck, lint.
 # All downstream jobs declare `needs: gate`, so a static-check failure
 # red-lights the pipeline in ~2 minutes instead of after a full matrix.
 # `checks` keeps the old ci job's os×node breadth for unit + build and
@@ -48,7 +48,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -142,7 +142,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: migration runner (bootstrap → apply → coverage → isolation → compat → drift)
@@ -181,7 +181,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: contract tests
@@ -220,7 +220,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: playwright chromium (browser + system deps)
@@ -272,7 +272,7 @@ jobs:
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       # Advisory only — output captured + uploaded, never gates the
       # pipeline on transient advisory noise.

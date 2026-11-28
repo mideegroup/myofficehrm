@@ -68,6 +68,12 @@ let executor: PlatformExecutor;
 let dek: TenantDekService;
 let store: TenantKeyStore;
 let kms: KMSProvider;
+/** The KEK the booted provider actually holds — the ambient
+ *  KMS_MASTER_KEY when set (CI supplies a random one), else the spec
+ *  default. Rotation tests must retire THIS key, never the constant —
+ *  a previous-key list holding a key the store never sealed under
+ *  unwraps nothing (review N3). */
+let activeKekHex: string;
 
 const fixtureTenantIds: string[] = [];
 
@@ -86,6 +92,7 @@ async function fixtureTenant(): Promise<string> {
 beforeAll(async () => {
   if (!DB) return;
   process.env.KMS_MASTER_KEY ??= KEK_HEX;
+  activeKekHex = process.env.KMS_MASTER_KEY;
   const [{ SharedModule }] = await Promise.all([
     import("../../shared/shared.module.js"),
   ]);
@@ -250,7 +257,7 @@ describe("P2-T4 — per-tenant DEKs on real catalog.tenant_deks rows", () => {
       // to the previous-key list — a second service over the SAME store.
       const rotatedKms = new EnvKmsProvider(
         parseKmsMasterKey(ROTATED_KEK_HEX),
-        [parseKmsMasterKey(KEK_HEX)],
+        [parseKmsMasterKey(activeKekHex)],
       );
       const rotatedService = new TenantDekService(
         new CatalogTenantKeyStore(executor),
@@ -270,7 +277,7 @@ describe("P2-T4 — per-tenant DEKs on real catalog.tenant_deks rows", () => {
         expect(after.kekId).toBe(rotatedKms.keyId);
         // The blob is re-sealed — a provider holding ONLY the old KEK
         // cannot unwrap it.
-        const oldOnly = new EnvKmsProvider(parseKmsMasterKey(KEK_HEX));
+        const oldOnly = new EnvKmsProvider(parseKmsMasterKey(activeKekHex));
         await expect(
           oldOnly.unwrap(
             after.wrappedDek,
