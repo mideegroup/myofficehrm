@@ -6,7 +6,6 @@ import type { LogLevel } from "@nestjs/common";
 
 import type { TenantId } from "@myofficehrm/types";
 
-import { AppModule } from "./app.module.js";
 import { CatalogTenantDirectory } from "./catalog/tenant-directory.js";
 import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { AuthTokenService } from "./shared/auth/auth.tokens.js";
@@ -118,8 +117,14 @@ async function main(): Promise<void> {
   // interval driver. A seconds-long operator run must not claim real
   // jobs beside the live runner (SKIP LOCKED makes it safe but loud):
   // the spec-driven shape the runner's own suite uses. An operator-set
-  // value still wins (`??=`).
+  // value still wins (`??=`). ORDERING IS LOAD-BEARING: ConfigModule's
+  // forRoot validates env when SharedModule is IMPORTED and writes
+  // validated defaults back into process.env — a static AppModule
+  // import would backfill JOBS_RUNNER_ENABLED="true" before this line
+  // ever ran, making the ??= dead code (R2 finding). The dynamic
+  // import keeps the env assignment ahead of the freeze.
   process.env.JOBS_RUNNER_ENABLED ??= "false";
+  const { AppModule } = await import("./app.module.js");
 
   const app = await NestFactory.createApplicationContext(AppModule, {
     logger: [...LOG_LEVELS],
