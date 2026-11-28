@@ -1030,6 +1030,12 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       } finally {
         rmSync(outDir, { recursive: true, force: true });
       }
+      // The export leaves the tenant LIVE — retire it the same way the
+      // rewrap fixture does (rows + DEK) or the suite leaves an active
+      // tenant whose file rows point into the removed storage root.
+      const cliTenant = (await findTenantForErasure(client, cliSlug))!;
+      await eraseTenantRows(client, cliTenant);
+      await dek.shred(cliTenant.id);
     },
     TEST_TIMEOUT,
   );
