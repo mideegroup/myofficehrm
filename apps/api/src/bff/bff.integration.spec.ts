@@ -666,6 +666,22 @@ describe("P2-T11 ESS surface", () => {
         409,
         ROWSET_ERROR_CODES.CONTACT_PRIMARY_CONFLICT,
       );
+      // Concurrent same-key creates serialize on the employee-row
+      // FOR UPDATE lock — the loser waits, then replays the winner's
+      // mint: one row, two identical responses.
+      const body3 = {
+        name: "Eve Third",
+        relationship: "friend",
+        phone: "+94-77-3333",
+      };
+      const [cA, cB] = await Promise.all([
+        run(tenantA, () => essMe.createContact(self, body3, "key-c3", req())),
+        run(tenantA, () => essMe.createContact(self, body3, "key-c3", req())),
+      ]);
+      expect(cA.data.item.id).toBe(cB.data.item.id);
+      expect(
+        (await run(tenantA, () => essMe.listContacts(self, req()))).data.items,
+      ).toHaveLength(2);
       const updated = await run(tenantA, () =>
         essMe.updateContact(
           self,
