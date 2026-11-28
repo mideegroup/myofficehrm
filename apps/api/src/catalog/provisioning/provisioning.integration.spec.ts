@@ -124,6 +124,7 @@ let entitlementRepo: EntitlementRepository;
 // runtime pool, so it stays open until the outer afterAll (closing it
 // early would end the pool the main context still uses).
 let fixedApp: INestApplicationContext | undefined;
+let ambientFixedId: string | undefined;
 
 // Fixture bookkeeping — every tenant the suite creates, for teardown.
 const fixtureTenants: { tenantId: string; adminEmail: string }[] = [];
@@ -279,6 +280,13 @@ beforeAll(async () => {
   process.env.PROVISIONING_SETUP_TOKEN = SETUP_TOKEN;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
+  // The SaaS-topology describes need TENANT_FIXED_ID unset — a
+  // self-host .env pinning the fixed deployment would leak the fixed
+  // path into every provision + entitlement assertion (the
+  // fixed-tenant describe sets its own). Save + restore: the afterAll
+  // hands the ambient value back to the shared worker.
+  ambientFixedId = process.env.TENANT_FIXED_ID;
+  delete process.env.TENANT_FIXED_ID;
   app = await boot();
   platform = app.get<PlatformExecutor>(PLATFORM_EXECUTOR);
   provisioner = app.get(ProvisioningService);
@@ -319,7 +327,11 @@ afterAll(async () => {
     }
   } finally {
     delete process.env.PROVISIONING_SETUP_TOKEN;
-    delete process.env.TENANT_FIXED_ID;
+    if (ambientFixedId !== undefined) {
+      process.env.TENANT_FIXED_ID = ambientFixedId;
+    } else {
+      delete process.env.TENANT_FIXED_ID;
+    }
     await fixedApp?.close();
     await app.close();
   }

@@ -68,11 +68,19 @@ let platform: PlatformExecutor;
 let entitlement: EntitlementService;
 let check: EntitlementCheckService;
 let settings: EntitlementRepository;
+let ambientFixedId: string | undefined;
 
 const tenantIds: string[] = [];
 
 beforeAll(async () => {
   if (!DB) return;
+  // Enforce the doc contract above — TENANT_FIXED_ID unset: a
+  // self-host .env that pins the fixed-tenant deployment would
+  // otherwise leak the fixed path into every SaaS assertion. Save +
+  // restore so the shared worker's ambient env is unchanged for
+  // sibling spec files.
+  ambientFixedId = process.env.TENANT_FIXED_ID;
+  delete process.env.TENANT_FIXED_ID;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
 
@@ -103,6 +111,9 @@ afterAll(async () => {
     await platform.run((db) => deleteProvisioningFixtureRows(db, tenantIds));
   } finally {
     await app.close();
+    if (ambientFixedId !== undefined) {
+      process.env.TENANT_FIXED_ID = ambientFixedId;
+    }
   }
 });
 
