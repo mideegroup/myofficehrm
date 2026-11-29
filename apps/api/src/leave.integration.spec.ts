@@ -507,16 +507,17 @@ const nextMonday = (): string => {
   return monday;
 };
 
-/** `addDays` result pulled back into the current leave year — same
- *  walk-back `nextMonday` uses, weekday-preserving (±7 steps). A
- *  `mon + N` fixture date can spill into January near year-end, where
- *  `seedRequestReady` holds no entitlement (`currentPeriod()` only)
- *  and the submit leg would fail before the assertion under test. */
-const clampToLeaveYear = (iso: string): string => {
-  const dec31 = `${day(0).slice(0, 4)}-12-31`;
-  let d = iso;
-  while (d > dec31) d = addDays(d, -7);
-  return d;
+/** A mid-year Monday with months of in-year runway both ways — for
+ *  fixtures booking several `mon + N` ranges. A December
+ *  `nextMonday` leaves at most one in-year Mon–Fri week, so later
+ *  offsets either spill into the unfunded next period or clamp onto
+ *  the first week's claims (an end-only clamp can even land BEFORE
+ *  the start). June 15's week plus three more can never leave the
+ *  year, and mid-year bookings never collide across fixtures. */
+const midYearMonday = (): string => {
+  const jun15 = `${day(0).slice(0, 4)}-06-15`;
+  const dow = new Date(`${jun15}T00:00:00Z`).getUTCDay();
+  return addDays(jun15, (8 - dow) % 7 || 7);
 };
 
 /** §5.2's chargeable count under the Mon–Fri fixture pattern. */
@@ -4287,6 +4288,7 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
         entitlement: 10,
       });
       const period = currentPeriod();
+      const mon = midYearMonday();
       const selfActor = actor(tenantA, {
         userId: empUserId,
         permissions: [],
@@ -4296,8 +4298,8 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
         {
           employeeId: f.emp.id,
           leaveTypeId: f.type.id,
-          startDate: nextMonday(),
-          endDate: addDays(nextMonday(), 2),
+          startDate: mon,
+          endDate: addDays(mon, 2),
         },
         selfActor,
       );
@@ -4333,8 +4335,8 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       const req2 = await submitRequestFixture(tenantA, {
         employeeId: f.emp.id,
         leaveTypeId: f.type.id,
-        startDate: addDays(nextMonday(), 7),
-        endDate: addDays(nextMonday(), 8),
+        startDate: addDays(mon, 7),
+        endDate: addDays(mon, 8),
       });
       await expectHttpError(
         run(tenantA, () =>
@@ -4643,7 +4645,7 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
         entitlement: 10,
         allowHalfDay: true,
       });
-      const mon = nextMonday();
+      const mon = midYearMonday();
 
       // Both halves on a single day → 0.5 (edge-halving, not quartering).
       const singleHalf = await submitRequestFixture(tenantA, {
@@ -5024,7 +5026,7 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       const a = actor(tenantA);
       const f = await seedRequestReady(tenantA, { entitlement: 10 });
       const period = currentPeriod();
-      const mon = nextMonday();
+      const mon = midYearMonday();
 
       // One request in each open state.
       const draft = await run(tenantA, () =>
@@ -5257,7 +5259,7 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
     { timeout: TEST_TIMEOUT },
     async () => {
       const a = actor(tenantA);
-      const mon = nextMonday();
+      const mon = midYearMonday();
       const approver = actor(tenantA, { permissions: ["leave:approve"] });
 
       // ── Keyed decision replay (BUG-0005): a decided request's
@@ -5336,12 +5338,11 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       // under an already-submitted request doesn't flip the retry to
       // a reference error — the request's own state gate wins
       // (`409 STATE_INVALID`: the row can never submit again).
-      const resubmitDate = clampToLeaveYear(addDays(mon, 14));
       const r2b = await submitRequestFixture(tenantA, {
         employeeId: f2.emp.id,
         leaveTypeId: f2.type.id,
-        startDate: resubmitDate,
-        endDate: resubmitDate,
+        startDate: addDays(mon, 14),
+        endDate: addDays(mon, 14),
       });
       await run(tenantA, () =>
         leave.updateType(f2.type.id, { active: false }, a, META),
@@ -5456,8 +5457,8 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
             {
               employeeId: f5.emp.id,
               leaveTypeId: f5.type.id,
-              startDate: clampToLeaveYear(addDays(mon, 14)),
-              endDate: clampToLeaveYear(addDays(mon, 14)),
+              startDate: addDays(mon, 14),
+              endDate: addDays(mon, 14),
               reason: "x",
               attachmentFileObjectId: foreignFile.id,
             },
@@ -5475,8 +5476,8 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       const r2 = await submitRequestFixture(tenantA, {
         employeeId: f5.emp.id,
         leaveTypeId: f5.type.id,
-        startDate: clampToLeaveYear(addDays(mon, 7)),
-        endDate: clampToLeaveYear(addDays(mon, 8)),
+        startDate: addDays(mon, 7),
+        endDate: addDays(mon, 8),
       });
       const teamOnly = actor(tenantA, { permissions: ["team:read"] });
       await expectHttpError(

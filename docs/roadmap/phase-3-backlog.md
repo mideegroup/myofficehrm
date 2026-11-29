@@ -886,6 +886,17 @@ review):**
   and commits — under the old in-loop append that closes the cycle
   and deadlocks; under the deferral the sweep resumes and applies.
   Spec → **58/58**.
+- **Review round 6 (2026-11-29, r6 pass)** — the round-5 clamp could
+  REVERSE a range (Dec-24-Monday years: `mon+7` stays Dec 31 while
+  `mon+8` walks back to Dec 25 < start), and even a correct range
+  clamp squeezes later bookings onto the same employee's earlier
+  claims — a December `nextMonday` leaves at most one in-year
+  Mon–Fri week. Replaced by `midYearMonday`: the first Monday after
+  June 15, months of runway both ways so `mon + N` offsets can
+  never spill, span years, or collide. Applied to every test
+  booking beyond the first in-year week (the §5.2 amount test, the
+  §8.3 consumer test, the cancel test, and the consolidated review
+  test); both clamp helpers removed. Spec → **58/58**.
 
 **Non-goals:** ESS routes (T7 — this card ships the domain service +
 admin REST); sweeps (T6); notifications derivation (T8 — outbox
