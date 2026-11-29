@@ -105,10 +105,12 @@ export class EssController {
         documents: true,
         directory: true,
         team: true,
-        leave: false,
+        // P3-T7 — the §1 leave + approvals rows are mounted (honest
+        // advertisement: `notifications` stays false until T8 ships).
+        leave: true,
         attendance: false,
         schedule: false,
-        approvals: false,
+        approvals: true,
         payslips: false,
         notifications: false,
         // D-P2-2 — no package-registration seam exists yet; when one

@@ -35,8 +35,10 @@ import {
   leaveLedgerKeyId,
   listAccruingLeaveTypes,
   listApprovedDayRequestsCovering,
+  listApprovedLeaveRequestsInRange,
   listHolidayDatesInRange,
   listLeaveAdjustmentsPage,
+  listLeaveBalancesByEmployees,
   listLeaveBalancesForPair,
   listLeaveBalancesPage,
   listLeaveBalancesSweep,
@@ -303,6 +305,15 @@ export class LeaveRepository {
   findLeaveBalance(tx: BusinessTx, key: LeaveBalanceKey) {
     return findLeaveBalance(tx, key);
   }
+
+  /** §10.2's `/team/balances` read — the subtree's balance rows at
+   *  one period (the bound arrives as the caller's id set). */
+  listLeaveBalancesByEmployees(
+    tx: BusinessTx,
+    opts: { employeeIds: readonly string[]; period: string },
+  ) {
+    return listLeaveBalancesByEmployees(tx, opts);
+  }
   listLeaveAdjustmentsPage(tx: BusinessTx, opts: LeaveAdjustmentListOptions) {
     return listLeaveAdjustmentsPage(tx, opts);
   }
@@ -373,6 +384,15 @@ export class LeaveRepository {
     date: string,
   ) {
     return listApprovedDayRequestsCovering(tx, employeeId, date);
+  }
+
+  /** §10.2's `/team/calendar` read — approved day+hour rows on the
+   *  employee set overlapping `[from, to]`. */
+  listApprovedLeaveRequestsInRange(
+    tx: BusinessTx,
+    opts: { employeeIds: readonly string[]; from: string; to: string },
+  ) {
+    return listApprovedLeaveRequestsInRange(tx, opts);
   }
   /** §5.2's subtraction source — active holiday dates in `[from, to]`. */
   listHolidayDatesInRange(
@@ -538,6 +558,7 @@ export {
   addLeaveMonths,
   computeChargeableDays,
   dayEquivalentAt,
+  eachIsoDate,
   expiryUnpostedQuanta,
   isLeaveEligibleAt,
   isLeavePeriodStart,

@@ -290,6 +290,33 @@ export async function listPendingWorkflowTasksByAssignee(
     .orderBy(asc(workflowTasks.createdAt), asc(workflowTasks.id));
 }
 
+/** §7.3's override-axis enumeration — EVERY pending task on a pending
+ *  instance (assigned AND parked), UNBOUNDED at the row layer like
+ *  the parked read: the core intersects each row's resolved subject
+ *  employee with the actor's `overridePermission` bound — the bound
+ *  is the disclosure gate, never the query. Oldest first. */
+export async function listPendingWorkflowTasks(
+  tx: BusinessTx,
+): Promise<WorkflowTaskWithInstance[]> {
+  return tx
+    .select({ task: workflowTasks, instance: workflowInstances })
+    .from(workflowTasks)
+    .innerJoin(
+      workflowInstances,
+      and(
+        eq(workflowTasks.tenantId, workflowInstances.tenantId),
+        eq(workflowTasks.workflowInstanceId, workflowInstances.id),
+      ),
+    )
+    .where(
+      where(
+        eq(workflowTasks.status, "pending"),
+        eq(workflowInstances.status, "pending"),
+      ),
+    )
+    .orderBy(asc(workflowTasks.createdAt), asc(workflowTasks.id));
+}
+
 /** §7.3's parked pool — pending NULL-assignee tasks, UNBOUNDED at the
  *  row layer (the caller intersects each row's resolved subject
  *  employee with the actor's override bound — the pool's

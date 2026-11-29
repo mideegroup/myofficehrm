@@ -225,6 +225,39 @@ export async function listOpenLeaveRequests(
     .orderBy(asc(leaveRequests.id));
 }
 
+/** §10.2's `/team/calendar` read — every APPROVED request (day AND
+ *  hour units) on the employee set overlapping `[from, to]`. The
+ *  `team:read` bound is the caller's argument (the query answers
+ *  the rows it is asked for, never wider). */
+export async function listApprovedLeaveRequestsInRange(
+  tx: BusinessTx,
+  opts: {
+    employeeIds: readonly string[];
+    from: string;
+    to: string;
+  },
+): Promise<LeaveRequestRow[]> {
+  if (opts.employeeIds.length === 0) return [];
+  return tx
+    .select()
+    .from(leaveRequests)
+    .where(
+      and(
+        inArray(leaveRequests.employeeId, [...opts.employeeIds]),
+        isNull(leaveRequests.deletedAt),
+        isNull(leaveRequests.purgedAt),
+        eq(leaveRequests.status, "approved"),
+        lte(leaveRequests.startDate, opts.to),
+        gte(leaveRequests.endDate, opts.from),
+      ),
+    )
+    .orderBy(
+      asc(leaveRequests.employeeId),
+      asc(leaveRequests.startDate),
+      asc(leaveRequests.id),
+    );
+}
+
 /** §8.4's re-eval read — approved DAY-unit requests covering `date`
  *  (the `onLeave → active` edge fires iff this set goes empty). */
 export async function listApprovedDayRequestsCovering(
@@ -344,6 +377,18 @@ export interface UpdateLeaveRequestPatch {
   /** Draft edits (owner editable per §8.1) + the admin-cancel reason
    *  column posture — a reason-bearing cancel may stamp it. */
   reason?: string | null | undefined;
+  /** §8.1's draft-PATCH fields — the create-shape columns a draft may
+   *  still move (`unit` mirrors the resolved type's denomination,
+   *  never a free choice; `amount` stays outside — F-LEAVE-2's freeze
+   *  point is the submit leg, a draft carries no claim). */
+  leaveTypeId?: string | undefined;
+  startDate?: string | undefined;
+  endDate?: string | undefined;
+  startHalf?: boolean | null | undefined;
+  endHalf?: boolean | null | undefined;
+  hours?: string | null | undefined;
+  unit?: string | undefined;
+  attachmentFileObjectId?: string | null | undefined;
 }
 
 export async function updateLeaveRequest(
@@ -380,7 +425,10 @@ export function scheduledHoursForDate(
   return typeof hours === "number" && hours > 0 ? hours : 0;
 }
 
-function eachIsoDate(
+/** Inclusive `[startDate, endDate]` date enumeration — the
+ *  chargeable-day loop AND §10.2's `/team/calendar` `dates[]`
+ *  expansion share the one date walker. */
+export function eachIsoDate(
   startDate: string,
   endDate: string,
   fn: (iso: string) => void,

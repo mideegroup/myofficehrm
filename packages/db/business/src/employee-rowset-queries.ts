@@ -648,6 +648,33 @@ export async function resolveDelegationCoverage(
   return rows.map((r) => r.delegateId);
 }
 
+/** The reverse coverage read — which delegators `delegateId` covers
+ *  under `scope` today (`'all'`-scope rows count like the forward
+ *  read). §7.3's inbox axis 2 enumerates a delegate's covered
+ *  delegators; the decide path itself still evaluates the forward
+ *  read against the task's assignee. */
+export async function listDelegatorsCoveredBy(
+  tx: BusinessTx,
+  delegateId: string,
+  scope: Exclude<DelegationScope, "all">,
+  onDate: string,
+): Promise<string[]> {
+  const rows = await tx
+    .selectDistinct({ delegatorId: delegations.delegatorId })
+    .from(delegations)
+    .where(
+      and(
+        eq(delegations.delegateId, delegateId),
+        isNull(delegations.revokedAt),
+        lte(delegations.fromDate, onDate),
+        gte(delegations.toDate, onDate),
+        sql`${delegations.scope} in (${scope}, 'all')`,
+      ),
+    )
+    .orderBy(asc(delegations.delegatorId));
+  return rows.map((r) => r.delegatorId);
+}
+
 export interface InsertDelegationInput {
   delegatorId: string;
   delegateId: string;

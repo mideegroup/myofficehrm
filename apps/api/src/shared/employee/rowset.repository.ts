@@ -23,6 +23,7 @@ import {
   insertEmployeeQualification,
   insertEmployeeSkill,
   listDelegationsByDelegator,
+  listDelegatorsCoveredBy,
   listEmergencyContacts,
   listEmployeeDependants,
   listEmployeeNotes,
@@ -253,6 +254,16 @@ export class EmployeeRowsetRepository {
     onDate: string,
   ) {
     return resolveDelegationCoverage(tx, delegatorId, scope, onDate);
+  }
+  /** The reverse coverage read — delegators `delegateId` covers under
+   *  `scope` today (§7.3's inbox axis 2). */
+  listDelegatorsCoveredBy(
+    tx: BusinessTx,
+    delegateId: string,
+    scope: Exclude<DelegationScope, "all">,
+    onDate: string,
+  ) {
+    return listDelegatorsCoveredBy(tx, delegateId, scope, onDate);
   }
   insertDelegation(tx: BusinessTx, input: InsertDelegationInput) {
     return insertDelegation(tx, this.tenantId(), input);

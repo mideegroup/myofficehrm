@@ -25,6 +25,7 @@ import {
   type WorkflowInstanceRow,
   type WorkflowTaskDecision,
   type WorkflowTaskRow,
+  type WorkflowTaskWithInstance,
 } from "./workflow.repository.js";
 
 /**
@@ -82,6 +83,17 @@ export interface WorkflowSubjectBinding {
     tx: BusinessTx,
     subjectId: string,
   ): Promise<string | undefined>;
+  /** §10.2's inbox payload — the subject's summary shape for the
+   *  `/approvals` row (the leave binding answers the leave-request
+   *  projection). The CORE never joins subject tables — per-subject
+   *  reads live beside their own rows, and this resolver is how a
+   *  binding contributes its shape to the inbox. `undefined` = the
+   *  subject is unresolvable → the row answers as absent (the
+   *  existence-disclosure posture every other axis applies). */
+  resolveSubjectSummary(
+    tx: BusinessTx,
+    subjectId: string,
+  ): Promise<Record<string, unknown> | undefined>;
 }
 
 /** Request-meta the audit entries carry (the `LeaveRequestMeta`
@@ -133,6 +145,18 @@ export interface ParkedWorkflowTask {
   task: WorkflowTaskRow;
   instance: WorkflowInstanceRow;
   subjectEmployeeId: string;
+}
+
+/** A decideable inbox row (§10.2's `GET /approvals` item) — the
+ *  pending task + its instance + the binding-rendered subject
+ *  payload. `subject` is the subjectType's own shape, opaque here:
+ *  the core composes the three axes, the BINDING renders the
+ *  subject — a per-type join in the engine would be the exact
+ *  defect the registry exists to prevent. */
+export interface DecideableWorkflowTask {
+  task: WorkflowTaskRow;
+  instance: WorkflowInstanceRow;
+  subject: Record<string, unknown>;
 }
 
 /** The server's UTC business date — delegation coverage resolves
@@ -640,6 +664,114 @@ export class WorkflowCoreService {
       }
     }
     return out;
+  }
+
+  // ── listDecideableTasks — §10.2's ESS inbox (the three axes) ───────
+
+  /**
+   * `GET /approvals`' task set — the pending tasks the actor may act
+   * on under §7.3's SAME three axes `decide` authorizes:
+   *
+   *   1. ASSIGNEE — pending tasks naming the actor's linked employee;
+   *   2. DELEGATE — pending tasks assigned to a delegator the actor
+   *      covers TODAY under that task's binding `delegationScope`
+   *      (the forward `resolveDelegationCoverage` read inverted: the
+   *      delegate enumerates its covered delegators, then keeps only
+   *      the tasks whose subject binding names that scope — a
+   *      delegator's tasks under other scopes never resolve);
+   *   3. OVERRIDE — every pending task whose resolved subject employee
+   *      the actor's `overridePermission` bound covers; the parked
+   *      NULL-assignee pool is inside this enumeration by
+   *      construction (it is the only axis a parked task ever
+   *      surfaces on).
+   *
+   * The union dedupes on task id (a task answerable under several
+   * axes arrives once) and answers oldest-first. Each row carries
+   * the subject payload through the binding's
+   * `resolveSubjectSummary` — the core composes, the binding
+   * renders. An unregistered subjectType or an unresolvable subject
+   * drops its row (existence-disclosure — the inbox never reveals a
+   * task whose subject it cannot honestly describe).
+   */
+  async listDecideableTasks(
+    actor: AuthPrincipal,
+  ): Promise<DecideableWorkflowTask[]> {
+    return this.repo.withTx(async (tx) => {
+      const scope = await this.scope.resolve(tx, actor);
+      const today = businessToday();
+      const seen = new Map<string, WorkflowTaskWithInstance>();
+      const offer = (rows: WorkflowTaskWithInstance[]) => {
+        for (const row of rows) {
+          if (!seen.has(row.task.id)) seen.set(row.task.id, row);
+        }
+      };
+      if (scope.ownEmployeeId !== undefined) {
+        // Axis 1 — assignee.
+        offer(
+          await this.repo.listPendingWorkflowTasksByAssignee(
+            tx,
+            scope.ownEmployeeId,
+          ),
+        );
+        // Axis 2 — delegate coverage, one enumeration per registered
+        // delegation scope.
+        const delegationScopes = new Set(
+          [...this.subjects.values()].map((b) => b.delegationScope),
+        );
+        for (const delegationScope of delegationScopes) {
+          const delegators = await this.rowset.listDelegatorsCoveredBy(
+            tx,
+            scope.ownEmployeeId,
+            delegationScope,
+            today,
+          );
+          for (const delegatorId of delegators) {
+            const rows = await this.repo.listPendingWorkflowTasksByAssignee(
+              tx,
+              delegatorId,
+            );
+            offer(
+              rows.filter(
+                (row) =>
+                  this.subjects.get(row.instance.subjectType)
+                    ?.delegationScope === delegationScope,
+              ),
+            );
+          }
+        }
+      }
+      // Axis 3 — the override bound over the full pending set (the
+      // parked pool is inside by construction).
+      for (const row of await this.repo.listPendingWorkflowTasks(tx)) {
+        const entry = this.subjects.get(row.instance.subjectType);
+        if (entry === undefined) continue;
+        const subjectEmployeeId = await entry.resolveSubjectEmployeeId(
+          tx,
+          row.instance.subjectId,
+        );
+        if (subjectEmployeeId === undefined) continue;
+        if (scopeCovers(scope, subjectEmployeeId, entry.overridePermission)) {
+          offer([row]);
+        }
+      }
+      const rows = [...seen.values()].sort(
+        (a, b) =>
+          a.task.createdAt.getTime() - b.task.createdAt.getTime() ||
+          (a.task.id < b.task.id ? -1 : 1),
+      );
+      const out: DecideableWorkflowTask[] = [];
+      for (const { task, instance } of rows) {
+        const entry = this.subjects.get(instance.subjectType);
+        if (entry === undefined) continue;
+        const subject = await entry.resolveSubjectSummary(
+          tx,
+          instance.subjectId,
+        );
+        if (subject === undefined) continue;
+        out.push({ task, instance, subject });
+      }
+      return out;
+    });
   }
 
   // ── getInstance — §10.1's read-only inspection ─────────────────────

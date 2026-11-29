@@ -512,6 +512,28 @@ export async function listLeaveBalancesPage(
     .limit(opts.limit);
 }
 
+/** §10.2's `/team/balances` read — live balance rows for an EMPLOYEE
+ *  SET at one period (the `team:read` subtree bound arrives as the
+ *  caller's id list). */
+export async function listLeaveBalancesByEmployees(
+  tx: BusinessTx,
+  opts: { employeeIds: readonly string[]; period: string },
+): Promise<LeaveBalanceRow[]> {
+  if (opts.employeeIds.length === 0) return [];
+  return tx
+    .select()
+    .from(leaveBalances)
+    .where(
+      where(
+        inArray(leaveBalances.employeeId, [...opts.employeeIds]),
+        eq(leaveBalances.period, opts.period),
+        isNull(leaveBalances.deletedAt),
+        isNull(leaveBalances.purgedAt),
+      ),
+    )
+    .orderBy(asc(leaveBalances.employeeId), asc(leaveBalances.leaveTypeId));
+}
+
 /** Point read — unlocked (the write path's locked read is
  *  `ensureLeaveBalance`'s FOR UPDATE). */
 export async function findLeaveBalance(

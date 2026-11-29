@@ -995,7 +995,40 @@ a manager sees assigned + coverable approvals and decides; a delegate
 decides inside the coverage window only; capability row truth on a
 minimal build.
 
-**Evidence (on completion):** commit pointer + spec coverage.
+**Evidence (2026-11-29, `feature/p3-ess-leave` @ development
+`ab56769` — uncommitted pending owner review):** `bff/ess-leave.
+controller.ts` (263 lines) mounts every §10.2 row + `ess.dto.ts`
+gains the leave/approvals query+body schemas; `capabilities.modules.
+leave`/`.approvals` read `true` (P2-T11 contract — asserted verbatim
+in spec). The approvals inbox composes on the CORE —
+`WorkflowCoreService.listDecideableTasks(actor)` unions §7.3's three
+axes (assignee ∪ `listDelegatorsCoveredBy` delegate coverage per
+registered `delegationScope` ∪ `leave:approve`-covering over the
+full pending enumeration — the parked pool inside by construction),
+deduped, oldest-first; `WorkflowSubjectBinding` gains
+`resolveSubjectSummary` so subjects render through the registry —
+the BFF never joins leave tables (`leave.md` §7.1 → v0.8 ruling +
+the workflows spec's `SPEC_BINDING` stub). `LeaveService` gains the
+own-bound ESS block (balances w/ zero-materialized eligible types +
+the submit gate's own `deriveAvailableQuanta`; requests list/get/
+create/draft-PATCH/cancel; `decideApproval` task-bound → shared
+`decideLeg` — the request-level §9.2 disclosure gate stays on the
+request route while the task route answers the core's authority
+codes verbatim; `listTeamCalendar`/`listTeamBalances` on
+`scopeVisibleIds(team:read)` + `listDirectoryEntries` — the `/team`
+bound reused, never re-derived). db-business: `listPendingWorkflow
+Tasks`, `listDelegatorsCoveredBy`, `listApprovedLeaveRequestsInRange`,
+`listLeaveBalancesByEmployees`, draft-patch columns on the request
+update. Spec `bff.integration.spec.ts` — 4 new tests on the real
+seam stack: eligible/zero-materialized balance enumeration +
+ineligible-posture absence + unlinked 404; own-request CRUD +
+draft-PATCH + foreign-id 404s + `Idempotency-Key` replay/conflict;
+the three-axes inbox (assignee/delegate/override) + parked-pool row +
+subject payload shape + the deny matrix verbatim (outside-window
+delegate + stranger → `403 APPROVAL_NOT_ASSIGNED`, decided → `409`,
+reject-no-comment → 422, decision-key replay + foreign-shape 409);
+`/team/calendar` dates-clip + `/team/balances` taken-after-approve +
+outsider exclusion + non-holder 403s.
 
 **Non-goals:** `/notifications` endpoints (T8); admin REST (T2/T3/T5 —
 already shipped); web UI (T9 — the BFF is transport-complete without

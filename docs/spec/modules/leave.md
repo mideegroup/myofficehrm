@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.7
+version: 0.9
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             D14, D18, §9 change control), 01 (§4 V1 scope), 02 (§2
@@ -685,7 +685,14 @@ WorkflowTask:     id, tenant_id, workflowInstanceId,
   `leave:approve`/`leaveApprovals`/`leave:read` in T5); `06` §1's
   test is grep-level. Registration rides the
   `OutboxService.registerHandler` precedent — code-level bindings,
-  never configuration.
+  never configuration. Implementation ruling (v0.8): a THIRD
+  resolver lands in T7 — `resolveSubjectSummary(tx, subjectId)`
+  answers the §10.2 inbox's subject payload (the leave-request
+  projection `{id, employee:{id,name}, leaveType:{code,name,color},
+  startDate,endDate,unit,amount,reason,attachmentStatus}`); the core
+  composes §7.3's decideable set, the binding renders the subject —
+  the `/approvals` row never joins leave tables (a per-type join in
+  the BFF is the exact defect the registry exists to prevent).
 
 ### 7.2 The Phase-5 boundary — explicitly NOT built [DECIDED]
 
@@ -974,6 +981,8 @@ Conventions: canon envelope + cursor + `Idempotency-Key` + request IDs
 | `POST /bff/v1/leave/requests` | Create draft or submit in one call (`status` field, default `submitted`); §5/§8.1 gates with the named error codes; `Idempotency-Key` honored (F-LEAVE-3 — first-mint replay). |
 | `GET /bff/v1/leave/requests/{id}` | Own request detail + the bound instance's task status + attachment descriptor; another employee's id → 404. |
 | `DELETE /bff/v1/leave/requests/{id}` | Self-cancel → `cancelled` per §8.1 (draft/submitted/approved-per-window); 404 foreign. |
+| `PATCH /bff/v1/leave/requests/{id}` | §8.1's owner-editable draft edit — the route shape the canon rows don't name (the deferral note below assigns it here; `13` §1 amended in v0.6). Editable set = the create-shape fields (`leaveTypeId`/`startDate`/`endDate`/`startHalf`/`endHalf`/`hours`/`reason`/`attachmentFileObjectId`); a non-draft row → `409 LEAVE_REQUEST_STATE_INVALID`; `amount` never carries (F-LEAVE-2 freezes at submit); `status` never flips (submit stays the transition). Nullable fields take explicit `null` as the clear — `hours: null` in particular is REQUIRED for an hour→day `leaveTypeId` switch (a stored hours value can't ride a day-unit merge; an hourly type still rejects the cleared shape). Owner-only — a foreign id 404s; the claiming checks (overlap, schedule, balance, eligibility) re-run at submit, the moment they bind — drafts claim nothing (§5.3). |
+| `POST /bff/v1/leave/requests/{id}/submit` | The saved draft's promote transition — the route shape §1's rows don't name either (same deferral note as the PATCH; `13` §1 amended in v0.7). `status:"submitted"` on create covers create-and-submit; this row covers submit-later — without it an ESS-saved draft is unsubmittable. §8.1's submit gates verbatim (non-draft → `409 LEAVE_REQUEST_STATE_INVALID`, reason-required, the claiming checks bind NOW). Owner-only — a foreign id 404s. |
 | `GET /bff/v1/approvals` | Pending `WorkflowTask`s the caller may act on — assignee, or ∈ `resolveCoverage(assignee,'leaveApprovals')`, or `leave:approve` scope-covering the subject employee (the parked NULL-assignee pool answers under the same bound — §7.3). Each row carries the task + the resolved subject (`leaveRequest` → `{id, employee:{id,name}, leaveType:{code,name,color}, startDate,endDate,unit,amount,reason,attachmentStatus}`) — subjects resolve through the `subjectType` registry, never a per-type join in the BFF. |
 | `POST /bff/v1/approvals/{id}/decision` | `{decision: 'approved'|'rejected', comment?}` — §7.3 authorization + §8.1 decide spine; reject requires `comment`; a decided task → `409 APPROVAL_TASK_STATE`; replayed decision key → the recorded outcome (F-LEAVE-3). |
 
@@ -998,6 +1007,28 @@ draft PATCH — the §8.1 edit posture lives on the ESS route.
   posture only) · `LEAVE_TYPE_CODE_IN_USE` · `LEAVE_POLICY_OVERLAP` ·
   `APPROVAL_NOT_ASSIGNED` · `APPROVAL_TASK_STATE` ·
   `LEAVE_IDEMPOTENCY_CONFLICT` · `PERMISSION_DENIED`.
+- Implementation ruling (v0.8 — P3-T7): **the task-bound decide's
+  disclosure posture differs from the request-bound one's.** On
+  `/:id/decision` (request-bound) §9.2's gate answers unauthorized
+  callers 404 — the request's existence is the secret. On
+  `/approvals/{id}/decision` the caller addresses a TASK (the inbox
+  row's identifier), so the core's §7.3 authority check IS the
+  answer: unauthorized decide → `403 APPROVAL_NOT_ASSIGNED`, decided
+  task → `409 APPROVAL_TASK_STATE` (`already-decided`), a task id
+  that doesn't exist or whose subject isn't `leaveRequest` → 404.
+  The decide leg still runs the keyed-replay lookup, the request-
+  state check, and the balance re-check inside the one tx.
+- Implementation ruling (v0.8): the inbox composes §7.3's three axes
+  on the CORE as `listDecideableTasks(actor)` — assignee ∪
+  delegate-covered-delegator tasks (the `resolveCoverage` read
+  inverted per registered `delegationScope`) ∪ the
+  `overridePermission`-covered set enumerated over ALL pending tasks
+  (the parked NULL-assignee pool lands inside by construction — it is
+  the only axis a parked task ever surfaces on); deduped on task id,
+  oldest-first, subjects rendered by the binding's
+  `resolveSubjectSummary` (§7.1). Rows whose subject type is
+  unregistered or whose subject doesn't resolve drop silently —
+  existence-disclosure, the same posture every other axis applies.
 
 ## 11. Attachments & the FileObject Flow
 

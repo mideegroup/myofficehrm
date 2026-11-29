@@ -118,6 +118,10 @@ const SPEC_BINDING: WorkflowSubjectBinding = {
     Promise.resolve(stubEmployees.get(subjectId)?.subjectEmployeeId),
   resolveAssigneeEmployeeId: (_tx, subjectId) =>
     Promise.resolve(stubEmployees.get(subjectId)?.assigneeEmployeeId),
+  resolveSubjectSummary: (_tx, subjectId) =>
+    Promise.resolve(
+      stubEmployees.has(subjectId) ? { id: subjectId } : undefined,
+    ),
 };
 
 async function bootContext(): Promise<INestApplicationContext> {
