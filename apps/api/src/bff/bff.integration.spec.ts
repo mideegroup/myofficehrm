@@ -1398,6 +1398,24 @@ describe("P3-T7 ESS leave + approvals", () => {
       );
       expect(listedParam.data.items).toHaveLength(2);
 
+      // The cursor round-trips — the service's composite `epoch~uuid`
+      // page marker passes the query schema and returns the next page.
+      const page1 = await run(tenantA, () =>
+        essLeave.listRequests(self, { limit: 1 }, req()),
+      );
+      expect(page1.data.items).toHaveLength(1);
+      expect(page1.data.nextCursor).toBeTruthy();
+      const page2 = await run(tenantA, () =>
+        essLeave.listRequests(
+          self,
+          { limit: 1, cursor: page1.data.nextCursor! },
+          req(),
+        ),
+      );
+      expect(page2.data.items).toHaveLength(1);
+      expect(page2.data.items[0]!.id).not.toBe(page1.data.items[0]!.id);
+      expect(page2.data.nextCursor).toBeNull();
+
       // Foreign ids → 404 on every own-bound route
       // (GET/PATCH/submit/DELETE).
       await expectHttpError(
