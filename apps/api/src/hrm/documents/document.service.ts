@@ -636,14 +636,45 @@ export class DocumentService {
     actor: AuthPrincipal,
     meta: DocumentRequestMeta,
     insert: (tx: BusinessTx, detected: string) => Promise<FileObjectRow>,
+    opts: { enforceUploadGate?: boolean } = {},
   ): Promise<FileObjectRow> {
     const ref: StorageRef = { bucket: file.bucket, key: file.storageKey };
+    const drop = () => this.storage.delete(ref).catch(() => {});
+    // `enforceUploadGate` mounts §5.1's upload gates (size +
+    // allowlist + declared/detected mismatch) on the shared stage —
+    // the CSV-import bypass keeps its "parser is the format gate"
+    // posture, but a user-facing attachment is an upload and takes
+    // the upload gates.
+    if (opts.enforceUploadGate === true && file.size > this.maxBytes) {
+      await drop();
+      throw documentTooLarge(this.maxBytes);
+    }
     let detected: string;
     try {
       detected = await detectMime(this.storage, ref);
     } catch (error) {
-      await this.storage.delete(ref).catch(() => {});
+      await drop();
       throw error;
+    }
+    if (opts.enforceUploadGate === true) {
+      const gate = evaluateUploadGate(
+        file.mimetype === "" ? null : file.mimetype,
+        detected,
+        this.allowedMime,
+      );
+      if (!gate.ok) {
+        await drop();
+        if (gate.reason === "mismatch") {
+          throw documentMimeMismatch({
+            declared: gate.declared,
+            detected: gate.detected,
+          });
+        }
+        throw documentTypeNotAllowed({
+          declared: gate.declared,
+          detected: gate.detected,
+        });
+      }
     }
     let row: FileObjectRow;
     try {

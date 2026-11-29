@@ -832,6 +832,23 @@ review):**
   the decision window; §8.3's system stamp propagates INTO
   `core.cancel` (`workflow.instance.cancelled` audits
   `actorType 'system'`, no synthetic-zero-uuid "user" row).
+- **Review round 2 (2026-12-14, leave.md →v0.6)** — PR #66's
+  fifteen findings settled: the submit leg serializes on the
+  employee row and re-checks the live type's `allowHalfDay`; overlap
+  runs exact hour-space math with the holiday calendar (day-spans
+  contribute nothing on a holiday; exact-fit to `scheduledHours` is
+  legal); `decideRequest` gained the keyed-replay fast-path + the
+  unauthorized→404 disclosure gate + the hoisted balance lock; the
+  request read axes narrowed to `leave:read`|own|decideable per
+  §9.2's matrix (`team:read` is `/team/calendar` presence, never
+  detail); `attachmentFileObjectId` provenance-gates on the filer's
+  `uploadedBy`; `stageImportFile` enforces the §5.1 MIME gate for
+  the leave mount; the §8.3 consumer skips `historical` backfills,
+  locks+re-reads each open request, and `applyPendingLifecycleEvents`
+  re-emits the separation event at apply-time so notice-window
+  filings cascade. F-LEAVE-5 records the `period`-derivation drift
+  (`yearStart` mutation) deferred to a schema change. Spec →
+  **57/57**.
 
 **Non-goals:** ESS routes (T7 — this card ships the domain service +
 admin REST); sweeps (T6); notifications derivation (T8 — outbox

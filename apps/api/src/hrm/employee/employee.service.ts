@@ -3282,6 +3282,26 @@ export class EmployeeService {
               },
             ),
           );
+          // A pending separation fired its outbox event at RECORD
+          // time — requests filed during the notice period would
+          // escape the §8.3 cascade. Emit the applied-time event so
+          // the same consumer path catches them (`applied: true`
+          // marks the second emission; handlers stay idempotent —
+          // nothing open cancels to nothing).
+          const verb = EVENT_VERB[event.type as LifecycleEventType];
+          if (verb === "resigned" || verb === "terminated") {
+            await this.outbox.append(tx, tenantId, {
+              type: `employee.${verb}`,
+              payload: {
+                tenant_id: tenantId,
+                employeeId: employee.id,
+                effectiveDate: event.effectiveDate,
+                actorId: event.actorId,
+                pending: false,
+                applied: true,
+              },
+            });
+          }
         });
         if (frozen) continue;
         applied += 1;
