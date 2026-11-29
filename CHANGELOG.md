@@ -2107,6 +2107,22 @@ versioning follows SemVer once tagged releases begin.
   `(tenant_id, key, channel, locale)`-unique; studio ownership flagged
   for Phase-4 review). `07` §1 names the delivering entities → v0.4.
 
+- **Org timezone fields require a named IANA zone** (2026-11-29,
+  `feature/p3-leave-ledger` — P3-T3 review rounds). `tzField`
+  (`org.dto.ts` — legal-entity, work-schedule, and location writes)
+  now refines to a named zone via `isTimeZone`
+  (`@myofficehrm/types`); previously any non-empty ≤64-char string
+  stored. **Effect on existing data:** pre-existing non-IANA values
+  are treated as corrupt inputs by the §5.2 business-date chain —
+  `resolveBusinessZone` skips them to the next leg (work schedule →
+  legal entity → UTC) instead of evaluating them. That includes
+  UTC-offset strings such as `"UTC+05:30"`: Node can evaluate them,
+  but they are not named zones under `03` §10's `Location.timezone`
+  contract, so they resolve through the fallback rather than as an
+  offset — an employee's leave "today" can never 500 on a stored
+  value, and the carryover-expiry boundary never silently shifts on
+  a corrupt zone.
+
 ### Fixed
 
 - **Tailwind v4 `@source` gap — `packages/ui` was never scanned**
