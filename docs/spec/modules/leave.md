@@ -786,14 +786,20 @@ draft → cancelled;  submitted → cancelled;  approved → cancelled
   `unit`/`allowHalfDay` mutation applied after the draft was filed
   gates the submit against the live shape, not the create-time one.
 - **One lock order across the write spine [P3-T5 review]:** every
-  leg takes its row locks in the same sequence — **employee → type →
-  request → balance → workflow → audit**. The entry paths (create/
-  submit/cancel/decide/separation) lock the employee row up front
-  (the §8.4 onLeave edge writes it post-balance, so it must already
-  be held), and a direct-submit's `leave.request.created` audit
-  defers to after the balance lock so no path ever holds the tenant
-  audit lock before the balance lock — an inverted pair on shared
-  rows is the deadlock this rule exists to kill.
+  leg's FIRST acquisition of each resource class follows the same
+  sequence — **employee → type → request → balance → workflow →
+  audit**. The entry paths (create/submit/cancel/decide/separation)
+  lock the employee row up front (the §8.4 onLeave edge writes it
+  post-balance, so it must already be held), and a direct-submit's
+  `leave.request.created` audit defers to after the balance lock so
+  no path ever holds the tenant audit lock before the balance lock.
+  Two honest nuances: the deferred creation audit legitimately
+  lands BETWEEN balance and `core.mint` (the mint's own audits
+  re-enter an already-held lock), and the §8.3 consumer iterates
+  per request while holding the tx-wide audit lock — safe because
+  employee-first ordering means no competitor can hold a later-class
+  lock while the consumer waits (its only unsatisfied wait is on
+  rows no one may hold without the employee lock it already owns).
 - **Decide disclosure + keyed replay [P3-T5 review]:** a decide call
   from a principal with no §7.3 path (and no read axis) answers
   `404 LEAVE_REQUEST_NOT_FOUND` — existence never leaks through the

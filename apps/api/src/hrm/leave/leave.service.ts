@@ -2743,12 +2743,25 @@ export class LeaveService implements OnModuleInit {
       const peek = await this.repo.findLeaveRequestById(tx, id);
       if (peek === undefined) throw leaveRequestNotFound();
       await this.employees.findEmployeeByIdForNoKeyUpdate(tx, peek.employeeId);
-      const type = await this.assertLiveTypeForLedger(tx, peek.leaveTypeId);
+      // Type LOCK in canonical position (employee → type → request) —
+      // but the LIVE check defers past the request's own state gate:
+      // a repeated submit on a deactivated type answers the
+      // `409 STATE_INVALID` the transition contract promises (the row
+      // can never submit again — the reference error would pretend a
+      // reactivation fixes it).
+      const type = await this.repo.findLeaveTypeByIdForNoKeyUpdate(
+        tx,
+        peek.leaveTypeId,
+      );
+      if (type === undefined) throw leaveNotFound("LeaveType");
       const request = await this.repo.findLeaveRequestById(tx, id, true);
       if (request === undefined) throw leaveRequestNotFound();
       await this.assertRequestOwned(tx, actor, request);
       if (request.status !== "draft") {
         throw leaveRequestStateInvalid("submit", request.status);
+      }
+      if (!type.active || type.deletedAt !== null || type.purgedAt !== null) {
+        throw leaveInactiveReference("leaveTypeId");
       }
       const reason = request.reason;
       if (reason === null || reason.trim() === "") {

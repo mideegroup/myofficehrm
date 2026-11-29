@@ -862,6 +862,17 @@ review):**
   the real boundary (7-hour day, bookings summing to the cap); the
   §8.3 test drives the real `applyPendingLifecycleEvents` sweep.
   Spec → **57/57**.
+- **Review round 4 (2026-12-14, r3 pass)** — `separate`'s per-report
+  audit appends defer to after the loop (a held audit lock can never
+  wait on the next report's row — the leave-cancel ↔ manager-
+  separation deadlock); `submitRequest` splits type-lock from
+  live-validation so a resubmit on a deactivated type answers `409
+  STATE_INVALID` per the transition contract (state gate beats the
+  reference error); the §8.1 ruling now names the first-acquisition
+  semantics + the consumer's audit-held iteration; the separation
+  spec seeds a fixed past employment start (Jan-1-safe) + a direct
+  report proving `reportsReassigned`. Spec → **57/57** (employee
+  suite 60/60 confirms the deferral is regression-free).
 
 **Non-goals:** ESS routes (T7 — this card ships the domain service +
 admin REST); sweeps (T6); notifications derivation (T8 — outbox

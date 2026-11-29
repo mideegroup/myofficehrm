@@ -2665,6 +2665,14 @@ export class EmployeeService {
     if (reports.length === 0) return;
     const reassignments: { employeeId: string; toManagerId: string | null }[] =
       [];
+    // The tenant audit lock is tx-wide — appending inside the loop
+    // would hold it while the NEXT report's employee/employment locks
+    // are still being taken, and any caller holding that report's row
+    // and waiting on the audit lock deadlocks the pair (leave's
+    // cancel leg is exactly that caller). Collect the entries and
+    // append them AFTER every report row is locked — same order, same
+    // tx, one lock-order story (row locks → outbox → audit).
+    const pendingAudits: AuditEntryInput[] = [];
     for (const report of reports) {
       const to = overrides.has(report.id.toLowerCase())
         ? overrides.get(report.id.toLowerCase())!
@@ -2746,10 +2754,9 @@ export class EmployeeService {
           },
         });
         // §3.2's audit spine covers cascade writes too — each report's
-        // reassignment is a real mutation on their record.
-        await this.audit.append(
-          tx,
-          this.tenantId(),
+        // reassignment is a real mutation on their record. Deferred
+        // to after the loop per the lock-order note above.
+        pendingAudits.push(
           this.auditEntry(
             "employee.transferred",
             "lifecycleEvent",
@@ -2773,6 +2780,9 @@ export class EmployeeService {
         );
       }
       reassignments.push({ employeeId: report.id, toManagerId: to });
+    }
+    for (const entry of pendingAudits) {
+      await this.audit.append(tx, this.tenantId(), entry);
     }
     payload["reportsReassigned"] = reassignments;
   }

@@ -5320,6 +5320,28 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
         "LEAVE_HALF_DAY_NOT_ALLOWED",
       );
 
+      // ── Resubmit precedence (BUG-0002): deactivating the type
+      // under an already-submitted request doesn't flip the retry to
+      // a reference error — the request's own state gate wins
+      // (`409 STATE_INVALID`: the row can never submit again).
+      const r2b = await submitRequestFixture(tenantA, {
+        employeeId: f2.emp.id,
+        leaveTypeId: f2.type.id,
+        startDate: addDays(mon, 14),
+        endDate: addDays(mon, 14),
+      });
+      await run(tenantA, () =>
+        leave.updateType(f2.type.id, { active: false }, a, META),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(r2b.id, a, META)),
+        409,
+        "LEAVE_REQUEST_STATE_INVALID",
+      );
+      await run(tenantA, () =>
+        leave.updateType(f2.type.id, { active: true }, a, META),
+      );
+
       // ── Holiday overlap (BUG-0006): a day-unit span contributes
       // nothing on a holiday — an hour booking lands there legally.
       const cal = await run(tenantA, () =>
@@ -5479,13 +5501,30 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
     { timeout: TEST_TIMEOUT },
     async () => {
       const a = actor(tenantA);
-      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      // A fixed past start date — the resignation's effectiveDate is
+      // day(0); on Jan 1 the default year-01-02 start would postdate
+      // it and planEvent would reject before the assertions run.
+      const f = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        employmentStartDate: "2020-01-01",
+      });
       const mon = nextMonday();
       const req = await submitRequestFixture(tenantA, {
         employeeId: f.emp.id,
         leaveTypeId: f.type.id,
         startDate: mon,
         endDate: addDays(mon, 1),
+      });
+      // A direct report — `reportsReassigned` on the applied emission
+      // only materializes when the departed actually manages someone.
+      const report = await seedEmployee(tenantA, {
+        legalEntityId: f.entity.id,
+        workScheduleId: f.schedule.id,
+        managerId: f.emp.id,
+      });
+      await seedEmployment(tenantA, report.id, f.entity.id, {
+        managerId: f.emp.id,
+        startDate: "2020-01-01",
       });
 
       // A `historical: true` backfill event (writeHistoricalEmployment
@@ -5561,6 +5600,18 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       expect(
         (appliedEvent!.payload as { employmentId?: string }).employmentId,
       ).toBe(f.employment.id);
+      // …and the resolved `reportsReassigned` — the direct report's
+      // manager-change rode the cascade into the same payload.
+      const reassignments = (
+        appliedEvent!.payload as {
+          reportsReassigned?: {
+            employeeId: string;
+            toManagerId: string | null;
+          }[];
+        }
+      ).reportsReassigned;
+      expect(reassignments).toBeDefined();
+      expect(reassignments!.some((r) => r.employeeId === report.id)).toBe(true);
       for (const id of [req.id, noticeReq.id]) {
         const cancelled = await run(tenantA, () => leave.getRequest(id, a));
         expect(cancelled.item.status).toBe("cancelled");
