@@ -46,8 +46,9 @@ versioning follows SemVer once tagged releases begin.
   derivation (rejected terminal / all-approved → approved /
   `completedAt`) + `workflow.task.decided` audit on the task row
   (the subject-row audit is the caller's composition, §12.3).
-  `cancel` = instance+pending tasks `cancelled` +
-  `workflow.instance.cancelled` audit; terminal instances immutable
+  `cancel` = both §8.1 rows — `pending → cancelled` AND
+  `approved → cancelled` (withdrawal; decided tasks keep record,
+  `previousStatus` audited) — `rejected`/`cancelled` immutable
   (`WORKFLOW_INSTANCE_STATE` 409). `listParked` = the scope-BOUNDED
   pool — NULL-assignee pending tasks whose resolved subject employee
   is covered by the actor's override bound (existence-disclosure — a

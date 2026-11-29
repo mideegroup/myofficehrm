@@ -305,6 +305,13 @@ async function seedBoundGrant(
   });
 }
 
+/** Every minted instance — the teardown sweeps still-pending rows
+ *  (DELETE is revoked from `app_runtime` on both workflow tables —
+ *  §14's history posture — so cancel-to-terminal is the only cleanup
+ *  the runtime grant can reach; parked NULL-assignee residue would
+ *  otherwise sit in the pool on a reused DB). */
+const minted: { tenantId: string; instanceId: string }[] = [];
+
 /** The minted pair + a pending-instance guard — the spec's compose. */
 async function mint(
   tenantId: string,
@@ -312,7 +319,7 @@ async function mint(
   requestedBy?: string,
   createdBy?: string,
 ) {
-  return run(tenantId, () =>
+  const out = await run(tenantId, () =>
     wfRepo.withTx((tx) =>
       core.mint(tx, {
         type: WORKFLOW_TYPE,
@@ -323,6 +330,8 @@ async function mint(
       }),
     ),
   );
+  minted.push({ tenantId, instanceId: out.instance.id });
+  return out;
 }
 
 async function auditLog(tenantId: string) {
@@ -352,6 +361,23 @@ afterAll(async () => {
     stubEmployees.clear();
     for (const tenantId of [tenantA, tenantB]) {
       await run(tenantId, async () => {
+        // §14 revokes DELETE on both workflow tables — the teardown
+        // sweep is cancel-to-terminal: no PENDING residue (parked
+        // NULL-assignee rows would otherwise sit in the pool on a
+        // reused DB). Terminal rows stay — history, like every other
+        // module's residue under the append-posture grants.
+        const sweeper = actor(tenantId);
+        for (const { tenantId: t, instanceId } of minted) {
+          if (t !== tenantId) continue;
+          await wfRepo
+            .withTx((tx) => core.cancel(tx, instanceId, sweeper))
+            .catch((e: unknown) => {
+              // Terminal already — nothing to sweep.
+              if (!(e instanceof HttpException) || e.getStatus() !== 409) {
+                throw e;
+              }
+            });
+        }
         // Workflow rows cascade on the instance; instances/tasks die
         // with the tenant-scoped purge of their subjects' users —
         // employees RESTRICT nothing here (decided_by/assignee are
@@ -877,6 +903,78 @@ describe("workflow core — cancel cascade + the §10.1 inspection gate", () => 
         ),
         409,
         WORKFLOW_ERROR_CODES.APPROVAL_TASK_STATE,
+      );
+    },
+  );
+
+  envIt(
+    "§8.1's approved → cancelled withdrawal — the decided task keeps its record; rejected instances are immutable",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const subjectId = randomUUID();
+      const managerUser = await seedUser(tenantA);
+      const assignee = await seedEmployee(tenantA, {
+        userId: managerUser.id,
+      });
+      stubEmployees.set(subjectId, { assigneeEmployeeId: assignee.id });
+      const { instance, task } = await mint(tenantA, subjectId);
+      const approver = actor(tenantA, { userId: managerUser.id });
+      await run(tenantA, () =>
+        wfRepo.withTx((tx) =>
+          core.decide(tx, task.id, { decision: "approved", actor: approver }),
+        ),
+      );
+
+      // Withdrawal — the §8.1 approved→cancelled row: instance cancels,
+      // the DECIDED task keeps its record (only pending tasks cascade).
+      const canceller = await seedUser(tenantA);
+      const out = await run(tenantA, () =>
+        wfRepo.withTx((tx) =>
+          core.cancel(
+            tx,
+            instance.id,
+            actor(tenantA, { userId: canceller.id }),
+          ),
+        ),
+      );
+      expect(out.instance.status).toBe("cancelled");
+      expect(out.instance.completedAt).not.toBeNull();
+      expect(out.cancelledTasks).toHaveLength(0);
+      const reread = await run(tenantA, () =>
+        wfRepo.withTx((tx) => wfRepo.findWorkflowTaskById(tx, task.id)),
+      );
+      expect(reread?.status).toBe("approved"); // decision is history
+      const logs = await auditLog(tenantA);
+      const row = logs.find(
+        (r) =>
+          r.action === "workflow.instance.cancelled" &&
+          r.entityId === instance.id,
+      );
+      expect(JSON.stringify(row?.newValues)).toContain(
+        `"previousStatus":"approved"`,
+      );
+
+      // Rejected is immutable — no withdrawal from a terminal reject.
+      const subjectId2 = randomUUID();
+      stubEmployees.set(subjectId2, { assigneeEmployeeId: assignee.id });
+      const rejected = await mint(tenantA, subjectId2);
+      await run(tenantA, () =>
+        wfRepo.withTx((tx) =>
+          core.decide(tx, rejected.task.id, {
+            decision: "rejected",
+            comment: "no",
+            actor: approver,
+          }),
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          wfRepo.withTx((tx) =>
+            core.cancel(tx, rejected.instance.id, approver),
+          ),
+        ),
+        409,
+        WORKFLOW_ERROR_CODES.WORKFLOW_INSTANCE_STATE,
       );
     },
   );

@@ -46,8 +46,9 @@ export function workflowInstancePending(): HttpException {
   );
 }
 
-/** A terminal instance (`approved|rejected|cancelled`) takes no further
- *  transitions — cancel or derivation writes on it conflict. */
+/** A `rejected`/`cancelled` instance is immutable history — cancel or
+ *  derivation writes on it conflict. `approved` is NOT in this set:
+ *  §8.1's `approved → cancelled` withdrawal row is a live transition. */
 export function workflowInstanceState(current: string): HttpException {
   return new HttpException(
     {

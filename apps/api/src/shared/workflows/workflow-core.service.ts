@@ -528,11 +528,15 @@ export class WorkflowCoreService {
   /**
    * Instance `cancelled` + every pending task `cancelled` +
    * `workflow.instance.cancelled` audit — same tx, under the same
-   * instance lock decide serializes on. T5's requester/admin cancel
-   * rides it; the spec's `§8.1` cancel spine (balance restore +
-   * subject cancel + audit + outbox) is the CALLER's composition —
-   * this seam owns only the workflow rows. Terminal instances are
-   * immutable history → `WORKFLOW_INSTANCE_STATE` (409).
+   * instance lock decide serializes on. §8.1's cancel spine has TWO
+   * rows, and both ride this seam: `draft|submitted → cancelled`
+   * (a `pending` instance) AND `approved → cancelled` (withdrawal —
+   * the instance's decided task keeps its record; only pending tasks
+   * cascade). `rejected`/`cancelled` instances are immutable history →
+   * `WORKFLOW_INSTANCE_STATE` (409). T5's requester/admin cancel and
+   * §8.3's separation cascade compose it; the subject-side writes
+   * (balance restore + subject cancel + outbox) are the CALLER's
+   * composition — this seam owns only the workflow rows.
    */
   async cancel(
     tx: BusinessTx,
@@ -548,7 +552,7 @@ export class WorkflowCoreService {
       instanceId,
     );
     if (instance === undefined) throw workflowNotFound("WorkflowInstance");
-    if (instance.status !== "pending") {
+    if (instance.status !== "pending" && instance.status !== "approved") {
       throw workflowInstanceState(instance.status);
     }
     const cancelledAt = new Date();
@@ -558,6 +562,9 @@ export class WorkflowCoreService {
       { status: "cancelled", completedAt: cancelledAt },
     );
     if (updated === undefined) throw workflowNotFound("WorkflowInstance");
+    // Pending tasks cascade; decided/skipped rows keep their record —
+    // an approved instance's task set is untouched (the decision is
+    // history; the cancellation is the withdrawal).
     const cancelledTasks = await this.repo.cancelPendingWorkflowTasks(
       tx,
       instance.id,
@@ -574,6 +581,7 @@ export class WorkflowCoreService {
         {
           newValues: {
             status: "cancelled",
+            previousStatus: instance.status,
             cancelledBy: actor.userId,
             cancelledAt: cancelledAt.toISOString(),
             cancelledTaskIds: cancelledTasks.map((t) => t.id),

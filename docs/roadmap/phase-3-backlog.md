@@ -569,8 +569,11 @@ review):**
     the caller's composition; §12.3's "each entity's trail is its
     own").
   - `cancel` — instance `cancelled` + pending tasks `cancelled` +
-    `workflow.instance.cancelled` audit under the same lock; terminal
-    instances → `WORKFLOW_INSTANCE_STATE` 409 (immutable history).
+    `workflow.instance.cancelled` audit under the same lock. §8.1's
+    spine has TWO rows and both ride it: `pending → cancelled` AND
+    `approved → cancelled` (withdrawal — the decided task keeps its
+    record; `previousStatus` is audited); `rejected`/`cancelled` →
+    `WORKFLOW_INSTANCE_STATE` 409 (immutable history).
   - `listParked` — the scope-BOUNDED pool T7 wires: pending NULL-
     assignee tasks whose resolved subject employee is covered by the
     actor's `overridePermission` bound — an unresolvable subject or
@@ -596,7 +599,8 @@ review):**
   bootstrap` + `apply` clean through `0072`):**
   - `pnpm -F @myofficehrm/api exec vitest run
     src/platform/workflows/workflows.integration.spec.ts` —
-    **11/11** on a NON-LEAVE stub subject (`specRequest`): assigned
+    **12/12** on a NON-LEAVE stub subject (`specRequest`) +
+    `workflows.controller.spec.ts` **3/3** wire-mapping: assigned
     mint (live manager keeps), parked mints (separated + absent
     candidates), the one-live-process partial unique → domain 409,
     assignee / delegate (`decidedAsDelegateOf` audited, `decidedBy` =
@@ -638,6 +642,28 @@ review):**
     `listWorkflowInstancesBySubject` /
     `listPendingWorkflowTasksByAssignee` are T5/T7 seams shipped
     early by design (documented in their comments).
+- **Post-review (PR #65 — devin-review lane, 3 findings, all
+  addressed):**
+  - **Real fix — `approved → cancelled`:** the reviewer caught that
+    §8.1's withdrawal row (and §8.3's separation cascade riding it)
+    needs instance cancel on `approved`, not just `pending`. `cancel`
+    now accepts `pending|approved`; `rejected`/`cancelled` stay
+    immutable. Decided tasks keep their record (the cascade moves
+    pending only); the audit carries `previousStatus`. Spec coverage
+    added — approve→cancel lands with the task still `approved`,
+    rejected-instance cancel 409s.
+  - **Teardown sweep — cancel-to-terminal:** §14 revokes DELETE on
+    both workflow tables, so the spec can't delete residue — it now
+    tracks every minted instance and `cancel`s the still-pending ones
+    in `afterAll` (the only cleanup the runtime grant reaches). No
+    parked NULL-assignee rows linger in the pool on a reused DB;
+    terminal residue is history like every module's.
+  - **Controller wire-mapping spec added:** `workflows.controller.spec`
+    — non-DB unit spec over a stubbed core: the `uuidParam` gate
+    answers `VALIDATION_FAILED` before the core, DTO serialization
+    (dates→ISO, nulls), the `{data,requestId}` envelope, and 404
+    passthrough. HTTP-level coverage stays the `tooling/e2e` lane's
+    convention (no api spec runs supertest).
 
 **Non-goals:** the `leave.request` mint call-site (T5 wires submit);
 any Phase-5 machinery (definitions/nodes/conditions/SLA — spec §7.2's
