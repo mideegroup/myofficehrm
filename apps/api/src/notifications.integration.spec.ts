@@ -244,19 +244,23 @@ const midYearMonday = (): string => {
   const dow = new Date(`${jun15}T00:00:00Z`).getUTCDay();
   return addDays(jun15, (8 - dow) % 7 || 7);
 };
-/** The first Mon–Fri on or after today inside the leave-year — the
- *  cancel-after-approve fixture needs `endDate >= today`
- *  (`cancelRequestLeg`'s 'approved past endDate' guard) AND a
- *  chargeable weekday. A late-December run gets a real Dec-weekday;
- *  only a weekend-Dec-31 leaves nothing bookable — the residual is
- *  documented, not fabricatable (the next leave-year's entitlement
- *  isn't seeded). */
-const upcomingInYearWeekday = (): string => {
+/** The first Mon–Fri on or after today inside the leave-year that is
+ *  NOT already booked — the cancel-after-approve fixture needs
+ *  `endDate >= today` (`cancelRequestLeg`'s 'approved past endDate'
+ *  guard), a chargeable weekday, AND a collision-free day (§5.3's
+ *  overlap guard rejects a same-day double-booking: a pre-June run
+ *  could otherwise land on a mid-June fixture date). A late-December
+ *  run gets a real Dec-weekday; only a weekend-Dec-31 leaves nothing
+ *  bookable — the residual is documented, not fabricatable (the next
+ *  leave-year's entitlement isn't seeded). */
+const upcomingInYearWeekday = (
+  exclude: ReadonlySet<string> = new Set(),
+): string => {
   const today = day(0);
   const dec31 = `${today.slice(0, 4)}-12-31`;
   for (let d = today; d <= dec31; d = addDays(d, 1)) {
     const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
-    if (dow >= 1 && dow <= 5) return d;
+    if (dow >= 1 && dow <= 5 && !exclude.has(d)) return d;
   }
   return today;
 };
@@ -792,10 +796,11 @@ describe("P3-T8 notification derivation (leave.md §12.2)", () => {
       // undone" verbatim: the assignee's user IS notified (their
       // approval was reversed — the approved leave vanished from
       // their staffing picture); the requester hears nothing.
+      const booked = new Set([0, 1, 7, 8, 10].map((n) => addDays(mon, n)));
       const decidable = await submitRequest(tenantA, {
         employeeId: emp.id,
         leaveTypeId: type.id,
-        startDate: upcomingInYearWeekday(),
+        startDate: upcomingInYearWeekday(booked),
       });
       const dTask = await taskOf(tenantA, decidable.workflowInstanceId!);
       await run(tenantA, () =>
@@ -908,6 +913,11 @@ describe("P3-T8 notification derivation (leave.md §12.2)", () => {
           ev.id,
         ]),
       );
+      // All three events MUST exist — an un-emitted fixture would
+      // make the zero-recipient assertions below vacuous.
+      for (const d of [doc.id, unlinkedDoc.id, sensitiveDoc.id]) {
+        expect(eventByDoc.get(d), `sweep emitted for ${d}`).toBeDefined();
+      }
       const recipientsOf = (documentId: string) =>
         run(tenantA, () =>
           notificationRepo.withTx((tx) =>
