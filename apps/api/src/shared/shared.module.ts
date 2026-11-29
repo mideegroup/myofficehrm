@@ -34,6 +34,8 @@ import { RequestIdInterceptor } from "./request-id/request-id.interceptor.js";
 import { TenancyController } from "./tenancy/tenancy.controller.js";
 import { TenantContext } from "./tenancy/tenant-context.js";
 import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
+import { WorkflowCoreService } from "./workflows/workflow-core.service.js";
+import { WorkflowRepository } from "./workflows/workflow.repository.js";
 
 /**
  * Foundation layer — infra seams every bucket may consume: validated env
@@ -99,6 +101,8 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     JobRepository,
     PostureAuditService,
     LeaveRepository,
+    WorkflowRepository,
+    WorkflowCoreService,
   ],
   // TenantResolver is deliberately NOT provided/exported here: its
   // TENANT_DIRECTORY dependency is catalog/-provided, so CatalogModule
@@ -128,6 +132,8 @@ import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
     JobRepository,
     PostureAuditService,
     LeaveRepository,
+    WorkflowRepository,
+    WorkflowCoreService,
   ],
 })
 export class SharedModule {}
