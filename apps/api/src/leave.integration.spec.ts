@@ -7,7 +7,7 @@ import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { connectErasure } from "@myofficehrm/db-business";
+import { connectErasure, upsertTenantSetting } from "@myofficehrm/db-business";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
 import { LeaveController } from "./hrm/leave/leave.controller.js";
@@ -15,6 +15,7 @@ import {
   leavePolicyCreateBody,
   leaveTypePatchBody,
   parseBody,
+  postAdjustmentBody,
 } from "./hrm/leave/leave.dto.js";
 import { LEAVE_ERROR_CODES } from "./hrm/leave/leave.errors.js";
 import {
@@ -36,10 +37,17 @@ import {
 import { TenantDekService } from "./shared/crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "./shared/crypto/tenant-key-store.js";
 import {
+  EmployeeRepository,
+  type EmployeeStatus,
+} from "./shared/employee/employee.repository.js";
+import {
+  leavePeriodStart,
   LeaveRepository,
+  SEED_LEAVE_YEAR_START_KEY,
   SEED_SYSADMIN_ROLE_KEY,
 } from "./shared/leave/leave.repository.js";
 import { OrgRepository } from "./shared/org/org.repository.js";
+import { OutboxService } from "./shared/outbox/outbox.service.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
 
 /**
@@ -124,6 +132,8 @@ let leave: LeaveService;
 let org: OrgService;
 let leaveRepo: LeaveRepository;
 let orgRepo: OrgRepository;
+let employeeRepo: EmployeeRepository;
+let outbox: OutboxService;
 let authRepo: AuthRepository;
 let tokens: AuthTokenService;
 let guard: AuthGuard;
@@ -345,6 +355,8 @@ async function seedPolicy(
     name?: string;
     accrualRate?: number;
     accrualFrequency?: "none" | "monthly" | "yearly" | "perPeriod";
+    carryoverCap?: number | null;
+    carryoverExpiryMonths?: number | null;
     eligibility?: {
       legalEntityIds?: string[];
       minTenureDays?: number;
@@ -387,6 +399,95 @@ async function seedEntity(tenantId: string, active = true) {
 
 async function auditLog(tenantId: string) {
   return run(tenantId, () => orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)));
+}
+
+// ── P3-T3 ledger fixtures ───────────────────────────────────────────
+
+/** Bare employee row — the ledger's target. No hire events needed:
+ *  §9.2's gates read the row + status only, and balance math never
+ *  consults employments. */
+async function seedEmployee(
+  tenantId: string,
+  extra: {
+    userId?: string;
+    status?: EmployeeStatus;
+    managerId?: string;
+  } = {},
+) {
+  const a = actor(tenantId);
+  return run(tenantId, () =>
+    employeeRepo.withTx((tx) =>
+      employeeRepo.insertEmployee(tx, {
+        firstName: "Spec",
+        lastName: `Emp-${code("E")}`,
+        status: extra.status ?? "active",
+        ...(extra.userId === undefined ? {} : { userId: extra.userId }),
+        ...(extra.managerId === undefined
+          ? {}
+          : { managerId: extra.managerId }),
+        createdBy: a.userId,
+      }),
+    ),
+  );
+}
+
+/** Request-row fixture — the `taken`/`pending` Σ-source. The bare
+ *  repo mint IS what the materialization reads; P3-T5's submit path
+ *  composes the domain write around it. */
+async function seedRequest(
+  tenantId: string,
+  opts: {
+    employeeId: string;
+    leaveTypeId: string;
+    startDate: string;
+    endDate?: string;
+    status: string;
+    amount: string;
+  },
+) {
+  return run(tenantId, () =>
+    leaveRepo.withTx((tx) =>
+      leaveRepo.insertLeaveRequest(tx, {
+        employeeId: opts.employeeId,
+        leaveTypeId: opts.leaveTypeId,
+        startDate: opts.startDate,
+        endDate: opts.endDate ?? opts.startDate,
+        status: opts.status,
+        amount: opts.amount,
+      }),
+    ),
+  );
+}
+
+/** The current-year leave-period under the default `leave.yearStart`
+ *  (`'01-01'` — the fixture tenants carry no setting row). */
+const currentPeriod = () => `${day(0).slice(0, 4)}-01-01`;
+
+/** Service-side balance read — the materialized columns + the DERIVED
+ *  `available` (§6.2: the stored row alone is not the answer). */
+async function balanceOf(
+  tenantId: string,
+  employeeId: string,
+  leaveTypeId: string,
+  period: string,
+  reader: AuthPrincipal,
+) {
+  const page = await run(tenantId, () =>
+    leave.listBalances({ employeeId, period, limit: 100 }, reader),
+  );
+  return page.items.find((b) => b.leaveTypeId === leaveTypeId);
+}
+
+/** In-tx coordination gate for the race proofs — a promise the spec
+ *  resolves from outside while the tx stays open. */
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 // ── Deny-matrix fixture: a real user + session + signed access token,
@@ -454,6 +555,8 @@ beforeAll(async () => {
   org = app.get(OrgService);
   leaveRepo = app.get(LeaveRepository);
   orgRepo = app.get(OrgRepository);
+  employeeRepo = app.get(EmployeeRepository);
+  outbox = app.get(OutboxService);
   authRepo = app.get(AuthRepository);
   tokens = app.get(AuthTokenService);
   guard = app.get(AuthGuard);
@@ -464,22 +567,35 @@ afterAll(async () => {
   if (!DB) return;
   try {
     for (const tenantId of [tenantA, tenantB]) {
-      // `leave_policies` teardown FIRST — the owner-tier client under
-      // the same tenant GUC the RLS policy reads (FORCE applies to the
-      // owner too; the UPDATE(effective_to)-only grant bars the
-      // app_runtime path), and the RESTRICT FK means types can't die
-      // while their windows stand.
+      // The ledger + `leave_policies` teardown FIRST — the owner-tier
+      // client under the same tenant GUC the RLS policy reads (FORCE
+      // applies to the owner too; entitlements/adjustments are
+      // SELECT,INSERT-only and requests/balances hold no runtime
+      // DELETE — leave.md §14 bars an app_runtime fixture seam), and
+      // the RESTRICT FKs mean types can't die while ledger rows or
+      // windows stand.
       await owner!.query("BEGIN");
       await owner!.query(
         "SELECT set_config('app.current_tenant_id', $1, true)",
         [tenantId],
       );
-      await owner!.query(
-        "DELETE FROM business.leave_policies WHERE tenant_id = $1",
-        [tenantId],
-      );
+      for (const table of [
+        "leave_requests",
+        "leave_adjustments",
+        "leave_entitlements",
+        "leave_balances",
+        "leave_policies",
+      ]) {
+        await owner!.query(
+          `DELETE FROM business.${table} WHERE tenant_id = $1`,
+          [tenantId],
+        );
+      }
       await owner!.query("COMMIT");
       await run(tenantId, async () => {
+        // People rows before auth rows — employees.userId RESTRICTs
+        // user teardown (spec 03 §5's composite FK).
+        await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
         for (const { tenantId: t, userId } of seededUserIds) {
           if (t === tenantId) await authRepo.deleteUser(userId);
         }
@@ -1932,6 +2048,1124 @@ describe("leave policies — §3.3 eligibility grammar + shape rules", () => {
 
 // ────────────────────────────────────────────────────────────────────
 
+describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1, §12)", () => {
+  envIt(
+    "a grant + adjustments + request rows land EXACT materialized columns — each column re-asserts its Σ-source; outbox + audit land in the causal tx",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA, { unit: "day" });
+      const emp = await seedEmployee(tenantA);
+      const period = currentPeriod();
+      const year = period.slice(0, 4);
+
+      // Request rows FIRST — the raw Σ-source set. The approved/
+      // submitted pair lands taken/pending; cancelled, draft, and a
+      // NEXT-period row must NOT move any column (status + window
+      // scoping verbatim).
+      await seedRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        startDate: `${year}-03-10`,
+        status: "approved",
+        amount: "2.50",
+      });
+      await seedRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        startDate: `${year}-04-02`,
+        status: "submitted",
+        amount: "1.50",
+      });
+      await seedRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        startDate: `${year}-05-05`,
+        status: "cancelled",
+        amount: "9.00",
+      });
+      await seedRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        startDate: `${year}-06-01`,
+        status: "draft",
+        amount: "7.00",
+      });
+      await seedRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        startDate: `${Number(year) + 1}-01-05`,
+        status: "approved",
+        amount: "4.00",
+      });
+
+      const grant = await run(tenantA, () =>
+        leave.postEntitlement(
+          { employeeId: emp.id, leaveTypeId: t.id, period, amount: 10 },
+          a,
+          META,
+        ),
+      );
+      const adj1 = await run(tenantA, () =>
+        leave.postAdjustment(
+          {
+            employeeId: emp.id,
+            leaveTypeId: t.id,
+            period,
+            amount: 2,
+            reason: "manual",
+          },
+          a,
+          META,
+        ),
+      );
+      const adj2 = await run(tenantA, () =>
+        leave.postAdjustment(
+          {
+            employeeId: emp.id,
+            leaveTypeId: t.id,
+            period,
+            amount: -0.5,
+            reason: "correction",
+          },
+          a,
+          META,
+        ),
+      );
+
+      const b = await balanceOf(tenantA, emp.id, t.id, period, a);
+      expect(b, "materialized row").toBeDefined();
+      expect(b!.entitled).toBe(10); // Σ live entitlements.amount
+      expect(b!.adjusted).toBe(1.5); // Σ live adjustments.amount (signed)
+      expect(b!.taken).toBe(2.5); // Σ approved requests in the window
+      expect(b!.pending).toBe(1.5); // Σ submitted requests in the window
+      // §6.2 — derived, never stored: 10 + 1.5 − 2.5 − 1.5 − 0.
+      expect(b!.available).toBe(7.5);
+
+      // Outbox — the §12.1 types + payload shapes land once per post.
+      const posted = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.entitlement.posted" }),
+        ),
+      );
+      const grantEvent = posted.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["entitlementId"] ===
+          grant.item.id,
+      );
+      expect(grantEvent, "leave.entitlement.posted outbox").toBeDefined();
+      expect(
+        (grantEvent!.payload as Record<string, unknown>)["carriedOver"],
+      ).toBeNull();
+      const adjusted = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.adjusted" }),
+        ),
+      );
+      const adjIds = [adj1.item.id, adj2.item.id];
+      for (const id of adjIds) {
+        const ev = adjusted.find(
+          (e) => (e.payload as Record<string, unknown>)["adjustmentId"] === id,
+        );
+        expect(ev, `leave.adjusted outbox for ${id}`).toBeDefined();
+        expect((ev!.payload as Record<string, unknown>)["actorId"]).toBe(
+          a.userId,
+        );
+      }
+
+      // Audit — §12.3 vocabulary + balanceDelta inside the causal
+      // row's payload (the balance row itself is never audited).
+      const logs = await auditLog(tenantA);
+      const grantLog = logs.find(
+        (r) =>
+          r.action === "leave.entitlement.posted" &&
+          r.entityId === grant.item.id,
+      );
+      expect(grantLog, "entitlement audit row").toBeDefined();
+      expect(
+        (grantLog!.newValues as Record<string, unknown>)["balanceDelta"],
+      ).toEqual({ entitled: "+10.00" });
+      for (const id of adjIds) {
+        const row = logs.find(
+          (r) => r.action === "leave.adjustment.created" && r.entityId === id,
+        );
+        expect(row, `adjustment audit row for ${id}`).toBeDefined();
+        expect(row!.entityType).toBe("leaveAdjustment");
+      }
+      const adjLog = logs.find(
+        (r) =>
+          r.action === "leave.adjustment.created" &&
+          r.entityId === adj1.item.id,
+      )!;
+      expect(
+        (adjLog.newValues as Record<string, unknown>)["balanceDelta"],
+      ).toEqual({ adjusted: "+2.00" });
+      expect(
+        logs.some(
+          (r) => r.entityType === "leaveBalance" && r.entityId === b!.id,
+        ),
+        "the balance row is never separately audited",
+      ).toBe(false);
+    },
+  );
+
+  envIt(
+    "the lazy-open converges — two first-touching writers on a missing balance row produce ONE row",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const key = {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        period: currentPeriod(),
+      };
+
+      // Tx A inserts the row UNCOMMITTED then waits on the spec gate;
+      // tx B's `INSERT … ON CONFLICT DO NOTHING` must park on A's
+      // speculative tuple — it cannot produce a second row, and its
+      // FOR UPDATE re-read lands A's committed row once A closes.
+      const gateA = deferred();
+      const aReady = deferred();
+      const txA = run(tenantA, () =>
+        leaveRepo.withTx(async (tx) => {
+          const row = await leaveRepo.ensureLeaveBalance(tx, key, a.userId);
+          aReady.resolve();
+          await gateA.promise;
+          return row;
+        }),
+      );
+      await aReady.promise;
+      const txB = run(tenantA, () =>
+        leaveRepo.withTx(async (tx) => leaveRepo.ensureLeaveBalance(tx, key)),
+      );
+      let bDone = false;
+      void txB.then(
+        () => {
+          bDone = true;
+        },
+        () => {
+          bDone = true;
+        },
+      );
+      await new Promise((r) => setTimeout(r, 800));
+      expect(
+        bDone,
+        "B's insert-or-read must wait on A's speculative tuple — a second row would mean the unique isn't the convergence point",
+      ).toBe(false);
+      gateA.resolve();
+      const [rowA, rowB] = await Promise.all([txA, txB]);
+      expect(rowB.id).toBe(rowA.id);
+      expect(rowB.employeeId).toBe(emp.id);
+    },
+  );
+
+  envIt(
+    "same-key writes serialize on the balance row lock — a queued post sees the winner's committed columns (no lost update)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const key = {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        period: currentPeriod(),
+      };
+      await run(tenantA, () =>
+        leave.postEntitlement({ ...key, amount: 5 }, a, META),
+      );
+      const bal = await run(tenantA, () =>
+        leaveRepo.withTx((tx) => leaveRepo.findLeaveBalance(tx, key)),
+      );
+      expect(bal).toBeDefined();
+
+      // The owner holds the balance row's FOR UPDATE — THE §6.3
+      // serialization point. The competing post's ensure must queue
+      // behind it (xid-waiter checkpoint), then re-read committed
+      // state and re-assert columns over BOTH entitlements.
+      await owner!.query("BEGIN");
+      try {
+        await owner!.query(
+          "SELECT set_config('app.current_tenant_id', $1, true)",
+          [tenantA],
+        );
+        await owner!.query(
+          "SELECT id FROM business.leave_balances WHERE id = $1 FOR UPDATE",
+          [bal!.id],
+        );
+        const pending = run(tenantA, () =>
+          leave.postEntitlement({ ...key, amount: 2.5 }, a, META),
+        );
+        await waitForLockWaiter();
+        await owner!.query("COMMIT");
+        expect((await pending).item.id).toBeDefined();
+      } finally {
+        await owner!.query("ROLLBACK").catch(() => {});
+      }
+
+      const b = await balanceOf(tenantA, emp.id, t.id, key.period, a);
+      expect(b!.entitled).toBe(7.5); // both posts landed — full Σ
+      expect(b!.available).toBe(7.5);
+    },
+  );
+
+  envIt(
+    "a rolled-back post leaves no balance, outbox, or audit residue (same-tx or nothing)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const key = {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        period: currentPeriod(),
+      };
+
+      // The CHECK is the rollback trigger: `carried_over <= amount`
+      // trips at the insert AFTER the balance row was lazily opened
+      // inside the same tx — the failure must unwind EVERYTHING (the
+      // balance row, and on the service path the outbox + audit too).
+      const err = await run(tenantA, () =>
+        leaveRepo.withTx(async (tx) => {
+          await leaveRepo.ensureLeaveBalance(tx, key, a.userId);
+          await leaveRepo.insertLeaveEntitlement(tx, {
+            employeeId: emp.id,
+            leaveTypeId: t.id,
+            period: key.period,
+            amount: "5.00",
+            carriedOver: "8.00",
+          });
+        }),
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+
+      const bal = await run(tenantA, () =>
+        leaveRepo.withTx((tx) => leaveRepo.findLeaveBalance(tx, key)),
+      );
+      expect(
+        bal,
+        "balance row must roll back with the failed post",
+      ).toBeUndefined();
+      const events = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.entitlement.posted" }),
+        ),
+      );
+      // Earlier specs post real events — the residue check is that THIS
+      // employee's rolled-back post left none (payload-scoped count).
+      expect(
+        events.filter(
+          (e) =>
+            (e.payload as Record<string, unknown>)["employeeId"] === emp.id,
+        ).length,
+      ).toBe(0);
+      const logs = await auditLog(tenantA);
+      expect(
+        logs.some(
+          (r) =>
+            r.action === "leave.entitlement.posted" &&
+            (r.newValues as Record<string, unknown> | null)?.["employeeId"] ===
+              emp.id,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  envIt(
+    "expiryUnposted excludes unposted carry residue from spendable — and the sweep's 'carryover-expiry' post self-converges the term",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      // A live policy WITH carryoverExpiryMonths — the term's switch.
+      await seedPolicy(tenantA, t.id, {
+        effectiveFrom: "2025-01-01",
+        carryoverExpiryMonths: 1,
+      });
+      const emp = await seedEmployee(tenantA);
+      // A past leave-year start — `period + 1 month` is ~a year back,
+      // so the boundary is crossed regardless of today's date.
+      const period = leavePeriodStart("01-01", day(-400));
+      const key = { employeeId: emp.id, leaveTypeId: t.id, period };
+
+      // takenCarryConsumed = min(taken, Σ carriedOver): the approved
+      // request burns 1 of the 3-day carry-in → residueNow = 2.
+      await seedRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        startDate: `${period.slice(0, 4)}-06-01`,
+        status: "approved",
+        amount: "1.00",
+      });
+      await run(tenantA, () =>
+        leave.postEntitlement({ ...key, amount: 5, carriedOver: 3 }, a, META),
+      );
+
+      // available = 5 + 0 − 1 − 0 − max(0, 2 − 0) = 2 — the unposted
+      // residue CANNOT spend, even though nothing has adjusted it out.
+      const before = await balanceOf(tenantA, emp.id, t.id, period, a);
+      expect(before!.entitled).toBe(5);
+      expect(before!.taken).toBe(1);
+      expect(before!.available).toBe(2);
+
+      // The sweep's post — minted through the repo seam (T6 composes
+      // it; a user post could never write this reason). −2 folds the
+      // residue into `adjusted`; the unposted term → max(0, 2−2) = 0.
+      await run(tenantA, () =>
+        leaveRepo.withTx(async (tx) => {
+          await leaveRepo.insertLeaveAdjustment(tx, {
+            employeeId: emp.id,
+            leaveTypeId: t.id,
+            period,
+            amount: "-2.00",
+            reason: "carryover-expiry",
+            actorId: null,
+          });
+          await leaveRepo.recomputeLeaveBalance(tx, key);
+        }),
+      );
+
+      // Self-convergent: spendable is IDENTICAL (the residue moved
+      // once, from the unposted term into adjusted — never twice).
+      const after = await balanceOf(tenantA, emp.id, t.id, period, a);
+      expect(after!.adjusted).toBe(-2);
+      expect(after!.available).toBe(2);
+
+      // The gate now sees the converged number — a −3 correction
+      // would push below zero → 422 (flag off).
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postAdjustment(
+            { ...key, amount: -3, reason: "correction" },
+            a,
+            META,
+          ),
+        ),
+        422,
+        LEAVE_ERROR_CODES.LEAVE_INSUFFICIENT_BALANCE,
+      );
+    },
+  );
+
+  envIt(
+    "§4.6's gate — a negative adjustment overdrawing 422s (flag off), posts (flag on); pending requests count against spendable",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const period = currentPeriod();
+
+      // Flag OFF — entitled 5, a submitted request pending 4 →
+      // available 1. A −2 correction overdraws → 422; −1 lands exactly
+      // at zero → legal (the gate is `< 0`, not `<= 0`).
+      const tOff = await seedType(tenantA);
+      await seedRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: tOff.id,
+        startDate: `${period.slice(0, 4)}-08-03`,
+        status: "submitted",
+        amount: "4.00",
+      });
+      await run(tenantA, () =>
+        leave.postEntitlement(
+          { employeeId: emp.id, leaveTypeId: tOff.id, period, amount: 5 },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postAdjustment(
+            {
+              employeeId: emp.id,
+              leaveTypeId: tOff.id,
+              period,
+              amount: -2,
+              reason: "correction",
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        LEAVE_ERROR_CODES.LEAVE_INSUFFICIENT_BALANCE,
+      );
+      const zeroAdj = await run(tenantA, () =>
+        leave.postAdjustment(
+          {
+            employeeId: emp.id,
+            leaveTypeId: tOff.id,
+            period,
+            amount: -1,
+            reason: "correction",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(zeroAdj.item.amount).toBe(-1);
+      const atZero = await balanceOf(tenantA, emp.id, tOff.id, period, a);
+      expect(atZero!.available).toBe(0);
+
+      // Flag ON — the same shape: the overdraw posts and `available`
+      // goes honestly negative (a projection, not a floor).
+      const tOn = await seedType(tenantA, { allowNegativeBalance: true });
+      await run(tenantA, () =>
+        leave.postEntitlement(
+          { employeeId: emp.id, leaveTypeId: tOn.id, period, amount: 2 },
+          a,
+          META,
+        ),
+      );
+      const over = await run(tenantA, () =>
+        leave.postAdjustment(
+          {
+            employeeId: emp.id,
+            leaveTypeId: tOn.id,
+            period,
+            amount: -5,
+            reason: "manual",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(over.item.amount).toBe(-5);
+      const neg = await balanceOf(tenantA, emp.id, tOn.id, period, a);
+      expect(neg!.adjusted).toBe(-5);
+      expect(neg!.available).toBe(-3); // 2 − 5 — overdraw recorded, not hidden
+    },
+  );
+
+  envIt(
+    "post validations — period alignment under leave.yearStart, quantum rejection, reference rules, the reserved reason",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const period = currentPeriod();
+
+      // Off-quantum — day unit needs 0.5 multiples.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            { employeeId: emp.id, leaveTypeId: t.id, period, amount: 10.3 },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      // Hour unit quantizes on 0.25 — 0.3 rejects, 0.75 lands (a
+      // positive post — a negative one would trip the spendable gate
+      // on an empty balance before quantum is even the question).
+      const tHour = await seedType(tenantA, { unit: "hour" });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postAdjustment(
+            {
+              employeeId: emp.id,
+              leaveTypeId: tHour.id,
+              period,
+              amount: -0.3,
+              reason: "manual",
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      await run(tenantA, () =>
+        leave.postAdjustment(
+          {
+            employeeId: emp.id,
+            leaveTypeId: tHour.id,
+            period,
+            amount: 0.75,
+            reason: "manual",
+          },
+          a,
+          META,
+        ),
+      );
+
+      // Misaligned period — June 15 is no leave-year start.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: emp.id,
+              leaveTypeId: t.id,
+              period: `${period.slice(0, 4)}-06-15`,
+              amount: 1,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+
+      // Reference rules — missing employee 404, missing type 404,
+      // inactive type 422, separated employee 422.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: randomUUID(),
+              leaveTypeId: t.id,
+              period,
+              amount: 1,
+            },
+            a,
+            META,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: emp.id,
+              leaveTypeId: randomUUID(),
+              period,
+              amount: 1,
+            },
+            a,
+            META,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+      const tDead = await seedType(tenantA, { active: false });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: emp.id,
+              leaveTypeId: tDead.id,
+              period,
+              amount: 1,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        LEAVE_ERROR_CODES.LEAVE_INACTIVE_REFERENCE,
+      );
+      const separated = await seedEmployee(tenantA, { status: "separated" });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: separated.id,
+              leaveTypeId: t.id,
+              period,
+              amount: 1,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "EMPLOYEE_INACTIVE_REFERENCE",
+      );
+
+      // sourcePolicyId — missing 422, cross-type VALIDATION_FAILED,
+      // a live same-type policy lands.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: emp.id,
+              leaveTypeId: t.id,
+              period,
+              amount: 1,
+              sourcePolicyId: randomUUID(),
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        LEAVE_ERROR_CODES.LEAVE_INACTIVE_REFERENCE,
+      );
+      const otherPolicy = await seedPolicy(tenantA, tHour.id, {
+        effectiveFrom: "2025-01-01",
+      });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: emp.id,
+              leaveTypeId: t.id,
+              period,
+              amount: 1,
+              sourcePolicyId: otherPolicy.id,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      const ownPolicy = await seedPolicy(tenantA, t.id, {
+        effectiveFrom: "2025-01-01",
+      });
+      const sourced = await run(tenantA, () =>
+        leave.postEntitlement(
+          {
+            employeeId: emp.id,
+            leaveTypeId: t.id,
+            period,
+            amount: 1,
+            sourcePolicyId: ownPolicy.id,
+          },
+          a,
+          META,
+        ),
+      );
+      expect(sourced.item.sourcePolicyId).toBe(ownPolicy.id);
+
+      // The sweep's reserved word is enforced at the DTO enum — a
+      // user post can never carry it (a forged 'carryover-expiry'
+      // row would permanently hide residue from spendable).
+      expect(
+        postAdjustmentBody.safeParse({
+          employeeId: emp.id,
+          leaveTypeId: t.id,
+          period,
+          amount: -1,
+          reason: "carryover-expiry",
+        }).success,
+      ).toBe(false);
+      expect(
+        postAdjustmentBody.safeParse({
+          employeeId: emp.id,
+          leaveTypeId: t.id,
+          period,
+          amount: -1,
+          reason: "something-else",
+        }).success,
+      ).toBe(false);
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postAdjustment(
+            {
+              employeeId: emp.id,
+              leaveTypeId: t.id,
+              period,
+              amount: 0,
+              reason: "manual",
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            { employeeId: emp.id, leaveTypeId: t.id, period, amount: -2 },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+    },
+  );
+
+  envIt(
+    "leave.yearStart is read from the TenantSetting — a '07-01' year shifts the legal periods",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const year = day(0).slice(0, 4);
+      try {
+        await run(tenantA, () =>
+          leaveRepo.withTx((tx) =>
+            upsertTenantSetting(
+              tx,
+              tenantA,
+              SEED_LEAVE_YEAR_START_KEY,
+              "07-01",
+            ),
+          ),
+        );
+        // `07-01` is now THE legal start; the calendar year's `01-01`
+        // is a misaligned free date.
+        const posted = await run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: emp.id,
+              leaveTypeId: t.id,
+              period: `${year}-07-01`,
+              amount: 4,
+            },
+            a,
+            META,
+          ),
+        );
+        expect(posted.item.period).toBe(`${year}-07-01`);
+        await expectHttpError(
+          run(tenantA, () =>
+            leave.postEntitlement(
+              {
+                employeeId: emp.id,
+                leaveTypeId: t.id,
+                period: `${year}-01-01`,
+                amount: 4,
+              },
+              a,
+              META,
+            ),
+          ),
+          422,
+          "VALIDATION_FAILED",
+        );
+      } finally {
+        await run(tenantA, () =>
+          leaveRepo.withTx((tx) =>
+            upsertTenantSetting(
+              tx,
+              tenantA,
+              SEED_LEAVE_YEAR_START_KEY,
+              "01-01",
+            ),
+          ),
+        );
+      }
+    },
+  );
+
+  envIt(
+    "ledger list reads — cursor-paginated, period/type filtered, and the page boundary never duplicates a row",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const period = currentPeriod();
+      for (const amount of [1, 1, 1]) {
+        await run(tenantA, () =>
+          leave.postEntitlement(
+            { employeeId: emp.id, leaveTypeId: t.id, period, amount },
+            a,
+            META,
+          ),
+        );
+      }
+      for (const amount of [0.5, -0.5]) {
+        await run(tenantA, () =>
+          leave.postAdjustment(
+            {
+              employeeId: emp.id,
+              leaveTypeId: t.id,
+              period,
+              amount,
+              reason: "manual",
+            },
+            a,
+            META,
+          ),
+        );
+      }
+
+      const p1 = await run(tenantA, () =>
+        leave.listEntitlements({ employeeId: emp.id, limit: 2 }, a),
+      );
+      expect(p1.items.length).toBe(2);
+      expect(p1.nextCursor).not.toBeNull();
+      const p2 = await run(tenantA, () =>
+        leave.listEntitlements(
+          { employeeId: emp.id, limit: 2, cursor: p1.nextCursor! },
+          a,
+        ),
+      );
+      expect(p2.items.length).toBe(1);
+      const ids = [...p1.items, ...p2.items].map((r) => r.id);
+      expect(new Set(ids).size).toBe(3); // no boundary duplication
+
+      const filtered = await run(tenantA, () =>
+        leave.listEntitlements(
+          { employeeId: emp.id, period, leaveTypeId: t.id, limit: 100 },
+          a,
+        ),
+      );
+      expect(filtered.items.length).toBe(3);
+      const wrongType = await run(tenantA, () =>
+        leave.listEntitlements(
+          { employeeId: emp.id, leaveTypeId: randomUUID(), limit: 100 },
+          a,
+        ),
+      );
+      expect(wrongType.items.length).toBe(0);
+
+      const adj = await run(tenantA, () =>
+        leave.listAdjustments({ employeeId: emp.id, limit: 1 }, a),
+      );
+      expect(adj.items.length).toBe(1);
+      const adj2 = await run(tenantA, () =>
+        leave.listAdjustments(
+          { employeeId: emp.id, limit: 5, cursor: adj.nextCursor! },
+          a,
+        ),
+      );
+      expect(adj2.items.length).toBe(1);
+      expect(adj2.items[0]!.id).not.toBe(adj.items[0]!.id);
+
+      // Malformed cursors reject as 422, never driver-level.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listEntitlements(
+            { employeeId: emp.id, cursor: "not-a-cursor" },
+            a,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listBalances({ employeeId: emp.id, cursor: "x~y" }, a),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+    },
+  );
+
+  envIt(
+    "§9.2 read/write axes — admin full, manager-scope reads covered employees only, self reads own only, writes denied without coverage",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const mgr = await seedEmployee(tenantA);
+      const report = await seedEmployee(tenantA, { managerId: mgr.id });
+      const outsider = await seedEmployee(tenantA);
+      const period = currentPeriod();
+      await run(tenantA, () =>
+        leave.postEntitlement(
+          { employeeId: report.id, leaveTypeId: t.id, period, amount: 6 },
+          a,
+          META,
+        ),
+      );
+
+      // Manager-scope — `leave:read` bounded to the manager's subtree:
+      // the report reads, the outsider 404s (never a leak).
+      const scopedReader = actor(tenantA, {
+        permissions: ["leave:read"],
+        grants: [
+          {
+            roleKey: "spec-mgr",
+            keys: new Set(["leave:read"]),
+            scopeDepartmentId: null,
+            scopeLocationId: null,
+            scopeManagerId: mgr.id,
+            scopeGroupId: null,
+          },
+        ],
+      });
+      const scopedPage = await run(tenantA, () =>
+        leave.listBalances({ employeeId: report.id, limit: 10 }, scopedReader),
+      );
+      expect(scopedPage.items.length).toBe(1);
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listBalances(
+            { employeeId: outsider.id, limit: 10 },
+            scopedReader,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listEntitlements(
+            { employeeId: outsider.id, limit: 10 },
+            scopedReader,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listAdjustments(
+            { employeeId: outsider.id, limit: 10 },
+            scopedReader,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+
+      // `team:read` rides the same subtree set (§9.2's manager axis).
+      const teamReader = actor(tenantA, {
+        permissions: ["team:read"],
+        grants: [
+          {
+            roleKey: "spec-team",
+            keys: new Set(["team:read"]),
+            scopeDepartmentId: null,
+            scopeLocationId: null,
+            scopeManagerId: mgr.id,
+            scopeGroupId: null,
+          },
+        ],
+      });
+      const teamPage = await run(tenantA, () =>
+        leave.listBalances({ employeeId: report.id, limit: 10 }, teamReader),
+      );
+      expect(teamPage.items.length).toBe(1);
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listBalances(
+            { employeeId: outsider.id, limit: 10 },
+            teamReader,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+
+      // SELF — a real user linked to their own employee row, zero
+      // grants: own ledger reads, everything else 404s, writes deny.
+      const { user } = await seedUserAndToken(tenantA);
+      const selfEmp = await seedEmployee(tenantA, { userId: user.id });
+      await run(tenantA, () =>
+        leave.postEntitlement(
+          { employeeId: selfEmp.id, leaveTypeId: t.id, period, amount: 3 },
+          a,
+          META,
+        ),
+      );
+      const selfActor = actor(tenantA, {
+        userId: user.id,
+        permissions: [],
+        grants: [],
+      });
+      const own = await run(tenantA, () =>
+        leave.listBalances({ employeeId: selfEmp.id, limit: 10 }, selfActor),
+      );
+      expect(own.items.length).toBe(1);
+      expect(own.items[0]!.entitled).toBe(3);
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listBalances({ employeeId: report.id, limit: 10 }, selfActor),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: selfEmp.id,
+              leaveTypeId: t.id,
+              period,
+              amount: 1,
+            },
+            selfActor,
+            META,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+
+      // Scoped `leave:write` — the report's ledger accepts the post;
+      // the outsider's doesn't even resolve (404 posture).
+      const scopedWriter = actor(tenantA, {
+        permissions: ["leave:read", "leave:write"],
+        grants: [
+          {
+            roleKey: "spec-mgr-w",
+            keys: new Set(["leave:read", "leave:write"]),
+            scopeDepartmentId: null,
+            scopeLocationId: null,
+            scopeManagerId: mgr.id,
+            scopeGroupId: null,
+          },
+        ],
+      });
+      const wrote = await run(tenantA, () =>
+        leave.postAdjustment(
+          {
+            employeeId: report.id,
+            leaveTypeId: t.id,
+            period,
+            amount: 0.5,
+            reason: "manual",
+          },
+          scopedWriter,
+          META,
+        ),
+      );
+      expect(wrote.item.amount).toBe(0.5);
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postAdjustment(
+            {
+              employeeId: outsider.id,
+              leaveTypeId: t.id,
+              period,
+              amount: 0.5,
+              reason: "manual",
+            },
+            scopedWriter,
+            META,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+      // A read-scoped grant can never write — even inside coverage.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postAdjustment(
+            {
+              employeeId: report.id,
+              leaveTypeId: t.id,
+              period,
+              amount: 0.5,
+              reason: "manual",
+            },
+            scopedReader,
+            META,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+    },
+  );
+});
+
+// ────────────────────────────────────────────────────────────────────
+
 describe("deny matrix — real guard + real LeaveController metadata (07 §2, 13 §5)", () => {
   envIt(
     "unauthenticated → 401; manager/self (no leave keys) → 403 on every verb; leave:read reads not writes; leave:write writes",
@@ -2075,6 +3309,8 @@ describe("deny matrix — real guard + real LeaveController metadata (07 §2, 13
         getPolicy: ["leave:read"],
         createPolicy: ["leave:write"],
         patchPolicy: ["leave:write"],
+        postEntitlement: ["leave:write"],
+        postAdjustment: ["leave:write"],
       };
       for (const [method, expected] of Object.entries(expectations)) {
         const handler = proto[method];
@@ -2089,8 +3325,18 @@ describe("deny matrix — real guard + real LeaveController metadata (07 §2, 13
       }
       // §10's non-permission gates deliberately carry NO decorator:
       // hardDelete's OR-gate (creator | leave:hard-delete | sysadmin)
-      // and unpurge's role gate are service-evaluated.
-      for (const method of ["hardDeleteType", "unpurgeType"]) {
+      // and unpurge's role gate are service-evaluated. The P3-T3
+      // ledger GETs are undecorated for the same structural reason —
+      // §9.2's read axes are an OR (`leave:read`/`team:read` scoped OR
+      // the self axis) no single key expresses; the service's
+      // scope-intersect is the enforcement.
+      for (const method of [
+        "hardDeleteType",
+        "unpurgeType",
+        "listEntitlements",
+        "listBalances",
+        "listAdjustments",
+      ]) {
         const handler = proto[method];
         expect(handler, `${method} not on LeaveController`).toBeDefined();
         expect(

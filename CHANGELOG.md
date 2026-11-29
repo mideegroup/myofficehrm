@@ -8,6 +8,44 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T3 — Ledger engine: entitlements, balances, adjustments**
+  (2026-11-29, prepared on `feature/p3-leave-ledger` — uncommitted
+  pending owner review; merge SHA fills at merge) — the leave
+  module's materialized-balance machinery per `leave.md`
+  §4.1/§4.6/§6.1–§6.3/§9.2/§10.1/§12. **Spine:** new
+  `packages/db/business/src/leave-ledger.ts` —
+  `ensureLeaveBalance` (insert-or-read on the
+  `(tenant_id, employee_id, leave_type_id, period)` unique, then
+  `SELECT … FOR UPDATE` — the row lock is the §6.3 serialization
+  point) + `recomputeLeaveBalance` (each of `entitled`/`adjusted`/
+  `taken`/`pending` SET from its Σ-source inside the write tx — the
+  row is a projection, never a `+=`) + the §4.1 quanta/period helpers
+  (integer quantum counts — day→0.5, hour→0.25; `leave.yearStart`
+  TenantSetting → the period-start business-date) + §4.6
+  `expiryUnpostedQuanta` verbatim (live-policy `carryoverExpiryMonths`
+  past the boundary ⇒ the unposted residue stops counting toward
+  spendable; self-converges once the sweep's `carryover-expiry`
+  adjustment lands). **Routes (§10.1 verbatim):**
+  `GET/POST /leave/entitlements`, `GET /leave/balances`,
+  `GET/POST /leave/adjustments` — GETs scope-intersect
+  `leave:read`/`team:read` coverage with own-record self reads (§9.2
+  axes — no decorator); POSTs are `leave:write` + live-employee +
+  live-type + aligned-period + on-quantum validation; `employeeId`
+  required on all three GETs. **Same-tx or nothing:** domain row +
+  balance recompute + outbox (`leave.entitlement.posted`/
+  `leave.adjusted`, §12.1 payloads verbatim) + audit
+  (`leave.entitlement.posted`/`leave.adjustment.created` with
+  `newValues.balanceDelta` — the §12.1↔§12.3 namespace split is
+  verbatim; the balance row is never separately audited) commit
+  together. **`available` derived, never stored** — computed on read
+  AND on write-gate evaluation, `expiryUnposted` in both; a negative
+  adjustment driving it below zero needs `allowNegativeBalance` →
+  else `422 LEAVE_INSUFFICIENT_BALANCE` (no admin bypass). Admin
+  reason vocabulary `manual | correction`; `carryover-expiry` stays
+  the sweep's word. Coverage: `leave.integration.spec.ts` 36/36 —
+  exact-Σ columns, row-lock serialization, insert-or-read race,
+  same-tx atomicity, the expiryUnposted boundary + self-convergence,
+  the 422 gate both ways, admin/scoped/self deny matrix.
 - **P3-T2 — LeaveType + LeavePolicy admin surfaces**
   (2026-11-29, prepared on `feature/p3-leave-admin` — uncommitted
   pending owner review; merge SHA fills at merge) — the leave module's

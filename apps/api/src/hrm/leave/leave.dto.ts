@@ -227,6 +227,93 @@ export const leavePolicyPatchBody = z.looseObject({
 });
 export type LeavePolicyPatchInput = z.infer<typeof leavePolicyPatchBody>;
 
+// ── P3-T3 ledger surfaces (§4.1/§6/§10.1) ───────────────────────────
+
+/** `GET /leave/entitlements` — employeeId is the required
+ *  scope-intersect anchor (§9.2's read axes); period + type filter. */
+export const listEntitlementsQuery = z.object({
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  employeeId: uuid,
+  period: businessDate.optional(),
+  leaveTypeId: uuid.optional(),
+});
+export type ListEntitlementsQuery = z.infer<typeof listEntitlementsQuery>;
+
+export const listBalancesQuery = z.object({
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  employeeId: uuid,
+  period: businessDate.optional(),
+});
+export type ListBalancesQuery = z.infer<typeof listBalancesQuery>;
+
+export const listAdjustmentsQuery = z.object({
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  employeeId: uuid,
+  period: businessDate.optional(),
+});
+export type ListAdjustmentsQuery = z.infer<typeof listAdjustmentsQuery>;
+
+// numeric(10,2) wire shape — >2dp rejected at the shape edge, never
+// silently rounded by the column.
+const ledgerAmountField = z
+  .number()
+  .min(-99999999.99)
+  .max(99999999.99)
+  .multipleOf(0.01);
+
+/** `POST /leave/entitlements` — the manual grant. `period` is the
+ *  leave-year START (its alignment under `leave.yearStart` is the
+ *  service's §4.1 check, not a shape rule); `carriedOver` names the
+ *  carry-in residue inside `amount` (§4.6's Σ source). */
+export const postEntitlementBody = z
+  .object({
+    employeeId: uuid,
+    leaveTypeId: uuid,
+    period: businessDate,
+    /** §6.1's CHECK — `> 0`; the quantum is the type's, a service
+     *  concern. */
+    amount: z.number().positive().max(99999999.99).multipleOf(0.01),
+    carriedOver: z.number().min(0).max(99999999.99).multipleOf(0.01).nullish(),
+    /** NULL = manual post; a live policy OF THE SAME TYPE when present
+     *  (the service's reference check). */
+    sourcePolicyId: uuid.nullish(),
+  })
+  .superRefine((data, ctx) => {
+    if (
+      data.carriedOver !== undefined &&
+      data.carriedOver !== null &&
+      data.carriedOver > data.amount
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["carriedOver"],
+        message: "carriedOver must be within [0, amount] (the §6.1 CHECK)",
+      });
+    }
+  });
+export type PostEntitlementInput = z.infer<typeof postEntitlementBody>;
+
+/** `POST /leave/adjustments` — the correction ledger's admin row.
+ *  `reason` is the admin vocabulary `manual | correction` —
+ *  `carryover-expiry` is the sweep's reserved word, never a user post.
+ *  `actorId` is NOT a body field: the posting user's id binds
+ *  server-side (NULL is for system sweeps only). */
+export const postAdjustmentBody = z.object({
+  employeeId: uuid,
+  leaveTypeId: uuid,
+  period: businessDate,
+  /** §6.1's CHECK — signed, non-zero. */
+  amount: ledgerAmountField.refine(
+    (value) => value !== 0,
+    "amount must be non-zero",
+  ),
+  reason: z.enum(["manual", "correction"]),
+});
+export type PostAdjustmentInput = z.infer<typeof postAdjustmentBody>;
+
 // ── Parsers ─────────────────────────────────────────────────────────
 
 /** Body validation → canon `VALIDATION_FAILED` (spec 13 §5). */

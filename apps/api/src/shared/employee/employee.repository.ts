@@ -14,6 +14,7 @@ import {
   findEmploymentByEmployeeNumber,
   findEmploymentById,
   findEmployeeById,
+  findEmployeeByIdForNoKeyUpdate,
   findEmployeeByUserId,
   listEmployeesByWorkEmail,
   findTerminationByEmployment,
@@ -103,6 +104,10 @@ export class EmployeeRepository {
 
   findEmployeeById(tx: BusinessTx, id: string, forUpdate = false) {
     return findEmployeeById(tx, id, forUpdate);
+  }
+  /** The P3-T3 ledger write's validation lock — see the query. */
+  findEmployeeByIdForNoKeyUpdate(tx: BusinessTx, id: string) {
+    return findEmployeeByIdForNoKeyUpdate(tx, id);
   }
   /** §7.3 — the import's second anchor: normalized work_email match on
    *  live rows. */

@@ -22,6 +22,7 @@ export const LEAVE_ERROR_CODES = {
   LEAVE_INACTIVE_REFERENCE: "LEAVE_INACTIVE_REFERENCE",
   LEAVE_INVALID_TRANSITION: "LEAVE_INVALID_TRANSITION",
   LEAVE_PURGE_REASON_REQUIRED: "LEAVE_PURGE_REASON_REQUIRED",
+  LEAVE_INSUFFICIENT_BALANCE: "LEAVE_INSUFFICIENT_BALANCE",
 } as const;
 
 export function leaveNotFound(entity: string): HttpException {
@@ -121,6 +122,25 @@ export function leavePurgeReasonRequired(entity: string): HttpException {
     {
       code: LEAVE_ERROR_CODES.LEAVE_PURGE_REASON_REQUIRED,
       message: `${entity} purge requires a reason (recorded in the audit payload)`,
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §4.6 — a spend (or a negative adjustment's post) whose result
+ *  drives `available < 0` requires the type's `allowNegativeBalance`;
+ *  there is no admin bypass. `available`/`attempted` are decimal
+ *  strings for the response body — integer quantum counts upstream. */
+export function leaveInsufficientBalance(
+  available: string,
+  attempted: string,
+): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_INSUFFICIENT_BALANCE,
+      message:
+        "insufficient balance — posting would drive available negative and the leave type does not allow overdraw",
+      details: { available, attempted },
     },
     HttpStatus.UNPROCESSABLE_ENTITY,
   );

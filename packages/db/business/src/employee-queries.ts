@@ -126,6 +126,28 @@ export async function findEmployeeById(
   return rows[0];
 }
 
+/** The FOR NO KEY UPDATE variant — P3-T3's ledger write validates the
+ *  employee is live under this lock: status/visibility writes (a
+ *  separation, a purge stamp, a delete) serialize against it, while an
+ *  FK-validation's implicit FOR KEY SHARE slips under it. NKU↔NKU DO
+ *  conflict — two concurrent posts on the same employee serialize on
+ *  this row — which is correct (conservative): the real distinction vs
+ *  FOR UPDATE is that FOR UPDATE would ALSO block FOR KEY SHARE, so
+ *  every insert that FK-references employees would queue behind a
+ *  ledger post's liveness check. */
+export async function findEmployeeByIdForNoKeyUpdate(
+  tx: BusinessTx,
+  id: string,
+): Promise<EmployeeRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(employees)
+    .where(eq(employees.id, id))
+    .limit(1)
+    .for("no key update");
+  return rows[0];
+}
+
 export async function listEmployees(
   tx: BusinessTx,
   opts: EmployeeListOptions,
