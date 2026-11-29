@@ -123,9 +123,12 @@ export function NotificationsPage() {
   /** An empty loaded window with a live cursor isn't "all caught
    *  up" — under "Unread only" a read can drop the last loaded row
    *  while the next page still holds unread. Pull it automatically
-   *  rather than show a false empty state. */
+   *  rather than show a false empty state. `error === null` gates
+   *  the loop: a failed fetch leaves the Retry action visible
+   *  instead of re-firing the same request forever. */
   useEffect(() => {
     if (
+      error === null &&
       page !== null &&
       page.items.length === 0 &&
       page.nextCursor != null &&
@@ -133,7 +136,7 @@ export function NotificationsPage() {
     ) {
       load(page.nextCursor);
     }
-  }, [page, loadingMore, load]);
+  }, [error, page, loadingMore, load]);
 
   const markRead = useCallback(
     (id: string) => {

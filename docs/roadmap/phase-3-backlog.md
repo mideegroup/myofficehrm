@@ -1248,6 +1248,10 @@ decodable PNG fixture, modified-click guard on the list anchor,
 `?unread` empty-with-cursor auto-loads. Probed runner truth:
 `window.open` attributes the download event to the OPENER page (the
 popup stays an empty shell). Lane 11/11, turbo 45/45.
+**Review round 3 (2026-11-30, third pass):** the auto-load effect's
+failure mode looped (`error === null` now gates it); leg 11 drives
+the APPROVER's Download handler in the browser too (a different code
+path than the detail page's). Lane 11/11, turbo 45/45.
 
 **Non-goals:** calendar aggregation beyond the spec's rows; reporting
 surfaces; mobile (`16`).

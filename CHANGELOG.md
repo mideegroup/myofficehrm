@@ -2428,6 +2428,14 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **P3-T9 review round 3 (PR #70)** (2026-11-30, same branch) — the
+  third pass's 2 findings: the unread inbox's empty-with-cursor
+  auto-load looped on failure (each failed fetch cleared `loadingMore`
+  and re-fired — `error === null` now gates the effect, leaving the
+  Retry action visible); and leg 11's browser Download click covered
+  only the requester surface — the approver's ApprovalCard download
+  handler is a different code path, now driven as mgr on `/approvals`
+  (inbox card → Download → signed `/files/` URL + byte-for-byte).
 - **P3-T9 review round 2 (PR #70)** (2026-11-30, same branch) — the
   second Devin Review pass's 4 findings: **a real download bug the
   browser leg caught** — `issueAttachmentDownload` unwrapped the

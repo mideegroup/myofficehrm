@@ -1074,8 +1074,9 @@ test("employee: draft save → edit patch → detail Submit lands `submitted`", 
 // request-bound bare FileObject → signed issuance → bytes through the
 // web origin's /files/ pass-through, on BOTH serve axes §11 names —
 // the requester AND the decide-covered approver — then the REAL
-// browser Download click (the popup's window.open navigation is a
-// genuine download event, not an API fetch).
+// browser Download click on BOTH surfaces (the requester's detail
+// page AND the approver's ApprovalCard; a `window.open` download is
+// attributed to the opener page, not an API fetch).
 // ────────────────────────────────────────────────────────────────────
 test("attachments: upload → bound request → signed bytes for requester + approver", async ({
   browser,
@@ -1181,5 +1182,29 @@ test("attachments: upload → bound request → signed bytes for requester + app
     expect(readFileSync(downloadPath)).toEqual(PNG_BYTES);
   } finally {
     await close();
+  }
+
+  // The approver's surface is a DIFFERENT handler (the ApprovalCard's
+  // own `download`) — exercise it in the browser too: inbox card →
+  // Download → the same signed-bytes assertion.
+  const { page: mgrPage, close: closeMgr } = await pageAs(
+    browser,
+    MGR,
+    "/approvals",
+  );
+  try {
+    const card = mgrPage
+      .locator("div.rounded-xl", { hasText: `${runTag} attach` })
+      .first();
+    await expect(card).toBeVisible();
+    const mgrDownloadPromise = mgrPage.waitForEvent("download");
+    await card.getByRole("button", { name: "Download" }).click();
+    const mgrDownloaded = await mgrDownloadPromise;
+    expect(mgrDownloaded.url()).toContain(`${alpha.origin}/files/`);
+    expect(mgrDownloaded.url()).toContain("content?token=");
+    const mgrDownloadPath = await mgrDownloaded.path();
+    expect(readFileSync(mgrDownloadPath)).toEqual(PNG_BYTES);
+  } finally {
+    await closeMgr();
   }
 });
