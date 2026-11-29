@@ -296,10 +296,10 @@ export interface SeedNotificationTemplate {
   key: string;
   channel: "inapp";
   locale: string;
-  /** The `subject` column is `email`-channel-only per `03` §8 — this
-   *  card reuses it as the in-app headline (recorded ruling): the
-   *  notification's `payload.title` renders it, `payload.body`
-   *  renders `body`. */
+  /** `03` §8 reserves `subject` for the `email` channel — `inapp`
+   *  seeds hold NULL; the notification's `payload.title` falls back
+   *  to the consumer's per-type default headline (recorded ruling),
+   *  `payload.body` renders `body`. */
   subject: string | null;
   body: string;
 }
@@ -320,35 +320,35 @@ export const SEED_NOTIFICATION_TEMPLATES: readonly SeedNotificationTemplate[] =
       key: "leave.requested",
       channel: "inapp",
       locale: "en",
-      subject: "Leave request awaiting approval",
+      subject: null,
       body: "{{requesterName}} requested {{leaveTypeName}} — {{startDate}} to {{endDate}} ({{amount}} {{unit}}).",
     },
     {
       key: "leave.approved",
       channel: "inapp",
       locale: "en",
-      subject: "Leave request approved",
+      subject: null,
       body: "Your {{leaveTypeName}} request for {{startDate}} to {{endDate}} ({{amount}} {{unit}}) was approved.",
     },
     {
       key: "leave.rejected",
       channel: "inapp",
       locale: "en",
-      subject: "Leave request rejected",
+      subject: null,
       body: "Your {{leaveTypeName}} request for {{startDate}} to {{endDate}} ({{amount}} {{unit}}) was rejected.",
     },
     {
       key: "leave.cancelled",
       channel: "inapp",
       locale: "en",
-      subject: "Leave request cancelled",
+      subject: null,
       body: "The {{leaveTypeName}} request for {{startDate}} to {{endDate}} ({{amount}} {{unit}}) was cancelled.",
     },
     {
       key: "document.expiring",
       channel: "inapp",
       locale: "en",
-      subject: "Document expiring soon",
+      subject: null,
       body: "{{documentLabel}} expires on {{expiryDate}}.",
     },
   ];

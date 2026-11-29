@@ -153,7 +153,13 @@ export class NotificationsService implements OnModuleInit {
     if (deliverable.length === 0) return;
     const copy = await this.repo.findTemplateCopy(tx, event.type, "inapp");
     const payload = {
-      title: renderTemplate(copy?.subject ?? "", resolution.context),
+      // `subject` is `03` §8's EMAIL-channel column — inapp seeds
+      // hold NULL, so the headline falls back to the per-type
+      // default (template edits still override when a row sets it).
+      title: renderTemplate(
+        copy?.subject ?? INAPP_TITLE_DEFAULTS[event.type] ?? "",
+        resolution.context,
+      ),
       body: renderTemplate(copy?.body ?? "", resolution.context),
       outboxEventId: event.id,
       ...resolution.refs,
@@ -275,10 +281,10 @@ export class NotificationsService implements OnModuleInit {
    *  important of the two). `rejected` can't occur (terminal requests
    *  can't cancel); a NULL assignee has nobody to notify; a draft's
    *  NULL instance has no task at all. ADMIN/SYSTEM (another
-   *  employee's user, a non-employee user, `null`, or
-   *  `reason 'separation'`) → the requester. A separated user's
-   *  session is dead but the row is harmless — still written
-   *  (recorded ruling). */
+   *  employee's user, a non-employee user, `null`, or the emit's
+   *  `system` flag — a user-typed reason can never counterfeit it)
+   *  → the requester. A separated user's session is dead but the
+   *  row is harmless — still written (recorded ruling). */
   private async resolveLeaveCancelled(
     tx: BusinessTx,
     data: Record<string, unknown>,
@@ -297,9 +303,17 @@ export class NotificationsService implements OnModuleInit {
       "reason",
     ]);
     const cancelledBy = str(data["cancelledBy"]);
-    const separation = data["reason"] === "separation";
+    // The emit's own `system` flag is the trusted discriminator — a
+    // user-typed reason collides with the 'separation'/'period-
+    // rollover' system sentinels (free text, never a kind). Events
+    // emitted before the flag existed keep the reason fallback — the
+    // only system path whose cancelledBy could still collide with
+    // the subject's user is the separation sweep.
+    const systemCancel =
+      data["system"] === true ||
+      (data["system"] === undefined && data["reason"] === "separation");
     let self = false;
-    if (cancelledBy !== undefined && !separation) {
+    if (cancelledBy !== undefined && !systemCancel) {
       const canceller = await this.employees.findEmployeeByUserId(
         tx,
         cancelledBy,
@@ -337,31 +351,36 @@ export class NotificationsService implements OnModuleInit {
   /** `document.expiring` — the owning employee's user (category
    *  `documents`). The rendered label resolves live (document type /
    *  qualification title; a deleted row falls back to `kind` — the
-   *  expiry fact was recorded at emit, the label is decoration). */
+   *  expiry fact was recorded at emit, the label is decoration).
+   *  A `sensitive` document mints NO notification (recorded ruling):
+   *  the §8.2 group gate withholds even the OWNER's own sensitive
+   *  metadata (`read:non-sensitive` qualifier) — a notification
+   *  carrying type/expiry/id is exactly the read the gate denies.
+   *  Suppression at derivation again: the row never exists. */
   private async resolveDocumentExpiring(
     tx: BusinessTx,
     data: Record<string, unknown>,
   ): Promise<RecipientResolution> {
     const employeeId = str(data["employeeId"]);
     if (employeeId === undefined) return EMPTY_RESOLUTION;
-    const recipients = new Set<string>();
-    const ownerUser = await this.employeeUserId(tx, employeeId);
-    if (ownerUser !== undefined) recipients.add(ownerUser);
     const kind = str(data["kind"]) ?? "document";
     const documentId = str(data["documentId"]);
     let documentLabel = kind;
-    if (documentId !== undefined) {
-      if (kind === "qualification") {
-        const qual = await this.rowset.findEmployeeQualificationById(
-          tx,
-          documentId,
-        );
-        if (qual !== undefined) documentLabel = qual.row.title;
-      } else {
-        const doc = await this.docRepo.findEmployeeDocumentById(tx, documentId);
-        if (doc !== undefined) documentLabel = doc.documentType;
-      }
+    if (documentId !== undefined && kind !== "qualification") {
+      const doc = await this.docRepo.findEmployeeDocumentById(tx, documentId);
+      if (doc?.sensitive === true) return EMPTY_RESOLUTION;
+      if (doc !== undefined) documentLabel = doc.documentType;
     }
+    if (documentId !== undefined && kind === "qualification") {
+      const qual = await this.rowset.findEmployeeQualificationById(
+        tx,
+        documentId,
+      );
+      if (qual !== undefined) documentLabel = qual.row.title;
+    }
+    const recipients = new Set<string>();
+    const ownerUser = await this.employeeUserId(tx, employeeId);
+    if (ownerUser !== undefined) recipients.add(ownerUser);
     return {
       recipients,
       context: {
@@ -499,6 +518,18 @@ const NOTIFICATION_CATEGORY_FOR_TYPE: Record<string, string> = {
  *  A constant-check at the suppression filter: a preference row
  *  `('security', *, false)` is read and ignored, not trusted absent. */
 const UNSUPPRESSIBLE_CATEGORIES: ReadonlySet<string> = new Set(["security"]);
+
+/** §8 reserves `subject` for the `email` channel — the in-app
+ *  headline's fallback when the template row leaves it NULL (the
+ *  seeds' posture). These strings ARE the in-app titles until an
+ *  `email` template lands. */
+const INAPP_TITLE_DEFAULTS: Record<string, string> = {
+  "leave.requested": "Leave request awaiting approval",
+  "leave.approved": "Leave request approved",
+  "leave.rejected": "Leave request rejected",
+  "leave.cancelled": "Leave request cancelled",
+  "document.expiring": "Document expiring soon",
+};
 
 interface RecipientResolution {
   /** Deduped recipient USER ids (employee → `employees.userId`). */

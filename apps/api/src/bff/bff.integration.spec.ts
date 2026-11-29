@@ -2151,6 +2151,53 @@ describe("P3-T8 ESS notifications", () => {
       expect(hit!.channel).toBe("inapp");
       expect(hit!.readAt).toBeNull();
       expect(hit!.payload.title).toBe("Leave request awaiting approval");
+
+      // A second submit mints a second row — enough to walk the
+      // keyset end-to-end: `?limit=1` → nextCursor → nextCursor, the
+      // feed returns each row ONCE (no repeats, no skips, terminates).
+      const start2 = addDays(start, 1);
+      const reqItem2 = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: repEmp.id,
+            leaveTypeId: type.id,
+            startDate: start2,
+            endDate: start2,
+            reason: "notifs-2",
+            submit: true,
+          },
+          leaveAdmin(tenantA),
+          META,
+        ),
+      );
+      const page1 = await run(tenantA, () =>
+        essNotifs.listNotifications(mgr, { limit: 1 }, req()),
+      );
+      expect(page1.data.items).toHaveLength(1);
+      expect(page1.data.nextCursor).not.toBeNull();
+      const page2 = await run(tenantA, () =>
+        essNotifs.listNotifications(
+          mgr,
+          { limit: 1, cursor: page1.data.nextCursor! },
+          req(),
+        ),
+      );
+      expect(page2.data.items).toHaveLength(1);
+      // NULL nextCursor IS the exhaustion answer — the limit+1 fetch
+      // saw nothing past the second row.
+      expect(page2.data.nextCursor).toBeNull();
+      const pagedIds = new Set([
+        ...page1.data.items.map((n) => n.id),
+        ...page2.data.items.map((n) => n.id),
+      ]);
+      const mintedIds = [
+        (page1.data.items[0]!.payload as Record<string, unknown>)["requestId"],
+        (page2.data.items[0]!.payload as Record<string, unknown>)["requestId"],
+      ];
+      expect(pagedIds.size, "keyset pages repeat a row").toBe(2);
+      expect(new Set(mintedIds)).toEqual(
+        new Set([reqItem.item.id, reqItem2.item.id]),
+      );
       expect(typeof hit!.payload.body).toBe("string");
       const reqFeed = await run(tenantA, () =>
         essNotifs.listNotifications(requester, {}, req()),

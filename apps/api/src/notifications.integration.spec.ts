@@ -8,9 +8,12 @@ import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
+import { connectErasure } from "@myofficehrm/db-business";
+import type { DocumentType } from "@myofficehrm/db-business";
 
 import { LeaveService } from "./hrm/leave/leave.service.js";
 import { RowsetService } from "./hrm/employee/rowset.service.js";
+import { JobConsumersService } from "./hrm/jobs/job-consumers.service.js";
 import { NotificationsService } from "./hrm/notifications/notifications.service.js";
 import { OrgService } from "./hrm/org/org.service.js";
 import { AuthRepository } from "./shared/auth/auth.repository.js";
@@ -26,6 +29,8 @@ import { DocumentRepository } from "./shared/documents/document.repository.js";
 import { EmployeeRepository } from "./shared/employee/employee.repository.js";
 import { LeaveRepository } from "./shared/leave/leave.repository.js";
 import { NotificationRepository } from "./shared/notifications/notification.repository.js";
+import { JobRunnerService } from "./shared/jobs/job-runner.service.js";
+import { specTenantDirectory } from "./shared/jobs/spec-tenant-directory.js";
 import { OrgRepository } from "./shared/org/org.repository.js";
 import { OutboxService } from "./shared/outbox/outbox.service.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
@@ -45,10 +50,17 @@ import { WorkflowRepository } from "./shared/workflows/workflow.repository.js";
  *  • decide (`leave.approved`/`leave.rejected`) notifies the
  *    requester's user — the subject employee's linked user, not the
  *    filer's `createdBy` (the admin-filed case is asserted).
- *  • `leave.cancelled` splits on `cancelledBy`: self → the still-
- *    pending task's assignee (a decided task un-notifies nobody —
- *    asserted); admin/system → the requester.
- *  • `document.expiring` notifies the owning employee's user.
+ *  • `leave.cancelled` splits on `cancelledBy` + the emit's trusted
+ *    `system` flag (a user-typed 'separation' reason can't
+ *    counterfeit it): self → the task's assignee whatever its state
+ *    (pending→cancelled withdrew queue work; approved reversed a
+ *    decision — §12.2's "decided work undone"); admin/system → the
+ *    requester.
+ *  • `document.expiring` notifies the owning employee's user — the
+ *    REAL sweep emits it (`tickTenant` + `markDue`, never an
+ *    appended fixture); unlinked owners SKIP; `sensitive` documents
+ *    mint nothing (§8.2's group gate outranks §12.2 — suppression
+ *    at derivation).
  *  • `(user, category, 'inapp', enabled=false)` suppresses the row at
  *    derivation — the notification never exists to read; suppression
  *    is category-scoped (an unrelated disabled cell doesn't leak).
@@ -56,11 +68,17 @@ import { WorkflowRepository } from "./shared/workflows/workflow.repository.js";
  *  • re-delivering the SAME event mints nothing new — the
  *    `payload.outboxEventId` checked insert is the no-double posture.
  *
- * DB-gated like the bff spec (BUSINESS + CATALOG); KMS self-provides
- * the scratch KEK. Lives at src root with the leave spec's precedent.
+ * DB-gated like the bff spec (BUSINESS + CATALOG) plus
+ * MIGRATION_DATABASE_URL — the `document.expiring` case drives the
+ * REAL sweep (`tickTenant` + a `markDue` owner write, the sweeps
+ * spec's own posture), never an appended fixture row. KMS
+ * self-provides the scratch KEK. Lives at src root with the leave
+ * spec's precedent.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 if (DB && !process.env.KMS_MASTER_KEY) {
   process.env.KMS_MASTER_KEY = "ab".repeat(32);
 }
@@ -68,6 +86,15 @@ const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
 const tenantA = randomUUID();
+
+const directoryProvider = specTenantDirectory([
+  {
+    id: tenantA as TenantId,
+    slug: "spec-notifs-a",
+    name: "Spec Notifs A",
+    status: "active",
+  },
+]);
 
 let app: INestApplicationContext;
 let context: TenantContext;
@@ -83,6 +110,8 @@ let notificationRepo: NotificationRepository;
 let outbox: OutboxService;
 let workflowRepo: WorkflowRepository;
 let authRepo: AuthRepository;
+let runner: JobRunnerService;
+let owner: Awaited<ReturnType<typeof connectErasure>> | undefined;
 
 const seededUserIds: { tenantId: string; userId: string }[] = [];
 
@@ -108,7 +137,12 @@ async function boot(): Promise<INestApplicationContext> {
     exports: [TenantDekService],
   })
   class SpecCryptoModule {}
-  @Module({ imports: [SharedModule, HrmModule, SpecCryptoModule] })
+  @Module({
+    imports: [SharedModule, HrmModule, SpecCryptoModule],
+    // The runner + the `document.expiring` consumer — the sweeps
+    // spec's composition; `tickTenant` drives the real emitter.
+    providers: [JobRunnerService, directoryProvider, JobConsumersService],
+  })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
     logger: false,
@@ -120,6 +154,33 @@ async function boot(): Promise<INestApplicationContext> {
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
   return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
 }
+
+/** Owner-tier mutation inside the tenant's RLS window — fixture
+ *  surgery (`run_at` due-marking) that `app_runtime`'s grants
+ *  deliberately can't reach (the sweeps spec's own helper). */
+async function withOwner<T>(fn: () => Promise<T>): Promise<T> {
+  await owner!.query("BEGIN");
+  await owner!.query(
+    "SELECT set_config('app.current_tenant_id', $1::text, true)",
+    [tenantA],
+  );
+  try {
+    const out = await fn();
+    await owner!.query("COMMIT");
+    return out;
+  } catch (e) {
+    await owner!.query("ROLLBACK").catch(() => {});
+    throw e;
+  }
+}
+
+const markDue = (type: string) =>
+  withOwner(() =>
+    owner!.query(
+      `UPDATE business.scheduled_jobs SET run_at = now() WHERE type = $1`,
+      [type],
+    ),
+  );
 
 const META = {
   ip: "203.0.113.42",
@@ -183,16 +244,21 @@ const midYearMonday = (): string => {
   const dow = new Date(`${jun15}T00:00:00Z`).getUTCDay();
   return addDays(jun15, (8 - dow) % 7 || 7);
 };
-/** The next upcoming Monday whose Mon–Fri week stays in-year — the
- *  cancel-after-approve fixture needs a request whose endDate is not
- *  yet past ('approved past endDate' rejects the cancel). */
-const nextMonday = (): string => {
+/** The first Mon–Fri on or after today inside the leave-year — the
+ *  cancel-after-approve fixture needs `endDate >= today`
+ *  (`cancelRequestLeg`'s 'approved past endDate' guard) AND a
+ *  chargeable weekday. A late-December run gets a real Dec-weekday;
+ *  only a weekend-Dec-31 leaves nothing bookable — the residual is
+ *  documented, not fabricatable (the next leave-year's entitlement
+ *  isn't seeded). */
+const upcomingInYearWeekday = (): string => {
   const today = day(0);
   const dec31 = `${today.slice(0, 4)}-12-31`;
-  const dow = new Date(`${today}T00:00:00Z`).getUTCDay();
-  let monday = addDays(today, (8 - dow) % 7 || 7);
-  while (addDays(monday, 4) > dec31) monday = addDays(monday, -7);
-  return monday;
+  for (let d = today; d <= dec31; d = addDays(d, 1)) {
+    const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
+    if (dow >= 1 && dow <= 5) return d;
+  }
+  return today;
 };
 const currentPeriod = () => `${day(0).slice(0, 4)}-01-01`;
 
@@ -413,6 +479,8 @@ beforeAll(async () => {
   outbox = app.get(OutboxService);
   workflowRepo = app.get(WorkflowRepository);
   authRepo = app.get(AuthRepository);
+  runner = app.get(JobRunnerService);
+  owner = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
 }, TEST_TIMEOUT);
 
 afterAll(async () => {
@@ -427,6 +495,7 @@ afterAll(async () => {
       await authRepo.deleteAllEvents();
     });
   } finally {
+    await owner?.end().catch(() => {});
     await app?.close();
   }
 });
@@ -655,6 +724,42 @@ describe("P3-T8 notification derivation (leave.md §12.2)", () => {
       );
       expect(selfFeed, "self-cancel notifies requester").toHaveLength(0);
 
+      // A user-typed reason can never counterfeit the system leg —
+      // 'separation' typed free-hand on a SELF cancel still routes
+      // self-side (the emit's `system` flag is the discriminator,
+      // never the reason string).
+      const spoofed = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 10),
+      });
+      await run(tenantA, () =>
+        leave.cancelOwnRequest(
+          spoofed.id,
+          { reason: "separation" },
+          requester,
+          META,
+        ),
+      );
+      const mgrSpoofed = (await feed(tenantA, mgrUser.id)).filter(
+        (n) =>
+          n.type === "leave.cancelled" &&
+          (n.payload as Record<string, unknown>)["requestId"] === spoofed.id,
+      );
+      expect(
+        mgrSpoofed,
+        "typed 'separation' still notifies the assignee (self leg)",
+      ).toHaveLength(1);
+      const reqSpoofed = (await feed(tenantA, reqUser.id)).filter(
+        (n) =>
+          n.type === "leave.cancelled" &&
+          (n.payload as Record<string, unknown>)["requestId"] === spoofed.id,
+      );
+      expect(
+        reqSpoofed,
+        "typed 'separation' never routes admin-side",
+      ).toHaveLength(0);
+
       // Admin-cancel → the REQUESTER's user (a reason is §8.1's own
       // rule for foreign cancels).
       const foreign = await submitRequest(tenantA, {
@@ -690,7 +795,7 @@ describe("P3-T8 notification derivation (leave.md §12.2)", () => {
       const decidable = await submitRequest(tenantA, {
         employeeId: emp.id,
         leaveTypeId: type.id,
-        startDate: nextMonday(),
+        startDate: upcomingInYearWeekday(),
       });
       const dTask = await taskOf(tenantA, decidable.workflowInstanceId!);
       await run(tenantA, () =>
@@ -726,53 +831,59 @@ describe("P3-T8 notification derivation (leave.md §12.2)", () => {
   );
 
   envIt(
-    "document.expiring notifies the owning employee's user; unlinked employees skip",
+    "document.expiring — the real sweep emits; owner notified; unlinked owner + sensitive doc mint nothing",
     { timeout: TEST_TIMEOUT },
     async () => {
       const ownerUser = await seedUser(tenantA);
       const ownerEmp = await seedEmployee(tenantA, { userId: ownerUser.id });
+      const unlinked = await seedEmployee(tenantA, {});
       const a = actor(tenantA);
-      const file = await run(tenantA, () =>
-        docRepo.withTx((tx) =>
-          docRepo.insertFileObject(tx, {
-            storageKey: randomUUID(),
-            bucket: "spec",
-            originalName: "visa.pdf",
-            sizeBytes: 4,
-            status: "clean",
-            uploadedBy: a.userId,
+      const seedDoc = (
+        employeeId: string,
+        documentType: DocumentType,
+        expiryDate: string,
+        sensitive = false,
+      ) =>
+        run(tenantA, () =>
+          docRepo.withTx(async (tx) => {
+            const file = await docRepo.insertFileObject(tx, {
+              storageKey: randomUUID(),
+              bucket: "spec",
+              originalName: `${documentType}.pdf`,
+              sizeBytes: 4,
+              status: "clean",
+              uploadedBy: a.userId,
+            });
+            return docRepo.insertEmployeeDocument(tx, {
+              employeeId,
+              fileObjectId: file.id,
+              documentType,
+              expiryDate,
+              ...(sensitive ? { sensitive: true } : {}),
+            });
           }),
-        ),
+        );
+      // All three inside the 30-day lead window: the sweep selects
+      // every expiring doc — the CONSUMER's legs decide who hears.
+      const doc = await seedDoc(ownerEmp.id, "visa", day(20));
+      const unlinkedDoc = await seedDoc(unlinked.id, "idCopy", day(21));
+      const sensitiveDoc = await seedDoc(
+        ownerEmp.id,
+        "certification",
+        day(22),
+        true,
       );
-      const doc = await run(tenantA, () =>
-        docRepo.withTx((tx) =>
-          docRepo.insertEmployeeDocument(tx, {
-            employeeId: ownerEmp.id,
-            fileObjectId: file.id,
-            documentType: "visa",
-            expiryDate: day(20),
-          }),
-        ),
-      );
-      // The real emission's payload shape (job-consumers'
-      // emitExpiringDocuments writes exactly this).
-      await run(tenantA, () =>
-        docRepo.withTx((tx) =>
-          outbox.append(tx, tenantA, {
-            type: "document.expiring",
-            payload: {
-              tenant_id: tenantA,
-              kind: "document",
-              documentId: doc.id,
-              employeeId: ownerEmp.id,
-              expiryDate: doc.expiryDate,
-              leadDays: 30,
-            },
-          }),
-        ),
-      );
+
+      // The REAL emitter — flush tick ensures the job rows once,
+      // markDue + the second tick runs `emitExpiringDocuments`
+      // verbatim (emit-once per (document,leadDays) on the outbox
+      // table itself).
+      await runner.tickTenant(tenantA as TenantId);
+      await markDue("document.expiring");
+      await runner.tickTenant(tenantA as TenantId);
       const drained = await run(tenantA, () => outbox.drainPending(tenantA));
       expect(drained.failed).toBe(0);
+
       const mine = (await feed(tenantA, ownerUser.id)).filter(
         (n) => n.type === "document.expiring",
       );
@@ -782,46 +893,40 @@ describe("P3-T8 notification derivation (leave.md §12.2)", () => {
       expect(payload["body"]).toBe(`visa expires on ${doc.expiryDate}.`);
       expect(payload["documentId"]).toBe(doc.id);
 
-      // An employee WITHOUT a linked user is a skip — the event
-      // dispatches clean (failed:0) and mints nothing.
-      const unlinked = await seedEmployee(tenantA, {});
-      await run(tenantA, () =>
-        docRepo.withTx((tx) =>
-          outbox.append(tx, tenantA, {
-            type: "document.expiring",
-            payload: {
-              tenant_id: tenantA,
-              kind: "qualification",
-              documentId: randomUUID(),
-              employeeId: unlinked.id,
-              expiryDate: day(20),
-              leadDays: 30,
-            },
-          }),
-        ),
-      );
-      const drained2 = await run(tenantA, () => outbox.drainPending(tenantA));
-      expect(drained2.failed).toBe(0);
+      // Per-event recipient resolution — the unlinked owner's event
+      // SKIPS (no user, never a failure); the SENSITIVE document's
+      // event mints nothing (§8.2's group gate withholds the very
+      // metadata the row would carry — suppression at derivation).
       const events = await run(tenantA, () =>
         docRepo.withTx((tx) =>
           outbox.listEvents(tx, { type: "document.expiring" }),
         ),
       );
-      for (const ev of events) {
-        const rows = await run(tenantA, () =>
+      const eventByDoc = new Map(
+        events.map((ev) => [
+          (ev.payload as Record<string, unknown>)["documentId"] as string,
+          ev.id,
+        ]),
+      );
+      const recipientsOf = (documentId: string) =>
+        run(tenantA, () =>
           notificationRepo.withTx((tx) =>
             notificationRepo.listNotificationRecipientIdsForEvent(
               tx,
               "document.expiring",
-              ev.id,
+              eventByDoc.get(documentId)!,
             ),
           ),
         );
-        const p = ev.payload as Record<string, unknown>;
-        if (p["employeeId"] === unlinked.id) {
-          expect(rows, "unlinked owner notified").toHaveLength(0);
-        }
-      }
+      expect(await recipientsOf(doc.id)).toEqual([ownerUser.id]);
+      expect(
+        await recipientsOf(unlinkedDoc.id),
+        "unlinked owner notified",
+      ).toHaveLength(0);
+      expect(
+        await recipientsOf(sensitiveDoc.id),
+        "sensitive document notified",
+      ).toHaveLength(0);
     },
   );
 

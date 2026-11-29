@@ -1095,7 +1095,14 @@ double-notifies; rendered title/body stored in `payload` (template
 edits never rewrite delivered rows); `documents` = the [DECIDED]
 category addition to §8's open list; `security` unsuppressible by
 constant-check on the preference read; unlinked-user recipients
-SKIP. Spec `notifications.integration.spec.ts` 4/4 on real
+SKIP; the self/admin cancel split keys on the emit's trusted
+`system` flag (free-text `reason 'separation'` can't counterfeit
+it — review fix 1; pre-flag events keep the reason fallback);
+`sensitive` documents mint NO notification — §8.2's group gate
+withholds even the owner's own sensitive metadata, so the row
+can't carry what the read gate denies (review fix 6); `inapp`
+seeds hold `subject = NULL` (§8's email-only column) — the in-app
+headline falls back to per-type code defaults (review fix 4). Spec `notifications.integration.spec.ts` 4/4 on real
 `LeaveService` events + the document-expiry sweep — §12.2 recipient
 sets verbatim, delegate coverage at consume, self/admin cancel
 split, suppression-never-writes + `security` guard, redelivery
