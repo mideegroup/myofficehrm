@@ -362,21 +362,21 @@ afterAll(async () => {
     for (const tenantId of [tenantA, tenantB]) {
       await run(tenantId, async () => {
         // §14 revokes DELETE on both workflow tables — the teardown
-        // sweep is cancel-to-terminal: no PENDING residue (parked
-        // NULL-assignee rows would otherwise sit in the pool on a
-        // reused DB). Terminal rows stay — history, like every other
-        // module's residue under the append-posture grants.
+        // sweep is cancel-to-terminal, gated on `pending`: draining the
+        // pending/parked pool is its only job (parked NULL-assignee
+        // rows would otherwise sit in the pool on a reused DB).
+        // Approved instances sit outside the pool already — cancelling
+        // them would only mint withdrawal audit entries; rejected/
+        // cancelled are already terminal. Terminal residue is history,
+        // like every module's under the append-posture grants.
         const sweeper = actor(tenantId);
         for (const { tenantId: t, instanceId } of minted) {
           if (t !== tenantId) continue;
-          await wfRepo
-            .withTx((tx) => core.cancel(tx, instanceId, sweeper))
-            .catch((e: unknown) => {
-              // Terminal already — nothing to sweep.
-              if (!(e instanceof HttpException) || e.getStatus() !== 409) {
-                throw e;
-              }
-            });
+          await wfRepo.withTx(async (tx) => {
+            const inst = await wfRepo.findWorkflowInstanceById(tx, instanceId);
+            if (inst === undefined || inst.status !== "pending") return;
+            await core.cancel(tx, instanceId, sweeper);
+          });
         }
         // Workflow rows cascade on the instance; instances/tasks die
         // with the tenant-scoped purge of their subjects' users —
@@ -919,9 +919,14 @@ describe("workflow core — cancel cascade + the §10.1 inspection gate", () => 
       stubEmployees.set(subjectId, { assigneeEmployeeId: assignee.id });
       const { instance, task } = await mint(tenantA, subjectId);
       const approver = actor(tenantA, { userId: managerUser.id });
+      const key = `dec-${randomUUID()}`;
       await run(tenantA, () =>
         wfRepo.withTx((tx) =>
-          core.decide(tx, task.id, { decision: "approved", actor: approver }),
+          core.decide(tx, task.id, {
+            decision: "approved",
+            idempotencyKey: key,
+            actor: approver,
+          }),
         ),
       );
 
@@ -953,6 +958,23 @@ describe("workflow core — cancel cascade + the §10.1 inspection gate", () => 
       expect(JSON.stringify(row?.newValues)).toContain(
         `"previousStatus":"approved"`,
       );
+
+      // Replay AFTER withdrawal — the honest pair: the task carries the
+      // RECORDED decision (`approved`, immutable history); the instance
+      // carries LIVE state (`cancelled`). `replayed` = the no-write
+      // signal — a replayed decide never re-emits the domain event.
+      const replay = await run(tenantA, () =>
+        wfRepo.withTx((tx) =>
+          core.decide(tx, task.id, {
+            decision: "approved",
+            idempotencyKey: key,
+            actor: approver,
+          }),
+        ),
+      );
+      expect(replay.replayed).toBe(true);
+      expect(replay.task.status).toBe("approved");
+      expect(replay.instance.status).toBe("cancelled");
 
       // Rejected is immutable — no withdrawal from a terminal reject.
       const subjectId2 = randomUUID();

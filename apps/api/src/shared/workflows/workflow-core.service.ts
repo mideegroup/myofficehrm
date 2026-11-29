@@ -372,6 +372,16 @@ export class WorkflowCoreService {
     // by the write's shape, `createdBy` is never compared): `(task +
     // key + decision)` is the capability — a replay can only READ BACK
     // the recorded outcome, never write through it.
+    //
+    // The replay's pair is deliberately {task = RECORDED, instance =
+    // LIVE}: the recorded outcome is the DECISION — a task-level fact,
+    // immutable once written — while the instance row is live truth.
+    // A withdrawal between decide and replay honestly answers
+    // `task: approved` + `instance: cancelled` (the decision is
+    // history; the withdrawal is current state). Returning a stale
+    // "approved" instance would lie about live state; `replayed: true`
+    // is the caller's no-write signal — a replayed decide never
+    // re-emits the domain event.
     if (
       input.idempotencyKey !== undefined &&
       task.decisionIdempotencyKey === input.idempotencyKey

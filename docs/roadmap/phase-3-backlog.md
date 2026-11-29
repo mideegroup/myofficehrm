@@ -664,6 +664,21 @@ review):**
     (dates→ISO, nulls), the `{data,requestId}` envelope, and 404
     passthrough. HTTP-level coverage stays the `tooling/e2e` lane's
     convention (no api spec runs supertest).
+- **Post-review (PR #65 r2 — devin-review lane, 2 findings, both
+  addressed):**
+  - **Teardown gated on `pending`** — widening `cancel` to `approved`
+    made the r1 sweep cancel approved fixtures (unnecessary withdrawal
+    audits; approved rows sit outside the pending pool already). The
+    sweep now reads the instance and cancels only `pending` — exactly
+    the pool-draining job it exists for.
+  - **Replay pair documented + pinned** — `{task = RECORDED,
+    instance = LIVE}` is deliberate: the recorded outcome is the
+    DECISION (task-level, immutable); the instance is live truth — a
+    post-withdrawal replay honestly answers `task: approved` +
+    `instance: cancelled`, and `replayed: true` is the caller's
+    no-write signal (a replayed decide never re-emits the domain
+    event). Recorded in the `decide` F-LEAVE-3 comment; spec
+    asserts the pair after approve→cancel→replay.
 
 **Non-goals:** the `leave.request` mint call-site (T5 wires submit);
 any Phase-5 machinery (definitions/nodes/conditions/SLA — spec §7.2's
