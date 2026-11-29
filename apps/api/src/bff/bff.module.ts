@@ -6,6 +6,7 @@ import { HrmModule } from "../hrm/hrm.module.js";
 import { EssController } from "./ess.controller.js";
 import { EssLeaveController } from "./ess-leave.controller.js";
 import { EssMeController } from "./ess-me.controller.js";
+import { EssNotificationsController } from "./ess-notifications.controller.js";
 
 /**
  * The ESS contract surface (spec `13` — P2-T11, employee-core §10):
@@ -24,6 +25,11 @@ import { EssMeController } from "./ess-me.controller.js";
  */
 @Module({
   imports: [SharedModule, HrmModule, documentUploadModule()],
-  controllers: [EssController, EssMeController, EssLeaveController],
+  controllers: [
+    EssController,
+    EssMeController,
+    EssLeaveController,
+    EssNotificationsController,
+  ],
 })
 export class BffModule {}

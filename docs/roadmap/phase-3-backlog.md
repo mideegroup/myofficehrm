@@ -1060,7 +1060,55 @@ seed-refresh path.
 delegates) an in-app notification; decide/cancel notify the
 requester; suppression honored per preference; capability flips.
 
-**Evidence (on completion):** commit pointer + spec coverage.
+**Evidence (2026-11-29, `feature/p3-notifications` @ development
+`32d4b06` — uncommitted pending owner review):** `hrm/notifications/
+notifications.service.ts` (601 lines) — the five §12.2
+`registerHandler` consumers (in the dispatch tx, never a poll) + the
+ESS own-read surface; `shared/notifications/notification.repository.
+ts` the persistence seam (the split recorded: consumers live in hrm,
+the writer in shared — `hrm → shared` is the matrix-allowed edge);
+`bff/ess-notifications.controller.ts` mounts `GET /bff/v1/
+notifications` (`?unread`, keyset page) + `POST …/{id}/read`;
+`capabilities.modules.notifications` → `true`. db-business
+`notification-queries.ts`: batch insert, DESC keyset page riding the
+`(tenant,user,readAt IS NULL)` partial index (`extract(epoch from
+created_at)` + `${epoch}~${id}` cursor), own+unread markRead,
+type+channel+locale template lookup with `en` fallback, preference
+batch read, per-event recipient dedupe read, template ensure/delete;
+`SEED_NOTIFICATION_TEMPLATES` (five outbox-keyed `inapp`/`en` rows)
+converge through the tenant-seed ensure pass. **Rulings recorded:**
+requester = the subject employee's linked user (admin-filed requests
+notify the subject, not the filer); parked NULL-assignee mints
+deliver no notifications (no per-user rows for a scope);
+`leave.cancelled` resolves the instance task via
+`workflowInstanceId → listWorkflowTasksByInstance` — self-cancel
+notifies the task's assignee whatever its state (pending→cancelled
+withdrew live queue work; approved reversed a recorded decision —
+§12.2's "decided work undone" names the decided case outright,
+settled at review: the approved-cancel is the more important
+notification), admin/system cancels notify the requester; delegate coverage = the FORWARD read
+`resolveDelegationCoverage(assignee,'leaveApprovals',onDate)` at
+consume time (the card's `listDelegatorsCoveredBy` mention names the
+reverse read); dedupe = `payload.outboxEventId` + checked insert per
+(event,recipient) — redelivery inside the same dispatch tx never
+double-notifies; rendered title/body stored in `payload` (template
+edits never rewrite delivered rows); `documents` = the [DECIDED]
+category addition to §8's open list; `security` unsuppressible by
+constant-check on the preference read; unlinked-user recipients
+SKIP; the self/admin cancel split keys on the emit's trusted
+`system` flag (free-text `reason 'separation'` can't counterfeit
+it — review fix 1; pre-flag events keep the reason fallback);
+`sensitive` documents mint NO notification — §8.2's group gate
+withholds even the owner's own sensitive metadata, so the row
+can't carry what the read gate denies (review fix 6); `inapp`
+seeds hold `subject = NULL` (§8's email-only column) — the in-app
+headline falls back to per-type code defaults (review fix 4). Spec `notifications.integration.spec.ts` 4/4 on real
+`LeaveService` events + the document-expiry sweep — §12.2 recipient
+sets verbatim, delegate coverage at consume, self/admin cancel
+split, suppression-never-writes + `security` guard, redelivery
+dedupe; `bff.integration.spec.ts` extended (own-rows-only, unread
+filter, keyset page, foreign-id 404, idempotent re-read, capability
+assertion).
 
 **Non-goals:** email/push providers (recorded — `06` §5 seam);
 delivery-status webhooks; template admin UI (seeds only).

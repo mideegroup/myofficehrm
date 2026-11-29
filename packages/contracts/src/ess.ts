@@ -101,3 +101,29 @@ export interface EssDirectoryEntry {
   location: { id: string; name: string } | null;
   managerId: string | null;
 }
+
+/**
+ * `GET /bff/v1/notifications` items + `POST …/{id}/read` responses
+ * (P3-T8 — `03` §8 + leave.md §12.2). The row's projection verbatim:
+ * `type` is the outbox event type, `payload` carries the RENDERED copy
+ * (stored at derivation — a template edit doesn't rewrite delivered
+ * rows) plus flat event refs and the derivation's `outboxEventId`
+ * correlation key.
+ */
+export interface EssNotificationPayload {
+  /** The template's `subject` line rendered for `inapp` (the §8
+   *  column's reuse as the in-app headline — recorded ruling). */
+  title: string;
+  body: string;
+  /** `requestId`/`documentId`/… event refs + `outboxEventId`. */
+  [ref: string]: unknown;
+}
+
+export interface EssNotificationItem {
+  id: string;
+  type: string;
+  channel: string;
+  payload: EssNotificationPayload;
+  readAt: string | null;
+  createdAt: string;
+}

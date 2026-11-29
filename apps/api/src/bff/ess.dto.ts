@@ -157,6 +157,18 @@ export const essTeamBalancesQuery = z.object({
 });
 export type EssTeamBalancesQuery = z.infer<typeof essTeamBalancesQuery>;
 
+// ── P3-T8 — the notifications rows (`13` §1) ────────────────────────
+
+/** `GET /bff/v1/notifications` — own rows only (`userId` binds
+ *  server-side); `?unread=true` + the §5 cursor page (the service's
+ *  `epoch~uuid` composite — a malformed one is the service's 422). */
+export const essNotificationsQuery = z.object({
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  unread: z.enum(["true", "false"]).optional(),
+});
+export type EssNotificationsQuery = z.infer<typeof essNotificationsQuery>;
+
 export function parseBody<S extends z.ZodType>(
   schema: S,
   body: unknown,

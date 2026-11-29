@@ -2508,6 +2508,7 @@ export class LeaveService implements OnModuleInit {
         ...this.requestPayload(updated, period),
         cancelledBy,
         reason,
+        system: args.system === true,
         onLeaveApplied,
       },
     });

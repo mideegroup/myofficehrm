@@ -28,6 +28,7 @@ import { SensitiveRepository } from "./employee/sensitive.repository.js";
 import { JobRepository } from "./jobs/job.repository.js";
 import { PostureAuditService } from "./jobs/posture-audit.service.js";
 import { LeaveRepository } from "./leave/leave.repository.js";
+import { NotificationRepository } from "./notifications/notification.repository.js";
 import { OrgRepository } from "./org/org.repository.js";
 import { OutboxService } from "./outbox/outbox.service.js";
 import { TenantSeedRepository } from "./provisioning/tenant-seed.repository.js";
@@ -102,6 +103,7 @@ import { WorkflowRepository } from "./workflows/workflow.repository.js";
     JobRepository,
     PostureAuditService,
     LeaveRepository,
+    NotificationRepository,
     WorkflowRepository,
     WorkflowCoreService,
     ConsistencyRepository,
@@ -134,6 +136,7 @@ import { WorkflowRepository } from "./workflows/workflow.repository.js";
     JobRepository,
     PostureAuditService,
     LeaveRepository,
+    NotificationRepository,
     WorkflowRepository,
     WorkflowCoreService,
     ConsistencyRepository,

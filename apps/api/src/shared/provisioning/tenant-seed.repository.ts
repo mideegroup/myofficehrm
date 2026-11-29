@@ -1,8 +1,10 @@
 import { Inject, Injectable } from "@nestjs/common";
 import {
   deleteLeaveTypes,
+  deleteNotificationTemplates,
   deleteQualificationTypes,
   ensureLeaveType,
+  ensureNotificationTemplate,
   ensurePasswordPolicy,
   ensureRolePermission,
   ensureTenantSetting,
@@ -48,6 +50,7 @@ import {
   SEED_LEAVE_TYPES,
   SEED_LEAVE_YEAR_START,
   SEED_LEAVE_YEAR_START_KEY,
+  SEED_NOTIFICATION_TEMPLATES,
   findEmployeeById,
   findEmploymentByEmployeeNumber,
   findEmploymentById,
@@ -217,6 +220,24 @@ export class TenantSeedRepository {
         SEED_LEAVE_YEAR_START,
       );
 
+      // 2d. The notification copy's starter set (P3-T8 — `03` §8 +
+      //     leave.md §12.2): one `inapp`/`en` template per derivation
+      //     type the consumer renders. The ensure is all-states like
+      //     the leave-type pass — a tenant-edited or deleted template
+      //     is never rewritten (the tenant owns the row the instant it
+      //     exists; the seeded `en` constants stay the consumer's
+      //     fallback copy regardless).
+      for (const t of SEED_NOTIFICATION_TEMPLATES) {
+        await ensureNotificationTemplate(tx, tenantId, {
+          key: t.key,
+          channel: t.channel,
+          locale: t.locale,
+          subject: t.subject,
+          body: t.body,
+          createdBy: null,
+        });
+      }
+
       // 3. The initial admin — T4 invite model: `invited` user + bound
       //    invite token; the admin sets the real password through
       //    /auth/invite/accept.
@@ -315,14 +336,16 @@ export class TenantSeedRepository {
   /**
    * Fixture/teardown seam — the system-created vocabulary `seedTenant`
    * writes that no domain repo owns (the §2.1 leave types + the
-   * employee-core qualification catalog). Every row for the tenant
-   * dies; the pinned tenant context scopes the delete. Sibling of the
+   * employee-core qualification catalog + the §12.2 notification
+   * templates). Every row for the tenant dies; the pinned tenant
+   * context scopes the delete. Sibling of the
    * EntitlementRepository `deleteAllFor` precedent.
    */
   async deleteSeededVocabulary(tenantId: string): Promise<void> {
     return this.executor.withTenant(tenantId, async (tx) => {
       await deleteLeaveTypes(tx);
       await deleteQualificationTypes(tx);
+      await deleteNotificationTemplates(tx);
     });
   }
 

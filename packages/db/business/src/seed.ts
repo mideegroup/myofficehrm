@@ -289,6 +289,70 @@ export const SEED_LEAVE_TYPES: readonly SeedLeaveType[] = [
 export const SEED_LEAVE_YEAR_START_KEY = "leave.yearStart";
 export const SEED_LEAVE_YEAR_START = "01-01";
 
+// ── Notifications (P3-T8, `03` §8 + leave.md §12.2) ──────────────────
+
+export interface SeedNotificationTemplate {
+  /** `03` §8 — the outbox event type name IS the template key. */
+  key: string;
+  channel: "inapp";
+  locale: string;
+  /** `03` §8 reserves `subject` for the `email` channel — `inapp`
+   *  seeds hold NULL; the notification's `payload.title` falls back
+   *  to the consumer's per-type default headline (recorded ruling),
+   *  `payload.body` renders `body`. */
+  subject: string | null;
+  body: string;
+}
+
+/**
+ * §12.2's derivation copy — one `inapp`/`en` template per consumed
+ * outbox type, written at tenant provisioning (`created_by=NULL`,
+ * the same system-write convention). Placeholders are `{{key}}`
+ * tokens the consumer's tiny renderer substitutes from the event
+ * payload (no template engine). The ensure pass is all-states like
+ * the leave-type seeds — a tenant-edited or deleted template is
+ * never rewritten/resurrected by a refresh; these constants are
+ * also the consumer's fallback copy when a tenant lacks the row.
+ */
+export const SEED_NOTIFICATION_TEMPLATES: readonly SeedNotificationTemplate[] =
+  [
+    {
+      key: "leave.requested",
+      channel: "inapp",
+      locale: "en",
+      subject: null,
+      body: "{{requesterName}} requested {{leaveTypeName}} — {{startDate}} to {{endDate}} ({{amount}} {{unit}}).",
+    },
+    {
+      key: "leave.approved",
+      channel: "inapp",
+      locale: "en",
+      subject: null,
+      body: "Your {{leaveTypeName}} request for {{startDate}} to {{endDate}} ({{amount}} {{unit}}) was approved.",
+    },
+    {
+      key: "leave.rejected",
+      channel: "inapp",
+      locale: "en",
+      subject: null,
+      body: "Your {{leaveTypeName}} request for {{startDate}} to {{endDate}} ({{amount}} {{unit}}) was rejected.",
+    },
+    {
+      key: "leave.cancelled",
+      channel: "inapp",
+      locale: "en",
+      subject: null,
+      body: "The {{leaveTypeName}} request for {{startDate}} to {{endDate}} ({{amount}} {{unit}}) was cancelled.",
+    },
+    {
+      key: "document.expiring",
+      channel: "inapp",
+      locale: "en",
+      subject: null,
+      body: "{{documentLabel}} expires on {{expiryDate}}.",
+    },
+  ];
+
 // ── Demo org data (P2-T5, spec 08 §9) ────────────────────────────────
 //
 // FICTIONAL org content for demo/dev installs — clearly marked, opt-in

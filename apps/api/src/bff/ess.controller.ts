@@ -105,14 +105,14 @@ export class EssController {
         documents: true,
         directory: true,
         team: true,
-        // P3-T7 — the §1 leave + approvals rows are mounted (honest
-        // advertisement: `notifications` stays false until T8 ships).
+        // P3-T7 — the §1 leave + approvals rows are mounted.
         leave: true,
         attendance: false,
         schedule: false,
         approvals: true,
         payslips: false,
-        notifications: false,
+        // P3-T8 — the §1 notifications rows mount with the derivation.
+        notifications: true,
         // D-P2-2 — no package-registration seam exists yet; when one
         // lands this flips dynamically.
         ask: false,
