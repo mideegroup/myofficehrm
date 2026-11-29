@@ -897,6 +897,11 @@ review):**
   booking beyond the first in-year week (the §5.2 amount test, the
   §8.3 consumer test, the cancel test, and the consolidated review
   test); both clamp helpers removed. Spec → **58/58**.
+- **Review round 7 (2026-11-29, r7 pass)** — the last rolling-date
+  site (the list-filter test's second `mon + 7` draft — harmless:
+  only `submitLeg` checks year spans and drafts claim nothing)
+  moved to `midYearMonday` too, so every fixture booking in the
+  suite is uniformly in-year. Spec → **58/58**.
 
 **Non-goals:** ESS routes (T7 — this card ships the domain service +
 admin REST); sweeps (T6); notifications derivation (T8 — outbox

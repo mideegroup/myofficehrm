@@ -5751,7 +5751,7 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
     async () => {
       const a = actor(tenantA);
       const f = await seedRequestReady(tenantA, { entitlement: 10 });
-      const mon = nextMonday();
+      const mon = midYearMonday();
       const r1 = await submitRequestFixture(tenantA, {
         employeeId: f.emp.id,
         leaveTypeId: f.type.id,
