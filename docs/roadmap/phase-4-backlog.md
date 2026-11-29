@@ -56,7 +56,7 @@ provisional items follow the recorded default or stop and raise per
 |------|------|---------------------------|---------------------|
 | 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context | **DISCHARGED in P2-T9** — studio needs no new job types this phase (spec §14: assertions ride `consistency.check`) | none |
 | 12 | Scoped row export/delete + crypto-shred | The nine new def tables register `ERASURE_MANIFEST` scope `tenant` in the same change that migrates them; `employees.custom_fields` values ride the host's entry; §4.3's file-refs obligation registers on the manifest's file-refs collection (spec §15) | every schema card updates the manifest in the same change — the coverage test makes it structural |
-| 5 | Nightly `pg_policies` drift audit | regression-watch only: the nine new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §15) | every card adding a tenant-scoped table updates the baseline in the same change |
+| 5 | Weekly `pg_policies` drift audit | regression-watch only: the nine new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §15) | every card adding a tenant-scoped table updates the baseline in the same change |
 
 ### Pending owner (`00` §6)
 

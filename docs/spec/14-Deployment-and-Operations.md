@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.8
+version: 0.9
 class: normative
 owner: product owner
 depends-on: 00 (F3, F6–F8, F13, D4, D8, D19), 03 (catalog schema, §11 RLS/migration rules),
             adr/0007 (placement + isolation tiers), 12 (procurement assets)
-last-updated: 2026-11-28
+last-updated: 2026-11-30
 -->
 
 Deployment topology and the operations layer for all three modes. One
@@ -233,9 +233,10 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
     for — a manual grant or policy drop on an installed deployment is
     a next-day `consistency.check` failure.
   - **CI baseline guard:** `.github/workflows/drift-audit.yml` runs
-    `pnpm -F @myofficehrm/db-business migrate drift` nightly against a
+    `pnpm -F @myofficehrm/db-business migrate drift` weekly against a
     fresh per-run Postgres service container — a red run IS the alert
-    for the reviewed baseline drifting between builds; runbook:
+    for the reviewed baseline drifting between builds; manual
+    `workflow_dispatch` remains the post-incident re-run path; runbook:
     `docs/architecture/drift-audit.md` (P1-T11).
   - employee-core §11's **data assertions** (row-level consistency
     findings) ride the same `consistency.check` consumer — carried

@@ -11,6 +11,14 @@ spec-of-record: 03 (shared model + RLS + executor paths), 02 §4 (tenancy
 date: 2026-11-23
 -->
 
+## Amendments
+
+- **2026-11-30 — condition 5 cadence:** the scheduled CI fixture audit moves
+  from nightly to weekly (Monday 02:37 UTC) to reduce private-repository
+  Actions consumption. Manual `workflow_dispatch` and the audit's validation
+  shape are unchanged; live deployments retain the daily api-side
+  `consistency.check` posture sweep recorded in spec `14` §6.
+
 ## Context
 
 ADR 0001 chose **DB-per-tenant + catalog** for F6. Revisiting it against the
@@ -39,7 +47,7 @@ It differs from the original shared-schema design by the mandatory
 conditions below: engine-enforced RLS + `FORCE ROW LEVEL SECURITY` on every
 tenant-scoped table, runtime/migration role separation, a single
 scoped-executor data path, per-tenant DEK crypto-isolation,
-deployment-level isolation tiers, and a CI/nightly policy-audit enforcement
+deployment-level isolation tiers, and a CI/scheduled policy-audit enforcement
 layer. Those conditions are what make shared schema defensible for payroll
 data — without them this would be the already-rejected design.
 
@@ -119,7 +127,8 @@ row-level security + mandatory `tenant_id` on every tenant-scoped row.**
 4. CI schema-policy coverage test queries `pg_class.relrowsecurity`,
    `pg_class.relforcerowsecurity`, and `pg_policies` — a new tenant-scoped
    table without a policy fails the build.
-5. Nightly `pg_policies` audit for drift, manual grants, and policy drops.
+5. Scheduled `pg_policies` audit for drift, manual grants, and policy drops;
+   cadence is owned by spec `14` §6 (weekly as of the 2026-11-30 amendment).
 6. Single data path: repositories receive only a tenant-scoped executor.
    `withTenant(tenantId, fn)` issues `SET LOCAL app.current_tenant_id` or
    `set_config(..., true)` inside a transaction.

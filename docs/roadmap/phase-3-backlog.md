@@ -58,7 +58,7 @@ provisional items follow the recorded default or stop and raise per
 |------|------|---------------------------|---------------------|
 | 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context | **DISCHARGED in P2-T9** — the runner contract is live; Phase-3 sweeps (`leave.accrual`/`carryover`/`carryover-expiry`/`presence`) are consumers of it, not new machinery | none — land on the registry |
 | 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | Leave rows are the second real-data module — the scoped-erasure path MUST cover `employeeId`-keyed leave tables (spec §15: the CASCADE posture is the shred path) | **DISCHARGED in P2-T14** — the contract is `ERASURE_MANIFEST` (`packages/db/business/src/erasure-manifest.ts`): leave's eleven `employeeId`-keyed tables register an entry (scope/mode/FK position) in the same change that migrates them — the manifest coverage test fails a missing table, so registration is structural, not a reminder |
-| 5 | Nightly `pg_policies` drift audit | regression-watch only: the eleven new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §14) | every card adding a tenant-scoped table updates the baseline in the same change |
+| 5 | Weekly `pg_policies` drift audit | regression-watch only: the eleven new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §14) | every card adding a tenant-scoped table updates the baseline in the same change |
 
 ### Pending owner (`00` §6)
 

@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.5.7
+version: 0.5.8
 owner: product owner
-last-updated: 2026-11-28
+last-updated: 2026-11-30
 -->
 
 This is the read-first document — the product's constitution. Everything else in
@@ -186,7 +186,7 @@ must resolve by deadline.
 | Was | Now | When | Why |
 |-----|-----|------|-----|
 | Shared schema + tenantId + RLS | DB-per-tenant + catalog (F6) | 2026-11 | isolation-by-construction; per-tenant compliance ops; unifies 3 topologies |
-| DB-per-tenant + catalog | Shared business DB + PostgreSQL RLS (F6, `adr/0007`) | 2026-11 | managed-Postgres DB-per-instance caps (free tier = 1 DB — core default must not require two physical DBs); managed PITR is instance-scoped so per-DB ops benefits partially evaporate; fleet machinery (client registry, fan-out, template clone) is permanent cost. **Not a revert** of the row above — mandatory RLS + `FORCE`, runtime/migration role separation, single scoped-executor path, per-tenant DEK, deployment-level isolation tiers, and CI/nightly policy audit are what make shared schema defensible for payroll data |
+| DB-per-tenant + catalog | Shared business DB + PostgreSQL RLS (F6, `adr/0007`) | 2026-11 | managed-Postgres DB-per-instance caps (free tier = 1 DB — core default must not require two physical DBs); managed PITR is instance-scoped so per-DB ops benefits partially evaporate; fleet machinery (client registry, fan-out, template clone) is permanent cost. **Not a revert** of the row above — mandatory RLS + `FORCE`, runtime/migration role separation, single scoped-executor path, per-tenant DEK, deployment-level isolation tiers, and CI/scheduled policy audit are what make shared schema defensible for payroll data |
 | User/credentials in catalog | User in tenant DB → tenant-scoped business-DB rows (F7, amended `adr/0007`) | 2026-11 | tenant data must contain the customer's complete world; catalog shrinks to derived index |
 | Express | NestJS (F9) | 2026-11 | structural discipline for module/guard/interceptor invariants |
 | "Open-Source HRM" generic name | myOfficeHRM (F1) | 2026-11 | product identity |

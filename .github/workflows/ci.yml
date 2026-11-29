@@ -4,11 +4,14 @@ on:
   pull_request:
   push:
     branches: [main, development]
+  workflow_dispatch:
 
-# cancel stale runs on the same PR/branch — saves private-repo minutes
+# cancel stale runs on the same PR/branch — saves private-repo minutes.
+# development merge validations are superseded by the next merge; main keeps
+# every run because it is the release line.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/development' }}
 
 permissions:
   contents: read
@@ -21,15 +24,23 @@ env:
 #   security/dependency (+ SBOM) → multi-arch images
 #
 # `gate` is the single fast lane every expensive stage hangs off:
-# ubuntu-latest × node 24 — install, format:check, typecheck, lint.
-# All downstream jobs declare `needs: gate`, so a static-check failure
-# red-lights the pipeline in ~2 minutes instead of after a full matrix.
-# `checks` keeps the old ci job's os×node breadth for unit + build and
-# itself needs gate — a broken lint/format never spawns four lanes.
-# Spec stage order across jobs is logical rather than serial: unit
-# (checks), integration, contract, e2e, security-sbom and images run in
-# parallel once gate passes; branch protection still requires all of
-# them green.
+# ubuntu-latest × node 24 — install, format:check, typecheck, lint. It also
+# owns change detection so downstream lanes can be job-level conditional
+# (a skipped job reports a check immediately; a path-skipped workflow does
+# not). Job-level skips are applicability decisions, not silent passes.
+#
+# Cost posture (private-repo minutes, revised 2026-11-30):
+#   - pull_request: heavy lanes run only when their input surface changed;
+#     `checks` is the ubuntu/node-24 fast lane over Turbo-affected packages.
+#   - push to development: merge validation only — gate + the relevant
+#     integration lane. development is PR-only, so the full matrix/e2e/images
+#     evidence is the PR's; repeating it on every merge doubled the bill.
+#   - push to main + workflow_dispatch: full validation, independent of paths.
+#
+# The full os×node compatibility matrix lives in compat-matrix.yml (weekly,
+# manual, main pushes, and toolchain/dependency-shape PRs). Spec stage order
+# across jobs remains logical rather than serial: applicable lanes run in
+# parallel once gate passes.
 #
 # Supply-chain pins (spec 10 §9): every `uses:` is pinned to the
 # reviewed commit SHA of its tag — the tag stays as a trailing comment
@@ -41,10 +52,146 @@ jobs:
     name: gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter resolves PR diffs via the API
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      integration: ${{ steps.changes.outputs.integration }}
+      e2e: ${{ steps.changes.outputs.e2e }}
+      contract: ${{ steps.changes.outputs.contract }}
+      deps: ${{ steps.changes.outputs.deps }}
+      image_api: ${{ steps.changes.outputs.image_api }}
+      image_web: ${{ steps.changes.outputs.image_web }}
+      image_migrate: ${{ steps.changes.outputs.image_migrate }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0 # push-event path diffs + Turbo affected need history
+          filter: blob:none # keep the full-history checkout narrow
+      - name: change detection
+        id: changes
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        with:
+          # Ignored for pull_request (API diff). On development/main pushes,
+          # naming the pushed branch makes the action diff this push against
+          # its previous tip instead of silently comparing with the repo
+          # default branch.
+          base: ${{ github.ref_name }}
+          predicate-quantifier: some-with-excludes
+          filters: |
+            code:
+              - "apps/**"
+              - "packages/**"
+              - "tooling/**"
+              - "package.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - "turbo.json"
+              - ".nvmrc"
+              - ".gitattributes"
+              - ".github/workflows/ci.yml"
+              - "!**/*.md"
+            integration:
+              - "apps/api/**"
+              - "packages/db/**"
+              - "packages/contracts/**"
+              - "packages/types/**"
+              - "packages/sdk/**"
+              - "packages/studio-schemas/**"
+              - "packages/packs/**"
+              - "tooling/tsconfig/**"
+              - "package.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - "turbo.json"
+              - ".nvmrc"
+              - ".gitattributes"
+              - ".github/workflows/ci.yml"
+              - "!**/*.md"
+            e2e:
+              - "apps/api/**"
+              - "apps/web/**"
+              - "packages/db/**"
+              - "packages/contracts/**"
+              - "packages/types/**"
+              - "packages/sdk/**"
+              - "packages/theme/**"
+              - "packages/ui/**"
+              - "packages/studio-schemas/**"
+              - "packages/packs/**"
+              - "tooling/e2e/**"
+              - "tooling/tsconfig/**"
+              - "docker-compose.yml"
+              - ".dockerignore"
+              - "**/Dockerfile"
+              - "package.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - "turbo.json"
+              - ".nvmrc"
+              - ".gitattributes"
+              - ".github/workflows/ci.yml"
+              - "!**/*.md"
+            contract:
+              - "apps/api/**"
+              - "apps/web/**"
+              - "packages/contracts/**"
+              - "packages/types/**"
+              - "tooling/tsconfig/**"
+              - "package.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - "turbo.json"
+              - ".nvmrc"
+              - ".gitattributes"
+              - ".github/workflows/ci.yml"
+              - "!**/*.md"
+            deps:
+              - "package.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - "**/package.json"
+              - ".github/dependabot.yml"
+              - ".github/workflows/ci.yml"
+            image_api:
+              - "apps/api/Dockerfile"
+              - "apps/api/package.json"
+              - "packages/contracts/package.json"
+              - "packages/types/package.json"
+              - "packages/sdk/package.json"
+              - "packages/db/catalog/package.json"
+              - "packages/db/business/package.json"
+              - "tooling/tsconfig/package.json"
+              - "package.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - ".dockerignore"
+              - ".github/workflows/ci.yml"
+            image_web:
+              - "apps/web/Dockerfile"
+              - "apps/web/default.conf.template"
+              - "apps/web/package.json"
+              - "packages/contracts/package.json"
+              - "packages/theme/package.json"
+              - "packages/types/package.json"
+              - "packages/ui/package.json"
+              - "tooling/tsconfig/package.json"
+              - "package.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - ".dockerignore"
+              - ".github/workflows/ci.yml"
+            image_migrate:
+              - "packages/db/business/Dockerfile"
+              - "packages/db/business/package.json"
+              - "tooling/tsconfig/package.json"
+              - "package.json"
+              - "pnpm-lock.yaml"
+              - "pnpm-workspace.yaml"
+              - ".dockerignore"
+              - ".github/workflows/ci.yml"
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -64,18 +211,26 @@ jobs:
   checks:
     name: unit+build (${{ matrix.os }}, node ${{ matrix.node }})
     needs: gate
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request' && needs.gate.outputs.code == 'true')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # engines floor + current LTS; ubuntu + windows (contributors on both)
-        os: [ubuntu-latest, windows-latest]
-        node: [22, 24]
+        # PR fast lane: the production/runtime line (linux + node 24).
+        # The historical os×node breadth is the compat-matrix workflow —
+        # weekly, manual, main pushes, and toolchain/dependency-shape PRs.
+        os: [ubuntu-latest]
+        node: [24]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0 # Turbo --affected compares against the PR base
+          filter: blob:none
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -89,8 +244,32 @@ jobs:
             turbo-${{ matrix.os }}-${{ matrix.node }}-
             turbo-${{ matrix.os }}-
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
-      - run: pnpm build
+      - name: unit tests + build (PR-affected; full on main/dispatch)
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            export TURBO_SCM_BASE="${{ github.event.pull_request.base.sha }}"
+            export TURBO_SCM_HEAD="${{ github.sha }}"
+            full_re='^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|turbo\.json|\.nvmrc|\.gitattributes|\.github/workflows/ci\.yml|\.github/workflows/compat-matrix\.yml)'
+            if ! changed_files="$(git diff --name-only "$TURBO_SCM_BASE...$TURBO_SCM_HEAD")"; then
+              echo "Unable to diff the PR base; failing open to the full suite"
+              pnpm test
+              pnpm build
+            elif printf '%s\n' "$changed_files" | grep -Eq "$full_re"; then
+              echo "Toolchain/workspace/CI inputs changed; running the full suite"
+              pnpm test
+              pnpm build
+            elif pnpm turbo run test build --affected --dry=json > /tmp/moh-affected.json; then
+              pnpm turbo run test build --affected
+            else
+              echo "Turbo affected-package detection failed; failing open to the full suite"
+              pnpm test
+              pnpm build
+            fi
+          else
+            pnpm test
+            pnpm build
+          fi
 
   # P1-T1 productized migration runner — the same proof shape the spike
   # established, now run against the real package: bootstrap (roles/
@@ -102,6 +281,14 @@ jobs:
   integration:
     name: integration (migration-runner)
     needs: gate
+    # The only heavy lane retained on development pushes: migration/RLS
+    # merge interactions are the highest-risk class a clean-looking merge
+    # can carry. main/dispatch run unconditionally; PRs/development run
+    # when the backend/migration input surface changed.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      needs.gate.outputs.integration == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -144,7 +331,9 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      # The lane only runs api + its workspace dependencies; a full-root
+      # install would pay for web/storybook/spikes this job never executes.
+      - run: pnpm install --frozen-lockfile --filter @myofficehrm/api...
       - name: migration runner (bootstrap → apply → coverage → isolation → compat → drift)
         run: |
           pnpm --filter @myofficehrm/db-business migrate bootstrap
@@ -172,6 +361,10 @@ jobs:
   contract:
     name: contract
     needs: gate
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request' && needs.gate.outputs.contract == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -183,7 +376,11 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      # Today only packages/contracts owns the suite. The install is
+      # deliberately filtered to that closure; if another package adds
+      # test:contract, its missing dependencies fail loudly here and the
+      # filter must be widened in the same change.
+      - run: pnpm install --frozen-lockfile --filter @myofficehrm/contracts...
       - name: contract tests
         run: |
           # --if-present is a silent no-op when nothing defines the
@@ -211,6 +408,10 @@ jobs:
   e2e:
     name: e2e (compose + playwright)
     needs: gate
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request' && needs.gate.outputs.e2e == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -222,7 +423,16 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
+      # The host harness only needs tooling/e2e (Playwright + tsx); the
+      # product dependencies are built inside the compose images, not here.
+      - run: pnpm install --frozen-lockfile --filter @myofficehrm/e2e...
+      - name: playwright browser cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('tooling/e2e/package.json') }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
       - name: playwright chromium (browser + system deps)
         run: pnpm -F @myofficehrm/e2e exec playwright install --with-deps chromium
       - name: compose bring-up
@@ -259,10 +469,15 @@ jobs:
         if: always()
         run: docker compose -p e2e down -v
 
-  # Security/dependency checks + SBOM (spec 08 §8, 10 §9).
+  # Security/dependency checks + SBOM (spec 08 §8, 10 §9). Dependency
+  # input only: source-only diffs cannot change the graph this lane scans.
   security-sbom:
     name: security + SBOM
     needs: gate
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request' && needs.gate.outputs.deps == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -295,70 +510,75 @@ jobs:
   # Multi-arch images (spec 14 §7 — demo/ARM hosts). Build-only at P0:
   # no registry push, no login, no deploy stage (Phase 7).
   #
-  # The job always runs (the check is required) but the QEMU buildx
-  # steps only execute when something they uniquely verify changed —
-  # the image layer's coverage maps to a closed file set: Dockerfile
-  # COPY manifests, .dockerignore's context whitelist, workspace
-  # manifests + lockfile (the `pnpm deploy --prod` pruned install),
-  # and this workflow itself. Src-level compile correctness is already
-  # proven by `checks` before this job starts; an unconditional run
-  # would spend ~10 min of emulated arm64 time re-proving it.
+  # The job itself is now conditional through gate's closed per-image
+  # filter sets: the api/web/migrate lanes run only when the Docker layer
+  # they uniquely verify changed. Src-level compile correctness is proven
+  # by `checks`; compose/e2e proves the amd64 canonical install whenever
+  # product runtime inputs change. `cache-from/to type=gha` keeps the
+  # pruned pnpm layers warm across the rare packaging/dependency runs —
+  # cache export is validation-adjacent, not a pushed artifact.
   images:
     name: images (amd64 + arm64)
     needs: gate
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request' &&
+        (needs.gate.outputs.image_api == 'true' ||
+         needs.gate.outputs.image_web == 'true' ||
+         needs.gate.outputs.image_migrate == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: read
-      pull-requests: read # paths-filter resolves PR diffs via the API
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          fetch-depth: 0 # paths-filter diffs push events against event.before
-      - name: image-relevant change detection
-        id: img
-        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
-        with:
-          filters: |
-            img:
-              - "**/Dockerfile"
-              - ".dockerignore"
-              - "package.json"
-              - "pnpm-workspace.yaml"
-              - "pnpm-lock.yaml"
-              - "apps/**/package.json"
-              - "packages/**/package.json"
-              - ".github/workflows/ci.yml"
       # registers binfmt so the arm64 leg is deterministic rather than
       # depending on what the runner image happens to ship
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
-        if: steps.img.outputs.img == 'true'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        if: steps.img.outputs.img == 'true'
       - name: api image
-        if: steps.img.outputs.img == 'true'
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          github.ref == 'refs/heads/main' ||
+          (github.event_name == 'pull_request' && needs.gate.outputs.image_api == 'true')
         run: >-
           docker buildx build
           --platform linux/amd64,linux/arm64
           --push=false
+          --cache-from type=gha,scope=myofficehrm-api
+          --cache-to type=gha,mode=max,scope=myofficehrm-api,ignore-error=true
           -f apps/api/Dockerfile
           -t myofficehrm-api:ci
           .
       - name: web image
-        if: steps.img.outputs.img == 'true'
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          github.ref == 'refs/heads/main' ||
+          (github.event_name == 'pull_request' && needs.gate.outputs.image_web == 'true')
         run: >-
           docker buildx build
           --platform linux/amd64,linux/arm64
           --push=false
+          --cache-from type=gha,scope=myofficehrm-web
+          --cache-to type=gha,mode=max,scope=myofficehrm-web,ignore-error=true
           -f apps/web/Dockerfile
           -t myofficehrm-web:ci
           .
-      - name: skipped
-        if: steps.img.outputs.img != 'true'
+      - name: migration-runner image
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          github.ref == 'refs/heads/main' ||
+          (github.event_name == 'pull_request' && needs.gate.outputs.image_migrate == 'true')
         run: >-
-          echo "no image-relevant changes (Dockerfile/.dockerignore/
-          manifests/lockfile unchanged) — buildx steps skipped"
+          docker buildx build
+          --platform linux/amd64,linux/arm64
+          --push=false
+          --cache-from type=gha,scope=myofficehrm-migrate
+          --cache-to type=gha,mode=max,scope=myofficehrm-migrate,ignore-error=true
+          -f packages/db/business/Dockerfile
+          -t myofficehrm-migrate:ci
+          .
 
   # self-activates when the repo goes public — no-op while private
   # (dependency review needs GHAS on private repos; free on public)

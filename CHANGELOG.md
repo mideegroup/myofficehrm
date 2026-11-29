@@ -2374,6 +2374,26 @@ versioning follows SemVer once tagged releases begin.
 
 ### Changed
 
+- **CI pipeline made cost-aware for private-repo Actions minutes**
+  (2026-11-30, prepared on `feature/p3-review-fixes` — uncommitted
+  pending owner review) — `gate` now owns centralized path detection and
+  heavy lanes are job-level conditional rather than always fanning out:
+  PRs run only applicable integration/e2e/contract/security/image lanes;
+  `development` merge pushes reduce to gate + the applicable
+  migration/RLS integration lane instead of repeating the full PR pipeline;
+  `main` pushes and manual dispatches remain full-validation backstops.
+  `checks` becomes the ubuntu/node-24 PR fast lane with Turbo
+  `--affected` package selection; the os×node breadth moves to the new
+  weekly/manual/main/toolchain-scoped `compat-matrix.yml`. Integration,
+  contract, and e2e use filtered pnpm installs, the e2e lane caches
+  Playwright browsers, the images job is split into closed api/web/migration-runner
+  input sets (including the previously unvalidated migration image) and
+  its buildx legs use GitHub Actions layer cache. The drift-audit fixture
+  workflow keeps the same bootstrap→apply→drift validation but moves from
+  nightly to weekly (Monday 02:37 UTC) with manual dispatch retained.
+  Spec `08` → v0.6 records the applicability + merge-validation posture;
+  spec `14` → v0.9 records the weekly drift-audit cadence; spec `00` →
+  v0.5.8 and an ADR 0007 amendment keep the condition-5 cadence canonical.
 - **P2-T1 review pass** (2026-11-25) — `SchemePicker` removed from
   header chrome: org colour scheme is admin-set per-tenant (`17` §9
   ThemeToken/config-as-data), not a per-user control — no reachable
