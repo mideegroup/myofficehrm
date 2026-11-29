@@ -8,6 +8,44 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T10 — `docs/spec/modules/config-engine.md` authored (the
+  Phase-4 gate) + `docs/roadmap/phase-4-backlog.md` seeded**
+  (2026-11-30, prepared on `feature/p3-config-engine-spec` —
+  uncommitted pending owner review; merge SHA fills at merge) —
+  Phase 3's closing card per the roadmap §3 spec-one-phase-ahead
+  rule. The spec details `09` §6's verbatim scope (custom
+  fields/values → form definitions → validation/conditional
+  visibility → the four builders + component registry +
+  `schemaVersion`) from `04` §1–§11 into build shape: §2 def
+  entities (atoms vs composites [DECIDED]), §3 the `04` §2 type
+  table detailed (value shapes + config grammars + frozen axes),
+  §4 `CustomFieldValue` resolved to **JSONB-on-host**
+  (`employees.custom_fields` — `03` §7's named eval; the provisional
+  polymorphic table retires → F-CONFIG-2/3), §5 the bounded
+  predicate algebra (fields + ops + literals — `00` §3's
+  no-executable-content line as a grammar, §5.4's recorded
+  exclusions), §6 the registry contract (**components are CODE,
+  defs are DATA** — reference-vs-registration as the central
+  invariant + write-strict/render-tolerant asymmetry), §7
+  draft→published→superseded on partial uniques + the code-defined
+  builtin default (no def seeds), §8 `schemaVersion` semantics
+  (tolerant-decode floor + migrate-on-publish — never
+  migrate-on-read) + export/import (published-out, drafts-in),
+  §2.6 **D-th-4 resolved** (name + permitted non-colour overrides —
+  `17` §8's floor), §2.7 layout = `TenantSetting` selection not a
+  def entity, §9 `studio:*` keys + field access axes, §10–11 routes
+  + the error vocabulary + the ESS seam (additive `13` §2 rows →
+  F-CONFIG-5), §14's eight assertion classes on `consistency.check`,
+  §15 migration shaping, §19's six findings table (recorded, never
+  canon-edited). `phase-4-backlog.md` mirrors phase-3's shape:
+  inherited gate (adr/0007 conds + pending-owner + the F-CONFIG
+  dispositions + carried D-P3-*), twelve task cards (P4-T1..T12 —
+  schema → studio-schemas → shared engine → fields+values → forms →
+  consumers → REST → builders → web → hardening → D-P3-5 carries →
+  the `workflow-reporting.md` authoring card that opens Phase 5),
+  six D-P4 deferred cards, the phase gate exit criteria. The
+  `spec/modules/README` row flips to authored. Docs-only — no
+  canon edits anywhere in the diff.
 - **P3-T9 — Leave web UI (admin + ESS + manager + notifications
   inbox)** (2026-11-29, prepared on `feature/p3-leave-ui` —
   uncommitted pending owner review; merge SHA fills at merge) —
