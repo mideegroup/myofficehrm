@@ -11,7 +11,10 @@ import {
   Post,
   Query,
   Req,
+  UploadedFile,
+  UseInterceptors,
 } from "@nestjs/common";
+import { FileInterceptor } from "@nestjs/platform-express";
 import type { Request } from "express";
 
 import {
@@ -24,7 +27,13 @@ import {
   type RequestWithId,
 } from "../../shared/request-id/request-id.interceptor.js";
 
+import type { StoredUpload } from "../../shared/documents/upload-storage.engine.js";
+import { validationFailed } from "../../shared/auth/errors.js";
+
 import {
+  cancelRequestBody,
+  createRequestBody,
+  decisionBody,
   leavePolicyCreateBody,
   leavePolicyPatchBody,
   leaveTypeCreateBody,
@@ -33,6 +42,7 @@ import {
   listBalancesQuery,
   listEntitlementsQuery,
   listPoliciesQuery,
+  listRequestsQuery,
   listTypesQuery,
   parseBody,
   postAdjustmentBody,
@@ -384,6 +394,160 @@ export class LeaveController {
         principal,
         meta(request),
         idempotencyKey === undefined ? {} : { idempotencyKey },
+      ),
+    );
+  }
+
+  // ── P3-T5 — LeaveRequest write paths (§8.1's transition table) ───
+  //
+  //   POST /leave/requests                       draft | direct submit
+  //   POST /leave/requests/:id/submit            draft → submitted
+  //   POST /leave/requests/:id/cancel            open → cancelled
+  //   POST /leave/requests/:id/decision          the §7.3 decide alias
+  //   GET  /leave/requests[/:id]                 §9.2's read axes
+  //   POST /leave/requests/attachments           §11's bare FileObject
+  //   POST /leave/requests/:id/attachment/download  §11 signed serve
+  //
+  // NONE carry @RequiresPermissions — the write axes are ORs the
+  // decorator can't express (self | leave:write-covered for filing;
+  // the §7.3 three paths for decide; own OR read-covered for the
+  // GETs). The service gates inside the write tx; out-of-scope
+  // answers 404, never a disclosing 403 (the T3 posture).
+
+  @Post("requests")
+  async createRequest(
+    @CurrentUser() principal: AuthPrincipal,
+    @Body() body: unknown,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
+    @Req() request: Request & RequestWithId,
+  ) {
+    const input = parseBody(createRequestBody, body);
+    return this.envelope(
+      request,
+      await this.leave.createRequest(
+        input,
+        principal,
+        meta(request),
+        idempotencyKey === undefined ? {} : { idempotencyKey },
+      ),
+    );
+  }
+
+  /** §11's upload mount — the shared multer engine streams bytes into
+   *  storage before this runs; the service mints the bare FileObject.
+   *  Any authenticated principal may stage (the file claims nothing
+   *  until a request references it — recorded §11 posture). */
+  @Post("requests/attachments")
+  @UseInterceptors(FileInterceptor("file"))
+  async uploadAttachment(
+    @CurrentUser() principal: AuthPrincipal,
+    @UploadedFile() file: StoredUpload | undefined,
+    @Req() request: Request & RequestWithId,
+  ) {
+    if (file === undefined) {
+      throw validationFailed([
+        { path: "file", message: "a `file` multipart part is required" },
+      ]);
+    }
+    return this.envelope(
+      request,
+      await this.leave.uploadAttachment(file, principal, meta(request)),
+    );
+  }
+
+  @Get("requests")
+  async listRequests(
+    @CurrentUser() principal: AuthPrincipal,
+    @Query() query: unknown,
+    @Req() request: RequestWithId,
+  ) {
+    const q = parseBody(listRequestsQuery, query ?? {});
+    return this.envelope(request, await this.leave.listRequests(q, principal));
+  }
+
+  @Get("requests/:id")
+  async getRequest(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("id") id: string,
+    @Req() request: RequestWithId,
+  ) {
+    return this.envelope(
+      request,
+      await this.leave.getRequest(parseBody(uuidParam, id), principal),
+    );
+  }
+
+  @Post("requests/:id/submit")
+  async submitRequest(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("id") id: string,
+    @Req() request: Request & RequestWithId,
+  ) {
+    return this.envelope(
+      request,
+      await this.leave.submitRequest(
+        parseBody(uuidParam, id),
+        principal,
+        meta(request),
+      ),
+    );
+  }
+
+  @Post("requests/:id/cancel")
+  async cancelRequest(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("id") id: string,
+    @Body() body: unknown,
+    @Req() request: Request & RequestWithId,
+  ) {
+    const input = parseBody(cancelRequestBody, body ?? {});
+    return this.envelope(
+      request,
+      await this.leave.cancelRequest(
+        parseBody(uuidParam, id),
+        input,
+        principal,
+        meta(request),
+      ),
+    );
+  }
+
+  /** §10.1's `/decision` — the `leave:approve` override alias PLUS
+   *  the assignee/delegate paths (the core's §7.3 authorization runs
+   *  inside the decide tx). */
+  @Post("requests/:id/decision")
+  async decideRequest(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("id") id: string,
+    @Body() body: unknown,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
+    @Req() request: Request & RequestWithId,
+  ) {
+    const input = parseBody(decisionBody, body ?? {});
+    return this.envelope(
+      request,
+      await this.leave.decideRequest(
+        parseBody(uuidParam, id),
+        input,
+        principal,
+        meta(request),
+        idempotencyKey === undefined ? {} : { idempotencyKey },
+      ),
+    );
+  }
+
+  @Post("requests/:id/attachment/download")
+  async issueRequestAttachment(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("id") id: string,
+    @Req() request: Request & RequestWithId,
+  ) {
+    return this.envelope(
+      request,
+      await this.leave.issueRequestAttachment(
+        parseBody(uuidParam, id),
+        principal,
+        meta(request),
       ),
     );
   }

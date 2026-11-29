@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.6
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             D14, D18, §9 change control), 01 (§4 V1 scope), 02 (§2
@@ -24,7 +24,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             import, §8 permission model, §10 ESS subset),
             roadmap/development-roadmap (§2 approval-core split, §3
             authoring rule), adr/0007 (conds 6–8, 11–12)
-last-updated: 2026-11-29
+last-updated: 2026-12-14
 -->
 
 Phase-3 build spec per `09` §5. Entity shapes live in `03` §6 — they are
@@ -234,6 +234,16 @@ The four frequencies:
   AT THE EVALUATION — losing eligibility later revokes nothing posted
   (posted entitlements are history; the employee stops accruing and
   cannot submit new requests of the type).
+- **No live policy window [DECIDED, P3-T5]:** when no `leave_policies`
+  window is live at the evaluation there is no grammar to fail —
+  eligible by posture, gated only by balance. (The conservative
+  `LEAVE_NOT_ELIGIBLE` read was rejected: an absent rule is not a
+  failing rule — an admin who wants a type closed archives it or
+  writes a restrictive window.)
+- **`scheduledHours` cap timing [DECIDED, P3-T5]:** §5.1's
+  `hours ≤ scheduledHours(startDate)` needs the employee's live
+  pattern — it evaluates at submit alongside the amount; the 0.25
+  quantum (a pure shape rule) still fails at create.
 
 ### 3.4 `prorationRule`, `carryoverCap`, `carryoverExpiryMonths` — referenced from §4
 
@@ -453,6 +463,19 @@ Checked at **submit** (drafts may overlap freely — they're working
 state). Two same-date half-day requests compose legally (`0.5+0.5`);
 two same-date hour requests up to the scheduled hours; a full-day and
 anything else → rejected. The invariant is per-date, not per-range.
+Implementation ruling (v0.5): "drafts may overlap freely" is read
+both ways — drafts are never checked at create AND never counted in
+another request's candidate set (`submitted`/`approved` only — a
+draft holds no charge claim, so an abandoned draft cannot be a
+permanent submit-blocker). Implementation ruling (v0.6): the
+comparison runs in HOUR-space on the requesting employee's own
+chargeable dates — a day-unit request contributes its day-equivalent
+only where the shared date is chargeable for THAT employee (a
+holiday or non-working weekday contributes zero, so a day-span and
+an hour booking coexist on the employee's holiday); the cap admits
+bookings summing to exactly `scheduledHours` (0.25-quantum inputs
+compose without fraction drift — exact-fit is legal, not a false
+positive).
 
 ### 5.4 Period boundary [DECIDED]
 
@@ -745,6 +768,49 @@ draft → cancelled;  submitted → cancelled;  approved → cancelled
   resubmit.
 - `DELETE` on the ESS route = `→ cancelled` uniformly (drafts land
   `cancelled` too — history, not deletion).
+- **Transition-conflict status [DECIDED, P3-T5]:** an illegal
+  transition (decide on `draft`, submit twice, cancel on a terminal
+  state) answers `409 LEAVE_REQUEST_STATE_INVALID` — a state conflict
+  like `WORKFLOW_INSTANCE_PENDING`, not a `422` shape failure.
+- **Direct-submit audit shape [DECIDED, P3-T5]:** a create whose
+  `submit: true` lands BOTH `leave.request.created` AND
+  `leave.request.submitted` on the request row inside the same tx —
+  each transition's audit names the transition it records.
+- **Draft-edit surface [DECIDED, P3-T5]:** the owner-editable draft
+  PATCH is the ESS surface's own endpoint (`13` §1 rows) and rides
+  P3-T7 — the admin REST ships create/submit/cancel/decision only.
+- **Submit serialization + live-type recheck [P3-T5 review]:** the
+  submit leg takes the employee row (`FOR NO KEY UPDATE`) before
+  computing charge/overlap so two concurrent submits on one employee
+  serialize through it, and re-reads the TYPE inside that lock — a
+  `unit`/`allowHalfDay` mutation applied after the draft was filed
+  gates the submit against the live shape, not the create-time one.
+- **One lock order across the write spine [P3-T5 review]:** every
+  leg's FIRST acquisition of each resource class follows the same
+  sequence — **employee → type → request → balance → workflow →
+  audit**. The entry paths (create/submit/cancel/decide/separation)
+  lock the employee row up front (the §8.4 onLeave edge writes it
+  post-balance, so it must already be held), and a direct-submit's
+  `leave.request.created` audit defers to after the balance lock so
+  no path ever holds the tenant audit lock before the balance lock.
+  Two honest nuances: the deferred creation audit legitimately
+  lands BETWEEN balance and `core.mint` (the mint's own audits
+  re-enter an already-held lock), and the §8.3 consumer iterates
+  per request while holding the tx-wide audit lock — safe because
+  employee-first ordering means no competitor can hold a later-class
+  lock while the consumer waits (its only unsatisfied wait is on
+  rows no one may hold without the employee lock it already owns).
+- **Decide disclosure + keyed replay [P3-T5 review]:** a decide call
+  from a principal with no §7.3 path (and no read axis) answers
+  `404 LEAVE_REQUEST_NOT_FOUND` — existence never leaks through the
+  state error; a retry carrying the SAME `Idempotency-Key` replays
+  through the bound task BEFORE the state gate, so a decided
+  request's duplicate answers the recorded state — never
+  `409 STATE_INVALID`, never a second ledger or audit write. The key
+  alone is NOT the credential — a client-chosen value is guessable,
+  so the replay answers only to the ORIGINAL decider
+  (`task.decidedBy`) or a §9.2-authorized reader; anyone else gets
+  the same 404.
 
 ### 8.2 Actors summarized
 
@@ -769,7 +835,24 @@ read): an in-flight separation cancels the employee's open requests —
 inside the consumer's tx, riding the §8.1 cancel spine (balance
 restore + instance cancel + audit + outbox) per request. Employee
 `deletedAt` (admin archive) does NOT cascade — archived employees'
-leave stays history (recorded).
+leave stays history (recorded). Implementation ruling (v0.5): the
+system-ness propagates INTO `core.cancel` — the workflow-side
+`workflow.instance.cancelled` audit stamps `actorType 'system'`
+(no `actorId`, `cancelledBy` null) under an opts flag, so the
+consumer never leaves a synthetic-zero-uuid "user" row.
+Implementation ruling (v0.6): the event is a CAUSE, not a narrative
+— `employee-core` emits `historical: true` on backfill writes
+(`writeHistoricalEmployment`'s recorded-past rows) and the consumer
+skips them (a narration of a past separation must not cancel a live
+employee's claims); a PENDING separation that applies at its
+effective date re-emits the same type from
+`applyPendingLifecycleEvents`, so requests filed inside the notice
+window cascade identically — and that re-emission carries
+recordEvent's full payload contract (`employmentId` + the resolved
+`reportsReassigned` post-apply), so subscribers can't tell the two
+emissions apart. Each open request is row-locked and re-read inside
+the consumer tx before cancelling — a request decided or cancelled
+mid-flight never gets a second spine pass.
 
 ### 8.4 The `Employee.status = onLeave` mechanism [DECIDED]
 
@@ -843,6 +926,14 @@ reads it by right; manager/admin reads ride scope coverage:
 - Group keys never enter leave — no field group applies (`03` §9's
   five groups don't cover leave rows); a `leave:read`-denied principal
   still self-serves their own rows (the axes are independent).
+- **Request-detail axes [P3-T5 review]:** `GET /leave/requests/:id`
+  and the §11 attachment descriptor answer to exactly three callers —
+  a `leave:read`-covered admin, the request's own employee, or a
+  principal decideable on the bound pending task (§7.3's three paths,
+  evaluated read-only). The matrix grants `team:read` only the
+  `/team/calendar` PRESENCE view — it never opens request detail or
+  attachments (a manager decides because the task assigned them, not
+  because `team:read` reaches the row).
 
 ## 10. API & ESS Surface
 
@@ -858,8 +949,11 @@ GET/POST /leave/entitlements?employeeId&period&leaveTypeId
 GET /leave/balances?employeeId&period
 GET/POST /leave/adjustments?employeeId&period
 GET /leave/requests?employeeId&status&period · GET /leave/requests/:id
-  + POST /leave/requests (admin-filed) + /:id/cancel + /:id/decision
+  + POST /leave/requests (admin-filed, `submit: true` = direct submit)
+  + /:id/submit + /:id/cancel + /:id/decision
   (the leave:approve override alias)
+POST /leave/requests/attachments (§11 upload — the shared engine)
+  + POST /leave/requests/:id/attachment/download (signed issue)
 GET /workflow/instances/:id (+ tasks — read-only inspection)
 ```
 
@@ -882,6 +976,12 @@ Conventions: canon envelope + cursor + `Idempotency-Key` + request IDs
 | `DELETE /bff/v1/leave/requests/{id}` | Self-cancel → `cancelled` per §8.1 (draft/submitted/approved-per-window); 404 foreign. |
 | `GET /bff/v1/approvals` | Pending `WorkflowTask`s the caller may act on — assignee, or ∈ `resolveCoverage(assignee,'leaveApprovals')`, or `leave:approve` scope-covering the subject employee (the parked NULL-assignee pool answers under the same bound — §7.3). Each row carries the task + the resolved subject (`leaveRequest` → `{id, employee:{id,name}, leaveType:{code,name,color}, startDate,endDate,unit,amount,reason,attachmentStatus}`) — subjects resolve through the `subjectType` registry, never a per-type join in the BFF. |
 | `POST /bff/v1/approvals/{id}/decision` | `{decision: 'approved'|'rejected', comment?}` — §7.3 authorization + §8.1 decide spine; reject requires `comment`; a decided task → `409 APPROVAL_TASK_STATE`; replayed decision key → the recorded outcome (F-LEAVE-3). |
+
+`capabilities.modules.leave` + `capabilities.modules.approvals` flip
+to `true` in P3-T7 — the flags are read by the ESS surface's
+capability row, so they land with the consumer that reads them, not
+the domain write paths (P3-T5). Same deferral for the owner-editable
+draft PATCH — the §8.1 edit posture lives on the ESS route.
 | `GET /bff/v1/team/calendar` | `team:read` subtree's `approved` day+hour leave in `?from&to` — `{employeeId, name, dates[], leaveType:{code,name,color}, unit}` entries for availability planning; non-holder 403 (the P2-T11 recorded posture). |
 | `GET /bff/v1/team/balances` | `team:read` subtree balance rows (same shape as the self response) — manager capacity planning; scope-bound, never outside the subtree. |
 
@@ -910,10 +1010,27 @@ Conventions: canon envelope + cursor + `Idempotency-Key` + request IDs
   quarantined` pipeline per `07` §5/`employee-core` §5.1). ESS may
   submit a request whose attachment is still `scanning`; the
   `requiresAttachment` gate is **presence of the ref at submit**, not
-  scan completion.
+  scan completion. Implementation ruling (v0.6): "same MIME/size
+  gates" means the import path enforces them too —
+  `stageImportFile` (the raw `file_objects` mount the request ref
+  lands on) runs `evaluateUploadGate(declared, detected, allowlist)`
+  under an opt flag the leave upload passes; a mismatched or
+  disallowed MIME rejects at mount (`documentMimeMismatch` /
+  `documentTypeNotAllowed`), never staging past the allowlist.
+- **Attachment provenance [P3-T5 review]:** `attachmentFileObjectId`
+  must name a file the FILER uploaded (`file_objects.uploadedBy` =
+  the caller's `userId`) — an id learned from another surface (a
+  document listing, another request) is not attachable; a foreign
+  ref answers `422 LEAVE_INACTIVE_REFERENCE` on the field.
 - **Serving:** the approver/owner/`leave:read`-covered reader gets a
   signed descriptor — issue-time `status='clean'` checked (never serve
   non-clean); issuance audited (`leave.request.attachment-issued`).
+  Implementation ruling (v0.5): "the approver" = §7.3's three decide
+  paths evaluated read-only on the request's bound PENDING task —
+  assignee, `leaveApprovals` delegate of the assignee, or a
+  `leave:approve` bound covering the subject employee. The axis rides
+  the decision window: a draft (no instance) or a decided request
+  (no pending task) has no approver to name.
   A `quarantined` attachment renders "unavailable — quarantined" to
   approvers; the request remains decidable (the link exists — the
   approver's call) and the `07` §8 quarantine purge still applies.
@@ -1119,6 +1236,7 @@ registry, never bespoke runners):
 | F-LEAVE-2 | `03` §6 `LeaveRequest` carries no materialized charge — `pending`/`taken` movement must not re-derive under schedule drift (§6.1). | `03` §6 amendment: `leave_requests.amount numeric(10,2)` — frozen at submit. |
 | F-LEAVE-3 | `13` §5's `Idempotency-Key` contract needs a store column `03` §6 doesn't carry. | `03` §6 amendment: `leave_requests.idempotency_key` (+ `workflow_tasks.decision_idempotency_key`) partial unique — the `employee_documents` 0059 precedent. |
 | F-LEAVE-4 | `03` §7 lists `WorkflowInstance`/`WorkflowTask` by name only — the column detail lands in §7.1 here. | Recorded: the module spec owns the detail per the authoring rule (same latitude `employee-core` used for §6 row-set shapes) — `03` §7 SHOULD mirror the shapes at its next edit. |
+| F-LEAVE-5 | `leave_requests` carries no materialized `period` — the column is spec-DERIVED (`leavePeriodStart(yearStart, startDate)`) at read, so a `yearStart` mutation on an in-use `LeaveType` silently re-buckets open requests into a different period than their balance reservation charged. | `03` §6 amendment: `leave_requests.period text` materialized at write (the F-LEAVE-2 frozen-axis posture — derive once, never re-derive), OR a type-edit rule freezing `yearStart` once referenced. Deferred to the schema change it needs — recorded here so the drift window is a named decision, not an oversight. |
 
 Any of these being rejected at review downgrades to its recorded
 fallback inside the card that lands the schema — the spec's normative

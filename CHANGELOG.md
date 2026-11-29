@@ -8,6 +8,59 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T5 — LeaveRequest write paths + the §8.3 separation consumer**
+  (2026-11-29, prepared on `feature/p3-leave-requests` — uncommitted
+  pending owner review; merge SHA fills at merge) — the composition
+  card: the P3-T3 ledger gates and the P3-T4 approval core meet
+  inside `leave.md` §8.1's write spine. **`hrm/leave/LeaveService`
+  write paths** — every transition is ONE tx: create-draft /
+  `submit: true` direct-submit / `POST /:id/submit` / cancel
+  (self vs `leave:write` admin-reason) / decide (the core's three
+  §7.3 paths ARE the authorization — assignee, covering delegate,
+  scope-covering `leave:approve`). Submit-leg gates verbatim:
+  §5.2 `amount > 0` → §3.3 eligibility under the live policy window
+  → §5.3 per-date day-equivalent overlap → §11 attachment presence →
+  §5.4 leave-year span → balance lock + `assertSpendable`; then the
+  frozen `amount` + `period` write, `recomputeLeaveBalance` Σ
+  re-assert (never `+=`), `core.mint` SAME tx (a pending-instance
+  race rolls the submit back), `leave.requested` (§12.1 verbatim —
+  `taskId`/`assigneeEmployeeId` included), `leave.request.submitted`
+  audit. The decide-tx `assertSpendable` re-check rolls the task
+  decision back atomically on `LEAVE_INSUFFICIENT_BALANCE`. **The
+  LEAVE binding** registers on `WorkflowCoreService.registerSubject`
+  at `OnModuleInit` — `leaveRequest`/`leave.request`/`leave:approve`/
+  `leaveApprovals`/`leave:read`, resolvers reading the request row +
+  active employment's `managerId` — admin-filed requests mint on the
+  employee's manager (filing is clerical). **§8.4's `onLeave` edge** —
+  guarded `updateEmployeeOnLeaveEdge` (`from` in `WHERE`; suspended/
+  separated take zero rows): approve covering today flips
+  `active→onLeave` (`leave.onleave.started`), cancel re-evals
+  (`leave.onleave.ended`), hour-unit never flips. **§8.3's consumer** —
+  `registerHandler` on `employee.resigned`/`employee.terminated`:
+  every open request takes the cancel spine in the dispatch tx
+  (`reason 'separation'`, `actorType 'system'` audits); `deletedAt`
+  does not cascade. **§11 attachments** — `documentUploadModule()`
+  on `POST /leave/requests/attachments`; ref-not-serve at write;
+  presence-gated at submit; clean-checked signed descriptor audited
+  `leave.request.attachment-issued` (`DocumentService.driveFileScan`
+  public + `fetchContent` back-resolves request-owned FileObjects).
+  **F-LEAVE-3** shape-scoped replay: same key+shape → first mint,
+  foreign → `409 LEAVE_IDEMPOTENCY_CONFLICT`. **New query file**
+  `packages/db/business/src/leave-requests-queries.ts` (request
+  reads/writes + §5.2/§5.3 day math) + `LEAVE_*` error vocabulary
+  (`LEAVE_NOT_ELIGIBLE`/`LEAVE_OVERLAP`/`LEAVE_PERIOD_SPAN`/
+  `LEAVE_SCHEDULE_MISSING`/`LEAVE_HALF_DAY_NOT_ALLOWED`/
+  `LEAVE_ATTACHMENT_REQUIRED`/`LEAVE_REQUEST_STATE_INVALID`/
+  `LEAVE_UNIT_MISMATCH`/`LEAVE_REQUEST_NOT_FOUND`). Spec
+  `leave.integration.spec.ts` 54/54 — full §8.1 spine, F-LEAVE-2
+  freeze under a mid-flight schedule edit, atomic decide rollback,
+  every named deny code, halves edge-math, idempotent replay, §9.2
+  axes, §8.4 edge both ways, §8.3's one-tx consumer. Rulings
+  recorded in `leave.md` (→v0.4): no-live-policy ⇒ eligible;
+  `scheduledHours` cap at submit; `409 LEAVE_REQUEST_STATE_INVALID`;
+  direct-submit's double audit; draft-PATCH + capability flags ride
+  T7.
+
 - **P3-T4 — The approval core: `WorkflowInstance`/`WorkflowTask`**
   (2026-11-29, prepared on `feature/p3-workflow-core` — uncommitted
   pending owner review; merge SHA fills at merge) — the minimal

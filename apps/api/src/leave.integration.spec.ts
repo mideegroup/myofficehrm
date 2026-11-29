@@ -7,7 +7,12 @@ import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { connectErasure, upsertTenantSetting } from "@myofficehrm/db-business";
+import {
+  connectErasure,
+  insertFileObject,
+  listOutboxEvents,
+  upsertTenantSetting,
+} from "@myofficehrm/db-business";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
 import { LeaveController } from "./hrm/leave/leave.controller.js";
@@ -22,6 +27,7 @@ import {
   LeaveService,
   type LeaveRequestMeta,
 } from "./hrm/leave/leave.service.js";
+import { EmployeeService } from "./hrm/employee/employee.service.js";
 import { legalEntityCreateBody } from "./hrm/org/org.dto.js";
 import { OrgService } from "./hrm/org/org.service.js";
 import { AuthGuard } from "./shared/auth/auth.guard.js";
@@ -50,6 +56,7 @@ import {
 import { OrgRepository } from "./shared/org/org.repository.js";
 import { OutboxService } from "./shared/outbox/outbox.service.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { WorkflowRepository } from "./shared/workflows/workflow.repository.js";
 
 /**
  * Leave admin acceptance suite (P3-T2 — leave.md §2/§3/§10.1, `03`
@@ -130,11 +137,13 @@ const tenantB = randomUUID();
 let app: INestApplicationContext;
 let context: TenantContext;
 let leave: LeaveService;
+let employees: EmployeeService;
 let org: OrgService;
 let leaveRepo: LeaveRepository;
 let orgRepo: OrgRepository;
 let employeeRepo: EmployeeRepository;
 let outbox: OutboxService;
+let workflowRepo: WorkflowRepository;
 let authRepo: AuthRepository;
 let tokens: AuthTokenService;
 let guard: AuthGuard;
@@ -334,6 +343,8 @@ async function seedType(
     active?: boolean;
     paid?: boolean;
     allowNegativeBalance?: boolean;
+    allowHalfDay?: boolean;
+    requiresAttachment?: boolean;
   } = {},
   seedActor?: AuthPrincipal,
 ) {
@@ -415,6 +426,7 @@ async function seedEmployee(
     managerId?: string;
     legalEntityId?: string;
     workScheduleId?: string;
+    holidayCalendarId?: string;
   } = {},
 ) {
   const a = actor(tenantId);
@@ -434,6 +446,9 @@ async function seedEmployee(
         ...(extra.workScheduleId === undefined
           ? {}
           : { workScheduleId: extra.workScheduleId }),
+        ...(extra.holidayCalendarId === undefined
+          ? {}
+          : { holidayCalendarId: extra.holidayCalendarId }),
         createdBy: a.userId,
       }),
     ),
@@ -472,6 +487,232 @@ async function seedRequest(
  *  (`'01-01'` — the fixture tenants carry no setting row). */
 const currentPeriod = () => `${day(0).slice(0, 4)}-01-01`;
 
+// ── P3-T5 request fixtures ──────────────────────────────────────────
+
+/** ISO add — the §5.2 fixtures' date arithmetic stays string-level. */
+const addDays = (iso: string, n: number): string =>
+  new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+
+/** A Monday whose whole Mon–Fri week sits inside TODAY's leave-year
+ *  (§5.4 rejects a year-spanning range) — next upcoming Monday, else
+ *  the last complete in-year week when the calendar says otherwise. */
+const nextMonday = (): string => {
+  const today = day(0);
+  const dec31 = `${today.slice(0, 4)}-12-31`;
+  const dow = new Date(`${today}T00:00:00Z`).getUTCDay();
+  let monday = addDays(today, (8 - dow) % 7 || 7);
+  while (addDays(monday, 4) > dec31) monday = addDays(monday, -7);
+  return monday;
+};
+
+/** A mid-year Monday with months of in-year runway both ways — for
+ *  fixtures booking several `mon + N` ranges. A December
+ *  `nextMonday` leaves at most one in-year Mon–Fri week, so later
+ *  offsets either spill into the unfunded next period or clamp onto
+ *  the first week's claims (an end-only clamp can even land BEFORE
+ *  the start). June 15's week plus three more can never leave the
+ *  year, and mid-year bookings never collide across fixtures. */
+const midYearMonday = (): string => {
+  const jun15 = `${day(0).slice(0, 4)}-06-15`;
+  const dow = new Date(`${jun15}T00:00:00Z`).getUTCDay();
+  return addDays(jun15, (8 - dow) % 7 || 7);
+};
+
+/** §5.2's chargeable count under the Mon–Fri fixture pattern. */
+const weekdaysInRange = (start: string, end: string): number => {
+  let n = 0;
+  for (let d = start; d <= end; d = addDays(d, 1)) {
+    const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
+    if (dow >= 1 && dow <= 5) n += 1;
+  }
+  return n;
+};
+
+/** A [startDate, endDate] covering `day(0)` with ≥1 weekday that
+ *  never crosses the leave-year boundary — §8.4's edge tests need
+ *  `today` inside the range; §5.4 forbids the span. When today is a
+ *  trailing non-working day (a Dec-31 weekend) the window extends
+ *  BACKWARD inside the same year instead of forward. */
+function coveringTodayRange(): { start: string; end: string } {
+  const today = day(0);
+  const jan1 = `${today.slice(0, 4)}-01-01`;
+  const dec31 = `${today.slice(0, 4)}-12-31`;
+  const end = addDays(today, 6) > dec31 ? dec31 : addDays(today, 6);
+  if (weekdaysInRange(today, end) > 0) return { start: today, end };
+  return {
+    start: addDays(today, -6) < jan1 ? jan1 : addDays(today, -6),
+    end,
+  };
+}
+
+/** Mon–Fri 8h schedule — §5.2's chargeable-day + §5.3's
+ *  `scheduledHours(date)` source (numeric `dow` keys, 0=Sunday).
+ *  `pattern` overrides the day grid (the exact-fit case needs a
+ *  non-dyadic denominator — 7h tips the fraction sum over 1). */
+async function seedSchedule(
+  tenantId: string,
+  pattern?: Record<string, number>,
+) {
+  const weeklyPattern = pattern ?? { "1": 8, "2": 8, "3": 8, "4": 8, "5": 8 };
+  const hoursPerWeek = Object.values(weeklyPattern)
+    .reduce((s, h) => s + h, 0)
+    .toFixed(2);
+  return run(tenantId, () =>
+    orgRepo.withTx((tx) =>
+      orgRepo.insertWorkSchedule(tx, {
+        name: `Spec-${code("S")}`,
+        timezone: "Asia/Colombo",
+        weeklyPattern,
+        hoursPerWeek,
+      }),
+    ),
+  );
+}
+
+/** The §2.1 active employment §5.2/§3.3/§7.3 resolve through — the
+ *  assignee resolver's `managerId` lives HERE (the employee row's
+ *  own `managerId` column is a different axis the binding never
+ *  reads). */
+async function seedEmployment(
+  tenantId: string,
+  employeeId: string,
+  legalEntityId: string,
+  extra: {
+    managerId?: string;
+    employmentType?: string;
+    startDate?: string;
+  } = {},
+) {
+  return run(tenantId, () =>
+    employeeRepo.withTx((tx) =>
+      employeeRepo.insertEmployment(tx, {
+        employeeId,
+        legalEntityId,
+        employeeNumber: `E${code("N")}`,
+        status: "active",
+        startDate: extra.startDate ?? `${day(0).slice(0, 4)}-01-02`,
+        ...(extra.managerId === undefined
+          ? {}
+          : { managerId: extra.managerId }),
+        ...(extra.employmentType === undefined
+          ? {}
+          : { employmentType: extra.employmentType }),
+      }),
+    ),
+  );
+}
+
+/** The request-ready composite — submit needs ALL of: a live type,
+ *  `employees.workScheduleId`, an ACTIVE employment row (§7.3's
+ *  assignee + §3.3's tenure/type axes), and spendable balance. */
+async function seedRequestReady(
+  tenantId: string,
+  extra: {
+    employeeUserId?: string;
+    employeeStatus?: EmployeeStatus;
+    managerId?: string;
+    employmentType?: string;
+    employmentStartDate?: string;
+    unit?: "day" | "hour";
+    allowHalfDay?: boolean;
+    requiresAttachment?: boolean;
+    entitlement?: number;
+    holidayCalendarId?: string;
+    weeklyPattern?: Record<string, number>;
+  } = {},
+) {
+  const entity = await seedEntity(tenantId);
+  const schedule = await seedSchedule(tenantId, extra.weeklyPattern);
+  const emp = await seedEmployee(tenantId, {
+    legalEntityId: entity.id,
+    workScheduleId: schedule.id,
+    ...(extra.employeeUserId === undefined
+      ? {}
+      : { userId: extra.employeeUserId }),
+    ...(extra.employeeStatus === undefined
+      ? {}
+      : { status: extra.employeeStatus }),
+    ...(extra.holidayCalendarId === undefined
+      ? {}
+      : { holidayCalendarId: extra.holidayCalendarId }),
+  });
+  const employment = await seedEmployment(tenantId, emp.id, entity.id, {
+    ...(extra.managerId === undefined ? {} : { managerId: extra.managerId }),
+    ...(extra.employmentType === undefined
+      ? {}
+      : { employmentType: extra.employmentType }),
+    ...(extra.employmentStartDate === undefined
+      ? {}
+      : { startDate: extra.employmentStartDate }),
+  });
+  const type = await seedType(tenantId, {
+    ...(extra.unit === undefined ? {} : { unit: extra.unit }),
+    ...(extra.allowHalfDay === undefined
+      ? {}
+      : { allowHalfDay: extra.allowHalfDay }),
+    ...(extra.requiresAttachment === undefined
+      ? {}
+      : { requiresAttachment: extra.requiresAttachment }),
+  });
+  if (extra.entitlement !== undefined) {
+    await run(tenantId, () =>
+      leave.postEntitlement(
+        {
+          employeeId: emp.id,
+          leaveTypeId: type.id,
+          period: currentPeriod(),
+          amount: extra.entitlement!,
+        },
+        actor(tenantId),
+        META,
+      ),
+    );
+  }
+  return { entity, schedule, emp, employment, type };
+}
+
+/** A request filed through the domain seam in 'submitted' state —
+ *  the repeated create+submit pair. */
+async function submitRequestFixture(
+  tenantId: string,
+  opts: {
+    employeeId: string;
+    leaveTypeId: string;
+    startDate: string;
+    endDate?: string;
+    startHalf?: boolean;
+    endHalf?: boolean;
+    hours?: number;
+    reason?: string;
+    attachmentFileObjectId?: string;
+  },
+  filer?: AuthPrincipal,
+) {
+  const created = await run(tenantId, () =>
+    leave.createRequest(
+      {
+        employeeId: opts.employeeId,
+        leaveTypeId: opts.leaveTypeId,
+        startDate: opts.startDate,
+        endDate: opts.endDate ?? opts.startDate,
+        ...(opts.startHalf === undefined ? {} : { startHalf: opts.startHalf }),
+        ...(opts.endHalf === undefined ? {} : { endHalf: opts.endHalf }),
+        ...(opts.hours === undefined ? {} : { hours: opts.hours }),
+        reason: opts.reason ?? "spec request",
+        ...(opts.attachmentFileObjectId === undefined
+          ? {}
+          : { attachmentFileObjectId: opts.attachmentFileObjectId }),
+        submit: true,
+      },
+      filer ?? actor(tenantId),
+      META,
+    ),
+  );
+  return created.item;
+}
+
 /** Service-side balance read — the materialized columns + the DERIVED
  *  `available` (§6.2: the stored row alone is not the answer). */
 async function balanceOf(
@@ -501,6 +742,25 @@ function deferred<T = void>() {
 
 // ── Deny-matrix fixture: a real user + session + signed access token,
 //    minted entirely through the shared seams. ──────────────────────
+
+/** Bare user row — `employees.userId`'s composite FK requires a real
+ *  users row for linked-employee fixtures (the self axis + the §7.3
+ *  assignee path resolve `ownEmployeeId` through it). */
+async function seedUser(tenantId: string): Promise<UserRow> {
+  const email = `u-${randomUUID()}@spec.invalid`;
+  const user = await run(tenantId, () =>
+    authRepo.createUser({
+      email,
+      normalizedEmail: normalizeEmail(email),
+      passwordHash: "spec-not-a-login",
+      displayName: "Leave Spec User",
+      status: "active",
+      emailVerifiedAt: new Date(),
+    }),
+  );
+  seededUserIds.push({ tenantId, userId: user.id });
+  return user;
+}
 
 async function seedUserAndToken(
   tenantId: string,
@@ -561,11 +821,13 @@ beforeAll(async () => {
   app = await bootLeaveContext();
   context = app.get(TenantContext);
   leave = app.get(LeaveService);
+  employees = app.get(EmployeeService);
   org = app.get(OrgService);
   leaveRepo = app.get(LeaveRepository);
   orgRepo = app.get(OrgRepository);
   employeeRepo = app.get(EmployeeRepository);
   outbox = app.get(OutboxService);
+  workflowRepo = app.get(WorkflowRepository);
   authRepo = app.get(AuthRepository);
   tokens = app.get(AuthTokenService);
   guard = app.get(AuthGuard);
@@ -3638,6 +3900,1902 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
 });
 
 // ────────────────────────────────────────────────────────────────────
+
+describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", () => {
+  envIt(
+    "§8.1's spine — draft → submit → approve: amount freezes at submit, pending→taken moves by Σ re-assert, the instance mints on the EMPLOYMENT's manager, and the §12.1/§12.3 vocabulary lands verbatim",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      // The assignee path — the requester's employment points at the
+      // manager EMPLOYEE; that employee's linked user decides (the
+      // employees.userId FK needs a real users row).
+      const mgrUser = await seedUser(tenantA);
+      const mgrUserId = mgrUser.id;
+      const mgr = await seedEmployee(tenantA, { userId: mgrUserId });
+      const f = await seedRequestReady(tenantA, {
+        managerId: mgr.id,
+        entitlement: 10,
+      });
+      const period = currentPeriod();
+      const start = nextMonday();
+      const end = addDays(start, 4); // Mon–Fri
+      const weekdays = weekdaysInRange(start, end);
+
+      // ── create-draft — no amount, no instance, no balance move. ──
+      const created = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: start,
+            endDate: end,
+            reason: "spec draft",
+          },
+          a,
+          META,
+        ),
+      );
+      expect(created.item.status).toBe("draft");
+      expect(created.item.amount).toBeNull();
+      expect(created.item.period).toBeNull();
+      expect(created.item.workflowInstanceId).toBeNull();
+      let b = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(b!.pending).toBe(0);
+      expect(b!.taken).toBe(0);
+
+      // ── submit — amount frozen, pending re-asserts, instance mints
+      //    on the employment's manager (the FILEr is an admin — the
+      //    mint must NOT follow the filer). ──
+      const submitted = await run(tenantA, () =>
+        leave.submitRequest(created.item.id, a, META),
+      );
+      expect(submitted.item.status).toBe("submitted");
+      expect(submitted.item.amount).toBe(weekdays);
+      expect(submitted.item.period).toBe(period);
+      expect(submitted.item.workflowInstanceId).not.toBeNull();
+      b = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(b!.pending).toBe(weekdays);
+      expect(b!.taken).toBe(0);
+
+      // leave.requested — §12.1's payload verbatim.
+      const reqEvents = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.requested" }),
+        ),
+      );
+      const reqEvent = reqEvents.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["requestId"] ===
+          created.item.id,
+      );
+      expect(reqEvent, "leave.requested outbox").toBeDefined();
+      const rp = reqEvent!.payload as Record<string, unknown>;
+      expect(rp["employeeId"]).toBe(f.emp.id);
+      expect(rp["leaveTypeId"]).toBe(f.type.id);
+      expect(rp["period"]).toBe(period);
+      expect(rp["amount"]).toBe(weekdays);
+      expect(rp["unit"]).toBe("day");
+      expect(rp["startDate"]).toBe(start);
+      expect(rp["endDate"]).toBe(end);
+      expect(rp["assigneeEmployeeId"]).toBe(mgr.id);
+      expect(rp["actorId"]).toBe(a.userId);
+      expect(rp["tenant_id"]).toBe(tenantA);
+      const taskId = rp["taskId"] as string;
+      expect(taskId).toEqual(expect.any(String));
+
+      // The minted task's assignee IS the employment's manager.
+      const tasks = await run(tenantA, () =>
+        workflowRepo.withTx((tx) =>
+          workflowRepo.listWorkflowTasksByInstance(
+            tx,
+            submitted.item.workflowInstanceId!,
+          ),
+        ),
+      );
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]!.id).toBe(taskId);
+      expect(tasks[0]!.assigneeEmployeeId).toBe(mgr.id);
+      expect(tasks[0]!.status).toBe("pending");
+
+      // ── decide: the assignee (the manager's linked user) approves —
+      //    §7.3 path 1; no leave keys needed on the actor. ──
+      const mgrActor = actor(tenantA, {
+        userId: mgrUserId,
+        permissions: [],
+      });
+      const approved = await run(tenantA, () =>
+        leave.decideRequest(
+          created.item.id,
+          { decision: "approved" },
+          mgrActor,
+          META,
+        ),
+      );
+      expect(approved.item.status).toBe("approved");
+      expect(approved.item.decidedBy).toBe(mgrUserId);
+      expect(approved.item.decidedAt).not.toBeNull();
+      b = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(b!.pending).toBe(0);
+      expect(b!.taken).toBe(weekdays);
+
+      // leave.approved — decidedBy + onLeaveApplied (request is next
+      // week → no flip).
+      const appEvents = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.approved" }),
+        ),
+      );
+      const appEvent = appEvents.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["requestId"] ===
+          created.item.id,
+      );
+      expect(appEvent, "leave.approved outbox").toBeDefined();
+      const ap = appEvent!.payload as Record<string, unknown>;
+      expect(ap["decidedBy"]).toBe(mgrUserId);
+      expect(ap["onLeaveApplied"]).toBe(false);
+      expect(ap["taskId"]).toBe(taskId);
+
+      // §12.3 — the request row's own trail (the core's
+      // `workflow.task.decided` lives on the TASK row).
+      const logs = await auditLog(tenantA);
+      for (const action of [
+        "leave.request.created",
+        "leave.request.submitted",
+        "leave.request.approved",
+      ]) {
+        expect(
+          logs.some(
+            (r) => r.action === action && r.entityId === created.item.id,
+          ),
+          `${action} audit on the request row`,
+        ).toBe(true);
+      }
+      expect(
+        logs.some(
+          (r) => r.action === "workflow.task.decided" && r.entityId === taskId,
+        ),
+        "the core's task-side audit",
+      ).toBe(true);
+
+      // The request detail carries the decided task.
+      const detail = await run(tenantA, () =>
+        leave.getRequest(created.item.id, a),
+      );
+      expect(detail.item.status).toBe("approved");
+      expect(detail.item.task?.status).toBe("approved");
+    },
+  );
+
+  envIt(
+    "direct submit (submit:true) — create+submit in ONE tx lands both audits and the frozen amount",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const period = currentPeriod();
+      const start = nextMonday();
+      const end = addDays(start, 2); // Mon–Wed → 3
+      const created = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: start,
+            endDate: end,
+            reason: "direct",
+            submit: true,
+          },
+          a,
+          META,
+        ),
+      );
+      expect(created.item.status).toBe("submitted");
+      expect(created.item.amount).toBe(3);
+      expect(created.item.workflowInstanceId).not.toBeNull();
+      const b = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(b!.pending).toBe(3);
+      const logs = await auditLog(tenantA);
+      for (const action of [
+        "leave.request.created",
+        "leave.request.submitted",
+      ]) {
+        expect(
+          logs.some(
+            (r) => r.action === action && r.entityId === created.item.id,
+          ),
+          `${action} lands on a direct submit`,
+        ).toBe(true);
+      }
+    },
+  );
+
+  envIt(
+    "F-LEAVE-2 — a schedule edit between submit and decide does NOT re-derive the charge",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const period = currentPeriod();
+      const start = nextMonday();
+      const end = addDays(start, 4);
+      const req = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: start,
+        endDate: end,
+      });
+      expect(req.amount).toBe(5);
+
+      // The schedule shrinks to Mondays-only mid-flight — a live
+      // recompute would charge 1, the FROZEN column drives 5.
+      await run(tenantA, () =>
+        orgRepo.withTx((tx) =>
+          orgRepo.updateWorkSchedule(tx, f.schedule.id, {
+            weeklyPattern: { "1": 8 },
+          }),
+        ),
+      );
+
+      const approver = actor(tenantA, { permissions: ["leave:approve"] });
+      const approved = await run(tenantA, () =>
+        leave.decideRequest(req.id, { decision: "approved" }, approver, META),
+      );
+      expect(approved.item.amount).toBe(5);
+      const b = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(b!.taken).toBe(5);
+      expect(b!.pending).toBe(0);
+    },
+  );
+
+  envIt(
+    "the decide re-check — a mid-flight balance drain fails INSIDE the decide tx: task decision, request row, and Σ all roll back atomically",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const period = currentPeriod();
+      const start = nextMonday();
+      const end = addDays(start, 4);
+      const req = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: start,
+        endDate: end,
+      });
+      expect(req.amount).toBe(5);
+
+      // Mid-flight drain — a competing approval lands between submit
+      // and decide: taken jumps to 8, available = 10 − 8 − 5 = −3.
+      await run(tenantA, () =>
+        leaveRepo.withTx(async (tx) => {
+          await leaveRepo.insertLeaveRequest(tx, {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: addDays(start, 7),
+            endDate: addDays(start, 7),
+            status: "approved",
+            amount: "8.00",
+          });
+          await leaveRepo.recomputeLeaveBalance(
+            tx,
+            {
+              employeeId: f.emp.id,
+              leaveTypeId: f.type.id,
+              period,
+            },
+            "01-01",
+          );
+        }),
+      );
+      const drained = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(drained!.available).toBe(-3);
+
+      const approver = actor(tenantA, { permissions: ["leave:approve"] });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.decideRequest(req.id, { decision: "approved" }, approver, META),
+        ),
+        422,
+        "LEAVE_INSUFFICIENT_BALANCE",
+      );
+
+      // ATOMICITY — the failed tx wrote NOTHING: the task stays
+      // pending, the request stays submitted, the Σ holds.
+      const tasks = await run(tenantA, () =>
+        workflowRepo.withTx((tx) =>
+          workflowRepo.listWorkflowTasksByInstance(tx, req.workflowInstanceId!),
+        ),
+      );
+      expect(tasks[0]!.status).toBe("pending");
+      const after = await run(tenantA, () => leave.getRequest(req.id, a));
+      expect(after.item.status).toBe("submitted");
+      const b = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(b!.pending).toBe(5);
+      expect(b!.taken).toBe(8);
+
+      // The request remains decidable — the parked task is still live
+      // (reject requires a comment per §7.3).
+      const approved = await run(tenantA, () =>
+        leave.decideRequest(
+          req.id,
+          { decision: "rejected", comment: "balance moved" },
+          approver,
+          META,
+        ),
+      );
+      expect(approved.item.status).toBe("rejected");
+    },
+  );
+
+  envIt(
+    "reject — pending re-asserts to zero, leave.rejected carries decidedBy, both trails land",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const period = currentPeriod();
+      const req = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: nextMonday(),
+        endDate: addDays(nextMonday(), 1),
+      });
+      const approver = actor(tenantA, { permissions: ["leave:approve"] });
+      const rejected = await run(tenantA, () =>
+        leave.decideRequest(
+          req.id,
+          { decision: "rejected", comment: "insufficient coverage" },
+          approver,
+          META,
+        ),
+      );
+      expect(rejected.item.status).toBe("rejected");
+      const b = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(b!.pending).toBe(0);
+      expect(b!.taken).toBe(0);
+      const events = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.rejected" }),
+        ),
+      );
+      const ev = events.find(
+        (e) => (e.payload as Record<string, unknown>)["requestId"] === req.id,
+      );
+      expect(ev, "leave.rejected outbox").toBeDefined();
+      expect((ev!.payload as Record<string, unknown>)["decidedBy"]).toBe(
+        approver.userId,
+      );
+      const logs = await auditLog(tenantA);
+      expect(
+        logs.some(
+          (r) => r.action === "leave.request.rejected" && r.entityId === req.id,
+        ),
+      ).toBe(true);
+    },
+  );
+
+  envIt(
+    "§8.1 cancel — the owner cancels a submitted request (pending re-asserts to zero, instance cancels, leave.cancelled verbatim); an admin cancel requires reason",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const empUser = await seedUser(tenantA);
+      const empUserId = empUser.id;
+      const f = await seedRequestReady(tenantA, {
+        employeeUserId: empUserId,
+        entitlement: 10,
+      });
+      const period = currentPeriod();
+      const mon = midYearMonday();
+      const selfActor = actor(tenantA, {
+        userId: empUserId,
+        permissions: [],
+      });
+      const req = await submitRequestFixture(
+        tenantA,
+        {
+          employeeId: f.emp.id,
+          leaveTypeId: f.type.id,
+          startDate: mon,
+          endDate: addDays(mon, 2),
+        },
+        selfActor,
+      );
+
+      // The OWNER cancels — no key needed on the self axis.
+      const cancelled = await run(tenantA, () =>
+        leave.cancelRequest(req.id, {}, selfActor, META),
+      );
+      expect(cancelled.item.status).toBe("cancelled");
+      const b = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(b!.pending).toBe(0);
+      // The minted instance cancels same-tx.
+      const instance = await run(tenantA, () =>
+        workflowRepo.withTx((tx) =>
+          workflowRepo.findWorkflowInstanceById(tx, req.workflowInstanceId!),
+        ),
+      );
+      expect(instance!.status).toBe("cancelled");
+      const events = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.cancelled" }),
+        ),
+      );
+      const ev = events.find(
+        (e) => (e.payload as Record<string, unknown>)["requestId"] === req.id,
+      );
+      expect(ev, "leave.cancelled outbox").toBeDefined();
+      const cp = ev!.payload as Record<string, unknown>;
+      expect(cp["cancelledBy"]).toBe(empUserId);
+      expect(cp["reason"]).toBeNull();
+
+      // An ADMIN cancel without reason → VALIDATION_FAILED.
+      const req2 = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: addDays(mon, 7),
+        endDate: addDays(mon, 8),
+      });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.cancelRequest(req2.id, {}, actor(tenantA), META),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      const cancelled2 = await run(tenantA, () =>
+        leave.cancelRequest(
+          req2.id,
+          { reason: "operational" },
+          actor(tenantA),
+          META,
+        ),
+      );
+      expect(cancelled2.item.status).toBe("cancelled");
+    },
+  );
+
+  envIt(
+    "the §5.x deny codes fire verbatim — eligibility, overlap, period-span, schedule-missing, half-day, attachment, state, unit, shape",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+
+      // LEAVE_NOT_ELIGIBLE — a live policy gates minTenureDays.
+      const fElig = await seedRequestReady(tenantA, { entitlement: 10 });
+      await seedPolicy(tenantA, fElig.type.id, {
+        eligibility: { minTenureDays: 36500 },
+      });
+      const draftElig = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: fElig.emp.id,
+            leaveTypeId: fElig.type.id,
+            startDate: nextMonday(),
+            endDate: addDays(nextMonday(), 1),
+            reason: "x",
+          },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(draftElig.item.id, a, META)),
+        422,
+        "LEAVE_NOT_ELIGIBLE",
+      );
+
+      // LEAVE_SCHEDULE_MISSING — the employee carries no schedule.
+      const noSchedEmp = await seedEmployee(tenantA);
+      const entityX = await seedEntity(tenantA);
+      await seedEmployment(tenantA, noSchedEmp.id, entityX.id);
+      const typeX = await seedType(tenantA);
+      const draftNoSched = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: noSchedEmp.id,
+            leaveTypeId: typeX.id,
+            startDate: nextMonday(),
+            endDate: addDays(nextMonday(), 1),
+            reason: "x",
+          },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(draftNoSched.item.id, a, META)),
+        422,
+        "LEAVE_SCHEDULE_MISSING",
+      );
+
+      // LEAVE_OVERLAP — two submitted requests sharing a chargeable
+      // date exceed the per-date day-equivalent cap of 1.
+      const fOv = await seedRequestReady(tenantA, { entitlement: 10 });
+      const mon = nextMonday();
+      await submitRequestFixture(tenantA, {
+        employeeId: fOv.emp.id,
+        leaveTypeId: fOv.type.id,
+        startDate: mon,
+        endDate: addDays(mon, 2),
+      });
+      const draftOv = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: fOv.emp.id,
+            leaveTypeId: fOv.type.id,
+            startDate: addDays(mon, 1),
+            endDate: addDays(mon, 3),
+            reason: "x",
+          },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(draftOv.item.id, a, META)),
+        422,
+        "LEAVE_OVERLAP",
+      );
+
+      // §5.3's working-state read — a DRAFT holds no charge claim:
+      // it neither gets checked at create nor counts toward the cap
+      // at another request's submit (the recorded ruling — an
+      // abandoned draft must not be a permanent submit-blocker).
+      const fDr = await seedRequestReady(tenantA, { entitlement: 10 });
+      await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: fDr.emp.id,
+            leaveTypeId: fDr.type.id,
+            startDate: mon,
+            endDate: addDays(mon, 2),
+            reason: "x",
+          },
+          a,
+          META,
+        ),
+      );
+      // Overlapping the draft on every chargeable date — submits clean.
+      await submitRequestFixture(tenantA, {
+        employeeId: fDr.emp.id,
+        leaveTypeId: fDr.type.id,
+        startDate: mon,
+        endDate: addDays(mon, 2),
+      });
+
+      // LEAVE_PERIOD_SPAN — a range crossing the leave-year boundary.
+      const fSpan = await seedRequestReady(tenantA, { entitlement: 10 });
+      const y = Number(day(0).slice(0, 4));
+      const spanDraft = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: fSpan.emp.id,
+            leaveTypeId: fSpan.type.id,
+            startDate: `${y}-12-29`,
+            endDate: `${y + 1}-01-02`,
+            reason: "x",
+          },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(spanDraft.item.id, a, META)),
+        422,
+        "LEAVE_PERIOD_SPAN",
+      );
+
+      // LEAVE_HALF_DAY_NOT_ALLOWED — halves on a type that forbids.
+      const fHalf = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        allowHalfDay: false,
+      });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.createRequest(
+            {
+              employeeId: fHalf.emp.id,
+              leaveTypeId: fHalf.type.id,
+              startDate: nextMonday(),
+              endDate: addDays(nextMonday(), 1),
+              startHalf: true,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "LEAVE_HALF_DAY_NOT_ALLOWED",
+      );
+
+      // LEAVE_ATTACHMENT_REQUIRED — requiresAttachment type, none ref'd.
+      const fAtt = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        requiresAttachment: true,
+      });
+      const attDraft = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: fAtt.emp.id,
+            leaveTypeId: fAtt.type.id,
+            startDate: nextMonday(),
+            endDate: addDays(nextMonday(), 1),
+            reason: "x",
+          },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(attDraft.item.id, a, META)),
+        422,
+        "LEAVE_ATTACHMENT_REQUIRED",
+      );
+
+      // LEAVE_UNIT_MISMATCH — advisory unit ≠ the type's.
+      const fUnit = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        unit: "day",
+      });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.createRequest(
+            {
+              employeeId: fUnit.emp.id,
+              leaveTypeId: fUnit.type.id,
+              startDate: nextMonday(),
+              endDate: nextMonday(),
+              unit: "hour",
+              hours: 2,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "LEAVE_UNIT_MISMATCH",
+      );
+
+      // VALIDATION_FAILED — a multi-day HOUR request (one request per
+      // date is the recorded scope-cut), and halves on an hour row.
+      const fHour = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        unit: "hour",
+      });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.createRequest(
+            {
+              employeeId: fHour.emp.id,
+              leaveTypeId: fHour.type.id,
+              startDate: nextMonday(),
+              endDate: addDays(nextMonday(), 1),
+              hours: 2,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+
+      // LEAVE_REQUEST_STATE_INVALID (409 — a transition conflict, not
+      // a validation failure) — decide on a draft; submit twice.
+      const fState = await seedRequestReady(tenantA, { entitlement: 10 });
+      const draftState = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: fState.emp.id,
+            leaveTypeId: fState.type.id,
+            startDate: nextMonday(),
+            endDate: nextMonday(),
+            reason: "x",
+          },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.decideRequest(
+            draftState.item.id,
+            { decision: "approved" },
+            a,
+            META,
+          ),
+        ),
+        409,
+        "LEAVE_REQUEST_STATE_INVALID",
+      );
+      const submittedState = await run(tenantA, () =>
+        leave.submitRequest(draftState.item.id, a, META),
+      );
+      expect(submittedState.item.status).toBe("submitted");
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(draftState.item.id, a, META)),
+        409,
+        "LEAVE_REQUEST_STATE_INVALID",
+      );
+
+      // LEAVE_REQUEST_NOT_FOUND — a random uuid 404s every verb.
+      const missing = randomUUID();
+      await expectHttpError(
+        run(tenantA, () => leave.getRequest(missing, a)),
+        404,
+        "LEAVE_REQUEST_NOT_FOUND",
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(missing, a, META)),
+        404,
+        "LEAVE_REQUEST_NOT_FOUND",
+      );
+    },
+  );
+
+  envIt(
+    "§5.1's shape rules — day-unit halves edge-halve (both halves on one day = 0.5, never 0.25); hour-unit charges hours/scheduled",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        allowHalfDay: true,
+      });
+      const mon = midYearMonday();
+
+      // Both halves on a single day → 0.5 (edge-halving, not quartering).
+      const singleHalf = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: mon,
+        startHalf: true,
+        endHalf: true,
+      });
+      expect(singleHalf.amount).toBe(0.5);
+
+      // A Mon–Fri week with one edge half → 4.5.
+      const edgeHalf = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: addDays(mon, 7),
+        endDate: addDays(mon, 11),
+        endHalf: true,
+      });
+      expect(edgeHalf.amount).toBe(4.5);
+
+      // Hour-unit — 2h against an 8h schedule day.
+      const fHour = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        unit: "hour",
+      });
+      const hourReq = await submitRequestFixture(tenantA, {
+        employeeId: fHour.emp.id,
+        leaveTypeId: fHour.type.id,
+        startDate: mon,
+        hours: 2,
+      });
+      expect(hourReq.amount).toBe(2);
+      expect(hourReq.unit).toBe("hour");
+
+      // Off-quantum hours → VALIDATION_FAILED at create.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.createRequest(
+            {
+              employeeId: fHour.emp.id,
+              leaveTypeId: fHour.type.id,
+              startDate: addDays(mon, 1),
+              endDate: addDays(mon, 1),
+              hours: 2.1,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      // Over the scheduled-day cap (8h) — the cap needs the live
+      // pattern, so it fires at SUBMIT not create.
+      const overCap = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: fHour.emp.id,
+            leaveTypeId: fHour.type.id,
+            startDate: addDays(mon, 1),
+            endDate: addDays(mon, 1),
+            hours: 9,
+            reason: "x",
+          },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(overCap.item.id, a, META)),
+        422,
+        "VALIDATION_FAILED",
+      );
+    },
+  );
+
+  envIt(
+    "F-LEAVE-3 idempotency — a same-shape replay answers the FIRST mint; a foreign shape 409s LEAVE_IDEMPOTENCY_CONFLICT",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const mon = nextMonday();
+      const key = `spec-${randomUUID()}`;
+      const first = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: mon,
+            endDate: addDays(mon, 1),
+            reason: "x",
+          },
+          a,
+          META,
+          { idempotencyKey: key },
+        ),
+      );
+
+      // Same key + same shape → the first row back, no second mint.
+      const replay = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: mon,
+            endDate: addDays(mon, 1),
+            reason: "x",
+          },
+          a,
+          META,
+          { idempotencyKey: key },
+        ),
+      );
+      expect(replay.item.id).toBe(first.item.id);
+      const listed = await run(tenantA, () =>
+        leave.listRequests({ employeeId: f.emp.id }, a),
+      );
+      expect(listed.items.filter((r) => r.id === first.item.id)).toHaveLength(
+        1,
+      );
+
+      // Same key, foreign shape → 409.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.createRequest(
+            {
+              employeeId: f.emp.id,
+              leaveTypeId: f.type.id,
+              startDate: mon,
+              endDate: addDays(mon, 2),
+              reason: "x",
+            },
+            a,
+            META,
+            { idempotencyKey: key },
+          ),
+        ),
+        409,
+        "LEAVE_IDEMPOTENCY_CONFLICT",
+      );
+    },
+  );
+
+  envIt(
+    "§9.2's axes — the self filer needs NO key; a foreign employeeId without coverage 404s; out-of-scope reads don't disclose",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const selfUser = await seedUser(tenantA);
+      const selfUserId = selfUser.id;
+      const f = await seedRequestReady(tenantA, {
+        employeeUserId: selfUserId,
+        entitlement: 10,
+      });
+      const selfActor = actor(tenantA, {
+        userId: selfUserId,
+        permissions: [],
+      });
+
+      // SELF — body omits employeeId entirely; the linked row resolves.
+      const own = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            leaveTypeId: f.type.id,
+            startDate: nextMonday(),
+            endDate: addDays(nextMonday(), 1),
+            reason: "self-filed",
+          },
+          selfActor,
+          META,
+        ),
+      );
+      expect(own.item.employeeId).toBe(f.emp.id);
+      expect(own.item.status).toBe("draft");
+
+      // The self filer can read own rows + list own page.
+      const ownGet = await run(tenantA, () =>
+        leave.getRequest(own.item.id, selfActor),
+      );
+      expect(ownGet.item.id).toBe(own.item.id);
+      const ownList = await run(tenantA, () =>
+        leave.listRequests({ employeeId: f.emp.id }, selfActor),
+      );
+      expect(ownList.items.some((r) => r.id === own.item.id)).toBe(true);
+
+      // FOREIGN without coverage → the row doesn't disclose (404).
+      const otherF = await seedRequestReady(tenantA, { entitlement: 10 });
+      const nobody = actor(tenantA, {
+        userId: randomUUID(),
+        permissions: [],
+        grants: [],
+      });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.createRequest(
+            {
+              employeeId: otherF.emp.id,
+              leaveTypeId: otherF.type.id,
+              startDate: nextMonday(),
+              endDate: nextMonday(),
+            },
+            nobody,
+            META,
+          ),
+        ),
+        404,
+      );
+      const foreignDraft = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: otherF.emp.id,
+            leaveTypeId: otherF.type.id,
+            startDate: nextMonday(),
+            endDate: nextMonday(),
+          },
+          a,
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.getRequest(foreignDraft.item.id, nobody)),
+        404,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listRequests({ employeeId: otherF.emp.id }, nobody),
+        ),
+        404,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.submitRequest(foreignDraft.item.id, nobody, META),
+        ),
+        404,
+      );
+    },
+  );
+
+  envIt(
+    "§8.4's onLeave edge — an approve covering today flips active→onLeave in the decide tx (leave.onleave.started emits); the cancel re-evals back (leave.onleave.ended); hour-unit and suspended rows never move",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const approver = actor(tenantA, { permissions: ["leave:approve"] });
+      const range = coveringTodayRange();
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const req = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: range.start,
+        endDate: range.end,
+      });
+      const approved = await run(tenantA, () =>
+        leave.decideRequest(req.id, { decision: "approved" }, approver, META),
+      );
+      expect(approved.item.status).toBe("approved");
+
+      // The flip landed inside the decide tx.
+      const flippedEmp = await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, f.emp.id),
+        ),
+      );
+      expect(flippedEmp!.status).toBe("onLeave");
+      const started = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.onleave.started" }),
+        ),
+      );
+      const startedEv = started.find(
+        (e) => (e.payload as Record<string, unknown>)["requestId"] === req.id,
+      );
+      expect(startedEv, "leave.onleave.started outbox").toBeDefined();
+      const approvedEv = (
+        await run(tenantA, () =>
+          leaveRepo.withTx((tx) =>
+            outbox.listEvents(tx, { type: "leave.approved" }),
+          ),
+        )
+      ).find(
+        (e) => (e.payload as Record<string, unknown>)["requestId"] === req.id,
+      );
+      expect(
+        (approvedEv!.payload as Record<string, unknown>)["onLeaveApplied"],
+      ).toBe(true);
+
+      // Cancel re-evals: no OTHER approved day request covers today →
+      // the edge walks back.
+      await run(tenantA, () =>
+        leave.cancelRequest(req.id, { reason: "spec" }, a, META),
+      );
+      const restored = await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, f.emp.id),
+        ),
+      );
+      expect(restored!.status).toBe("active");
+      const ended = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.onleave.ended" }),
+        ),
+      );
+      expect(
+        ended.some(
+          (e) => (e.payload as Record<string, unknown>)["requestId"] === req.id,
+        ),
+        "leave.onleave.ended outbox",
+      ).toBe(true);
+
+      // Hour-unit NEVER flips — an approved hour request covering
+      // today leaves status alone.
+      const fHour = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        unit: "hour",
+      });
+      const today = day(0);
+      const scheduledToday =
+        new Date(`${today}T00:00:00Z`).getUTCDay() >= 1 &&
+        new Date(`${today}T00:00:00Z`).getUTCDay() <= 5;
+      if (scheduledToday) {
+        const hourReq = await submitRequestFixture(tenantA, {
+          employeeId: fHour.emp.id,
+          leaveTypeId: fHour.type.id,
+          startDate: today,
+          hours: 1,
+        });
+        await run(tenantA, () =>
+          leave.decideRequest(
+            hourReq.id,
+            { decision: "approved" },
+            approver,
+            META,
+          ),
+        );
+        const hourEmp = await run(tenantA, () =>
+          employeeRepo.withTx((tx) =>
+            employeeRepo.findEmployeeById(tx, fHour.emp.id),
+          ),
+        );
+        expect(hourEmp!.status).toBe("active");
+      }
+
+      // A SUSPENDED employee never moves — the guarded seam answers
+      // zero rows.
+      const fSusp = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        employeeStatus: "suspended",
+      });
+      const suspReq = await submitRequestFixture(tenantA, {
+        employeeId: fSusp.emp.id,
+        leaveTypeId: fSusp.type.id,
+        startDate: range.start,
+        endDate: range.end,
+      });
+      await run(tenantA, () =>
+        leave.decideRequest(
+          suspReq.id,
+          { decision: "approved" },
+          approver,
+          META,
+        ),
+      );
+      const suspEmp = await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, fSusp.emp.id),
+        ),
+      );
+      expect(suspEmp!.status).toBe("suspended");
+    },
+  );
+
+  envIt(
+    "§8.3's separation consumer — employee.resigned cancels draft+submitted+approved in ONE dispatch tx (reason 'separation', system-actor audit); archives do NOT cascade",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const period = currentPeriod();
+      const mon = midYearMonday();
+
+      // One request in each open state.
+      const draft = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: mon,
+            endDate: addDays(mon, 1),
+            reason: "d",
+          },
+          a,
+          META,
+        ),
+      );
+      const submitted = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: addDays(mon, 7),
+        endDate: addDays(mon, 8),
+      });
+      const approver = actor(tenantA, { permissions: ["leave:approve"] });
+      const toApprove = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: addDays(mon, 14),
+        endDate: addDays(mon, 15),
+      });
+      await run(tenantA, () =>
+        leave.decideRequest(
+          toApprove.id,
+          { decision: "approved" },
+          approver,
+          META,
+        ),
+      );
+      const before = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(before!.pending).toBe(2);
+      expect(before!.taken).toBe(2);
+
+      // The separation event + dispatch — the consumer's ONE tx.
+      await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.append(tx, tenantA, {
+            type: "employee.resigned",
+            payload: {
+              tenant_id: tenantA,
+              employeeId: f.emp.id,
+              effectiveDate: day(0),
+              actorId: a.userId,
+              pending: false,
+            },
+          }),
+        ),
+      );
+      const drained = await run(tenantA, () => outbox.drainPending(tenantA));
+      expect(drained.failed).toBe(0);
+      expect(drained.dispatched).toBeGreaterThanOrEqual(1);
+
+      // All three open states cancelled; instances cancelled too.
+      for (const id of [draft.item.id, submitted.id, toApprove.id]) {
+        const row = await run(tenantA, () => leave.getRequest(id, a));
+        expect(row.item.status, `${id} cancelled`).toBe("cancelled");
+      }
+      for (const instanceId of [
+        submitted.workflowInstanceId,
+        toApprove.workflowInstanceId,
+      ]) {
+        const inst = await run(tenantA, () =>
+          workflowRepo.withTx((tx) =>
+            workflowRepo.findWorkflowInstanceById(tx, instanceId!),
+          ),
+        );
+        expect(inst!.status).toBe("cancelled");
+      }
+      const after = await balanceOf(tenantA, f.emp.id, f.type.id, period, a);
+      expect(after!.pending).toBe(0);
+      expect(after!.taken).toBe(0);
+
+      // leave.cancelled events carry reason 'separation'; audits are
+      // the SYSTEM actor type.
+      const events = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.cancelled" }),
+        ),
+      );
+      for (const id of [draft.item.id, submitted.id, toApprove.id]) {
+        const ev = events.find(
+          (e) => (e.payload as Record<string, unknown>)["requestId"] === id,
+        );
+        expect(ev, `leave.cancelled for ${id}`).toBeDefined();
+        expect((ev!.payload as Record<string, unknown>)["reason"]).toBe(
+          "separation",
+        );
+      }
+      const logs = await auditLog(tenantA);
+      for (const id of [draft.item.id, submitted.id, toApprove.id]) {
+        const log = logs.find(
+          (r) => r.action === "leave.request.cancelled" && r.entityId === id,
+        );
+        expect(log, `system-actor cancel audit for ${id}`).toBeDefined();
+        expect(log!.actorType).toBe("system");
+      }
+      // The workflow-side audit propagates the system stamp too — no
+      // synthetic "user" row on `workflow.instance.cancelled` (scoped
+      // to THIS test's instances — route-driven cancels legitimately
+      // stamp 'user').
+      for (const instanceId of [
+        submitted.workflowInstanceId,
+        toApprove.workflowInstanceId,
+      ]) {
+        const log = logs.find(
+          (r) =>
+            r.action === "workflow.instance.cancelled" &&
+            r.entityId === instanceId,
+        );
+        expect(
+          log,
+          `system cancel audit for instance ${instanceId}`,
+        ).toBeDefined();
+        expect(log!.actorType).toBe("system");
+        expect(log!.actorId).toBeNull();
+      }
+
+      // A TERMINATED event on a different employee flows the same
+      // handler — and a second drain on the same event is a no-op.
+      const f2 = await seedRequestReady(tenantA, { entitlement: 10 });
+      const req2 = await submitRequestFixture(tenantA, {
+        employeeId: f2.emp.id,
+        leaveTypeId: f2.type.id,
+        startDate: mon,
+        endDate: addDays(mon, 1),
+      });
+      await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.append(tx, tenantA, {
+            type: "employee.terminated",
+            payload: {
+              tenant_id: tenantA,
+              employeeId: f2.emp.id,
+              effectiveDate: day(0),
+              actorId: a.userId,
+              pending: false,
+            },
+          }),
+        ),
+      );
+      await run(tenantA, () => outbox.drainPending(tenantA));
+      const row2 = await run(tenantA, () => leave.getRequest(req2.id, a));
+      expect(row2.item.status).toBe("cancelled");
+    },
+  );
+
+  envIt(
+    "§11's serve axes — the approver (a pending task's §7.3 decide set) gets the signed descriptor without leave:read coverage; the axis closes with the decision window",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const mon = nextMonday();
+      const file = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          insertFileObject(tx, tenantA, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "note.pdf",
+            sizeBytes: 4,
+            status: "clean",
+            uploadedBy: a.userId,
+          }),
+        ),
+      );
+      const req = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: mon,
+            endDate: addDays(mon, 1),
+            reason: "x",
+            submit: true,
+            attachmentFileObjectId: file.id,
+          },
+          a,
+          META,
+        ),
+      );
+      const id = req.item.id;
+
+      // The read axes — `a` serves via its leave:read grant.
+      const readable = await run(tenantA, () =>
+        leave.issueRequestAttachment(id, a, META),
+      );
+      expect(readable.item.url).toContain(`/files/${file.id}/content`);
+      expect(readable.item.expiresIn).toBeGreaterThan(0);
+
+      // A zero-grant outsider — pending task or not — answers 404.
+      const nobody = actor(tenantA, { permissions: [], grants: [] });
+      await expectHttpError(
+        run(tenantA, () => leave.issueRequestAttachment(id, nobody, META)),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+
+      // THE §11 approver axis — a pure `leave:approve` holder (no
+      // leave:read/team:read, no employee link) covering the subject
+      // is §7.3's override path on the pending task: it needs the
+      // attachment to decide, so it gets the descriptor.
+      const approver = actor(tenantA, { permissions: ["leave:approve"] });
+      const issued = await run(tenantA, () =>
+        leave.issueRequestAttachment(id, approver, META),
+      );
+      expect(issued.item.url).toContain(`/files/${file.id}/content`);
+
+      // The axis rides the decision window — once the task decides,
+      // an uncovered ex-approver is an outsider again.
+      await run(tenantA, () =>
+        leave.decideRequest(id, { decision: "approved" }, approver, META),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.issueRequestAttachment(id, approver, META)),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+    },
+  );
+
+  envIt(
+    "review round 2 — keyed decision replay, live-type half-day recheck, holiday + exact-fit overlap math, attachment provenance, narrowed read axes, decide disclosure",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const mon = midYearMonday();
+      const approver = actor(tenantA, { permissions: ["leave:approve"] });
+
+      // ── Keyed decision replay (BUG-0005): a decided request's
+      // retry answers through the bound task — no 409, no second
+      // audit or balance write.
+      const f1 = await seedRequestReady(tenantA, { entitlement: 10 });
+      const r1 = await submitRequestFixture(tenantA, {
+        employeeId: f1.emp.id,
+        leaveTypeId: f1.type.id,
+        startDate: mon,
+        endDate: addDays(mon, 1),
+      });
+      const decided = await run(tenantA, () =>
+        leave.decideRequest(r1.id, { decision: "approved" }, approver, META, {
+          idempotencyKey: `dec-${r1.id}`,
+        }),
+      );
+      expect(decided.item.status).toBe("approved");
+      const auditCountBefore = (await auditLog(tenantA)).filter(
+        (r) => r.entityId === r1.id && r.action.startsWith("leave.request."),
+      ).length;
+      const replayed = await run(tenantA, () =>
+        leave.decideRequest(r1.id, { decision: "approved" }, approver, META, {
+          idempotencyKey: `dec-${r1.id}`,
+        }),
+      );
+      expect(replayed.item.status).toBe("approved");
+      const auditCountAfter = (await auditLog(tenantA)).filter(
+        (r) => r.entityId === r1.id && r.action.startsWith("leave.request."),
+      ).length;
+      expect(auditCountAfter).toBe(auditCountBefore);
+      // The key alone isn't the credential — a principal who isn't
+      // the original decider and carries no read axis gets the same
+      // 404 an absent row returns, even presenting the valid key.
+      const outsider = actor(tenantA, { permissions: [], grants: [] });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.decideRequest(r1.id, { decision: "approved" }, outsider, META, {
+            idempotencyKey: `dec-${r1.id}`,
+          }),
+        ),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+
+      // ── Live-type half-day recheck (BUG-0008): disabling halves
+      // after the draft was filed still rejects its submit.
+      const f2 = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        allowHalfDay: true,
+      });
+      const halfDraft = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f2.emp.id,
+            leaveTypeId: f2.type.id,
+            startDate: mon,
+            endDate: mon,
+            startHalf: true,
+            reason: "x",
+          },
+          a,
+          META,
+        ),
+      );
+      await run(tenantA, () =>
+        leave.updateType(f2.type.id, { allowHalfDay: false }, a, META),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(halfDraft.item.id, a, META)),
+        422,
+        "LEAVE_HALF_DAY_NOT_ALLOWED",
+      );
+
+      // ── Resubmit precedence (BUG-0002): deactivating the type
+      // under an already-submitted request doesn't flip the retry to
+      // a reference error — the request's own state gate wins
+      // (`409 STATE_INVALID`: the row can never submit again).
+      const r2b = await submitRequestFixture(tenantA, {
+        employeeId: f2.emp.id,
+        leaveTypeId: f2.type.id,
+        startDate: addDays(mon, 14),
+        endDate: addDays(mon, 14),
+      });
+      await run(tenantA, () =>
+        leave.updateType(f2.type.id, { active: false }, a, META),
+      );
+      await expectHttpError(
+        run(tenantA, () => leave.submitRequest(r2b.id, a, META)),
+        409,
+        "LEAVE_REQUEST_STATE_INVALID",
+      );
+      await run(tenantA, () =>
+        leave.updateType(f2.type.id, { active: true }, a, META),
+      );
+
+      // ── Holiday overlap (BUG-0006): a day-unit span contributes
+      // nothing on a holiday — an hour booking lands there legally.
+      const cal = await run(tenantA, () =>
+        orgRepo.withTx((tx) =>
+          orgRepo.insertHolidayCalendar(tx, {
+            name: `Spec-${code("C")}`,
+            country: "LK",
+          }),
+        ),
+      );
+      const wed = addDays(mon, 2);
+      await run(tenantA, () =>
+        orgRepo.withTx((tx) =>
+          orgRepo.insertHoliday(tx, {
+            calendarId: cal.id,
+            date: wed,
+            name: "Spec holiday",
+            type: "public",
+          }),
+        ),
+      );
+      const f3 = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        holidayCalendarId: cal.id,
+      });
+      await submitRequestFixture(tenantA, {
+        employeeId: f3.emp.id,
+        leaveTypeId: f3.type.id,
+        startDate: mon,
+        endDate: addDays(mon, 4),
+      });
+      const hourType = await seedType(tenantA, { unit: "hour" });
+      await run(tenantA, () =>
+        leave.postEntitlement(
+          {
+            employeeId: f3.emp.id,
+            leaveTypeId: hourType.id,
+            period: currentPeriod(),
+            amount: 8,
+          },
+          a,
+          META,
+        ),
+      );
+      const onHoliday = await submitRequestFixture(tenantA, {
+        employeeId: f3.emp.id,
+        leaveTypeId: hourType.id,
+        startDate: wed,
+        hours: 1,
+      });
+      expect(onHoliday.status).toBe("submitted");
+
+      // ── Exact-fit hours (BUG-0007): a 7-hour Tuesday makes 4.5 +
+      // 2.25 + 0.25 sum to EXACTLY the cap — the non-dyadic fractions
+      // (4.5/7 + 2.25/7 + 0.25/7) evaluate to 1.0000000000000002 under
+      // the old math, so the last booking genuinely exercises the
+      // boundary: the hour-space sum (7 ≤ 7) must admit it.
+      const f4 = await seedRequestReady(tenantA, {
+        entitlement: 40,
+        unit: "hour",
+        weeklyPattern: { "1": 8, "2": 7, "3": 8, "4": 8, "5": 8 },
+      });
+      const tue = addDays(mon, 1);
+      for (const hours of [4.5, 2.25]) {
+        await submitRequestFixture(tenantA, {
+          employeeId: f4.emp.id,
+          leaveTypeId: f4.type.id,
+          startDate: tue,
+          hours,
+        });
+      }
+      const last = await submitRequestFixture(tenantA, {
+        employeeId: f4.emp.id,
+        leaveTypeId: f4.type.id,
+        startDate: tue,
+        hours: 0.25,
+      });
+      expect(last.status).toBe("submitted");
+
+      // ── Attachment provenance (SEC-0001): a file id learned from
+      // another surface isn't attachable — uploadedBy must name the
+      // filer.
+      const f5 = await seedRequestReady(tenantA, { entitlement: 10 });
+      const foreignFile = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          insertFileObject(tx, tenantA, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "x.pdf",
+            sizeBytes: 4,
+            status: "clean",
+            uploadedBy: randomUUID(),
+          }),
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.createRequest(
+            {
+              employeeId: f5.emp.id,
+              leaveTypeId: f5.type.id,
+              startDate: addDays(mon, 14),
+              endDate: addDays(mon, 14),
+              reason: "x",
+              attachmentFileObjectId: foreignFile.id,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        LEAVE_ERROR_CODES.LEAVE_INACTIVE_REFERENCE,
+      );
+
+      // ── Narrowed axes (SEC-0002): team:read reaches neither the
+      // request detail nor its attachment; the approver reads while
+      // the task is pending.
+      const r2 = await submitRequestFixture(tenantA, {
+        employeeId: f5.emp.id,
+        leaveTypeId: f5.type.id,
+        startDate: addDays(mon, 7),
+        endDate: addDays(mon, 8),
+      });
+      const teamOnly = actor(tenantA, { permissions: ["team:read"] });
+      await expectHttpError(
+        run(tenantA, () => leave.getRequest(r2.id, teamOnly)),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+      const approverView = await run(tenantA, () =>
+        leave.getRequest(r2.id, approver),
+      );
+      expect(approverView.item.id).toBe(r2.id);
+
+      // ── Decide disclosure (SEC-0004): an unauthorized caller on a
+      // decided request answers 404 — never the state error.
+      const nobody = actor(tenantA, { permissions: [], grants: [] });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.decideRequest(r1.id, { decision: "approved" }, nobody, META),
+        ),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.decideRequest(r2.id, { decision: "approved" }, nobody, META),
+        ),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+    },
+  );
+
+  envIt(
+    "§8.3's separation consumer — historical events never touch live requests and the applied-time emission catches notice-period filings",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      // A fixed past start date — the resignation's effectiveDate is
+      // day(0); on Jan 1 the default year-01-02 start would postdate
+      // it and planEvent would reject before the assertions run.
+      const f = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        employmentStartDate: "2020-01-01",
+      });
+      const mon = nextMonday();
+      const req = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: mon,
+        endDate: addDays(mon, 1),
+      });
+      // TWO direct reports — `reportsReassigned` materializes only
+      // when the departed manages someone, and the pair exercises the
+      // cascade's multi-report iteration (the audit-deferral race
+      // proof lives in the next case).
+      const report = await seedEmployee(tenantA, {
+        legalEntityId: f.entity.id,
+        workScheduleId: f.schedule.id,
+        managerId: f.emp.id,
+      });
+      const report2 = await seedEmployee(tenantA, {
+        legalEntityId: f.entity.id,
+        workScheduleId: f.schedule.id,
+        managerId: f.emp.id,
+      });
+      await seedEmployment(tenantA, report.id, f.entity.id, {
+        managerId: f.emp.id,
+        startDate: "2020-01-01",
+      });
+      await seedEmployment(tenantA, report2.id, f.entity.id, {
+        managerId: f.emp.id,
+        startDate: "2020-01-01",
+      });
+
+      // A `historical: true` backfill event (writeHistoricalEmployment
+      // emits these for a PAST employment's recorded separation) —
+      // must not touch the live request.
+      await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.append(tx, tenantA, {
+            type: "employee.resigned",
+            payload: {
+              tenant_id: tenantA,
+              employeeId: f.emp.id,
+              effectiveDate: day(0),
+              actorId: a.userId,
+              historical: true,
+            },
+          }),
+        ),
+      );
+      const drained1 = await run(tenantA, () => outbox.drainPending(tenantA));
+      expect(drained1.failed).toBe(0);
+      const untouched = await run(tenantA, () => leave.getRequest(req.id, a));
+      expect(untouched.item.status).toBe("submitted");
+
+      // The REAL apply path — a pending `resignation` lifecycle event
+      // (appliedAt NULL, the stored payload shape recordEvent writes)
+      // due today. Filing inside the notice window stays legal while
+      // the event is pending (the employee isn't separated YET).
+      await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.insertLifecycleEvent(tx, {
+            employeeId: f.emp.id,
+            type: "resignation",
+            effectiveDate: day(0),
+            payload: {
+              employmentId: f.employment.id,
+              noticeDate: null,
+              lastWorkingDate: day(0),
+              requestedReportReassignments: [],
+            },
+            actorId: a.userId,
+            appliedAt: null,
+          }),
+        ),
+      );
+      const noticeReq = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: addDays(mon, 3),
+        endDate: addDays(mon, 4),
+      });
+      const applied = await run(tenantA, () =>
+        employees.applyPendingLifecycleEvents(META),
+      );
+      expect(applied.failed).toBe(0);
+      expect(applied.applied).toBe(1);
+      const drained2 = await run(tenantA, () => outbox.drainPending(tenantA));
+      expect(drained2.failed).toBe(0);
+      // Payload parity — the applied emission carries the same
+      // `employmentId` contract recordEvent's immediate one does
+      // (subscribers can't tell the two emissions apart).
+      const emitted = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          listOutboxEvents(tx, { type: "employee.resigned", limit: 20 }),
+        ),
+      );
+      const appliedEvent = emitted.find(
+        (e) =>
+          (e.payload as { applied?: boolean }).applied === true &&
+          (e.payload as { employeeId?: string }).employeeId === f.emp.id,
+      );
+      expect(appliedEvent).toBeDefined();
+      expect(
+        (appliedEvent!.payload as { employmentId?: string }).employmentId,
+      ).toBe(f.employment.id);
+      // …and the resolved `reportsReassigned` — the direct report's
+      // manager-change rode the cascade into the same payload.
+      const reassignments = (
+        appliedEvent!.payload as {
+          reportsReassigned?: {
+            employeeId: string;
+            toManagerId: string | null;
+          }[];
+        }
+      ).reportsReassigned;
+      expect(reassignments).toBeDefined();
+      for (const id of [report.id, report2.id]) {
+        expect(reassignments!.some((r) => r.employeeId === id)).toBe(true);
+      }
+      for (const id of [req.id, noticeReq.id]) {
+        const cancelled = await run(tenantA, () => leave.getRequest(id, a));
+        expect(cancelled.item.status).toBe("cancelled");
+      }
+    },
+  );
+
+  envIt(
+    "§8.3's cascade holds NO audit lock while it takes the next report's rows — a competing audit-writer (the cancel leg's signature) never deadlocks the separation",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        employmentStartDate: "2020-01-01",
+      });
+      // TWO reports — with one, `separate` never takes another
+      // report's row after writing an audit, so the deferral has
+      // nothing to prove. listDirectReports orders by id; the LAST
+      // processed report is the contested row (the first must clear
+      // its iteration — the OLD code's in-loop audit append — before
+      // the cascade reaches the held one).
+      for (let i = 0; i < 2; i += 1) {
+        const report = await seedEmployee(tenantA, {
+          legalEntityId: f.entity.id,
+          workScheduleId: f.schedule.id,
+          managerId: f.emp.id,
+        });
+        await seedEmployment(tenantA, report.id, f.entity.id, {
+          managerId: f.emp.id,
+          startDate: "2020-01-01",
+        });
+      }
+      const reports = await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.listDirectReports(tx, f.emp.id),
+        ),
+      );
+      const held = reports[reports.length - 1]!;
+      // The pending resignation the sweep applies in one tx.
+      await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.insertLifecycleEvent(tx, {
+            employeeId: f.emp.id,
+            type: "resignation",
+            effectiveDate: day(0),
+            payload: {
+              employmentId: f.employment.id,
+              noticeDate: null,
+              lastWorkingDate: day(0),
+              requestedReportReassignments: [],
+            },
+            actorId: a.userId,
+            appliedAt: null,
+          }),
+        ),
+      );
+      // The competing writer — the cancel leg's lock signature:
+      // holds the report's EMPLOYEE row FOR NO KEY UPDATE (the exact
+      // lock `findEmployeeByIdForNoKeyUpdate` takes at the top of a
+      // leave write), then asks for the tenant audit chain lock —
+      // the pair a request cancel holds when it appends.
+      await owner!.query("BEGIN");
+      try {
+        await owner!.query(
+          "SELECT set_config('app.current_tenant_id', $1, true)",
+          [tenantA],
+        );
+        await owner!.query(
+          "SELECT id FROM business.employees WHERE id = $1 FOR NO KEY UPDATE",
+          [held.id],
+        );
+        const pending = run(tenantA, () =>
+          employees.applyPendingLifecycleEvents(META),
+        );
+        // The sweep is parked on the held row — under the OLD
+        // audit-in-loop order it already holds the chain lock (the
+        // first report's append), so the owner's advisory request
+        // closes the cycle and pg's detector aborts one tx. With the
+        // deferral it holds NO audit lock yet — the owner acquires
+        // it, commits, and the sweep resumes to completion.
+        await waitForLockWaiter();
+        await owner!.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+          [`myofficehrm-audit-business:${tenantA}`],
+        );
+        await owner!.query("COMMIT");
+        const applied = await pending;
+        expect(applied.failed).toBe(0);
+        expect(applied.applied).toBe(1);
+        // The cascade ran to completion once the row released — both
+        // reports moved off the departed (skip-level `to` = null).
+        for (const r of reports) {
+          const row = await run(tenantA, () =>
+            employeeRepo.withTx((tx) =>
+              employeeRepo.findEmployeeById(tx, r.id),
+            ),
+          );
+          expect(row!.managerId).toBeNull();
+        }
+      } finally {
+        await owner!.query("ROLLBACK").catch(() => {});
+      }
+    },
+  );
+
+  envIt(
+    "listRequests — the §10.1 filters (status + period) page the employee's requests in chronological keyset order",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const mon = midYearMonday();
+      const r1 = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: mon,
+        endDate: addDays(mon, 1),
+      });
+      const r2 = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: addDays(mon, 7),
+            endDate: addDays(mon, 8),
+          },
+          a,
+          META,
+        ),
+      );
+
+      const all = await run(tenantA, () =>
+        leave.listRequests({ employeeId: f.emp.id }, a),
+      );
+      const ids = all.items.map((r) => r.id);
+      expect(ids).toContain(r1.id);
+      expect(ids).toContain(r2.item.id);
+
+      const submittedOnly = await run(tenantA, () =>
+        leave.listRequests({ employeeId: f.emp.id, status: "submitted" }, a),
+      );
+      expect(submittedOnly.items.every((r) => r.status === "submitted")).toBe(
+        true,
+      );
+      expect(submittedOnly.items.map((r) => r.id)).toContain(r1.id);
+      expect(submittedOnly.items.map((r) => r.id)).not.toContain(r2.item.id);
+
+      // A period filter outside the requests' year answers an empty page.
+      const otherYear = `${Number(mon.slice(0, 4)) - 1}-01-01`;
+      const stale = await run(tenantA, () =>
+        leave.listRequests({ employeeId: f.emp.id, period: otherYear }, a),
+      );
+      expect(stale.items).toHaveLength(0);
+    },
+  );
+});
 
 describe("deny matrix — real guard + real LeaveController metadata (07 §2, 13 §5)", () => {
   envIt(

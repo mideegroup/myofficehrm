@@ -1,4 +1,5 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import {
   isTimeZone,
   todayIn,
@@ -10,39 +11,58 @@ import {
   type AuditEntryInput,
   AuditWriter,
 } from "../../shared/audit/audit-writer.js";
+import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
 import {
   permissionDenied,
   validationFailed,
 } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import {
+  type EmployeeScope,
   ScopeResolver,
   scopeCovers,
   scopeCoversAny,
 } from "../../shared/auth/scope-resolver.js";
+import type { Env } from "../../shared/config/env.schema.js";
 import type { BusinessTx } from "../../shared/db/tenant-executor.js";
+import {
+  DocumentRepository,
+  type FileObjectRow,
+} from "../../shared/documents/document.repository.js";
+import type { StoredUpload } from "../../shared/documents/upload-storage.engine.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
+import { EmployeeRowsetRepository } from "../../shared/employee/rowset.repository.js";
 import {
   addLeaveMonths,
   amountToQuanta,
   availableQuanta,
+  computeChargeableDays,
+  dayEquivalentAt,
   expiryUnpostedQuanta,
   isLeavePeriodStart,
   isUniqueViolation,
+  LEAVE_REQUEST_CLAIMING_STATUSES,
+  leavePeriodEnd,
   leavePeriodStart,
   LeaveRepository,
   type LeaveAdjustmentRow,
   type LeaveBalanceRow,
   type LeaveEntitlementRow,
   type LeavePolicyRow,
+  type LeaveRequestRow,
   type LeaveTypeRow,
   parseLeaveYearStart,
   quantaToAmount,
   quantizeAmount,
+  scheduledHoursForDate,
   SEED_LEAVE_YEAR_START_KEY,
   SEED_SYSADMIN_ROLE_KEY,
+  SUBJECT_TYPE_LEAVE_REQUEST,
+  WORKFLOW_TYPE_LEAVE_REQUEST,
 } from "../../shared/leave/leave.repository.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
+import { WorkflowCoreService } from "../../shared/workflows/workflow-core.service.js";
+import { WorkflowRepository } from "../../shared/workflows/workflow.repository.js";
 import {
   type ReferenceCount,
   type VisibilityDescriptor,
@@ -56,10 +76,22 @@ import {
 } from "../../shared/lifecycle/visibility-ops.js";
 import { OrgRepository } from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
-import { employeeInactiveReference } from "../employee/employee.errors.js";
+import { DocumentService } from "../documents/document.service.js";
+import {
+  documentNotFound,
+  documentQuarantined,
+  documentScanning,
+} from "../documents/document.errors.js";
+import {
+  employeeInactiveReference,
+  employeeNotLinked,
+} from "../employee/employee.errors.js";
 
 import {
   businessDate,
+  type CancelRequestInput,
+  type CreateRequestInput,
+  type DecisionInput,
   type LeavePolicyCreateInput,
   type LeavePolicyPatchInput,
   type LeaveTypeCreateInput,
@@ -68,20 +100,30 @@ import {
   type ListBalancesQuery,
   type ListEntitlementsQuery,
   type ListPoliciesQuery,
+  type ListRequestsQuery,
   type ListTypesQuery,
   type PostAdjustmentInput,
   type PostEntitlementInput,
 } from "./leave.dto.js";
 import {
+  leaveAttachmentRequired,
+  leaveHalfDayNotAllowed,
   leaveIdempotencyConflict,
   leaveInactiveReference,
   leaveInsufficientBalance,
   leaveInvalidTransition,
+  leaveNotEligible,
   leaveNotFound,
+  leaveOverlap,
+  leavePeriodSpan,
   leavePolicyOverlap,
   leavePurgeReasonRequired,
   leaveReferenced,
+  leaveRequestNotFound,
+  leaveRequestStateInvalid,
+  leaveScheduleMissing,
   leaveTypeCodeInUse,
+  leaveUnitMismatch,
 } from "./leave.errors.js";
 
 /**
@@ -170,7 +212,7 @@ export interface LeaveResult<T> {
   warnings?: string[];
 }
 
-interface Page<T> {
+export interface Page<T> {
   items: T[];
   nextCursor: string | null;
 }
@@ -208,7 +250,7 @@ function paginatePolicies(
 }
 
 @Injectable()
-export class LeaveService {
+export class LeaveService implements OnModuleInit {
   constructor(
     @Inject(LeaveRepository) private readonly repo: LeaveRepository,
     /** Eligibility's `legalEntityIds` resolve against live org rows —
@@ -223,7 +265,80 @@ export class LeaveService {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(TenantContext) private readonly context: TenantContext,
-  ) {}
+    /** P3-T5 — the §7 approval core the write spine mints/decides/
+     *  cancels inside its own tx (the binding registers at init). */
+    @Inject(WorkflowCoreService)
+    private readonly core: WorkflowCoreService,
+    /** The decide spine's task-set read — the core's tx-parameterized
+     *  repository seam (no domain reach-through). */
+    @Inject(WorkflowRepository)
+    private readonly workflowRepo: WorkflowRepository,
+    /** §11 — the attachment ref's existence check + serve mint. */
+    @Inject(DocumentRepository)
+    private readonly documents: DocumentRepository,
+    /** §11 — the upload stage + lazy rescan (the file pipeline's
+     *  public seams — a leave attachment is a bare FileObject, never
+     *  an EmployeeDocument). */
+    @Inject(DocumentService)
+    private readonly documentService: DocumentService,
+    /** §11 — the signed descriptor's file token. */
+    @Inject(AuthTokenService)
+    private readonly tokens: AuthTokenService,
+    /** §11's approver axis — the delegate-coverage read the §7.3
+     *  decide paths use (same seam the core resolves). */
+    @Inject(EmployeeRowsetRepository)
+    private readonly rowset: EmployeeRowsetRepository,
+    @Inject(ConfigService)
+    config: ConfigService<Env, true>,
+  ) {
+    this.downloadTtlSeconds = config.get("FILE_DOWNLOAD_TTL_SECONDS", {
+      infer: true,
+    });
+  }
+
+  private readonly downloadTtlSeconds: number;
+
+  /**
+   * P3-T5 — the two registrations §7.1/§8.3 record at module init:
+   *
+   *  • The LEAVE BINDING on the approval core — `leaveRequest` →
+   *    `leave.request`, `leave:approve` override, `leaveApprovals`
+   *    delegation, `leave:read` inspection. Resolvers read the request
+   *    row + the active employment's `managerId` (§7.3's authority)
+   *    through the repositories — the core stays vocabulary-free.
+   *  • The §8.3 separation consumer — `employee.resigned` /
+   *    `employee.terminated` outbox handlers. The events emit ONCE at
+   *    record time (a `pending` future event never re-emits at apply),
+   *    so the consumer acts on the emission it gets — an in-flight
+   *    separation cancels open requests immediately (recorded in
+   *    leave.md §8.3).
+   */
+  onModuleInit(): void {
+    this.core.registerSubject({
+      subjectType: SUBJECT_TYPE_LEAVE_REQUEST,
+      type: WORKFLOW_TYPE_LEAVE_REQUEST,
+      overridePermission: "leave:approve",
+      delegationScope: "leaveApprovals",
+      readPermission: "leave:read",
+      resolveSubjectEmployeeId: async (tx, subjectId) =>
+        (await this.repo.findLeaveRequestById(tx, subjectId))?.employeeId,
+      resolveAssigneeEmployeeId: async (tx, subjectId) => {
+        const request = await this.repo.findLeaveRequestById(tx, subjectId);
+        if (request === undefined) return undefined;
+        const employment = await this.employees.findActiveEmployment(
+          tx,
+          request.employeeId,
+        );
+        return employment?.managerId ?? undefined;
+      },
+    });
+    this.outbox.registerHandler("employee.resigned", (tx, event) =>
+      this.onSeparation(tx, event.payload),
+    );
+    this.outbox.registerHandler("employee.terminated", (tx, event) =>
+      this.onSeparation(tx, event.payload),
+    );
+  }
 
   private tenantId(): string {
     return this.context.require().tenantId;
@@ -1724,6 +1839,1551 @@ export class LeaveService {
     await this.outbox.drainPending(tenantId).catch(() => {});
     return result;
   }
+
+  // ── P3-T5 — LeaveRequest write paths (§5/§8/§10.1) ──────────────
+  //
+  //   POST /leave/requests            create draft · direct submit
+  //   POST /leave/requests/:id/submit  draft → submitted
+  //   POST /leave/requests/:id/cancel  draft|submitted|approved → cancelled
+  //   POST /leave/requests/:id/decision the §7.3 decide composition
+  //   GET  /leave/requests[/:id]      the §9.2 read axes
+  //   POST /leave/requests/attachments          §11 upload (bare FileObject)
+  //   POST /leave/requests/:id/attachment/download  §11 signed descriptor
+  //
+  // Every transition is ONE `withTx` — the §8.1 spine: subject row +
+  // Σ re-assert + instance mint/decide/cancel + outbox + audit.
+
+  /** §9.2's request read axes — `leave:read` coverage OR the
+   *  own-record axis; out-of-scope answers NOT_FOUND (the ledger
+   *  read posture, named on the request resource). */
+  private async assertRequestReadable(
+    tx: BusinessTx,
+    actor: AuthPrincipal,
+    employeeId: string,
+  ): Promise<void> {
+    const scope = await this.scope.resolve(tx, actor);
+    if (!(await this.requestReadable(tx, scope, employeeId))) {
+      throw leaveRequestNotFound();
+    }
+  }
+
+  private async requestReadable(
+    tx: BusinessTx,
+    scope: EmployeeScope,
+    employeeId: string,
+  ): Promise<boolean> {
+    const employee = await this.employees.findEmployeeById(tx, employeeId);
+    if (employee === undefined) return false;
+    // §9.2's request row — `leave:read` coverage OR the own-record
+    // axis. `team:read` deliberately does NOT reach request detail:
+    // the manager row grants the /team/calendar PRESENCE view (and
+    // decide-when-assigned), not reasons/attachments — private
+    // leave data stays behind leave:read or the decision itself.
+    return (
+      scopeCovers(scope, employeeId, "leave:read") ||
+      employeeId === scope.ownEmployeeId
+    );
+  }
+
+  /** §11's "the approver" axis — §7.3's three decide paths evaluated
+   *  read-only against the request's bound PENDING task: the
+   *  assignee, a `leaveApprovals` delegate of that assignee, or a
+   *  `leave:approve` bound covering the subject employee. A draft
+   *  (no instance) or a decided request (no pending task) has no
+   *  approver left — the serve window rides the decision window. */
+  private async requestDecideable(
+    tx: BusinessTx,
+    scope: EmployeeScope,
+    request: LeaveRequestRow,
+  ): Promise<boolean> {
+    if (request.workflowInstanceId === null) return false;
+    const tasks = await this.workflowRepo.listWorkflowTasksByInstance(
+      tx,
+      request.workflowInstanceId,
+    );
+    const task = tasks.find((t) => t.status === "pending");
+    if (task === undefined) return false;
+    const own = scope.ownEmployeeId;
+    if (own !== undefined && task.assigneeEmployeeId !== null) {
+      if (own === task.assigneeEmployeeId) return true;
+      const coverage = await this.rowset.resolveDelegationCoverage(
+        tx,
+        task.assigneeEmployeeId,
+        "leaveApprovals",
+        businessToday(),
+      );
+      if (coverage.includes(own)) return true;
+    }
+    return scopeCovers(scope, request.employeeId, "leave:approve");
+  }
+
+  /** §8.2's filing gate — `employeeId` absent or = the actor's linked
+   *  employee is the SELF axis (no key); a foreign id needs
+   *  `leave:write` scope-covering, else 404 (the T3 posture — the
+   *  clerical filer still never decides). Returns the target id. */
+  private async assertFileable(
+    tx: BusinessTx,
+    actor: AuthPrincipal,
+    employeeId: string | undefined,
+  ): Promise<string> {
+    const scope = await this.scope.resolve(tx, actor);
+    const targetId = employeeId ?? scope.ownEmployeeId;
+    if (targetId === undefined) throw employeeNotLinked();
+    const employee = await this.employees.findEmployeeByIdForNoKeyUpdate(
+      tx,
+      targetId,
+    );
+    if (employee === undefined) throw leaveNotFound("Employee");
+    if (
+      targetId !== scope.ownEmployeeId &&
+      !scopeCovers(scope, targetId, "leave:write")
+    ) {
+      throw leaveNotFound("Employee");
+    }
+    if (
+      employee.deletedAt !== null ||
+      employee.purgedAt !== null ||
+      employee.status === "separated"
+    ) {
+      throw employeeInactiveReference("employeeId");
+    }
+    return targetId;
+  }
+
+  /** The cancel/submit row gate — the request's OWNER or a
+   *  `leave:write` holder covering its employee; don't-disclose 404
+   *  like the write posture everywhere else. */
+  private async assertRequestOwned(
+    tx: BusinessTx,
+    actor: AuthPrincipal,
+    request: LeaveRequestRow,
+  ): Promise<{ self: boolean }> {
+    const scope = await this.scope.resolve(tx, actor);
+    if (request.employeeId === scope.ownEmployeeId) return { self: true };
+    if (!scopeCovers(scope, request.employeeId, "leave:write")) {
+      throw leaveRequestNotFound();
+    }
+    return { self: false };
+  }
+
+  /** §5.2's org reads for a request — the active employment + the
+   *  employee's schedule pattern + holiday set. `workScheduleId NULL`
+   *  → LEAVE_SCHEDULE_MISSING (counting is impossible; recorded
+   *  rather than an invented default). */
+  private async requestSchedule(
+    tx: BusinessTx,
+    employeeId: string,
+    range?: { startDate: string; endDate: string } | undefined,
+  ): Promise<{
+    employment: NonNullable<
+      Awaited<ReturnType<EmployeeRepository["findActiveEmployment"]>>
+    >;
+    weeklyPattern: Record<string, number>;
+    holidays: ReadonlySet<string>;
+  }> {
+    const employment = await this.employees.findActiveEmployment(
+      tx,
+      employeeId,
+    );
+    const employee = await this.employees.findEmployeeById(tx, employeeId);
+    if (employment === undefined || employee === undefined) {
+      throw leaveScheduleMissing();
+    }
+    if (employee.workScheduleId === null) throw leaveScheduleMissing();
+    const schedule = await this.org.findWorkScheduleById(
+      tx,
+      employee.workScheduleId,
+    );
+    if (schedule === undefined) throw leaveScheduleMissing();
+    const weeklyPattern = schedule.weeklyPattern as Record<string, number>;
+    const holidays = new Set<string>();
+    if (employee.holidayCalendarId !== null && range !== undefined) {
+      for (const date of await this.repo.listHolidayDatesInRange(
+        tx,
+        employee.holidayCalendarId,
+        range.startDate,
+        range.endDate,
+      )) {
+        holidays.add(date);
+      }
+    }
+    return { employment, weeklyPattern, holidays };
+  }
+
+  /** §3.3's grammar against the policy LIVE AT THE EVALUATION
+   *  (`findLeavePolicyLiveAt`). §3.1 rules the empty case: NO live
+   *  policy ⇒ no eligibility criteria — eligible, gated only by
+   *  balance (the recorded ruling). Empty grammar = eligible too. */
+  private assertEligible(
+    policy: LeavePolicyRow | undefined,
+    employment: {
+      legalEntityId: string;
+      startDate: string;
+      employmentType: string | null;
+    },
+    today: string,
+  ): void {
+    if (policy === undefined) return;
+    const grammar = (policy.eligibility ?? null) as {
+      legalEntityIds?: string[];
+      minTenureDays?: number;
+      employmentTypes?: string[];
+    } | null;
+    if (grammar === null) return;
+    if (
+      grammar.legalEntityIds !== undefined &&
+      grammar.legalEntityIds.length > 0 &&
+      !grammar.legalEntityIds.includes(employment.legalEntityId)
+    ) {
+      throw leaveNotEligible();
+    }
+    if (grammar.minTenureDays !== undefined && grammar.minTenureDays > 0) {
+      const start = Date.parse(`${employment.startDate}T00:00:00Z`);
+      const at = Date.parse(`${today}T00:00:00Z`);
+      const days = Math.floor((at - start) / 86_400_000);
+      if (days < grammar.minTenureDays) throw leaveNotEligible();
+    }
+    if (
+      grammar.employmentTypes !== undefined &&
+      grammar.employmentTypes.length > 0
+    ) {
+      const held =
+        employment.employmentType === null
+          ? null
+          : employment.employmentType.trim().toLowerCase();
+      const allowed = grammar.employmentTypes.map((t) =>
+        t.trim().toLowerCase(),
+      );
+      if (held === null || !allowed.includes(held)) {
+        throw leaveNotEligible();
+      }
+    }
+  }
+
+  /** §5.3's per-date day-equivalent sum — the candidate's chargeable
+   *  dates each read every OTHER claiming (submitted|approved)
+   *  request's equivalent; any shared date over `1` → LEAVE_OVERLAP.
+   *  Drafts hold no claim — "drafts may overlap freely" means they
+   *  neither get checked at create nor count against a submit
+   *  (LEAVE_REQUEST_CLAIMING_STATUSES — the recorded ruling). Hour
+   *  equivalents bind the SAME employee's live pattern (§5.3's
+   *  formula reads live). */
+  private async assertNoOverlap(
+    tx: BusinessTx,
+    candidate: {
+      id?: string | undefined;
+      employeeId: string;
+      unit: string;
+      startDate: string;
+      endDate: string;
+      startHalf: boolean | null;
+      endHalf: boolean | null;
+      hours: string | null;
+      chargeableDates: { date: string; equivalent: number }[];
+    },
+    weeklyPattern: Record<string, number>,
+    holidays: ReadonlySet<string>,
+  ): Promise<void> {
+    const others = await this.repo.listLeaveRequestsForOverlap(tx, {
+      employeeId: candidate.employeeId,
+      statuses: LEAVE_REQUEST_CLAIMING_STATUSES,
+      startDate: candidate.startDate,
+      endDate: candidate.endDate,
+      excludeId: candidate.id,
+    });
+    for (const day of candidate.chargeableDates) {
+      const cap = scheduledHoursForDate(weeklyPattern, day.date);
+      // Exact hour-space comparison — §5.3's equivalent e is e·cap
+      // hours: day = cap, halved edge = cap/2 (binary-exact halving),
+      // hour = its raw hours (quarter-hour grid ⇒ binary-exact).
+      // Summing the FRACTIONS re-rounds and can tip an exact full
+      // day over 1 (4.5/7 + 2.25/7 + 0.25/7 = 1.0000000000000002).
+      let sum =
+        candidate.unit === "hour"
+          ? Number(candidate.hours ?? "0")
+          : day.equivalent === 1
+            ? cap
+            : cap / 2;
+      for (const other of others) {
+        if (other.unit === "day" && holidays.has(day.date)) {
+          // A holiday charges nothing on a day-unit span — it can't
+          // crowd out an hour booking that legally lands there.
+          continue;
+        }
+        if (other.unit === "hour") {
+          if (other.startDate === day.date) {
+            sum += Number(other.hours ?? "0");
+          }
+        } else {
+          const eq = dayEquivalentAt(other, day.date, cap);
+          sum += eq === 1 ? cap : eq === 0.5 ? cap / 2 : 0;
+        }
+        if (sum > cap) throw leaveOverlap(day.date);
+      }
+    }
+  }
+
+  /** The §8.1 submit leg — shared by direct-submit create and the
+   *  `/:id/submit` transition. Gate order is the precondition column
+   *  verbatim: amount > 0 → eligibility → overlap → attachment →
+   *  period → balance, then the writes in one tx. */
+  private async submitLeg(
+    tx: BusinessTx,
+    args: {
+      request: LeaveRequestRow;
+      type: LeaveTypeRow;
+      actor: AuthPrincipal;
+      meta: LeaveRequestMeta;
+      /** Direct-submit's `leave.request.created` entry — deferred to
+       *  AFTER the balance lock so every path's first audit append
+       *  sits past `ensureLeaveBalance` (employee → type → request →
+       *  balance → workflow → audit is the write spine's ONE lock
+       *  order; an audit-first append inverts it against decide). */
+      creationAuditEntry?: AuditEntryInput | undefined;
+    },
+  ): Promise<LeaveRequestRow> {
+    const { request, type, actor, meta } = args;
+    const tenantId = this.tenantId();
+    // §5.3's cap is per-EMPLOYEE across every type — serialize the
+    // submit paths on the employee row before any gate reads (a
+    // FOR NO KEY UPDATE lock: concurrent submits queue here and the
+    // loser re-reads the winner's committed request in the overlap
+    // set; FK checks don't contend). The balance lock is per-type —
+    // it can't serialize cross-type submits.
+    await this.employees.findEmployeeByIdForNoKeyUpdate(tx, request.employeeId);
+    // The LIVE type re-check — `allowHalfDay` is mutable on a
+    // referenced type; a draft filed while halves were allowed must
+    // not sneak one past a later disable.
+    if (
+      type.unit === "day" &&
+      !type.allowHalfDay &&
+      (request.startHalf === true || request.endHalf === true)
+    ) {
+      throw leaveHalfDayNotAllowed();
+    }
+    const schedule = await this.requestSchedule(tx, request.employeeId, {
+      startDate: request.startDate,
+      endDate: request.endDate,
+    });
+    const today = await this.businessTodayFor(tx, request.employeeId);
+    const yearStart = await this.leaveYearStart(tx);
+
+    // §5.2's amount — computed NOW (drafts recompute; the frozen
+    // column sets at THIS write, F-LEAVE-2).
+    let amount: number;
+    let chargeableDates: { date: string; equivalent: number }[];
+    if (request.unit === "hour") {
+      const hours = Number(request.hours);
+      const scheduled = scheduledHoursForDate(
+        schedule.weeklyPattern,
+        request.startDate,
+      );
+      if (scheduled <= 0 || hours > scheduled) {
+        throw validationFailed([
+          {
+            path: "hours",
+            message: `hours must be in (0, scheduledHours(${request.startDate})=${scheduled}] — §5.1`,
+          },
+        ]);
+      }
+      amount = hours;
+      chargeableDates = [
+        { date: request.startDate, equivalent: hours / scheduled },
+      ];
+    } else {
+      const charged = computeChargeableDays({
+        weeklyPattern: schedule.weeklyPattern,
+        holidays: schedule.holidays,
+        startDate: request.startDate,
+        endDate: request.endDate,
+        startHalf: request.startHalf === true,
+        endHalf: request.endHalf === true,
+      });
+      amount = charged.amount;
+      chargeableDates = charged.days;
+    }
+    if (!(amount > 0)) {
+      throw validationFailed([
+        {
+          path: "endDate",
+          message:
+            "no chargeable days in [startDate, endDate] — §5.2's amount must be > 0",
+        },
+      ]);
+    }
+    // §4.1's quantum — hour amounts ride the 0.25 grid too.
+    const amountQuanta = this.assertOnQuantum(type.unit, "amount", amount);
+
+    // §3.3 — eligibility under the LIVE-AT-SUBMIT policy window.
+    const policy = await this.repo.findLeavePolicyLiveAt(
+      tx,
+      request.leaveTypeId,
+      today,
+    );
+    this.assertEligible(policy, schedule.employment, today);
+
+    // §5.3 — the per-date overlap cap.
+    await this.assertNoOverlap(
+      tx,
+      {
+        id: request.id,
+        employeeId: request.employeeId,
+        unit: request.unit,
+        startDate: request.startDate,
+        endDate: request.endDate,
+        startHalf: request.startHalf,
+        endHalf: request.endHalf,
+        hours: request.hours,
+        chargeableDates,
+      },
+      schedule.weeklyPattern,
+      schedule.holidays,
+    );
+
+    // §11 — presence of the ref at submit (scan state deliberately
+    // NOT checked — the recorded posture).
+    if (type.requiresAttachment && request.attachmentFileObjectId === null) {
+      throw leaveAttachmentRequired();
+    }
+
+    // §5.4 — the request's period = the period containing startDate;
+    // endDate must land inside it.
+    const period = leavePeriodStart(yearStart, request.startDate);
+    if (request.endDate >= leavePeriodEnd(yearStart, period)) {
+      throw leavePeriodSpan();
+    }
+
+    // §4.6 — the submit-time balance gate under the row lock.
+    const key = {
+      employeeId: request.employeeId,
+      leaveTypeId: request.leaveTypeId,
+      period,
+    };
+    const balance = await this.repo.ensureLeaveBalance(tx, key, actor.userId);
+    // The deferred creation audit lands HERE — after the balance row
+    // locked, before the request's submit write — so the persisted
+    // order still reads created → submitted while no path holds the
+    // audit lock before the balance lock.
+    if (args.creationAuditEntry !== undefined) {
+      await this.audit.append(tx, tenantId, args.creationAuditEntry);
+    }
+    const available = await this.deriveAvailableQuanta(
+      tx,
+      balance,
+      type.unit,
+      today,
+    );
+    this.assertSpendable(type.unit, type, available, amountQuanta);
+
+    // The writes — status + FROZEN amount first (the Σ re-assert then
+    // picks `pending` up), the mint inside the same tx (a pending-
+    // unique race rolls the SUBMIT back), instance id backfilled.
+    let updated = await this.repo.updateLeaveRequest(tx, request.id, {
+      status: "submitted",
+      amount: quantaToAmount(type.unit, amountQuanta),
+    });
+    if (updated === undefined) throw leaveRequestNotFound();
+    await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+    const employee = await this.employees.findEmployeeById(
+      tx,
+      request.employeeId,
+    );
+    const { instance, task } = await this.core.mint(tx, {
+      type: WORKFLOW_TYPE_LEAVE_REQUEST,
+      subjectType: SUBJECT_TYPE_LEAVE_REQUEST,
+      subjectId: request.id,
+      requestedBy: employee?.userId ?? null,
+      createdBy: actor.userId,
+    });
+    updated = await this.repo.updateLeaveRequest(tx, request.id, {
+      workflowInstanceId: instance.id,
+    });
+    if (updated === undefined) throw leaveRequestNotFound();
+    await this.outbox.append(tx, tenantId, {
+      type: "leave.requested",
+      payload: {
+        tenant_id: tenantId,
+        ...this.requestPayload(updated, period),
+        taskId: task.id,
+        assigneeEmployeeId: task.assigneeEmployeeId,
+        actorId: actor.userId,
+      },
+    });
+    await this.audit.append(
+      tx,
+      tenantId,
+      this.auditEntry(
+        "leave.request.submitted",
+        "leaveRequest",
+        request.id,
+        actor,
+        meta,
+        {
+          newValues: {
+            ...toLeaveRequestDto(updated, period),
+            workflowInstanceId: instance.id,
+            taskId: task.id,
+          },
+        },
+      ),
+    );
+    return updated;
+  }
+
+  /** §12.1's shared request payload fields (the `+` rows carry these
+   *  verbatim plus their named extras). */
+  private requestPayload(
+    request: LeaveRequestRow,
+    period: string | null,
+  ): Record<string, unknown> {
+    return {
+      requestId: request.id,
+      employeeId: request.employeeId,
+      leaveTypeId: request.leaveTypeId,
+      period,
+      amount: request.amount === null ? null : Number(request.amount),
+      unit: request.unit,
+      startDate: request.startDate,
+      endDate: request.endDate,
+    };
+  }
+
+  /** §8.4 — flip `active → onLeave` iff this DAY-unit request covers
+   *  today and the employee is currently `active` (the guarded seam
+   *  answers `undefined` for every other state — suspended/separated
+   *  never move; hour-unit NEVER flips). Emits the edge event on an
+   *  actual transition. */
+  private async applyOnLeaveEdge(
+    tx: BusinessTx,
+    request: LeaveRequestRow,
+    today: string,
+  ): Promise<boolean> {
+    if (request.unit !== "day") return false;
+    if (request.startDate > today || request.endDate < today) return false;
+    const flipped = await this.employees.updateEmployeeOnLeaveEdge(
+      tx,
+      request.employeeId,
+      "onLeave",
+    );
+    if (flipped === undefined) return false;
+    await this.outbox.append(tx, this.tenantId(), {
+      type: "leave.onleave.started",
+      payload: {
+        tenant_id: this.tenantId(),
+        employeeId: request.employeeId,
+        requestId: request.id,
+        date: today,
+      },
+    });
+    return true;
+  }
+
+  /** §8.4's cancel re-eval — `onLeave → active` iff NO other approved
+   *  day-unit request covers today (the cancelled row already left
+   *  `approved` in-tx, so the coverage read excludes it). */
+  private async reevaluateOnLeaveEdge(
+    tx: BusinessTx,
+    request: LeaveRequestRow,
+    today: string,
+  ): Promise<boolean> {
+    if (request.unit !== "day") return false;
+    const covering = await this.repo.listApprovedDayRequestsCovering(
+      tx,
+      request.employeeId,
+      today,
+    );
+    if (covering.length > 0) return false;
+    const flipped = await this.employees.updateEmployeeOnLeaveEdge(
+      tx,
+      request.employeeId,
+      "active",
+    );
+    if (flipped === undefined) return false;
+    await this.outbox.append(tx, this.tenantId(), {
+      type: "leave.onleave.ended",
+      payload: {
+        tenant_id: this.tenantId(),
+        employeeId: request.employeeId,
+        requestId: request.id,
+        date: today,
+      },
+    });
+    return true;
+  }
+
+  /** §8.1's cancel spine — shared by the route path AND the §8.3
+   *  consumer (`reason`, `cancelledBy`, `actorType` carry the caller). */
+  private async cancelLeg(
+    tx: BusinessTx,
+    args: {
+      request: LeaveRequestRow;
+      actor: AuthPrincipal;
+      meta: LeaveRequestMeta | undefined;
+      reason: string | null;
+      cancelledBy: string | null;
+      system?: boolean | undefined;
+    },
+  ): Promise<LeaveRequestRow> {
+    const { request, actor, meta, reason, cancelledBy } = args;
+    const tenantId = this.tenantId();
+    const yearStart = await this.leaveYearStart(tx);
+    const today = await this.businessTodayFor(tx, request.employeeId);
+    const updated = await this.repo.updateLeaveRequest(tx, request.id, {
+      status: "cancelled",
+    });
+    if (updated === undefined) throw leaveRequestNotFound();
+    // Σ re-assert — `pending` (submitted) or `taken` (approved) drops;
+    // a draft carries no balance contribution.
+    if (request.status === "submitted" || request.status === "approved") {
+      const key = {
+        employeeId: request.employeeId,
+        leaveTypeId: request.leaveTypeId,
+        period: leavePeriodStart(yearStart, request.startDate),
+      };
+      await this.repo.ensureLeaveBalance(tx, key, actor.userId);
+      await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+    }
+    if (request.workflowInstanceId !== null) {
+      await this.core.cancel(tx, request.workflowInstanceId, actor, meta, {
+        system: args.system === true,
+      });
+    }
+    let onLeaveApplied = false;
+    if (request.status === "approved") {
+      onLeaveApplied = await this.reevaluateOnLeaveEdge(tx, request, today);
+    }
+    const period =
+      request.amount === null
+        ? null
+        : leavePeriodStart(yearStart, request.startDate);
+    await this.outbox.append(tx, tenantId, {
+      type: "leave.cancelled",
+      payload: {
+        tenant_id: tenantId,
+        ...this.requestPayload(updated, period),
+        cancelledBy,
+        reason,
+        onLeaveApplied,
+      },
+    });
+    const entry: AuditEntryInput = {
+      action: "leave.request.cancelled",
+      actorType: args.system === true ? "system" : "user",
+      ...(args.system === true ? {} : { actorId: actor.userId }),
+      entityType: "leaveRequest",
+      entityId: request.id,
+      ...(meta ?? {}),
+      newValues: {
+        ...toLeaveRequestDto(updated, period),
+        cancelledBy,
+        reason,
+        previousStatus: request.status,
+        onLeaveApplied,
+      },
+    };
+    await this.audit.append(tx, tenantId, entry);
+    return updated;
+  }
+
+  /**
+   * §8.3's consumer — `employee.resigned`/`employee.terminated` ride
+   * this on the outbox dispatch tx: every open request takes the §8.1
+   * cancel spine (`reason 'separation'`, `actorType 'system'` audit).
+   * `deletedAt` archive deliberately does NOT cascade — no handler is
+   * registered for it (the recorded posture).
+   */
+  private async onSeparation(tx: BusinessTx, payload: unknown): Promise<void> {
+    const data = (payload ?? {}) as {
+      employeeId?: string;
+      actorId?: string;
+      historical?: boolean;
+    };
+    // `historical` events backfill a PAST employment's recorded
+    // separation — they name no current departure and must not touch
+    // the employee's live requests (writeHistoricalEmployment emits
+    // them with `historical: true`).
+    if (data.employeeId === undefined || data.historical === true) return;
+    const requests = await this.repo.listOpenLeaveRequests(tx, data.employeeId);
+    if (requests.length === 0) return;
+    // The write spine's one lock order — employee FIRST: the cancel
+    // legs below re-eval the onLeave edge on this row after their
+    // balance locks, so it must already be held (the submit/decide/
+    // cancel paths all take employee before balance too).
+    await this.employees.findEmployeeByIdForNoKeyUpdate(tx, data.employeeId);
+    // `core.cancel`'s signature still takes an AuthPrincipal — with
+    // `system: true` the workflow-side audit stamps actorType
+    // 'system' and reads no `.userId` (the principal is vestigial,
+    // kept for the call shape).
+    const actor = {
+      userId: data.actorId ?? "00000000-0000-0000-0000-000000000000",
+    } as AuthPrincipal;
+    for (const request of requests) {
+      // The list read is unlocked — a concurrent submit could have
+      // flipped a draft since the snapshot. Lock and re-read each row
+      // (request BEFORE instance — the write spine's one lock order)
+      // so cancelLeg's balance/instance cleanup runs on the true
+      // state; a request no longer open is skipped, not unwound.
+      const locked = await this.repo.findLeaveRequestById(tx, request.id, true);
+      if (
+        locked === undefined ||
+        (locked.status !== "draft" &&
+          locked.status !== "submitted" &&
+          locked.status !== "approved")
+      ) {
+        continue;
+      }
+      await this.cancelLeg(tx, {
+        request: locked,
+        actor,
+        meta: undefined,
+        reason: "separation",
+        cancelledBy: data.actorId ?? null,
+        system: true,
+      });
+    }
+  }
+
+  // ── POST /leave/requests (§8.1 create; draft OR direct submit) ──
+
+  async createRequest(
+    input: CreateRequestInput,
+    actor: AuthPrincipal,
+    meta: LeaveRequestMeta,
+    opts: { idempotencyKey?: string } = {},
+  ): Promise<LeaveResult<LeaveRequestDto>> {
+    const tenantId = this.tenantId();
+    let result: LeaveResult<LeaveRequestDto>;
+    // The self axis resolves inside the tx — the replay catch compares
+    // against the RESOLVED id (a body's absent employeeId is the
+    // linked self, never a foreign row).
+    let resolvedEmployeeId: string | undefined;
+    try {
+      result = await this.repo.withTx(async (tx) => {
+        const employeeId = await this.assertFileable(
+          tx,
+          actor,
+          input.employeeId,
+        );
+        resolvedEmployeeId = employeeId;
+        const type = await this.assertLiveTypeForLedger(tx, input.leaveTypeId);
+        if (input.unit !== undefined && input.unit !== type.unit) {
+          throw leaveUnitMismatch();
+        }
+        const issues: { path: string; message: string }[] = [];
+        if (type.unit === "hour") {
+          if (input.startHalf === true || input.endHalf === true) {
+            issues.push({
+              path: "startHalf",
+              message: "half flags are not valid on an hour-unit request",
+            });
+          }
+          if (input.endDate !== input.startDate) {
+            issues.push({
+              path: "endDate",
+              message:
+                "hour-unit requests are single-date — multi-day bookings split into one request per date",
+            });
+          }
+          if (input.hours === undefined) {
+            issues.push({
+              path: "hours",
+              message: "hours is required on an hour-unit request",
+            });
+          }
+        } else {
+          if (input.hours !== undefined) {
+            issues.push({
+              path: "hours",
+              message: "hours must be absent on a day-unit request",
+            });
+          }
+        }
+        if (issues.length > 0) throw validationFailed(issues);
+        if (
+          type.unit === "day" &&
+          !type.allowHalfDay &&
+          (input.startHalf === true || input.endHalf === true)
+        ) {
+          throw leaveHalfDayNotAllowed();
+        }
+        if (input.hours !== undefined) {
+          this.assertOnQuantum("hour", "hours", input.hours);
+        }
+        if (
+          input.attachmentFileObjectId !== undefined &&
+          input.attachmentFileObjectId !== null
+        ) {
+          const file = await this.documents.findFileObjectById(
+            tx,
+            input.attachmentFileObjectId,
+          );
+          // §11's provenance gate — existence alone isn't enough: the
+          // ref must name a file the CALLER uploaded (`uploadedBy`
+          // stamped by the leave upload route). Reaching for a file
+          // id learned from a document list would turn this into a
+          // download-capability mint (403-shaped deny — the row
+          // "isn't attachable" from the caller's view).
+          if (file === undefined || file.uploadedBy !== actor.userId) {
+            throw leaveInactiveReference("attachmentFileObjectId");
+          }
+        }
+        const reason = input.reason ?? null;
+        if (input.submit === true && (reason === null || reason === "")) {
+          throw validationFailed([
+            {
+              path: "reason",
+              message: "reason is required non-empty at submit",
+            },
+          ]);
+        }
+        const request = await this.repo.insertLeaveRequest(tx, {
+          employeeId,
+          leaveTypeId: input.leaveTypeId,
+          startDate: input.startDate,
+          endDate: input.endDate,
+          startHalf: type.unit === "day" ? (input.startHalf ?? false) : null,
+          endHalf: type.unit === "day" ? (input.endHalf ?? false) : null,
+          unit: type.unit,
+          hours:
+            type.unit === "hour" && input.hours !== undefined
+              ? String(input.hours)
+              : null,
+          reason,
+          attachmentFileObjectId: input.attachmentFileObjectId ?? null,
+          status: "draft",
+          idempotencyKey: opts.idempotencyKey ?? null,
+          createdBy: actor.userId,
+        });
+        const creationAudit = this.auditEntry(
+          "leave.request.created",
+          "leaveRequest",
+          request.id,
+          actor,
+          meta,
+          { newValues: toLeaveRequestDto(request, null) },
+        );
+        if (input.submit === true) {
+          // Direct submit — the creation audit DEFERS into the leg:
+          // appending it here would take the tenant audit lock before
+          // the balance lock while decide holds them the other way
+          // (the deadlock the one-order rule exists to kill).
+          const submitted = await this.submitLeg(tx, {
+            request,
+            type,
+            actor,
+            meta,
+            creationAuditEntry: creationAudit,
+          });
+          const period = leavePeriodStart(
+            await this.leaveYearStart(tx),
+            submitted.startDate,
+          );
+          return { item: toLeaveRequestDto(submitted, period) };
+        }
+        await this.audit.append(tx, tenantId, creationAudit);
+        return { item: toLeaveRequestDto(request, null) };
+      });
+    } catch (error) {
+      // F-LEAVE-3 — the partial unique claimed the key; the FIRST mint
+      // answers a same-shape replay, a foreign shape 409s.
+      if (opts.idempotencyKey !== undefined && isUniqueViolation(error)) {
+        const replayed = await this.repo.withTx((tx) =>
+          this.repo.findLeaveRequestByIdempotencyKey(tx, opts.idempotencyKey!),
+        );
+        if (
+          replayed === undefined ||
+          replayed.employeeId !== (resolvedEmployeeId ?? input.employeeId) ||
+          replayed.leaveTypeId !== input.leaveTypeId ||
+          replayed.startDate !== input.startDate ||
+          replayed.endDate !== input.endDate ||
+          (replayed.startHalf ?? false) !== (input.startHalf ?? false) ||
+          (replayed.endHalf ?? false) !== (input.endHalf ?? false) ||
+          (replayed.hours === null ? undefined : Number(replayed.hours)) !==
+            input.hours ||
+          replayed.reason !== (input.reason ?? null) ||
+          replayed.attachmentFileObjectId !==
+            (input.attachmentFileObjectId ?? null) ||
+          // The stored row proves the mint's shape ONLY when it is
+          // still a draft — a later-submitted row can't distinguish
+          // "created draft" from "created submitted", and returning
+          // the first mint's CURRENT state is the honest replay.
+          (replayed.status === "draft" && input.submit === true)
+        ) {
+          throw leaveIdempotencyConflict();
+        }
+        const period =
+          replayed.amount === null
+            ? null
+            : leavePeriodStart(
+                await this.repo.withTx((tx) => this.leaveYearStart(tx)),
+                replayed.startDate,
+              );
+        return { item: toLeaveRequestDto(replayed, period) };
+      }
+      throw error;
+    }
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    return result;
+  }
+
+  // ── POST /leave/requests/:id/submit (draft → submitted) ──────────
+
+  async submitRequest(
+    id: string,
+    actor: AuthPrincipal,
+    meta: LeaveRequestMeta,
+  ): Promise<LeaveResult<LeaveRequestDto>> {
+    const tenantId = this.tenantId();
+    const result = await this.repo.withTx(async (tx) => {
+      // Canonical write-spine lock order — employee → type → request
+      // (createRequest takes the same sequence: assertFileable's
+      // employee lock before the type lock before the insert). The
+      // peek reads the immutable refs unlocked; the re-locked row is
+      // the one every gate and write sees.
+      const peek = await this.repo.findLeaveRequestById(tx, id);
+      if (peek === undefined) throw leaveRequestNotFound();
+      await this.employees.findEmployeeByIdForNoKeyUpdate(tx, peek.employeeId);
+      // Type LOCK in canonical position (employee → type → request) —
+      // but the LIVE check defers past the request's own state gate:
+      // a repeated submit on a deactivated type answers the
+      // `409 STATE_INVALID` the transition contract promises (the row
+      // can never submit again — the reference error would pretend a
+      // reactivation fixes it).
+      const type = await this.repo.findLeaveTypeByIdForNoKeyUpdate(
+        tx,
+        peek.leaveTypeId,
+      );
+      if (type === undefined) throw leaveNotFound("LeaveType");
+      const request = await this.repo.findLeaveRequestById(tx, id, true);
+      if (request === undefined) throw leaveRequestNotFound();
+      await this.assertRequestOwned(tx, actor, request);
+      if (request.status !== "draft") {
+        throw leaveRequestStateInvalid("submit", request.status);
+      }
+      if (!type.active || type.deletedAt !== null || type.purgedAt !== null) {
+        throw leaveInactiveReference("leaveTypeId");
+      }
+      const reason = request.reason;
+      if (reason === null || reason.trim() === "") {
+        throw validationFailed([
+          { path: "reason", message: "reason is required non-empty at submit" },
+        ]);
+      }
+      const updated = await this.submitLeg(tx, { request, type, actor, meta });
+      const period = leavePeriodStart(
+        await this.leaveYearStart(tx),
+        updated.startDate,
+      );
+      return { item: toLeaveRequestDto(updated, period) };
+    });
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    return result;
+  }
+
+  // ── POST /leave/requests/:id/cancel (§8.1's two cancel rows) ─────
+
+  async cancelRequest(
+    id: string,
+    input: CancelRequestInput,
+    actor: AuthPrincipal,
+    meta: LeaveRequestMeta,
+  ): Promise<LeaveResult<LeaveRequestDto>> {
+    const tenantId = this.tenantId();
+    const result = await this.repo.withTx(async (tx) => {
+      // Same canonical order — employee before request: cancelLeg's
+      // onLeave re-eval WRITES the employee row after the balance
+      // lock, so the row must already be held (decide + submit take
+      // it ahead of the balance too).
+      const peek = await this.repo.findLeaveRequestById(tx, id);
+      if (peek === undefined) throw leaveRequestNotFound();
+      await this.employees.findEmployeeByIdForNoKeyUpdate(tx, peek.employeeId);
+      const request = await this.repo.findLeaveRequestById(tx, id, true);
+      if (request === undefined) throw leaveRequestNotFound();
+      const { self } = await this.assertRequestOwned(tx, actor, request);
+      if (
+        request.status !== "draft" &&
+        request.status !== "submitted" &&
+        request.status !== "approved"
+      ) {
+        throw leaveRequestStateInvalid("cancel", request.status);
+      }
+      if (self && request.status === "approved") {
+        const today = await this.businessTodayFor(tx, request.employeeId);
+        if (request.endDate < today) {
+          throw leaveRequestStateInvalid(
+            "cancel",
+            `${request.status} past endDate`,
+          );
+        }
+      }
+      const reason = input.reason?.trim() || null;
+      if (!self && reason === null) {
+        throw validationFailed([
+          {
+            path: "reason",
+            message: "an admin cancel requires a reason (§8.1)",
+          },
+        ]);
+      }
+      const updated = await this.cancelLeg(tx, {
+        request,
+        actor,
+        meta,
+        reason,
+        cancelledBy: actor.userId,
+      });
+      const period =
+        updated.amount === null
+          ? null
+          : leavePeriodStart(await this.leaveYearStart(tx), updated.startDate);
+      return { item: toLeaveRequestDto(updated, period) };
+    });
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    return result;
+  }
+
+  // ── POST /leave/requests/:id/decision (§7.3 + §8.1's decide rows) ─
+
+  async decideRequest(
+    id: string,
+    input: DecisionInput,
+    actor: AuthPrincipal,
+    meta: LeaveRequestMeta,
+    opts: { idempotencyKey?: string } = {},
+  ): Promise<LeaveResult<LeaveRequestDto>> {
+    const tenantId = this.tenantId();
+    const result = await this.repo.withTx(async (tx) => {
+      // Canonical write-spine lock order — employee → request →
+      // balance → workflow → audit. The approve leg WRITES the
+      // employee row (§8.4's onLeave edge) AFTER the balance lock, so
+      // the row is taken up front like the submit/cancel legs — an
+      // employee-first submit meeting a balance-first decide deadlocks.
+      const peek = await this.repo.findLeaveRequestById(tx, id);
+      if (peek === undefined) throw leaveRequestNotFound();
+      await this.employees.findEmployeeByIdForNoKeyUpdate(tx, peek.employeeId);
+      const request = await this.repo.findLeaveRequestById(tx, id, true);
+      if (request === undefined) throw leaveRequestNotFound();
+      // A keyed retry on an already-decided request: route it to the
+      // bound task's replay BEFORE the state gate — a decided request
+      // carries no pending task, so the gate would 409 a legitimate
+      // replay. A key bound to ANOTHER request's task stays a foreign
+      // reuse. The key alone is NOT the credential though — a client-
+      // chosen value is guessable, so the replay answers only to the
+      // ORIGINAL decider (task.decidedBy) or a §9.2-authorized reader;
+      // anyone else gets the same 404 an absent row returns.
+      if (request.status !== "submitted" && opts.idempotencyKey !== undefined) {
+        const keyed = await this.workflowRepo.findWorkflowTaskByDecisionKey(
+          tx,
+          opts.idempotencyKey,
+        );
+        if (
+          keyed !== undefined &&
+          keyed.workflowInstanceId === request.workflowInstanceId
+        ) {
+          const scope = await this.scope.resolve(tx, actor);
+          if (
+            keyed.decidedBy !== actor.userId &&
+            !(await this.requestReadable(tx, scope, request.employeeId))
+          ) {
+            throw leaveRequestNotFound();
+          }
+          const replayed = await this.core.decide(tx, keyed.id, {
+            decision: input.decision,
+            comment: input.comment ?? null,
+            idempotencyKey: opts.idempotencyKey,
+            actor,
+            meta,
+          });
+          if (replayed.replayed) {
+            const fresh = await this.repo.findLeaveRequestById(tx, id);
+            if (fresh === undefined) throw leaveRequestNotFound();
+            const period =
+              fresh.amount === null
+                ? null
+                : leavePeriodStart(
+                    await this.leaveYearStart(tx),
+                    fresh.startDate,
+                  );
+            return { item: toLeaveRequestDto(fresh, period) };
+          }
+        }
+      }
+      // §9.2's decide posture — the status read answers only to eyes
+      // authorized for THIS row: the read axes OR the approver (the
+      // §7.3 paths on the pending task). Anyone else gets the same
+      // 404 an absent row returns — the state error must never leak
+      // the request's existence or current status.
+      const scope = await this.scope.resolve(tx, actor);
+      if (
+        !(await this.requestReadable(tx, scope, request.employeeId)) &&
+        !(await this.requestDecideable(tx, scope, request))
+      ) {
+        throw leaveRequestNotFound();
+      }
+      if (request.status !== "submitted") {
+        throw leaveRequestStateInvalid("decide", request.status);
+      }
+      if (request.workflowInstanceId === null) {
+        // A submitted request without an instance is drift the mint's
+        // same-tx rule was written to forbid — never silently repair.
+        throw new Error(
+          `leave_requests row ${request.id} is 'submitted' without a workflow instance`,
+        );
+      }
+      const taskList = await this.workflowRepo.listWorkflowTasksByInstance(
+        tx,
+        request.workflowInstanceId,
+      );
+      const task = taskList.find((t) => t.status === "pending");
+      if (task === undefined) {
+        throw leaveRequestStateInvalid("decide", request.status);
+      }
+      const yearStart = await this.leaveYearStart(tx);
+      const period = leavePeriodStart(yearStart, request.startDate);
+      const key = {
+        employeeId: request.employeeId,
+        leaveTypeId: request.leaveTypeId,
+        period,
+      };
+      // ONE lock order across the whole write spine — request →
+      // balance → instance → audit. The balance row queues BEFORE
+      // core.decide's instance/audit locks (cancelLeg takes them in
+      // the same order; an inverted pair on a shared balance is a
+      // deadlock the tx pays for).
+      const balance = await this.repo.ensureLeaveBalance(tx, key, actor.userId);
+      const outcome = await this.core.decide(tx, task.id, {
+        decision: input.decision,
+        comment: input.comment ?? null,
+        idempotencyKey: opts.idempotencyKey,
+        actor,
+        meta,
+      });
+      if (outcome.replayed) {
+        const fresh = await this.repo.findLeaveRequestById(tx, id);
+        if (fresh === undefined) throw leaveRequestNotFound();
+        const replayPeriod =
+          fresh.amount === null
+            ? null
+            : leavePeriodStart(await this.leaveYearStart(tx), fresh.startDate);
+        return { item: toLeaveRequestDto(fresh, replayPeriod) };
+      }
+      const today = await this.businessTodayFor(tx, request.employeeId);
+      const decidedAt = new Date();
+      if (input.decision === "approved") {
+        // §8.1 — the balance re-check lives INSIDE the decide tx: the
+        // request's pending is already in `available`'s −pending term
+        // and the pending→taken move is available-neutral, so the
+        // post-approval assertion is `available ≥ 0` — written as the
+        // same assertSpendable with the reservation added back.
+        const type = await this.repo.findLeaveTypeById(tx, request.leaveTypeId);
+        if (type === undefined) {
+          throw new Error(
+            `leave_requests row ${request.id} references missing type ${request.leaveTypeId}`,
+          );
+        }
+        const amountQuanta = amountToQuanta(type.unit, request.amount ?? "0");
+        const available = await this.deriveAvailableQuanta(
+          tx,
+          balance,
+          type.unit,
+          today,
+        );
+        this.assertSpendable(
+          type.unit,
+          type,
+          available + amountQuanta,
+          amountQuanta,
+        );
+        const updated = await this.repo.updateLeaveRequest(tx, id, {
+          status: "approved",
+          decidedBy: actor.userId,
+          decidedAt,
+        });
+        if (updated === undefined) throw leaveRequestNotFound();
+        await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+        const onLeaveApplied = await this.applyOnLeaveEdge(tx, updated, today);
+        await this.outbox.append(tx, tenantId, {
+          type: "leave.approved",
+          payload: {
+            tenant_id: tenantId,
+            ...this.requestPayload(updated, period),
+            taskId: outcome.task.id,
+            assigneeEmployeeId: outcome.task.assigneeEmployeeId,
+            actorId: actor.userId,
+            decidedBy: actor.userId,
+            onLeaveApplied,
+          },
+        });
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "leave.request.approved",
+            "leaveRequest",
+            id,
+            actor,
+            meta,
+            {
+              newValues: {
+                ...toLeaveRequestDto(updated, period),
+                onLeaveApplied,
+              },
+            },
+          ),
+        );
+        return { item: toLeaveRequestDto(updated, period) };
+      }
+      const updated = await this.repo.updateLeaveRequest(tx, id, {
+        status: "rejected",
+        decidedBy: actor.userId,
+        decidedAt,
+      });
+      if (updated === undefined) throw leaveRequestNotFound();
+      await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+      await this.outbox.append(tx, tenantId, {
+        type: "leave.rejected",
+        payload: {
+          tenant_id: tenantId,
+          ...this.requestPayload(updated, period),
+          taskId: outcome.task.id,
+          assigneeEmployeeId: outcome.task.assigneeEmployeeId,
+          actorId: actor.userId,
+          decidedBy: actor.userId,
+        },
+      });
+      await this.audit.append(
+        tx,
+        tenantId,
+        this.auditEntry(
+          "leave.request.rejected",
+          "leaveRequest",
+          id,
+          actor,
+          meta,
+          { newValues: toLeaveRequestDto(updated, period) },
+        ),
+      );
+      return { item: toLeaveRequestDto(updated, period) };
+    });
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    return result;
+  }
+
+  // ── GETs (§10.1 — the §9.2 read axes) ────────────────────────────
+
+  async listRequests(
+    q: ListRequestsQuery,
+    actor: AuthPrincipal,
+  ): Promise<Page<LeaveRequestDto>> {
+    return this.repo.withTx(async (tx) => {
+      await this.assertRequestReadable(tx, actor, q.employeeId);
+      const yearStart = await this.leaveYearStart(tx);
+      let startDateFrom: string | undefined;
+      let startDateBefore: string | undefined;
+      if (q.period !== undefined) {
+        this.assertPeriodAligned(yearStart, q.period);
+        startDateFrom = q.period;
+        startDateBefore = leavePeriodEnd(yearStart, q.period);
+      }
+      const limit = q.limit ?? 100;
+      const rows = await this.repo.listLeaveRequestsPage(tx, {
+        employeeId: q.employeeId,
+        status: q.status,
+        startDateFrom,
+        startDateBefore,
+        after: this.decodeLedgerCursor(q.cursor),
+        limit: limit + 1,
+      });
+      const items = rows.slice(0, limit);
+      return {
+        items: items.map((r) =>
+          toLeaveRequestDto(
+            r,
+            r.amount === null ? null : leavePeriodStart(yearStart, r.startDate),
+          ),
+        ),
+        nextCursor:
+          rows.length > limit && items.length > 0
+            ? ledgerCursor(items[items.length - 1]!)
+            : null,
+      };
+    });
+  }
+
+  async getRequest(
+    id: string,
+    actor: AuthPrincipal,
+  ): Promise<LeaveResult<LeaveRequestDto>> {
+    return this.repo.withTx(async (tx) => {
+      const request = await this.repo.findLeaveRequestById(tx, id);
+      if (request === undefined) throw leaveRequestNotFound();
+      // The read axes OR the approver — a pending task's §7.3 decide
+      // set reads the subject detail it decides on (same axis §11
+      // grants for the attachment).
+      const scope = await this.scope.resolve(tx, actor);
+      if (
+        !(await this.requestReadable(tx, scope, request.employeeId)) &&
+        !(await this.requestDecideable(tx, scope, request))
+      ) {
+        throw leaveRequestNotFound();
+      }
+      const period =
+        request.amount === null
+          ? null
+          : leavePeriodStart(await this.leaveYearStart(tx), request.startDate);
+      const dto = toLeaveRequestDto(request, period);
+      // §10.2's detail shape — the bound task + attachment descriptor
+      // ride the request row (the descriptor renders the file's
+      // pipeline state verbatim so "unavailable — quarantined" is the
+      // client's display choice, never a hidden denial).
+      if (request.workflowInstanceId !== null) {
+        const task = (
+          await this.workflowRepo.listWorkflowTasksByInstance(
+            tx,
+            request.workflowInstanceId,
+          )
+        )[0];
+        if (task !== undefined) {
+          dto.task = {
+            id: task.id,
+            status: task.status,
+            assigneeEmployeeId: task.assigneeEmployeeId,
+          };
+        }
+      }
+      if (request.attachmentFileObjectId !== null) {
+        const file = await this.documents.findFileObjectById(
+          tx,
+          request.attachmentFileObjectId,
+        );
+        if (file !== undefined) {
+          dto.attachment = {
+            fileObjectId: file.id,
+            status: file.status,
+            originalName: file.originalName,
+          };
+        }
+      }
+      return { item: dto };
+    });
+  }
+
+  // ── §11 — attachments ────────────────────────────────────────────
+
+  /**
+   * `POST /leave/requests/attachments` — the upload-engine mount: a
+   * bare `scanning` FileObject (§11's "NOT an EmployeeDocument" — the
+   * request carries the ref, the document list stays clean). The
+   * staging seam runs detect → insert → the AV drive; the §5.1 doc
+   * allowlist doesn't apply (no documentType exists to gate against —
+   * the AV verdict + `attachment`-disposition serve are the safety
+   * gates; recorded in leave.md §11).
+   */
+  async uploadAttachment(
+    file: StoredUpload,
+    actor: AuthPrincipal,
+    meta: LeaveRequestMeta,
+  ): Promise<LeaveResult<FileObjectDto>> {
+    const row = await this.documentService.stageImportFile(
+      file,
+      actor,
+      meta,
+      (tx, detected) =>
+        this.documents.insertFileObject(tx, {
+          storageKey: file.storageKey,
+          bucket: file.bucket,
+          originalName: file.originalname,
+          mimeDeclared: file.mimetype === "" ? null : file.mimetype,
+          mimeDetected: detected,
+          sizeBytes: file.size,
+          status: "scanning",
+          uploadedBy: actor.userId,
+        }),
+      // §11's "same MIME/size gates" — a request attachment is an
+      // upload, not an import: §5.1's allowlist + mismatch gates apply.
+      { enforceUploadGate: true },
+    );
+    return { item: toFileObjectDto(row) };
+  }
+
+  /**
+   * `POST /leave/requests/:id/attachment/download` — the §11 serve:
+   * issue-time `clean` enforced (quarantined → 403, scanning → the
+   * fail-queued lazy rescan), the `leave.request.attachment-issued`
+   * audit under the file-row lock. The descriptor's URL is the shared
+   * `/files/:id/content` route — the fetch half's back-resolution
+   * accepts the request ref (DocumentService extension).
+   */
+  async issueRequestAttachment(
+    id: string,
+    actor: AuthPrincipal,
+    meta: LeaveRequestMeta,
+  ): Promise<LeaveResult<{ url: string; expiresIn: number }>> {
+    const tenantId = this.tenantId();
+    const request = await this.repo.withTx(async (tx) => {
+      const row = await this.repo.findLeaveRequestById(tx, id);
+      if (row === undefined) throw leaveRequestNotFound();
+      // §11's serve axes — the ledger read axes OR "the approver":
+      // §7.3's decide paths read-only on the bound pending task (a
+      // covering delegate or `leave:approve` decider needs the
+      // attachment to decide — §11 names the axis).
+      const scope = await this.scope.resolve(tx, actor);
+      if (
+        !(await this.requestReadable(tx, scope, row.employeeId)) &&
+        !(await this.requestDecideable(tx, scope, row))
+      ) {
+        throw leaveRequestNotFound();
+      }
+      return row;
+    });
+    if (request.attachmentFileObjectId === null) {
+      throw documentNotFound("LeaveRequest.attachment");
+    }
+    let file = await this.repo.withTx((tx) =>
+      this.documents.findFileObjectById(tx, request.attachmentFileObjectId!),
+    );
+    if (file === undefined) throw documentNotFound("FileObject");
+    if (file.status === "quarantined") throw documentQuarantined();
+    if (file.status !== "clean") {
+      file = await this.documentService.driveFileScan(file, actor, meta);
+      if (file.status === "quarantined") throw documentQuarantined();
+      if (file.status !== "clean") throw documentScanning();
+    }
+    return this.repo.withTx(async (tx) => {
+      const fresh = await this.documents.findFileObjectById(
+        tx,
+        request.attachmentFileObjectId!,
+        true,
+      );
+      if (fresh === undefined) throw documentNotFound("FileObject");
+      if (fresh.status === "quarantined") throw documentQuarantined();
+      if (fresh.status !== "clean") throw documentScanning();
+      const token = await this.tokens.signFileToken(
+        { sub: fresh.id, tid: tenantId },
+        this.downloadTtlSeconds,
+      );
+      await this.audit.append(
+        tx,
+        tenantId,
+        this.auditEntry(
+          "leave.request.attachment-issued",
+          "leaveRequest",
+          request.id,
+          actor,
+          meta,
+          {
+            newValues: {
+              fileObjectId: fresh.id,
+              sizeBytes: fresh.sizeBytes,
+              expiresIn: this.downloadTtlSeconds,
+            },
+          },
+        ),
+      );
+      return {
+        item: {
+          url: `/files/${fresh.id}/content?token=${token}`,
+          expiresIn: this.downloadTtlSeconds,
+        },
+      };
+    });
+  }
+}
+
+/** The `(created_at, id)` keyset cursor — the query's `cursorEpoch`
+ *  carries `extract(epoch)`'s µs precision verbatim (a JS Date would
+ *  truncate to ms and re-include the boundary row). */
+function ledgerCursor(row: { cursorEpoch: string; id: string }): string {
+  return `${row.cursorEpoch}~${row.id}`;
+}
+
+export interface LeaveRequestDto {
+  id: string;
+  employeeId: string;
+  leaveTypeId: string;
+  startDate: string;
+  endDate: string;
+  startHalf: boolean | null;
+  endHalf: boolean | null;
+  unit: string;
+  hours: number | null;
+  /** F-LEAVE-2 — frozen at submit; NULL while draft. */
+  amount: number | null;
+  reason: string | null;
+  status: string;
+  /** §5.4's derived period (the leave-year containing startDate) —
+   *  NULL while draft (the amount isn't charged yet). */
+  period: string | null;
+  attachmentFileObjectId: string | null;
+  workflowInstanceId: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** §10.2's detail adds — the bound task + the file's descriptor. */
+  task?:
+    | {
+        id: string;
+        status: string;
+        assigneeEmployeeId: string | null;
+      }
+    | undefined;
+  attachment?:
+    | {
+        fileObjectId: string;
+        status: string;
+        originalName: string;
+      }
+    | undefined;
+}
+
+export interface FileObjectDto {
+  id: string;
+  originalName: string;
+  mimeDetected: string | null;
+  sizeBytes: number;
+  status: string;
+  createdAt: string;
+}
+
+function toFileObjectDto(row: FileObjectRow): FileObjectDto {
+  return {
+    id: row.id,
+    originalName: row.originalName,
+    mimeDetected: row.mimeDetected,
+    sizeBytes: row.sizeBytes,
+    status: row.status,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function toLeaveRequestDto(
+  row: LeaveRequestRow,
+  period: string | null,
+): LeaveRequestDto {
+  return {
+    id: row.id,
+    employeeId: row.employeeId,
+    leaveTypeId: row.leaveTypeId,
+    startDate: row.startDate,
+    endDate: row.endDate,
+    startHalf: row.startHalf,
+    endHalf: row.endHalf,
+    unit: row.unit,
+    hours: row.hours === null ? null : Number(row.hours),
+    amount: row.amount === null ? null : Number(row.amount),
+    reason: row.reason,
+    status: row.status,
+    period,
+    attachmentFileObjectId: row.attachmentFileObjectId,
+    workflowInstanceId: row.workflowInstanceId,
+    decidedBy: row.decidedBy,
+    decidedAt: row.decidedAt?.toISOString() ?? null,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
 }
 
 // ── Row → DTO mapping ───────────────────────────────────────────────

@@ -40,6 +40,7 @@ import {
 import { STORAGE_PROVIDER } from "../../shared/documents/storage-provider.js";
 import type { StoredUpload } from "../../shared/documents/upload-storage.engine.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
+import { LeaveRepository } from "../../shared/leave/leave.repository.js";
 import {
   visibilityArchive,
   visibilityHardDelete,
@@ -212,6 +213,10 @@ export class DocumentService {
     @Inject(DocumentRepository) private readonly repo: DocumentRepository,
     @Inject(EmployeeRepository)
     private readonly employeeRepo: EmployeeRepository,
+    /** P3-T5 §11 — the `/files/:id/content` token's second back-
+     *  resolution: a live leave_request still referencing the file. */
+    @Inject(LeaveRepository)
+    private readonly leaveRepo: LeaveRepository,
     @Inject(ScopeResolver) private readonly scope: ScopeResolver,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
@@ -530,6 +535,21 @@ export class DocumentService {
   }
 
   /**
+   * P3-T5 §11 — the lazy rescan as a public seam: the leave
+   * attachment issuance drives the same fail-queued pipeline
+   * (`scanning` FileObjects re-drive at serve attempt; clean/
+   * quarantined pass through). Thin wrapper over {@link driveScan} —
+   * same audit rows (`document.file.*`), same posture.
+   */
+  async driveFileScan(
+    file: FileObjectRow,
+    actor: AuthPrincipal,
+    meta: DocumentRequestMeta,
+  ): Promise<FileObjectRow> {
+    return this.driveScan(file, actor, meta);
+  }
+
+  /**
    * The scan half — streams the stored object to the AV port, then
    * writes the verdict + audit row in one tx. `AvUnavailableError` is
    * the recorded fail-queued posture: the row STAYS `scanning`, the
@@ -616,14 +636,45 @@ export class DocumentService {
     actor: AuthPrincipal,
     meta: DocumentRequestMeta,
     insert: (tx: BusinessTx, detected: string) => Promise<FileObjectRow>,
+    opts: { enforceUploadGate?: boolean } = {},
   ): Promise<FileObjectRow> {
     const ref: StorageRef = { bucket: file.bucket, key: file.storageKey };
+    const drop = () => this.storage.delete(ref).catch(() => {});
+    // `enforceUploadGate` mounts §5.1's upload gates (size +
+    // allowlist + declared/detected mismatch) on the shared stage —
+    // the CSV-import bypass keeps its "parser is the format gate"
+    // posture, but a user-facing attachment is an upload and takes
+    // the upload gates.
+    if (opts.enforceUploadGate === true && file.size > this.maxBytes) {
+      await drop();
+      throw documentTooLarge(this.maxBytes);
+    }
     let detected: string;
     try {
       detected = await detectMime(this.storage, ref);
     } catch (error) {
-      await this.storage.delete(ref).catch(() => {});
+      await drop();
       throw error;
+    }
+    if (opts.enforceUploadGate === true) {
+      const gate = evaluateUploadGate(
+        file.mimetype === "" ? null : file.mimetype,
+        detected,
+        this.allowedMime,
+      );
+      if (!gate.ok) {
+        await drop();
+        if (gate.reason === "mismatch") {
+          throw documentMimeMismatch({
+            declared: gate.declared,
+            detected: gate.detected,
+          });
+        }
+        throw documentTypeNotAllowed({
+          declared: gate.declared,
+          detected: gate.detected,
+        });
+      }
     }
     let row: FileObjectRow;
     try {
@@ -1028,7 +1079,15 @@ export class DocumentService {
         doc.deletedAt !== null ||
         doc.purgedAt !== null
       ) {
-        throw fileTokenInvalid();
+        // P3-T5 §11 — the request-attachment holder: a live
+        // leave_request still referencing this FileObject is the
+        // token's second legal back-resolution (the doc list stays a
+        // separate store point).
+        const request = await this.leaveRepo.findLeaveRequestByAttachment(
+          tx,
+          fileObjectId,
+        );
+        if (request === undefined) throw fileTokenInvalid();
       }
       const stream = await this.storage.get({
         bucket: file.bucket,
