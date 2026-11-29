@@ -2573,3 +2573,68 @@ export const notificationTemplates = business.table(
     ),
   ],
 );
+
+// ── Consistency findings (leave.md §6.4 + employee-core §11 — P3-T6) ─
+
+/** §6.4/§11 ConsistencyFinding — the `consistency.check` consumer's
+ *  queryable findings surface (P3-T6's recorded S3 shape). Each failed
+ *  assertion lands here keyed by `fingerprint` — a deterministic
+ *  kind+subjects digest — so re-runs REFRESH the same row (detail +
+ *  `lastSeenAt` update, `resolvedAt` clears) instead of duplicating;
+ *  the end-of-scan sweep resolves every open finding the fresh run no
+ *  longer reproduces ("fixed" is derived, never asserted — the
+ *  sweeps-fix/checker-reports split: this table is the checker's
+ *  journal). `severity` partitions §11's warning-grade
+ *  (`hoursPerWeek ≈ Σ weeklyPattern`) from drift-grade — warnings
+ *  surface here without throwing the job. No `deleted_at`: an open
+ *  `resolved_at IS NULL` IS the live set; resolved rows stay for the
+ *  audit trail. `fingerprint` carries the dedupe contract — writers
+ *  MUST keep it deterministic across runs. */
+export const consistencyFindings = business.table(
+  "consistency_findings",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    kind: text("kind").notNull(),
+    severity: text("severity").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    detail: jsonb("detail").notNull(),
+    /** The employee the finding is about — a VALUE ref like the
+     *  workflow `subjectId` precedent (no FK): the erasure manifest's
+     *  `column`-kind subject rule deletes the row through it. NULL
+     *  on org-level findings. */
+    subjectEmployeeId: uuid("subject_employee_id"),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("consistency_findings_tenant_fingerprint_key").on(
+      t.tenantId,
+      t.fingerprint,
+    ),
+    index("consistency_findings_tenant_status_idx").on(
+      t.tenantId,
+      t.resolvedAt,
+    ),
+    index("consistency_findings_tenant_subject_idx").on(
+      t.tenantId,
+      t.subjectEmployeeId,
+    ),
+    check(
+      "consistency_findings_severity_check",
+      sql`${t.severity} IN ('drift', 'warning')`,
+    ),
+  ],
+);

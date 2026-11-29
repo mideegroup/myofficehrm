@@ -16,6 +16,7 @@ import {
 import { PostureAuditService } from "../../shared/jobs/posture-audit.service.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { ConsistencyService } from "../consistency/consistency.service.js";
 import { EmployeeService } from "../employee/employee.service.js";
 import {
   ImportService,
@@ -46,10 +47,15 @@ import {
  *                            done-marker (status stays 'quarantined'
  *                            for audit; the candidate query excludes
  *                            NULL).
- *   consistency.check        §11 — the drift/posture audit via
- *                            PostureAuditService; findings throw so
- *                            they land `last_error` + the retry/
- *                            failed channel — never silent.
+ *   consistency.check        §11 + P3-T6 — TWO assertion lanes on the
+ *                            one consumer: the schema posture audit
+ *                            (PostureAuditService) and the domain
+ *                            drift scans (leave.md §6.4 + employee-core
+ *                            §11, ConsistencyService). Findings land on
+ *                            `consistency_findings` (the S3 queryable
+ *                            surface) AND throw → `last_error` + the
+ *                            retry/failed channel — never silent,
+ *                            never repairing.
  *   outbox.drain             The crash-recovery net the card names:
  *                            rows committed between the commit-time
  *                            drain and a crash ride this periodic
@@ -72,6 +78,8 @@ export class JobConsumersService implements OnModuleInit {
     @Inject(ImportService) private readonly imports: ImportService,
     @Inject(PostureAuditService)
     private readonly posture: PostureAuditService,
+    @Inject(ConsistencyService)
+    private readonly consistency: ConsistencyService,
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(TenantContext) private readonly context: TenantContext,
@@ -260,22 +268,48 @@ export class JobConsumersService implements OnModuleInit {
     }
   }
 
-  /** §11 — the drift/posture audit as a scheduled consumer. Findings
-   *  throw → `last_error` + retry/failed (the recorded finding
-   *  channel); a clean report completes silently. */
+  /** §11 + P3-T6 — the drift/posture audit plus the domain assertions
+   *  (leave.md §6.4 + employee-core §11) on the ONE consumer. Both
+   *  lanes throw → `last_error` + retry/failed; the domain lane also
+   *  journals `consistency_findings` (the S3 surface — queryable via
+   *  `GET /consistency/findings`) inside its own tx BEFORE the throw,
+   *  so a failing check still lands its findings on the surface.
+   *  Warning-grade rows surface without throwing (§11's own grade).
+   *  Nothing here repairs — sweeps fix, the checker reports. */
   private async consistencyCheck(ctx: JobRunContext): Promise<void> {
+    const errors: string[] = [];
     const report = await this.posture.audit();
     if (!report.ok) {
-      throw new Error(
-        `consistency.check: ${report.drifts.length} drift finding(s) — ` +
+      errors.push(
+        `posture: ${report.drifts.length} drift finding(s) — ` +
           report.drifts
             .map((d) => `${d.kind}:${d.object} (${d.detail})`)
+            .join("; "),
+      );
+    }
+    const scan = await this.consistency.runScan();
+    if (scan.warnings.length > 0) {
+      this.log.warn(
+        `consistency.check: ${scan.warnings.length} warning finding(s) — ` +
+          scan.warnings
+            .map((f) => `${f.kind} ${JSON.stringify(f.detail)}`)
             .join("; ")
             .slice(0, 3000),
       );
     }
+    if (scan.drift.length > 0) {
+      errors.push(
+        `domain: ${scan.drift.length} drift finding(s) — ` +
+          scan.drift
+            .map((f) => `${f.kind} ${JSON.stringify(f.detail)}`)
+            .join("; "),
+      );
+    }
+    if (errors.length > 0) {
+      throw new Error(`consistency.check: ${errors.join("; ").slice(0, 3000)}`);
+    }
     this.log.log(
-      `consistency.check: schema-policy posture clean at ${report.checkedAt}`,
+      `consistency.check: posture + domain assertions clean at ${report.checkedAt}`,
     );
     void ctx;
   }

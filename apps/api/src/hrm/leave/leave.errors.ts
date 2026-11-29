@@ -18,6 +18,7 @@ export const LEAVE_ERROR_CODES = {
   NOT_FOUND: "NOT_FOUND",
   LEAVE_TYPE_CODE_IN_USE: "LEAVE_TYPE_CODE_IN_USE",
   LEAVE_POLICY_OVERLAP: "LEAVE_POLICY_OVERLAP",
+  LEAVE_POLICY_BACKDATED: "LEAVE_POLICY_BACKDATED",
   LEAVE_REFERENCED: "LEAVE_REFERENCED",
   LEAVE_INACTIVE_REFERENCE: "LEAVE_INACTIVE_REFERENCE",
   LEAVE_INVALID_TRANSITION: "LEAVE_INVALID_TRANSITION",
@@ -72,6 +73,21 @@ export function leavePolicyOverlap(): HttpException {
       code: LEAVE_ERROR_CODES.LEAVE_POLICY_OVERLAP,
       message:
         "LeavePolicy window overlaps an existing window for this leave type",
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §3.1/§4.2 — a supersede whose `effectiveFrom` predates today
+ *  rewrites elapsed window coverage the accrual sweep already posted
+ *  under; posted entitlements are history, so the rewrite rejects.
+ *  Backfilling into a coverage gap is unaffected. */
+export function leavePolicyBackdated(): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_POLICY_BACKDATED,
+      message:
+        "a successor window cannot take effect before today — backdating over elapsed policy time would recompute settled accrual (leave.md §4.2)",
     },
     HttpStatus.UNPROCESSABLE_ENTITY,
   );

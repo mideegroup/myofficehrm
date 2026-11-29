@@ -65,6 +65,10 @@
     "business.notifications": {
       "privileges": ["SELECT", "INSERT", "UPDATE"],
       "reason": "read-state transitions only (P3-T1, leave.md §12.2/§14): INSERT derives the notification, UPDATE marks read_at/delivery_status; DELETE never — notification history is the recipient's record"
+    },
+    "business.consistency_findings": {
+      "privileges": ["SELECT", "INSERT", "UPDATE"],
+      "reason": "the checker's journal (P3-T6, leave.md §6.4/§14): INSERT lands the finding, UPDATE refreshes/resolves it (resolved_at is the lifecycle); DELETE never — resolved rows are the audit trail"
     }
   }
 }

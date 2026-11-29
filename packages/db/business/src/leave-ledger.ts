@@ -185,6 +185,14 @@ export function addLeaveMonths(date: string, months: number): string {
 export const LEAVE_ADJUSTMENT_REASON_CARRYOVER_EXPIRY =
   "carryover-expiry" as const;
 
+/** §4.4's rollover debit — the carry posts to the SUCCESSOR period as
+ *  an entitlement AND leaves the closing period as a negative
+ *  adjustment, so the moved amount can't be spent twice (a backdated
+ *  request charged to the closing period derives its balance there —
+ *  the carry debit is what zeroes its spendable). User posts never
+ *  write it. */
+export const LEAVE_ADJUSTMENT_REASON_CARRYOVER = "carryover" as const;
+
 /** §4.6 VERBATIM — the unposted expiry term excluded from spendable:
  *  `expiryUnposted = max(0, residueNow − |posted 'carryover-expiry'|)`
  *  where `residueNow = max(0, Σ carriedOver − min(taken, Σ carriedOver))`
@@ -809,6 +817,32 @@ export async function sumCarryoverExpiryAdjustments(
   return rows[0]?.total ?? "0";
 }
 
+/** `Σ adjustments.amount` for one key where reason is 'carryover' —
+ *  the rollover debit half of the carry (the sweep's rows are
+ *  negative; callers take |·| to restore the closing period's
+ *  pre-carry residue when re-deriving the carry target). */
+export async function sumCarryoverDebits(
+  tx: BusinessTx,
+  key: LeaveBalanceKey,
+): Promise<string> {
+  const rows = await tx
+    .select({
+      total: sql<string>`coalesce(sum(${leaveAdjustments.amount}), 0)`,
+    })
+    .from(leaveAdjustments)
+    .where(
+      and(
+        eq(leaveAdjustments.employeeId, key.employeeId),
+        eq(leaveAdjustments.leaveTypeId, key.leaveTypeId),
+        eq(leaveAdjustments.period, key.period),
+        eq(leaveAdjustments.reason, LEAVE_ADJUSTMENT_REASON_CARRYOVER),
+        isNull(leaveAdjustments.deletedAt),
+        isNull(leaveAdjustments.purgedAt),
+      ),
+    );
+  return rows[0]?.total ?? "0";
+}
+
 /** The map key shared by the grouped Σ reads — `${typeId}|${period}`. */
 export function leaveLedgerKeyId(k: {
   leaveTypeId: string;
@@ -896,4 +930,115 @@ export async function listLeaveTypesByIds(
 ): Promise<LeaveTypeRow[]> {
   if (ids.length === 0) return [];
   return tx.select().from(leaveTypes).where(inArray(leaveTypes.id, ids));
+}
+
+// ── P3-T6 sweep reads — tenant-wide enumerations + the posted Σ ─────
+
+/** §4.2's `Σ posted` for the accrual delta — the NON-CARRY component
+ *  `Σ (amount − coalesce(carried_over, 0))`: a carry-in entitlement's
+ *  `carriedOver` is "of this amount, how much is carry-in" (§4.4), so
+ *  it must not count as already-posted ACCRUAL (a carried residue
+ *  would otherwise swallow the new period's accrual — the marker
+ *  "never double-counts" in both directions). */
+export async function sumLeaveAccruedEntitlements(
+  tx: BusinessTx,
+  key: LeaveBalanceKey,
+): Promise<string> {
+  const rows = await tx
+    .select({
+      total: sql<string>`coalesce(sum(${leaveEntitlements.amount} - coalesce(${leaveEntitlements.carriedOver}, 0)), 0)`,
+    })
+    .from(leaveEntitlements)
+    .where(
+      and(
+        eq(leaveEntitlements.employeeId, key.employeeId),
+        eq(leaveEntitlements.leaveTypeId, key.leaveTypeId),
+        eq(leaveEntitlements.period, key.period),
+        isNull(leaveEntitlements.deletedAt),
+        isNull(leaveEntitlements.purgedAt),
+      ),
+    );
+  return rows[0]?.total ?? "0";
+}
+
+/** §4.4 — every LIVE balance row for one `(employee, type)` pair,
+ *  period-ascending — the rollover's closing-period chain walks this
+ *  in order (each closing period carries into its successor). */
+export async function listLeaveBalancesForPair(
+  tx: BusinessTx,
+  employeeId: string,
+  leaveTypeId: string,
+): Promise<LeaveBalanceRow[]> {
+  return tx
+    .select()
+    .from(leaveBalances)
+    .where(
+      and(
+        eq(leaveBalances.employeeId, employeeId),
+        eq(leaveBalances.leaveTypeId, leaveTypeId),
+        isNull(leaveBalances.deletedAt),
+        isNull(leaveBalances.purgedAt),
+      ),
+    )
+    .orderBy(asc(leaveBalances.period));
+}
+
+/** §4.4 — the rollover sweep's enumeration: ALL live balance rows
+ *  tenant-wide, `(employee, type, period)`-ordered. The sweep
+ *  re-derives each employee's current period in their own business
+ *  date inside the item tx — this set is the conservative candidate
+ *  superset (a stored period can only close under that employee's
+ *  own `today`). */
+export async function listLeaveBalancesSweep(
+  tx: BusinessTx,
+): Promise<LeaveBalanceRow[]> {
+  return tx
+    .select()
+    .from(leaveBalances)
+    .where(and(isNull(leaveBalances.deletedAt), isNull(leaveBalances.purgedAt)))
+    .orderBy(
+      asc(leaveBalances.employeeId),
+      asc(leaveBalances.leaveTypeId),
+      asc(leaveBalances.period),
+    );
+}
+
+export type LeaveBalanceWithCarryRow = LeaveBalanceRow & {
+  /** `Σ entitlements.carried_over` for the key — the §4.5 residue
+   *  numerator (> 0 by the HAVING). */
+  carriedOver: string;
+};
+
+/** §4.5 — live balances whose period holds carry-in residue
+ *  (`Σ carried_over > 0`): the expiry sweep's work set. The carried
+ *  Σ rides the row so the item tx skips a second read for the common
+ *  converged case. */
+export async function listLeaveBalancesWithCarry(
+  tx: BusinessTx,
+): Promise<LeaveBalanceWithCarryRow[]> {
+  const rows = await tx
+    .select({
+      ...getTableColumns(leaveBalances),
+      carriedOver: sql<string>`coalesce(sum(${leaveEntitlements.carriedOver}), 0)`,
+    })
+    .from(leaveBalances)
+    .innerJoin(
+      leaveEntitlements,
+      and(
+        eq(leaveEntitlements.employeeId, leaveBalances.employeeId),
+        eq(leaveEntitlements.leaveTypeId, leaveBalances.leaveTypeId),
+        eq(leaveEntitlements.period, leaveBalances.period),
+        isNull(leaveEntitlements.deletedAt),
+        isNull(leaveEntitlements.purgedAt),
+      ),
+    )
+    .where(and(isNull(leaveBalances.deletedAt), isNull(leaveBalances.purgedAt)))
+    .groupBy(leaveBalances.tenantId, leaveBalances.id)
+    .having(sql`coalesce(sum(${leaveEntitlements.carriedOver}), 0) > 0`)
+    .orderBy(
+      asc(leaveBalances.employeeId),
+      asc(leaveBalances.leaveTypeId),
+      asc(leaveBalances.period),
+    );
+  return rows;
 }

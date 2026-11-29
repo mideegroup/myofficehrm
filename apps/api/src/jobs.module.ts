@@ -3,6 +3,7 @@ import { Module } from "@nestjs/common";
 import { CatalogModule } from "./catalog/catalog.module.js";
 import { JobConsumersService } from "./hrm/jobs/job-consumers.service.js";
 import { HrmModule } from "./hrm/hrm.module.js";
+import { LeaveSweepsService } from "./hrm/leave/leave-sweeps.service.js";
 import { JobRunnerService } from "./shared/jobs/job-runner.service.js";
 import { SharedModule } from "./shared/shared.module.js";
 
@@ -20,7 +21,7 @@ import { SharedModule } from "./shared/shared.module.js";
  */
 @Module({
   imports: [SharedModule, CatalogModule, HrmModule],
-  providers: [JobRunnerService, JobConsumersService],
+  providers: [JobRunnerService, JobConsumersService, LeaveSweepsService],
   exports: [JobRunnerService],
 })
 export class JobsModule {}
