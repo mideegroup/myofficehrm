@@ -378,6 +378,42 @@ export const createRequestBody = z
   });
 export type CreateRequestInput = z.infer<typeof createRequestBody>;
 
+/** §8.1's owner-editable draft edit — the ESS `PATCH …/{id}` (the
+ *  deferred draft PATCH P3-T5 recorded for T7). Editable = the
+ *  create-shape fields only: `employeeId`/`submit`/`status` are NOT
+ *  patchable (the owner binds server-side; submit stays a transition;
+ *  `amount` never carries — F-LEAVE-2's freeze belongs to the submit
+ *  leg). All fields optional; absent = keep the stored value,
+ *  explicit `null` clears where the column is nullable. */
+export const updateDraftRequestBody = z
+  .object({
+    leaveTypeId: uuid.optional(),
+    startDate: businessDate.optional(),
+    endDate: businessDate.optional(),
+    startHalf: z.boolean().optional(),
+    endHalf: z.boolean().optional(),
+    hours: z.number().positive().max(24).multipleOf(0.01).optional(),
+    reason: z.string().trim().max(2000).nullish(),
+    attachmentFileObjectId: uuid.nullish(),
+    /** Advisory like create — mismatch with the RESOLVED type's unit
+     *  is the service's `LEAVE_UNIT_MISMATCH`. */
+    unit: z.enum(["day", "hour"]).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (
+      data.startDate !== undefined &&
+      data.endDate !== undefined &&
+      data.endDate < data.startDate
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["endDate"],
+        message: "endDate must be on or after startDate",
+      });
+    }
+  });
+export type UpdateDraftRequestInput = z.infer<typeof updateDraftRequestBody>;
+
 /** `POST /leave/requests/:id/cancel` — §8.1: `reason` is REQUIRED on
  *  an admin cancel (a `leave:write` filer cancelling another's row);
  *  optional on self-cancel. Presence alone passes — the service names

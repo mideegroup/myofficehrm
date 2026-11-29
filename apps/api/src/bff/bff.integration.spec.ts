@@ -44,7 +44,11 @@ import { SensitiveService } from "../hrm/employee/sensitive.service.js";
 import { DOCUMENT_ERROR_CODES } from "../hrm/documents/document.errors.js";
 import { DocumentService } from "../hrm/documents/document.service.js";
 import { OrgService } from "../hrm/org/org.service.js";
+import { LEAVE_ERROR_CODES } from "../hrm/leave/leave.errors.js";
+import { LeaveService } from "../hrm/leave/leave.service.js";
+import { WORKFLOW_ERROR_CODES } from "../shared/workflows/workflow.errors.js";
 import { EssController } from "./ess.controller.js";
+import { EssLeaveController } from "./ess-leave.controller.js";
 import { EssMeController } from "./ess-me.controller.js";
 
 /**
@@ -83,7 +87,9 @@ const CSV_BYTES = Buffer.from("id,name\n1,Ada\n2,Grace\n", "utf8");
 let app: INestApplicationContext;
 let context: TenantContext;
 let ess: EssController;
+let essLeave: EssLeaveController;
 let essMe: EssMeController;
+let leave: LeaveService;
 let documents: DocumentService;
 let employees: EmployeeService;
 let rowset: RowsetService;
@@ -274,6 +280,78 @@ async function expectHttpError(
 const num = (prefix: string) =>
   `${prefix}-${randomUUID().slice(0, 8)}`.toUpperCase();
 
+// ── P3-T7 leave fixtures — the §10.2 surface's seeded spine ────────
+
+const day = (offset: number): string =>
+  new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+
+const addDays = (iso: string, n: number): string =>
+  new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+
+/** A mid-year Monday with in-year runway both ways — the booking
+ *  window every request fixture shares (spill into the unfunded next
+ *  period is impossible). */
+const midYearMonday = (): string => {
+  const jun15 = `${day(0).slice(0, 4)}-06-15`;
+  const dow = new Date(`${jun15}T00:00:00Z`).getUTCDay();
+  return addDays(jun15, (8 - dow) % 7 || 7);
+};
+
+const currentPeriod = () => `${day(0).slice(0, 4)}-01-01`;
+
+/** `leave:write` covering the whole tenant — the ledger/type seed
+ *  paths' actor (routes gate the key; services covering by bound). */
+function leaveAdmin(tenantId: string): AuthPrincipal {
+  return actor(tenantId, { permissions: ["leave:write", "leave:read"] });
+}
+
+/** Mon–Fri 8h schedule — the submit-counting fixture. */
+async function seedSchedule(tenantId: string) {
+  return run(tenantId, () =>
+    orgRepo.withTx((tx) =>
+      orgRepo.insertWorkSchedule(tx, {
+        name: `Spec-${num("S")}`,
+        timezone: "Asia/Colombo",
+        weeklyPattern: { "1": 8, "2": 8, "3": 8, "4": 8, "5": 8 },
+        hoursPerWeek: "40.00",
+      }),
+    ),
+  );
+}
+
+async function seedLeaveType(
+  tenantId: string,
+  extra: {
+    unit?: "day" | "hour";
+    allowHalfDay?: boolean;
+    requiresAttachment?: boolean;
+  } = {},
+) {
+  const created = await run(tenantId, () =>
+    leave.createType(
+      { code: num("LT"), name: `Type ${num("T")}`, ...extra },
+      actor(tenantId),
+      META,
+    ),
+  );
+  return created.item;
+}
+
+async function postEntitlement(
+  tenantId: string,
+  opts: { employeeId: string; leaveTypeId: string; amount: number },
+) {
+  return run(tenantId, () =>
+    leave.postEntitlement(
+      { ...opts, period: currentPeriod() },
+      leaveAdmin(tenantId),
+      META,
+    ),
+  );
+}
+
 const seededUserIds: { tenantId: string; userId: string }[] = [];
 
 async function seedUser(tenantId: string) {
@@ -428,7 +506,9 @@ beforeAll(async () => {
   app = await bootContext();
   context = app.get(TenantContext);
   ess = app.get(EssController);
+  essLeave = app.get(EssLeaveController);
   essMe = app.get(EssMeController);
+  leave = app.get(LeaveService);
   documents = app.get(DocumentService);
   employees = app.get(EmployeeService);
   rowset = app.get(RowsetService);
@@ -471,10 +551,10 @@ describe("P2-T11 ESS surface", () => {
         documents: true,
         directory: true,
         team: true,
-        leave: false,
+        leave: true,
         attendance: false,
         schedule: false,
-        approvals: false,
+        approvals: true,
         payslips: false,
         notifications: false,
         ask: false,
@@ -1078,6 +1158,821 @@ describe("P2-T11 ESS surface", () => {
       });
       await expectHttpError(
         run(tenantA, () => ess.team(noTeam, {}, req())),
+        403,
+        AUTH_ERROR_CODES.PERMISSION_DENIED,
+      );
+    },
+    TEST_TIMEOUT,
+  );
+});
+
+describe("P3-T7 ESS leave + approvals", () => {
+  envIt(
+    "leave/balances enumerates eligible live types incl. zero-materialized; ineligible + archived absent; unlinked 404s",
+    async () => {
+      const user = await seedUser(tenantA);
+      const schedule = await seedSchedule(tenantA);
+      const { employee } = await hire(tenantA, {
+        userId: user.id,
+        workScheduleId: schedule.id,
+      });
+      const self = actor(tenantA, {
+        userId: user.id,
+        permissions: [],
+        grants: [],
+      });
+
+      const funded = await seedLeaveType(tenantA);
+      const zero = await seedLeaveType(tenantA);
+      const gated = await seedLeaveType(tenantA);
+      const archived = await seedLeaveType(tenantA);
+
+      // Eligibility gated on a legal entity the employment is NOT in —
+      // ineligible types are posture-absent, never denied.
+      const other = await seedOrgRefs(tenantA);
+      await run(tenantA, () =>
+        leave.createPolicy(
+          {
+            leaveTypeId: gated.id,
+            name: `Policy ${num("P")}`,
+            effectiveFrom: currentPeriod(),
+            eligibility: { legalEntityIds: [other.entity.id] },
+          },
+          leaveAdmin(tenantA),
+          META,
+        ),
+      );
+      await run(tenantA, () =>
+        leave.archiveType(archived.id, actor(tenantA), META),
+      );
+      await postEntitlement(tenantA, {
+        employeeId: employee.id,
+        leaveTypeId: funded.id,
+        amount: 10,
+      });
+
+      const res = await run(tenantA, () =>
+        essLeave.listBalances(self, {}, req()),
+      );
+      const byType = new Map(res.data.items.map((i) => [i.type.id, i]));
+      expect(byType.has(funded.id)).toBe(true);
+      expect(byType.has(zero.id)).toBe(true);
+      expect(byType.has(gated.id)).toBe(false);
+      expect(byType.has(archived.id)).toBe(false);
+
+      const fundedRow = byType.get(funded.id)!;
+      expect(fundedRow.period).toBe(currentPeriod());
+      expect(fundedRow.entitled).toBe(10);
+      expect(fundedRow.taken).toBe(0);
+      expect(fundedRow.pending).toBe(0);
+      // `available` is the submit gate's own deriveAvailable number.
+      expect(fundedRow.available).toBe(10);
+      expect(fundedRow.type).toMatchObject({
+        code: funded.code,
+        unit: "day",
+      });
+
+      // Zero-materialized — no balance row, still a requestable entry.
+      expect(byType.get(zero.id)).toMatchObject({
+        entitled: 0,
+        adjusted: 0,
+        taken: 0,
+        pending: 0,
+        available: 0,
+      });
+
+      // Unlinked principal — the self axis has no row to bind.
+      const unlinked = actor(tenantA, {
+        userId: randomUUID() as UserId,
+        permissions: [],
+        grants: [],
+      });
+      await expectHttpError(
+        run(tenantA, () => essLeave.listBalances(unlinked, {}, req())),
+        404,
+        EMPLOYEE_ERROR_CODES.EMPLOYEE_NOT_LINKED,
+      );
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "leave/requests — own create/submit/draft-PATCH/detail/cancel end-to-end; foreign ids 404; Idempotency-Key replays the first mint",
+    async () => {
+      const user = await seedUser(tenantA);
+      const schedule = await seedSchedule(tenantA);
+      const { employee } = await hire(tenantA, {
+        userId: user.id,
+        workScheduleId: schedule.id,
+      });
+      const self = actor(tenantA, {
+        userId: user.id,
+        permissions: [],
+        grants: [],
+      });
+      const type = await seedLeaveType(tenantA);
+      await postEntitlement(tenantA, {
+        employeeId: employee.id,
+        leaveTypeId: type.id,
+        amount: 10,
+      });
+      const start = midYearMonday();
+
+      // status omitted → direct submit; amount freezes at submit.
+      const submitted = await run(tenantA, () =>
+        essLeave.createRequest(
+          self,
+          {
+            leaveTypeId: type.id,
+            startDate: start,
+            endDate: addDays(start, 1),
+            reason: "spec",
+          },
+          undefined,
+          req(),
+        ),
+      );
+      expect(submitted.data.item.status).toBe("submitted");
+      expect(submitted.data.item.amount).toBe(2); // Mon+Tue weekdays
+      expect(submitted.data.item.employeeId).toBe(employee.id);
+
+      // Draft — working state, no amount.
+      const draft = await run(tenantA, () =>
+        essLeave.createRequest(
+          self,
+          {
+            leaveTypeId: type.id,
+            startDate: addDays(start, 7),
+            endDate: addDays(start, 7),
+            reason: "draft",
+            status: "draft",
+          },
+          undefined,
+          req(),
+        ),
+      );
+      expect(draft.data.item.status).toBe("draft");
+      expect(draft.data.item.amount).toBeNull();
+
+      // §8.1's owner-editable draft PATCH — create-shape fields only.
+      const patched = await run(tenantA, () =>
+        essLeave.updateDraft(
+          self,
+          draft.data.item.id,
+          { endDate: addDays(start, 8), reason: "edited" },
+          req(),
+        ),
+      );
+      expect(patched.data.item.endDate).toBe(addDays(start, 8));
+      expect(patched.data.item.reason).toBe("edited");
+      expect(patched.data.item.status).toBe("draft");
+
+      // PATCH on a submitted row → the state error verbatim.
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.updateDraft(
+            self,
+            submitted.data.item.id,
+            { reason: "x" },
+            req(),
+          ),
+        ),
+        409,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_STATE_INVALID,
+      );
+
+      // Own detail — bound task status rides the response.
+      const detail = await run(tenantA, () =>
+        essLeave.getRequest(self, submitted.data.item.id, req()),
+      );
+      expect(detail.data.item.status).toBe("submitted");
+      expect(detail.data.item.task?.status).toBe("pending");
+      expect(detail.data.item.task?.assigneeEmployeeId).toBeNull();
+
+      // A foreign employee's rows never enter the own list — a
+      // client-supplied employeeId param is ignored, not honored.
+      const { employee: theirs } = await hire(tenantA, {
+        workScheduleId: schedule.id,
+      });
+      await postEntitlement(tenantA, {
+        employeeId: theirs.id,
+        leaveTypeId: type.id,
+        amount: 10,
+      });
+      const foreignSubmitted = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: theirs.id,
+            leaveTypeId: type.id,
+            startDate: start,
+            endDate: start,
+            reason: "theirs",
+            submit: true,
+          },
+          leaveAdmin(tenantA),
+          META,
+        ),
+      );
+      const foreignDraft = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: theirs.id,
+            leaveTypeId: type.id,
+            startDate: addDays(start, 14),
+            endDate: addDays(start, 14),
+            submit: false,
+          },
+          leaveAdmin(tenantA),
+          META,
+        ),
+      );
+      const listed = await run(tenantA, () =>
+        essLeave.listRequests(self, {}, req()),
+      );
+      expect(listed.data.items).toHaveLength(2);
+      expect(listed.data.items.every((i) => i.employeeId === employee.id)).toBe(
+        true,
+      );
+      const listedParam = await run(tenantA, () =>
+        essLeave.listRequests(self, { employeeId: theirs.id }, req()),
+      );
+      expect(listedParam.data.items).toHaveLength(2);
+
+      // Foreign ids → 404 on every own-bound route (GET/PATCH/DELETE).
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.getRequest(self, foreignSubmitted.item.id, req()),
+        ),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.updateDraft(
+            self,
+            foreignDraft.item.id,
+            { reason: "x" },
+            req(),
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.cancelRequest(self, foreignSubmitted.item.id, {}, req()),
+        ),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+
+      // DELETE — self-cancel on draft AND submitted.
+      const cancelled = await run(tenantA, () =>
+        essLeave.cancelRequest(
+          self,
+          draft.data.item.id,
+          { reason: "nvm" },
+          req(),
+        ),
+      );
+      expect(cancelled.data.item.status).toBe("cancelled");
+      const cancelledSub = await run(tenantA, () =>
+        essLeave.cancelRequest(self, submitted.data.item.id, {}, req()),
+      );
+      expect(cancelledSub.data.item.status).toBe("cancelled");
+
+      // Idempotency-Key — same key + same shape replays the first
+      // mint; the same key on a foreign shape conflicts.
+      const idem = await run(tenantA, () =>
+        essLeave.createRequest(
+          self,
+          {
+            leaveTypeId: type.id,
+            startDate: addDays(start, 21),
+            endDate: addDays(start, 21),
+            reason: "idem",
+          },
+          "key-l1",
+          req(),
+        ),
+      );
+      const idemReplay = await run(tenantA, () =>
+        essLeave.createRequest(
+          self,
+          {
+            leaveTypeId: type.id,
+            startDate: addDays(start, 21),
+            endDate: addDays(start, 21),
+            reason: "idem",
+          },
+          "key-l1",
+          req(),
+        ),
+      );
+      expect(idemReplay.data.item.id).toBe(idem.data.item.id);
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.createRequest(
+            self,
+            {
+              leaveTypeId: type.id,
+              startDate: addDays(start, 22),
+              endDate: addDays(start, 22),
+              reason: "different",
+            },
+            "key-l1",
+            req(),
+          ),
+        ),
+        409,
+        LEAVE_ERROR_CODES.LEAVE_IDEMPOTENCY_CONFLICT,
+      );
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "approvals — inbox lists §7.3's axes + parked pool with resolved subjects; decide authorizes per path; deny matrix + decision-key replay verbatim",
+    async () => {
+      const schedule = await seedSchedule(tenantA);
+      const mgrUser = await seedUser(tenantA);
+      const { employee: mgrEmp } = await hire(tenantA, {
+        userId: mgrUser.id,
+      });
+      const repUser = await seedUser(tenantA);
+      const { employee: repEmp } = await hire(tenantA, {
+        userId: repUser.id,
+        workScheduleId: schedule.id,
+        managerId: mgrEmp.id,
+      });
+      const dlgUser = await seedUser(tenantA);
+      const { employee: dlgEmp } = await hire(tenantA, {
+        userId: dlgUser.id,
+      });
+      const dlg2User = await seedUser(tenantA);
+      const { employee: dlg2Emp } = await hire(tenantA, {
+        userId: dlg2User.id,
+      });
+      const strUser = await seedUser(tenantA);
+      await hire(tenantA, { userId: strUser.id });
+      const parkedUser = await seedUser(tenantA);
+      const { employee: parkedEmp } = await hire(tenantA, {
+        userId: parkedUser.id,
+        workScheduleId: schedule.id,
+      }); // no managerId → the parked pool
+
+      const mgr = actor(tenantA, {
+        userId: mgrUser.id,
+        permissions: [],
+        grants: [],
+      });
+      const dlg = actor(tenantA, {
+        userId: dlgUser.id,
+        permissions: [],
+        grants: [],
+      });
+      const dlg2 = actor(tenantA, {
+        userId: dlg2User.id,
+        permissions: [],
+        grants: [],
+      });
+      const stranger = actor(tenantA, {
+        userId: strUser.id,
+        permissions: [],
+        grants: [],
+      });
+      // §7.3's override axis — `leave:approve` unbounded.
+      const approver = actor(tenantA, { permissions: ["leave:approve"] });
+
+      const type = await seedLeaveType(tenantA);
+      for (const emp of [repEmp, parkedEmp]) {
+        await postEntitlement(tenantA, {
+          employeeId: emp.id,
+          leaveTypeId: type.id,
+          amount: 10,
+        });
+      }
+      const start = midYearMonday();
+
+      // rep's submitted request → task assigned to the employment's
+      // manager; an attached file rides the subject's
+      // `attachmentStatus` verbatim (the fake clamd lands `clean`).
+      const admin = leaveAdmin(tenantA);
+      const stored = await storeUpload(CSV_BYTES, {
+        originalname: "med-cert.csv",
+        mimetype: "text/csv",
+      });
+      const attached = await run(tenantA, () =>
+        leave.uploadAttachment(stored, admin, META),
+      );
+      const repReq = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: repEmp.id,
+            leaveTypeId: type.id,
+            startDate: start,
+            endDate: addDays(start, 1),
+            reason: "rep",
+            attachmentFileObjectId: attached.item.id,
+            submit: true,
+          },
+          admin,
+          META,
+        ),
+      );
+      const repReq2 = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: repEmp.id,
+            leaveTypeId: type.id,
+            startDate: addDays(start, 7),
+            endDate: addDays(start, 7),
+            reason: "rep2",
+            submit: true,
+          },
+          leaveAdmin(tenantA),
+          META,
+        ),
+      );
+      const parkedReq = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: parkedEmp.id,
+            leaveTypeId: type.id,
+            startDate: addDays(start, 2),
+            endDate: addDays(start, 2),
+            reason: "parked",
+            submit: true,
+          },
+          leaveAdmin(tenantA),
+          META,
+        ),
+      );
+
+      // ── The assignee inbox — rep's tasks, resolved subject payload
+      // verbatim; the parked pool is NOT the assignee's axis.
+      const mgrInbox = await run(tenantA, () =>
+        essLeave.listApprovals(mgr, req()),
+      );
+      const subjectIdOf = (row: { subject: unknown }): string | undefined =>
+        (row.subject as { id: string } | undefined)?.id;
+      const repRow = mgrInbox.data.items.find(
+        (i) => subjectIdOf(i) === repReq.item.id,
+      );
+      const repRow2 = mgrInbox.data.items.find(
+        (i) => subjectIdOf(i) === repReq2.item.id,
+      );
+      expect(repRow).toBeDefined();
+      expect(repRow2).toBeDefined();
+      expect(repRow!.task.assigneeEmployeeId).toBe(mgrEmp.id);
+      expect(repRow!.task.status).toBe("pending");
+      expect(repRow!.subjectType).toBe("leaveRequest");
+      const subj = repRow!.subject as Record<string, unknown>;
+      expect(subj["employee"]).toMatchObject({ id: repEmp.id });
+      expect(subj["leaveType"]).toMatchObject({ code: type.code });
+      expect(subj["startDate"]).toBe(start);
+      expect(subj["endDate"]).toBe(addDays(start, 1));
+      expect(subj["unit"]).toBe("day");
+      expect(subj["amount"]).toBe(2);
+      expect(subj["reason"]).toBe("rep");
+      expect(subj["attachmentStatus"]).toBe("clean");
+      expect(
+        mgrInbox.data.items.find((i) => subjectIdOf(i) === parkedReq.item.id),
+      ).toBeUndefined();
+
+      // ── Delegate axis — coverage inside the window lists AND
+      // decides; the audit's acts-as stays the core's business.
+      await run(tenantA, () =>
+        rowset.createDelegation(
+          mgrEmp.id,
+          {
+            delegateId: dlgEmp.id,
+            scope: "leaveApprovals",
+            fromDate: day(0),
+            toDate: day(30),
+          },
+          mgr,
+          META,
+        ),
+      );
+      const dlgInbox = await run(tenantA, () =>
+        essLeave.listApprovals(dlg, req()),
+      );
+      const dlgRow = dlgInbox.data.items.find(
+        (i) => subjectIdOf(i) === repReq.item.id,
+      );
+      expect(dlgRow).toBeDefined();
+      const decided = await run(tenantA, () =>
+        essLeave.decideApproval(
+          dlg,
+          repRow!.task.id,
+          { decision: "approved" },
+          undefined,
+          req(),
+        ),
+      );
+      expect(decided.data.item.status).toBe("approved");
+
+      // A decided task answers 409 verbatim — immutable history.
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.decideApproval(
+            dlg,
+            repRow!.task.id,
+            { decision: "approved" },
+            undefined,
+            req(),
+          ),
+        ),
+        409,
+        WORKFLOW_ERROR_CODES.APPROVAL_TASK_STATE,
+      );
+
+      // ── Outside the coverage window → APPROVAL_NOT_ASSIGNED (the
+      // task-bound authority answer, never the request's 404).
+      await run(tenantA, () =>
+        rowset.createDelegation(
+          mgrEmp.id,
+          {
+            delegateId: dlg2Emp.id,
+            scope: "leaveApprovals",
+            fromDate: "2020-01-01",
+            toDate: "2020-06-30",
+          },
+          mgr,
+          META,
+        ),
+      );
+      const dlg2Inbox = await run(tenantA, () =>
+        essLeave.listApprovals(dlg2, req()),
+      );
+      expect(dlg2Inbox.data.items).toHaveLength(0);
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.decideApproval(
+            dlg2,
+            repRow2!.task.id,
+            { decision: "approved" },
+            undefined,
+            req(),
+          ),
+        ),
+        403,
+        WORKFLOW_ERROR_CODES.APPROVAL_NOT_ASSIGNED,
+      );
+
+      // A stranger with no axis → the same verbatim answer; a task id
+      // that doesn't exist → 404 (existence never disclosed).
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.decideApproval(
+            stranger,
+            repRow2!.task.id,
+            { decision: "approved" },
+            undefined,
+            req(),
+          ),
+        ),
+        403,
+        WORKFLOW_ERROR_CODES.APPROVAL_NOT_ASSIGNED,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.decideApproval(
+            stranger,
+            randomUUID(),
+            { decision: "approved" },
+            undefined,
+            req(),
+          ),
+        ),
+        404,
+      );
+
+      // Reject without a comment → the core's own 422.
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.decideApproval(
+            mgr,
+            repRow2!.task.id,
+            { decision: "rejected" },
+            undefined,
+            req(),
+          ),
+        ),
+        422,
+      );
+
+      // Assignee decide + Idempotency-Key → decisionIdempotencyKey;
+      // the same key + same shape replays the recorded outcome.
+      const rej = await run(tenantA, () =>
+        essLeave.decideApproval(
+          mgr,
+          repRow2!.task.id,
+          { decision: "rejected", comment: "busy week" },
+          "key-d1",
+          req(),
+        ),
+      );
+      expect(rej.data.item.status).toBe("rejected");
+      const rejReplay = await run(tenantA, () =>
+        essLeave.decideApproval(
+          mgr,
+          repRow2!.task.id,
+          { decision: "rejected", comment: "busy week" },
+          "key-d1",
+          req(),
+        ),
+      );
+      expect(rejReplay.data.item.id).toBe(rej.data.item.id);
+      expect(rejReplay.data.item.status).toBe("rejected");
+      // …and a same-key foreign SHAPE answers the task-state 409, not
+      // a second decision.
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.decideApproval(
+            mgr,
+            repRow2!.task.id,
+            { decision: "approved" },
+            "key-d1",
+            req(),
+          ),
+        ),
+        409,
+        WORKFLOW_ERROR_CODES.APPROVAL_TASK_STATE,
+      );
+
+      // ── The parked pool — the NULL-assignee task answers for every
+      // `leave:approve`-covering decider (axis 3 by construction).
+      const approverInbox = await run(tenantA, () =>
+        essLeave.listApprovals(approver, req()),
+      );
+      const parkedRow = approverInbox.data.items.find(
+        (i) => subjectIdOf(i) === parkedReq.item.id,
+      );
+      expect(parkedRow).toBeDefined();
+      expect(parkedRow!.task.assigneeEmployeeId).toBeNull();
+      const approvedParked = await run(tenantA, () =>
+        essLeave.decideApproval(
+          approver,
+          parkedRow!.task.id,
+          { decision: "approved" },
+          undefined,
+          req(),
+        ),
+      );
+      expect(approvedParked.data.item.status).toBe("approved");
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "team/calendar + team/balances bind the team:read subtree; a non-holder 403s PERMISSION_DENIED",
+    async () => {
+      const schedule = await seedSchedule(tenantA);
+      const mgrUser = await seedUser(tenantA);
+      const { employee: mgrEmp } = await hire(tenantA, {
+        userId: mgrUser.id,
+      });
+      const { employee: report } = await hire(tenantA, {
+        managerId: mgrEmp.id,
+        workScheduleId: schedule.id,
+      });
+      const { employee: outsider } = await hire(tenantA, {
+        workScheduleId: schedule.id,
+      });
+      const mgr = actor(tenantA, {
+        userId: mgrUser.id,
+        permissions: ["team:read"],
+        grants: [
+          {
+            roleKey: "manager",
+            keys: new Set(["team:read"]),
+            scopeDepartmentId: null,
+            scopeLocationId: null,
+            scopeManagerId: null,
+            scopeGroupId: null,
+          },
+        ],
+      });
+
+      const type = await seedLeaveType(tenantA);
+      await postEntitlement(tenantA, {
+        employeeId: report.id,
+        leaveTypeId: type.id,
+        amount: 10,
+      });
+      await postEntitlement(tenantA, {
+        employeeId: outsider.id,
+        leaveTypeId: type.id,
+        amount: 10,
+      });
+      const start = midYearMonday();
+      // An approved request inside the window; the outsider's row is
+      // the bound's exclusion proof.
+      const reqItem = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: report.id,
+            leaveTypeId: type.id,
+            startDate: start,
+            endDate: addDays(start, 1),
+            reason: "away",
+            submit: true,
+          },
+          leaveAdmin(tenantA),
+          META,
+        ),
+      );
+      await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: outsider.id,
+            leaveTypeId: type.id,
+            startDate: start,
+            endDate: start,
+            reason: "outside",
+            submit: true,
+          },
+          leaveAdmin(tenantA),
+          META,
+        ),
+      );
+      // Approve the report's request through the assignee decide.
+      const mgrInbox = await run(tenantA, () =>
+        essLeave.listApprovals(
+          actor(tenantA, {
+            userId: mgrUser.id,
+            permissions: [],
+            grants: [],
+          }),
+          req(),
+        ),
+      );
+      const reportTask = mgrInbox.data.items.find(
+        (i) =>
+          (i.subject as { id: string } | undefined)?.id === reqItem.item.id,
+      )!;
+      await run(tenantA, () =>
+        essLeave.decideApproval(
+          actor(tenantA, {
+            userId: mgrUser.id,
+            permissions: [],
+            grants: [],
+          }),
+          reportTask.task.id,
+          { decision: "approved" },
+          undefined,
+          req(),
+        ),
+      );
+
+      const from = addDays(start, -2);
+      const to = addDays(start, 5);
+      const cal = await run(tenantA, () =>
+        essLeave.teamCalendar(mgr, { from, to }, req()),
+      );
+      const calRow = cal.data.items.find((i) => i.employeeId === report.id);
+      expect(calRow).toBeDefined();
+      expect(calRow!.dates).toEqual([start, addDays(start, 1)]);
+      expect(calRow!.leaveType).toMatchObject({ code: type.code });
+      expect(calRow!.unit).toBe("day");
+      expect(calRow!.name).toBeTruthy();
+      // The outsider is never inside the subtree.
+      expect(
+        cal.data.items.find((i) => i.employeeId === outsider.id),
+      ).toBeUndefined();
+
+      const bals = await run(tenantA, () =>
+        essLeave.teamBalances(mgr, {}, req()),
+      );
+      const reportRows = bals.data.items.filter(
+        (i) => i.employeeId === report.id,
+      );
+      const reportType = reportRows.find((i) => i.type.id === type.id);
+      expect(reportType).toBeDefined();
+      expect(reportType!.entitled).toBe(10);
+      // approved 2-day → taken moved; available = deriveAvailable.
+      expect(reportType!.taken).toBe(2);
+      expect(reportType!.available).toBe(8);
+      expect(reportType!.name).toBeTruthy();
+      expect(
+        bals.data.items.find((i) => i.employeeId === outsider.id),
+      ).toBeUndefined();
+
+      // Non-holder → the recorded 403 shape.
+      const noTeam = actor(tenantA, {
+        userId: randomUUID() as UserId,
+        permissions: [],
+        grants: [],
+      });
+      await expectHttpError(
+        run(tenantA, () => essLeave.teamCalendar(noTeam, {}, req())),
+        403,
+        AUTH_ERROR_CODES.PERMISSION_DENIED,
+      );
+      await expectHttpError(
+        run(tenantA, () => essLeave.teamBalances(noTeam, {}, req())),
         403,
         AUTH_ERROR_CODES.PERMISSION_DENIED,
       );

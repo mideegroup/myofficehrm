@@ -11,6 +11,7 @@ import {
   insertWorkflowInstance,
   insertWorkflowTask,
   listParkedWorkflowTasks,
+  listPendingWorkflowTasks,
   listPendingWorkflowTasksByAssignee,
   listWorkflowInstancesBySubject,
   listWorkflowTasksByInstance,
@@ -136,6 +137,13 @@ export class WorkflowRepository {
    *  override bound (existence-disclosure lives in the core). */
   listParkedWorkflowTasks(tx: BusinessTx) {
     return listParkedWorkflowTasks(tx);
+  }
+
+  /** §7.3's override enumeration — every pending task on a pending
+   *  instance; the core intersects with the actor's override bound
+   *  (same disclosure posture as the parked pool read). */
+  listPendingWorkflowTasks(tx: BusinessTx) {
+    return listPendingWorkflowTasks(tx);
   }
 
   /** F-LEAVE-3's store read — the decision key's recorded holder. */

@@ -4,6 +4,7 @@ import { documentUploadModule } from "../shared/documents/upload-module.js";
 import { SharedModule } from "../shared/shared.module.js";
 import { HrmModule } from "../hrm/hrm.module.js";
 import { EssController } from "./ess.controller.js";
+import { EssLeaveController } from "./ess-leave.controller.js";
 import { EssMeController } from "./ess-me.controller.js";
 
 /**
@@ -23,6 +24,6 @@ import { EssMeController } from "./ess-me.controller.js";
  */
 @Module({
   imports: [SharedModule, HrmModule, documentUploadModule()],
-  controllers: [EssController, EssMeController],
+  controllers: [EssController, EssMeController, EssLeaveController],
 })
 export class BffModule {}

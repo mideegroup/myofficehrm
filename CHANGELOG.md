@@ -8,6 +8,55 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T7 — The ESS leave + approvals surface (`/bff/v1/leave/*`,
+  `/bff/v1/approvals`, `/bff/v1/team/{calendar,balances}`)**
+  (2026-11-29, prepared on `feature/p3-ess-leave` — uncommitted
+  pending owner review; merge SHA fills at merge) — spec `13` §1's
+  leave/approvals rows made real on D13's mount: thin transport-only
+  routes in `apps/api/src/bff/ess-leave.controller.ts` delegating to
+  the T5 domain service + T4 workflow core, zero business logic in
+  the BFF. **Routes verbatim leave.md §10.2:** `GET /leave/balances`
+  (one entry per live ELIGIBLE type incl. zero-materialized;
+  `available` = the submit gate's own `deriveAvailableQuanta`);
+  `GET|POST /leave/requests` + `GET|PATCH|DELETE …/{id}` (own rows
+  only — `employeeId` binds server-side; `status` `draft|submitted`
+  → create/direct-submit; the §8.1 owner-editable draft PATCH the
+  canon table didn't name; self-cancel; every foreign id → 404);
+  `GET /approvals` (§7.3's decideable set — assignee ∪
+  delegate-covered ∪ `leave:approve`-covered ∪ the parked
+  NULL-assignee pool under the same bound — composed on the CORE as
+  `listDecideableTasks(actor)`, subjects rendered by the new
+  `resolveSubjectSummary` registry member: the inbox NEVER joins
+  leave tables); `POST /approvals/{id}/decision` (task-bound decide
+  → `decideLeg` — §7.3's authority check IS the answer: unauthorized
+  → `403 APPROVAL_NOT_ASSIGNED`, decided → `409 APPROVAL_TASK_STATE`,
+  keyed replay → recorded outcome); `GET /team/calendar` + `/team/
+  balances` (`team:read` subtree — `scopeHoldsKey` +
+  `scopeVisibleIds` like `/bff/v1/team`, never a re-derived subtree).
+  **`capabilities.modules.leave` + `.approvals` → `true`** where
+  `GET /capabilities` reads its map (`notifications` stays `false`,
+  T8). db-business gains `listPendingWorkflowTasks` (override-axis
+  enumeration), `listDelegatorsCoveredBy` (the reverse coverage read
+  — delegate → covered delegators), `listApprovedLeaveRequestsInRange`
+  (calendar), `listLeaveBalancesByEmployees` (team balances), and the
+  draft-patch column set on the request update helper.
+  `WorkflowSubjectBinding` gains `resolveSubjectSummary` (the inbox's
+  subject payload — `leave.md` §7.1 → v0.8 ruling). `LeaveService`
+  gains the own-bound ESS block: `listOwnBalances`/
+  `listOwnRequests`/`getOwnRequest`/`updateDraftRequest`/
+  `cancelOwnRequest`/`decideApproval`/`listTeamCalendar`/
+  `listTeamBalances` + `leaveRequestSubject` (the binding's summary
+  contribution); `listRequests`/`getRequest`/`cancelRequest`/
+  `decideRequest` refactored into shareable legs. Spec
+  `bff.integration.spec.ts` extended 4 tests on the real seam stack —
+  the deny matrix proven e2e (foreign request id → 404; non-manager
+  `/team/*` → `403 PERMISSION_DENIED`; unauthorized/outside-window
+  decide → `403 APPROVAL_NOT_ASSIGNED`; decided task → `409
+  APPROVAL_TASK_STATE`; `Idempotency-Key` replay on POST + decision;
+  parked-pool visibility). Docs: `leave.md` → v0.8 (registry member
+  + task-bound disclosure posture + inbox composition rulings);
+  `13` → v0.6 (PATCH row); `phase-3-backlog` evidence.
+
 - **P3-T6 — Leave sweeps + `consistency.check` assertions**
   (2026-11-29, prepared on `feature/p3-leave-sweeps` — uncommitted
   pending owner review; merge SHA fills at merge) — the four `leave.*`
