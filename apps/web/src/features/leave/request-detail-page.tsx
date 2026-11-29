@@ -299,7 +299,10 @@ export function RequestDetailPage() {
                 {request.attachment.originalName}
               </span>
               <AttachmentStatusBadge status={request.attachment.status} />
-              {request.attachment.status === "clean" && (
+              {/* `scanning` keeps the affordance — issuance re-drives the
+                  scan server-side (`driveFileScan`), so this IS the
+                  retry for a stuck scan; only `quarantined` is terminal. */}
+              {request.attachment.status !== "quarantined" && (
                 <Button
                   variant="secondary"
                   size="sm"

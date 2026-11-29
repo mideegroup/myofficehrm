@@ -81,6 +81,15 @@ describe("navItemVisible", () => {
     expect(navItemVisible(leave, { ...admin, modules: { leave: false } })).toBe(
       false,
     );
+    // The admin configuration surface rides the same module gate —
+    // a leave-off build hides it even for a `leave:read` admin.
+    const adminLeave = appNavGroups
+      .flatMap((g) => g.items)
+      .find((i) => i.to === "/admin/leave")!;
+    expect(navItemVisible(adminLeave, admin)).toBe(true);
+    expect(
+      navItemVisible(adminLeave, { ...admin, modules: { leave: false } }),
+    ).toBe(false);
   });
 
   it("ANDs the module gate with the permission gate", () => {

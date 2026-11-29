@@ -44,6 +44,18 @@ export default defineConfig(({ mode }) => {
             });
           },
         },
+        // Signed file-content path (P2-T7) — the api mints ROOT-relative
+        // download links (`/files/{id}/content?token=…`) which land on
+        // the vite origin in dev; without this entry the SPA fallback
+        // serves index.html for them. Pass through unchanged — the api
+        // serves the path on its own root (no /api-style rewrite) —
+        // and do not log: the query token IS the authorization
+        // (default.conf.template silences its access log for the same
+        // reason).
+        "/files/": {
+          target: apiUpstream,
+          changeOrigin: true,
+        },
       },
     },
   };

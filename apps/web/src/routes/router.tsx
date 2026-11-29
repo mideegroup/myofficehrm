@@ -112,7 +112,7 @@ export const router = createBrowserRouter([
           {
             path: "admin/leave",
             element: (
-              <RequireGate permission="leave:read">
+              <RequireGate module="leave" permission="leave:read">
                 <AdminLeavePage />
               </RequireGate>
             ),

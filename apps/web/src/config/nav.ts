@@ -155,6 +155,7 @@ export const appNavGroups: AppNavGroup[] = [
         icon: Settings2,
         to: "/admin/leave",
         permission: "leave:read",
+        module: "leave",
       },
       {
         label: "Organization",

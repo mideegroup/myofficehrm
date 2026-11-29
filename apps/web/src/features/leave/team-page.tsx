@@ -158,8 +158,13 @@ export function TeamPage() {
               variant="secondary"
               size="sm"
               onClick={() => {
+                // Clearing the calendar without changing `anchor` leaves
+                // the skeleton up forever — the reload is keyed on the
+                // anchor. Today is a no-op when it is already the view.
+                const today = todayBiz();
+                if (today === anchor) return;
                 setCalendar(null);
-                setAnchor(todayBiz());
+                setAnchor(today);
               }}
             >
               {t("team.calendar.today")}

@@ -1225,6 +1225,21 @@ nav-count assertions went dynamic (P3-T9's nav growth legitimately
 moved the total — derived from the same gated model), and a stale
 local alpha tenant needed the canon `seed refresh` for P3-T1's
 `leave:*` keys (fresh lanes provision them at birth).
+**Review round (2026-11-30, PR #70):** Devin Review's 13 findings
+addressed — open-ended live windows can close (open-ended is
+future-only), draft PATCH clears hidden half-day flags on type
+switch, `/leave` rows keyboard-reachable, `Team` Today no-ops when
+anchored, `?unread` drops read rows, vite proxies `/files/`,
+`PolicySheet` open-ended checkbox + rate-clear-on-None,
+`/admin/leave` ANDs `modules.leave`, `formatRelativeTime` divides
+by the unit size, spec `13` → v0.8 (attachment rows), `scanning`
+attachments keep the download affordance (issuance IS the retry),
+e2e gains the §11 attachment round-trip leg + `rowVisible` pages
+"Load more" (residue rows stay listed — accumulated runs pushed
+fresh rows to page 2; observed runner truth: a failed leg's worker
+restart re-evals the module and the sweep then cancels the prior
+leg's in-flight requests — legs green ⇒ one eval). Lane 11/11 ×2,
+turbo 45/45, vitest 33/33.
 
 **Non-goals:** calendar aggregation beyond the spec's rows; reporting
 surfaces; mobile (`16`).

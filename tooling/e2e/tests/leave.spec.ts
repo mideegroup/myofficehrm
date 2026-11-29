@@ -7,6 +7,7 @@ import {
   authed,
   canLogin,
   login,
+  tenantRequest,
   type Session,
 } from "../src/api.js";
 import { psql } from "../src/compose.js";
@@ -68,6 +69,18 @@ import { loadFixtures } from "../src/fixtures.js";
  */
 const alpha = TENANTS.alpha;
 const runTag = `e2e-lv-${Date.now().toString(36)}`;
+
+/** A real multipart payload for the attachment round-trip leg — a
+ *  1×1 PNG whose detected mime agrees with the declared one (the §5.1
+ *  mismatch gate governs on detection, never the claim). */
+const PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49,
+  0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06,
+  0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44,
+  0x41, 0x54, 0x78, 0x9c, 0x62, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d,
+  0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+  0x60, 0x82,
+]);
 
 /** Fixture users — fictional; the only seam for a non-admin user. */
 const EMP = {
@@ -138,7 +151,7 @@ interface Span {
 }
 /** Allocated working-day spans — assigned in beforeAll. */
 let spans!: Record<
-  "spine" | "reject" | "apiReject" | "sick" | "pool" | "draft",
+  "spine" | "reject" | "apiReject" | "sick" | "pool" | "draft" | "attach",
   Span
 >;
 let spineRequestId = "";
@@ -281,6 +294,25 @@ async function submitRequest(
 /** The requests-list row carrying this run's reason tag. */
 const rowFor = (page: Page, reason: string) =>
   page.getByRole("row", { name: new RegExp(reason.slice(0, 40)) });
+
+/** Page the requests list until the run-tag row renders — cancelled
+ *  and rejected residue rows STAY listed (the audit posture), so
+ *  accumulated runs eventually push this run's rows behind Load more.
+ *  Polls rather than early-exits: right after `goto` the list itself
+ *  is still loading, so "Load more" is absent without meaning "last
+ *  page"; and the button's label flips to "Loading…" mid-fetch —
+ *  `isEnabled` is the real click gate. */
+async function rowVisible(page: Page, reason: string) {
+  const row = rowFor(page, reason);
+  const more = page.getByRole("button", { name: /^(Load more|Loading)/ });
+  for (let i = 0; i < 30 && (await row.count()) === 0; i += 1) {
+    if ((await more.count()) > 0 && (await more.isEnabled())) {
+      await more.click();
+    }
+    await page.waitForTimeout(400);
+  }
+  return row;
+}
 
 // ────────────────────────────────────────────────────────────────────
 // Seed — everything the legs need, convergent across re-runs.
@@ -492,6 +524,7 @@ test.beforeAll(async () => {
   const annualTypeId = typeIds["E2EANN"]!;
   const hoursTypeId = typeIds["E2EHRS"]!;
   const noHalfTypeId = typeIds["E2ENHF"]!;
+  const sickTypeId = typeIds["E2ESICK"]!;
 
   // 6. Entitlements — the current + next leave-year periods so a
   //    December run's forward dates stay covered either side.
@@ -500,7 +533,7 @@ test.beforeAll(async () => {
     `${new Date().getFullYear() + 1}-01-01`,
   ];
   for (const [employeeId, grants] of [
-    [empEmployeeId, [annualTypeId, hoursTypeId, noHalfTypeId]],
+    [empEmployeeId, [annualTypeId, hoursTypeId, noHalfTypeId, sickTypeId]],
     [poolEmployeeId, [annualTypeId]],
   ] as const) {
     for (const period of periods) {
@@ -570,6 +603,7 @@ test.beforeAll(async () => {
     sick: { start: days[4]!, end: days[4]! },
     pool: { start: days[5]!, end: days[5]! },
     draft: pair(days[6]!, days[7]!),
+    attach: { start: days[8]!, end: days[8]! },
   };
 });
 
@@ -619,7 +653,7 @@ test("employee: balances cards → day-unit submit lands `submitted` in my reque
 
   // Back on the list — the row carries the submitted status + reason.
   await page.goto(`${alpha.origin}/leave`);
-  const row = rowFor(page, `${runTag} spine`);
+  const row = await rowVisible(page, `${runTag} spine`);
   await expect(row).toBeVisible();
   await expect(row.getByText("Submitted")).toBeVisible();
   await close();
@@ -746,7 +780,7 @@ test("employee: approved self-cancel → `cancelled`; the assignee is notified",
   await dialog.getByRole("button", { name: "Cancel request" }).click();
 
   await page.waitForURL("**/leave");
-  const row = rowFor(page, `${runTag} spine`);
+  const row = await rowVisible(page, `${runTag} spine`);
   await expect(row.getByText("Cancelled")).toBeVisible();
   await close();
 
@@ -828,7 +862,7 @@ test("manager: reject requires a comment — client gate, server 422, requester 
     EMP,
     "/leave",
   );
-  const row = rowFor(empPage, `${runTag} reject`);
+  const row = await rowVisible(empPage, `${runTag} reject`);
   await expect(row.getByText("Rejected")).toBeVisible();
   await closeEmp();
 });
@@ -1033,4 +1067,88 @@ test("employee: draft save → edit patch → detail Submit lands `submitted`", 
     page.getByText(`${runTag} drafted`, { exact: true }),
   ).toBeVisible();
   await close();
+});
+
+// ────────────────────────────────────────────────────────────────────
+// Leg 11 — the §11 attachment round-trip over real multipart (the
+// descriptor leg stops at LEAVE_ATTACHMENT_REQUIRED): upload → the
+// request-bound bare FileObject → signed issuance → bytes through the
+// web origin's /files/ pass-through, on BOTH serve axes §11 names —
+// the requester AND the decide-covered approver.
+// ────────────────────────────────────────────────────────────────────
+test("attachments: upload → bound request → signed bytes for requester + approver", async () => {
+  test.setTimeout(180_000);
+
+  // The bare-FileObject staging mount — real multipart over the wire.
+  const upload = await emp.request.fetch(
+    "/api/bff/v1/leave/requests/attachments",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${emp.accessToken}`,
+        "X-CSRF-Token": emp.csrfToken,
+      },
+      multipart: {
+        file: {
+          name: `${runTag}.png`,
+          mimeType: "image/png",
+          buffer: PNG_BYTES,
+        },
+      },
+    },
+  );
+  expect(upload.status()).toBe(201);
+  const fileObject = (
+    (await upload.json()) as EnvelopeList<{ id: string; status: string }>
+  ).data!.item!;
+  // `scanning` on a cold lane, `clean` once clamd is warm enough to
+  // answer inside the upload's own drive — both are the real posture.
+  expect(fileObject.status).toMatch(/^(scanning|clean)$/);
+
+  // A submitted E2ESICK binds it — mgr gets the pending decide task.
+  const created = await apiMutate(emp, "POST", "/api/bff/v1/leave/requests", {
+    leaveTypeId: typeIds["E2ESICK"]!,
+    startDate: spans.attach.start,
+    endDate: spans.attach.end,
+    reason: `${runTag} attach`,
+    attachmentFileObjectId: fileObject.id,
+    status: "submitted",
+  });
+  expect(created.status).toBe(201);
+  const attachRequestId = (created.body!.data!.item as { id: string }).id;
+
+  // Both §11 serve axes issue — the requester (requestReadable) and the
+  // approver on the bound pending task (requestDecideable). Issuance
+  // polls: a cold clamd queues the verdict, and each attempt lazily
+  // re-drives the scan (the fail-queued contract) — 409 = still
+  // scanning, anything else is a real failure.
+  for (const session of [emp, mgr]) {
+    let url: string | undefined;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const issued = await apiMutate(
+        session,
+        "POST",
+        `/api/bff/v1/leave/requests/${attachRequestId}/attachment/download`,
+        {},
+      );
+      if (issued.status === 201) {
+        url = (issued.body!.data!.item as { url: string }).url;
+        break;
+      }
+      expect(issued.status).toBe(409);
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+    }
+    expect(url).toContain("/content?token=");
+
+    // The minted link answers the FILE from the web origin — the
+    // /files/ proxy location is the deployment fact under test; an
+    // index.html fallback would serve the SPA instead.
+    const ctx = await tenantRequest(alpha);
+    const download = await ctx.get(url!);
+    expect(download.status()).toBe(200);
+    expect(download.headers()["content-type"]).not.toContain("text/html");
+    expect(download.headers()["content-disposition"]).toContain("attachment");
+    expect(await download.body()).toEqual(PNG_BYTES);
+    await ctx.dispose();
+  }
 });

@@ -312,7 +312,22 @@ export function LeavePage() {
                     onClick={() => guardedNav(`/leave/requests/${r.id}`)}
                   >
                     <TableCell>
-                      <TypeName request={r} balances={balances} />
+                      {/* A real link, not just the row's click handler —
+                          keyboard users reach the detail via Tab+Enter and
+                          the click still routes through the dirty-form
+                          guard (P2-T3). `stopPropagation` keeps the row's
+                          own onClick from double-navigating. */}
+                      <a
+                        href={`/leave/requests/${r.id}`}
+                        className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          guardedNav(`/leave/requests/${r.id}`);
+                        }}
+                      >
+                        <TypeName request={r} balances={balances} />
+                      </a>
                     </TableCell>
                     <TableCell className="text-muted-foreground">
                       {formatBizRange(r.startDate, r.endDate)}

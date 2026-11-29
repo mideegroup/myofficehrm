@@ -273,16 +273,30 @@ function PolicySheet({
               description={t("admin.leave.policies.form.effectiveTo.hint")}
               error={errors["effectiveTo"]}
             >
-              <DatePicker
-                value={
-                  form.effectiveTo
-                    ? pickerDateFromBiz(form.effectiveTo)
-                    : undefined
-                }
-                onChange={(d) =>
-                  set("effectiveTo", d ? bizDateFromPicker(d) : "")
-                }
-              />
+              <div className="space-y-2">
+                <DatePicker
+                  value={
+                    form.effectiveTo
+                      ? pickerDateFromBiz(form.effectiveTo)
+                      : undefined
+                  }
+                  onChange={(d) =>
+                    set("effectiveTo", d ? bizDateFromPicker(d) : "")
+                  }
+                />
+                {/* The picker only emits dates — this toggle is the way
+                    BACK to open-ended once a date is picked (checking it
+                    clears; picking a date un-checks it automatically). */}
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox
+                    checked={form.effectiveTo === ""}
+                    onCheckedChange={(v) => {
+                      if (v === true) set("effectiveTo", "");
+                    }}
+                  />
+                  {t("admin.leave.policies.form.openEnded")}
+                </label>
+              </div>
             </Field>
           </div>
 
@@ -293,7 +307,13 @@ function PolicySheet({
             >
               <Select
                 value={form.accrualFrequency}
-                onValueChange={(v) => set("accrualFrequency", v)}
+                onValueChange={(v) => {
+                  set("accrualFrequency", v);
+                  // "None" disables the rate field — clear a retained
+                  // value so the disabled state can't carry a rate the
+                  // save gate then rejects (rateWithNone).
+                  if (v === "none") set("accrualRate", "");
+                }}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -546,8 +566,12 @@ function WindowEndSheet({
     setErrors({});
     setTopError(undefined);
     setEffectiveTo(policy.effectiveTo ?? "");
-    setOpenEnded(policy.effectiveTo === null);
-  }, [open, policy]);
+    // Open-ended is a FUTURE-window posture only — the live window's
+    // sheet exists to close it, so the date field always shows and the
+    // save gate requires a valid end (a hidden checked toggle would
+    // send null and the close would silently no-op).
+    setOpenEnded(windowClassName === "future" && policy.effectiveTo === null);
+  }, [open, policy, windowClassName]);
 
   const save = async () => {
     if (policy === null) return;

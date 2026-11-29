@@ -71,16 +71,23 @@ export function formatInstant(iso: string): string {
   });
 }
 
-const RELATIVE_STEPS: { seconds: number; unit: Intl.RelativeTimeFormatUnit }[] =
-  [
-    { seconds: 60, unit: "second" },
-    { seconds: 3600, unit: "minute" },
-    { seconds: 86400, unit: "hour" },
-    { seconds: 604800, unit: "day" },
-    { seconds: 2629800, unit: "week" },
-    { seconds: 31557600, unit: "month" },
-    { seconds: Number.POSITIVE_INFINITY, unit: "year" },
-  ];
+const RELATIVE_STEPS: {
+  /** The bucket's upper bound in seconds. */
+  seconds: number;
+  unit: Intl.RelativeTimeFormatUnit;
+  /** The unit's own size — the divisor, NOT the bucket bound (a 2-hour-old
+   *  stamp divides by 3600, not the 86400 limit — else it reads "this
+   *  hour"). */
+  unitSeconds: number;
+}[] = [
+  { seconds: 60, unit: "second", unitSeconds: 1 },
+  { seconds: 3600, unit: "minute", unitSeconds: 60 },
+  { seconds: 86400, unit: "hour", unitSeconds: 3600 },
+  { seconds: 604800, unit: "day", unitSeconds: 86400 },
+  { seconds: 2629800, unit: "week", unitSeconds: 604800 },
+  { seconds: 31557600, unit: "month", unitSeconds: 2629800 },
+  { seconds: Number.POSITIVE_INFINITY, unit: "year", unitSeconds: 31557600 },
+];
 
 const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
 
@@ -91,11 +98,8 @@ export function formatRelativeTime(iso: string): string {
     (new Date(iso).getTime() - Date.now()) / 1000,
   );
   const step = RELATIVE_STEPS.find((s) => Math.abs(deltaSeconds) < s.seconds)!;
-  const divisor =
-    step.seconds === Number.POSITIVE_INFINITY
-      ? 31557600
-      : step.seconds === 604800
-        ? 604800
-        : step.seconds;
-  return relative.format(Math.trunc(deltaSeconds / divisor), step.unit);
+  return relative.format(
+    Math.trunc(deltaSeconds / step.unitSeconds),
+    step.unit,
+  );
 }

@@ -2428,6 +2428,44 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **P3-T9 review round (PR #70)** (2026-11-30, same branch) — Devin
+  Review's 13 findings addressed: **Bugs** — an open-ended LIVE
+  policy window could never close (`WindowEndSheet` hid the picker
+  while `openEnded` stayed checked; now future-only, the live sheet
+  always requires an end date); a half-day draft switching to a
+  no-half/hour type sent its hidden flags through the PATCH
+  (`updateDraftRequest` preserves omitted fields →
+  `LEAVE_HALF_DAY_NOT_ALLOWED` on the merged shape — the patch body
+  now clears them explicitly); `/leave` request rows were unreachable
+  by keyboard (the Type cell now carries a real anchor through the
+  guarded nav — `08` §7's DoD); `Team` "Today" cleared the calendar
+  without re-fetching when already anchored on today (skeleton
+  forever — now a no-op); a read notification stayed in the
+  `?unread` filtered list (the empty state never landed — unread
+  mode now drops the row, cursor preserved); dev downloads opened
+  the SPA, not the file (vite gained the `/files/` pass-through the
+  production template has — signed links are root-relative);
+  `PolicySheet` couldn't un-pick an end date (open-ended checkbox
+  bound to `effectiveTo === ""`) and disabled the accrual-rate field
+  without clearing it on "None" (rate clears with the frequency —
+  the save gate's `rateWithNone` can no longer trip on a field the
+  admin can't edit); `/admin/leave` gated on `leave:read` only —
+  a `leave:false` build still opened it for an admin (the nav item
+  + `RequireGate` now AND the `leave` module like the other leave
+  surfaces); `formatRelativeTime` divided by the bucket's upper
+  bound, not the unit — a 2-hour-old notification read "this hour"
+  (each step carries its own `unitSeconds` divisor). **Analysis** —
+  spec 13's contract table gained the two attachment rows (`POST
+  …/attachments`, `POST …/{id}/attachment/download`) the BFF ships
+  (v0.8); `scanning` attachments render the Download affordance on
+  both surfaces — issuance re-drives a stuck scan server-side, so
+  it IS the retry (`quarantined` stays terminal); the e2e suite
+  gained the §11 round-trip leg (multipart upload → bound request →
+  signed bytes through the web origin for requester AND approver),
+  and `leave.spec.ts` row lookups now page the 25-row "Load more"
+  list (cancelled/rejected residue stays listed — accumulated runs
+  had pushed new rows to page 2).
+
 - **Tailwind v4 `@source` gap — `packages/ui` was never scanned**
   (2026-11-25). v4 auto-detection covers only the importing
   project's root (`apps/web`), so every ui-only utility

@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.7
+version: 0.8
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
 depends-on: 00 (F5, F7, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes)
-last-updated: 2026-11-29
+last-updated: 2026-11-30
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -34,7 +34,7 @@ Written as a public spec:
 | `GET/POST /bff/v1/me/emergency-contacts` · `PATCH/DELETE …/{id}` | Own emergency contacts (POST honors `Idempotency-Key` — §5) |
 | `GET/POST /bff/v1/me/dependants` · `PATCH/DELETE …/{id}` | Own dependants (POST honors `Idempotency-Key` — §5) |
 | `GET /bff/v1/leave/balances` | Balances per type/period |
-| `GET/POST /bff/v1/leave/requests` · `GET/PATCH/DELETE …/{id}` · `POST …/{id}/submit` | Submit, view, cancel; PATCH = the owner-editable draft edit, POST …/{id}/submit = the saved draft's promote (leave.md §8.1/§10.2) |
+| `GET/POST /bff/v1/leave/requests` · `GET/PATCH/DELETE …/{id}` · `POST …/{id}/submit` · `POST …/attachments` · `POST …/{id}/attachment/download` | Submit, view, cancel; PATCH = the owner-editable draft edit, POST …/{id}/submit = the saved draft's promote (leave.md §8.1/§10.2); `…/attachments` = the §11 upload mount (multipart `file` → bare FileObject for `attachmentFileObjectId`), `…/attachment/download` issues the request attachment's `/files/{id}/content` signed URL |
 | `GET /bff/v1/attendance/today` · `POST /clock-events` | Day status + clock in/out (attendance module enabled → advertised via capabilities) |
 | `GET /bff/v1/schedule` | My roster/shifts, date-range view — capability-gated on attendance |
 | `GET /bff/v1/approvals` · `POST …/{id}/decision` | Pending approvals + act |

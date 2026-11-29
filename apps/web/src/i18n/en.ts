@@ -412,6 +412,7 @@ export const en: TranslationDictionary = {
   "admin.leave.policies.form.effectiveTo": "Effective to",
   "admin.leave.policies.form.effectiveTo.hint":
     "Leave empty for open-ended — the next window's start closes it.",
+  "admin.leave.policies.form.openEnded": "Open-ended (no end date)",
   "admin.leave.policies.form.accrualFrequency": "Accrual frequency",
   "admin.leave.policies.form.accrualRate": "Accrual rate",
   "admin.leave.policies.form.accrualRate.hint": "Units per accrual tick.",

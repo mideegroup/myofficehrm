@@ -225,6 +225,13 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
 
   const patchBody = (f: FormState) => ({
     ...sharedFields(f),
+    // PATCH preserves omitted fields — a stored half-day flag would
+    // survive a switch to a no-half/hour type (whose controls hide) and
+    // trip LEAVE_HALF_DAY_NOT_ALLOWED on the merged shape. Send the
+    // explicit clear so the hidden state can't ride the type change.
+    ...(!type?.allowHalfDay || isHour
+      ? { startHalf: false, endHalf: false }
+      : {}),
     ...(isHour
       ? { hours: Number(f.hours), unit: "hour" as const }
       : { hours: null, unit: "day" as const }),

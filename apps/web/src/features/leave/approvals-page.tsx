@@ -153,7 +153,10 @@ function ApprovalCard({
                 {t("leave.detail.field.attachment")}
               </span>
               <AttachmentStatusBadge status={subject.attachmentStatus} />
-              {subject.attachmentStatus === "clean" && (
+              {/* Same retry posture as the employee detail — issuance
+                  re-drives a stuck scan; `quarantined` is the terminal
+                  state the server 409s on. */}
+              {subject.attachmentStatus !== "quarantined" && (
                 <Button
                   variant="secondary"
                   size="sm"

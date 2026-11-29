@@ -120,26 +120,34 @@ export function NotificationsPage() {
     load();
   }, [load]);
 
-  const markRead = useCallback((id: string) => {
-    if (readIssued.current.has(id)) return;
-    readIssued.current.add(id);
-    essApi
-      .markNotificationRead(id)
-      .then((item) => {
-        setPage((prev) =>
-          prev === null
-            ? prev
-            : {
-                ...prev,
-                items: prev.items.map((n) => (n.id === id ? item : n)),
-              },
-        );
-        emitNotificationsChanged();
-      })
-      .catch(() => {
-        readIssued.current.delete(id);
-      });
-  }, []);
+  const markRead = useCallback(
+    (id: string) => {
+      if (readIssued.current.has(id)) return;
+      readIssued.current.add(id);
+      essApi
+        .markNotificationRead(id)
+        .then((item) => {
+          setPage((prev) =>
+            prev === null
+              ? prev
+              : {
+                  ...prev,
+                  // Under "Unread only" a read row no longer belongs — drop
+                  // it (the cursor survives so Load-more still pages the
+                  // remaining unread); in All mode the row updates in place.
+                  items: unreadOnly
+                    ? prev.items.filter((n) => n.id !== id)
+                    : prev.items.map((n) => (n.id === id ? item : n)),
+                },
+          );
+          emitNotificationsChanged();
+        })
+        .catch(() => {
+          readIssued.current.delete(id);
+        });
+    },
+    [unreadOnly],
+  );
 
   return (
     <div className="space-y-6">
