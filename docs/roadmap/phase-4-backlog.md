@@ -1,0 +1,681 @@
+# Phase-4 Backlog — Configuration & UI Engine
+
+<!--
+status: normative
+version: 0.1
+owner: product owner
+class: process — execution-ready task list (spec 09 §11 task template)
+depends-on: 00 (decision log — pending-owner items), 09 (§6 phase
+            definition, §11 task template),
+            spec/modules/config-engine (the build spec — P3-T10),
+            roadmap/phase-3-backlog (carried deferred cards + card
+            format), adr/0007 (deferred conditions)
+last-updated: 2026-11-30
+-->
+
+Spec `09` §6: "Custom fields/values · form definitions/sections/fields ·
+validation · conditional visibility · then layout/menu/dashboard/theme
+builders + component registry + `schemaVersion` handling (`04` §9)."
+
+The normative build spec is `docs/spec/modules/config-engine.md`
+(P3-T10 — authored per the roadmap §3 spec-one-phase-ahead rule). Cards
+reference its section numbers (`spec §N` below) rather than re-deciding
+scope here. `09` §6's ordering is sequencing, not preference — custom
+fields/values first (the builders consume their machinery), builders
+second, registry + lifecycle woven through.
+
+> **Cards describe what is LEFT** — the convention carries over from
+> `phase-3-backlog`: each card is drafted from `09` §6 + the module
+> spec minus what earlier phases already consumed (job runner +
+> `consistency.check` consumer + `consistency_findings` surface, outbox
+> dispatcher, ScopeResolver + `resolveCoverage`, ESS surface +
+> capabilities machinery, FileObject AV pipeline + upload engine,
+> seed/refresh permission path, `lifecycleOps` visibility engine,
+> tenant-scoped config cache groundwork `02` §9).
+>
+> **Card format** (per `09` §11 + the carried convention): Objective /
+> Context / Requirements / Acceptance / Evidence-on-completion /
+> Non-goals. Evidence blocks land on completion in the awaiting-review
+> posture (`feature/*` branch + PR; `development` is PR-only).
+>
+> **UI convention:** studio builder surfaces are net-new design on the
+> shipped design system (`packages/ui`/`packages/theme`, the P2-T1
+> chrome + nav-as-data gating); nav entries gate on the `studio:*` keys
+> spec §9.1 defines. The resolved-descriptor contract (spec §7.4) is
+> the only shape renderers consume — no def-table reads in UI code.
+
+## Inherited gate — carried from Phase 3
+
+Phase-4 cards must not silently decide these. Status per `00` §6 —
+provisional items follow the recorded default or stop and raise per
+`00` §9.
+
+### `adr/0007` deferred conditions
+
+| Cond | Gate | Where it bites in Phase 4 | Ordering constraint |
+|------|------|---------------------------|---------------------|
+| 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context | **DISCHARGED in P2-T9** — studio needs no new job types this phase (spec §14: assertions ride `consistency.check`) | none |
+| 12 | Scoped row export/delete + crypto-shred | The nine new def tables register `ERASURE_MANIFEST` scope `tenant` in the same change that migrates them; `employees.custom_fields` values ride the host's entry; §4.3's file-refs obligation registers on the manifest's file-refs collection (spec §15) | every schema card updates the manifest in the same change — the coverage test makes it structural |
+| 5 | Nightly `pg_policies` drift audit | regression-watch only: the nine new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §15) | every card adding a tenant-scoped table updates the baseline in the same change |
+
+### Pending owner (`00` §6)
+
+| ID | Decision | Cards it touches | Blocking? |
+|----|----------|------------------|-----------|
+| D8 | Self-hosted push relay | none — no push consumer | no — decide before the first push consumer |
+| D14 | Eventing — **decided** | studio emits no outbox events this phase (spec §13's recorded ruling — no domain subscriber exists; the Phase-5 webhook card revisits) | no |
+| D16 | Docs home | none — recorded decided | no |
+
+### Verification carried (owner action)
+
+- **Merge gating** (`08` §8 — six lanes must gate merges): the
+  recorded free-plan exception stands — enforcement is the local
+  `pre-push` hook + PR convention until the plan upgrades or the repo
+  goes public.
+
+### Spec findings to dispose (config-engine.md §19 — recorded, not edited)
+
+P3-T10 authored six findings against `03`/`13` canon — each is an
+**additive expand-contract amendment**; disposition lands with the card
+that first needs it (the P2-T12 → P3-T1 precedent):
+
+| # | Finding | Disposition | Owning card |
+|---|---------|-------------|-------------|
+| F-CONFIG-1 | `03` §7 names config entities without column detail — spec §2 owns it | `03` §7 mirrors at next edit — no amendment required | informational |
+| F-CONFIG-2 | `03` §7's provisional `CustomFieldValue` paragraph retires — JSONB-on-host won the eval | `03` §7 amendment replacing the paragraph | P4-T1 |
+| F-CONFIG-3 | `employees.custom_fields jsonb NOT NULL DEFAULT '{}'` — the host column | `03` §5 amendment + the migration itself | P4-T1 |
+| F-CONFIG-4 | No `LayoutDefinition` — layout is a `TenantSetting` selection | `03` §7 mirrors the posture at next edit | informational |
+| F-CONFIG-5 | `13` §1 needs the `GET /bff/v1/forms/{target}` row + `me/profile` `customFields` | additive `13` §1 amendment (the `13` v0.6/v0.7 precedent) | P4-T6/P4-T9 |
+| F-CONFIG-6 | `03` §9 group coverage = typed columns; custom values take permission+audit only | `03` §9 mirror note at next edit | informational |
+
+### Phase-3 deferred cards carried (referenced, not re-litigated)
+
+- **D-P2-1** — employee numbering + email identity rules (`sign_in_email`
+  open remainder, D20).
+- **D-P2-2** — "Ask MiDee AI" placement + execution model (V2).
+- **D-P3-3** — approval-gated ESS profile PATCH consumer — the grouped
+  self-write mechanism spec §11 names as the gate for grouped custom
+  fields.
+- **D-P3-5** — the four Phase-4-bound items land as cards HERE per the
+  recorded dispositions: addresses hardening (P4-T11), the
+  `AddressLookupProvider` seam (ToS review first), localized labels via
+  the i18n seam (P4-T11), onboarding/offboarding checklists build —
+  gated on `checklists.md` authored (P4-T11's conditional scope).
+- **D-P3-1/D-P3-2/D-P3-4** — leave-domain deferrals; untouched by Phase 4.
+
+---
+
+## Task cards
+
+### P4-T1 — Config schema foundation (spec §15)
+
+**Objective:** the nine def tables (`custom_field_definitions`,
+`form_definitions`/`form_sections`/`form_fields`,
+`menu_definitions`/`menu_items`, `dashboard_definitions`/
+`dashboard_widgets`, `theme_definitions`/`theme_tokens`) + the
+`employees.custom_fields` host column + `studio:*` permission seeds land
+— migrations + drizzle schema + `policy-coverage.json` +
+`ERASURE_MANIFEST` + `seed refresh` path, expand-contract only (`14` §3).
+
+**Context:** spec §15 carries the shaping — `(tenant_id, id)` PKs,
+children `CASCADE` to version rows, `form_fields.custom_field_definition`
+`RESTRICT`, §2.1's partial uniques (one draft + one published per
+`(tenant_id, key)`), `theme_tokens`/`menu_items`/etc. per-parent key
+uniques, `schema_version NOT NULL` everywhere, `active` only on
+`custom_field_definitions`. F-CONFIG-2/3 dispositions land here (the
+finding-owning card). §10 visibility layer on all nine; standard DML
+grants (defs are admin content — no append-only). `studio:*` keys per
+spec §9.1 via the seed-refresh path; `studio.layout` +
+`studio.activeTheme` TenantSetting keys documented (no rows seeded —
+built-in defaults, spec §16).
+
+**Requirements:** migrations expand-contract only; seeds idempotent +
+re-runnable through `seed refresh`; no service code beyond the schema
+package; every new table enumerated in `policy-coverage.json` +
+`ERASURE_MANIFEST` in the same change (the coverage tests make it
+structural).
+
+**Acceptance:** migrations apply clean on a fresh + populated tenant;
+`employees.custom_fields` defaults `{}`; grants + uniques enumerated;
+seeded `studio:*` keys present at provisioning + refresh;
+`pnpm turbo build typecheck lint` + format gate green.
+
+**Evidence (on completion):** migration ids + coverage/manifest diffs +
+spec pointer.
+
+**Non-goals:** any service/route/UI; grammar implementation (P4-T2);
+canon edits beyond the recorded F-CONFIG amendments.
+
+### P4-T2 — `packages/studio-schemas`: grammars + registries + rule algebra (spec §§3, 5, 6.1, 8)
+
+**Objective:** the placeholder package gains its named content — the zod
+grammars for every def kind, the §5 predicate algebra (schemas + the
+pure evaluator), the §6.1 registry vocabularies, and §8's
+`SCHEMA_VERSIONS` + `DECODERS` + `migrateDef` chains at v1.
+
+**Context:** spec §1 names the package's contents; `00` §3 is the
+load-bearing rule — a schema that cannot express executable content IS
+the boundary. The evaluator is pure TS (no DB, no React) — api write
+paths AND web renderers run the same code (spec §5.3). Registry
+inventories per spec §6.1: `WIDGET_REGISTRY` (`04` §6/§8's set with
+`propSchema`s), `NAV_ROUTE_REGISTRY`, `FIELD_BINDINGS['employee']` (with
+the canonical default form, spec §7.3), `FORM_TARGETS`,
+`MENU_TARGETS`, `DASHBOARD_TARGETS`, `LAYOUTS`, `SCHEME_NAMES`
+(sourced from `packages/theme`, never a second copy), `ICON_SET`,
+`PERMITTED_THEME_TOKENS` (spec §2.6's allowlist — D-th-4's resolution).
+
+**Requirements:** every `04` §2 initial field type's value/config/
+constraint grammar (spec §3.1 table verbatim); the §5.1 condition
+schema (depth ≤3, leaves ≤16, sibling-field refs, cycle detection as a
+validator helper) + §5.2 constraint operators; def-kind grammars for
+form/menu/dashboard/theme/field including the §2 skeletons;
+`migrateDef` is a real chain interface (identity at v1, exercised by a
+v0→v1 fixture so the machinery is proven not decorative); zero
+executable-content shapes anywhere — the boundary is enforced by what
+the schemas omit.
+
+**Acceptance:** every spec §3.1 type + §5 grammar round-trips through
+the schemas; the evaluator is deterministic + covered by unit tests
+incl. the cycle/depth/leaf caps + every §5.4 exclusion rejecting;
+registries export typed vocabularies; `pnpm test` green on the package.
+
+**Evidence (on completion):** the package's public surface + test
+counts.
+
+**Non-goals:** DB access, React, api wiring — the package is pure
+grammar; consumer impls (widget React components) are P4-T9.
+
+### P4-T3 — `shared/studio/` engine: resolve + validate + descriptors (spec §§4.2, 5.3, 7, 12)
+
+**Objective:** the callable engine every bucket's write/read tx reaches —
+`resolveForm`, `resolveMenu`, `resolveDashboard`, `resolveTheme`,
+`resolveLayout`, `validateValues`, `evaluateConditions` (DB-facing half:
+def loads + host-row reads), the §7.4 resolved-descriptor compiler with
+axis filtering, and the `02` §9 tenant-scoped config cache with
+invalidation-on-write.
+
+**Context:** the `shared/workflows/` precedent (P3-T4 — `hrm → studio`
+is lint-denied; `shared/` is the only legal home for machinery domain
+buckets consume). Resolution composes: published def OR the §7.3
+builtin default (`source` marked) → atom in-lining → registry
+resolution → §6.3 `unresolved` marking → axis filtering (spec §9.2 —
+the caller's axes intersect group keys). `validateValues` implements
+spec §4.2's five-step order (resolve → visibility → hidden-field 422 →
+read-only 422 → §3.1/§5.2 constraint pass → merge) so `hrm`'s employee
+PATCH and the ESS patch share one gate.
+
+**Requirements:** descriptors carry `source`, per-field effective
+constraints + conditions + registry metadata, `unresolved` marks; axis
+filtering happens server-side at resolve (never post-hoc); cache keys
+tenant-prefixed; the engine never bypasses `withTenant()`.
+
+**Acceptance:** resolve + validate prove the spec §4.2 order end-to-end
+on DB-gated specs (hidden-field and read-only rejects, group-denied
+omission, builtin-default fallback, unresolved marking, axis filtering);
+double-resolve hits the cache; invalidation lands on def writes.
+
+**Evidence (on completion):** spec file + DB-gated test counts.
+
+**Non-goals:** routes/controllers (P4-T7); the value write path on
+employee (P4-T6); builder impls.
+
+### P4-T4 — Custom field defs admin surface + values on employee (spec §§2.2, 3, 4, 10.1)
+
+**Objective:** `studio/` field-def CRUD + lifecycle + the
+`customFields` sub-object on `PATCH /employees/:id` — the value
+materialization half of `09` §6's "custom fields/values" first.
+
+**Context:** `custom_field_definitions` is the atom posture (spec
+§2.1 — no versions; `active` + §10 profile); §3.2's frozen axes
+(`key`/`target` immutable; `type`/`field_group` reference-gated);
+`key` forever-unique `(tenant_id, target, key)` across visibility
+states → `STUDIO_FIELD_KEY_IN_USE`. Value writes ride the employee
+PATCH through `shared/studio/`'s `validateValues` — §4.2's per-key
+merge, `customFields.<key>` audit granularity, §4.3's ref-liveness +
+filer-provenance file gates, §4.4's group+axis composition. Reads:
+`GET /employees/:id` gains the axis-filtered `customFields` object.
+
+**Requirements:** the §10.1 field routes verbatim incl. lifecycle
+verbs; DELETE gates on zero bindings + zero stored values
+(`STUDIO_FIELD_REFERENCED`); the values write path shares
+`writeEmployeeFields`' lock + merge posture (no whole-blob rewrite);
+grouped values omit-don't-error on reads, audit
+`employee.customfield.read` on non-owner grouped reads.
+
+**Acceptance:** the §10.3 vocabulary verbatim on every failure mode
+(`STUDIO_FIELD_FROZEN`, `hidden-field`, `read-only-field`,
+`group-denied`…); concurrent per-key PATCHes merge; deny matrix on all
+verbs; DB-gated specs prove §4.2's order + audit dotted paths.
+
+**Evidence (on completion):** route list + spec counts.
+
+**Non-goals:** form defs (P4-T5), ESS write surface (P4-T6), builder
+entities, the studio web UI (P4-T9).
+
+### P4-T5 — Form definitions: tree + lifecycle + resolved descriptors (spec §§2.3, 7, 10)
+
+**Objective:** `form_definitions` + `form_sections` + `form_fields` —
+the composite-def machinery: create → draft → revise → publish →
+superseded → unpublish, the draft tree save (one-tx children), and the
+`resolve/form` consumer path.
+
+**Context:** spec §7's machine — singleton publish per
+`(tenant_id, key)` (key = `FORM_TARGETS` member), the publish tx
+(draft→published + incumbent→superseded + `studio.def.published`
+audit), the `409 STUDIO_PUBLISH_CONFLICT` race, published-row
+immutability, the built-in default when no published def exists.
+Publish re-validates against current grammar + registries + field-def
+liveness (spec §7.2 — a def can't publish dangling). Form fields bind
+`builtin` (FIELD_BINDINGS) or `custom` (field keys) refs per §2.3 —
+tighten-only overrides.
+
+**Requirements:** the §10.1 form routes verbatim incl. `/revise`,
+`/publish`, `/unpublish`, `/validate` (dry-run); content saves replace
+the child tree in one tx; the resolved descriptor matches spec §7.4's
+shape; lifecycle verbs honor §7.1's published-row rule (unpublish
+before archive).
+
+**Acceptance:** the full lifecycle round-trips DB-gated — draft →
+publish → revise → publish (supersession atomic), unpublish → builtin
+fallback resolved `source:'builtin'`, concurrent publish → one 409,
+grammar-invalid draft → publish-time 422 not runtime drift.
+
+**Evidence (on completion):** route list + spec counts.
+
+**Non-goals:** menu/dashboard/theme kinds (P4-T8 — they ride the same
+machinery once it's proven); ESS rows; the builder UI.
+
+### P4-T6 — Validation + conditional-visibility consumers: employee PATCH + ESS profile (spec §§4.2, 5.3, 11)
+
+**Objective:** the rule grammar goes live on real write paths — admin
+employee PATCH + `PATCH /bff/v1/me/profile` `customFields` — plus the
+ESS descriptor + payload rows (F-CONFIG-5's disposition card).
+
+**Context:** spec §5.3's authority split — server re-evaluates
+everything, the client runs the same `studio-schemas` evaluator for
+live UX. ESS rows per spec §11 verbatim: `GET /bff/v1/forms/{target}`
+(axis-filtered descriptor), `me/profile` `customFields` read + patch
+(`self`-writable ungrouped only — grouped self-writes await the
+D-P3-3 approval consumer). `13` §1 amendment lands here per the
+leave.md precedent (additive under `13` §2).
+
+**Requirements:** §4.2's order verbatim on both surfaces; per-field
+`422` details on hidden/read-only/unbound/group-denied; own-axis
+binding server-side (a foreign employee's `customFields` is
+unreachable); `capabilities` honest — no new module flag (spec §11).
+
+**Acceptance:** deny matrix e2e — self writes self-axis fields, rejects
+admin/manager/permission axes + grouped fields + hidden/read-only;
+`bff.integration.spec.ts` extended on the real stack; `13` §1 rows land
+with the implementation per F-CONFIG-5.
+
+**Evidence (on completion):** spec counts + the `13` diff.
+
+**Non-goals:** grouped self-writes (the approval consumer is its own
+card), the admin employee-form UI (P4-T9).
+
+### P4-T7 — Studio admin REST + registry surface (spec §10)
+
+**Objective:** the `/studio/*` route family complete + coherent —
+whatever T4/T5/T8 didn't already mount: the shared verb set
+(conventions, envelope, cursor, `Idempotency-Key`, error mapping),
+`GET /studio/registry` (the builder palette), `GET /studio/resolve/*`
+admin read surface, `GET/PUT /studio/layout`, and the
+`studio.definitions` export/import routes (spec §8.3).
+
+**Context:** spec §10.1–10.3 verbatim; the `02` §10 conventions; the
+canon envelope + `X-Request-Id`; `Idempotency-Key` replay posture on
+row-minting mutations (the `leave_requests`/`employee_documents`
+precedent — partial uniques + `STUDIO_IDEMPOTENCY_CONFLICT`).
+Export/import per spec §8.3: published-only export bundle
+(`formatVersion`), dry-run vs apply import, drafts-only landing,
+key-stable cross-env identity.
+
+**Requirements:** every §10.1/§10.2 route mounted + authorized per
+§9.1; export bundle shape verbatim; import validates + migrates +
+lands drafts only (`STUDIO_IMPORT_INVALID`/`SCHEMA_VERSION_UNSUPPORTED`
+verbatim); no route writes TenantSetting keys outside the two named
+ones.
+
+**Acceptance:** the full §10.3 vocabulary exercised; export → import
+round-trip on a second tenant produces identical drafts (dry-run
+reports actions; apply lands drafts, published untouched);
+idempotency replay + foreign-reuse 409 proven.
+
+**Evidence (on completion):** route list + spec counts + a recorded
+export/import dry-run transcript.
+
+**Non-goals:** builder UIs (P4-T9), consistency assertions (P4-T10).
+
+### P4-T8 — Builders: layout + menu + dashboard + theme (spec §§2.4–2.7, 6)
+
+**Objective:** the four builder entity sets on the T5 machinery —
+`menu_*`, `dashboard_*`, `theme_*` tables already migrated (P4-T1);
+this card lands their write/read/resolve surfaces + the `04` §4 layout
+selection (`studio.layout` TenantSetting) + `studio.activeTheme` apply.
+
+**Context:** menu items reference `NAV_ROUTE_REGISTRY` + the gate axes
+(spec §2.4 — never free paths, `required_permission` narrows never
+widens); dashboard widgets reference `WIDGET_REGISTRY` with
+`propSchema`-validated `data_config` + bounded grid (spec §2.5); theme
+defs carry `scheme` + `mode_default` + `PERMITTED_THEME_TOKENS`
+overrides only (spec §2.6 — D-th-4 resolved: name + permitted
+overrides, no freeform colour); themes are named defs — publish never
+supersedes siblings, `studio.activeTheme` applies (spec §7.1).
+
+**Requirements:** each kind rides the composite skeleton + lifecycle
+verbs; resolve descriptors per §7.4 (`resolve/menu` merges over
+`config/nav.ts`, `resolve/dashboard?key=home`, `resolve/theme` →
+applied tokens, `resolve/layout` → selection or built-in); every
+registry reference membership-checked at write; `STUDIO_THEME_NOT_PUBLISHED`
+on apply of unpublished.
+
+**Acceptance:** all four kinds round-trip the lifecycle; menu merge
+produces the gated descriptor; dashboard `data_config` rejects
+non-propSchema content; theme tokens reject non-allowlisted tokens +
+unpaired colour keys; dangling `studio.activeTheme` falls back +
+flags.
+
+**Evidence (on completion):** route list + spec counts.
+
+**Non-goals:** the builder UIs + runtime consumption (P4-T9), external
+URLs / freeform colour / multi-dashboard (§18 deferrals).
+
+### P4-T9 — Web surfaces: studio UIs + consumers (spec §§7.4, 10.2, 11, 12)
+
+**Objective:** `apps/web` — the studio builder surfaces (fields, form
+builder, menu, dashboard, theme, layout) + the consumer mounts
+(employee form on the resolved descriptor, ESS profile custom fields,
+nav merge, dashboard render, theme application, layout selection) on
+`packages/ui`/tokens + the nav-as-data gating.
+
+**Context:** descriptors are the only render input (spec §7.4);
+`17` §6's mechanism — theme application is token writes only
+(`applyTheme`-style), the pre-paint rule is the client-cached last-known
++ immediate correction (spec §10.2's recorded posture — no pre-auth
+config surface); menu merge drops items whose permission/module gates
+fail (`visibleNavGroups` precedent); the widget components are
+code-side impls of `WIDGET_REGISTRY` entries (the registry's React
+half); ESS profile renders `self`-axis custom fields from
+`GET /bff/v1/forms/employee-profile`-equivalent (the §11 row) +
+`me/profile` `customFields`.
+
+**Requirements:** `RequireGate` on `studio:*` nav entries (`00` §3 —
+routes refuse, not just hide); builders write through the §10.1 routes
+only (the draft-tree PATCH shape verbatim); every descriptor
+`unresolved` mark renders skip+warn (spec §6.3); `VALIDATION_FAILED`
+details map to fields; i18n scaffold carries every string; e2e legs
+for the admin field→form→publish→render arc + ESS custom-field
+read/write + theme apply.
+
+**Acceptance:** the e2e lane proves: field def → form bind → publish →
+employee form renders it → value write/read; menu item publishes →
+nav gains it (gated); theme def → apply → tokens move; dashboard
+widgets render or skip+warn per resolution; ESS descriptor + values
+round-trip.
+
+**Evidence (on completion):** e2e leg counts + screenshot set.
+
+**Non-goals:** visual drag-drop workflow designer (`12` §3 premium),
+marketplace components, per-user themes.
+
+### P4-T10 — Lifecycle hardening: schemaVersion machinery + consistency lane + export/import polish (spec §§8, 14)
+
+**Objective:** prove the `04` §9 contract under real drift — the
+`consistency.check` studio lane (spec §14's eight assertion classes),
+a v0→v1 grammar fixture exercising `migrateDef` + floor/floor-below
+degradation (spec §8.1–8.2), and export/import edge coverage
+(down-versioned bundles, newer-version rejects).
+
+**Context:** spec §14's S1–S8 table verbatim — decode failure,
+dangling registry refs, one-published invariant, orphaned values,
+value-vs-def conformance, dangling settings, below-floor defs,
+file-ref liveness; findings journal to `consistency_findings` +
+`consistency:read` (the P3-T6 machinery — no new surface). The §8.4
+degradation matrix is the consumer-side assertion set.
+
+**Requirements:** each assertion class lands + resolves-by-absence;
+the grammar fixture proves migrate-on-publish end-to-end (a def
+stored @v0 publishes @v1, `schema-upgraded` audited);
+`SCHEMA_VERSION_UNSUPPORTED` on newer bundles; no eager upgrade sweep
+(spec §8.2's recorded deferral).
+
+**Acceptance:** planted drift surfaces as findings (never silent);
+double-run resolves; the degraded-render paths are e2e-visible where
+the surface exists.
+
+**Evidence (on completion):** spec counts + the findings journal
+transcript.
+
+**Non-goals:** new sweep job types, canon edits, backfill machinery
+beyond the migrate chain.
+
+### P4-T11 — Carried D-P3-5 items: addresses hardening + localized labels + checklists (conditional)
+
+**Objective:** land the Phase-4-bound D-P3-5 dispositions —
+(a) `addresses` required-fields hardening + ISO-3166 country/state
+catalog reference tables; (b) localized labels via `02` §8's i18n seam
++ `TenantSetting` overrides (rides this phase's settings machinery);
+(c) the onboarding/offboarding checklist build **gated on
+`checklists.md` authored** (the roadmap §3 companion — its own
+scheduled card; if it isn't normative when this card starts, the card
+splits and the checklist scope returns to the backlog).
+
+**Context:** D-P3-5's recorded dispositions (phase-3-backlog): the
+four nullable address fields → required (backfill-aware
+expand-contract); countries + states/provinces as catalog-schema
+reference tables value-ref'd per `03` §12; localities/postal stay
+free-text; `AddressLookupProvider` needs the Places ToS review BEFORE
+any impl (Nominatim = the self-hostable impl; `none` = manual entry —
+always available); labels are locale-keyed resources + tenant
+overrides, never bespoke schema.
+
+**Requirements:** expand-contract migrations only; catalog reference
+tables by-value (no cross-domain FK); the checklist primitive lands
+ONLY under an authored `checklists.md` — template-seeded items,
+lifecycle-event triggers, `WorkflowTask`-distinct (the `06` §1
+parallel-systems rule).
+
+**Acceptance:** addresses harden without breaking existing rows
+(backfill + interim nullable window); the provider seam ships `none`
+only pending ToS; checklists land per their spec when authored.
+
+**Evidence (on completion):** migration ids + per-item disposition
+notes.
+
+**Non-goals:** the ToS review itself (owner action — prerequisite,
+not deliverable); bespoke label config; F&F/payroll wiring.
+
+### P4-T12 — `docs/spec/modules/workflow-reporting.md` authored (the Phase-5 gate)
+
+**Objective:** the Phase-5 module spec authored in the Phase-4 tail —
+the same authoring rule that produced this phase's spec (roadmap §3,
+`spec/modules/README` schedule: author during Phase 4, gates Phase 5).
+
+**Context:** `09` §7's phase scope (the internal workflow engine — all
+approvals migrate onto it — + report definitions → table + CSV with
+the query governor, `06` §3); the Phase-3 minimal approval core it
+generalizes (`leave.md` §7, `shared/workflows/`); `03` §7's deferred
+`WorkflowDefinition`/`Version`/`Node`/`Transition` + `ReportDefinition`
+entities — their `schemaVersion` posture per this phase's machinery.
+
+**Requirements:** normative spec with canon header + `depends-on`;
+`spec/modules/README` row flips; `phase-5-backlog.md` seeded from its
+sections; findings → deferred section, not canon edits.
+
+**Acceptance:** `workflow-reporting.md` normative; Phase-5 backlog
+covers its surface; this card closes Phase 4.
+
+**Evidence (on completion):** commit pointer + the index diff.
+
+**Non-goals:** Phase-5 implementation; canon edits; `checklists.md`
+(its own card — P4-T11's gate).
+
+---
+
+## Deferred decision cards (surfaced in spec authoring — not Phase-4 gate scope)
+
+### D-P4-1 — Form targets + custom-field hosts beyond `employee`
+
+**Objective:** decide the second member of `FORM_TARGETS` (the spec's
+bounded registry — `'employee'` is the only Phase-4 member).
+
+**Context:** `employee-core` §1 recorded Employee as the host
+candidate; Phase 4 ships the employee-only posture so the machinery
+proves on one host first. Candidates: `department`/`position` (org
+records), `leave-request` (a form with an approval lifecycle behind
+it), `user` (no — auth surface). Each new host = its own
+`custom_fields` column + `FIELD_BINDINGS` registry + target entry —
+the spec's decision made hosts deliberately non-polymorphic.
+
+**Acceptance (when its card lands):** the next target named + its
+binding registry + host column landed; the `FORM_TARGETS` growth rule
+(a target is a host entity with a `custom_fields` column + a canonical
+default form) recorded in spec §6.1.
+
+**Non-goals:** a polymorphic value store (rejected in spec §4.1 — do
+not revive), arbitrary client-supplied targets.
+
+### D-P4-2 — Freeform colour token overrides (`17` §8's MAY-door)
+
+**Objective:** decide whether/when tenant themes gain colour tokens
+beyond scheme selection.
+
+**Context:** `17` §8 — "Freeform colour picking MAY be offered later
+only with validated `-foreground` pairs (auto-derived or locked
+presets); a scheme name can never produce a contrast failure." Phase
+4's `PERMITTED_THEME_TOKENS` deliberately excludes colour (spec §2.6 —
+D-th-4 resolved to name + permitted non-colour overrides).
+
+**Acceptance (when its card lands):** the pairing-validation rule +
+which tokens unlock; `PERMITTED_THEME_TOKENS` widens by registry
+amendment; AA conformance proven per the `17` §4 machinery.
+
+**Non-goals:** arbitrary CSS/hex injection — `00` §3 stands regardless.
+
+### D-P4-3 — External-URL + deep-link menu items
+
+**Objective:** decide whether `menu_items` may carry targets outside
+`NAV_ROUTE_REGISTRY` (external links, deep links with params).
+
+**Context:** Phase 4 items are registry-only (spec §2.4 — a route the
+app doesn't ship can't be linked). External links are a real ask
+(intranet hand-offs) but carry open-redirect/phishing surface;
+parameterized deep links need a param grammar the registry doesn't
+define.
+
+**Acceptance (when its card lands):** the `type` extension + the
+https-only + display-marker rules, or a recorded rejection.
+
+**Non-goals:** `javascript:`/arbitrary schemes — permanently excluded
+by `00` §3.
+
+### D-P4-4 — Multiple dashboards / context surfaces
+
+**Objective:** decide the second `DASHBOARD_TARGETS` member —
+role-scoped or section-scoped dashboards (e.g. `manager-home`,
+`payroll-home`).
+
+**Context:** Phase 4 ships `'home'` only; `04` §6 doesn't bound the
+count. Each target is a singleton-publish key — the machinery already
+generalizes; the open question is product surface, not engine.
+
+**Acceptance (when its card lands):** the target list + per-target
+permission posture recorded; the registry amended.
+
+**Non-goals:** per-user dashboards (a different entity class —
+user-scoped defs are not the tenant-def shape).
+
+### D-P4-5 — `NotificationTemplate` studio surface
+
+**Objective:** decide whether `03` §8's `NotificationTemplate` (the
+P1-era "studio ownership flagged" note) mounts an editing surface
+under studio — the locale-keyed template table is a platform entity
+today.
+
+**Context:** the flag was recorded at `NotificationTemplate`'s
+introduction (the `03` v0.5 changelog note); Phase-3's notifications
+landed five seeded `inapp`/`en` templates. Editing them is genuinely
+config-shaped (declarative text + variables — the variable vocabulary
+is the bounded part).
+
+**Acceptance (when its card lands):** the template-variable registry
+(the bounded substitution vocabulary — the `00` §3 line applied to
+templates), the edit surface + permission axis, and whether templates
+stay `03` §8 rows or gain def status.
+
+**Non-goals:** free-form HTML/templates with executable content;
+per-channel redesign.
+
+### D-P4-6 — Custom fields on CSV import + directory exposure
+
+**Objective:** decide whether `employee-core` §7's fixed import
+registry gains `customFields.*` columns and whether `manager`-axis
+custom fields surface on `/bff/v1/directory`.
+
+**Context:** Phase 4 records both as deferrals (spec §12): the import
+registry is canon-field-only today; directory is allowlist-columned —
+a `manager`-axis field's team surface is the team views, not the
+directory.
+
+**Acceptance (when its card lands):** the mapping rule
+(`customFields.<key>` column namespace + validation path through
+`shared/studio/`) and/or the directory axis ruling — recorded in
+`employee-core` §7's amendment window.
+
+**Non-goals:** importing values for ungrouped-but-non-self fields under
+the import actor's axis (the import actor's `identity:write`-style
+gate generalizes, spec §4.4's composition).
+
+---
+
+## Phase-4 gate — exit criteria ("Phase 4 done")
+
+Phase 4 exits when ALL of the following hold (`09` §6 scope + the
+inherited gates):
+
+- **Schema landed** — the nine def tables + `employees.custom_fields` +
+  `studio:*` seeds + `policy-coverage`/`ERASURE_MANIFEST` enumeration,
+  expand-contract clean (P4-T1; F-CONFIG-2/3 dispositions recorded).
+- **Grammar package real** — `studio-schemas` carries the def grammars +
+  the bounded rule algebra + the registry vocabularies + the
+  schemaVersion machinery; the `00` §3 boundary is enforced by what the
+  schemas omit (P4-T2).
+- **Engine live** — `shared/studio/` resolve/validate/descriptor on the
+  config cache; builtin-default fallback works with zero defs (P4-T3).
+- **Custom fields + values live** — defs admin + the `customFields`
+  write/read path on employee with §4.2's order + §4.4 gating proven
+  (P4-T4).
+- **Forms live** — the draft→published→superseded machine + resolved
+  descriptors + the publish tx proven under concurrency (P4-T5).
+- **Consumers authoritative** — employee PATCH + ESS profile under the
+  server-evaluated grammar; the `13` rows landed additively (P4-T6;
+  F-CONFIG-5 disposition recorded).
+- **Studio REST complete** — the §10 route family + registry + resolve +
+  export/import surfaces (P4-T7).
+- **Builders live** — layout selection + menu + dashboard + theme defs +
+  resolve paths on the shared machinery (P4-T8).
+- **Web surfaces real** — studio UIs + every consumer mount +
+  theme/menu/dashboard/layout application + the §6.3 tolerance visible
+  (P4-T9).
+- **Lifecycle hardened** — the §14 assertion lane + migrate-chain +
+  export/import edge coverage (P4-T10).
+- **Carried items disposed** — the D-P3-5 Phase-4 items landed or
+  re-carried with reasons (P4-T11).
+- **Spec ahead again** — `workflow-reporting.md` normative (P4-T12).
+- **cond 12 stays discharged** — every new table registered into
+  `ERASURE_MANIFEST` as it migrated (the coverage test enforces).
+- **Decision-log state current** — no pending-owner item silently
+  decided; merge-gating exception still accurate.
+
+## Phase-5 lookahead (not Phase 4 — listed so sequencing is visible)
+
+Workflow + reporting per `modules/workflow-reporting.md` (`09` §7):
+the internal workflow engine (all approvals migrate onto it — the
+Phase-3 core generalizes; `03` §7's `WorkflowDefinition`/graph
+entities land their `schemaVersion` posture on this phase's machinery)
+· report definitions → table + CSV with the query governor (`06` §3)
+· webhooks on outbox events (`06` §6 — the studio-defs event question
+spec §13 deferred lands here if a config-change feed is wanted) ·
+`attendance.md` authored in the Phase-5 tail (`spec/modules/README`
+schedule).
