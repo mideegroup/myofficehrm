@@ -1,0 +1,454 @@
+import type { TranslationDictionary } from "@myofficehrm/types";
+
+/**
+ * `en` — the reference catalog (`02` §8). Keys namespace per surface:
+ * `common.*` shared chrome words, `errors.*` the named server codes
+ * rendered as friendly lines (the code still displays alongside),
+ * then one group per route area. A missing key renders the key
+ * itself — a greppable fallback, never a silent blank.
+ */
+export const en: TranslationDictionary = {
+  // ── Shared ────────────────────────────────────────────────────────
+  "common.loading": "Loading…",
+  "common.retry": "Try again",
+  "common.loadMore": "Load more",
+  "common.cancel": "Cancel",
+  "common.save": "Save",
+  "common.close": "Close",
+  "common.back": "Back",
+  "common.confirm": "Confirm",
+  "common.all": "All",
+  "common.none": "None",
+  "common.optional": "Optional",
+  "common.required": "Required",
+  "common.edit": "Edit",
+  "common.saving": "Saving…",
+  "common.today": "Today",
+  "common.unknownEmployee": "Unknown employee",
+  "common.notApplicable": "—",
+  "common.code": "Code {{code}}",
+  "common.count": {
+    other: "{{count}}",
+  },
+
+  // ── Named server codes → friendly lines (leave.md §10.2's error
+  //    vocabulary + the auth/transport set). The raw code still shows
+  //    next to the line where the surface reports errors. ────────────
+  "errors.VALIDATION_FAILED": "Some fields need attention.",
+  "errors.UNAUTHENTICATED": "Your session has expired — sign in again.",
+  "errors.PERMISSION_DENIED": "You don't have permission for this action.",
+  "errors.RATE_LIMITED": "Too many requests — wait a moment and retry.",
+  "errors.CSRF_FAILED": "The request couldn't be verified — retry.",
+  "errors.NETWORK_ERROR": "The server is unreachable — check your connection.",
+  "errors.PROTOCOL_ERROR": "The server returned an unexpected response.",
+  "errors.NOT_FOUND": "That record doesn't exist or isn't visible to you.",
+  "errors.EMPLOYEE_NOT_LINKED":
+    "Your account isn't linked to an employee record — contact HR.",
+  "errors.LEAVE_TYPE_CODE_IN_USE": "That code is already in use.",
+  "errors.LEAVE_POLICY_OVERLAP":
+    "This window overlaps an existing policy window.",
+  "errors.LEAVE_POLICY_BACKDATED":
+    "A successor window can't start in the past — pick a future effective date.",
+  "errors.LEAVE_REFERENCED":
+    "Still referenced — archive it instead of deleting.",
+  "errors.LEAVE_INACTIVE_REFERENCE":
+    "A referenced record is inactive or archived.",
+  "errors.LEAVE_INVALID_TRANSITION": "That state change isn't allowed.",
+  "errors.LEAVE_PURGE_REASON_REQUIRED": "A purge reason is required.",
+  "errors.LEAVE_INSUFFICIENT_BALANCE": "Not enough balance for this request.",
+  "errors.LEAVE_IDEMPOTENCY_CONFLICT":
+    "This request conflicts with a previous submission — refresh and retry.",
+  "errors.LEAVE_REQUEST_NOT_FOUND": "That leave request doesn't exist.",
+  "errors.LEAVE_REQUEST_STATE_INVALID":
+    "That action isn't available in the request's current status.",
+  "errors.LEAVE_SCHEDULE_MISSING":
+    "No work schedule is assigned to you — contact HR before requesting leave.",
+  "errors.LEAVE_HALF_DAY_NOT_ALLOWED":
+    "This leave type doesn't allow half-day requests.",
+  "errors.LEAVE_ATTACHMENT_REQUIRED":
+    "This leave type requires an attachment — upload one before submitting.",
+  "errors.LEAVE_OVERLAP": "This request overlaps an existing one.",
+  "errors.LEAVE_PERIOD_SPAN":
+    "A request can't span a leave-year boundary — split it into two.",
+  "errors.LEAVE_NOT_ELIGIBLE": "You're not eligible for this leave type.",
+  "errors.LEAVE_UNIT_MISMATCH":
+    "The request doesn't match the leave type's unit.",
+  "errors.APPROVAL_NOT_ASSIGNED": "This approval isn't assigned to you.",
+  "errors.APPROVAL_TASK_STATE": "This approval was already decided.",
+  "errors.DOCUMENT_MIME_MISMATCH": "The file type doesn't match its contents.",
+  "errors.DOCUMENT_TYPE_NOT_ALLOWED": "That file type isn't allowed.",
+  "errors.DOCUMENT_TOO_LARGE": "The file is too large.",
+  "errors.DOCUMENT_QUARANTINED":
+    "This file was quarantined by security scanning.",
+  "errors.DOCUMENT_SCANNING":
+    "The file is still being scanned — retry shortly.",
+
+  // ── Leave (ESS) ───────────────────────────────────────────────────
+  "leave.eyebrow": "TIME & LEAVE",
+  "leave.title": "Leave",
+  "leave.description":
+    "Your balances and requests — submit, track, and cancel time off.",
+  "leave.newRequest": "New request",
+  "leave.balances.title": "Balances",
+  "leave.balances.empty.title": "No eligible leave types",
+  "leave.balances.empty.description":
+    "No leave types are configured for you yet — ask HR to check your eligibility rules.",
+  "leave.balances.entitled": "Entitled",
+  "leave.balances.adjusted": "Adjusted",
+  "leave.balances.taken": "Taken",
+  "leave.balances.pending": "Pending",
+  "leave.balances.available": "Available",
+  "leave.units.day": { one: "day", other: "days" },
+  "leave.units.hour": { one: "hour", other: "hours" },
+
+  "leave.requests.title": "My requests",
+  "leave.requests.filter.all": "All",
+  "leave.requests.empty.title": "No requests yet",
+  "leave.requests.empty.description":
+    "When you request time off it shows up here, with its decision status.",
+  "leave.requests.emptyFiltered.title": "No {{status}} requests",
+  "leave.requests.emptyFiltered.description":
+    "Nothing in this state right now — try another filter.",
+  "leave.requests.col.type": "Type",
+  "leave.requests.col.dates": "Dates",
+  "leave.requests.col.amount": "Amount",
+  "leave.requests.col.status": "Status",
+  "leave.requests.col.reason": "Reason",
+
+  "leave.status.draft": "Draft",
+  "leave.status.submitted": "Submitted",
+  "leave.status.approved": "Approved",
+  "leave.status.rejected": "Rejected",
+  "leave.status.cancelled": "Cancelled",
+  "leave.status.pending": "Pending",
+
+  "leave.form.title.new": "New leave request",
+  "leave.form.title.edit": "Edit draft request",
+  "leave.form.description":
+    "Fill the details — the leave type decides which fields apply.",
+  "leave.form.field.leaveType": "Leave type",
+  "leave.form.field.leaveType.placeholder": "Choose a type…",
+  "leave.form.field.startDate": "From",
+  "leave.form.field.endDate": "To",
+  "leave.form.field.date": "Date",
+  "leave.form.field.hours": "Hours",
+  "leave.form.field.hours.hint": "Up to your scheduled hours that day.",
+  "leave.form.field.reason": "Reason",
+  "leave.form.field.reason.placeholder": "A short note for your approver…",
+  "leave.form.field.reason.requiredForSubmit":
+    "Required to submit — a draft can stay empty.",
+  "leave.form.field.attachment": "Attachment",
+  "leave.form.field.attachment.required": "Required by this leave type.",
+  "leave.form.field.attachment.hint":
+    "Upload a file to attach it to the request.",
+  "leave.form.half.start": "First day is a half day",
+  "leave.form.half.end": "Last day is a half day",
+  "leave.form.chargeableNote":
+    "The chargeable amount is computed on submit from your work schedule and the holiday calendar — the server's figure lands on the request.",
+  "leave.form.balanceHint": "{{available}} {{unit}} available this period.",
+  "leave.form.saveDraft": "Save draft",
+  "leave.form.submit": "Submit request",
+  "leave.form.saving": "Saving…",
+  "leave.form.submitting": "Submitting…",
+  "leave.form.pickType": "Pick a leave type to see the fields it needs.",
+  "leave.form.attachment.uploading": "Uploading…",
+  "leave.form.attachment.change": "Replace file",
+  "leave.form.error.endBeforeStart": "End date can't be before the start date.",
+  "leave.form.error.hoursRequired": "Enter the number of hours.",
+  "leave.form.error.reasonRequired": "A reason is required to submit.",
+  "leave.form.error.attachmentRequired":
+    "This leave type requires an attachment.",
+  "leave.form.error.noEligibleTypes":
+    "No eligible leave types — you can't file a request right now.",
+
+  "leave.detail.back": "All requests",
+  "leave.detail.section": "Request details",
+  "leave.detail.edit": "Edit",
+  "leave.detail.submit": "Submit",
+  "leave.detail.submitting": "Submitting…",
+  "leave.detail.cancel": "Cancel request",
+  "leave.detail.cancelling": "Cancelling…",
+  "leave.detail.field.type": "Leave type",
+  "leave.detail.field.dates": "Dates",
+  "leave.detail.field.halves": "Half days",
+  "leave.detail.field.halves.start": "First day",
+  "leave.detail.field.halves.end": "Last day",
+  "leave.detail.field.hours": "Hours",
+  "leave.detail.field.amount": "Amount",
+  "leave.detail.field.amountDraft": "Computed on submit",
+  "leave.detail.field.unit": "Unit",
+  "leave.detail.field.period": "Leave period",
+  "leave.detail.field.reason": "Reason",
+  "leave.detail.field.attachment": "Attachment",
+  "leave.detail.field.status": "Status",
+  "leave.detail.field.decision": "Decision",
+  "leave.detail.field.decidedAt": "Decided",
+  "leave.detail.field.created": "Created",
+  "leave.detail.task.pendingAssignee":
+    "Awaiting decision — assigned to your approver.",
+  "leave.detail.task.pendingPool": "Awaiting decision — unassigned pool.",
+  "leave.detail.attachment.download": "Download",
+  "leave.detail.attachment.scanning": "Scanning",
+  "leave.detail.attachment.clean": "Scanned",
+  "leave.detail.attachment.quarantined": "Unavailable — quarantined",
+  "leave.detail.cancelDialog.title": "Cancel this request?",
+  "leave.detail.cancelDialog.description":
+    "The request is withdrawn and its pending balance released. An approved request returns its days to your balance.",
+  "leave.detail.cancelDialog.confirm": "Cancel request",
+  "leave.detail.submitDialog.title": "Submit this request?",
+  "leave.detail.submitDialog.description":
+    "Your approver is notified and the amount is held against your balance.",
+  "leave.detail.submitDialog.confirm": "Submit request",
+  "leave.detail.notFound.title": "Request not found",
+  "leave.detail.notFound.description":
+    "It may have been removed, or the link is stale.",
+  "leave.detail.outcome.approved": "Approved",
+  "leave.detail.outcome.rejected": "Rejected",
+
+  // ── Approvals (manager) ───────────────────────────────────────────
+  "approvals.eyebrow": "TIME & LEAVE",
+  "approvals.title": "Approvals",
+  "approvals.description":
+    "Leave requests waiting on your decision — assigned and pool items.",
+  "approvals.pool": "Pool — unassigned",
+  "approvals.empty.title": "Nothing to decide",
+  "approvals.empty.description":
+    "Leave requests assigned to you — or parked in your coverage pool — land here.",
+  "approvals.field.reason": "Reason",
+  "approvals.field.requested": "Requested",
+  "approvals.decide.toggle": "Decide",
+  "approvals.decide.comment": "Comment",
+  "approvals.decide.comment.placeholder":
+    "A note for the requester — required when rejecting.",
+  "approvals.decide.comment.requiredToReject":
+    "A comment is required to reject.",
+  "approvals.decide.approve": "Approve",
+  "approvals.decide.reject": "Reject",
+  "approvals.decide.approving": "Approving…",
+  "approvals.decide.rejecting": "Rejecting…",
+  "approvals.decided.toast.approved": "Request approved.",
+  "approvals.decided.toast.rejected": "Request rejected.",
+  "approvals.attachment.none": "No attachment",
+  "approvals.task.kind": "Task {{sequence}}",
+  "approvals.subject.unsupported":
+    "This task is for a {{type}} item — it isn't decidable here.",
+
+  // ── Team (manager) ────────────────────────────────────────────────
+  "team.eyebrow": "TIME & LEAVE",
+  "team.title": "Team",
+  "team.description":
+    "Approved time off and balances across your reporting line.",
+  "team.tabs.calendar": "Calendar",
+  "team.tabs.balances": "Balances",
+  "team.calendar.prev": "Previous month",
+  "team.calendar.next": "Next month",
+  "team.calendar.today": "Today",
+  "team.calendar.empty.title": "No approved leave this window",
+  "team.calendar.empty.description":
+    "Approved requests in this date range show here for coverage planning.",
+  "team.calendar.legend": "{{count}} away",
+  "team.balances.col.employee": "Employee",
+  "team.balances.col.type": "Type",
+  "team.balances.col.entitled": "Entitled",
+  "team.balances.col.adjusted": "Adjusted",
+  "team.balances.col.taken": "Taken",
+  "team.balances.col.pending": "Pending",
+  "team.balances.col.available": "Available",
+  "team.balances.empty.title": "No team balances",
+  "team.balances.empty.description":
+    "Balance rows for your reporting line appear once leave is live.",
+  "team.emptyScope.title": "No direct reports",
+  "team.emptyScope.description":
+    "Your team view fills in once employees report to you.",
+
+  // ── Notifications ─────────────────────────────────────────────────
+  "notifications.eyebrow": "WORKSPACE",
+  "notifications.title": "Notifications",
+  "notifications.description":
+    "Decisions, requests and document alerts addressed to you.",
+  "notifications.unreadOnly": "Unread only",
+  "notifications.empty.title": "All caught up",
+  "notifications.empty.description":
+    "New notifications land here as they happen.",
+  "notifications.emptyUnread.title": "No unread notifications",
+  "notifications.emptyUnread.description":
+    "Everything addressed to you is read.",
+  "notifications.markRead": "Mark as read",
+  "notifications.viewAll": "Open the inbox",
+  "notifications.bell.aria": "Notifications",
+  "notifications.unread": "Unread",
+  "notifications.read": "Read",
+  "notifications.type.leave.requested": "Leave requested",
+  "notifications.type.leave.approved": "Leave approved",
+  "notifications.type.leave.rejected": "Leave rejected",
+  "notifications.type.leave.cancelled": "Leave cancelled",
+  "notifications.type.document.expiring": "Document expiring",
+
+  // ── Admin: leave configuration (`admin.leave.*`) ─────────────────
+  "admin.leave.eyebrow": "ADMINISTRATION",
+  "admin.leave.title": "Leave configuration",
+  "admin.leave.description":
+    "Leave types and their effective-dated policy windows.",
+  "admin.leave.tab.types": "Leave types",
+  "admin.leave.tab.policies": "Policies",
+
+  "admin.leave.types.view.label": "Lifecycle view",
+  "admin.leave.types.view.list": "Live",
+  "admin.leave.types.view.archived": "Archived",
+  "admin.leave.types.new": "New leave type",
+  "admin.leave.types.col.name": "Name",
+  "admin.leave.types.col.code": "Code",
+  "admin.leave.types.col.unit": "Unit",
+  "admin.leave.types.col.flags": "Flags",
+  "admin.leave.types.col.status": "Status",
+  "admin.leave.types.col.actions": "Actions",
+  "admin.leave.types.unit.day": "Days",
+  "admin.leave.types.unit.hour": "Hours",
+  "admin.leave.types.status.active": "Active",
+  "admin.leave.types.status.inactive": "Inactive",
+  "admin.leave.types.flag.paid": "Paid",
+  "admin.leave.types.flag.attachment": "Attachment required",
+  "admin.leave.types.flag.halfDay": "Half days",
+  "admin.leave.types.flag.negative": "Negative balance",
+  "admin.leave.types.action.policies": "Policies",
+  "admin.leave.types.action.archive": "Archive",
+  "admin.leave.types.action.restore": "Restore",
+  "admin.leave.types.empty.title": "No leave types",
+  "admin.leave.types.empty.description":
+    "Create the first leave type — employees can't request until one exists.",
+  "admin.leave.types.emptyArchived.title": "Nothing archived",
+  "admin.leave.types.emptyArchived.description":
+    "Archived types keep their history here.",
+  "admin.leave.types.confirm.archiveTitle": "Archive {{name}}?",
+  "admin.leave.types.confirm.archiveBody":
+    "Archiving blocks NEW requests against {{name}} — existing requests and balances are untouched and it stays readable in history. Restore brings it back.",
+  "admin.leave.types.confirm.restoreTitle": "Restore {{name}}?",
+  "admin.leave.types.confirm.restoreBody":
+    "{{name}} returns to the live catalog — employees can file requests against it again.",
+
+  "admin.leave.types.form.title.new": "New leave type",
+  "admin.leave.types.form.title.edit": "Edit {{name}}",
+  "admin.leave.types.form.description":
+    "The type's descriptor drives the request form — unit picks the field set, flags gate halves/attachments/balance posture.",
+  "admin.leave.types.form.code": "Code",
+  "admin.leave.types.form.code.hint":
+    "Unique identifier — reserved forever once created.",
+  "admin.leave.types.form.name": "Name",
+  "admin.leave.types.form.unit": "Unit",
+  "admin.leave.types.form.unit.day": "Days",
+  "admin.leave.types.form.unit.hour": "Hours",
+  "admin.leave.types.form.unit.hint":
+    "Day requests use a date range; hour requests a single date + hours.",
+  "admin.leave.types.form.unit.frozenHint":
+    "Frozen once requests reference this type — the server rejects the flip.",
+  "admin.leave.types.form.color": "Colour",
+  "admin.leave.types.form.color.hint":
+    "Pick from the theme palette — the chip marks this type everywhere.",
+  "admin.leave.types.form.color.none": "No colour",
+  "admin.leave.types.form.color.default": "Default green",
+  "admin.leave.types.form.color.teal": "Teal",
+  "admin.leave.types.form.color.cyan": "Cyan",
+  "admin.leave.types.form.color.steel": "Steel",
+  "admin.leave.types.form.color.blue": "Blue",
+  "admin.leave.types.form.color.indigo": "Indigo",
+  "admin.leave.types.form.color.violet": "Violet",
+  "admin.leave.types.form.color.magenta": "Magenta",
+  "admin.leave.types.form.color.plum": "Plum",
+  "admin.leave.types.form.color.pink": "Pink",
+  "admin.leave.types.form.color.crimson": "Crimson",
+  "admin.leave.types.form.color.red": "Red",
+  "admin.leave.types.form.color.ember": "Ember",
+  "admin.leave.types.form.color.olive": "Olive",
+  "admin.leave.types.form.color.graphite": "Graphite",
+  "admin.leave.types.form.paid": "Paid leave",
+  "admin.leave.types.form.requiresAttachment": "Requires attachment",
+  "admin.leave.types.form.allowHalfDay": "Allow half days",
+  "admin.leave.types.form.allowNegativeBalance": "Allow negative balance",
+  "admin.leave.types.form.active": "Active",
+
+  // Policies — the §3.1 effective-window chain.
+  "admin.leave.policies.pickType": "Leave type",
+  "admin.leave.policies.pickType.placeholder": "Pick a type…",
+  "admin.leave.policies.new": "New window",
+  "admin.leave.policies.empty.title": "No policy windows",
+  "admin.leave.policies.empty.description":
+    "This type has no accrual policy yet — the first window starts its chain.",
+  "admin.leave.policies.window.live": "Live",
+  "admin.leave.policies.window.future": "Scheduled",
+  "admin.leave.policies.window.closed": "Closed",
+  "admin.leave.policies.window.openEnded": "open-ended",
+  "admin.leave.policies.action.editEnd": "Close window",
+  "admin.leave.policies.action.reshape": "Edit end date",
+  "admin.leave.policies.fact.accrual": "Accrual",
+  "admin.leave.policies.fact.proration": "Proration",
+  "admin.leave.policies.fact.carryover": "Carryover",
+  "admin.leave.policies.fact.carryover.none": "No carryover",
+  "admin.leave.policies.fact.carryover.cap": "≤ {{cap}} · {{expiry}}",
+  "admin.leave.policies.fact.carryover.noExpiry": "never expires",
+  "admin.leave.policies.fact.carryover.expiry": "expires {{months}}mo",
+  "admin.leave.policies.fact.eligibility": "Eligibility",
+  "admin.leave.policies.fact.eligibility.everyone": "Everyone",
+  "admin.leave.policies.fact.eligibility.tenure": "≥ {{days}}d tenure",
+  "admin.leave.policies.fact.eligibility.types": "{{types}}",
+  "admin.leave.policies.fact.eligibility.entities": {
+    one: "{{count}} legal entity",
+    other: "{{count}} legal entities",
+  },
+  "admin.leave.policies.accrualFrequency.none": "No accrual",
+  "admin.leave.policies.accrualFrequency.monthly": "Monthly",
+  "admin.leave.policies.accrualFrequency.yearly": "Yearly",
+  "admin.leave.policies.accrualFrequency.perPeriod": "Per period",
+  "admin.leave.policies.prorationRule.none": "None",
+  "admin.leave.policies.prorationRule.daily": "Daily",
+  "admin.leave.policies.prorationRule.completed-months": "Completed months",
+
+  "admin.leave.policies.form.title": "New policy window",
+  "admin.leave.policies.form.description":
+    "A new version supersedes the live window — it closes at your effective date automatically.",
+  "admin.leave.policies.form.name": "Window name",
+  "admin.leave.policies.form.effectiveFrom": "Effective from",
+  "admin.leave.policies.form.effectiveFrom.hint":
+    "The live window's end moves to this date automatically.",
+  "admin.leave.policies.form.effectiveTo": "Effective to",
+  "admin.leave.policies.form.effectiveTo.hint":
+    "Leave empty for open-ended — the next window's start closes it.",
+  "admin.leave.policies.form.openEnded": "Open-ended (no end date)",
+  "admin.leave.policies.form.accrualFrequency": "Accrual frequency",
+  "admin.leave.policies.form.accrualRate": "Accrual rate",
+  "admin.leave.policies.form.accrualRate.hint": "Units per accrual tick.",
+  "admin.leave.policies.form.prorationRule": "Proration",
+  "admin.leave.policies.form.carryoverCap": "Carryover cap",
+  "admin.leave.policies.form.carryoverCap.hint": "Empty = no carryover.",
+  "admin.leave.policies.form.carryoverExpiryMonths":
+    "Carryover expiry (months)",
+  "admin.leave.policies.form.carryoverExpiryMonths.hint":
+    "Empty = carried balance never expires in-period.",
+  "admin.leave.policies.form.eligibility": "Eligibility",
+  "admin.leave.policies.form.eligibility.hint": "Empty = everyone is eligible.",
+  "admin.leave.policies.form.legalEntityIds": "Legal entities",
+  "admin.leave.policies.form.legalEntityIds.manual":
+    "Legal entity IDs, comma-separated — listing needs `org:read`.",
+  "admin.leave.policies.form.minTenureDays": "Minimum tenure (days)",
+  "admin.leave.policies.form.employmentTypes": "Employment types",
+  "admin.leave.policies.form.employmentTypes.hint": "Comma-separated list.",
+  "admin.leave.policies.form.employmentTypes.placeholder":
+    "e.g. permanent, contract",
+  "admin.leave.policies.form.error.rateRequired":
+    "Rate is required when frequency isn't None.",
+  "admin.leave.policies.form.error.rateWithNone":
+    "Rate must stay empty when frequency is None.",
+  "admin.leave.policies.form.error.tenure":
+    "Tenure is a whole number of days, zero or more.",
+
+  "admin.leave.policies.edit.title.live": "Close live window",
+  "admin.leave.policies.edit.title.future": "Edit scheduled window",
+  "admin.leave.policies.edit.description":
+    "Only the window's end is editable — criteria changes are a new window.",
+  "admin.leave.policies.edit.liveHint":
+    "The live window can only be early-closed — extensions need a new version.",
+  "admin.leave.policies.edit.futureHint":
+    "A scheduled window's end reshapes freely — clear it to open-ended or bound it.",
+  "admin.leave.policies.edit.openEnded": "Open-ended (no end date)",
+  "admin.leave.policies.edit.error.afterFrom":
+    "The end date must be after the window's start.",
+};

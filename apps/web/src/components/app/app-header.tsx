@@ -1,15 +1,34 @@
 import {
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuLabel,
   DropdownMenuTrigger,
   NotificationList,
+  Skeleton,
+  type AppNotification,
 } from "@myofficehrm/ui";
-import { Bell, ChevronRight, Menu, Search } from "lucide-react";
+import type { EssNotificationItem } from "@myofficehrm/contracts";
+import {
+  Ban,
+  Bell,
+  CalendarDays,
+  CheckCircle,
+  ChevronRight,
+  FileWarning,
+  Menu,
+  Search,
+  XCircle,
+  type LucideIcon,
+} from "lucide-react";
+import { useState } from "react";
 import { useLocation } from "react-router";
 
 import { pageTitleFor } from "../../config/nav";
+import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import type { ShellSession } from "../../hooks/use-shell-session";
+import { formatRelativeTime, t } from "../../i18n";
+import { essApi } from "../../services/ess";
 import { ModeToggle } from "../mode-toggle";
 import { UserMenu, UserMenuFailed, UserMenuSkeleton } from "./user-menu";
 
@@ -18,6 +37,105 @@ import { UserMenu, UserMenuFailed, UserMenuSkeleton } from "./user-menu";
  *  one open path. */
 export function openCommandPalette(): void {
   window.dispatchEvent(new Event("moh:command-palette"));
+}
+
+/** Notification `type` → row icon — the outbox type's glance cue. */
+const NOTIFICATION_ICONS: Record<string, LucideIcon> = {
+  "leave.requested": CalendarDays,
+  "leave.approved": CheckCircle,
+  "leave.rejected": XCircle,
+  "leave.cancelled": Ban,
+  "document.expiring": FileWarning,
+};
+
+function toAppNotification(n: EssNotificationItem): AppNotification {
+  return {
+    icon: NOTIFICATION_ICONS[n.type] ?? Bell,
+    text: n.payload.title,
+    time: formatRelativeTime(n.createdAt),
+    unread: n.readAt === null,
+  };
+}
+
+/**
+ * The bell's live feed (P3-T9) — the latest handful of the caller's
+ * own notifications; the inbox page owns read-state. Fetched on open
+ * so the preview never renders a stale feed; capability-false
+ * sessions never see the affordance at all (`00` §3 — the dropdown
+ * is the same gated surface as the nav item).
+ */
+function NotificationsBell({ unreadCount }: { unreadCount: number }) {
+  const [items, setItems] = useState<EssNotificationItem[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const guardedNav = useGuardedNavigate();
+
+  const load = () => {
+    setFailed(false);
+    essApi
+      .listNotifications({ limit: 6 })
+      .then((page) => setItems(page.items))
+      .catch(() => setFailed(true));
+  };
+
+  return (
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) load();
+      }}
+    >
+      <DropdownMenuTrigger asChild>
+        <button
+          aria-label={t("notifications.bell.aria")}
+          className="relative grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <Bell size={19} />
+          {unreadCount > 0 && (
+            <i
+              aria-label={t("notifications.markRead")}
+              className="absolute right-1.5 top-1.5 size-2 rounded-full bg-accent"
+            />
+          )}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-80 p-3">
+        <DropdownMenuLabel className="text-sm font-semibold text-foreground">
+          {t("notifications.title")}
+        </DropdownMenuLabel>
+        {failed ? (
+          <div className="px-2.5 py-6 text-center">
+            <p className="text-xs text-muted-foreground">
+              {t("errors.NETWORK_ERROR")}
+            </p>
+            <Button variant="secondary" size="sm" onClick={load}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        ) : items === null ? (
+          <div className="grid gap-2 px-2.5 py-3">
+            <Skeleton className="h-4 w-3/4" />
+            <Skeleton className="h-4 w-1/2" />
+            <Skeleton className="h-4 w-2/3" />
+          </div>
+        ) : (
+          <NotificationList
+            notifications={items.map(toAppNotification)}
+            footer={
+              <div className="mt-2 border-t border-border pt-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full"
+                  onClick={() => guardedNav("/notifications")}
+                >
+                  {t("notifications.viewAll")}
+                </Button>
+              </div>
+            }
+          />
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 /**
@@ -31,22 +149,25 @@ export function openCommandPalette(): void {
  *
  * Adaptations from the prototype: the breadcrumb's tenant segment is
  * the resolved display name (catalog `name`, `slug` fallback — real
- * session data, not a fixture string); the
- * bell opens an honest empty state — no notifications feed exists yet
- * and mock entries would be fake data; the dead help button is dropped
+ * session data, not a fixture string); the bell renders the live
+ * `/bff/v1/notifications` feed under the `notifications` module
+ * capability (P3-T9); the dead help button is dropped
  * (a control that does nothing is a defect — the sidebar footer keeps
  * the prototype's disabled "Help & support" affordance).
  */
 export function AppHeader({
   session,
+  unreadNotifications = 0,
   onToggleMenu,
 }: {
   session: ShellSession;
+  unreadNotifications?: number;
   onToggleMenu: () => void;
 }) {
   const { pathname } = useLocation();
   const title = pageTitleFor(pathname, session.nav);
   const tenantLabel = session.tenant?.name ?? session.tenant?.slug;
+  const notificationsOn = session.nav.modules["notifications"] === true;
 
   return (
     <header className="sticky top-0 z-20 flex h-[66px] items-center justify-between gap-4 border-b border-border bg-card px-4 sm:px-6 lg:px-10">
@@ -86,24 +207,9 @@ export function AppHeader({
           </kbd>
         </button>
 
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              aria-label="Notifications"
-              className="grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <Bell size={19} />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-80 p-3">
-            <DropdownMenuLabel className="text-sm font-semibold text-foreground">
-              Notifications
-            </DropdownMenuLabel>
-            {/* No notifications feed exists yet — the ported list
-                renders its honest EmptyState, never mock rows. */}
-            <NotificationList notifications={[]} />
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {notificationsOn && (
+          <NotificationsBell unreadCount={unreadNotifications} />
+        )}
 
         <ModeToggle />
 

@@ -8,6 +8,52 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T9 — Leave web UI (admin + ESS + manager + notifications
+  inbox)** (2026-11-29, prepared on `feature/p3-leave-ui` —
+  uncommitted pending owner review; merge SHA fills at merge) —
+  the `apps/web` surfaces on `packages/ui`/theme tokens + the P2-T1
+  chrome/nav gating, net-new (no prototype port). **ESS** (`/leave`
+  — `/bff/v1` only): balances cards with the entitled/adjusted/
+  taken/pending grid (zero-materialized identical), status-
+  filterable requests list, the descriptor-driven request form
+  (`type.unit`/`allowHalfDay`/`requiresAttachment` from the
+  balances enumeration drive every field choice), draft/submit
+  + edit + self-cancel incl. the approved case, the
+  `attachmentFileObjectId` upload with scan-status badges.
+  **Manager:** `/approvals` inbox (subject block verbatim, parked
+  NULL-assignee rows as "Pool — unassigned", inline approve/
+  reject — reject-comment enforced) + `/team` calendar + per-
+  subtree balances. **Inbox:** `/notifications` newest-first with
+  unread weight, `?unread` filter, click→read round-trip, unread
+  badge on nav + header bell. **Admin:** `/admin/leave` types
+  (create/edit/archive with the request-blocking confirm copy,
+  token color picker) + the §3.1 policies chain (closed windows
+  read-only, `effectiveTo`-only PATCH, criteria edits via POST
+  supersession). **New BFF rows** keep ESS thin-client: `POST
+  /bff/v1/leave/requests/attachments` + `…/:id/attachment/
+  download` delegate to the leave service. Nav entries +
+  `RequireGate` on `capabilities.modules`/`leave:*`/`team:read`
+  (hiding is never enforcement alone — `00` §3); mutations carry
+  per-attempt `Idempotency-Key`s (the api client's new
+  caller-pinned `idempotencyKey` transport); `VALIDATION_FAILED`
+  details map to fields, named codes render friendly+coded; the
+  i18n scaffold (`i18n/en.ts` via `@myofficehrm/types`
+  `createTranslator` + business-date formatters) carries every
+  string. Journey + rulings + seed recipe: P3-T9 evidence block,
+  `docs/roadmap/evidence/p3-t9/` screenshots.
+- **P3-T9 e2e** (2026-11-29, same branch) — the §8.1 drive captured
+  as `tooling/e2e/tests/leave.spec.ts`: 10 legs (submit → approve →
+  notify → approved self-cancel → reject 422s → descriptor matrix →
+  parked pool → the `00` §3 deny matrix → draft lifecycle) on the
+  REAL seeded alpha tenant — idempotent `beforeAll` seed (REST +
+  the global-setup invite seam), residue swept per run. The
+  shipped-ruling assertions: approved self-cancel notifies the
+  task's assignee (decided work undone), the module-false case rides
+  a stubbed `capabilities` read (ship-list is build-constant today).
+  `screen-patterns.spec.ts` nav-count assertions went dynamic —
+  P3-T9's nav growth had legitimately moved the total. Lane:
+  10/10 twice + **29/29** full-suite green.
+
 - **P3-T8 — Notifications core: the in-app channel + derivation**
   (2026-11-29, prepared on `feature/p3-notifications` — uncommitted
   pending owner review; merge SHA fills at merge) — `03` §8's
@@ -2381,6 +2427,74 @@ versioning follows SemVer once tagged releases begin.
   a corrupt zone.
 
 ### Fixed
+
+- **P3-T9 review round 3 (PR #70)** (2026-11-30, same branch) — the
+  third pass's 3 findings: the unread inbox's empty-with-cursor
+  auto-load looped on failure (each failed fetch cleared `loadingMore`
+  and re-fired — `error === null` now gates the effect, leaving the
+  Retry action visible); a Retry after that failure raced the stale
+  cursor — `load()` doesn't set `loadingMore`, so the effect could
+  fire a second fetch whose response appended items the fresh first
+  page already carries (`loadingMore` now held for EVERY fetch); and
+  leg 11's browser Download click covered
+  only the requester surface — the approver's ApprovalCard download
+  handler is a different code path, now driven as mgr on `/approvals`
+  (inbox card → Download → signed `/files/` URL + byte-for-byte).
+- **P3-T9 review round 2 (PR #70)** (2026-11-30, same branch) — the
+  second Devin Review pass's 4 findings: **a real download bug the
+  browser leg caught** — `issueAttachmentDownload` unwrapped the
+  envelope's `data` where the BFF ships `data.item`, so `url` was
+  `undefined` and `window.open(undefined)` opened a stuck `about:blank`
+  tab (Download never worked live — the service now reads `data.item`,
+  fixing the requester AND approver paths); the spec's PNG fixture had
+  a hand-assembled IDAT that fails decompression (replaced with the
+  canonical decodable 1×1 pixel — a byte-for-byte download now also
+  returns an image a viewer can open); the request-list anchor's
+  `preventDefault` swallowed Ctrl/Cmd/middle clicks (the modified-click
+  guard now falls through to native new-tab semantics); and the
+  `?unread` inbox could show "all caught up" while a live cursor still
+  held unread pages (empty-with-cursor now auto-loads instead of the
+  empty state). Leg 11 gained the real browser Download click —
+  `window.open` attributes the download event to the OPENER (probed
+  live), asserting the signed `/files/` URL + bytes end-to-end through
+  the web origin.
+- **P3-T9 review round (PR #70)** (2026-11-30, same branch) — Devin
+  Review's 13 findings addressed: **Bugs** — an open-ended LIVE
+  policy window could never close (`WindowEndSheet` hid the picker
+  while `openEnded` stayed checked; now future-only, the live sheet
+  always requires an end date); a half-day draft switching to a
+  no-half/hour type sent its hidden flags through the PATCH
+  (`updateDraftRequest` preserves omitted fields →
+  `LEAVE_HALF_DAY_NOT_ALLOWED` on the merged shape — the patch body
+  now clears them explicitly); `/leave` request rows were unreachable
+  by keyboard (the Type cell now carries a real anchor through the
+  guarded nav — `08` §7's DoD); `Team` "Today" cleared the calendar
+  without re-fetching when already anchored on today (skeleton
+  forever — now a no-op); a read notification stayed in the
+  `?unread` filtered list (the empty state never landed — unread
+  mode now drops the row, cursor preserved); dev downloads opened
+  the SPA, not the file (vite gained the `/files/` pass-through the
+  production template has — signed links are root-relative);
+  `PolicySheet` couldn't un-pick an end date (open-ended checkbox
+  bound to `effectiveTo === ""`) and disabled the accrual-rate field
+  without clearing it on "None" (rate clears with the frequency —
+  the save gate's `rateWithNone` can no longer trip on a field the
+  admin can't edit); `/admin/leave` gated on `leave:read` only —
+  a `leave:false` build still opened it for an admin (the nav item
+  + `RequireGate` now AND the `leave` module like the other leave
+  surfaces); `formatRelativeTime` divided by the bucket's upper
+  bound, not the unit — a 2-hour-old notification read "this hour"
+  (each step carries its own `unitSeconds` divisor). **Analysis** —
+  spec 13's contract table gained the two attachment rows (`POST
+  …/attachments`, `POST …/{id}/attachment/download`) the BFF ships
+  (v0.8); `scanning` attachments render the Download affordance on
+  both surfaces — issuance re-drives a stuck scan server-side, so
+  it IS the retry (`quarantined` stays terminal); the e2e suite
+  gained the §11 round-trip leg (multipart upload → bound request →
+  signed bytes through the web origin for requester AND approver),
+  and `leave.spec.ts` row lookups now page the 25-row "Load more"
+  list (cancelled/rejected residue stays listed — accumulated runs
+  had pushed new rows to page 2).
 
 - **Tailwind v4 `@source` gap — `packages/ui` was never scanned**
   (2026-11-25). v4 auto-detection covers only the importing

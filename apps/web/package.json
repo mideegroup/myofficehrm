@@ -15,6 +15,7 @@
   "dependencies": {
     "@myofficehrm/contracts": "workspace:*",
     "@myofficehrm/theme": "workspace:*",
+    "@myofficehrm/types": "workspace:*",
     "@myofficehrm/ui": "workspace:*",
     "lucide-react": "^1.76.0",
     "react": "catalog:",

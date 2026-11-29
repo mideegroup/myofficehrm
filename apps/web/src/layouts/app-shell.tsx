@@ -8,7 +8,9 @@ import { CommandPalette } from "../components/app/command-palette";
 import { ENV_BANNER_LABEL } from "../config/env";
 import { visibleNavGroups } from "../config/nav";
 import { useAuth } from "../features/auth/auth-context";
+import { ShellSessionProvider } from "../hooks/use-shell";
 import { useShellSession } from "../hooks/use-shell-session";
+import { useUnreadNotificationsCount } from "../hooks/use-unread-notifications";
 
 const COLLAPSED_KEY = "mo.sidebar.collapsed";
 
@@ -26,7 +28,14 @@ const COLLAPSED_KEY = "mo.sidebar.collapsed";
 export function AppShell() {
   const { signOut } = useAuth();
   const session = useShellSession();
-  const groups = visibleNavGroups(session.nav);
+  // The unread badge + bell dot read only once the capabilities row
+  // says the module ships — a module-false session never fires the
+  // feed read (capability gating applies to fetches too, `00` §3).
+  const notificationsOn = session.nav.modules["notifications"] === true;
+  const unread = useUnreadNotificationsCount(notificationsOn);
+  const groups = visibleNavGroups(session.nav, {
+    unreadNotifications: unread.count,
+  });
 
   // Web Storage is optional — a browser policy can deny it while
   // session cookies still pass, and an unguarded read/write would
@@ -87,11 +96,14 @@ export function AppShell() {
         <div className="flex min-w-0 flex-1 flex-col">
           <AppHeader
             session={session}
+            unreadNotifications={unread.count}
             onToggleMenu={() => setMobileOpen((v) => !v)}
           />
           <main className="flex-1 overflow-y-auto">
             <div className="mx-auto w-full max-w-[1600px] p-4 sm:p-6 lg:p-10">
-              <Outlet />
+              <ShellSessionProvider session={session}>
+                <Outlet />
+              </ShellSessionProvider>
             </div>
           </main>
         </div>

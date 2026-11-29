@@ -1,13 +1,17 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Activity,
+  Bell,
   Building2,
   CalendarCheck,
   CalendarDays,
   CircleUserRound,
   Clock3,
+  Inbox,
   LayoutDashboard,
+  Settings2,
   ShieldCheck,
+  Users,
   Wallet,
 } from "lucide-react";
 
@@ -36,7 +40,7 @@ import {
 export interface AppNavChild {
   label: string;
   to?: string;
-  badge?: number;
+  badge?: number | string;
   /** Divider label in the module sidemenu — starts a new section;
    *  consecutive items sharing it group together. */
   section?: string;
@@ -46,19 +50,29 @@ export interface AppNavItem {
   label: string;
   icon: LucideIcon;
   to?: string;
-  badge?: number;
+  badge?: number | string;
   /** Resolved `resource:action` key the session must hold to see this. */
   permission?: string;
   /**
    * `TenantSetting` feature key required to see this (feature on/off —
-   * `02` §6). No client-visible flags read exists today (`13` §1's
-   * `/bff/v1/me` carries tenant/entitlement info but is P2-T11 scope),
-   * so the session flags map is empty and any item carrying a key here
-   * is hidden — fail-closed, matching `isFeatureEnabled` (an unlisted
-   * feature is not entitled). Declared so module cards name their gate
-   * where canon owns the key, not invented ad hoc.
+   * `02` §6). The `13` §3 capabilities read carries the tenant's flag
+   * map verbatim; an unlisted flag hides the item — fail-closed,
+   * matching `isFeatureEnabled` (an unlisted feature is not entitled).
    */
   feature?: string;
+  /**
+   * `capabilities.modules` key required to see this (P3-T9 — `13` §3's
+   * ship-list; a module this build doesn't serve reads `false` and
+   * the item is absent). Capability gating is enforcement (`00` §3):
+   * the route ALSO refuses via `RequireGate` — hiding alone is never
+   * authorization.
+   */
+  module?: string;
+  /**
+   * Live badge source — `unreadNotifications` resolves to the shell's
+   * unread count when `visibleNavGroups` is passed `badges`.
+   */
+  badgeKey?: "unreadNotifications";
   children?: AppNavChild[];
 }
 
@@ -71,7 +85,16 @@ export interface AppNavGroup {
 export const appNavGroups: AppNavGroup[] = [
   {
     title: "WORKSPACE",
-    items: [{ label: "Dashboard", icon: LayoutDashboard, to: "/" }],
+    items: [
+      { label: "Dashboard", icon: LayoutDashboard, to: "/" },
+      {
+        label: "Notifications",
+        icon: Bell,
+        to: "/notifications",
+        module: "notifications",
+        badgeKey: "unreadNotifications",
+      },
+    ],
   },
   {
     title: "PEOPLE",
@@ -90,12 +113,21 @@ export const appNavGroups: AppNavGroup[] = [
       {
         label: "Leave",
         icon: CalendarDays,
-        children: [
-          { label: "Leave Types" },
-          { label: "Holidays" },
-          { label: "Workflow" },
-          { label: "Leave Settings" },
-        ],
+        to: "/leave",
+        module: "leave",
+      },
+      {
+        label: "Approvals",
+        icon: Inbox,
+        to: "/approvals",
+        module: "approvals",
+      },
+      {
+        label: "Team",
+        icon: Users,
+        to: "/team",
+        permission: "team:read",
+        module: "leave",
       },
       { label: "Attendance", icon: Clock3 },
     ],
@@ -118,6 +150,13 @@ export const appNavGroups: AppNavGroup[] = [
   {
     title: "ADMINISTRATION",
     items: [
+      {
+        label: "Leave",
+        icon: Settings2,
+        to: "/admin/leave",
+        permission: "leave:read",
+        module: "leave",
+      },
       {
         label: "Organization",
         icon: Building2,
@@ -159,36 +198,77 @@ export const appNavGroups: AppNavGroup[] = [
  * The session's authorization surface for nav gating. `permissions` is
  * the resolved `resource:action` set from `GET /auth/me` (role-derived,
  * refreshed per request server-side). `features` is the TenantSetting
- * flag map — empty today: no authenticated read exposes it
- * (recorded in the P2-T1 evidence; the api extension is module-card
- * scope, not this card's diff). An empty map hides `feature`-gated
- * items, which is the fail-closed semantics `isFeatureEnabled` uses —
- * an unlisted flag is not entitled, never assumed on.
+ * flag map verbatim from `GET /bff/v1/capabilities` (`13` §3 — P3-T9
+ * wires the read the P2-T1 seam anticipated). `modules` is the same
+ * read's build ship-list — a module the build doesn't serve gates its
+ * items out. Empty maps hide `feature`-/`module`-gated items, which is
+ * the fail-closed semantics `isFeatureEnabled` uses — an unlisted
+ * flag/module is not entitled, never assumed on.
  */
 export interface NavSession {
   permissions: ReadonlySet<string>;
   features: Readonly<Record<string, boolean>>;
+  modules: Readonly<Record<string, boolean>>;
 }
 
-/** The gate — pure so the unit suite asserts every branch (`08` §7). */
+/** The gate — pure so the unit suite asserts every branch (`08` §7).
+ *  permission + feature + module AND together — every named gate must
+ *  pass for the item to render. */
 export function navItemVisible(item: AppNavItem, session: NavSession): boolean {
+  return navGateVisible(item, session);
+}
+
+/** The gate predicate on bare keys — route guards evaluate the same
+ *  logic `navItemVisible` does without fabricating a nav item. */
+export function navGateVisible(
+  gate: { permission?: string; feature?: string; module?: string },
+  session: NavSession,
+): boolean {
   if (
-    item.permission !== undefined &&
-    !session.permissions.has(item.permission)
+    gate.permission !== undefined &&
+    !session.permissions.has(gate.permission)
   ) {
     return false;
   }
-  if (item.feature !== undefined && session.features[item.feature] !== true) {
+  if (gate.feature !== undefined && session.features[gate.feature] !== true) {
+    return false;
+  }
+  if (gate.module !== undefined && session.modules[gate.module] !== true) {
     return false;
   }
   return true;
 }
 
-function filterGroups(nav: AppNavGroup[], session: NavSession): AppNavGroup[] {
+/** Live badge inputs — `badgeKey`d items resolve their count here. */
+export interface NavBadges {
+  unreadNotifications?: number | undefined;
+}
+
+function badgeFor(
+  item: AppNavItem,
+  badges: NavBadges,
+): number | string | undefined {
+  if (item.badgeKey === "unreadNotifications") {
+    const count = badges.unreadNotifications ?? 0;
+    return count > 99 ? "99+" : count > 0 ? count : undefined;
+  }
+  return item.badge;
+}
+
+function filterGroups(
+  nav: AppNavGroup[],
+  session: NavSession,
+  badges: NavBadges = {},
+): AppNavGroup[] {
   return nav
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => navItemVisible(item, session)),
+      items: group.items
+        .filter((item) => navItemVisible(item, session))
+        .map((item) => {
+          const badge = badgeFor(item, badges);
+          return badge === undefined ? item : { ...item, badge };
+        }),
     }))
     .filter((group) => group.items.length > 0);
 }
@@ -196,10 +276,14 @@ function filterGroups(nav: AppNavGroup[], session: NavSession): AppNavGroup[] {
 /**
  * The session-filtered nav — gated items are absent (never styled
  * away) and a group with no surviving items drops with it, so an
- * empty section heading never renders.
+ * empty section heading never renders. `badges` carries live counts
+ * (the unread-notifications dot) — resolved per `badgeKey`.
  */
-export function visibleNavGroups(session: NavSession): AppNavGroup[] {
-  return filterGroups(appNavGroups, session);
+export function visibleNavGroups(
+  session: NavSession,
+  badges: NavBadges = {},
+): AppNavGroup[] {
+  return filterGroups(appNavGroups, session, badges);
 }
 
 /**
@@ -209,6 +293,7 @@ export function visibleNavGroups(session: NavSession): AppNavGroup[] {
 export const pageTitles: Record<string, string> = {
   "/": "Dashboard",
   "/employees": "Employee Directory",
+  "/admin/leave": "Leave configuration",
 };
 
 /** Resolve a breadcrumb title against the SESSION-filtered nav — a
@@ -227,6 +312,16 @@ export function pageTitleFor(
       if (item.to === pathname) return pageTitles[pathname] ?? item.label;
       for (const child of item.children ?? []) {
         if (child.to === pathname) return child.label;
+      }
+      // Sub-routes inherit the section title — a gated-out member
+      // never gets here (the item dropped out above), and the app
+      // root is exempt: "/" would prefix-match everything.
+      if (
+        item.to !== undefined &&
+        item.to !== "/" &&
+        pathname.startsWith(`${item.to}/`)
+      ) {
+        return pageTitles[item.to] ?? item.label;
       }
     }
   }

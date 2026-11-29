@@ -37,7 +37,7 @@ import { Inbox } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { visibleNavGroups } from "../../config/nav";
-import { useShellSession } from "../../hooks/use-shell-session";
+import { useShell } from "../../hooks/use-shell";
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
 import { guardedLeave } from "../../lib/navigation-guard";
 import { useDarkMode } from "../../theme/use-dark-mode";
@@ -72,7 +72,7 @@ interface NavRow {
  *   consult point every in-shell navigation now honours.
  */
 export function DashboardPage() {
-  const session = useShellSession();
+  const session = useShell();
   const { isDark, setMode } = useDarkMode();
 
   // ── Nav-model table (SortableHead + TableSkeleton + EmptyState +
@@ -85,7 +85,7 @@ export function DashboardPage() {
         group.items.map((item) => ({
           label: item.label,
           group: group.title,
-          gate: item.permission ?? item.feature ?? "Ungated",
+          gate: item.permission ?? item.module ?? item.feature ?? "Ungated",
         })),
       ),
     [session.nav],
