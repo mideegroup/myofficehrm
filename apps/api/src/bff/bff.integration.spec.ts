@@ -1398,7 +1398,8 @@ describe("P3-T7 ESS leave + approvals", () => {
       );
       expect(listedParam.data.items).toHaveLength(2);
 
-      // Foreign ids → 404 on every own-bound route (GET/PATCH/DELETE).
+      // Foreign ids → 404 on every own-bound route
+      // (GET/PATCH/submit/DELETE).
       await expectHttpError(
         run(tenantA, () =>
           essLeave.getRequest(self, foreignSubmitted.item.id, req()),
@@ -1420,17 +1421,88 @@ describe("P3-T7 ESS leave + approvals", () => {
       );
       await expectHttpError(
         run(tenantA, () =>
+          essLeave.submitRequest(self, foreignDraft.item.id, req()),
+        ),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
           essLeave.cancelRequest(self, foreignSubmitted.item.id, {}, req()),
         ),
         404,
         LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
       );
 
+      // An hour→day type switch needs `hours: null` to carry the
+      // explicit clear — a stored hours value can't ride a day-unit
+      // merge, and an hourly type still rejects the cleared shape.
+      const hourType = await seedLeaveType(tenantA, { unit: "hour" });
+      const hourDraft = await run(tenantA, () =>
+        essLeave.createRequest(
+          self,
+          {
+            leaveTypeId: hourType.id,
+            startDate: addDays(start, 21),
+            endDate: addDays(start, 21),
+            hours: 2,
+            reason: "hourly",
+            status: "draft",
+          },
+          undefined,
+          req(),
+        ),
+      );
+      expect(hourDraft.data.item.unit).toBe("hour");
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.updateDraft(
+            self,
+            hourDraft.data.item.id,
+            { hours: null },
+            req(),
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.updateDraft(
+            self,
+            hourDraft.data.item.id,
+            { leaveTypeId: type.id },
+            req(),
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      const switched = await run(tenantA, () =>
+        essLeave.updateDraft(
+          self,
+          hourDraft.data.item.id,
+          { leaveTypeId: type.id, hours: null },
+          req(),
+        ),
+      );
+      expect(switched.data.item.unit).toBe("day");
+      expect(switched.data.item.hours).toBeNull();
+
+      // §10.2's submit-later row — the saved draft promotes on the
+      // owner axis (create's `status:"submitted"` covers
+      // create-and-submit; this covers submit-later).
+      const submittedLater = await run(tenantA, () =>
+        essLeave.submitRequest(self, draft.data.item.id, req()),
+      );
+      expect(submittedLater.data.item.status).toBe("submitted");
+      expect(submittedLater.data.item.amount).toBe(2);
+
       // DELETE — self-cancel on draft AND submitted.
       const cancelled = await run(tenantA, () =>
         essLeave.cancelRequest(
           self,
-          draft.data.item.id,
+          switched.data.item.id,
           { reason: "nvm" },
           req(),
         ),
@@ -1884,7 +1956,7 @@ describe("P3-T7 ESS leave + approvals", () => {
           META,
         ),
       );
-      await run(tenantA, () =>
+      const outsiderReq = await run(tenantA, () =>
         leave.createRequest(
           {
             employeeId: outsider.id,
@@ -1895,6 +1967,17 @@ describe("P3-T7 ESS leave + approvals", () => {
             submit: true,
           },
           leaveAdmin(tenantA),
+          META,
+        ),
+      );
+      // The outsider's row must be APPROVED for the exclusion to prove
+      // anything — a merely-submitted row never enters the calendar
+      // regardless of the subtree bound.
+      await run(tenantA, () =>
+        leave.decideRequest(
+          outsiderReq.item.id,
+          { decision: "approved" },
+          actor(tenantA, { permissions: ["leave:approve"] }),
           META,
         ),
       );

@@ -32,7 +32,10 @@ import {
   type FileObjectRow,
 } from "../../shared/documents/document.repository.js";
 import type { StoredUpload } from "../../shared/documents/upload-storage.engine.js";
-import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
+import {
+  type DirectoryEntryRow,
+  EmployeeRepository,
+} from "../../shared/employee/employee.repository.js";
 import { EmployeeRowsetRepository } from "../../shared/employee/rowset.repository.js";
 import {
   addLeaveMonths,
@@ -2826,7 +2829,29 @@ export class LeaveService implements OnModuleInit {
     meta: LeaveRequestMeta,
   ): Promise<LeaveResult<LeaveRequestDto>> {
     const tenantId = this.tenantId();
-    const result = await this.repo.withTx(async (tx) => {
+    const result = await this.repo.withTx((tx) =>
+      this.submitRequestLeg(tx, { id, actor, meta, selfOnly: false }),
+    );
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    return result;
+  }
+
+  /** §8.1's submit spine shared by the admin route and the ESS
+   *  `POST /requests/{id}/submit` — `selfOnly` collapses the gate to
+   *  the owner axis alone (the same own-bound posture the draft PATCH
+   *  + self-cancel rows carry; a foreign id is a 404 by construction,
+   *  never an admin-shaped allow). */
+  private async submitRequestLeg(
+    tx: BusinessTx,
+    args: {
+      id: string;
+      actor: AuthPrincipal;
+      meta: LeaveRequestMeta;
+      selfOnly: boolean;
+    },
+  ): Promise<LeaveResult<LeaveRequestDto>> {
+    const { id, actor, meta, selfOnly } = args;
+    {
       // Canonical write-spine lock order — employee → type → request
       // (createRequest takes the same sequence: assertFileable's
       // employee lock before the type lock before the insert). The
@@ -2835,6 +2860,27 @@ export class LeaveService implements OnModuleInit {
       const peek = await this.repo.findLeaveRequestById(tx, id);
       if (peek === undefined) throw leaveRequestNotFound();
       await this.employees.findEmployeeByIdForNoKeyUpdate(tx, peek.employeeId);
+      // Re-read under the employee lock's serialization — a draft
+      // PATCH that switched `leaveTypeId` commits before our employee
+      // wait ends, so the peek's id could lock the WRONG type row and
+      // the spend check would apply the stale type's rules while the
+      // balance key reads the fresh row's id. Unlocked, but every
+      // `leaveTypeId` mutation funnels this lock — the read is the
+      // latest committed shape.
+      const fresh = await this.repo.findLeaveRequestById(tx, id);
+      if (fresh === undefined) throw leaveRequestNotFound();
+      // Ownership resolves BEFORE the type reference check — a
+      // foreign id paired with an unknown type must not answer a
+      // type error where a missing id answers a request error
+      // (existence-disclosure, the PATCH review's posture).
+      if (selfOnly) {
+        const scope = await this.scope.resolve(tx, actor);
+        if (fresh.employeeId !== scope.ownEmployeeId) {
+          throw leaveRequestNotFound();
+        }
+      } else {
+        await this.assertRequestOwned(tx, actor, fresh);
+      }
       // Type LOCK in canonical position (employee → type → request) —
       // but the LIVE check defers past the request's own state gate:
       // a repeated submit on a deactivated type answers the
@@ -2843,12 +2889,11 @@ export class LeaveService implements OnModuleInit {
       // reactivation fixes it).
       const type = await this.repo.findLeaveTypeByIdForNoKeyUpdate(
         tx,
-        peek.leaveTypeId,
+        fresh.leaveTypeId,
       );
       if (type === undefined) throw leaveNotFound("LeaveType");
       const request = await this.repo.findLeaveRequestById(tx, id, true);
       if (request === undefined) throw leaveRequestNotFound();
-      await this.assertRequestOwned(tx, actor, request);
       if (request.status !== "draft") {
         throw leaveRequestStateInvalid("submit", request.status);
       }
@@ -2867,9 +2912,7 @@ export class LeaveService implements OnModuleInit {
         updated.startDate,
       );
       return { item: toLeaveRequestDto(updated, period) };
-    });
-    await this.outbox.drainPending(tenantId).catch(() => {});
-    return result;
+    }
   }
 
   // ── POST /leave/requests/:id/cancel (§8.1's two cancel rows) ─────
@@ -3475,17 +3518,28 @@ export class LeaveService implements OnModuleInit {
     const result = await this.repo.withTx(async (tx) => {
       const scope = await this.scope.resolve(tx, actor);
       const peek = await this.repo.findLeaveRequestById(tx, id);
-      if (peek === undefined) throw leaveRequestNotFound();
+      // Owner-only working state — the check lands BEFORE the type
+      // resolution: a foreign id + an unknown `leaveTypeId` must not
+      // answer a type error where a missing id answers a request
+      // error (existence-disclosure).
+      if (peek === undefined || peek.employeeId !== scope.ownEmployeeId) {
+        throw leaveRequestNotFound();
+      }
       // Canonical lock order — employee → type → request (the resolved
       // type may itself be the PATCH's target).
       await this.employees.findEmployeeByIdForNoKeyUpdate(tx, peek.employeeId);
-      const typeId = input.leaveTypeId ?? peek.leaveTypeId;
+      // Re-read under the employee lock's serialization — a concurrent
+      // edit's `leaveTypeId` switch commits before our employee wait
+      // ends; locking the peek's id would validate the wrong type row
+      // and the merged write would silently restore it. Unlocked, but
+      // every mutation funnels this lock.
+      const fresh = await this.repo.findLeaveRequestById(tx, id);
+      if (fresh === undefined) throw leaveRequestNotFound();
+      const typeId = input.leaveTypeId ?? fresh.leaveTypeId;
       const type = await this.repo.findLeaveTypeByIdForNoKeyUpdate(tx, typeId);
       if (type === undefined) throw leaveNotFound("LeaveType");
       const request = await this.repo.findLeaveRequestById(tx, id, true);
       if (request === undefined) throw leaveRequestNotFound();
-      // Owner-only working state — a foreign id is unreachable on the
-      // self surface (404, the recorded posture).
       if (request.employeeId !== scope.ownEmployeeId) {
         throw leaveRequestNotFound();
       }
@@ -3507,9 +3561,15 @@ export class LeaveService implements OnModuleInit {
         endDate: input.endDate ?? request.endDate,
         startHalf: input.startHalf ?? request.startHalf,
         endHalf: input.endHalf ?? request.endHalf,
+        // `hours: null` is the explicit clear — the hour→day type
+        // switch needs it (a stored hours value can't ride a
+        // day-unit merge); an hourly type then rejects the cleared
+        // shape at the unit check below.
         hours:
-          input.hours ??
-          (request.hours === null ? undefined : Number(request.hours)),
+          input.hours === null
+            ? undefined
+            : (input.hours ??
+              (request.hours === null ? undefined : Number(request.hours))),
         reason: input.reason !== undefined ? input.reason : request.reason,
         attachmentFileObjectId:
           input.attachmentFileObjectId !== undefined
@@ -3637,6 +3697,24 @@ export class LeaveService implements OnModuleInit {
     return result;
   }
 
+  /** §10.2's `POST /leave/requests/{id}/submit` — the owner-editable
+   *  draft's promote transition on the owner axis only (the same
+   *  own-bound posture as the draft PATCH + self-cancel rows; a
+   *  foreign id is a 404 by construction). Without it a saved draft
+   *  is unsubmittable through the ESS surface. */
+  async submitOwnRequest(
+    id: string,
+    actor: AuthPrincipal,
+    meta: LeaveRequestMeta,
+  ): Promise<LeaveResult<LeaveRequestDto>> {
+    const tenantId = this.tenantId();
+    const result = await this.repo.withTx((tx) =>
+      this.submitRequestLeg(tx, { id, actor, meta, selfOnly: true }),
+    );
+    await this.outbox.drainPending(tenantId).catch(() => {});
+    return result;
+  }
+
   /** §10.2's `POST /approvals/{id}/decision` — the task-bound decide.
    *  The id is the workflow TASK id (the inbox row's identifier); the
    *  seam asserts the leaveRequest subject binding — a foreign
@@ -3678,6 +3756,29 @@ export class LeaveService implements OnModuleInit {
     return result;
   }
 
+  /** The `team:read` bound's live directory set, paged to completion —
+   *  the directory seam is keyset-paginated, so a single bounded call
+   *  would silently drop every member past the first page on the
+   *  calendar + balances surfaces (neither route has a next page to
+   *  recover them with). */
+  private async listVisibleDirectory(
+    tx: BusinessTx,
+    visible: "all" | Set<string>,
+  ): Promise<DirectoryEntryRow[]> {
+    const entries: DirectoryEntryRow[] = [];
+    for (let cursor: string | undefined; ;) {
+      const page = await this.employees.listDirectoryEntries(tx, {
+        limit: 1000,
+        ...(cursor === undefined ? {} : { cursor }),
+        ...(visible === "all" ? {} : { ids: [...visible] }),
+      });
+      entries.push(...page);
+      if (page.length < 1000) break;
+      cursor = page[page.length - 1]!.employee.id;
+    }
+    return entries;
+  }
+
   /** §10.2's `/team/calendar` — `approved` day+hour rows on the
    *  `team:read` subtree inside `[from, to]` (defaults: the caller's
    *  current leave-year window). `dates[]` enumerates the request's
@@ -3715,10 +3816,7 @@ export class LeaveService implements OnModuleInit {
         ]);
       }
       const visible = scopeVisibleIds(scope, ["team:read"]);
-      const directory = await this.employees.listDirectoryEntries(tx, {
-        limit: 5000,
-        ...(visible === "all" ? {} : { ids: [...visible] }),
-      });
+      const directory = await this.listVisibleDirectory(tx, visible);
       if (directory.length === 0) return { items: [] };
       const nameById = new Map(
         directory.map((e) => [e.employee.id, employeeDisplayName(e.employee)]),
@@ -3782,10 +3880,7 @@ export class LeaveService implements OnModuleInit {
       const period = q.period ?? leavePeriodStart(yearStart, today);
       if (q.period !== undefined) this.assertPeriodAligned(yearStart, q.period);
       const visible = scopeVisibleIds(scope, ["team:read"]);
-      const directory = await this.employees.listDirectoryEntries(tx, {
-        limit: 5000,
-        ...(visible === "all" ? {} : { ids: [...visible] }),
-      });
+      const directory = await this.listVisibleDirectory(tx, visible);
       if (directory.length === 0) return { items: [] };
       const types = (await this.repo.listLeaveTypes(tx)).filter(
         (t) => t.active && t.deletedAt === null && t.purgedAt === null,

@@ -392,7 +392,11 @@ export const updateDraftRequestBody = z
     endDate: businessDate.optional(),
     startHalf: z.boolean().optional(),
     endHalf: z.boolean().optional(),
-    hours: z.number().positive().max(24).multipleOf(0.01).optional(),
+    /** `null` is the explicit clear — the hour→day type switch can't
+     *  validate while a stored `hours` rides the merge, so the column
+     *  being nullable means the PATCH must carry the clear. An hourly
+     *  type still rejects the cleared shape at the merge check. */
+    hours: z.number().positive().max(24).multipleOf(0.01).nullish(),
     reason: z.string().trim().max(2000).nullish(),
     attachmentFileObjectId: uuid.nullish(),
     /** Advisory like create — mismatch with the RESOLVED type's unit

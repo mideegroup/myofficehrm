@@ -87,7 +87,10 @@ export type EssLeaveBalancesQuery = z.infer<typeof essLeaveBalancesQuery>;
  *  unlisted query key — ignored, never honored). `?status=`/
  *  `?period=` + the §5 cursor page. */
 export const essLeaveRequestsQuery = z.object({
-  cursor: uuid.optional(),
+  /** The requests page's `nextCursor` is the service's composite
+   *  ledger cursor (`epoch~uuid`), not a bare uuid — the string passes
+   *  through and `decodeLedgerCursor` rejects a malformed one. */
+  cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
   status: z.enum(LEAVE_REQUEST_STATUSES).optional(),
   period: businessDate.optional(),

@@ -60,6 +60,9 @@ import {
  *   `PATCH  /bff/v1/leave/requests/{id}`   — §8.1's owner-editable
  *     draft edit (create-shape fields only; non-draft → 409
  *     `LEAVE_REQUEST_STATE_INVALID`).
+ *   `POST   /bff/v1/leave/requests/{id}/submit` — the saved draft's
+ *     promote transition, owner-bound (create `status:"submitted"`
+ *     covers create-and-submit; this covers submit-later).
  *   `DELETE /bff/v1/leave/requests/{id}`   — self-cancel; foreign → 404.
  *   `GET    /bff/v1/approvals`             — §7.3's decideable set:
  *     assignee ∪ delegate coverage ∪ `leave:approve` bound ∪ the
@@ -161,6 +164,22 @@ export class EssLeaveController {
       await this.leave.updateDraftRequest(
         parseBody(uuidParam, id),
         parseBody(updateDraftRequestBody, body ?? {}),
+        principal,
+        requestMeta(request),
+      ),
+    );
+  }
+
+  @Post("leave/requests/:id/submit")
+  async submitRequest(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("id") id: string,
+    @Req() request: Request & RequestWithId,
+  ) {
+    return this.envelope(
+      request,
+      await this.leave.submitOwnRequest(
+        parseBody(uuidParam, id),
         principal,
         requestMeta(request),
       ),

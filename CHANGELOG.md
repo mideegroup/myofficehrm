@@ -18,9 +18,10 @@ versioning follows SemVer once tagged releases begin.
   the BFF. **Routes verbatim leave.md §10.2:** `GET /leave/balances`
   (one entry per live ELIGIBLE type incl. zero-materialized;
   `available` = the submit gate's own `deriveAvailableQuanta`);
-  `GET|POST /leave/requests` + `GET|PATCH|DELETE …/{id}` (own rows
-  only — `employeeId` binds server-side; `status` `draft|submitted`
-  → create/direct-submit; the §8.1 owner-editable draft PATCH the
+  `GET|POST /leave/requests` + `GET|PATCH|DELETE …/{id}` +
+  `POST …/{id}/submit` (own rows only — `employeeId` binds
+  server-side; `status` `draft|submitted` → create/direct-submit;
+  the §8.1 owner-editable draft PATCH + the saved-draft promote the
   canon table didn't name; self-cancel; every foreign id → 404);
   `GET /approvals` (§7.3's decideable set — assignee ∪
   delegate-covered ∪ `leave:approve`-covered ∪ the parked
