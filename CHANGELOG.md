@@ -2429,10 +2429,14 @@ versioning follows SemVer once tagged releases begin.
 ### Fixed
 
 - **P3-T9 review round 3 (PR #70)** (2026-11-30, same branch) — the
-  third pass's 2 findings: the unread inbox's empty-with-cursor
+  third pass's 3 findings: the unread inbox's empty-with-cursor
   auto-load looped on failure (each failed fetch cleared `loadingMore`
   and re-fired — `error === null` now gates the effect, leaving the
-  Retry action visible); and leg 11's browser Download click covered
+  Retry action visible); a Retry after that failure raced the stale
+  cursor — `load()` doesn't set `loadingMore`, so the effect could
+  fire a second fetch whose response appended items the fresh first
+  page already carries (`loadingMore` now held for EVERY fetch); and
+  leg 11's browser Download click covered
   only the requester surface — the approver's ApprovalCard download
   handler is a different code path, now driven as mgr on `/approvals`
   (inbox card → Download → signed `/files/` URL + byte-for-byte).

@@ -92,7 +92,12 @@ export function NotificationsPage() {
   const load = useCallback(
     (cursor?: string) => {
       setError(null);
-      if (cursor !== undefined) setLoadingMore(true);
+      // Held for EVERY fetch, not just Load-more — the auto-fill
+      // effect keys on it: a no-cursor Reload/Retry must not let the
+      // effect fire a second fetch for the stale cursor, whose
+      // response could append items the fresh first page already
+      // carries (the unread list shrinks as reads land).
+      setLoadingMore(true);
       essApi
         .listNotifications({
           limit: PAGE_SIZE,
