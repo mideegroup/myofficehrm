@@ -8,6 +8,62 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T4 — The approval core: `WorkflowInstance`/`WorkflowTask`**
+  (2026-11-29, prepared on `feature/p3-workflow-core` — uncommitted
+  pending owner review; merge SHA fills at merge) — the minimal
+  domain-agnostic approval abstraction Phase 5 generalizes (`leave.md`
+  §7, `06` §1's one-abstraction rule — no leave-bespoke approval
+  machinery). **The subject registry — §7.1's "generic binding" made
+  concrete** (recorded in `leave.md` §7.1, spec → v0.3): one
+  code-level `WorkflowSubjectBinding` per `subjectType` carrying
+  `{type, overridePermission, delegationScope, readPermission,
+  resolveSubjectEmployeeId, resolveAssigneeEmployeeId}` — the
+  registry holds the vocabulary, the core holds none (`registerSubject`
+  — the `OutboxService.registerHandler` precedent; `clearSubjects` for
+  specs). **`packages/db/business/src/workflow-queries.ts`** —
+  vocabulary-free helpers: strict instance+task inserts (the
+  `(tenant_id, subjectType, subjectId) WHERE pending` race → 23505 →
+  `WORKFLOW_INSTANCE_PENDING` 409), `FOR UPDATE` on the instance (the
+  decide/cancel serialization point), task reads incl. the
+  task+instance join + the NULL-assignee parked pool, the grant-shaped
+  decide update (decision columns only), the §7.1 derivation write,
+  the cancel cascade, `findTaskByDecisionKey`. **`shared/workflows/` —
+  the callable engine** (`WorkflowRepository` mirror +
+  `WorkflowCoreService`; the element matrix denies `hrm → platform`,
+  `shared/` is where every bucket's write tx reaches): `mint` =
+  registry-resolved accountable approver → live-employee check →
+  assignee or NULL-park + exactly ONE task `sequence=1,
+  kind='approval'` (§7.2 — delegation resolves at decide-time, never
+  mints retargeting); `decide` = the §7.3 three paths under the
+  instance lock — assignee / covering delegate (`decidedBy` = the REAL
+  user, audit `decidedAsDelegateOf`) / scope-covering override on the
+  SUBJECT employee (audit `override: true`) — none →
+  `APPROVAL_NOT_ASSIGNED` 403; reject-without-comment → 422;
+  non-pending → `APPROVAL_TASK_STATE` 409; F-LEAVE-3 —
+  `decision_idempotency_key` replay returns the recorded outcome
+  `replayed: true` before state+authority (a lapsed delegation never
+  turns a replay into a 403), foreign reuse → 409; same-tx §7.1
+  derivation (rejected terminal / all-approved → approved /
+  `completedAt`) + `workflow.task.decided` audit on the task row
+  (the subject-row audit is the caller's composition, §12.3).
+  `cancel` = instance+pending tasks `cancelled` +
+  `workflow.instance.cancelled` audit; terminal instances immutable
+  (`WORKFLOW_INSTANCE_STATE` 409). `listParked` = the scope-BOUNDED
+  pool — NULL-assignee pending tasks whose resolved subject employee
+  is covered by the actor's override bound (existence-disclosure — a
+  bounded holder never learns of parked work outside its bound).
+  **`platform/workflows/` — the thin module home** (`platform/access`
+  pattern): `GET /workflow/instances/:id` (+tasks) — §10.1's
+  inspection; the read gate is `requestedBy` own-record axis OR
+  `readPermission` scope on the subject employee, else 404 (no flat
+  decorator — the OR lives in the core). **Error vocabulary:**
+  `WORKFLOW_INSTANCE_PENDING`/`WORKFLOW_INSTANCE_STATE`/
+  `APPROVAL_NOT_ASSIGNED`/`APPROVAL_TASK_STATE`
+  (`already-decided`/`not-pending`/`idempotency-key-foreign`)/
+  `NOT_FOUND`. Coverage: `workflows.integration.spec.ts` 11/11 on a
+  fresh migrated scratch DB — a NON-LEAVE `specRequest` stub subject
+  proves the generic shape end-to-end; `06` §1 grep-verified zero
+  leave imports/vocabulary in the workflow files.
 - **P3-T3 — Ledger engine: entitlements, balances, adjustments**
   (2026-11-29, prepared on `feature/p3-leave-ledger` — uncommitted
   pending owner review; merge SHA fills at merge) — the leave

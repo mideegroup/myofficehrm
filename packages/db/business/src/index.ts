@@ -12,6 +12,7 @@ export * from "./document-types.js";
 export * from "./document-queries.js";
 export * from "./leave-queries.js";
 export * from "./leave-ledger.js";
+export * from "./workflow-queries.js";
 export * from "./job-queries.js";
 export * from "./seed.js";
 

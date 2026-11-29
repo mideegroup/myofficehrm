@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             D14, D18, §9 change control), 01 (§4 V1 scope), 02 (§2
@@ -647,6 +647,22 @@ WorkflowTask:     id, tenant_id, workflowInstanceId,
   has no rework path in V1: re-request = new request); all tasks
   `approved` → `approved`; requester/admin cancel → `cancelled` with
   remaining tasks `cancelled`.
+- **The subject registry [DECIDED — P3-T4]:** "the generic binding"
+  above is made concrete as a **subject registry** on the shared
+  engine — one code-level binding per `subjectType` naming its
+  `subjectType`/`type` pair plus the three authority facts the core
+  needs: `overridePermission` (§7.3 path 3 + the parked-pool bound),
+  `delegationScope` (§7.3 path 2's coverage read), `readPermission`
+  (§10.1's inspection axis); and two in-tx resolvers:
+  `resolveSubjectEmployeeId` (who the subject belongs to — the
+  override/park/read bound) + `resolveAssigneeEmployeeId` (the §7.3
+  accountable-approver candidate). The core carries NO subject
+  vocabulary — every domain that mints approvals registers its own
+  binding (leave registers `leaveRequest`/`leave.request`/
+  `leave:approve`/`leaveApprovals`/`leave:read` in T5); `06` §1's
+  test is grep-level. Registration rides the
+  `OutboxService.registerHandler` precedent — code-level bindings,
+  never configuration.
 
 ### 7.2 The Phase-5 boundary — explicitly NOT built [DECIDED]
 

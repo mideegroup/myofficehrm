@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
@@ -507,7 +507,137 @@ delegate decide records `decidedAsDelegateOf`; parked tasks answer to
 (the pool is scope-bounded, §7.3 — never an unfiltered pool); a
 decided task rejects re-decision.
 
-**Evidence (on completion):** commit pointer + spec coverage.
+**Evidence (2026-11-29 — prepared on `feature/p3-workflow-core` @
+`development` tip `958b2f7` post-T3-merge — uncommitted pending owner
+review):**
+
+- **The subject registry — §7.1's "generic binding" made concrete**
+  (recorded in leave.md §7.1, spec → v0.3): the core carries NO
+  subject vocabulary; every approval-bound subject registers ONE
+  `WorkflowSubjectBinding` — `{subjectType, type, overridePermission,
+  delegationScope, readPermission, resolveSubjectEmployeeId,
+  resolveAssigneeEmployeeId}`. The three keys carry §7.3's path-3
+  override + parked-pool bound (`overridePermission`), the decide-time
+  delegation coverage read (`delegationScope`), and §10.1's inspection
+  axis (`readPermission`); the two in-tx resolvers answer who the
+  subject belongs to + who is accountable. Registration rides
+  `WorkflowCoreService.registerSubject` — the
+  `OutboxService.registerHandler` precedent (code-level bindings,
+  never configuration); `clearSubjects` is the spec seam. T5's leave
+  binding registers `leaveRequest`/`leave.request`/`leave:approve`/
+  `leaveApprovals`/`leave:read`; the spec's fixture registers a stub —
+  **the generic shape is proven by a non-leave subject minting/
+  deciding identically**.
+- **Query layer (`packages/db/business/src/workflow-queries.ts`,
+  new)** — vocabulary-free append-literate helpers on the P3-T1
+  tables: strict instance+task inserts (the partial-unique race
+  surfaces 23505 for the caller's domain error), `FOR UPDATE` on the
+  instance (the decide/cancel serialization point — the
+  `ensureLeaveBalance` precedent), task reads by instance/assignee/
+  parked + the task+instance join the resolvers consume, the
+  grant-shaped decide update (decision columns only), the §7.1
+  derivation write (`status`+`completed_at` only), the cancel cascade,
+  `findTaskByDecisionKey` (F-LEAVE-3's store read). Exported from
+  `index.ts`; `isUniqueViolation` re-exports through the repository
+  (the `LeaveRepository` seam — domain buckets never reach
+  `db-business`).
+- **`shared/workflows/` — the callable engine** (the element matrix
+  denies `hrm → platform`; `shared/` is where every bucket's write tx
+  reaches): `WorkflowRepository` (the `LeaveRepository`-pattern
+  tx-parameterized mirror) + `WorkflowCoreService`:
+  - `mint` — registry resolver → live-employee check (`deletedAt IS
+    NULL` ∧ `status ≠ 'separated'`) → assignee or NULL-park; instance
+    `pending` + exactly ONE task `sequence=1, kind='approval'` (§7.2);
+    the pending-instance race maps 23505 →
+    `WORKFLOW_INSTANCE_PENDING` (409). Delegation resolves at
+    DECIDE-time, never here — a post-mint delegation still covers.
+  - `decide` — under the instance's `FOR UPDATE` lock: reject-without-
+    comment → 422 `VALIDATION_FAILED` FIRST; F-LEAVE-3 store check
+    BEFORE state+authority (same task+key+decision → recorded outcome
+    `replayed: true`; same key other shape →
+    `APPROVAL_TASK_STATE`-`idempotency-key-foreign` 409 — a replay
+    never turns into a 403 when live acting power has lapsed);
+    non-pending → `APPROVAL_TASK_STATE` 409; the three §7.3 paths —
+    assignee / delegate (`decidedBy` = the REAL user, audit
+    `decidedAsDelegateOf`) / scope-covering override on the SUBJECT
+    employee (audit `override: true`) — none → `APPROVAL_NOT_ASSIGNED`
+    403. Parked tasks (NULL assignee): paths 1–2 vacuous, ONLY the
+    bound override decides. Same tx: decision write → §7.1 derivation
+    (rejected→rejected terminal / all-approved→approved /
+    `completedAt` on terminal) → `workflow.task.decided` audit on the
+    TASK row (the subject-row audit — `leave.request.approved` — is
+    the caller's composition; §12.3's "each entity's trail is its
+    own").
+  - `cancel` — instance `cancelled` + pending tasks `cancelled` +
+    `workflow.instance.cancelled` audit under the same lock; terminal
+    instances → `WORKFLOW_INSTANCE_STATE` 409 (immutable history).
+  - `listParked` — the scope-BOUNDED pool T7 wires: pending NULL-
+    assignee tasks whose resolved subject employee is covered by the
+    actor's `overridePermission` bound — an unresolvable subject or
+    unregistered subjectType answers as if the row didn't exist
+    (existence-disclosure posture, §7.3).
+  - `getInstance` — §10.1's read gate: `requestedBy` = caller (own-
+    record axis) OR the subject employee covered by `readPermission`
+    scope; else 404 (anti-leak — an uncovered caller never confirms
+    existence). No `@RequiresPermissions` — the OR isn't expressible
+    as a flat decorator.
+- **`platform/workflows/` — the module home** (thin, the
+  `platform/access` pattern): `WorkflowsModule` registered in
+  `platform.module.ts`; `GET /workflow/instances/:id` (+ tasks) —
+  wire-mapping only, delegates to the core.
+- **Error vocabulary** (`shared/workflows/workflow.errors.ts`) —
+  `WORKFLOW_INSTANCE_PENDING` + `WORKFLOW_INSTANCE_STATE` (409 class),
+  `APPROVAL_NOT_ASSIGNED` (403 — §10.2 verbatim),
+  `APPROVAL_TASK_STATE` (409 — §10.2 verbatim; `details.reason`
+  distinguishes `already-decided` / `not-pending` /
+  `idempotency-key-foreign`), `NOT_FOUND` (404 anti-leak).
+- **Lanes run (interim discipline — fresh scratch DB
+  `myofficehrm_p3t4_scratch` on the local postgres, `migrate
+  bootstrap` + `apply` clean through `0072`):**
+  - `pnpm -F @myofficehrm/api exec vitest run
+    src/platform/workflows/workflows.integration.spec.ts` —
+    **11/11** on a NON-LEAVE stub subject (`specRequest`): assigned
+    mint (live manager keeps), parked mints (separated + absent
+    candidates), the one-live-process partial unique → domain 409,
+    assignee / delegate (`decidedAsDelegateOf` audited, `decidedBy` =
+    the real user) / covering-override (`override: true` audited)
+    decides, stranger → `APPROVAL_NOT_ASSIGNED`, parked pool — outside
+    holder neither sees (`listParked`) nor decides (403) / covering
+    holder sees+decides, idempotent replay `replayed: true` unwritten
+    + foreign-reuse 409 (other task AND other decision shape) +
+    re-decision 409, reject-without-comment 422 then comment→
+    rejected terminal, cancel cascade + `workflow.instance.cancelled`
+    audit + terminal-instance 409s, `GET` gate — requestedBy reads /
+    covering `spec:read` reads / stranger 404s.
+  - `pnpm turbo build typecheck lint` · `pnpm test` · `pnpm
+    format:check` — all green.
+  - **`06` §1 grep-verified** — zero `hrm/leave` imports or leave
+    vocabulary in `workflow-queries.ts`, `shared/workflows/`,
+    `platform/workflows/` (doc-comment references + the
+    `leaveApprovals` delegation-scope enum + the `onLeave` employee-
+    status literal only — shared machinery, not domain code).
+- **Post-review (2026-11-29, verdict approve — no blockers; findings
+  disposed same day):**
+  - **Replay scope recorded** — the reviewer asked whether the
+    F-LEAVE-3 replay is actor-scoped; the 0059/ledger precedent it
+    derives from is SHAPE-scoped (the key is claimed by the write's
+    shape — `createdBy` is never compared — and a replay only READS
+    BACK the recorded outcome, never writes through it), so the
+    `(task + key + decision)` capability posture is verbatim
+    precedent, not a deviation. Recorded in the `decide` F-LEAVE-3
+    comment.
+  - **`mint` filer param** — `createdBy` no longer conflates filer
+    with requester: `WorkflowMintInput.createdBy` defaults to
+    `requestedBy` (self-filed mints carry one value) so T5's
+    admin-filed `leave:write` path can name the acting admin —
+    spec-asserted.
+  - **N+1 `listParked` + the early-shipped reads** — dispositions:
+    bounded-by-pool-size resolver reads stay (a batch resolver
+    contract is T7's optimization if the inbox reads hot);
+    `findPendingWorkflowInstanceBySubject` /
+    `listWorkflowInstancesBySubject` /
+    `listPendingWorkflowTasksByAssignee` are T5/T7 seams shipped
+    early by design (documented in their comments).
 
 **Non-goals:** the `leave.request` mint call-site (T5 wires submit);
 any Phase-5 machinery (definitions/nodes/conditions/SLA — spec §7.2's
