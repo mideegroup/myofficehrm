@@ -16,6 +16,7 @@ export * from "./leave-requests-queries.js";
 export * from "./consistency-queries.js";
 export * from "./workflow-queries.js";
 export * from "./job-queries.js";
+export * from "./notification-queries.js";
 export * from "./seed.js";
 
 // P2-T9 §11 consistency-check consumer — the migrate lane's posture

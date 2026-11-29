@@ -50,6 +50,8 @@ import { WORKFLOW_ERROR_CODES } from "../shared/workflows/workflow.errors.js";
 import { EssController } from "./ess.controller.js";
 import { EssLeaveController } from "./ess-leave.controller.js";
 import { EssMeController } from "./ess-me.controller.js";
+import { EssNotificationsController } from "./ess-notifications.controller.js";
+import { NOTIFICATION_ERROR_CODES } from "../hrm/notifications/notifications.errors.js";
 
 /**
  * P2-T11 ESS acceptance suite (`13` §1/§3/§5 + employee-core §10) —
@@ -89,6 +91,7 @@ let context: TenantContext;
 let ess: EssController;
 let essLeave: EssLeaveController;
 let essMe: EssMeController;
+let essNotifs: EssNotificationsController;
 let leave: LeaveService;
 let documents: DocumentService;
 let employees: EmployeeService;
@@ -508,6 +511,7 @@ beforeAll(async () => {
   ess = app.get(EssController);
   essLeave = app.get(EssLeaveController);
   essMe = app.get(EssMeController);
+  essNotifs = app.get(EssNotificationsController);
   leave = app.get(LeaveService);
   documents = app.get(DocumentService);
   employees = app.get(EmployeeService);
@@ -556,7 +560,7 @@ describe("P2-T11 ESS surface", () => {
         schedule: false,
         approvals: true,
         payslips: false,
-        notifications: false,
+        notifications: true,
         ask: false,
       });
       expect(res.data.features).toEqual({});
@@ -2076,6 +2080,137 @@ describe("P3-T7 ESS leave + approvals", () => {
         run(tenantA, () => essLeave.teamBalances(noTeam, {}, req())),
         403,
         AUTH_ERROR_CODES.PERMISSION_DENIED,
+      );
+    },
+    TEST_TIMEOUT,
+  );
+});
+
+describe("P3-T8 ESS notifications", () => {
+  envIt(
+    "notifications — own rows only; ?unread filters; POST /{id}/read is idempotent and 404s foreign ids",
+    async () => {
+      const schedule = await seedSchedule(tenantA);
+      const mgrUser = await seedUser(tenantA);
+      const { employee: mgrEmp } = await hire(tenantA, {
+        userId: mgrUser.id,
+      });
+      const reqUser = await seedUser(tenantA);
+      const { employee: repEmp } = await hire(tenantA, {
+        userId: reqUser.id,
+        workScheduleId: schedule.id,
+        managerId: mgrEmp.id,
+      });
+      const mgr = actor(tenantA, {
+        userId: mgrUser.id,
+        permissions: [],
+        grants: [],
+      });
+      const requester = actor(tenantA, {
+        userId: reqUser.id,
+        permissions: [],
+        grants: [],
+      });
+      const type = await seedLeaveType(tenantA);
+      await postEntitlement(tenantA, {
+        employeeId: repEmp.id,
+        leaveTypeId: type.id,
+        amount: 10,
+      });
+      // A real submit mints the assignee's `leave.requested` row
+      // through the derivation consumer (the service's own post-commit
+      // drain — same posture the derivation spec asserts).
+      const start = midYearMonday();
+      const reqItem = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: repEmp.id,
+            leaveTypeId: type.id,
+            startDate: start,
+            endDate: start,
+            reason: "notifs",
+            submit: true,
+          },
+          leaveAdmin(tenantA),
+          META,
+        ),
+      );
+
+      // ── GET — the assignee's feed carries the minted row; the
+      // requester (not a recipient) sees nothing of it.
+      const mgrFeed = await run(tenantA, () =>
+        essNotifs.listNotifications(mgr, {}, req()),
+      );
+      const hit = mgrFeed.data.items.find(
+        (n) =>
+          n.type === "leave.requested" &&
+          (n.payload as Record<string, unknown>)["requestId"] ===
+            reqItem.item.id,
+      );
+      expect(hit, "assignee's leave.requested notification").toBeDefined();
+      expect(hit!.channel).toBe("inapp");
+      expect(hit!.readAt).toBeNull();
+      expect(hit!.payload.title).toBe("Leave request awaiting approval");
+      expect(typeof hit!.payload.body).toBe("string");
+      const reqFeed = await run(tenantA, () =>
+        essNotifs.listNotifications(requester, {}, req()),
+      );
+      expect(
+        reqFeed.data.items.find(
+          (n) =>
+            (n.payload as Record<string, unknown>)["requestId"] ===
+            reqItem.item.id,
+        ),
+        "requester received the assignee's row",
+      ).toBeUndefined();
+
+      // ── ?unread=true — the partial-index read: hit present before
+      // the mark, absent after.
+      const unreadBefore = await run(tenantA, () =>
+        essNotifs.listNotifications(mgr, { unread: "true" }, req()),
+      );
+      expect(unreadBefore.data.items.some((n) => n.id === hit!.id)).toBe(true);
+
+      // ── POST /{id}/read — own + unread → readAt stamps; a second
+      // call answers the row UNCHANGED (the write's own predicate is
+      // the idempotency — no re-stamp, no error).
+      const marked = await run(tenantA, () =>
+        essNotifs.markNotificationRead(mgr, hit!.id, req()),
+      );
+      expect(marked.data.item.id).toBe(hit!.id);
+      expect(marked.data.item.readAt).not.toBeNull();
+      const remark = await run(tenantA, () =>
+        essNotifs.markNotificationRead(mgr, hit!.id, req()),
+      );
+      expect(remark.data.item.readAt).toBe(marked.data.item.readAt);
+      const unreadAfter = await run(tenantA, () =>
+        essNotifs.listNotifications(mgr, { unread: "true" }, req()),
+      );
+      expect(unreadAfter.data.items.some((n) => n.id === hit!.id)).toBe(false);
+
+      // ── Foreign id → 404 (existence disclosure stays closed); an
+      // unknown id → the same verbatim answer.
+      await expectHttpError(
+        run(tenantA, () =>
+          essNotifs.markNotificationRead(requester, hit!.id, req()),
+        ),
+        404,
+        NOTIFICATION_ERROR_CODES.NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          essNotifs.markNotificationRead(mgr, randomUUID(), req()),
+        ),
+        404,
+        NOTIFICATION_ERROR_CODES.NOT_FOUND,
+      );
+
+      // A non-uuid id is the edge's own 422, never a 500.
+      await expectHttpError(
+        run(tenantA, () =>
+          essNotifs.markNotificationRead(mgr, "not-a-uuid", req()),
+        ),
+        422,
       );
     },
     TEST_TIMEOUT,

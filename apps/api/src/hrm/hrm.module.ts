@@ -18,6 +18,7 @@ import { ImportController } from "./import/import.controller.js";
 import { ImportService } from "./import/import.service.js";
 import { LeaveController } from "./leave/leave.controller.js";
 import { LeaveService } from "./leave/leave.service.js";
+import { NotificationsService } from "./notifications/notifications.service.js";
 import { OrgController } from "./org/org.controller.js";
 import { OrgService } from "./org/org.service.js";
 
@@ -75,6 +76,11 @@ import { OrgService } from "./org/org.service.js";
     ImportService,
     LeaveService,
     ConsistencyService,
+    // P3-T8 — the §12.2 derivation consumers register on the outbox
+    // at module init (the service must instantiate wherever HrmModule
+    // loads: app, jobs, specs) + the `13` §1 own-read surface the
+    // BFF delegates to.
+    NotificationsService,
   ],
   // The composition root (`jobs.module.ts`) instantiates
   // `JobConsumersService` — the element matrix bars `hrm → api`, so the
@@ -96,6 +102,9 @@ import { OrgService } from "./org/org.service.js";
     // Same seam for `JobConsumersService.consistencyCheck` — the
     // domain-assertion half of the P2-T9 consumer.
     ConsistencyService,
+    // P3-T8 — the `bff/` notifications surface delegates here (the
+    // thin layer never re-implements the own-bind + read-state rules).
+    NotificationsService,
   ],
 })
 export class HrmModule {}

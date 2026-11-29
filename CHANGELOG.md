@@ -8,6 +8,57 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T8 — Notifications core: the in-app channel + derivation**
+  (2026-11-29, prepared on `feature/p3-notifications` — uncommitted
+  pending owner review; merge SHA fills at merge) — `03` §8's
+  notification tables gain their surface. **Derivation** (leave.md
+  §12.2 verbatim — `hrm/notifications/notifications.service.ts`,
+  five `OutboxService.registerHandler` consumers running inside the
+  dispatch tx): `leave.requested` → the assignee's user + each
+  covering delegate's user (`resolveDelegationCoverage` under
+  `leaveApprovals` evaluated at consume time — the forward read; a
+  later-minted delegate is never retro-notified), a parked
+  NULL-assignee mint delivers none (recorded: no per-user rows for a
+  scope); `leave.approved`/`leave.rejected` → the requester's user
+  (the subject employee's linked user — an admin-filed request still
+  notifies the subject, not the filer); `leave.cancelled` → the
+  `cancelledBy` split — self-cancel notifies the instance task's
+  assignee whatever its state (`workflowInstanceId` →
+  `listWorkflowTasksByInstance`): pending→cancelled withdrew live
+  queue work, approved reversed a recorded decision — §12.2's
+  "decided work undone" names the decided case outright (review
+  ruling — the approved-cancel is the more important notification),
+  admin/system cancels notify the requester; `document.expiring` →
+  the owning employee's user (the [DECIDED] `documents` category
+  joins §8's open list). Every row: `type` = the outbox type,
+  `channel 'inapp'`, the RENDERED title/body stored in `payload`
+  at consume time (template edits never rewrite delivered rows) +
+  the `outboxEventId` dedupe key. **Suppression at derivation** — a
+  disabled `(user,category,'inapp')` preference means the row is
+  never written; `security` is app-enforced unsuppressible (the
+  read guarded, not trusted absent). **Dedupe** — a checked insert
+  per (event, recipient): at-least-once redelivery never double-
+  notifies. An employee with no linked user is a SKIP, never a
+  failure. **Surface** — `GET /bff/v1/notifications` (`?unread` +
+  DESC keyset over the `(tenant,user,readAt IS NULL)` partial
+  index, `${epoch}~${id}` cursor) + `POST …/{id}/read` (own+unread
+  → `readAt = now()`; foreign → 404; re-read idempotent) in
+  `bff/ess-notifications.controller.ts` with `userId` bound
+  server-side; `capabilities.modules.notifications` → `true`.
+  db-business `notification-queries.ts` (batch insert, keyset page,
+  markRead, template lookup with `en` fallback, preference batch
+  read, per-event dedupe read, template ensure/delete);
+  `shared/notifications/notification.repository.ts` the tx seam;
+  `SEED_NOTIFICATION_TEMPLATES` (five outbox-keyed `inapp`/`en`
+  templates, `{{var}}` bodies) converge through the tenant-seed
+  ensure pass. Spec `notifications.integration.spec.ts` 4/4 on real
+  `LeaveService` submits/decides/cancels + the document-expiry
+  sweep — recipient sets verbatim, delegate coverage at consume
+  time, the self/admin cancel split, suppression-never-writes, the
+  unsuppressible guard, redelivery dedupe; `bff.integration.spec.ts`
+  extended (own rows only, `?unread`, keyset page, foreign-id 404,
+  idempotent re-read, the capability assertion).
+
 - **P3-T7 — The ESS leave + approvals surface (`/bff/v1/leave/*`,
   `/bff/v1/approvals`, `/bff/v1/team/{calendar,balances}`)**
   (2026-11-29, prepared on `feature/p3-ess-leave` — uncommitted

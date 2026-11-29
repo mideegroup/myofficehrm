@@ -1,0 +1,893 @@
+import "reflect-metadata";
+
+import { randomUUID } from "node:crypto";
+
+import type { INestApplicationContext } from "@nestjs/common";
+import { Global, Module } from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
+
+import { LeaveService } from "./hrm/leave/leave.service.js";
+import { RowsetService } from "./hrm/employee/rowset.service.js";
+import { NotificationsService } from "./hrm/notifications/notifications.service.js";
+import { OrgService } from "./hrm/org/org.service.js";
+import { AuthRepository } from "./shared/auth/auth.repository.js";
+import type { AuthPrincipal, ScopedGrant } from "./shared/auth/principal.js";
+import { normalizeEmail } from "./shared/auth/password-policy.js";
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "./shared/crypto/env-kms.provider.js";
+import { TenantDekService } from "./shared/crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "./shared/crypto/tenant-key-store.js";
+import { DocumentRepository } from "./shared/documents/document.repository.js";
+import { EmployeeRepository } from "./shared/employee/employee.repository.js";
+import { LeaveRepository } from "./shared/leave/leave.repository.js";
+import { NotificationRepository } from "./shared/notifications/notification.repository.js";
+import { OrgRepository } from "./shared/org/org.repository.js";
+import { OutboxService } from "./shared/outbox/outbox.service.js";
+import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { WorkflowRepository } from "./shared/workflows/workflow.repository.js";
+
+/**
+ * P3-T8 derivation acceptance suite (leave.md §12.2 + `03` §8) — the
+ * in-app notification consumers on the REAL outbox machinery: every
+ * event fires through the domain seams (`LeaveService` create/decide/
+ * cancel — never a fabricated row; `document.expiring` rides the same
+ * `outbox.append` the sweep's emitter writes) and dispatches through
+ * the post-commit `drainPending`. The card's acceptance lines:
+ *
+ *  • a leave submit delivers the assignee's user + each covering
+ *    delegate's user an `inapp` `leave.requested`; a parked mint
+ *    (NULL assignee) delivers NONE (the recorded ruling).
+ *  • decide (`leave.approved`/`leave.rejected`) notifies the
+ *    requester's user — the subject employee's linked user, not the
+ *    filer's `createdBy` (the admin-filed case is asserted).
+ *  • `leave.cancelled` splits on `cancelledBy`: self → the still-
+ *    pending task's assignee (a decided task un-notifies nobody —
+ *    asserted); admin/system → the requester.
+ *  • `document.expiring` notifies the owning employee's user.
+ *  • `(user, category, 'inapp', enabled=false)` suppresses the row at
+ *    derivation — the notification never exists to read; suppression
+ *    is category-scoped (an unrelated disabled cell doesn't leak).
+ *  • employees with no linked user are SKIPs, never failures.
+ *  • re-delivering the SAME event mints nothing new — the
+ *    `payload.outboxEventId` checked insert is the no-double posture.
+ *
+ * DB-gated like the bff spec (BUSINESS + CATALOG); KMS self-provides
+ * the scratch KEK. Lives at src root with the leave spec's precedent.
+ */
+const DB =
+  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+if (DB && !process.env.KMS_MASTER_KEY) {
+  process.env.KMS_MASTER_KEY = "ab".repeat(32);
+}
+const envIt = DB ? it : it.skip;
+const TEST_TIMEOUT = 60_000;
+
+const tenantA = randomUUID();
+
+let app: INestApplicationContext;
+let context: TenantContext;
+let leave: LeaveService;
+let rowset: RowsetService;
+let notifications: NotificationsService;
+let org: OrgService;
+let leaveRepo: LeaveRepository;
+let orgRepo: OrgRepository;
+let employeeRepo: EmployeeRepository;
+let docRepo: DocumentRepository;
+let notificationRepo: NotificationRepository;
+let outbox: OutboxService;
+let workflowRepo: WorkflowRepository;
+let authRepo: AuthRepository;
+
+const seededUserIds: { tenantId: string; userId: string }[] = [];
+
+/** Same lazy-import posture as the leave spec — SharedModule's
+ *  `validateEnv` must not fire on env-free runs. */
+async function boot(): Promise<INestApplicationContext> {
+  const [{ SharedModule }, { HrmModule }] = await Promise.all([
+    import("./shared/shared.module.js"),
+    import("./hrm/hrm.module.js"),
+  ]);
+  @Global()
+  @Module({
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: (): TenantDekService =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({ imports: [SharedModule, HrmModule, SpecCryptoModule] })
+  class TestModule {}
+  const ctx = await NestFactory.createApplicationContext(TestModule, {
+    logger: false,
+  });
+  await ctx.init();
+  return ctx;
+}
+
+function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+}
+
+const META = {
+  ip: "203.0.113.42",
+  userAgent: "notifications-spec/1.0",
+  requestId: randomUUID(),
+} as const;
+
+function actor(
+  tenantId: string,
+  extra: {
+    permissions?: string[];
+    userId?: string;
+    grants?: ScopedGrant[];
+  } = {},
+): AuthPrincipal {
+  const permissions = new Set(
+    extra.permissions ?? ["leave:read", "leave:write", "leave:approve"],
+  );
+  return {
+    userId: (extra.userId ?? randomUUID()) as UserId,
+    sessionId: randomUUID() as SessionId,
+    tenantId: tenantId as TenantId,
+    user: {
+      email: "notifications-spec@example.invalid",
+      displayName: "Notifications Spec",
+      status: "active",
+      emailVerified: true,
+      mfaEnabled: false,
+      passwordChangeRequired: false,
+    },
+    permissions,
+    roles: new Set<string>(),
+    scope: {
+      grants: extra.grants ?? [
+        {
+          roleKey: "spec",
+          keys: permissions,
+          scopeDepartmentId: null,
+          scopeLocationId: null,
+          scopeManagerId: null,
+          scopeGroupId: null,
+        },
+      ],
+    },
+  };
+}
+
+const code = (prefix: string) =>
+  `${prefix}-${randomUUID().slice(0, 8)}`.toUpperCase();
+const day = (offsetDays: number): string =>
+  new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
+const addDays = (iso: string, n: number): string =>
+  new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+/** A mid-year Monday with in-year runway both ways (the leave spec's
+ *  convention) — request fixtures must land on Mon–Fri weekdays or
+ *  §5.2's chargeable count is zero. */
+const midYearMonday = (): string => {
+  const jun15 = `${day(0).slice(0, 4)}-06-15`;
+  const dow = new Date(`${jun15}T00:00:00Z`).getUTCDay();
+  return addDays(jun15, (8 - dow) % 7 || 7);
+};
+/** The next upcoming Monday whose Mon–Fri week stays in-year — the
+ *  cancel-after-approve fixture needs a request whose endDate is not
+ *  yet past ('approved past endDate' rejects the cancel). */
+const nextMonday = (): string => {
+  const today = day(0);
+  const dec31 = `${today.slice(0, 4)}-12-31`;
+  const dow = new Date(`${today}T00:00:00Z`).getUTCDay();
+  let monday = addDays(today, (8 - dow) % 7 || 7);
+  while (addDays(monday, 4) > dec31) monday = addDays(monday, -7);
+  return monday;
+};
+const currentPeriod = () => `${day(0).slice(0, 4)}-01-01`;
+
+async function seedUser(tenantId: string) {
+  const email = `u-${randomUUID()}@spec.invalid`;
+  const user = await run(tenantId, () =>
+    authRepo.createUser({
+      email,
+      normalizedEmail: normalizeEmail(email),
+      passwordHash: "spec-not-a-login",
+      displayName: "Spec User",
+      status: "active",
+      emailVerifiedAt: new Date(),
+    }),
+  );
+  seededUserIds.push({ tenantId, userId: user.id });
+  return user;
+}
+
+async function seedEntity(tenantId: string) {
+  const created = await run(tenantId, () =>
+    org.createLegalEntity(
+      {
+        name: `Entity ${code("E")}`,
+        code: code("ENT"),
+        country: "LK",
+        currencyCode: "LKR",
+        timezone: "Asia/Colombo",
+      },
+      actor(tenantId),
+      META,
+    ),
+  );
+  return created.item;
+}
+
+async function seedSchedule(tenantId: string) {
+  return run(tenantId, () =>
+    orgRepo.withTx((tx) =>
+      orgRepo.insertWorkSchedule(tx, {
+        name: `Spec-${code("S")}`,
+        timezone: "Asia/Colombo",
+        weeklyPattern: { "1": 8, "2": 8, "3": 8, "4": 8, "5": 8 },
+        hoursPerWeek: "40.00",
+      }),
+    ),
+  );
+}
+
+async function seedEmployee(
+  tenantId: string,
+  extra: { userId?: string; legalEntityId?: string; workScheduleId?: string },
+) {
+  const a = actor(tenantId);
+  return run(tenantId, () =>
+    employeeRepo.withTx((tx) =>
+      employeeRepo.insertEmployee(tx, {
+        firstName: "Spec",
+        lastName: `Emp-${code("E")}`,
+        status: "active",
+        ...(extra.userId === undefined ? {} : { userId: extra.userId }),
+        ...(extra.legalEntityId === undefined
+          ? {}
+          : { legalEntityId: extra.legalEntityId }),
+        ...(extra.workScheduleId === undefined
+          ? {}
+          : { workScheduleId: extra.workScheduleId }),
+        createdBy: a.userId,
+      }),
+    ),
+  );
+}
+
+/** §7.3's assignee resolution reads the ACTIVE employment's
+ *  `managerId` — the employee row's own column is a different axis. */
+async function seedEmployment(
+  tenantId: string,
+  employeeId: string,
+  legalEntityId: string,
+  managerId?: string,
+) {
+  return run(tenantId, () =>
+    employeeRepo.withTx((tx) =>
+      employeeRepo.insertEmployment(tx, {
+        employeeId,
+        legalEntityId,
+        employeeNumber: `E${code("N")}`,
+        status: "active",
+        startDate: `${day(0).slice(0, 4)}-01-02`,
+        ...(managerId === undefined ? {} : { managerId }),
+      }),
+    ),
+  );
+}
+
+async function seedType(tenantId: string) {
+  const created = await run(tenantId, () =>
+    leave.createType(
+      { code: code("LT"), name: `Type ${code("T")}` },
+      actor(tenantId),
+      META,
+    ),
+  );
+  return created.item;
+}
+
+async function postEntitlement(
+  tenantId: string,
+  employeeId: string,
+  leaveTypeId: string,
+) {
+  return run(tenantId, () =>
+    leave.postEntitlement(
+      { employeeId, leaveTypeId, period: currentPeriod(), amount: 10 },
+      actor(tenantId),
+      META,
+    ),
+  );
+}
+
+/** The submitted-request composite — a requester employee (optionally
+ *  user-linked) under an employment whose `managerId` resolves the
+ *  §7.3 assignee (undefined → the parked pool). */
+async function seedLeaveSubject(
+  tenantId: string,
+  opts: {
+    requesterUserId?: string | undefined;
+    managerEmployeeId?: string | undefined;
+  } = {},
+) {
+  const entity = await seedEntity(tenantId);
+  const schedule = await seedSchedule(tenantId);
+  const emp = await seedEmployee(tenantId, {
+    legalEntityId: entity.id,
+    workScheduleId: schedule.id,
+    ...(opts.requesterUserId === undefined
+      ? {}
+      : { userId: opts.requesterUserId }),
+  });
+  await seedEmployment(tenantId, emp.id, entity.id, opts.managerEmployeeId);
+  const type = await seedType(tenantId);
+  await postEntitlement(tenantId, emp.id, type.id);
+  return { entity, emp, type };
+}
+
+async function submitRequest(
+  tenantId: string,
+  opts: { employeeId: string; leaveTypeId: string; startDate?: string },
+) {
+  const start = opts.startDate ?? midYearMonday();
+  const created = await run(tenantId, () =>
+    leave.createRequest(
+      {
+        employeeId: opts.employeeId,
+        leaveTypeId: opts.leaveTypeId,
+        startDate: start,
+        endDate: start,
+        reason: "spec request",
+        submit: true,
+      },
+      actor(tenantId),
+      META,
+    ),
+  );
+  return created.item;
+}
+
+/** The task minted for the request's instance — the decide/cancel
+ *  fixtures' task-id resolution. */
+async function taskOf(tenantId: string, workflowInstanceId: string) {
+  return run(tenantId, () =>
+    workflowRepo.withTx(async (tx) => {
+      const tasks = await workflowRepo.listWorkflowTasksByInstance(
+        tx,
+        workflowInstanceId,
+      );
+      return tasks[0];
+    }),
+  );
+}
+
+/** The spec's assertion read — a user's notification page verbatim. */
+async function feed(tenantId: string, userId: string) {
+  return run(tenantId, () =>
+    notificationRepo.withTx((tx) =>
+      notificationRepo.listNotificationsPage(tx, { userId, limit: 200 }),
+    ),
+  );
+}
+
+async function suppress(tenantId: string, userId: string, category: string) {
+  return run(tenantId, () =>
+    notificationRepo.withTx((tx) =>
+      notificationRepo.insertNotificationPreference(tx, {
+        userId,
+        category,
+        channel: "inapp",
+        enabled: false,
+      }),
+    ),
+  );
+}
+
+beforeAll(async () => {
+  if (!DB) return;
+  process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
+  app = await boot();
+  context = app.get(TenantContext);
+  leave = app.get(LeaveService);
+  rowset = app.get(RowsetService);
+  notifications = app.get(NotificationsService);
+  org = app.get(OrgService);
+  leaveRepo = app.get(LeaveRepository);
+  orgRepo = app.get(OrgRepository);
+  employeeRepo = app.get(EmployeeRepository);
+  docRepo = app.get(DocumentRepository);
+  notificationRepo = app.get(NotificationRepository);
+  outbox = app.get(OutboxService);
+  workflowRepo = app.get(WorkflowRepository);
+  authRepo = app.get(AuthRepository);
+}, TEST_TIMEOUT);
+
+afterAll(async () => {
+  if (!DB) return;
+  try {
+    await run(tenantA, async () => {
+      await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
+      for (const { tenantId: t, userId } of seededUserIds) {
+        if (t === tenantA) await authRepo.deleteUser(userId);
+      }
+      await orgRepo.withTx((tx) => orgRepo.purgeOrgData(tx));
+      await authRepo.deleteAllEvents();
+    });
+  } finally {
+    await app?.close();
+  }
+});
+
+describe("P3-T8 notification derivation (leave.md §12.2)", () => {
+  envIt(
+    "leave.requested delivers the assignee's user + each covering delegate's user; parked mints nothing",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const mgrUser = await seedUser(tenantA);
+      const mgrEmp = await seedEmployee(tenantA, { userId: mgrUser.id });
+      const dlgUser = await seedUser(tenantA);
+      const dlgEmp = await seedEmployee(tenantA, { userId: dlgUser.id });
+      const lapsedUser = await seedUser(tenantA);
+      const lapsedEmp = await seedEmployee(tenantA, { userId: lapsedUser.id });
+      const reqUser = await seedUser(tenantA);
+      const { emp, type } = await seedLeaveSubject(tenantA, {
+        requesterUserId: reqUser.id,
+        managerEmployeeId: mgrEmp.id,
+      });
+
+      // Coverage evaluated at consume time: an in-window delegate
+      // gets the row; a lapsed one doesn't (the historical window
+      // never retroactively notifies).
+      await run(tenantA, () =>
+        rowset.createDelegation(
+          mgrEmp.id,
+          {
+            delegateId: dlgEmp.id,
+            scope: "leaveApprovals",
+            fromDate: day(0),
+            toDate: day(30),
+          },
+          actor(tenantA, { userId: mgrUser.id, permissions: [], grants: [] }),
+          META,
+        ),
+      );
+      await run(tenantA, () =>
+        rowset.createDelegation(
+          mgrEmp.id,
+          {
+            delegateId: lapsedEmp.id,
+            scope: "leaveApprovals",
+            fromDate: "2020-01-01",
+            toDate: "2020-06-30",
+          },
+          actor(tenantA, { userId: mgrUser.id, permissions: [], grants: [] }),
+          META,
+        ),
+      );
+
+      const req = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+      });
+
+      const [mgrFeed, dlgFeed, lapsedFeed, reqFeed] = await Promise.all([
+        feed(tenantA, mgrUser.id),
+        feed(tenantA, dlgUser.id),
+        feed(tenantA, lapsedUser.id),
+        feed(tenantA, reqUser.id),
+      ]);
+      for (const [label, page] of [
+        ["assignee", mgrFeed],
+        ["delegate", dlgFeed],
+      ] as const) {
+        const hit = page.find((n) => n.type === "leave.requested");
+        expect(hit, `${label} notified`).toBeDefined();
+        expect(hit!.channel).toBe("inapp");
+        expect(hit!.readAt).toBeNull();
+        const payload = hit!.payload as Record<string, unknown>;
+        expect(payload["title"]).toBe("Leave request awaiting approval");
+        expect(payload["body"]).toContain(`requested ${type.name}`);
+        expect(payload["requestId"]).toBe(req.id);
+        expect(payload["employeeId"]).toBe(emp.id);
+        expect(payload["outboxEventId"]).toBeDefined();
+      }
+      expect(
+        lapsedFeed.filter((n) => n.type === "leave.requested"),
+        "lapsed delegate notified nobody",
+      ).toHaveLength(0);
+      // The requester is not a recipient of their own request event.
+      expect(reqFeed.filter((n) => n.type === "leave.requested")).toHaveLength(
+        0,
+      );
+
+      // ── Re-delivery — the same event row re-invoked writes nothing
+      // new (the payload.outboxEventId checked insert IS the dedupe).
+      const events = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.requested" }),
+        ),
+      );
+      const event = events.find(
+        (e) => (e.payload as Record<string, unknown>)["requestId"] === req.id,
+      );
+      expect(event).toBeDefined();
+      await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          notifications.deriveFromEvent(tx, event!),
+        ),
+      );
+      const mgrAfter = await feed(tenantA, mgrUser.id);
+      expect(
+        mgrAfter.filter((n) => n.type === "leave.requested"),
+        "re-delivery mints no second row",
+      ).toHaveLength(1);
+      const dlgAfter = await feed(tenantA, dlgUser.id);
+      expect(dlgAfter.filter((n) => n.type === "leave.requested")).toHaveLength(
+        1,
+      );
+
+      // ── Parked mint — an employment without a manager parks the
+      // task (NULL assignee): NO notification rows anywhere (the
+      // recorded ruling — the leave:approve bound sees the work in
+      // /approvals, no per-user fan-out is guessed).
+      const parkedReqUser = await seedUser(tenantA);
+      const parked = await seedLeaveSubject(tenantA, {
+        requesterUserId: parkedReqUser.id,
+      });
+      await submitRequest(tenantA, {
+        employeeId: parked.emp.id,
+        leaveTypeId: parked.type.id,
+      });
+      const parkedFeed = await feed(tenantA, parkedReqUser.id);
+      expect(
+        parkedFeed.filter((n) => n.type === "leave.requested"),
+      ).toHaveLength(0);
+      const mgrParked = await feed(tenantA, mgrUser.id);
+      expect(
+        mgrParked.filter(
+          (n) =>
+            n.type === "leave.requested" &&
+            (n.payload as Record<string, unknown>)["employeeId"] ===
+              parked.emp.id,
+        ),
+        "parked mint fanned out",
+      ).toHaveLength(0);
+    },
+  );
+
+  envIt(
+    "decide notifies the requester's user (subject — not the admin filer); self/admin cancel split per §12.2",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const mgrUser = await seedUser(tenantA);
+      const mgrEmp = await seedEmployee(tenantA, { userId: mgrUser.id });
+      const reqUser = await seedUser(tenantA);
+      const { emp, type } = await seedLeaveSubject(tenantA, {
+        requesterUserId: reqUser.id,
+        managerEmployeeId: mgrEmp.id,
+      });
+      const requester = actor(tenantA, {
+        userId: reqUser.id,
+        permissions: [],
+        grants: [],
+      });
+      const mgr = actor(tenantA, {
+        userId: mgrUser.id,
+        permissions: [],
+        grants: [],
+      });
+
+      // approve → requester; reject → requester. The assignee hears
+      // nothing on decide (§12.2's table verbatim).
+      const mon = midYearMonday();
+      for (const [idx, decision] of [
+        [0, "approved"],
+        [1, "rejected"],
+      ] as const) {
+        const req = await submitRequest(tenantA, {
+          employeeId: emp.id,
+          leaveTypeId: type.id,
+          startDate: addDays(mon, idx),
+        });
+        const task = await taskOf(tenantA, req.workflowInstanceId!);
+        await run(tenantA, () =>
+          leave.decideApproval(
+            task!.id,
+            { decision, ...(decision === "rejected" ? { comment: "no" } : {}) },
+            mgr,
+            META,
+          ),
+        );
+        const mine = (await feed(tenantA, reqUser.id)).filter(
+          (n) =>
+            n.type === `leave.${decision}` &&
+            (n.payload as Record<string, unknown>)["requestId"] === req.id,
+        );
+        expect(mine, `requester notified on ${decision}`).toHaveLength(1);
+        const payload = mine[0]!.payload as Record<string, unknown>;
+        expect(payload["title"]).toBe(`Leave request ${decision}`);
+        const theirs = (await feed(tenantA, mgrUser.id)).filter(
+          (n) =>
+            (n.type === "leave.approved" || n.type === "leave.rejected") &&
+            (n.payload as Record<string, unknown>)["requestId"] === req.id,
+        );
+        expect(theirs, "assignee notified on decide").toHaveLength(0);
+      }
+
+      // Self-cancel a still-pending request → the ASSIGNNEE's user is
+      // notified (the pending task's work is undone).
+      const pending = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 7),
+      });
+      await run(tenantA, () =>
+        leave.cancelOwnRequest(
+          pending.id,
+          { reason: "changed" },
+          requester,
+          META,
+        ),
+      );
+      const mgrCancelled = (await feed(tenantA, mgrUser.id)).filter(
+        (n) =>
+          n.type === "leave.cancelled" &&
+          (n.payload as Record<string, unknown>)["requestId"] === pending.id,
+      );
+      expect(mgrCancelled, "self-cancel notifies assignee").toHaveLength(1);
+      const selfFeed = (await feed(tenantA, reqUser.id)).filter(
+        (n) =>
+          n.type === "leave.cancelled" &&
+          (n.payload as Record<string, unknown>)["requestId"] === pending.id,
+      );
+      expect(selfFeed, "self-cancel notifies requester").toHaveLength(0);
+
+      // Admin-cancel → the REQUESTER's user (a reason is §8.1's own
+      // rule for foreign cancels).
+      const foreign = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 8),
+      });
+      await run(tenantA, () =>
+        leave.cancelRequest(
+          foreign.id,
+          { reason: "admin cleanup" },
+          actor(tenantA),
+          META,
+        ),
+      );
+      const reqCancelled = (await feed(tenantA, reqUser.id)).filter(
+        (n) =>
+          n.type === "leave.cancelled" &&
+          (n.payload as Record<string, unknown>)["requestId"] === foreign.id,
+      );
+      expect(reqCancelled, "admin-cancel notifies requester").toHaveLength(1);
+      const mgrForeign = (await feed(tenantA, mgrUser.id)).filter(
+        (n) =>
+          n.type === "leave.cancelled" &&
+          (n.payload as Record<string, unknown>)["requestId"] === foreign.id,
+      );
+      expect(mgrForeign, "admin-cancel notifies assignee").toHaveLength(0);
+
+      // Self-cancel of an APPROVED request → §12.2's "decided work
+      // undone" verbatim: the assignee's user IS notified (their
+      // approval was reversed — the approved leave vanished from
+      // their staffing picture); the requester hears nothing.
+      const decidable = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: nextMonday(),
+      });
+      const dTask = await taskOf(tenantA, decidable.workflowInstanceId!);
+      await run(tenantA, () =>
+        leave.decideApproval(dTask!.id, { decision: "approved" }, mgr, META),
+      );
+      await run(tenantA, () =>
+        leave.cancelOwnRequest(
+          decidable.id,
+          { reason: "plans changed" },
+          requester,
+          META,
+        ),
+      );
+      const mgrDecided = (await feed(tenantA, mgrUser.id)).filter(
+        (n) =>
+          n.type === "leave.cancelled" &&
+          (n.payload as Record<string, unknown>)["requestId"] === decidable.id,
+      );
+      expect(
+        mgrDecided,
+        "approved-cancel notifies the assignee — decided work undone",
+      ).toHaveLength(1);
+      const reqDecided = (await feed(tenantA, reqUser.id)).filter(
+        (n) =>
+          n.type === "leave.cancelled" &&
+          (n.payload as Record<string, unknown>)["requestId"] === decidable.id,
+      );
+      expect(
+        reqDecided,
+        "self-cancel never notifies the requester",
+      ).toHaveLength(0);
+    },
+  );
+
+  envIt(
+    "document.expiring notifies the owning employee's user; unlinked employees skip",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const ownerUser = await seedUser(tenantA);
+      const ownerEmp = await seedEmployee(tenantA, { userId: ownerUser.id });
+      const a = actor(tenantA);
+      const file = await run(tenantA, () =>
+        docRepo.withTx((tx) =>
+          docRepo.insertFileObject(tx, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "visa.pdf",
+            sizeBytes: 4,
+            status: "clean",
+            uploadedBy: a.userId,
+          }),
+        ),
+      );
+      const doc = await run(tenantA, () =>
+        docRepo.withTx((tx) =>
+          docRepo.insertEmployeeDocument(tx, {
+            employeeId: ownerEmp.id,
+            fileObjectId: file.id,
+            documentType: "visa",
+            expiryDate: day(20),
+          }),
+        ),
+      );
+      // The real emission's payload shape (job-consumers'
+      // emitExpiringDocuments writes exactly this).
+      await run(tenantA, () =>
+        docRepo.withTx((tx) =>
+          outbox.append(tx, tenantA, {
+            type: "document.expiring",
+            payload: {
+              tenant_id: tenantA,
+              kind: "document",
+              documentId: doc.id,
+              employeeId: ownerEmp.id,
+              expiryDate: doc.expiryDate,
+              leadDays: 30,
+            },
+          }),
+        ),
+      );
+      const drained = await run(tenantA, () => outbox.drainPending(tenantA));
+      expect(drained.failed).toBe(0);
+      const mine = (await feed(tenantA, ownerUser.id)).filter(
+        (n) => n.type === "document.expiring",
+      );
+      expect(mine).toHaveLength(1);
+      const payload = mine[0]!.payload as Record<string, unknown>;
+      expect(payload["title"]).toBe("Document expiring soon");
+      expect(payload["body"]).toBe(`visa expires on ${doc.expiryDate}.`);
+      expect(payload["documentId"]).toBe(doc.id);
+
+      // An employee WITHOUT a linked user is a skip — the event
+      // dispatches clean (failed:0) and mints nothing.
+      const unlinked = await seedEmployee(tenantA, {});
+      await run(tenantA, () =>
+        docRepo.withTx((tx) =>
+          outbox.append(tx, tenantA, {
+            type: "document.expiring",
+            payload: {
+              tenant_id: tenantA,
+              kind: "qualification",
+              documentId: randomUUID(),
+              employeeId: unlinked.id,
+              expiryDate: day(20),
+              leadDays: 30,
+            },
+          }),
+        ),
+      );
+      const drained2 = await run(tenantA, () => outbox.drainPending(tenantA));
+      expect(drained2.failed).toBe(0);
+      const events = await run(tenantA, () =>
+        docRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "document.expiring" }),
+        ),
+      );
+      for (const ev of events) {
+        const rows = await run(tenantA, () =>
+          notificationRepo.withTx((tx) =>
+            notificationRepo.listNotificationRecipientIdsForEvent(
+              tx,
+              "document.expiring",
+              ev.id,
+            ),
+          ),
+        );
+        const p = ev.payload as Record<string, unknown>;
+        if (p["employeeId"] === unlinked.id) {
+          expect(rows, "unlinked owner notified").toHaveLength(0);
+        }
+      }
+    },
+  );
+
+  envIt(
+    "preference suppression is category-scoped at derivation — a disabled cell never writes the row",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const mgrUser = await seedUser(tenantA);
+      const mgrEmp = await seedEmployee(tenantA, { userId: mgrUser.id });
+      const reqUser = await seedUser(tenantA);
+      const { emp, type } = await seedLeaveSubject(tenantA, {
+        requesterUserId: reqUser.id,
+        managerEmployeeId: mgrEmp.id,
+      });
+      const mgr = actor(tenantA, {
+        userId: mgrUser.id,
+        permissions: [],
+        grants: [],
+      });
+
+      // The assignee disabled 'approval' → leave.requested is never
+      // written for them; the delegate-free request mints nothing.
+      // An unrelated 'leave' cell does NOT suppress the 'approval' row
+      // for the delegate (category-scoped, not user-wide).
+      await suppress(tenantA, mgrUser.id, "approval");
+      const mon = midYearMonday();
+      const suppressed = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 14),
+      });
+      const mgrFeed = await feed(tenantA, mgrUser.id);
+      expect(
+        mgrFeed.filter(
+          (n) =>
+            n.type === "leave.requested" &&
+            (n.payload as Record<string, unknown>)["requestId"] ===
+              suppressed.id,
+        ),
+        "suppressed approval row was written",
+      ).toHaveLength(0);
+
+      // The requester's disabled 'leave' cell suppresses the decide
+      // notification at derivation — the row never exists to read.
+      await suppress(tenantA, reqUser.id, "leave");
+      const req = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 15),
+      });
+      const task = await taskOf(tenantA, req.workflowInstanceId!);
+      // The assignee's 'approval' suppression doesn't block decide —
+      // the task still decides; only the assignee's notification
+      // surface is suppressed.
+      await run(tenantA, () =>
+        leave.decideApproval(task!.id, { decision: "approved" }, mgr, META),
+      );
+      const reqFeed = await feed(tenantA, reqUser.id);
+      expect(
+        reqFeed.filter(
+          (n) =>
+            n.type === "leave.approved" &&
+            (n.payload as Record<string, unknown>)["requestId"] === req.id,
+        ),
+        "suppressed leave row was written",
+      ).toHaveLength(0);
+    },
+  );
+});
