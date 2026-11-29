@@ -154,11 +154,11 @@ export const essLeaveApi = {
   async issueAttachmentDownload(
     requestId: string,
   ): Promise<{ url: string; expiresIn: number }> {
-    const { data } = await api<{ url: string; expiresIn: number }>(
+    const { data } = await api<{ item: { url: string; expiresIn: number } }>(
       `/bff/v1/leave/requests/${requestId}/attachment/download`,
       { method: "POST", body: {} },
     );
-    return data;
+    return data.item;
   },
 
   // ── Approvals + team ────────────────────────────────────────────

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
@@ -70,17 +71,15 @@ import { loadFixtures } from "../src/fixtures.js";
 const alpha = TENANTS.alpha;
 const runTag = `e2e-lv-${Date.now().toString(36)}`;
 
-/** A real multipart payload for the attachment round-trip leg — a
- *  1×1 PNG whose detected mime agrees with the declared one (the §5.1
- *  mismatch gate governs on detection, never the claim). */
-const PNG_BYTES = Buffer.from([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49,
-  0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06,
-  0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44,
-  0x41, 0x54, 0x78, 0x9c, 0x62, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d,
-  0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
-  0x60, 0x82,
-]);
+/** A real multipart payload for the attachment round-trip leg — the
+ *  canonical 1×1 transparent PNG (70 bytes): its IDAT inflates to a
+ *  valid scanline, so a byte-for-byte download also returns an image a
+ *  viewer can open. The detected mime agrees with the declared one
+ *  (the §5.1 mismatch gate governs on detection, never the claim). */
+const PNG_BYTES = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 /** Fixture users — fictional; the only seam for a non-admin user. */
 const EMP = {
@@ -1074,9 +1073,13 @@ test("employee: draft save → edit patch → detail Submit lands `submitted`", 
 // descriptor leg stops at LEAVE_ATTACHMENT_REQUIRED): upload → the
 // request-bound bare FileObject → signed issuance → bytes through the
 // web origin's /files/ pass-through, on BOTH serve axes §11 names —
-// the requester AND the decide-covered approver.
+// the requester AND the decide-covered approver — then the REAL
+// browser Download click (the popup's window.open navigation is a
+// genuine download event, not an API fetch).
 // ────────────────────────────────────────────────────────────────────
-test("attachments: upload → bound request → signed bytes for requester + approver", async () => {
+test("attachments: upload → bound request → signed bytes for requester + approver", async ({
+  browser,
+}) => {
   test.setTimeout(180_000);
 
   // The bare-FileObject staging mount — real multipart over the wire.
@@ -1150,5 +1153,33 @@ test("attachments: upload → bound request → signed bytes for requester + app
     expect(download.headers()["content-disposition"]).toContain("attachment");
     expect(await download.body()).toEqual(PNG_BYTES);
     await ctx.dispose();
+  }
+
+  // The browser leg: the detail page's Download affordance mints
+  // issuance and `window.open`s the signed URL — the popup's
+  // navigation IS a real download through the web origin's /files/
+  // pass-through (a popup-blocked open would strand the promise; an
+  // SPA-fallback proxy would download index.html instead of bytes).
+  const { page, close } = await pageAs(
+    browser,
+    EMP,
+    `/leave/requests/${attachRequestId}`,
+  );
+  try {
+    const downloadButton = page.getByRole("button", { name: "Download" });
+    await expect(downloadButton).toBeVisible();
+    // Playwright attributes a `window.open`-triggered download to the
+    // OPENER (the popup stays an empty shell — probed live). Register
+    // before the click so the event can't race the response.
+    const downloadedPromise = page.waitForEvent("download");
+    await downloadButton.click();
+    const downloaded = await downloadedPromise;
+    expect(downloaded.url()).toContain(`${alpha.origin}/files/`);
+    expect(downloaded.url()).toContain("content?token=");
+    expect(downloaded.suggestedFilename()).toContain(runTag);
+    const downloadPath = await downloaded.path();
+    expect(readFileSync(downloadPath)).toEqual(PNG_BYTES);
+  } finally {
+    await close();
   }
 });

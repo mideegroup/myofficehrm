@@ -120,6 +120,21 @@ export function NotificationsPage() {
     load();
   }, [load]);
 
+  /** An empty loaded window with a live cursor isn't "all caught
+   *  up" — under "Unread only" a read can drop the last loaded row
+   *  while the next page still holds unread. Pull it automatically
+   *  rather than show a false empty state. */
+  useEffect(() => {
+    if (
+      page !== null &&
+      page.items.length === 0 &&
+      page.nextCursor != null &&
+      !loadingMore
+    ) {
+      load(page.nextCursor);
+    }
+  }, [page, loadingMore, load]);
+
   const markRead = useCallback(
     (id: string) => {
       if (readIssued.current.has(id)) return;
@@ -187,7 +202,7 @@ export function NotificationsPage() {
               </div>
             ))}
           </div>
-        ) : page.items.length === 0 ? (
+        ) : page.items.length === 0 && page.nextCursor == null ? (
           <EmptyState
             icon={BellOff}
             title={
@@ -201,6 +216,14 @@ export function NotificationsPage() {
                 : t("notifications.empty.description")
             }
           />
+        ) : page.items.length === 0 ? (
+          <div className="flex gap-3 px-5 py-4">
+            <Skeleton className="mt-1.5 size-2 rounded-full" />
+            <div className="flex-1 space-y-1.5">
+              <Skeleton className="h-4 w-56" />
+              <Skeleton className="h-3 w-96 max-w-full" />
+            </div>
+          </div>
         ) : (
           <div
             role="feed"

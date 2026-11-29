@@ -1240,6 +1240,14 @@ fresh rows to page 2; observed runner truth: a failed leg's worker
 restart re-evals the module and the sweep then cancels the prior
 leg's in-flight requests — legs green ⇒ one eval). Lane 11/11 ×2,
 turbo 45/45, vitest 33/33.
+**Review round 2 (2026-11-30, PR #70 second pass):** the browser
+Download leg caught a REAL bug — `issueAttachmentDownload` unwrapped
+`data` not `data.item`, so `window.open(undefined)` opened a stuck
+about:blank tab (Download never worked live). Plus: canonical
+decodable PNG fixture, modified-click guard on the list anchor,
+`?unread` empty-with-cursor auto-loads. Probed runner truth:
+`window.open` attributes the download event to the OPENER page (the
+popup stays an empty shell). Lane 11/11, turbo 45/45.
 
 **Non-goals:** calendar aggregation beyond the spec's rows; reporting
 surfaces; mobile (`16`).

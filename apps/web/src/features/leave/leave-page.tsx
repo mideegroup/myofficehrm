@@ -321,8 +321,18 @@ export function LeavePage() {
                         href={`/leave/requests/${r.id}`}
                         className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={(e) => {
-                          e.preventDefault();
                           e.stopPropagation();
+                          if (
+                            e.defaultPrevented ||
+                            e.button !== 0 ||
+                            e.metaKey ||
+                            e.ctrlKey ||
+                            e.shiftKey ||
+                            e.altKey
+                          ) {
+                            return;
+                          }
+                          e.preventDefault();
                           guardedNav(`/leave/requests/${r.id}`);
                         }}
                       >

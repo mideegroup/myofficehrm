@@ -2428,6 +2428,24 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **P3-T9 review round 2 (PR #70)** (2026-11-30, same branch) — the
+  second Devin Review pass's 4 findings: **a real download bug the
+  browser leg caught** — `issueAttachmentDownload` unwrapped the
+  envelope's `data` where the BFF ships `data.item`, so `url` was
+  `undefined` and `window.open(undefined)` opened a stuck `about:blank`
+  tab (Download never worked live — the service now reads `data.item`,
+  fixing the requester AND approver paths); the spec's PNG fixture had
+  a hand-assembled IDAT that fails decompression (replaced with the
+  canonical decodable 1×1 pixel — a byte-for-byte download now also
+  returns an image a viewer can open); the request-list anchor's
+  `preventDefault` swallowed Ctrl/Cmd/middle clicks (the modified-click
+  guard now falls through to native new-tab semantics); and the
+  `?unread` inbox could show "all caught up" while a live cursor still
+  held unread pages (empty-with-cursor now auto-loads instead of the
+  empty state). Leg 11 gained the real browser Download click —
+  `window.open` attributes the download event to the OPENER (probed
+  live), asserting the signed `/files/` URL + bytes end-to-end through
+  the web origin.
 - **P3-T9 review round (PR #70)** (2026-11-30, same branch) — Devin
   Review's 13 findings addressed: **Bugs** — an open-ended LIVE
   policy window could never close (`WindowEndSheet` hid the picker
