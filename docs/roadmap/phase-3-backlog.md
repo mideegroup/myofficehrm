@@ -1138,7 +1138,93 @@ delegation-parked items; notification read-state round-trips.
 **Acceptance:** the full §8.1 journey executable end-to-end in the
 browser; a `leave`-capability-false tenant shows no nav affordance.
 
-**Evidence (on completion):** commit pointer + screenshots.
+**Evidence (2026-11-29, `feature/p3-leave-ui` @ development `37f1443` —
+uncommitted pending owner review; merge SHA fills at merge):** the
+full §8.1 journey driven end-to-end in a real browser (Playwright
+against the canonical stack — api host-run on the working tree +
+vite `/api/` proxy + seeded `arcadia` tenant; screenshots under
+`docs/roadmap/evidence/p3-t9/`). **Surfaces** (`apps/web/src/features/
+{leave,notifications}`): `/leave` balances cards (color chip, the
+entitled/adjusted/taken/pending grid, `available` prominent —
+zero-materialized UNPAID renders identical) + status-filterable
+requests list with cursor paging; `/leave/new` + `:id/edit` the
+descriptor-driven form (`type.unit` picks day-range vs hour-fields,
+`allowHalfDay` the edge halves, `requiresAttachment` the required
+upload — a day-type form never renders hour fields); `:id` detail
+(draft Edit/Submit, the §8.1 cancel spine incl. the APPROVED self-
+cancel — see rulings — workflow task line, attachment download);
+`/approvals` inbox (subject block verbatim, `attachmentStatus`
+badge, inline decide — reject's required-comment enforced client-
+side AND the server's 422 both proven; parked NULL-assignee rows
+render the "Pool — unassigned" copy); `/team` calendar (month
+window over `/team/calendar`) + per-subtree balances tables;
+`/notifications` inbox (newest-first, unread dot+weight, `?unread`
+toggle, click→read round-trip); `/admin/leave` types (flags,
+Live/Archived views, create/edit/archive dialogs — archive's
+request-blocking copy verbatim) + the §3.1 policies chain (window
+cards, the live one badged, closed windows read-only, "New window"
+supersession, "Close window" = `effectiveTo`-only PATCH, criteria
+edits go through POST succession — the §3.1 boundary honored);
+nav `Leave`/`Approvals`/`Team`/`Notifications`/`Admin→Leave` all
+capability-gated (`RequireGate` refuses the route, not just hides
+the entry — `00` §3) + the unread badge on the nav item + the
+header bell dropdown riding `moh:notifications-changed`.
+**New BFF rows** (the ESS thin-client seam): `POST /bff/v1/leave/
+requests/attachments` + `…/:id/attachment/download` delegate to
+`leave.uploadAttachment`/`issueRequestAttachment` — an ESS page
+never reaches an admin route. **Idempotency** — create + decide
+carry a per-attempt `crypto.randomUUID()` `Idempotency-Key` pinned
+across the logical submit's retries and rotated only after success
+(the api client's `idempotencyKey` transport addition).
+**Rulings recorded from the live drive:** (1) post-submit redirect
+must bypass the P2-T3 leave guard — a still-dirty flag intercepted
+`guardedNav` with a phantom "unsaved" prompt (the row was already
+persisted; a stranded "Keep editing" would have re-minted on the
+rotated key) — persisted navigations call raw `navigate` instead;
+(2) `cancellable` covers `approved` — the §12.2 "decided work
+undone" self-cancel is a first-class §8.1 path the initial
+draft-only gate hid; (3) `VALIDATION_FAILED.details` land on their
+fields (`fieldErrors` strips nested `eligibility.*` prefixes to the
+grammar form's keys) while named codes render friendly+coded
+(`LEAVE_ATTACHMENT_REQUIRED` proven — `07-…png`); (4) the
+chargeable amount is deliberately NOT estimated client-side (§5.2
+needs the schedule+calendar the client can't see — the frozen
+server `amount` lands on detail, the half-day `0.5` proving it).
+**Verification:** `turbo build typecheck lint` 45/45; web vitest
+33/33; api 201 pass/348 DB-gated skips; `format:check` clean; the
+live journey — balances → create (draft+submit) → manager inbox
+subject block → reject-comment enforcement → approve → requester
+sees approved + `leave.approved` notification → approved self-
+cancel with balance revert — every leg screenshotted.
+**Seed recipe** (reproducible): `provision.ts --slug arcadia` +
+`seed.ts demo`, `/auth/invite` → `invite/accept` (dev token pins —
+NoopAuthMailer never logs), `PATCH /employees/:id` userId link +
+`user_roles` manager grant, `POST /leave/policies` + `entitlements`.
+**e2e follow-on (2026-11-29):** `tooling/e2e/tests/leave.spec.ts`
+captures the drive as committed specs — 10 legs (balances →
+descriptor submit → inbox subject block → approve → `leave.approved`
+unread→read round-trip → approved self-cancel → reject client+server
+422 → unit/half/attachment descriptor matrix → parked pool → the
+three-case deny matrix → draft save/PATCH/submit-later), seeded
+fully idempotent on the real alpha tenant via the spec's own
+`beforeAll` (REST for org/leave surfaces + the global-setup
+invite-row seam for users; residue swept per run). **Rulings
+asserted as shipped:** self-cancel on an APPROVED request mints
+`leave.cancelled` to the task's assignee (decided-work-undone —
+notifications.service.ts §326; the canceller gets nothing) — the
+spec counts, not assumes; the `leave`-module-false gating case
+rides a route-stubbed `capabilities` read (modules are the build
+ship-list today — no seedable false fixture exists; recorded);
+the parked pool is a REAL no-manager employee (NULL assignee) —
+decidable by `leave:approve` (admin), never asserted via the
+manager fixture (manager holds `{team:read, org:read}` only).
+**Run result:** `playwright test tests/leave.spec.ts` 10/10 green
+twice (residue-swept determinism); full lane **29/29 green** incl.
+all siblings. Two lane touch-ups recorded: `screen-patterns`'s
+nav-count assertions went dynamic (P3-T9's nav growth legitimately
+moved the total — derived from the same gated model), and a stale
+local alpha tenant needed the canon `seed refresh` for P3-T1's
+`leave:*` keys (fresh lanes provision them at birth).
 
 **Non-goals:** calendar aggregation beyond the spec's rows; reporting
 surfaces; mobile (`16`).

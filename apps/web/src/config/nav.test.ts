@@ -18,10 +18,25 @@ import {
  * fails closed until the surface lands.
  */
 
-const member: NavSession = { permissions: new Set(), features: {} };
-const admin: NavSession = {
-  permissions: new Set(["employee:read", "settings:write", "user:invite"]),
+const member: NavSession = {
+  permissions: new Set(),
   features: {},
+  modules: {},
+};
+const admin: NavSession = {
+  permissions: new Set([
+    "employee:read",
+    "settings:write",
+    "user:invite",
+    "leave:read",
+    "team:read",
+  ]),
+  features: {},
+  modules: {
+    leave: true,
+    approvals: true,
+    notifications: true,
+  },
 };
 
 describe("navItemVisible", () => {
@@ -54,6 +69,38 @@ describe("navItemVisible", () => {
       navItemVisible(item, { ...member, features: { "module:x": false } }),
     ).toBe(false);
   });
+
+  it("fails closed on a capability module the build doesn't serve", () => {
+    const leave = appNavGroups
+      .flatMap((g) => g.items)
+      .find((i) => i.label === "Leave" && i.to === "/leave")!;
+    // module-gated: the member's empty module map hides it; the seeded
+    // capability map shows it; an explicit `false` keeps it hidden.
+    expect(navItemVisible(leave, member)).toBe(false);
+    expect(navItemVisible(leave, admin)).toBe(true);
+    expect(navItemVisible(leave, { ...admin, modules: { leave: false } })).toBe(
+      false,
+    );
+  });
+
+  it("ANDs the module gate with the permission gate", () => {
+    // Team needs BOTH `team:read` and the `leave` module — either
+    // failure hides it (`00` §3's enforcement posture).
+    const team = appNavGroups
+      .flatMap((g) => g.items)
+      .find((i) => i.label === "Team")!;
+    expect(navItemVisible(team, admin)).toBe(true);
+    expect(navItemVisible(team, member)).toBe(false);
+    expect(
+      navItemVisible(team, {
+        ...admin,
+        permissions: new Set(["leave:read"]),
+      }),
+    ).toBe(false);
+    expect(navItemVisible(team, { ...admin, modules: { leave: false } })).toBe(
+      false,
+    );
+  });
 });
 
 describe("visibleNavGroups", () => {
@@ -65,6 +112,11 @@ describe("visibleNavGroups", () => {
     expect(labels).not.toContain("Organization");
     expect(labels).not.toContain("User Management");
     expect(labels).not.toContain("Security");
+    // Capability-false session: every module-gated surface absent.
+    expect(labels).not.toContain("Leave");
+    expect(labels).not.toContain("Approvals");
+    expect(labels).not.toContain("Team");
+    expect(labels).not.toContain("Notifications");
     // The whole ADMINISTRATION group gated out — no empty heading.
     expect(groups.map((g) => g.title)).not.toContain("ADMINISTRATION");
   });
@@ -74,13 +126,32 @@ describe("visibleNavGroups", () => {
     const labels = groups.flatMap((g) => g.items.map((i) => i.label));
     for (const expected of [
       "Dashboard",
+      "Notifications",
       "Employee",
+      "Leave",
+      "Approvals",
+      "Team",
       "Organization",
       "User Management",
       "Security",
     ]) {
       expect(labels).toContain(expected);
     }
+  });
+
+  it("applies the unread-notifications badge from live counts", () => {
+    const bare = visibleNavGroups(admin)
+      .flatMap((g) => g.items)
+      .find((i) => i.label === "Notifications")!;
+    expect(bare.badge).toBeUndefined();
+    const withCount = visibleNavGroups(admin, { unreadNotifications: 7 })
+      .flatMap((g) => g.items)
+      .find((i) => i.label === "Notifications")!;
+    expect(withCount.badge).toBe(7);
+    const overflow = visibleNavGroups(admin, { unreadNotifications: 150 })
+      .flatMap((g) => g.items)
+      .find((i) => i.label === "Notifications")!;
+    expect(overflow.badge).toBe("99+");
   });
 });
 
@@ -122,5 +193,20 @@ describe("pageTitleFor", () => {
     ];
     expect(pageTitleFor("/employees", member, nav)).toBe("Dashboard");
     expect(pageTitleFor("/employees", admin, nav)).toBe("Employee Directory");
+  });
+
+  it("inherits the section title on a sub-route, gated the same", () => {
+    // `/leave/requests/<id>` is a routed page beneath the Leave item —
+    // the breadcrumb names the section, never an unrelated fallback.
+    expect(pageTitleFor("/leave/requests/abc", admin)).toBe("Leave");
+    // …but a module-false session still gets no title for it.
+    expect(
+      pageTitleFor("/leave/requests/abc", {
+        ...admin,
+        modules: { leave: false },
+      }),
+    ).toBe("Dashboard");
+    // The app root is exempt from prefix-matching.
+    expect(pageTitleFor("/anything", admin)).toBe("Dashboard");
   });
 });

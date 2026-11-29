@@ -11,11 +11,16 @@ import {
   Post,
   Query,
   Req,
+  UploadedFile,
+  UseInterceptors,
 } from "@nestjs/common";
+import { FileInterceptor } from "@nestjs/platform-express";
 import type { Request } from "express";
 
 import { CurrentUser } from "../shared/auth/decorators.js";
 import type { AuthPrincipal } from "../shared/auth/principal.js";
+import { validationFailed } from "../shared/auth/errors.js";
+import type { StoredUpload } from "../shared/documents/upload-storage.engine.js";
 import {
   resolveRequestId,
   type RequestWithId,
@@ -64,6 +69,16 @@ import {
  *     promote transition, owner-bound (create `status:"submitted"`
  *     covers create-and-submit; this covers submit-later).
  *   `DELETE /bff/v1/leave/requests/{id}`   — self-cancel; foreign → 404.
+ *   `POST   /bff/v1/leave/requests/attachments`        — §11's upload
+ *     mount under the BFF namespace (P3-T9): delegates to the same
+ *     `uploadAttachment` leg the admin route mounts — any
+ *     authenticated principal may stage a bare FileObject (the file
+ *     claims nothing until a request references it). ESS pages stay
+ *     `/bff/v1`-only; reaching the admin mount would break the
+ *     thin-client boundary.
+ *   `POST   /bff/v1/leave/requests/{id}/attachment/download` — the
+ *     §11 signed-serve issue: owner + approver + read-covered axes
+ *     evaluated inside `issueRequestAttachment`.
  *   `GET    /bff/v1/approvals`             — §7.3's decideable set:
  *     assignee ∪ delegate coverage ∪ `leave:approve` bound ∪ the
  *     parked pool under the same bound; `subject` resolves through
@@ -137,6 +152,44 @@ export class EssLeaveController {
       await this.leave.createRequest(input, principal, requestMeta(request), {
         ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
       }),
+    );
+  }
+
+  /** §11's upload mount — the shared multer engine streams bytes into
+   *  storage before this runs; the service mints the bare FileObject.
+   *  Mounted under `/bff/v1` (P3-T9) so the ESS form stays inside the
+   *  thin-client boundary — same leg the admin route exposes. */
+  @Post("leave/requests/attachments")
+  @UseInterceptors(FileInterceptor("file"))
+  async uploadAttachment(
+    @CurrentUser() principal: AuthPrincipal,
+    @UploadedFile() file: StoredUpload | undefined,
+    @Req() request: Request & RequestWithId,
+  ) {
+    if (file === undefined) {
+      throw validationFailed([
+        { path: "file", message: "a `file` multipart part is required" },
+      ]);
+    }
+    return this.envelope(
+      request,
+      await this.leave.uploadAttachment(file, principal, requestMeta(request)),
+    );
+  }
+
+  @Post("leave/requests/:id/attachment/download")
+  async issueRequestAttachment(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("id") id: string,
+    @Req() request: Request & RequestWithId,
+  ) {
+    return this.envelope(
+      request,
+      await this.leave.issueRequestAttachment(
+        parseBody(uuidParam, id),
+        principal,
+        requestMeta(request),
+      ),
     );
   }
 

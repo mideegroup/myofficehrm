@@ -390,6 +390,9 @@ importers:
       '@myofficehrm/theme':
         specifier: workspace:*
         version: link:../../packages/theme
+      '@myofficehrm/types':
+        specifier: workspace:*
+        version: link:../../packages/types
       '@myofficehrm/ui':
         specifier: workspace:*
         version: link:../../packages/ui

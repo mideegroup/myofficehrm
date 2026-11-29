@@ -8,6 +8,52 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T9 — Leave web UI (admin + ESS + manager + notifications
+  inbox)** (2026-11-29, prepared on `feature/p3-leave-ui` —
+  uncommitted pending owner review; merge SHA fills at merge) —
+  the `apps/web` surfaces on `packages/ui`/theme tokens + the P2-T1
+  chrome/nav gating, net-new (no prototype port). **ESS** (`/leave`
+  — `/bff/v1` only): balances cards with the entitled/adjusted/
+  taken/pending grid (zero-materialized identical), status-
+  filterable requests list, the descriptor-driven request form
+  (`type.unit`/`allowHalfDay`/`requiresAttachment` from the
+  balances enumeration drive every field choice), draft/submit
+  + edit + self-cancel incl. the approved case, the
+  `attachmentFileObjectId` upload with scan-status badges.
+  **Manager:** `/approvals` inbox (subject block verbatim, parked
+  NULL-assignee rows as "Pool — unassigned", inline approve/
+  reject — reject-comment enforced) + `/team` calendar + per-
+  subtree balances. **Inbox:** `/notifications` newest-first with
+  unread weight, `?unread` filter, click→read round-trip, unread
+  badge on nav + header bell. **Admin:** `/admin/leave` types
+  (create/edit/archive with the request-blocking confirm copy,
+  token color picker) + the §3.1 policies chain (closed windows
+  read-only, `effectiveTo`-only PATCH, criteria edits via POST
+  supersession). **New BFF rows** keep ESS thin-client: `POST
+  /bff/v1/leave/requests/attachments` + `…/:id/attachment/
+  download` delegate to the leave service. Nav entries +
+  `RequireGate` on `capabilities.modules`/`leave:*`/`team:read`
+  (hiding is never enforcement alone — `00` §3); mutations carry
+  per-attempt `Idempotency-Key`s (the api client's new
+  caller-pinned `idempotencyKey` transport); `VALIDATION_FAILED`
+  details map to fields, named codes render friendly+coded; the
+  i18n scaffold (`i18n/en.ts` via `@myofficehrm/types`
+  `createTranslator` + business-date formatters) carries every
+  string. Journey + rulings + seed recipe: P3-T9 evidence block,
+  `docs/roadmap/evidence/p3-t9/` screenshots.
+- **P3-T9 e2e** (2026-11-29, same branch) — the §8.1 drive captured
+  as `tooling/e2e/tests/leave.spec.ts`: 10 legs (submit → approve →
+  notify → approved self-cancel → reject 422s → descriptor matrix →
+  parked pool → the `00` §3 deny matrix → draft lifecycle) on the
+  REAL seeded alpha tenant — idempotent `beforeAll` seed (REST +
+  the global-setup invite seam), residue swept per run. The
+  shipped-ruling assertions: approved self-cancel notifies the
+  task's assignee (decided work undone), the module-false case rides
+  a stubbed `capabilities` read (ship-list is build-constant today).
+  `screen-patterns.spec.ts` nav-count assertions went dynamic —
+  P3-T9's nav growth had legitimately moved the total. Lane:
+  10/10 twice + **29/29** full-suite green.
+
 - **P3-T8 — Notifications core: the in-app channel + derivation**
   (2026-11-29, prepared on `feature/p3-notifications` — uncommitted
   pending owner review; merge SHA fills at merge) — `03` §8's

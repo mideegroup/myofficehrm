@@ -77,10 +77,20 @@ test("the ported screen patterns mount in place on the real shell", async ({
   await expect(currentStep).toBeVisible();
   await expect(currentStep).toHaveText("2");
 
-  // ── Nav-model table — real session data, real sort + pager. ──────
+  // ── Nav-model table — real session data, real sort + pager. The row
+  //    count tracks the session's gated nav — derive it from the SAME
+  //    model the sidebar renders: enabled entries are links, unshipped
+  //    ones are aria-disabled spans (P3-T9's leave items grew the set;
+  //    hardcoding a number here rots with every nav change). ─────────
   const table = page.getByTestId("nav-pattern-table");
+  const navTotal = await page
+    .getByRole("navigation", { name: "Application navigation" })
+    .locator("a, [aria-disabled='true']")
+    .count();
   await expect(table.getByText("Dashboard", { exact: true })).toBeVisible();
-  await expect(table.getByText("Showing 1–5 of 10 nav items")).toBeVisible();
+  await expect(
+    table.getByText(`Showing 1–5 of ${navTotal} nav items`),
+  ).toBeVisible();
   // SortableHead — aria-sort tracks the active column both directions.
   const sectionHead = table.getByRole("button", { name: "Section" });
   await sectionHead.click();
@@ -94,7 +104,11 @@ test("the ported screen patterns mount in place on the real shell", async ({
   // Pagination — page 2 renders the rest; the filter's empty branch is
   // the in-table EmptyState.
   await table.getByRole("button", { name: "Next page" }).click();
-  await expect(table.getByText("Showing 6–10 of 10 nav items")).toBeVisible();
+  await expect(
+    table.getByText(
+      `Showing 6–${Math.min(10, navTotal)} of ${navTotal} nav items`,
+    ),
+  ).toBeVisible();
   await table.getByLabel("Filter nav rows").fill("zzz-no-match");
   await expect(table.getByText("No items match")).toBeVisible();
   await table.getByLabel("Filter nav rows").fill("");
@@ -242,7 +256,10 @@ test("the nav table's skeleton holds while its session read is in flight", async
   await expect(table.getByText("Showing")).toHaveCount(0);
 
   release();
-  await expect(table.getByText("Showing 1–5 of 10 nav items")).toBeVisible();
+  // The skeleton's job is done once the pager reports REAL rows — the
+  // count itself is the sibling test's assertion (the gated set grows
+  // with each nav change; hardcoding it here rots).
+  await expect(table.getByText(/Showing 1–5 of \d+ nav items/)).toBeVisible();
   await expect(table.locator(".animate-pulse")).toHaveCount(0);
 
   await context.close();

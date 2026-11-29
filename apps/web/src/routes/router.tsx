@@ -4,6 +4,14 @@ import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
 import { RequireAuth } from "../features/auth/require-auth";
 import { DashboardPage } from "../features/dashboard/dashboard-page";
+import { RequireGate } from "../components/app/require-gate";
+import { AdminLeavePage } from "../features/leave/admin-leave-page";
+import { ApprovalsPage } from "../features/leave/approvals-page";
+import { LeavePage } from "../features/leave/leave-page";
+import { RequestDetailPage } from "../features/leave/request-detail-page";
+import { RequestFormPage } from "../features/leave/request-form-page";
+import { TeamPage } from "../features/leave/team-page";
+import { NotificationsPage } from "../features/notifications/notifications-page";
 import { AppShell } from "../layouts/app-shell";
 import { ErrorPage } from "./error-page";
 import { RouteError } from "./route-error";
@@ -45,6 +53,70 @@ export const router = createBrowserRouter([
         errorElement: <RouteError />,
         children: [
           { index: true, element: <DashboardPage /> },
+          {
+            path: "leave",
+            element: (
+              <RequireGate module="leave">
+                <LeavePage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "leave/new",
+            element: (
+              <RequireGate module="leave">
+                <RequestFormPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "leave/requests/:id",
+            element: (
+              <RequireGate module="leave">
+                <RequestDetailPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "leave/requests/:id/edit",
+            element: (
+              <RequireGate module="leave">
+                <RequestFormPage edit />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "approvals",
+            element: (
+              <RequireGate module="approvals">
+                <ApprovalsPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "team",
+            element: (
+              <RequireGate module="leave" permission="team:read">
+                <TeamPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "notifications",
+            element: (
+              <RequireGate module="notifications">
+                <NotificationsPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "admin/leave",
+            element: (
+              <RequireGate permission="leave:read">
+                <AdminLeavePage />
+              </RequireGate>
+            ),
+          },
           { path: "403", element: <ErrorPage code="403" /> },
           { path: "*", element: <ErrorPage code="404" /> },
         ],

@@ -203,8 +203,15 @@ async function attempt<T>(
   body: unknown,
   idempotencyKey: string | undefined,
 ): Promise<{ data: T; requestId: string | undefined }> {
+  const isMultipart =
+    typeof FormData !== "undefined" && body instanceof FormData;
   const headers = new Headers();
-  if (body !== undefined) headers.set("Content-Type", "application/json");
+  // A FormData body sets its own multipart Content-Type (the boundary
+  // the server parses rides the header — a manual JSON header would
+  // break the upload).
+  if (body !== undefined && !isMultipart) {
+    headers.set("Content-Type", "application/json");
+  }
   if (accessToken !== undefined) {
     headers.set("Authorization", `Bearer ${accessToken}`);
   }
@@ -220,7 +227,9 @@ async function attempt<T>(
     response = await fetch(`${API_BASE}${path}`, {
       method,
       headers,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined
+        ? {}
+        : { body: isMultipart ? body : JSON.stringify(body) }),
       // The httpOnly refresh + csrf credentials — D7. `include` also
       // covers a browser-direct VITE_API_URL deployment.
       credentials: "include",
@@ -321,6 +330,7 @@ async function doRefresh(): Promise<AuthTokensData | undefined> {
 
 export interface ApiRequestOptions {
   method?: Method;
+  /** JSON-serialized, or a `FormData` for the multipart upload mounts. */
   body?: unknown;
   /**
    * `false` on credential routes (login, refresh, logout, mfa/verify):
@@ -329,6 +339,13 @@ export interface ApiRequestOptions {
    * loop on the rotating credential. Everything else refreshes once.
    */
   refreshOnUnauthenticated?: boolean;
+  /**
+   * Pin the `Idempotency-Key` for this submission (mutating methods
+   * only). A form mints one key per logical operation so user-driven
+   * retries (a second click after an ambiguous failure) replay instead
+   * of double-minting; absent = a fresh key per call (the default).
+   */
+  idempotencyKey?: string;
 }
 
 /**
@@ -343,7 +360,7 @@ export async function api<T>(
 ): Promise<{ data: T; requestId: string | undefined }> {
   const method = options.method ?? "GET";
   const idempotencyKey = MUTATING_METHODS.has(method)
-    ? crypto.randomUUID()
+    ? (options.idempotencyKey ?? crypto.randomUUID())
     : undefined;
   try {
     return await attempt<T>(method, path, options.body, idempotencyKey);
