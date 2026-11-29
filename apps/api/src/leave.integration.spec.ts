@@ -1304,12 +1304,16 @@ describe("leave policies — §3.1 succession + window writes", () => {
       });
       expect(live.effectiveTo).toBeNull();
 
+      // The successor's start must be today-or-later — a supersede
+      // taking effect in the past would rewrite elapsed window
+      // coverage over points the accrual sweep already posted
+      // (LEAVE_POLICY_BACKDATED, asserted in the next case).
       const next = await run(tenantA, () =>
         leave.createPolicy(
           {
             leaveTypeId: t.id,
             name: "Version 2",
-            effectiveFrom: "2026-07-01",
+            effectiveFrom: day(30),
             accrualFrequency: "monthly",
             accrualRate: 2,
           },
@@ -1322,7 +1326,7 @@ describe("leave policies — §3.1 succession + window writes", () => {
       // The predecessor closed AT the successor's start — the
       // `[from, to)` chain has no gap and no overlap.
       const after = await run(tenantA, () => leave.getPolicy(live.id));
-      expect(after.effectiveTo).toBe("2026-07-01");
+      expect(after.effectiveTo).toBe(day(30));
 
       // Both sides of the succession ride the trail: the close names
       // its successor, the insert names its predecessor.
@@ -1337,6 +1341,41 @@ describe("leave policies — §3.1 succession + window writes", () => {
           r.action === "leave.policy.created" && r.entityId === next.item.id,
       );
       expect(JSON.stringify(createRow?.newValues)).toContain(live.id);
+    },
+  );
+
+  envIt(
+    "a supersede effective BEFORE today → LEAVE_POLICY_BACKDATED (settled accrual can't recompute)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      await seedPolicy(tenantA, t.id, {
+        effectiveFrom: "2025-01-01",
+        accrualFrequency: "monthly",
+        accrualRate: 1.5,
+      });
+
+      // §4.2's "does NOT recompute posted entitlements" — a successor
+      // window covering elapsed policy time would re-evaluate already-
+      // posted accrual points under the new rate.
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.createPolicy(
+            {
+              leaveTypeId: t.id,
+              name: "Backdated",
+              effectiveFrom: day(-30),
+              accrualFrequency: "monthly",
+              accrualRate: 1,
+            },
+            a,
+            META,
+          ),
+        ),
+        422,
+        LEAVE_ERROR_CODES.LEAVE_POLICY_BACKDATED,
+      );
     },
   );
 

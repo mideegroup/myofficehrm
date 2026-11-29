@@ -117,6 +117,7 @@ import {
   leaveNotFound,
   leaveOverlap,
   leavePeriodSpan,
+  leavePolicyBackdated,
   leavePolicyOverlap,
   leavePurgeReasonRequired,
   leaveReferenced,
@@ -861,6 +862,17 @@ export class LeaveService implements OnModuleInit {
           : undefined;
       if (overlapping.length > 0 && predecessor === undefined) {
         throw leavePolicyOverlap();
+      }
+      // §3.1/§4.2's "effective-dated policies don't rewrite history" —
+      // a supersede taking effect BEFORE today rewrites elapsed window
+      // coverage, and the accrual sweep's policy-live-at-point re-read
+      // would then recompute points already posted under the
+      // predecessor (posted entitlements are history — a lower
+      // backdated rate would silently swallow future grants through
+      // the due-vs-posted delta). Backfilling into a coverage GAP
+      // stays legal — no settled point could have had a policy.
+      if (predecessor !== undefined && input.effectiveFrom < businessToday()) {
+        throw leavePolicyBackdated();
       }
 
       if (predecessor !== undefined) {

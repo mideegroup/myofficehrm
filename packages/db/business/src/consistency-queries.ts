@@ -75,6 +75,12 @@ export interface ConsistencyFindingInput {
   fingerprint: string;
   /** The finding payload — subject refs + observed/expected values. */
   detail: Record<string, unknown>;
+  /** The employee the finding is ABOUT (value ref, never an FK — the
+   *  workflow `subjectId` precedent). The erasure manifest's
+   *  `column`-kind subject rule deletes the row through it, so an
+   *  erased employee's recorded drift doesn't outlive the subject;
+   *  org-level findings leave it NULL. */
+  subjectEmployeeId?: string | undefined;
 }
 
 /** Insert-or-refresh one finding. `ON CONFLICT (tenant, fingerprint)`
@@ -94,6 +100,7 @@ export async function upsertConsistencyFinding(
       severity: input.severity,
       fingerprint: input.fingerprint,
       detail: input.detail,
+      subjectEmployeeId: input.subjectEmployeeId ?? null,
       lastSeenAt: sql`now()`,
     })
     .onConflictDoUpdate({
@@ -102,6 +109,7 @@ export async function upsertConsistencyFinding(
         kind: input.kind,
         severity: input.severity,
         detail: input.detail,
+        subjectEmployeeId: input.subjectEmployeeId ?? null,
         lastSeenAt: sql`now()`,
         resolvedAt: null,
         updatedAt: sql`now()`,

@@ -2599,6 +2599,11 @@ export const consistencyFindings = business.table(
     severity: text("severity").notNull(),
     fingerprint: text("fingerprint").notNull(),
     detail: jsonb("detail").notNull(),
+    /** The employee the finding is about — a VALUE ref like the
+     *  workflow `subjectId` precedent (no FK): the erasure manifest's
+     *  `column`-kind subject rule deletes the row through it. NULL
+     *  on org-level findings. */
+    subjectEmployeeId: uuid("subject_employee_id"),
     firstSeenAt: timestamp("first_seen_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2622,6 +2627,10 @@ export const consistencyFindings = business.table(
     index("consistency_findings_tenant_status_idx").on(
       t.tenantId,
       t.resolvedAt,
+    ),
+    index("consistency_findings_tenant_subject_idx").on(
+      t.tenantId,
+      t.subjectEmployeeId,
     ),
     check(
       "consistency_findings_severity_check",

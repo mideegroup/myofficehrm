@@ -463,6 +463,9 @@ describe("leave.accrual (§4.2 delta-posting)", () => {
       const eligible = await seedEmployee(tenantA, {
         legalEntityId: entity.id,
       });
+      // §3.2's "completed calendar month of eligible service" — a
+      // Jan-2 start ticks at the FIRST completed month (Feb), never
+      // at the January month-end (the month wasn't fully served).
       await seedEmployment(tenantA, eligible.id, entity.id, {
         startDate: `${year()}-01-02`,
         employmentType: "permanent",
@@ -477,13 +480,15 @@ describe("leave.accrual (§4.2 delta-posting)", () => {
       await markDue("leave.accrual");
       await runner.tickTenant(tenantA);
 
-      // Expected: month-end points ≤ today, inside the period.
+      // Expected: month-end points ≤ today whose month was FULLY
+      // eligible service — January is partial (started Jan 2), so
+      // only months ≥ Feb count.
       let points = 0;
       for (let m = 1; m <= 12; m += 1) {
         const end = new Date(Date.UTC(Number(year()), m, 0))
           .toISOString()
           .slice(0, 10);
-        if (end <= day(0)) points += 1;
+        if (m >= 2 && end <= day(0)) points += 1;
       }
       const key = {
         employeeId: eligible.id,
@@ -652,6 +657,32 @@ describe("leave.carryover (§4.4 rollover)", () => {
       });
       expect(carryRows).toHaveLength(1);
       expect(Number(carryRows[0]!.carried_over)).toBe(6);
+
+      // The carry's closing leg — `−6` debits the CLOSING period so
+      // the moved days can't be spent twice (a backdated request
+      // deriving the closing balance finds only the true residue:
+      // entitled 9 + adjusted −6 − taken 2 = 1 spendable).
+      const debits = await withOwner(async () => {
+        const { rows } = await owner!.query(
+          `SELECT amount, reason, actor_id FROM business.leave_adjustments
+            WHERE employee_id = $1 AND leave_type_id = $2 AND period = $3
+              AND deleted_at IS NULL AND purged_at IS NULL`,
+          [emp.id, capped.id, priorPeriod()],
+        );
+        return rows as {
+          amount: string;
+          reason: string;
+          actor_id: string | null;
+        }[];
+      });
+      expect(debits).toHaveLength(1);
+      expect(debits[0]!.reason).toBe("carryover");
+      expect(Number(debits[0]!.amount)).toBe(-6);
+      expect(debits[0]!.actor_id).toBeNull();
+      const closing = await run(tenantA, () =>
+        leaveRepo.withTx((tx) => leaveRepo.findLeaveBalance(tx, priorKey)),
+      );
+      expect(Number(closing?.adjusted)).toBe(-6);
 
       const staleRow = await withOwner(async () => {
         const { rows } = await owner!.query(
@@ -829,6 +860,28 @@ describe("leave.presence (§8.4 converge)", () => {
             return e?.status;
           }),
         );
+      expect(await status(toLeave.id)).toBe("onLeave");
+      expect(await status(returning.id)).toBe("active");
+      expect(await status(suspended.id)).toBe("suspended");
+
+      // Second tick — converged employees emit NO duplicate edges:
+      // the edge seam only writes when the flip lands (statuses
+      // already hold → no outbox, no audit).
+      const edgeCount = async () =>
+        withOwner(async () => {
+          const { rows } = await owner!.query(
+            `SELECT count(*)::int AS n FROM business.outbox_events
+              WHERE type IN ('leave.onleave.started','leave.onleave.ended')
+                AND payload->>'employeeId' = ANY($1)`,
+            [[toLeave.id, returning.id, suspended.id]],
+          );
+          return (rows[0] as { n: number }).n;
+        });
+      const edgesBefore = await edgeCount();
+      expect(edgesBefore).toBe(2); // started + ended from the first tick
+      await markDue("leave.presence");
+      await runner.tickTenant(tenantA);
+      expect(await edgeCount()).toBe(edgesBefore);
       expect(await status(toLeave.id)).toBe("onLeave");
       expect(await status(returning.id)).toBe("active");
       expect(await status(suspended.id)).toBe("suspended");

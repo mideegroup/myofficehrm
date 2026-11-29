@@ -55,6 +55,7 @@ import {
   listSubmittedLeaveRequestsBefore,
   normalizeLeaveTypeCode,
   recomputeLeaveBalance,
+  sumCarryoverDebits,
   sumCarryoverExpiryAdjustments,
   sumCarryoverExpiryByPeriods,
   sumLeaveAccruedEntitlements,
@@ -410,6 +411,9 @@ export class LeaveRepository {
   sumCarryoverExpiryAdjustments(tx: BusinessTx, key: LeaveBalanceKey) {
     return sumCarryoverExpiryAdjustments(tx, key);
   }
+  sumCarryoverDebits(tx: BusinessTx, key: LeaveBalanceKey) {
+    return sumCarryoverDebits(tx, key);
+  }
   sumLeaveCarriedOverByPeriods(
     tx: BusinessTx,
     employeeId: string,
@@ -538,6 +542,7 @@ export {
   isLeaveEligibleAt,
   isLeavePeriodStart,
   isUniqueViolation,
+  LEAVE_ADJUSTMENT_REASON_CARRYOVER,
   LEAVE_ADJUSTMENT_REASON_CARRYOVER_EXPIRY,
   LEAVE_REQUEST_CLAIMING_STATUSES,
   LEAVE_REQUEST_OPEN_STATUSES,
@@ -545,6 +550,7 @@ export {
   leavePeriodStart,
   parseLeaveYearStart,
   quantaPerUnit,
+  quantumCents,
   quantaToAmount,
   quantizeAmount,
   scheduledHoursForDate,

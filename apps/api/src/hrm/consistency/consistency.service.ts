@@ -51,6 +51,11 @@ interface FindingSeed {
   severity: "drift" | "warning";
   fingerprint: string;
   detail: Record<string, unknown>;
+  /** The employee the finding is ABOUT (value ref, never an FK) —
+   *  the subject-erasure hook: subject-scoped erasure deletes the
+   *  row through this column (manifest's `column` rule), so an
+   *  erased employee's recorded drift doesn't outlive the subject. */
+  subjectEmployeeId?: string | undefined;
 }
 
 /** The employee's live chargeable-day inputs — the SAME source the
@@ -104,8 +109,13 @@ async function requestScheduleFor(
 
 /** A request's chargeable-date set in §5.3's hour-space — day-unit
  *  rows expand via `computeChargeableDays` (halves ride their
- *  `equivalent`), hour-unit rows are their single start date. NULL
- *  when the schedule can't resolve. */
+ *  `equivalent`), hour-unit rows are their single start date.
+ *  `hours` is the row's charge against `date` in HOURS — the stored
+ *  quarter-hour value for hour-unit requests (never the
+ *  fraction→hours round trip, which re-rounds an exact fit into a
+ *  false overlap), `equivalent × scheduled` for day-unit rows
+ *  (equivalents are 1|0.5 — exact in binary). NULL when the
+ *  schedule can't resolve. */
 async function chargeableDatesFor(
   tx: BusinessTx,
   deps: {
@@ -114,7 +124,7 @@ async function chargeableDatesFor(
     leave: LeaveRepository;
   },
   request: LeaveRequestRow,
-): Promise<{ date: string; equivalent: number }[] | null> {
+): Promise<{ date: string; equivalent: number; hours: number }[] | null> {
   const schedule = await requestScheduleFor(tx, deps, request.employeeId, {
     startDate: request.startDate,
     endDate: request.endDate,
@@ -125,10 +135,12 @@ async function chargeableDatesFor(
       schedule.weeklyPattern,
       request.startDate,
     );
+    const hours = Number(request.hours ?? "0");
     return [
       {
         date: request.startDate,
-        equivalent: cap <= 0 ? 0 : Number(request.hours ?? "0") / cap,
+        equivalent: cap <= 0 ? 0 : hours / cap,
+        hours,
       },
     ];
   }
@@ -140,7 +152,11 @@ async function chargeableDatesFor(
     startHalf: request.startHalf === true,
     endHalf: request.endHalf === true,
   });
-  return charged.days;
+  return charged.days.map((d) => ({
+    date: d.date,
+    equivalent: d.equivalent,
+    hours: d.equivalent * scheduledHoursForDate(schedule.weeklyPattern, d.date),
+  }));
 }
 
 @Injectable()
@@ -171,12 +187,14 @@ export class ConsistencyService {
         fingerprintParts: string[],
         detail: Record<string, unknown>,
         severity: "drift" | "warning" = "drift",
+        subjectEmployeeId?: string,
       ) => {
         findings.push({
           kind,
           severity,
           fingerprint: fp(kind, ...fingerprintParts),
           detail,
+          subjectEmployeeId,
         });
       };
       const deps = {
@@ -218,65 +236,107 @@ export class ConsistencyService {
         ] as const;
         for (const [col, stored, expected] of cols) {
           if (Number(stored) !== Number(expected)) {
-            add(`leave.balance.${col}`, [d.balanceId], {
-              ...base,
-              stored,
-              expected,
-            });
+            add(
+              `leave.balance.${col}`,
+              [d.balanceId],
+              {
+                ...base,
+                stored,
+                expected,
+              },
+              "drift",
+              d.employeeId,
+            );
           }
         }
       }
 
       // §6.4 #2 — overdraw on a !allowNegativeBalance type.
       for (const b of await this.repo.listOverdrawnLeaveBalances(tx)) {
-        add("leave.balance.overdraw", [b.id], {
-          employeeId: b.employeeId,
-          leaveTypeId: b.leaveTypeId,
-          period: b.period,
-          entitled: b.entitled,
-          adjusted: b.adjusted,
-          taken: b.taken,
-          pending: b.pending,
-        });
+        add(
+          "leave.balance.overdraw",
+          [b.id],
+          {
+            employeeId: b.employeeId,
+            leaveTypeId: b.leaveTypeId,
+            period: b.period,
+            entitled: b.entitled,
+            adjusted: b.adjusted,
+            taken: b.taken,
+            pending: b.pending,
+          },
+          "drift",
+          b.employeeId,
+        );
       }
 
       // §6.4 #3 — dangling references.
       for (const e of await this.repo.listEntitlementsWithDanglingPolicy(tx)) {
-        add("leave.entitlement.dangling-policy", [e.id], {
-          employeeId: e.employeeId,
-          leaveTypeId: e.leaveTypeId,
-          period: e.period,
-          sourcePolicyId: e.sourcePolicyId,
-        });
+        add(
+          "leave.entitlement.dangling-policy",
+          [e.id],
+          {
+            employeeId: e.employeeId,
+            leaveTypeId: e.leaveTypeId,
+            period: e.period,
+            sourcePolicyId: e.sourcePolicyId,
+          },
+          "drift",
+          e.employeeId,
+        );
       }
       for (const r of await this.repo.listRequestsWithDanglingType(tx)) {
-        add("leave.request.dangling-type", [r.id], {
-          employeeId: r.employeeId,
-          leaveTypeId: r.leaveTypeId,
-        });
+        add(
+          "leave.request.dangling-type",
+          [r.id],
+          {
+            employeeId: r.employeeId,
+            leaveTypeId: r.leaveTypeId,
+          },
+          "drift",
+          r.employeeId,
+        );
       }
       for (const r of await this.repo.listRequestsWithDanglingAttachment(tx)) {
-        add("leave.request.dangling-attachment", [r.id], {
-          employeeId: r.employeeId,
-          attachmentFileObjectId: r.attachmentFileObjectId,
-        });
+        add(
+          "leave.request.dangling-attachment",
+          [r.id],
+          {
+            employeeId: r.employeeId,
+            attachmentFileObjectId: r.attachmentFileObjectId,
+          },
+          "drift",
+          r.employeeId,
+        );
       }
 
       // §6.4 #4 — the §8.4 mirror drift (one business date — see the
       // header's recorded approximation).
       for (const e of await this.repo.listOnLeaveWithoutCoverage(tx, today)) {
-        add("leave.presence.onleave-uncovered", [e.id], {
-          employeeId: e.id,
-          status: e.status,
-          date: today,
-        });
+        add(
+          "leave.presence.onleave-uncovered",
+          [e.id],
+          {
+            employeeId: e.id,
+            status: e.status,
+            date: today,
+          },
+          "drift",
+          e.id,
+        );
       }
       for (const e of await this.repo.listActiveWithCoverage(tx, today)) {
-        add("leave.presence.active-covered", [e.id], {
-          employeeId: e.id,
-          status: e.status,
-          date: today,
-        });
+        add(
+          "leave.presence.active-covered",
+          [e.id],
+          {
+            employeeId: e.id,
+            status: e.status,
+            date: today,
+          },
+          "drift",
+          e.id,
+        );
       }
 
       // §6.4 #5 — non-terminal request defects: unit mismatch,
@@ -286,29 +346,60 @@ export class ConsistencyService {
         typeUnit,
       } of await this.repo.listNonTerminalLeaveRequests(tx)) {
         if (request.unit !== typeUnit) {
-          add("leave.request.unit-mismatch", [request.id], {
-            employeeId: request.employeeId,
-            unit: request.unit,
-            typeUnit,
-          });
+          add(
+            "leave.request.unit-mismatch",
+            [request.id],
+            {
+              employeeId: request.employeeId,
+              unit: request.unit,
+              typeUnit,
+            },
+            "drift",
+            request.employeeId,
+          );
         }
         if (
           request.amount !== null &&
           quantizeAmount(typeUnit, Number(request.amount)) === null
         ) {
-          add("leave.request.off-quantum", [request.id], {
-            employeeId: request.employeeId,
-            amount: request.amount,
-            typeUnit,
-          });
+          add(
+            "leave.request.off-quantum",
+            [request.id],
+            {
+              employeeId: request.employeeId,
+              amount: request.amount,
+              typeUnit,
+            },
+            "drift",
+            request.employeeId,
+          );
         }
-        const days = await chargeableDatesFor(tx, deps, request);
-        if (days !== null && days.reduce((s, d) => s + d.equivalent, 0) <= 0) {
-          add("leave.request.no-chargeable-days", [request.id], {
-            employeeId: request.employeeId,
-            startDate: request.startDate,
-            endDate: request.endDate,
-          });
+        // The chargeable-days leg is schedule-sensitive — it can only
+        // evaluate against the CURRENT schedule mirror (there is no
+        // schedule history). For `approved` rows that's unsound: a
+        // request correctly charged under the schedule in force at
+        // approval reads as zero-chargeable after a schedule change —
+        // settled history, not the §6.4 "write-path bugs surfaced"
+        // class. `draft`/`submitted` stay covered: they're open claims
+        // the approver SHOULD see flagged against the live schedule.
+        if (request.status !== "approved") {
+          const days = await chargeableDatesFor(tx, deps, request);
+          if (
+            days !== null &&
+            days.reduce((s, d) => s + d.equivalent, 0) <= 0
+          ) {
+            add(
+              "leave.request.no-chargeable-days",
+              [request.id],
+              {
+                employeeId: request.employeeId,
+                startDate: request.startDate,
+                endDate: request.endDate,
+              },
+              "drift",
+              request.employeeId,
+            );
+          }
         }
       }
 
@@ -341,10 +432,7 @@ export class ConsistencyService {
           for (const d of days) {
             const cap = scheduledHoursForDate(schedule.weeklyPattern, d.date);
             if (cap <= 0) continue;
-            perDate.set(
-              d.date,
-              (perDate.get(d.date) ?? 0) + d.equivalent * cap,
-            );
+            perDate.set(d.date, (perDate.get(d.date) ?? 0) + d.hours);
             witnesses.set(d.date, [
               ...(witnesses.get(d.date) ?? []),
               request.id,
@@ -354,13 +442,19 @@ export class ConsistencyService {
         for (const [date, sum] of perDate) {
           const cap = scheduledHoursForDate(schedule.weeklyPattern, date);
           if (cap > 0 && sum > cap) {
-            add("leave.request.overlap", [employeeId, date], {
+            add(
+              "leave.request.overlap",
+              [employeeId, date],
+              {
+                employeeId,
+                date,
+                charged: sum,
+                cap,
+                requestIds: witnesses.get(date),
+              },
+              "drift",
               employeeId,
-              date,
-              charged: sum,
-              cap,
-              requestIds: witnesses.get(date),
-            });
+            );
           }
         }
       }
@@ -374,12 +468,18 @@ export class ConsistencyService {
         });
       }
       for (const d of await this.repo.listSubmittedLeaveBindingDrift(tx)) {
-        add("leave.request.binding-drift", [d.request.id], {
-          employeeId: d.request.employeeId,
-          workflowInstanceId: d.request.workflowInstanceId,
-          boundInstanceId: d.instanceId,
-          boundInstanceStatus: d.instanceStatus ?? null,
-        });
+        add(
+          "leave.request.binding-drift",
+          [d.request.id],
+          {
+            employeeId: d.request.employeeId,
+            workflowInstanceId: d.request.workflowInstanceId,
+            boundInstanceId: d.instanceId,
+            boundInstanceStatus: d.instanceStatus ?? null,
+          },
+          "drift",
+          d.request.employeeId,
+        );
       }
 
       // §11 — Employee↔active-Employment mirror drift (one finding per
@@ -405,40 +505,64 @@ export class ConsistencyService {
         for (const [name, ev, mv] of pairs) {
           if (ev !== mv) cols[name] = { employee: ev, employment: mv };
         }
-        add("employee.mirror-drift", [employee.id], {
-          employeeId: employee.id,
-          employmentId: employment.id,
-          columns: cols,
-        });
+        add(
+          "employee.mirror-drift",
+          [employee.id],
+          {
+            employeeId: employee.id,
+            employmentId: employment.id,
+            columns: cols,
+          },
+          "drift",
+          employee.id,
+        );
       }
       for (const {
         employee,
         employment,
       } of await this.repo.listSeparatedWithActiveEmployment(tx)) {
-        add("employee.status.separated-active", [employee.id], {
-          employeeId: employee.id,
-          employmentId: employment.id,
-        });
+        add(
+          "employee.status.separated-active",
+          [employee.id],
+          {
+            employeeId: employee.id,
+            employmentId: employment.id,
+          },
+          "drift",
+          employee.id,
+        );
       }
 
       // §11 — dangling org references (fingerprint carries the column —
       // a fixed ref column resolves, others keep reporting).
       for (const r of await this.repo.listDanglingOrgRefs(tx)) {
-        add(`${r.subjectType}.dangling-org-ref`, [r.subjectId, r.refColumn], {
-          subjectType: r.subjectType,
-          subjectId: r.subjectId,
-          refColumn: r.refColumn,
-          refId: r.refId,
-        });
+        add(
+          `${r.subjectType}.dangling-org-ref`,
+          [r.subjectId, r.refColumn],
+          {
+            subjectType: r.subjectType,
+            subjectId: r.subjectId,
+            refColumn: r.refColumn,
+            refId: r.refId,
+          },
+          "drift",
+          r.subjectType === "employee" ? r.subjectId : undefined,
+        );
       }
 
       // §11 — primary-flag violations.
       for (const v of await this.repo.listPrimaryFlagViolations(tx)) {
-        add("employee.primary-flag", [v.subjectTable, v.employeeId], {
-          subjectTable: v.subjectTable,
-          employeeId: v.employeeId,
-          primaryCount: v.primaryCount,
-        });
+        add(
+          "employee.primary-flag",
+          [v.subjectTable, v.employeeId],
+          {
+            subjectTable: v.subjectTable,
+            employeeId: v.employeeId,
+            primaryCount: v.primaryCount,
+          },
+          "drift",
+          v.employeeId,
+        );
       }
 
       // §11 — `hoursPerWeek ≈ Σ weeklyPattern` — WARNING-grade per
@@ -471,6 +595,7 @@ export class ConsistencyService {
           severity: f.severity,
           fingerprint: f.fingerprint,
           detail: f.detail,
+          subjectEmployeeId: f.subjectEmployeeId,
         });
       }
       await this.repo.resolveFindingsNotIn(

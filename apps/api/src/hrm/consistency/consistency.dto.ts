@@ -10,7 +10,7 @@ import { validationFailed } from "../../shared/auth/errors.js";
 export const listFindingsQuery = z.object({
   status: z.enum(["open", "resolved"]).optional(),
   kind: z.string().optional(),
-  cursor: z.string().optional(),
+  cursor: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 export type ListFindingsQuery = z.infer<typeof listFindingsQuery>;

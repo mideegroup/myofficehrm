@@ -185,6 +185,14 @@ export function addLeaveMonths(date: string, months: number): string {
 export const LEAVE_ADJUSTMENT_REASON_CARRYOVER_EXPIRY =
   "carryover-expiry" as const;
 
+/** §4.4's rollover debit — the carry posts to the SUCCESSOR period as
+ *  an entitlement AND leaves the closing period as a negative
+ *  adjustment, so the moved amount can't be spent twice (a backdated
+ *  request charged to the closing period derives its balance there —
+ *  the carry debit is what zeroes its spendable). User posts never
+ *  write it. */
+export const LEAVE_ADJUSTMENT_REASON_CARRYOVER = "carryover" as const;
+
 /** §4.6 VERBATIM — the unposted expiry term excluded from spendable:
  *  `expiryUnposted = max(0, residueNow − |posted 'carryover-expiry'|)`
  *  where `residueNow = max(0, Σ carriedOver − min(taken, Σ carriedOver))`
@@ -802,6 +810,32 @@ export async function sumCarryoverExpiryAdjustments(
         eq(leaveAdjustments.leaveTypeId, key.leaveTypeId),
         eq(leaveAdjustments.period, key.period),
         eq(leaveAdjustments.reason, LEAVE_ADJUSTMENT_REASON_CARRYOVER_EXPIRY),
+        isNull(leaveAdjustments.deletedAt),
+        isNull(leaveAdjustments.purgedAt),
+      ),
+    );
+  return rows[0]?.total ?? "0";
+}
+
+/** `Σ adjustments.amount` for one key where reason is 'carryover' —
+ *  the rollover debit half of the carry (the sweep's rows are
+ *  negative; callers take |·| to restore the closing period's
+ *  pre-carry residue when re-deriving the carry target). */
+export async function sumCarryoverDebits(
+  tx: BusinessTx,
+  key: LeaveBalanceKey,
+): Promise<string> {
+  const rows = await tx
+    .select({
+      total: sql<string>`coalesce(sum(${leaveAdjustments.amount}), 0)`,
+    })
+    .from(leaveAdjustments)
+    .where(
+      and(
+        eq(leaveAdjustments.employeeId, key.employeeId),
+        eq(leaveAdjustments.leaveTypeId, key.leaveTypeId),
+        eq(leaveAdjustments.period, key.period),
+        eq(leaveAdjustments.reason, LEAVE_ADJUSTMENT_REASON_CARRYOVER),
         isNull(leaveAdjustments.deletedAt),
         isNull(leaveAdjustments.purgedAt),
       ),

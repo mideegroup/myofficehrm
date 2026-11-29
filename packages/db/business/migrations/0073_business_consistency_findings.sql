@@ -14,18 +14,24 @@
 -- Σ weeklyPattern) from drift-grade — warnings surface without
 -- throwing the job. No deleted_at: an open resolved_at IS NULL is
 -- the live set; resolved rows stay for the audit trail.
+-- `subject_employee_id` is the erasure hook: a VALUE ref (no FK —
+-- the workflow subjectId precedent) naming the employee the finding
+-- is about, so subject erasure deletes their findings through the
+-- manifest's column rule instead of leaking detail payloads past
+-- the subject's own rows. NULL on org-level findings.
 CREATE TABLE business.consistency_findings (
-  tenant_id     uuid NOT NULL,
-  id            uuid NOT NULL DEFAULT gen_random_uuid(),
-  kind          text NOT NULL,
-  severity      text NOT NULL,
-  fingerprint   text NOT NULL,
-  detail        jsonb NOT NULL,
-  first_seen_at timestamptz NOT NULL DEFAULT now(),
-  last_seen_at  timestamptz NOT NULL DEFAULT now(),
-  resolved_at   timestamptz,
-  created_at    timestamptz NOT NULL DEFAULT now(),
-  updated_at    timestamptz NOT NULL DEFAULT now(),
+  tenant_id           uuid NOT NULL,
+  id                  uuid NOT NULL DEFAULT gen_random_uuid(),
+  kind                text NOT NULL,
+  severity            text NOT NULL,
+  fingerprint         text NOT NULL,
+  detail              jsonb NOT NULL,
+  subject_employee_id uuid,
+  first_seen_at       timestamptz NOT NULL DEFAULT now(),
+  last_seen_at        timestamptz NOT NULL DEFAULT now(),
+  resolved_at         timestamptz,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, fingerprint),
   CHECK (severity IN ('drift', 'warning'))
@@ -35,6 +41,10 @@ CREATE TABLE business.consistency_findings (
 -- primary filter (findings status, not an id range).
 CREATE INDEX consistency_findings_tenant_status_idx
   ON business.consistency_findings (tenant_id, resolved_at);
+
+-- The subject-erasure walk's filter (erasure-manifest's column rule).
+CREATE INDEX consistency_findings_tenant_subject_idx
+  ON business.consistency_findings (tenant_id, subject_employee_id);
 
 ALTER TABLE business.consistency_findings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE business.consistency_findings FORCE ROW LEVEL SECURITY;

@@ -19,6 +19,7 @@ import {
   isLeaveEligibleAt,
   leavePeriodEnd,
   leavePeriodStart,
+  LEAVE_ADJUSTMENT_REASON_CARRYOVER,
   LEAVE_ADJUSTMENT_REASON_CARRYOVER_EXPIRY,
   LeaveRepository,
   type LeaveBalanceKey,
@@ -26,6 +27,7 @@ import {
   type LeavePolicyRow,
   type LeaveTypeRow,
   quantaToAmount,
+  quantumCents,
 } from "../../shared/leave/leave.repository.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
@@ -239,7 +241,10 @@ interface AccrualPoint {
 
 /** §3.2's tick calendar for one period: the candidate anchors whose
  *  LIVE window's own frequency claims them —
- *   • monthly — last day of each month contained in `[P, Pe)`;
+ *   • monthly — last day of each month contained in `[P, Pe)` whose
+ *     WHOLE span was eligible service under the month-end's live
+ *     window (§3.2's "completed calendar month of eligible service":
+ *     a mid-month start ticks at the FIRST completed month, §4.3);
  *   • yearly — each employment's k-th (k≥1) anniversary inside its own
  *     interval ∩ the period (a dead employment's anniversary doesn't
  *     tick — the series belongs to its interval);
@@ -260,7 +265,11 @@ function enumerateAccrualPoints(args: {
   for (const m of monthsContainedIn(period, periodEnd)) {
     if (m.end > today) continue;
     const w = policyLiveAt(policies, m.end);
-    if (w?.accrualFrequency === "monthly") {
+    if (
+      w?.accrualFrequency === "monthly" &&
+      eligibleServiceDays(w, employments, m.start, addDays(m.end, 1)) ===
+        epochDays(addDays(m.end, 1)) - epochDays(m.start)
+    ) {
       points.push({ date: m.end, policy: w });
     }
   }
@@ -293,9 +302,12 @@ function enumerateAccrualPoints(args: {
 
 /** §4.2's due-to-date in integer QUANTA — each point contributes
  *  `rate × eligibility × proration` as an exact rational
- *  (`num/den` quantum counts; the rates are already quantum integers,
- *  proration is a rational factor). The single round half-up happens
- *  ONCE at materialization (§4.1) — inside the caller, over the Σ. */
+ *  (`num/den` quantum counts; proration is a rational factor and the
+ *  RATE itself rides a cents-over-quantumCents rational — policy
+ *  amounts are `numeric(10,2)`, not guaranteed on-quantum, so an
+ *  off-quantum rate contributes exactly instead of crashing a
+ *  `BigInt` coercion). The single round half-up happens ONCE at
+ *  materialization (§4.1) — inside the caller, over the Σ. */
 function pointContributionQuanta(args: {
   point: AccrualPoint;
   employments: readonly EmploymentRow[];
@@ -304,11 +316,13 @@ function pointContributionQuanta(args: {
   periodEnd: string;
 }): { num: bigint; den: bigint } {
   const { point, employments, type, period, periodEnd } = args;
-  const rateQuanta = BigInt(
-    amountToQuanta(type.unit, point.policy.accrualRate ?? "0"),
-  );
+  const rateCents = Math.round(Number(point.policy.accrualRate ?? "0") * 100);
+  const rate = {
+    num: BigInt(rateCents),
+    den: BigInt(quantumCents(type.unit)),
+  };
   if (
-    rateQuanta <= 0n ||
+    rate.num <= 0n ||
     !isLeaveEligibleAt(
       point.policy,
       employmentAt(employments, point.date),
@@ -319,7 +333,7 @@ function pointContributionQuanta(args: {
   }
   if (point.policy.accrualFrequency === "monthly") {
     // The cadence IS the proration (§4.3) — a tick pays the full rate.
-    return { num: rateQuanta, den: 1n };
+    return rate;
   }
   const rule = point.policy.prorationRule ?? "none";
   if (rule === "daily") {
@@ -327,13 +341,13 @@ function pointContributionQuanta(args: {
       eligibleServiceDays(point.policy, employments, period, periodEnd),
     );
     const den = BigInt(epochDays(periodEnd) - epochDays(period));
-    return { num: rateQuanta * num, den };
+    return { num: rate.num * num, den: rate.den * den };
   }
   if (rule === "completed-months") {
     const num = BigInt(completedMonthsInPeriod(employments, period, periodEnd));
-    return { num: rateQuanta * num, den: 12n };
+    return { num: rate.num * num, den: rate.den * 12n };
   }
-  return { num: rateQuanta, den: 1n }; // 'none' — the full point grant
+  return rate; // 'none' — the full point grant
 }
 
 /** Σ of the period's point contributions — exact rational over a
@@ -714,12 +728,15 @@ export class LeaveSweepsService implements OnModuleInit {
     await this.audit.append(
       tx,
       tenantId,
-      sweepAuditEntry("leave.adjusted", "leaveAdjustment", row.id, {
+      sweepAuditEntry("leave.adjustment.created", "leaveAdjustment", row.id, {
         employeeId: key.employeeId,
         leaveTypeId: key.leaveTypeId,
         period: key.period,
         amount: row.amount,
         reason: row.reason,
+        balanceDelta: {
+          adjusted: row.amount.startsWith("-") ? row.amount : `+${row.amount}`,
+        },
         sweep: "leave.carryover",
       }),
     );
@@ -780,18 +797,29 @@ export class LeaveSweepsService implements OnModuleInit {
         type.id,
         successor,
       );
+      // Cap floors to whole quanta — policy amounts are numeric(10,2),
+      // not guaranteed on-quantum; a fractional cap can never carry
+      // MORE than itself (BigInt division truncates = floor here).
       const capQ =
         rolloverPolicy?.carryoverCap === null ||
         rolloverPolicy?.carryoverCap === undefined
           ? 0n
-          : BigInt(amountToQuanta(type.unit, rolloverPolicy.carryoverCap));
+          : BigInt(Math.round(Number(rolloverPolicy.carryoverCap) * 100)) /
+            BigInt(quantumCents(type.unit));
       const carryQ =
         availableAtCloseQ > 0n
           ? availableAtCloseQ < capQ
             ? availableAtCloseQ
             : capQ
           : 0n;
-      if (carryQ > 0n) {
+      // §2.1's inactive-type gate — a deactivated/archived type takes
+      // NO new references (the carry IS a new entitlement); the
+      // closing period's own expiry/cancel maintenance still runs.
+      const typeAccepting =
+        type.active === true &&
+        type.deletedAt === null &&
+        type.purgedAt === null;
+      if (carryQ > 0n && typeAccepting) {
         const successorKey: LeaveBalanceKey = {
           employeeId,
           leaveTypeId: type.id,
@@ -799,14 +827,32 @@ export class LeaveSweepsService implements OnModuleInit {
         };
         await this.repo.ensureLeaveBalance(tx, successorKey, null);
         // Delta-posting on the Σ carriedOver marker — a rerun (or a
-        // manual carry post) converges instead of doubling.
+        // manual carry post) converges instead of doubling. The
+        // target restores the PRE-carry residue: the debit legs below
+        // already moved `debitedQ` out of `adjusted`, so
+        // `availableAtClose + debitedQ` is what §4.4's
+        // `min(availableAtClose, cap)` would have seen pre-debit — a
+        // later cap raise keeps carrying toward the true target
+        // instead of stalling on the decayed remainder.
         const postedCarryQ = BigInt(
           amountToQuanta(
             type.unit,
             await this.repo.sumLeaveCarriedOver(tx, successorKey),
           ),
         );
-        const postQ = carryQ - postedCarryQ;
+        const debitedQ = -BigInt(
+          amountToQuanta(
+            type.unit,
+            await this.repo.sumCarryoverDebits(tx, key),
+          ),
+        );
+        const targetQ =
+          availableAtCloseQ + debitedQ > 0n
+            ? availableAtCloseQ + debitedQ < capQ
+              ? availableAtCloseQ + debitedQ
+              : capQ
+            : 0n;
+        const postQ = targetQ - postedCarryQ;
         if (postQ > 0n) {
           const amount = quantaToAmount(type.unit, Number(postQ));
           const row = await this.repo.insertLeaveEntitlement(tx, {
@@ -850,6 +896,56 @@ export class LeaveSweepsService implements OnModuleInit {
                   Number(availableAtCloseQ),
                 ),
                 carryoverCap: rolloverPolicy?.carryoverCap ?? null,
+                sweep: "leave.carryover",
+              },
+            ),
+          );
+          // The carry's other leg — debit the CLOSING period by the
+          // amount that left, or the moved days stay spendable there
+          // (a backdated request charged to the closing period derives
+          // ITS balance and would double-spend the carry; §4.4's
+          // "the balance does not move periods" keeps the residue —
+          // only the carried amount leaves).
+          const debit = await this.repo.insertLeaveAdjustment(tx, {
+            ...key,
+            amount: quantaToAmount(type.unit, -Number(postQ)),
+            reason: LEAVE_ADJUSTMENT_REASON_CARRYOVER,
+            actorId: null,
+            createdBy: null,
+          });
+          await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+          await this.outbox.append(tx, tenantId, {
+            type: "leave.adjusted",
+            payload: {
+              tenant_id: tenantId,
+              adjustmentId: debit.id,
+              employeeId: debit.employeeId,
+              leaveTypeId: debit.leaveTypeId,
+              period: debit.period,
+              amount: debit.amount,
+              reason: debit.reason,
+              actorId: debit.actorId,
+            },
+          });
+          await this.audit.append(
+            tx,
+            tenantId,
+            sweepAuditEntry(
+              "leave.adjustment.created",
+              "leaveAdjustment",
+              debit.id,
+              {
+                employeeId,
+                leaveTypeId: type.id,
+                period,
+                amount: debit.amount,
+                reason: debit.reason,
+                balanceDelta: {
+                  adjusted: debit.amount.startsWith("-")
+                    ? debit.amount
+                    : `+${debit.amount}`,
+                },
+                successorPeriod: successor,
                 sweep: "leave.carryover",
               },
             ),

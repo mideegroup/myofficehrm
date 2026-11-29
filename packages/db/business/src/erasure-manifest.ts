@@ -413,7 +413,15 @@ export const ERASURE_MANIFEST = {
     {
       table: "consistency_findings",
       tenant: "delete",
-      note: "P3-T6's checker journal (leave.md §6.4/§11) — tenant-scoped operational data; subject ids live inside detail jsonb as value refs, never FKs, so no subject-scope rule (a finding outlives its subject by design — the journal isn't personal data, it's the tenant's drift record)",
+      subject: [
+        {
+          scope: "employee",
+          mode: "delete",
+          via: { kind: "column", column: "subject_employee_id" },
+          note: "the writer stamps the finding's subject employee on the row (value ref, never an FK) — subject erasure deletes their recorded drift with the subject instead of leaving detail-payload residue; NULL-subject findings are org-level rows with no personal referent",
+        },
+      ],
+      note: "P3-T6's checker journal (leave.md §6.4/§11) — tenant-scoped operational data; employee-scoped findings die with the subject via the column rule",
     },
     // ── Org tail — RESTRICT chains after the people set (`03` §4) ───
     { table: "positions", tenant: "delete" },
