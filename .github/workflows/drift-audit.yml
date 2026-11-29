@@ -1,12 +1,14 @@
 name: Drift audit
 
 on:
-  # Nightly posture audit (adr/0007 cond 5, spec 14 §6) — catches drift
+  # Weekly posture audit (adr/0007 cond 5, spec 14 §6) — catches drift
   # BETWEEN builds: hand-added policies, manual GRANTs/REVOKEs, ALTER
   # ROLE … BYPASSRLS, dropped tables. `workflow_dispatch` is the
   # manual/post-incident re-run.
   schedule:
-    - cron: "37 2 * * *"
+    # Monday 02:37 UTC — weekly rather than nightly to reduce private-repo
+    # Actions consumption; the validation shape is unchanged.
+    - cron: "37 2 * * 1"
   workflow_dispatch:
 
 # A stray scheduled run must never collide with a dispatch on the same

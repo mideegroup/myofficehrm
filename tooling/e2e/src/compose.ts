@@ -49,6 +49,29 @@ export async function composeExec(
   return stdout;
 }
 
+/** Restart one lane service through the same compose binding. The auth
+ *  rate limiter is deliberately process-memory (single-instance phase
+ *  posture), so this — not SQL — is the honest bucket reset seam. */
+export async function composeRestart(service: string): Promise<void> {
+  await execFileAsync(
+    "docker",
+    [
+      "compose",
+      "-p",
+      COMPOSE_PROJECT,
+      "-f",
+      COMPOSE_FILE,
+      "-f",
+      COMPOSE_OVERRIDE,
+      "--env-file",
+      COMPOSE_ENV_FILE,
+      "restart",
+      service,
+    ],
+    { maxBuffer: 1024 * 1024 },
+  );
+}
+
 /**
  * The scripted provisioning path (P1-T5 — the same seam operators use):
  * `node dist/provision.js` inside the api container boots the real

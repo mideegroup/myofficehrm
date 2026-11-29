@@ -1,7 +1,7 @@
-# Drift audit — the nightly RLS/posture watchdog (runbook + explainer)
+# Drift audit — the weekly RLS/posture watchdog (runbook + explainer)
 
 Ops doc for the `adr/0007` condition-5 mechanism (normative canon: spec
-`14` §6 "nightly `pg_policies` audit"). The runnable skeleton is
+`14` §6 "weekly `pg_policies` audit"). The runnable skeleton is
 `packages/db/business/src/migrate/drift.ts`; the operational layer is
 `.github/workflows/drift-audit.yml` — a scheduled GitHub Actions
 workflow (P1-T11).
@@ -40,8 +40,8 @@ a well-meaning "temporary" GRANT.
 
 `.github/workflows/drift-audit.yml`:
 
-- `schedule: 37 2 * * *` nightly UTC + `workflow_dispatch` for
-  manual/post-incident re-runs.
+- `schedule: 37 2 * * 1` weekly (Monday 02:37 UTC) + `workflow_dispatch`
+  for manual/post-incident re-runs.
 - Builds the fixture like the `integration` lane: `postgres:18` service
   (digest-pinned), `migrate bootstrap` → `migrate apply` →
   `migrate drift`.

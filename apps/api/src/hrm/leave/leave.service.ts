@@ -3076,33 +3076,42 @@ export class LeaveService implements OnModuleInit {
         );
         if (
           keyed !== undefined &&
-          keyed.workflowInstanceId === request.workflowInstanceId
+          keyed.workflowInstanceId === request.workflowInstanceId &&
+          (boundTask === undefined || keyed.id === boundTask.task.id)
         ) {
           const scope = await this.scope.resolve(tx, actor);
-          if (
-            keyed.decidedBy !== actor.userId &&
-            !(await this.requestReadable(tx, scope, request.employeeId))
-          ) {
+          const replayAuthorized =
+            keyed.decidedBy === actor.userId ||
+            (await this.requestReadable(tx, scope, request.employeeId));
+          if (!replayAuthorized && boundTask === undefined) {
             throw leaveRequestNotFound();
           }
-          const replayed = await this.core.decide(tx, keyed.id, {
-            decision: input.decision,
-            comment: input.comment ?? null,
-            idempotencyKey: opts.idempotencyKey,
-            actor,
-            meta,
-          });
-          if (replayed.replayed) {
-            const fresh = await this.repo.findLeaveRequestById(tx, id);
-            if (fresh === undefined) throw leaveRequestNotFound();
-            const period =
-              fresh.amount === null
-                ? null
-                : leavePeriodStart(
-                    await this.leaveYearStart(tx),
-                    fresh.startDate,
-                  );
-            return { item: toLeaveRequestDto(fresh, period) };
+          // The task-bound contract is deliberately different: the key
+          // never amplifies a foreign principal's authority, so an
+          // unauthorized replay attempt falls through to the ordinary
+          // decided-task gate below (`409 APPROVAL_TASK_STATE`). Only
+          // the decider of record or a §9.2-authorized reader may trust
+          // the core's replay-hit — the core itself stays vocabulary-free.
+          if (replayAuthorized) {
+            const replayed = await this.core.decide(tx, keyed.id, {
+              decision: input.decision,
+              comment: input.comment ?? null,
+              idempotencyKey: opts.idempotencyKey,
+              actor,
+              meta,
+            });
+            if (replayed.replayed) {
+              const fresh = await this.repo.findLeaveRequestById(tx, id);
+              if (fresh === undefined) throw leaveRequestNotFound();
+              const period =
+                fresh.amount === null
+                  ? null
+                  : leavePeriodStart(
+                      await this.leaveYearStart(tx),
+                      fresh.startDate,
+                    );
+              return { item: toLeaveRequestDto(fresh, period) };
+            }
           }
         }
       }

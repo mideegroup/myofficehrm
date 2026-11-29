@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.5.1
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
@@ -11,7 +11,7 @@ depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
             adr/0007 (deferred conditions 11–12), roadmap/development-
             roadmap, roadmap/phase-2-backlog (gate carries + card
             format)
-last-updated: 2026-11-29
+last-updated: 2026-11-30
 -->
 
 Spec `09` §5: "LeaveType · LeavePolicy (accrual, proration, carryover) ·
@@ -58,7 +58,7 @@ provisional items follow the recorded default or stop and raise per
 |------|------|---------------------------|---------------------|
 | 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context | **DISCHARGED in P2-T9** — the runner contract is live; Phase-3 sweeps (`leave.accrual`/`carryover`/`carryover-expiry`/`presence`) are consumers of it, not new machinery | none — land on the registry |
 | 12 | Scoped row export/delete + crypto-shred — acceptance: before first real tenant data / first DSR | Leave rows are the second real-data module — the scoped-erasure path MUST cover `employeeId`-keyed leave tables (spec §15: the CASCADE posture is the shred path) | **DISCHARGED in P2-T14** — the contract is `ERASURE_MANIFEST` (`packages/db/business/src/erasure-manifest.ts`): leave's eleven `employeeId`-keyed tables register an entry (scope/mode/FK position) in the same change that migrates them — the manifest coverage test fails a missing table, so registration is structural, not a reminder |
-| 5 | Nightly `pg_policies` drift audit | regression-watch only: the eleven new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §14) | every card adding a tenant-scoped table updates the baseline in the same change |
+| 5 | Weekly `pg_policies` drift audit | regression-watch only: the eleven new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate (spec §14) | every card adding a tenant-scoped table updates the baseline in the same change |
 
 ### Pending owner (`00` §6)
 
@@ -1279,7 +1279,12 @@ sections; findings → deferred section, not canon edits.
 **Acceptance:** `config-engine.md` normative; Phase-4 backlog covers
 its surface; this card closes Phase 3.
 
-**Evidence (on completion):** commit pointer + the index diff.
+**Evidence:** PR #76 merged as `e48add957448805d09fceb337cc8b50352f44536`
+(`e48add9`). The index diff flips `docs/spec/modules/README.md`'s
+`config-engine.md` row to **authored** (P3-T10) and adds the two gate
+documents: `docs/spec/modules/config-engine.md` (the normative Phase-4
+build spec) and `docs/roadmap/phase-4-backlog.md` (P4-T1..P4-T12 plus
+the D-P4 deferred cards).
 
 **Non-goals:** Phase-4 implementation; canon edits.
 

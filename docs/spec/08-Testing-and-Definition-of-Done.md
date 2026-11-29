@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.6
 owner: product owner
 depends-on: 02 (NestJS mechanics), 03 (shared schema + RLS), 14 (single-schema migrations), 15 (golden vectors)
-last-updated: 2026-11-24
+last-updated: 2026-11-30
 -->
 
 ## 1. Unit Tests
@@ -52,7 +52,7 @@ connections mask failures · **authorization deny matrix** across tenant
 boundaries · **key-isolation check** (tenant A's DEK never decrypts
 tenant B's fields) · **runtime-role verification** (app role ≠
 migration/owner role; owner credentials never exported to runtime code).
-The nightly `pg_policies` drift audit is an ops check (`14` §6) · privilege escalation ·
+The weekly `pg_policies` drift audit is an ops check (`14` §6) · privilege escalation ·
 unauthorized APIs · **field-group bypass attempts** (`03` §9) · sensitive
 field exposure in responses/logs/audit payloads · unauthorized file access ·
 rate limiting · config abuse · session rotation/reuse · license-token
@@ -85,20 +85,47 @@ dependencies.
 ## 8. CI Pipeline
 
 The stage list below is a TAXONOMY, not a serial chain — the pipeline's
-real shape is a fan-out DAG (decided 2026-11-23): **`gate`** is the fast
-lane every expensive lane hangs off (install → format:check → typecheck
-→ lint — ~2 minutes to red-light a static failure), and once it passes,
-six lanes run in parallel: **`checks`** (unit tests + build across the
-os×node matrix), **`integration`**, **`contract`**, **`e2e`** (the §6
-browser suite against the canonical compose install — it needs running
-services, not just a DB, so it is its own lane rather than a bolt-on to
-`integration`; P1-T10), **`security-sbom`** (security/dependency checks
-+ SBOM generation — `10`), and **`images`** (multi-arch image builds).
-Branch protection requires every lane green.
+real shape is a cost-aware fan-out DAG (revised 2026-11-30 for private-repo
+Actions minutes): **`gate`** is the fast lane every expensive lane hangs off
+(install → format:check → typecheck → lint — ~2 minutes to red-light a
+static failure) and owns the pipeline's change detection. Once it passes,
+the applicable lanes run in parallel: **`checks`** (unit tests + build),
+**`integration`**, **`contract`**, **`e2e`** (the §6 browser suite against
+the canonical compose install — it needs running services, not just a DB,
+so it is its own lane rather than a bolt-on to `integration`; P1-T10),
+**`security-sbom`** (security/dependency checks + SBOM generation — `10`),
+and **`images`** (multi-arch image builds).
 
-Required coverage, in taxonomy order: install → typecheck → lint → unit
-→ integration → contract tests → e2e → build → security/dependency
-checks (+ SBOM).
+Applicability is part of the control, not a silent pass:
+
+- **Pull requests** run a heavy lane only when the diff touches that lane's
+  recorded input surface. `checks` is the linux/node-24 fast lane and uses
+  Turbo affected-package selection; docs-only diffs do not spawn the
+  heavy lanes, while workflow/root-toolchain diffs fail open to broader
+  validation. A job-level skipped check is an explicit
+  applicability decision — it MUST NOT be treated as evidence that the
+  lane's coverage executed.
+- **The full os×node compatibility matrix** (ubuntu+windows × node 22/24)
+  is `.github/workflows/compat-matrix.yml`: weekly, manual, main pushes,
+  and toolchain/dependency-shape PRs. It is the compatibility backstop,
+  not the per-PR fast lane.
+- **`development` pushes** are merge validation, not a second full pipeline:
+  `gate` plus the applicable `integration` lane. `development` is PR-only,
+  so matrix/e2e/images evidence belongs to the PR; repeating every lane on
+  each merge doubled Actions consumption. `main` pushes and manual
+  `workflow_dispatch` runs are full validation independent of paths.
+- **Dependency/SBOM and image lanes** are input-conditioned: dependency
+  manifests/lockfiles gate `security-sbom`; closed per-image packaging
+  surfaces gate the api/web/migration-runner buildx legs. Source-level
+  compile correctness belongs to `checks`; the compose/e2e lane remains
+  the canonical amd64 install proof when product runtime inputs change.
+
+Branch protection requires every **applicable** lane green. Required
+coverage, in taxonomy order, remains: install → typecheck → lint → unit →
+integration → contract tests → e2e → build → security/dependency checks
+(+ SBOM). The conditional mechanism may skip a lane only when the changed
+inputs cannot affect what that lane uniquely verifies; ambiguity fails
+open to the full lane.
 
 ## 9. Seed Data
 
