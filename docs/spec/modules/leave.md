@@ -785,13 +785,26 @@ draft → cancelled;  submitted → cancelled;  approved → cancelled
   serialize through it, and re-reads the TYPE inside that lock — a
   `unit`/`allowHalfDay` mutation applied after the draft was filed
   gates the submit against the live shape, not the create-time one.
+- **One lock order across the write spine [P3-T5 review]:** every
+  leg takes its row locks in the same sequence — **employee → type →
+  request → balance → workflow → audit**. The entry paths (create/
+  submit/cancel/decide/separation) lock the employee row up front
+  (the §8.4 onLeave edge writes it post-balance, so it must already
+  be held), and a direct-submit's `leave.request.created` audit
+  defers to after the balance lock so no path ever holds the tenant
+  audit lock before the balance lock — an inverted pair on shared
+  rows is the deadlock this rule exists to kill.
 - **Decide disclosure + keyed replay [P3-T5 review]:** a decide call
   from a principal with no §7.3 path (and no read axis) answers
   `404 LEAVE_REQUEST_NOT_FOUND` — existence never leaks through the
   state error; a retry carrying the SAME `Idempotency-Key` replays
   through the bound task BEFORE the state gate, so a decided
   request's duplicate answers the recorded state — never
-  `409 STATE_INVALID`, never a second ledger or audit write.
+  `409 STATE_INVALID`, never a second ledger or audit write. The key
+  alone is NOT the credential — a client-chosen value is guessable,
+  so the replay answers only to the ORIGINAL decider
+  (`task.decidedBy`) or a §9.2-authorized reader; anyone else gets
+  the same 404.
 
 ### 8.2 Actors summarized
 
@@ -828,9 +841,12 @@ skips them (a narration of a past separation must not cancel a live
 employee's claims); a PENDING separation that applies at its
 effective date re-emits the same type from
 `applyPendingLifecycleEvents`, so requests filed inside the notice
-window cascade identically. Each open request is row-locked and
-re-read inside the consumer tx before cancelling — a request
-decided or cancelled mid-flight never gets a second spine pass.
+window cascade identically — and that re-emission carries
+recordEvent's full payload contract (`employmentId` + the resolved
+`reportsReassigned` post-apply), so subscribers can't tell the two
+emissions apart. Each open request is row-locked and re-read inside
+the consumer tx before cancelling — a request decided or cancelled
+mid-flight never gets a second spine pass.
 
 ### 8.4 The `Employee.status = onLeave` mechanism [DECIDED]
 

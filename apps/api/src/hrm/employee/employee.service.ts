@@ -3290,15 +3290,30 @@ export class EmployeeService {
           // nothing open cancels to nothing).
           const verb = EVENT_VERB[event.type as LifecycleEventType];
           if (verb === "resigned" || verb === "terminated") {
+            // Same payload contract recordEvent's immediate emission
+            // carries — subscribers can't tell the emissions apart:
+            // the applied run resolves employmentId + the report
+            // reassignments the same way (plan.payload post-apply).
+            const outboxEmploymentId =
+              plan.employmentId ??
+              (plan.payload["employmentId"] as string | undefined);
+            const outboxReassignments = plan.payload["reportsReassigned"] as
+              { employeeId: string; toManagerId: string | null }[] | undefined;
             await this.outbox.append(tx, tenantId, {
               type: `employee.${verb}`,
               payload: {
                 tenant_id: tenantId,
                 employeeId: employee.id,
+                ...(outboxEmploymentId === undefined
+                  ? {}
+                  : { employmentId: outboxEmploymentId }),
                 effectiveDate: event.effectiveDate,
                 actorId: event.actorId,
                 pending: false,
                 applied: true,
+                ...(outboxReassignments === undefined
+                  ? {}
+                  : { reportsReassigned: outboxReassignments }),
               },
             });
           }

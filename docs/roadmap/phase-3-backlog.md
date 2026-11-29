@@ -849,6 +849,19 @@ review):**
   filings cascade. F-LEAVE-5 records the `period`-derivation drift
   (`yearStart` mutation) deferred to a schema change. Spec →
   **57/57**.
+- **Review round 3 (2026-12-14, r2 pass)** — six findings: ONE lock
+  order across the whole write spine (employee → type → request →
+  balance → workflow → audit — entry paths lock the employee up
+  front since the onLeave edge writes it post-balance; the
+  direct-submit creation audit defers to post-balance so no path
+  holds the audit lock first); the keyed decision replay is
+  caller-gated (`task.decidedBy` or a §9.2 reader — a client-chosen
+  key alone is not the credential); the applied-separation emission
+  carries recordEvent's full payload contract (`employmentId` +
+  resolved `reportsReassigned`); the exact-fit test now exercises
+  the real boundary (7-hour day, bookings summing to the cap); the
+  §8.3 test drives the real `applyPendingLifecycleEvents` sweep.
+  Spec → **57/57**.
 
 **Non-goals:** ESS routes (T7 — this card ships the domain service +
 admin REST); sweeps (T6); notifications derivation (T8 — outbox

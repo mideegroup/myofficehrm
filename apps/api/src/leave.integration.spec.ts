@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   connectErasure,
   insertFileObject,
+  listOutboxEvents,
   upsertTenantSetting,
 } from "@myofficehrm/db-business";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
@@ -26,6 +27,7 @@ import {
   LeaveService,
   type LeaveRequestMeta,
 } from "./hrm/leave/leave.service.js";
+import { EmployeeService } from "./hrm/employee/employee.service.js";
 import { legalEntityCreateBody } from "./hrm/org/org.dto.js";
 import { OrgService } from "./hrm/org/org.service.js";
 import { AuthGuard } from "./shared/auth/auth.guard.js";
@@ -135,6 +137,7 @@ const tenantB = randomUUID();
 let app: INestApplicationContext;
 let context: TenantContext;
 let leave: LeaveService;
+let employees: EmployeeService;
 let org: OrgService;
 let leaveRepo: LeaveRepository;
 let orgRepo: OrgRepository;
@@ -532,15 +535,24 @@ function coveringTodayRange(): { start: string; end: string } {
 }
 
 /** Mon–Fri 8h schedule — §5.2's chargeable-day + §5.3's
- *  `scheduledHours(date)` source (numeric `dow` keys, 0=Sunday). */
-async function seedSchedule(tenantId: string) {
+ *  `scheduledHours(date)` source (numeric `dow` keys, 0=Sunday).
+ *  `pattern` overrides the day grid (the exact-fit case needs a
+ *  non-dyadic denominator — 7h tips the fraction sum over 1). */
+async function seedSchedule(
+  tenantId: string,
+  pattern?: Record<string, number>,
+) {
+  const weeklyPattern = pattern ?? { "1": 8, "2": 8, "3": 8, "4": 8, "5": 8 };
+  const hoursPerWeek = Object.values(weeklyPattern)
+    .reduce((s, h) => s + h, 0)
+    .toFixed(2);
   return run(tenantId, () =>
     orgRepo.withTx((tx) =>
       orgRepo.insertWorkSchedule(tx, {
         name: `Spec-${code("S")}`,
         timezone: "Asia/Colombo",
-        weeklyPattern: { "1": 8, "2": 8, "3": 8, "4": 8, "5": 8 },
-        hoursPerWeek: "40.00",
+        weeklyPattern,
+        hoursPerWeek,
       }),
     ),
   );
@@ -595,10 +607,11 @@ async function seedRequestReady(
     requiresAttachment?: boolean;
     entitlement?: number;
     holidayCalendarId?: string;
+    weeklyPattern?: Record<string, number>;
   } = {},
 ) {
   const entity = await seedEntity(tenantId);
-  const schedule = await seedSchedule(tenantId);
+  const schedule = await seedSchedule(tenantId, extra.weeklyPattern);
   const emp = await seedEmployee(tenantId, {
     legalEntityId: entity.id,
     workScheduleId: schedule.id,
@@ -795,6 +808,7 @@ beforeAll(async () => {
   app = await bootLeaveContext();
   context = app.get(TenantContext);
   leave = app.get(LeaveService);
+  employees = app.get(EmployeeService);
   org = app.get(OrgService);
   leaveRepo = app.get(LeaveRepository);
   orgRepo = app.get(OrgRepository);
@@ -5263,6 +5277,19 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
         (r) => r.entityId === r1.id && r.action.startsWith("leave.request."),
       ).length;
       expect(auditCountAfter).toBe(auditCountBefore);
+      // The key alone isn't the credential — a principal who isn't
+      // the original decider and carries no read axis gets the same
+      // 404 an absent row returns, even presenting the valid key.
+      const outsider = actor(tenantA, { permissions: [], grants: [] });
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.decideRequest(r1.id, { decision: "approved" }, outsider, META, {
+            idempotencyKey: `dec-${r1.id}`,
+          }),
+        ),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
 
       // ── Live-type half-day recheck (BUG-0008): disabling halves
       // after the draft was filed still rejects its submit.
@@ -5345,12 +5372,15 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       });
       expect(onHoliday.status).toBe("submitted");
 
-      // ── Exact-fit hours (BUG-0007): 4.5 + 2.25 + 0.25 of an 8h
-      // day sums to exactly the cap — the fraction-rounded sum
-      // (1.0000000000000002) must not reject the last booking.
+      // ── Exact-fit hours (BUG-0007): a 7-hour Tuesday makes 4.5 +
+      // 2.25 + 0.25 sum to EXACTLY the cap — the non-dyadic fractions
+      // (4.5/7 + 2.25/7 + 0.25/7) evaluate to 1.0000000000000002 under
+      // the old math, so the last booking genuinely exercises the
+      // boundary: the hour-space sum (7 ≤ 7) must admit it.
       const f4 = await seedRequestReady(tenantA, {
         entitlement: 40,
         unit: "hour",
+        weeklyPattern: { "1": 8, "2": 7, "3": 8, "4": 8, "5": 8 },
       });
       const tue = addDays(mon, 1);
       for (const hours of [4.5, 2.25]) {
@@ -5480,28 +5510,61 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       const untouched = await run(tenantA, () => leave.getRequest(req.id, a));
       expect(untouched.item.status).toBe("submitted");
 
-      // The applied-time emission (pending separation applied later)
-      // carries `applied: true` — the same cascade catches requests
-      // filed during the notice window.
+      // The REAL apply path — a pending `resignation` lifecycle event
+      // (appliedAt NULL, the stored payload shape recordEvent writes)
+      // due today. Filing inside the notice window stays legal while
+      // the event is pending (the employee isn't separated YET).
       await run(tenantA, () =>
-        leaveRepo.withTx((tx) =>
-          outbox.append(tx, tenantA, {
-            type: "employee.resigned",
+        employeeRepo.withTx((tx) =>
+          employeeRepo.insertLifecycleEvent(tx, {
+            employeeId: f.emp.id,
+            type: "resignation",
+            effectiveDate: day(0),
             payload: {
-              tenant_id: tenantA,
-              employeeId: f.emp.id,
-              effectiveDate: day(0),
-              actorId: a.userId,
-              pending: false,
-              applied: true,
+              employmentId: f.employment.id,
+              noticeDate: null,
+              lastWorkingDate: day(0),
+              requestedReportReassignments: [],
             },
+            actorId: a.userId,
+            appliedAt: null,
           }),
         ),
       );
+      const noticeReq = await submitRequestFixture(tenantA, {
+        employeeId: f.emp.id,
+        leaveTypeId: f.type.id,
+        startDate: addDays(mon, 3),
+        endDate: addDays(mon, 4),
+      });
+      const applied = await run(tenantA, () =>
+        employees.applyPendingLifecycleEvents(META),
+      );
+      expect(applied.failed).toBe(0);
+      expect(applied.applied).toBe(1);
       const drained2 = await run(tenantA, () => outbox.drainPending(tenantA));
       expect(drained2.failed).toBe(0);
-      const cancelled = await run(tenantA, () => leave.getRequest(req.id, a));
-      expect(cancelled.item.status).toBe("cancelled");
+      // Payload parity — the applied emission carries the same
+      // `employmentId` contract recordEvent's immediate one does
+      // (subscribers can't tell the two emissions apart).
+      const emitted = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          listOutboxEvents(tx, { type: "employee.resigned", limit: 20 }),
+        ),
+      );
+      const appliedEvent = emitted.find(
+        (e) =>
+          (e.payload as { applied?: boolean }).applied === true &&
+          (e.payload as { employeeId?: string }).employeeId === f.emp.id,
+      );
+      expect(appliedEvent).toBeDefined();
+      expect(
+        (appliedEvent!.payload as { employmentId?: string }).employmentId,
+      ).toBe(f.employment.id);
+      for (const id of [req.id, noticeReq.id]) {
+        const cancelled = await run(tenantA, () => leave.getRequest(id, a));
+        expect(cancelled.item.status).toBe("cancelled");
+      }
     },
   );
 

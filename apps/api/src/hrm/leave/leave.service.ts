@@ -2134,6 +2134,12 @@ export class LeaveService implements OnModuleInit {
       type: LeaveTypeRow;
       actor: AuthPrincipal;
       meta: LeaveRequestMeta;
+      /** Direct-submit's `leave.request.created` entry — deferred to
+       *  AFTER the balance lock so every path's first audit append
+       *  sits past `ensureLeaveBalance` (employee → type → request →
+       *  balance → workflow → audit is the write spine's ONE lock
+       *  order; an audit-first append inverts it against decide). */
+      creationAuditEntry?: AuditEntryInput | undefined;
     },
   ): Promise<LeaveRequestRow> {
     const { request, type, actor, meta } = args;
@@ -2254,6 +2260,13 @@ export class LeaveService implements OnModuleInit {
       period,
     };
     const balance = await this.repo.ensureLeaveBalance(tx, key, actor.userId);
+    // The deferred creation audit lands HERE — after the balance row
+    // locked, before the request's submit write — so the persisted
+    // order still reads created → submitted while no path holds the
+    // audit lock before the balance lock.
+    if (args.creationAuditEntry !== undefined) {
+      await this.audit.append(tx, tenantId, args.creationAuditEntry);
+    }
     const available = await this.deriveAvailableQuanta(
       tx,
       balance,
@@ -2492,6 +2505,11 @@ export class LeaveService implements OnModuleInit {
     if (data.employeeId === undefined || data.historical === true) return;
     const requests = await this.repo.listOpenLeaveRequests(tx, data.employeeId);
     if (requests.length === 0) return;
+    // The write spine's one lock order — employee FIRST: the cancel
+    // legs below re-eval the onLeave edge on this row after their
+    // balance locks, so it must already be held (the submit/decide/
+    // cancel paths all take employee before balance too).
+    await this.employees.findEmployeeByIdForNoKeyUpdate(tx, data.employeeId);
     // `core.cancel`'s signature still takes an AuthPrincipal — with
     // `system: true` the workflow-side audit stamps actorType
     // 'system' and reads no `.userId` (the principal is vestigial,
@@ -2636,24 +2654,25 @@ export class LeaveService implements OnModuleInit {
           idempotencyKey: opts.idempotencyKey ?? null,
           createdBy: actor.userId,
         });
-        await this.audit.append(
-          tx,
-          tenantId,
-          this.auditEntry(
-            "leave.request.created",
-            "leaveRequest",
-            request.id,
-            actor,
-            meta,
-            { newValues: toLeaveRequestDto(request, null) },
-          ),
+        const creationAudit = this.auditEntry(
+          "leave.request.created",
+          "leaveRequest",
+          request.id,
+          actor,
+          meta,
+          { newValues: toLeaveRequestDto(request, null) },
         );
         if (input.submit === true) {
+          // Direct submit — the creation audit DEFERS into the leg:
+          // appending it here would take the tenant audit lock before
+          // the balance lock while decide holds them the other way
+          // (the deadlock the one-order rule exists to kill).
           const submitted = await this.submitLeg(tx, {
             request,
             type,
             actor,
             meta,
+            creationAuditEntry: creationAudit,
           });
           const period = leavePeriodStart(
             await this.leaveYearStart(tx),
@@ -2661,6 +2680,7 @@ export class LeaveService implements OnModuleInit {
           );
           return { item: toLeaveRequestDto(submitted, period) };
         }
+        await this.audit.append(tx, tenantId, creationAudit);
         return { item: toLeaveRequestDto(request, null) };
       });
     } catch (error) {
@@ -2715,13 +2735,21 @@ export class LeaveService implements OnModuleInit {
   ): Promise<LeaveResult<LeaveRequestDto>> {
     const tenantId = this.tenantId();
     const result = await this.repo.withTx(async (tx) => {
+      // Canonical write-spine lock order — employee → type → request
+      // (createRequest takes the same sequence: assertFileable's
+      // employee lock before the type lock before the insert). The
+      // peek reads the immutable refs unlocked; the re-locked row is
+      // the one every gate and write sees.
+      const peek = await this.repo.findLeaveRequestById(tx, id);
+      if (peek === undefined) throw leaveRequestNotFound();
+      await this.employees.findEmployeeByIdForNoKeyUpdate(tx, peek.employeeId);
+      const type = await this.assertLiveTypeForLedger(tx, peek.leaveTypeId);
       const request = await this.repo.findLeaveRequestById(tx, id, true);
       if (request === undefined) throw leaveRequestNotFound();
       await this.assertRequestOwned(tx, actor, request);
       if (request.status !== "draft") {
         throw leaveRequestStateInvalid("submit", request.status);
       }
-      const type = await this.assertLiveTypeForLedger(tx, request.leaveTypeId);
       const reason = request.reason;
       if (reason === null || reason.trim() === "") {
         throw validationFailed([
@@ -2749,6 +2777,13 @@ export class LeaveService implements OnModuleInit {
   ): Promise<LeaveResult<LeaveRequestDto>> {
     const tenantId = this.tenantId();
     const result = await this.repo.withTx(async (tx) => {
+      // Same canonical order — employee before request: cancelLeg's
+      // onLeave re-eval WRITES the employee row after the balance
+      // lock, so the row must already be held (decide + submit take
+      // it ahead of the balance too).
+      const peek = await this.repo.findLeaveRequestById(tx, id);
+      if (peek === undefined) throw leaveRequestNotFound();
+      await this.employees.findEmployeeByIdForNoKeyUpdate(tx, peek.employeeId);
       const request = await this.repo.findLeaveRequestById(tx, id, true);
       if (request === undefined) throw leaveRequestNotFound();
       const { self } = await this.assertRequestOwned(tx, actor, request);
@@ -2805,14 +2840,24 @@ export class LeaveService implements OnModuleInit {
   ): Promise<LeaveResult<LeaveRequestDto>> {
     const tenantId = this.tenantId();
     const result = await this.repo.withTx(async (tx) => {
+      // Canonical write-spine lock order — employee → request →
+      // balance → workflow → audit. The approve leg WRITES the
+      // employee row (§8.4's onLeave edge) AFTER the balance lock, so
+      // the row is taken up front like the submit/cancel legs — an
+      // employee-first submit meeting a balance-first decide deadlocks.
+      const peek = await this.repo.findLeaveRequestById(tx, id);
+      if (peek === undefined) throw leaveRequestNotFound();
+      await this.employees.findEmployeeByIdForNoKeyUpdate(tx, peek.employeeId);
       const request = await this.repo.findLeaveRequestById(tx, id, true);
       if (request === undefined) throw leaveRequestNotFound();
-      // A keyed retry on an already-decided request: the decision key
-      // IS the replay credential (the T4 posture — the retrying actor
-      // minted it with the first call). Route it to the bound task's
-      // replay BEFORE the state gate — a decided request carries no
-      // pending task, so the gate would 409 a legitimate replay. A
-      // key bound to ANOTHER request's task stays a foreign reuse.
+      // A keyed retry on an already-decided request: route it to the
+      // bound task's replay BEFORE the state gate — a decided request
+      // carries no pending task, so the gate would 409 a legitimate
+      // replay. A key bound to ANOTHER request's task stays a foreign
+      // reuse. The key alone is NOT the credential though — a client-
+      // chosen value is guessable, so the replay answers only to the
+      // ORIGINAL decider (task.decidedBy) or a §9.2-authorized reader;
+      // anyone else gets the same 404 an absent row returns.
       if (request.status !== "submitted" && opts.idempotencyKey !== undefined) {
         const keyed = await this.workflowRepo.findWorkflowTaskByDecisionKey(
           tx,
@@ -2822,6 +2867,13 @@ export class LeaveService implements OnModuleInit {
           keyed !== undefined &&
           keyed.workflowInstanceId === request.workflowInstanceId
         ) {
+          const scope = await this.scope.resolve(tx, actor);
+          if (
+            keyed.decidedBy !== actor.userId &&
+            !(await this.requestReadable(tx, scope, request.employeeId))
+          ) {
+            throw leaveRequestNotFound();
+          }
           const replayed = await this.core.decide(tx, keyed.id, {
             decision: input.decision,
             comment: input.comment ?? null,
