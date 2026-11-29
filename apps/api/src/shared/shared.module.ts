@@ -18,6 +18,7 @@ import { CanonExceptionFilter } from "./errors/canon-exception.filter.js";
 import { HealthController } from "./health.controller.js";
 import { avScannerBinding } from "./documents/av-scanner.js";
 import { DocumentRepository } from "./documents/document.repository.js";
+import { ConsistencyRepository } from "./consistency/consistency.repository.js";
 import { storageProviderBinding } from "./documents/storage-provider.js";
 import { ScopeGroupRepository } from "./access/scope-group.repository.js";
 import { CatalogRepository } from "./catalog/catalog.repository.js";
@@ -103,6 +104,7 @@ import { WorkflowRepository } from "./workflows/workflow.repository.js";
     LeaveRepository,
     WorkflowRepository,
     WorkflowCoreService,
+    ConsistencyRepository,
   ],
   // TenantResolver is deliberately NOT provided/exported here: its
   // TENANT_DIRECTORY dependency is catalog/-provided, so CatalogModule
@@ -134,6 +136,7 @@ import { WorkflowRepository } from "./workflows/workflow.repository.js";
     LeaveRepository,
     WorkflowRepository,
     WorkflowCoreService,
+    ConsistencyRepository,
   ],
 })
 export class SharedModule {}

@@ -410,6 +410,11 @@ export const ERASURE_MANIFEST = {
     },
     { table: "tenant_settings", tenant: "delete" },
     { table: "password_policies", tenant: "delete" },
+    {
+      table: "consistency_findings",
+      tenant: "delete",
+      note: "P3-T6's checker journal (leave.md §6.4/§11) — tenant-scoped operational data; subject ids live inside detail jsonb as value refs, never FKs, so no subject-scope rule (a finding outlives its subject by design — the journal isn't personal data, it's the tenant's drift record)",
+    },
     // ── Org tail — RESTRICT chains after the people set (`03` §4) ───
     { table: "positions", tenant: "delete" },
     {

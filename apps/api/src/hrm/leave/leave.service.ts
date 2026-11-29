@@ -39,6 +39,7 @@ import {
   computeChargeableDays,
   dayEquivalentAt,
   expiryUnpostedQuanta,
+  isLeaveEligibleAt,
   isLeavePeriodStart,
   isUniqueViolation,
   LEAVE_REQUEST_CLAIMING_STATUSES,
@@ -1159,11 +1160,10 @@ export class LeaveService implements OnModuleInit {
    *  recorded fallback chain). The expiryUnposted boundary and the
    *  live-policy window evaluate in the zone the employee works —
    *  UTC-only evaluation under-counts expired carry for up to a day
-   *  around the boundary. */
-  private async businessTodayFor(
-    tx: BusinessTx,
-    employeeId: string,
-  ): Promise<string> {
+   *  around the boundary. Public since P3-T6 — the presence/accrual/
+   *  carryover sweeps evaluate "today" per employee through the same
+   *  chain (a UTC-only sweep would drift against the §8.4 edge). */
+  async businessTodayFor(tx: BusinessTx, employeeId: string): Promise<string> {
     const zones = await this.employees.findEmployeeTimezone(tx, employeeId);
     return todayIn(
       resolveBusinessZone(zones?.workSchedule, zones?.legalEntity),
@@ -1172,8 +1172,10 @@ export class LeaveService implements OnModuleInit {
   }
 
   /** §4.1's `leave.yearStart` TenantSetting (`MM-DD`) — the canon
-   *  `'01-01'` default on absent/malformed values. */
-  private async leaveYearStart(tx: BusinessTx): Promise<string> {
+   *  `'01-01'` default on absent/malformed values. Public since
+   *  P3-T6 — the sweeps derive periods through the same read (never
+   *  a second source of "which year is this"). */
+  async leaveYearStart(tx: BusinessTx): Promise<string> {
     const row = await this.repo.getTenantSetting(tx, SEED_LEAVE_YEAR_START_KEY);
     return parseLeaveYearStart(row?.value);
   }
@@ -2011,9 +2013,11 @@ export class LeaveService implements OnModuleInit {
   }
 
   /** §3.3's grammar against the policy LIVE AT THE EVALUATION
-   *  (`findLeavePolicyLiveAt`). §3.1 rules the empty case: NO live
-   *  policy ⇒ no eligibility criteria — eligible, gated only by
-   *  balance (the recorded ruling). Empty grammar = eligible too. */
+   *  (`findLeavePolicyLiveAt`). The predicate itself lives in
+   *  `isLeaveEligibleAt` (P3-T6 — ONE evaluator the submit gate and
+   *  the accrual sweep's `eligibilityAt(p)` share); this is only its
+   *  throwing façade. §3.1 rules the empty case: NO live policy ⇒ no
+   *  eligibility criteria — eligible, gated only by balance. */
   private assertEligible(
     policy: LeavePolicyRow | undefined,
     employment: {
@@ -2023,40 +2027,8 @@ export class LeaveService implements OnModuleInit {
     },
     today: string,
   ): void {
-    if (policy === undefined) return;
-    const grammar = (policy.eligibility ?? null) as {
-      legalEntityIds?: string[];
-      minTenureDays?: number;
-      employmentTypes?: string[];
-    } | null;
-    if (grammar === null) return;
-    if (
-      grammar.legalEntityIds !== undefined &&
-      grammar.legalEntityIds.length > 0 &&
-      !grammar.legalEntityIds.includes(employment.legalEntityId)
-    ) {
+    if (!isLeaveEligibleAt(policy, employment, today)) {
       throw leaveNotEligible();
-    }
-    if (grammar.minTenureDays !== undefined && grammar.minTenureDays > 0) {
-      const start = Date.parse(`${employment.startDate}T00:00:00Z`);
-      const at = Date.parse(`${today}T00:00:00Z`);
-      const days = Math.floor((at - start) / 86_400_000);
-      if (days < grammar.minTenureDays) throw leaveNotEligible();
-    }
-    if (
-      grammar.employmentTypes !== undefined &&
-      grammar.employmentTypes.length > 0
-    ) {
-      const held =
-        employment.employmentType === null
-          ? null
-          : employment.employmentType.trim().toLowerCase();
-      const allowed = grammar.employmentTypes.map((t) =>
-        t.trim().toLowerCase(),
-      );
-      if (held === null || !allowed.includes(held)) {
-        throw leaveNotEligible();
-      }
     }
   }
 
@@ -2541,6 +2513,56 @@ export class LeaveService implements OnModuleInit {
         system: true,
       });
     }
+  }
+
+  /**
+   * P3-T6 / §4.4's stale-pending rule — the carryover sweep's seam:
+   * every still-`submitted` request on the pair whose derived period
+   * precedes `beforePeriod` takes the §8.1 cancel spine
+   * (`reason 'period-rollover'`, `actorType 'system'` audit,
+   * `leave.cancelled` outbox) inside the caller's per-(employee,type)
+   * tx. Each row locks FOR UPDATE and re-checks `submitted` — a
+   * concurrent decide/cancel that landed between the sweep's
+   * enumeration and the item tx skips, never unwinds. Drafts are NOT
+   * stale (§4.4 names `submitted` only — a draft holds no claim).
+   * Returns the cancelled request ids.
+   */
+  async cancelStaleSubmittedRequests(
+    tx: BusinessTx,
+    args: {
+      employeeId: string;
+      leaveTypeId: string;
+      beforePeriod: string;
+    },
+  ): Promise<string[]> {
+    const stale = await this.repo.listSubmittedLeaveRequestsBefore(
+      tx,
+      args.employeeId,
+      args.leaveTypeId,
+      args.beforePeriod,
+    );
+    if (stale.length === 0) return [];
+    // Same system principal as the §8.3 consumer — `system: true`
+    // makes the workflow-side audit actorType 'system' and reads no
+    // `.userId` (vestigial for the call shape).
+    const actor = {
+      userId: "00000000-0000-0000-0000-000000000000",
+    } as AuthPrincipal;
+    const cancelled: string[] = [];
+    for (const row of stale) {
+      const locked = await this.repo.findLeaveRequestById(tx, row.id, true);
+      if (locked === undefined || locked.status !== "submitted") continue;
+      await this.cancelLeg(tx, {
+        request: locked,
+        actor,
+        meta: undefined,
+        reason: "period-rollover",
+        cancelledBy: null,
+        system: true,
+      });
+      cancelled.push(locked.id);
+    }
+    return cancelled;
   }
 
   // ── POST /leave/requests (§8.1 create; draft OR direct submit) ──

@@ -167,6 +167,14 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "leave:restore",
   "leave:purge",
   "leave:hard-delete",
+  // P3-T6 — the consistency-findings read surface (leave.md §6.4 +
+  // employee-core §11's S3 item): findings are admin-visible by
+  // requirement, and their own key (not `leave:read`) because the
+  // surface isn't leave-scoped — §11's employee assertions land here
+  // too. Read-only by design — the checker's journal has no write
+  // path (resolution is derived, never an operator verb). Existing
+  // tenants converge via `seed refresh`.
+  "consistency:read",
 ];
 
 /**

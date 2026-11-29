@@ -249,6 +249,60 @@ export async function listApprovedDayRequestsCovering(
     .orderBy(asc(leaveRequests.id));
 }
 
+/** §4.4's stale-pending set — a pair's still-`submitted` requests whose
+ *  `startDate` precedes `beforePeriod` (§5.4 derives the request's
+ *  period from `startDate`, so `period < currentPeriod` ⇔
+ *  `startDate < currentPeriod`). The rollover sweep cancels these
+ *  `reason 'period-rollover'` inside its per-(employee,type) tx. */
+export async function listSubmittedLeaveRequestsBefore(
+  tx: BusinessTx,
+  employeeId: string,
+  leaveTypeId: string,
+  beforePeriod: string,
+): Promise<LeaveRequestRow[]> {
+  return tx
+    .select()
+    .from(leaveRequests)
+    .where(
+      and(
+        eq(leaveRequests.employeeId, employeeId),
+        eq(leaveRequests.leaveTypeId, leaveTypeId),
+        isNull(leaveRequests.deletedAt),
+        isNull(leaveRequests.purgedAt),
+        eq(leaveRequests.status, "submitted"),
+        lt(leaveRequests.startDate, beforePeriod),
+      ),
+    )
+    .orderBy(asc(leaveRequests.startDate), asc(leaveRequests.id));
+}
+
+/** §4.4 — the rollover sweep's enumeration leg: distinct
+ *  `(employee_id, leave_type_id)` pairs holding a submitted request
+ *  with `startDate < beforeDate` — a conservative superset (UTC date,
+ *  not the employee's business date; the item tx re-evaluates under
+ *  the employee's own period). Pairs whose only staleness is a
+ *  closing BALANCE come through `listLeaveBalancesSweep` instead. */
+export async function listStaleRequestPairs(
+  tx: BusinessTx,
+  beforeDate: string,
+): Promise<{ employeeId: string; leaveTypeId: string }[]> {
+  return tx
+    .selectDistinct({
+      employeeId: leaveRequests.employeeId,
+      leaveTypeId: leaveRequests.leaveTypeId,
+    })
+    .from(leaveRequests)
+    .where(
+      and(
+        isNull(leaveRequests.deletedAt),
+        isNull(leaveRequests.purgedAt),
+        eq(leaveRequests.status, "submitted"),
+        lt(leaveRequests.startDate, beforeDate),
+      ),
+    )
+    .orderBy(asc(leaveRequests.employeeId), asc(leaveRequests.leaveTypeId));
+}
+
 // ── The holiday read (§5.2's subtraction source) ──────────────────
 
 /** Active holiday DATEs on the calendar inside `[from, to]` —

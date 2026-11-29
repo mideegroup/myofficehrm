@@ -8,6 +8,52 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P3-T6 — Leave sweeps + `consistency.check` assertions**
+  (2026-11-29, prepared on `feature/p3-leave-sweeps` — uncommitted
+  pending owner review; merge SHA fills at merge) — the four `leave.*`
+  daily consumers ride the P2-T9 `{type → handler}` contract verbatim
+  (SWEEP_DEFS rows, per-item tx granularity, `actorType 'system'` +
+  NULL `actorId` audit posture): **`leave.accrual`** (§4.2
+  delta-posting — policy-live-at-point × eligibility-at-point ×
+  proration as exact rational quanta, ONE round half-up at posting,
+  `sourcePolicyId` = the last point's window — mid-year succession
+  never recomputes posted points), **`leave.carryover`** (§4.4 —
+  settles every stored period `<` today's current lazily: `min(
+  availableAtClose, carryoverCap)` posted `carriedOver`-marked with
+  pending EXCLUDED, `carryoverCap NULL ⇒ 0`, stale `submitted`
+  requests auto-cancel `reason 'period-rollover'` inside the
+  per-pair tx), **`leave.carryover-expiry`** (§4.5 — FIFO residue
+  `ΣcarriedOver − min(taken, ΣcarriedOver)` posts `LeaveAdjustment
+  {−expired, 'carryover-expiry'}`; re-runs converge on the
+  posted-marker magnitude — the spec caught and fixed a signed-Σ
+  bug here), **`leave.presence`** (§8.4 — per-employee-tz coverage
+  converge `active ↔ onLeave` exclusively through
+  `updateEmployeeOnLeaveEdge`; `suspended`/`separated`/hour-unit
+  untouched). **`consistency.check`** gains the domain lane beside
+  the posture audit — leave.md §6.4's seven classes (materialization
+  drift per column, overdraw, dangling refs, §8.4 mirror both
+  directions, non-terminal request defects, §5.3 per-date cap,
+  approval-binding drift) + employee-core §11's S3 set (mirror
+  drift, dangling org refs, primary-flag violations, `hoursPerWeek
+  ≈ ΣweeklyPattern` as WARNING-grade). **The S3 findings surface:**
+  `business.consistency_findings` (migration 0073 — tenant-scoped,
+  RLS + FORCE, erasure manifest + grant-coverage registered,
+  `consistency:read` seeded permission) journaled by
+  fingerprint-upsert + resolve-by-absence inside the scan's ONE tx,
+  read via `GET /consistency/findings` (`ConsistencyService` +
+  `ConsistencyRepository` + `hrm/consistency/`); findings land AND
+  the digest still throws → `last_error`. **Boolean eligibility**
+  — `isLeaveEligibleAt` extracted to `leave-queries.ts` (§3.3
+  grammar normalized `lower(trim)`; `employment === undefined ⇒
+  false`; absent grammar ⇒ eligible) — `assertEligible` now
+  delegates, never forked. Spec
+  `leave-sweeps.integration.spec.ts` 6/6 — real-runner
+  `tickTenant` drives seeded accrual (monthly elapsed-points,
+  perPeriod daily-proration, employmentType gate), carryover
+  (cap binds + pending excluded + stale cancel + NULL cap),
+  expiry FIFO, presence three-state, consistency drift→finding→
+  `last_error`→resolve; every sweep double-run proven empty.
+
 - **P3-T5 — LeaveRequest write paths + the §8.3 separation consumer**
   (2026-11-29, prepared on `feature/p3-leave-requests` — uncommitted
   pending owner review; merge SHA fills at merge) — the composition

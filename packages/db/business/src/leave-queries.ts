@@ -4,8 +4,10 @@ import {
   count,
   eq,
   gt,
+  inArray,
   isNotNull,
   isNull,
+  ne,
   or,
   sql,
   type Column,
@@ -61,6 +63,38 @@ export function normalizeLeaveTypeCode(code: string): string {
  *  the only partition, never namespace). */
 export async function listLeaveTypes(tx: BusinessTx): Promise<LeaveTypeRow[]> {
   return tx.select().from(leaveTypes).orderBy(asc(leaveTypes.codeNormalized));
+}
+
+/** P3-T6 — the accrual sweep's type work set: LIVE types (`active AND
+ *  deletedAt IS NULL`, §2.1's new-reference posture) owning ≥1 live
+ *  accruing policy window (`accrualFrequency <> 'none'` — the
+ *  biconditional CHECK guarantees the rate exists). Which windows
+ *  actually contribute is the per-point question the sweep answers. */
+export async function listAccruingLeaveTypes(
+  tx: BusinessTx,
+): Promise<LeaveTypeRow[]> {
+  const accruing = tx
+    .select({ leaveTypeId: leavePolicies.leaveTypeId })
+    .from(leavePolicies)
+    .where(
+      and(
+        ne(leavePolicies.accrualFrequency, "none"),
+        isNull(leavePolicies.deletedAt),
+        isNull(leavePolicies.purgedAt),
+      ),
+    );
+  return tx
+    .select()
+    .from(leaveTypes)
+    .where(
+      and(
+        eq(leaveTypes.active, true),
+        isNull(leaveTypes.deletedAt),
+        isNull(leaveTypes.purgedAt),
+        inArray(leaveTypes.id, accruing),
+      ),
+    )
+    .orderBy(asc(leaveTypes.codeNormalized));
 }
 
 export async function findLeaveTypeById(
@@ -212,6 +246,82 @@ function where(...clauses: (SQL | undefined)[]): SQL | undefined {
   const present = clauses.filter((c): c is SQL => c !== undefined);
   if (present.length === 0) return undefined;
   return and(...present);
+}
+
+// ── §3.3 eligibility — ONE boolean evaluator for the grammar ─────────
+
+/** The §3.3 grammar shape — all three keys optional; absent/empty
+ *  object = no criteria = everyone eligible. */
+export interface LeaveEligibilityGrammar {
+  legalEntityIds?: string[] | undefined;
+  minTenureDays?: number | undefined;
+  employmentTypes?: string[] | undefined;
+}
+
+/**
+ * §3.3's boolean evaluator — the ONE home for the grammar so the
+ * submit gate (`assertEligible` → `LEAVE_NOT_ELIGIBLE`) and the
+ * accrual sweep's `eligibilityAt(p)` factor can't fork the rules:
+ *
+ *  - `policy` undefined → `true` (P3-T5's recorded ruling — no live
+ *    policy window ⇒ no grammar to fail; eligible by posture);
+ *  - `employment` undefined → `false` (P3-T6's ruling — the grammar
+ *    qualifies EMPLOYMENTS; with no employment live at the date there
+ *    is no subject the criteria could pass, so even an empty grammar
+ *    yields ineligible. This is what keeps pre-hire and
+ *    post-separation days from accruing under open policies);
+ *  - absent/empty grammar + an employment → `true`;
+ *  - each PRESENT criterion evaluates against the employment live at
+ *    the evaluation date.
+ *
+ * `employmentTypes` compares normalized `lower(trim)` (§3.3 — the
+ * column is free text).
+ */
+export function isLeaveEligibleAt(
+  policy: Pick<LeavePolicyRow, "eligibility"> | undefined,
+  employment:
+    | {
+        legalEntityId: string;
+        startDate: string;
+        employmentType: string | null;
+      }
+    | undefined,
+  date: string,
+): boolean {
+  if (policy === undefined) return true;
+  if (employment === undefined) return false;
+  const grammar = (policy.eligibility ??
+    null) as LeaveEligibilityGrammar | null;
+  if (grammar === null) return true;
+  const entityGate =
+    grammar.legalEntityIds !== undefined && grammar.legalEntityIds.length > 0;
+  const tenureGate =
+    grammar.minTenureDays !== undefined && grammar.minTenureDays > 0;
+  const typeGate =
+    grammar.employmentTypes !== undefined && grammar.employmentTypes.length > 0;
+  if (!entityGate && !tenureGate && !typeGate) return true;
+  if (
+    entityGate &&
+    !grammar.legalEntityIds!.includes(employment.legalEntityId)
+  ) {
+    return false;
+  }
+  if (tenureGate) {
+    const start = Date.parse(`${employment.startDate}T00:00:00Z`);
+    const at = Date.parse(`${date}T00:00:00Z`);
+    if (Math.floor((at - start) / 86_400_000) < grammar.minTenureDays!) {
+      return false;
+    }
+  }
+  if (typeGate) {
+    const held =
+      employment.employmentType === null
+        ? null
+        : employment.employmentType.trim().toLowerCase();
+    const allowed = grammar.employmentTypes!.map((t) => t.trim().toLowerCase());
+    if (held === null || !allowed.includes(held)) return false;
+  }
+  return true;
 }
 
 // ── LeaveType — admin CRUD + lifecycle writes ────────────────────────

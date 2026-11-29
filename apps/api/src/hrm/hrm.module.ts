@@ -4,6 +4,8 @@ import { documentUploadModule } from "../shared/documents/upload-module.js";
 import { SharedModule } from "../shared/shared.module.js";
 import { CatalogController } from "./catalog/catalog.controller.js";
 import { CatalogService } from "./catalog/catalog.service.js";
+import { ConsistencyController } from "./consistency/consistency.controller.js";
+import { ConsistencyService } from "./consistency/consistency.service.js";
 import { DocumentController } from "./documents/document.controller.js";
 import { DocumentService } from "./documents/document.service.js";
 import { EmployeeController } from "./employee/employee.controller.js";
@@ -61,6 +63,7 @@ import { OrgService } from "./org/org.service.js";
     CatalogController,
     ImportController,
     LeaveController,
+    ConsistencyController,
   ],
   providers: [
     OrgService,
@@ -71,6 +74,7 @@ import { OrgService } from "./org/org.service.js";
     CatalogService,
     ImportService,
     LeaveService,
+    ConsistencyService,
   ],
   // The composition root (`jobs.module.ts`) instantiates
   // `JobConsumersService` — the element matrix bars `hrm → api`, so the
@@ -84,6 +88,14 @@ import { OrgService } from "./org/org.service.js";
     DocumentService,
     RowsetService,
     SensitiveService,
+    // P3-T6 — LeaveSweepsService (the leave.* job consumers) is a
+    // JobsModule provider — it injects the runner, which the element
+    // matrix keeps out of this bucket — so its LeaveService dependency
+    // crosses the module boundary here instead.
+    LeaveService,
+    // Same seam for `JobConsumersService.consistencyCheck` — the
+    // domain-assertion half of the P2-T9 consumer.
+    ConsistencyService,
   ],
 })
 export class HrmModule {}

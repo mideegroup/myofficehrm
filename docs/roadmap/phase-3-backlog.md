@@ -941,7 +941,28 @@ primary-flag violations — the job currently runs only the schema-
 posture half; findings need a surface beyond `scheduled_jobs.
 last_error` (recorded minimum: a queryable/admin-visible signal).
 
-**Evidence (on completion):** commit pointer + spec coverage.
+**Evidence (2026-11-29, `feature/p3-leave-sweeps` @ development
+`e3d73b4` — uncommitted pending owner review):** four `leave.*`
+SWEEP_DEFS rows + `LeaveSweepsService` handlers (JobsModule-provided
+— `hrm → api` barred); §4.2/§4.4/§4.5 math verbatim in rational
+quanta (one round half-up at posting); `isLeaveEligibleAt` extracted
+to `leave-queries.ts` — `assertEligible` delegates (the boolean
+extraction's recorded home). **Findings surface recorded:** NEW
+`business.consistency_findings` (migration `0073`, tenant-scoped
+RLS+FORCE, erasure manifest + `policy-coverage.json` + seeded
+`consistency:read`); `hrm/consistency/` service + controller serve
+`GET /consistency/findings`; the scan journals fingerprint-upsert +
+resolve-by-absence in ONE tx, then the digest throws → `last_error`
+unchanged. §11 mirror set = the 6 shared columns + status
+(`workScheduleId`/`holidayCalendarId` are employee-only columns —
+spec list predates them). Spec `leave-sweeps.integration.spec.ts`
+6/6 on a fresh scratch DB (self-providing KEK, `specTenantDirectory`
+stub): accrual monthly-points + perPeriod daily-proration +
+employmentType gate, carryover cap-bind/pending-excluded/stale-
+cancel/NULL-cap, expiry FIFO, presence three-state, consistency
+drift→finding→`last_error`→resolve-on-repair; every consumer
+double-run posts NOTHING (the expiry re-run caught a signed-Σ
+`alreadyAdjusted` defect — fixed same change).
 
 **Non-goals:** the request write paths they post beside (T5);
 scheduler/delivery work (notifications are outbox-derived, T8).

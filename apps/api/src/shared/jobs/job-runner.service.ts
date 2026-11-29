@@ -96,6 +96,13 @@ export const SWEEP_DEFS: readonly { type: string; intervalSeconds: number }[] =
     { type: "file.quarantine-purge", intervalSeconds: 86_400 },
     // §11 — the drift/posture audit as a scheduled consumer.
     { type: "consistency.check", intervalSeconds: 86_400 },
+    // leave.md §13 — the four daily leave sweeps (P3-T6): §4.2
+    // delta-posting, §4.4 rollover, §4.5 expiry residue, §8.4 presence
+    // convergence — all daily cadence, per-item tx granularity.
+    { type: "leave.accrual", intervalSeconds: 86_400 },
+    { type: "leave.carryover", intervalSeconds: 86_400 },
+    { type: "leave.carryover-expiry", intervalSeconds: 86_400 },
+    { type: "leave.presence", intervalSeconds: 86_400 },
     // The crash-recovery net the task names: rows committed between
     // commit-time drain and a crash ride the periodic catch-up.
     { type: "outbox.drain", intervalSeconds: 60 },

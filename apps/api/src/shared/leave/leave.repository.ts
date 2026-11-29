@@ -31,11 +31,16 @@ import {
   insertLeavePolicy,
   insertLeaveRequest,
   insertLeaveType,
+  isLeaveEligibleAt,
   leaveLedgerKeyId,
+  listAccruingLeaveTypes,
   listApprovedDayRequestsCovering,
   listHolidayDatesInRange,
   listLeaveAdjustmentsPage,
+  listLeaveBalancesForPair,
   listLeaveBalancesPage,
+  listLeaveBalancesSweep,
+  listLeaveBalancesWithCarry,
   listLeaveEntitlementsPage,
   listLeavePoliciesByType,
   listLeavePoliciesLiveAt,
@@ -46,10 +51,13 @@ import {
   listLeaveTypesByIds,
   listLeaveTypesPage,
   listOpenLeaveRequests,
+  listStaleRequestPairs,
+  listSubmittedLeaveRequestsBefore,
   normalizeLeaveTypeCode,
   recomputeLeaveBalance,
   sumCarryoverExpiryAdjustments,
   sumCarryoverExpiryByPeriods,
+  sumLeaveAccruedEntitlements,
   sumLeaveCarriedOver,
   sumLeaveCarriedOverByPeriods,
   updateLeavePolicyEffectiveTo,
@@ -68,6 +76,8 @@ import {
   type LeaveBalanceKey,
   type LeaveBalanceListOptions,
   type LeaveBalanceRow,
+  type LeaveBalanceWithCarryRow,
+  type LeaveEligibilityGrammar,
   type LeaveEntitlementListOptions,
   type LeaveEntitlementPageRow,
   type LeaveEntitlementRow,
@@ -421,6 +431,82 @@ export class LeaveRepository {
     return leaveLedgerKeyId(k);
   }
 
+  // ── P3-T6 — the sweep reads (leave.md §4.2/§4.4/§4.5/§13) ─────────
+
+  /** Live, active types owning ≥1 live accruing policy window — the
+   *  accrual sweep's type work set. */
+  listAccruingLeaveTypes(tx: BusinessTx) {
+    return listAccruingLeaveTypes(tx);
+  }
+
+  /** §4.2's `Σ posted` — the non-carry entitlement Σ the accrual
+   *  delta posts against. */
+  sumLeaveAccruedEntitlements(tx: BusinessTx, key: LeaveBalanceKey) {
+    return sumLeaveAccruedEntitlements(tx, key);
+  }
+
+  /** §4.4 — the pair's full balance chain, period-ascending. */
+  listLeaveBalancesForPair(
+    tx: BusinessTx,
+    employeeId: string,
+    leaveTypeId: string,
+  ) {
+    return listLeaveBalancesForPair(tx, employeeId, leaveTypeId);
+  }
+
+  /** §4.4 — the rollover enumeration: all live balances tenant-wide. */
+  listLeaveBalancesSweep(tx: BusinessTx) {
+    return listLeaveBalancesSweep(tx);
+  }
+
+  /** §4.5 — live balances holding carry-in residue (the expiry work
+   *  set; the Σ rides the row). */
+  listLeaveBalancesWithCarry(
+    tx: BusinessTx,
+  ): Promise<LeaveBalanceWithCarryRow[]> {
+    return listLeaveBalancesWithCarry(tx);
+  }
+
+  /** §4.4's stale-pending set — still-`submitted` requests whose
+   *  derived period precedes `beforePeriod`. */
+  listSubmittedLeaveRequestsBefore(
+    tx: BusinessTx,
+    employeeId: string,
+    leaveTypeId: string,
+    beforePeriod: string,
+  ) {
+    return listSubmittedLeaveRequestsBefore(
+      tx,
+      employeeId,
+      leaveTypeId,
+      beforePeriod,
+    );
+  }
+
+  /** §4.4's enumeration leg — pairs holding a submitted request with
+   *  `startDate < beforeDate` (conservative; the item tx re-derives
+   *  under the employee's own business date). */
+  listStaleRequestPairs(tx: BusinessTx, beforeDate: string) {
+    return listStaleRequestPairs(tx, beforeDate);
+  }
+
+  /** §3.3's boolean eligibility evaluator — the ONE grammar home the
+   *  submit gate (`assertEligible`) and the accrual sweep's per-point
+   *  `eligibilityAt(p)` share. */
+  isLeaveEligibleAt(
+    policy: Pick<LeavePolicyRow, "eligibility"> | undefined,
+    employment:
+      | {
+          legalEntityId: string;
+          startDate: string;
+          employmentType: string | null;
+        }
+      | undefined,
+    date: string,
+  ) {
+    return isLeaveEligibleAt(policy, employment, date);
+  }
+
   // ── Fixture seam (specs only — never wired to a route) ────────────
 
   /** Hard-deletes the tenant's leave types — DB-spec teardown only
@@ -449,6 +535,7 @@ export {
   computeChargeableDays,
   dayEquivalentAt,
   expiryUnpostedQuanta,
+  isLeaveEligibleAt,
   isLeavePeriodStart,
   isUniqueViolation,
   LEAVE_ADJUSTMENT_REASON_CARRYOVER_EXPIRY,
@@ -481,6 +568,8 @@ export type {
   LeaveBalanceKey,
   LeaveBalanceListOptions,
   LeaveBalanceRow,
+  LeaveBalanceWithCarryRow,
+  LeaveEligibilityGrammar,
   LeaveEntitlementListOptions,
   LeaveEntitlementPageRow,
   LeaveEntitlementRow,
