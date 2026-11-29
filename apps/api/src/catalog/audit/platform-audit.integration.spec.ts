@@ -35,10 +35,11 @@ import { PlatformAuditWriter } from "./platform-audit-writer.js";
  * DB-gated like the provisioning suite: needs BUSINESS_DATABASE_URL +
  * CATALOG_DATABASE_URL (CI `integration` provides both). Rows persist
  * past teardown BY DESIGN — the append-only posture means spec rows
- * remain valid chain members (fictional data only). The tamper test
- * LAST in this file permanently poisons the shared global chain — a
- * rerun against the same database needs a fresh schema (the dedicated
- * CI DB is rebuilt per run).
+ * remain valid chain members (fictional data only). The destructive
+ * tamper case never commits: it poisons the chain inside one
+ * transaction, verifies exactly that uncommitted row-set, then rolls
+ * back, so the suite is rerun-idempotent on the SAME database while
+ * the production chain stays genuinely global.
  */
 const DB =
   !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
@@ -198,33 +199,47 @@ describe("platform audit chain (P1-T7)", () => {
       const before = await platformAudit.verify();
       expect(before.ok).toBe(true);
       // Lock + head + insert in ONE tx — the writer's own discipline, so
-      // the forged row lands at a deterministic chain position.
-      const forged = await platform.transaction(async (tx) => {
-        await acquirePlatformAuditLock(tx);
-        const head = await selectPlatformAuditHead(tx);
-        return insertPlatformAuditLog(tx, {
-          id: randomUUID(),
-          seq: (head?.seq ?? 0) + 1,
-          actorId: null,
-          actorType: "system",
-          action: "spec.forged",
-          entityType: null,
-          entityId: null,
-          timestamp: new Date(),
-          changedFields: null,
-          previousValues: null,
-          newValues: { forged: true },
-          requestId: null,
-          ip: null,
-          userAgent: null,
-          prevHash: head?.hash ?? null,
-          hash: "f".repeat(64),
-        });
-      });
-      const result = await platformAudit.verify();
-      expect(result.ok).toBe(false);
-      expect(result.divergence?.reason).toMatch(/hash/);
-      expect(result.divergence?.id).toBe(forged.id);
+      // the forged row lands at a deterministic chain position. The tx
+      // then rolls back deliberately: tamper evidence is proven against
+      // the same uncommitted row-set the production verifier would read,
+      // without leaving the append-only shared chain poisoned for the
+      // next run. A thrown assertion is NOT the sentinel and still fails
+      // the test; only the sentinel means the expected rollback happened.
+      const rollback = new Error("platform-audit-spec-rollback");
+      let forgedId: string | undefined;
+      await expect(
+        platform.transaction(async (tx) => {
+          await acquirePlatformAuditLock(tx);
+          const head = await selectPlatformAuditHead(tx);
+          const forged = await insertPlatformAuditLog(tx, {
+            id: randomUUID(),
+            seq: (head?.seq ?? 0) + 1,
+            actorId: null,
+            actorType: "system",
+            action: "spec.forged",
+            entityType: null,
+            entityId: null,
+            timestamp: new Date(),
+            changedFields: null,
+            previousValues: null,
+            newValues: { forged: true },
+            requestId: null,
+            ip: null,
+            userAgent: null,
+            prevHash: head?.hash ?? null,
+            hash: "f".repeat(64),
+          });
+          forgedId = forged.id;
+          const result = await platformAudit.verify(tx);
+          expect(result.ok).toBe(false);
+          expect(result.divergence?.reason).toMatch(/hash/);
+          expect(result.divergence?.id).toBe(forged.id);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+      expect(forgedId).toEqual(expect.any(String));
+      const after = await platformAudit.verify();
+      expect(after.ok).toBe(true);
     },
     TEST_TIMEOUT,
   );

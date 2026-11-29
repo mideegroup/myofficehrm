@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.9
+version: 0.9.1
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             D14, D18, §9 change control), 01 (§4 V1 scope), 02 (§2
@@ -24,7 +24,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             import, §8 permission model, §10 ESS subset),
             roadmap/development-roadmap (§2 approval-core split, §3
             authoring rule), adr/0007 (conds 6–8, 11–12)
-last-updated: 2026-11-29
+last-updated: 2026-11-30
 -->
 
 Phase-3 build spec per `09` §5. Entity shapes live in `03` §6 — they are
@@ -816,8 +816,12 @@ draft → cancelled;  submitted → cancelled;  approved → cancelled
   `409 STATE_INVALID`, never a second ledger or audit write. The key
   alone is NOT the credential — a client-chosen value is guessable,
   so the replay answers only to the ORIGINAL decider
-  (`task.decidedBy`) or a §9.2-authorized reader; anyone else gets
-  the same 404.
+  (`task.decidedBy`) or a §9.2-authorized reader. On the request-bound
+  route anyone else gets the same 404. On the task-bound route the key
+  confers nothing, so an unauthorized keyed replay falls through to the
+  ordinary contract gates; because a replay-hit necessarily means the
+  addressed task is already decided, that denial is
+  `409 APPROVAL_TASK_STATE`.
 
 ### 8.2 Actors summarized
 
@@ -1082,7 +1086,7 @@ leave.requested            {requestId, employeeId, leaveTypeId, period,
                             tenant_id}
 leave.approved             + decidedBy, onLeaveApplied
 leave.rejected             + decidedBy
-leave.cancelled            + cancelledBy, reason
+leave.cancelled            + cancelledBy, reason, system
 leave.adjusted             {adjustmentId, employeeId, leaveTypeId,
                             period, amount, reason, actorId, tenant_id}
 leave.entitlement.posted   {entitlementId, employeeId, leaveTypeId,
@@ -1109,6 +1113,15 @@ rows; approvers can't act on work they can't see). Email/push ride
 `06` §5's `EmailProvider`/`NotificationProvider` seam when they land —
 `channel`/`deliveryStatus` columns already model them; no Phase-3
 email provider (D8 stays open for push; a mailer is a later card).
+
+`leave.cancelled.system` is trusted producer metadata: the leave write
+spine sets it when a system-driven cancellation (for example the §8.3
+separation consumer) rides the cancel path. Clients never supply it —
+the outbox is server-internal, so producer-only population is
+axiomatic rather than a request-validation rule. Consumers MUST treat
+it, alongside `cancelledBy` and `reason`, as the authoritative
+self/admin/system split when deriving recipients or rendering cause;
+a consumer must not infer system-ness by guessing at actor ids.
 
 | Outbox event | Notification rows | Category |
 |---|---|---|

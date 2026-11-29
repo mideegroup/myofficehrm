@@ -1880,6 +1880,40 @@ describe("P3-T7 ESS leave + approvals", () => {
       );
       expect(rejReplay.data.item.id).toBe(rej.data.item.id);
       expect(rejReplay.data.item.status).toBe("rejected");
+
+      // A §9.2-authorized reader may replay the recorded outcome too —
+      // the key is never the credential, but it is a valid retry when
+      // paired with an authorized principal.
+      const readerReplay = await run(tenantA, () =>
+        essLeave.decideApproval(
+          admin,
+          repRow2!.task.id,
+          { decision: "rejected", comment: "busy week" },
+          "key-d1",
+          req(),
+        ),
+      );
+      expect(readerReplay.data.item.id).toBe(rej.data.item.id);
+      expect(readerReplay.data.item.status).toBe("rejected");
+
+      // The negative control: a foreign principal presenting the SAME
+      // valid key + task id must never receive that recorded outcome.
+      // On the task-bound contract the already-decided task answers its
+      // ordinary immutable-state denial verbatim.
+      await expectHttpError(
+        run(tenantA, () =>
+          essLeave.decideApproval(
+            stranger,
+            repRow2!.task.id,
+            { decision: "rejected", comment: "busy week" },
+            "key-d1",
+            req(),
+          ),
+        ),
+        409,
+        WORKFLOW_ERROR_CODES.APPROVAL_TASK_STATE,
+      );
+
       // …and a same-key foreign SHAPE answers the task-state 409, not
       // a second decision.
       await expectHttpError(

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§6 phase
@@ -626,6 +626,84 @@ directory.
 **Non-goals:** importing values for ungrouped-but-non-self fields under
 the import actor's axis (the import actor's `identity:write`-style
 gate generalizes, spec §4.4's composition).
+
+### D-P4-7 — Per-type leave years
+
+**Objective:** decide whether a `LeaveType` may carry a leave-year
+boundary different from the tenant-wide `leave.yearStart`, and if so
+what migration/repartition semantics existing periods require.
+
+**Context:** `leave.md` §4.1 records per-type leave years as a
+recorded deferral and §16 lists them as a Phase-3 non-goal. D-P3-4 is
+deliberately narrower: it owns only the operator-facing semantics of
+changing the tenant-wide `leave.yearStart` mid-flight and explicitly
+excludes per-type leave years. No other Phase-3/Phase-4 card owns the
+product decision.
+
+**Acceptance (when its card lands):** the decision is recorded in
+`00` §6 and `leave.md` is amended either way. If approved, the card
+must define inheritance from the tenant default, the type-level
+configuration shape, how balances/entitlements/requests are assigned
+to type-specific periods, rollover/carryover ordering across types,
+the migration posture for live rows, and the operator audit surface.
+If rejected, the tenant-wide year becomes the recorded product posture
+rather than an accidental implementation fact.
+
+**Non-goals:** weakening D-P3-4's scope; implementation before the
+decision; silent per-type drift in the accrual/carryover sweeps.
+
+### D-P4-8 — `checklists.md` authorship before P4-T11 checklist scope
+
+**Objective:** author the normative `docs/spec/modules/checklists.md`
+as a standalone Phase-4 spec card completed before P4-T11 attempts
+the checklist implementation scope.
+
+**Context:** `docs/spec/modules/README.md` says the spec is authored
+in the Phase-3 tail and gates Phase-4 onboarding/offboarding
+checklists; D-P3-5 repeats the expectation, while P4-T11 correctly
+gates its checklist build on the spec being authored. At the Phase-3
+review the file did not exist and no card owned its authorship. The
+sequencing decision recorded here is: **inside Phase 4, as a
+standalone prerequisite card before P4-T11's checklist scope** — not
+inside P4-T12 (whose non-goals already exclude it) and not implicitly
+inside the build card.
+
+**Acceptance (when its card lands):** `checklists.md` is normative
+with the canon header/depends-on; it defines template-seeded items,
+assignee/due/completion state, lifecycle-event triggers, permission
+and audit posture, notification interactions, erasure/visibility
+shaping, and why checklist items are not approval `WorkflowTask`s
+(`06` §1); `spec/modules/README` flips to authored; P4-T11's gate can
+be evaluated honestly.
+
+**Non-goals:** checklist implementation in the authorship card;
+expense/F&F scope; weakening P4-T12's workflow-reporting mandate.
+
+---
+
+## Phase-3 review deferral sweep (2026-11-30)
+
+One sweep of `leave.md` §16–§17 and the post-review recorded rulings
+produced these dispositions; the deliberately deferred scale,
+live-scheduler, PostgreSQL-14, and seed-drift probes from the Phase-3
+review remain deferred and are not re-litigated here.
+
+| Item | Disposition |
+|------|-------------|
+| Per-type leave years | **Gap closed here** — D-P4-7 owns the product decision. |
+| `checklists.md` authorship | **Gap closed here** — D-P4-8 owns authorship as a standalone prerequisite before P4-T11 checklist scope. |
+| Period-boundary-spanning leave requests | Already owned by **D-P3-1**. |
+| Hour-unit `onLeave` threshold | Already owned by **D-P3-2**. |
+| Approval-gated ESS profile PATCH consumer | Already owned by **D-P3-3** and carried into Phase 4. |
+| `leave.yearStart` mid-flight semantics, including F-LEAVE-5's drift window | Already owned by **D-P3-4**; per-type years are explicitly outside it and now sit in D-P4-7. |
+| Full workflow engine / report definitions | Phase-5 scope; **P4-T12** owns the spec-ahead artifact (`workflow-reporting.md`), not implementation. |
+| Attendance-domain detail, payroll consumption, TOIL producer, expenses/F&F | Roadmap-owned later-phase scope (attendance/payroll/V2 as recorded); no orphan Phase-3 implementation debt. |
+| Tenant-configurable quanta, recurring/pattern leave, delegation authoring beyond CRUD | Recorded Phase-3 non-goals, not implementation deferrals with promised owners; promotion requires a future product-owner decision card before any build. |
+| CSV import of leave data | Recorded non-goal; employee-core CSV import remains employee-only. Promotion requires a future product-owner decision card rather than a silent Phase-4 dependency. |
+| Premium rulings on leave features | No open implementation deferral; any deviation from the premium boundary requires a `00` decision-log entry when premium scope is proposed. |
+| F-LEAVE-1/2/3 schema findings | Landed in the Phase-3 migrations; no remaining owner needed. |
+| F-LEAVE-4 informational mirror | `03` mirrors workflow detail at its next canon edit; informational, not an implementation card. |
+| F-LEAVE-6/F-LEAVE-7 mirror/checker notes | Canon-mirror notes for the next affected document edit; they create no Phase-4 implementation gate. |
 
 ---
 

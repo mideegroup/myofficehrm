@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.5.1
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
@@ -11,7 +11,7 @@ depends-on: 00 (decision log — pending-owner items), 09 (§5 phase
             adr/0007 (deferred conditions 11–12), roadmap/development-
             roadmap, roadmap/phase-2-backlog (gate carries + card
             format)
-last-updated: 2026-11-29
+last-updated: 2026-11-30
 -->
 
 Spec `09` §5: "LeaveType · LeavePolicy (accrual, proration, carryover) ·
@@ -1279,7 +1279,12 @@ sections; findings → deferred section, not canon edits.
 **Acceptance:** `config-engine.md` normative; Phase-4 backlog covers
 its surface; this card closes Phase 3.
 
-**Evidence (on completion):** commit pointer + the index diff.
+**Evidence:** PR #76 merged as `e48add957448805d09fceb337cc8b50352f44536`
+(`e48add9`). The index diff flips `docs/spec/modules/README.md`'s
+`config-engine.md` row to **authored** (P3-T10) and adds the two gate
+documents: `docs/spec/modules/config-engine.md` (the normative Phase-4
+build spec) and `docs/roadmap/phase-4-backlog.md` (P4-T1..P4-T12 plus
+the D-P4 deferred cards).
 
 **Non-goals:** Phase-4 implementation; canon edits.
 

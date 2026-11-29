@@ -2466,6 +2466,26 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Phase-3 review disposition (`feature/p3-review-fixes`, uncommitted
+  pending owner review)** (2026-11-30) — the valid findings in
+  `docs/reviews/2026-11-29-phase-3-review.md`: the platform-audit
+  tamper case is transaction-scoped and rolls its forged row back, so
+  repeated runs on one database no longer poison the append-only
+  chain; the leave approval fixture derives “next Monday” in the
+  fixture's `Asia/Colombo` business zone and freezes a Date-only
+  boundary clock in the regression test; task-bound decision replay
+  now explicitly requires the original decider or a §9.2-authorized
+  reader before trusting the core's replay-hit (foreign principal +
+  valid key → `409 APPROVAL_TASK_STATE`, with positive decider/reader
+  controls); the e2e `globalSetup` restarts the disposable api process
+  because its auth rate-limit buckets are in-memory, making immediate
+  reruns converge without `down -v`. Hosted CI's `gate` failure is
+  definitively characterized as account-level Actions billing/spending
+  restriction (zero steps, `runner_id: 0`, GitHub's billing
+  annotation), not an in-repo defect. Bookkeeping landed: D-P4-7
+  per-type leave years, D-P4-8 `checklists.md` authorship, the §16/§17
+  deferral sweep, `leave.cancelled.system` in leave.md v0.9.1, and
+  P3-T10's real PR #76/`e48add9` evidence block.
 - **P3-T9 review round 3 (PR #70)** (2026-11-30, same branch) — the
   third pass's 3 findings: the unread inbox's empty-with-cursor
   auto-load looped on failure (each failed fetch cleared `loadingMore`

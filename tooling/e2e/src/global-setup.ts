@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { request } from "@playwright/test";
 
 import { acceptInvite, canLogin } from "./api.js";
-import { provisionTenant, psql } from "./compose.js";
+import { composeRestart, provisionTenant, psql } from "./compose.js";
 import { E2E_SECRETS, MEMBER, MFA_USER, TENANTS } from "./e2e-env.js";
 import type { Fixtures } from "./fixtures.js";
 
@@ -31,6 +31,13 @@ import type { Fixtures } from "./fixtures.js";
  *  5. write `.auth/fixtures.json` — the tenant ids the specs resolve.
  */
 export default async function globalSetup(): Promise<void> {
+  // The credential-route buckets live in the api process by design
+  // (single-instance fixed window, no shared store yet). Restarting the
+  // lane's api is therefore the only honest reset seam — there is no SQL
+  // rate-limit state to clear. This makes an immediate rerun converge
+  // without `down -v`; the subsequent wait is the readiness proof.
+  await composeRestart("api");
+
   // One wait covers both origins — same web/api behind the host map.
   await waitForApi(TENANTS.alpha.origin);
 

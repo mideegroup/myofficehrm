@@ -5,7 +5,15 @@ import { randomUUID } from "node:crypto";
 import type { ExecutionContext, INestApplicationContext } from "@nestjs/common";
 import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   connectErasure,
@@ -13,7 +21,13 @@ import {
   listOutboxEvents,
   upsertTenantSetting,
 } from "@myofficehrm/db-business";
-import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
+import {
+  todayIn,
+  toTimeZone,
+  type SessionId,
+  type TenantId,
+  type UserId,
+} from "@myofficehrm/types";
 
 import { LeaveController } from "./hrm/leave/leave.controller.js";
 import {
@@ -130,6 +144,12 @@ if (DB && !process.env.KMS_MASTER_KEY) {
 }
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
+
+// Date-only fake timers never leak between cases — a failure inside a
+// frozen-clock regression must not freeze the rest of the DB lane.
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const tenantA = randomUUID();
 const tenantB = randomUUID();
@@ -336,6 +356,13 @@ const code = (prefix: string) =>
 const day = (offsetDays: number): string =>
   new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
 
+/** The fixture employee's business zone — seedEntity + seedSchedule both
+ *  carry it, so date fixtures that the service evaluates through
+ *  `businessTodayFor` must derive from the same calendar, never UTC's. */
+const FIXTURE_TIMEZONE = "Asia/Colombo";
+const fixtureBusinessToday = (): string =>
+  todayIn(toTimeZone(FIXTURE_TIMEZONE), new Date());
+
 async function seedType(
   tenantId: string,
   extra: {
@@ -399,7 +426,7 @@ async function seedEntity(tenantId: string, active = true) {
         code: code("ENT"),
         country: "LK",
         currencyCode: "LKR",
-        timezone: "Asia/Colombo",
+        timezone: FIXTURE_TIMEZONE,
         active,
       },
       actor(tenantId),
@@ -496,15 +523,30 @@ const addDays = (iso: string, n: number): string =>
     .slice(0, 10);
 
 /** A Monday whose whole Mon–Fri week sits inside TODAY's leave-year
- *  (§5.4 rejects a year-spanning range) — next upcoming Monday, else
- *  the last complete in-year week when the calendar says otherwise. */
+ *  (§5.4 rejects a year-spanning range) — next upcoming Monday IN THE
+ *  FIXTURE'S BUSINESS ZONE, else the last complete in-year week when
+ *  the calendar says otherwise. The service evaluates the same zone
+ *  through `businessTodayFor`; deriving from UTC puts the request on
+ *  the wrong side of the week boundary for several hours every week. */
 const nextMonday = (): string => {
-  const today = day(0);
+  const today = fixtureBusinessToday();
   const dec31 = `${today.slice(0, 4)}-12-31`;
   const dow = new Date(`${today}T00:00:00Z`).getUTCDay();
   let monday = addDays(today, (8 - dow) % 7 || 7);
   while (addDays(monday, 4) > dec31) monday = addDays(monday, -7);
   return monday;
+};
+
+/** The deterministic regression instant for that boundary: the first
+ *  Sunday in June at 20:00 UTC is already Monday in Colombo. Under the
+ *  old UTC derivation `nextMonday` answered the Monday Colombo had
+ *  already entered; under the fixture-zone derivation it answers the
+ *  following Monday. June keeps the whole Mon–Fri fixture in-period in
+ *  every year. */
+const firstJuneSundayUtcEvening = (year: number): Date => {
+  const first = new Date(Date.UTC(year, 5, 1));
+  const sundayOffset = (7 - first.getUTCDay()) % 7;
+  return new Date(Date.UTC(year, 5, 1 + sundayOffset, 20, 0, 0, 0));
 };
 
 /** A mid-year Monday with months of in-year runway both ways — for
@@ -563,7 +605,7 @@ async function seedSchedule(
     orgRepo.withTx((tx) =>
       orgRepo.insertWorkSchedule(tx, {
         name: `Spec-${code("S")}`,
-        timezone: "Asia/Colombo",
+        timezone: FIXTURE_TIMEZONE,
         weeklyPattern,
         hoursPerWeek,
       }),
@@ -3945,6 +3987,14 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
     "§8.1's spine — draft → submit → approve: amount freezes at submit, pending→taken moves by Σ re-assert, the instance mints on the EMPLOYMENT's manager, and the §12.1/§12.3 vocabulary lands verbatim",
     { timeout: TEST_TIMEOUT },
     async () => {
+      // Freeze the wall clock on the UTC/Colombo week boundary: the
+      // assertion below is deterministic at any real run instant, and
+      // this exact instant would fail under the old UTC-next-Monday
+      // derivation (Colombo is already Monday). Date-only faking leaves
+      // pg/nest timers real; the suite-level afterEach restores the clock.
+      const year = new Date().getUTCFullYear();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(firstJuneSundayUtcEvening(year));
       const a = actor(tenantA);
       // The assignee path — the requester's employment points at the
       // manager EMPLOYEE; that employee's linked user decides (the

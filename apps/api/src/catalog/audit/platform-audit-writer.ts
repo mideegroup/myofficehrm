@@ -62,11 +62,17 @@ export class PlatformAuditWriter {
 
   /**
    * Recompute-and-verify for the global platform chain — the platform
-   * half of `audit verify`. Reads outside a transaction: the chain is
-   * append-only, so a consistent read is a plain ordered select.
+   * half of `audit verify`. Reads outside a transaction by default: the
+   * chain is append-only, so a consistent read is a plain ordered
+   * select. A caller already inside a platform transaction may pass it
+   * to verify exactly that transaction's visible row-set (the forensic
+   * regression seam — never a partition or a bypass).
    */
-  async verify(): Promise<ChainVerifyResult> {
-    const rows = await this.executor.run((db) => listPlatformAuditLogs(db));
+  async verify(tx?: PlatformTx): Promise<ChainVerifyResult> {
+    const rows =
+      tx === undefined
+        ? await this.executor.run((db) => listPlatformAuditLogs(db))
+        : await listPlatformAuditLogs(tx);
     return verifyChain(rows, "catalog.platform_audit_logs");
   }
 

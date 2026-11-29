@@ -57,14 +57,21 @@ no spec needs it today — browser scenarios run on alpha.)
 `TENANT_FIXED_ID` is deliberately unset: a fixed deployment is
 single-tenant and `08` §2 requires >= 2.
 
-`globalSetup` (before the suite, idempotent): waits for `/api/health`
-via the proxy → provisions both tenants through `dist/provision.js` in
-the api container → accepts each admin's invite → lands the role-less
-fixture users via a `user_tokens` row consumed through the real
-invite-accept endpoint → resets fixture MFA state (a stale lane keeps
-enrollment — `canLogin` returns true on `mfaRequired`, so re-runs
-without `down -v` must converge back to unenrolled) → writes
-`.auth/fixtures.json` (tenant ids).
+`globalSetup` (before the suite, idempotent): restarts the api container
+→ waits for `/api/health` via the proxy → provisions both tenants
+through `dist/provision.js` in the api container → accepts each admin's
+invite → lands the role-less fixture users via a `user_tokens` row
+consumed through the real invite-accept endpoint → resets fixture MFA
+state (a stale lane keeps enrollment — `canLogin` returns true on
+`mfaRequired`, so re-runs without `down -v` must converge back to
+unenrolled) → writes `.auth/fixtures.json` (tenant ids).
+
+The restart is deliberate, not cosmetic: the auth rate limiter is a
+fixed-window in-process memory limiter (the single-instance phase
+posture), so immediate reruns inherit the prior minute's residual
+credential-route hits in the same api process. There is no database
+bucket for SQL to reset; restarting the disposable lane's api is the
+honest reset seam and lets back-to-back runs converge without `down -v`.
 
 ## Scenarios (runnable now) → `08` §6
 
