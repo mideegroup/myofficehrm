@@ -672,11 +672,20 @@ export interface InsertLeaveRequestInput {
   leaveTypeId: string;
   startDate: string;
   endDate: string;
+  /** §5.1's edge-halving flags — NULL on hour-unit (the shape CHECK). */
+  startHalf?: boolean | null | undefined;
+  endHalf?: boolean | null | undefined;
   unit?: string | undefined;
   hours?: string | null | undefined;
+  /** F-LEAVE-2 — computed server-side at submit, then FROZEN (a draft
+   *  carries NULL). */
   amount?: string | null | undefined;
   reason?: string | null | undefined;
+  /** §11 — ref-not-serve; `file_objects` RESTRICT FK. */
+  attachmentFileObjectId?: string | null | undefined;
   status?: string | undefined;
+  /** F-LEAVE-3 — the partial unique's claimed key. */
+  idempotencyKey?: string | null | undefined;
   createdBy?: string | null | undefined;
 }
 

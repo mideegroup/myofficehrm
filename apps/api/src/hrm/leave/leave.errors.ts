@@ -24,6 +24,15 @@ export const LEAVE_ERROR_CODES = {
   LEAVE_PURGE_REASON_REQUIRED: "LEAVE_PURGE_REASON_REQUIRED",
   LEAVE_INSUFFICIENT_BALANCE: "LEAVE_INSUFFICIENT_BALANCE",
   LEAVE_IDEMPOTENCY_CONFLICT: "LEAVE_IDEMPOTENCY_CONFLICT",
+  LEAVE_REQUEST_NOT_FOUND: "LEAVE_REQUEST_NOT_FOUND",
+  LEAVE_REQUEST_STATE_INVALID: "LEAVE_REQUEST_STATE_INVALID",
+  LEAVE_SCHEDULE_MISSING: "LEAVE_SCHEDULE_MISSING",
+  LEAVE_HALF_DAY_NOT_ALLOWED: "LEAVE_HALF_DAY_NOT_ALLOWED",
+  LEAVE_ATTACHMENT_REQUIRED: "LEAVE_ATTACHMENT_REQUIRED",
+  LEAVE_OVERLAP: "LEAVE_OVERLAP",
+  LEAVE_PERIOD_SPAN: "LEAVE_PERIOD_SPAN",
+  LEAVE_NOT_ELIGIBLE: "LEAVE_NOT_ELIGIBLE",
+  LEAVE_UNIT_MISMATCH: "LEAVE_UNIT_MISMATCH",
 } as const;
 
 export function leaveNotFound(entity: string): HttpException {
@@ -159,5 +168,130 @@ export function leaveIdempotencyConflict(): HttpException {
         "Idempotency-Key is already claimed by a different posting — a replay must carry the identical shape",
     },
     HttpStatus.CONFLICT,
+  );
+}
+
+// ── P3-T5 — §10.2's request-write vocabulary (verbatim codes) ──────
+
+/** §10.2's named not-found for the request resource — a foreign or
+ *  dead request id on the GETs/transition routes answers this (the
+ *  don't-disclose read gate resolves before it, so this only names a
+ *  VISIBLE id that isn't there). */
+export function leaveRequestNotFound(): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      message: "LeaveRequest not found",
+    },
+    HttpStatus.NOT_FOUND,
+  );
+}
+
+/** §8.1 — a transition attempted from a state the table forbids
+ *  (submit on non-draft, decide on non-submitted, cancel on terminal).
+ *  `leaveInvalidTransition`'s request-side twin — §10.2 names its own
+ *  code for the state machine. */
+export function leaveRequestStateInvalid(
+  attempted: string,
+  current: string,
+): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_REQUEST_STATE_INVALID,
+      message: `LeaveRequest cannot ${attempted} while '${current}'`,
+      details: { attempted, current },
+    },
+    HttpStatus.CONFLICT,
+  );
+}
+
+/** §5.2 — `workScheduleId NULL` makes day-counting impossible;
+ *  recorded rather than an invented default schedule. */
+export function leaveScheduleMissing(): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_SCHEDULE_MISSING,
+      message:
+        "employee has no work schedule — chargeable-day counting is impossible (leave.md §5.2)",
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §5.1 — `allowHalfDay = false` + a half flag set. */
+export function leaveHalfDayNotAllowed(): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_HALF_DAY_NOT_ALLOWED,
+      message:
+        "the leave type does not allow half-day requests — remove startHalf/endHalf",
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §5.1/§11 — `requiresAttachment` + no `attachmentFileObjectId` AT
+ *  SUBMIT (presence is the gate; scan state is deliberately not). */
+export function leaveAttachmentRequired(): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_ATTACHMENT_REQUIRED,
+      message:
+        "the leave type requires an attachment — set attachmentFileObjectId before submitting",
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §5.3 — the per-date day-equivalent sum over non-terminal requests
+ *  exceeded `1` on a shared chargeable date. */
+export function leaveOverlap(date: string): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_OVERLAP,
+      message:
+        "overlaps another non-terminal request — the per-date charge would exceed 1",
+      details: { date },
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §5.4 — the request's `[startDate, endDate]` crosses a leave-year
+ *  boundary; one request per period is the supported path. */
+export function leavePeriodSpan(): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_PERIOD_SPAN,
+      message:
+        "request spans a leave-year boundary — submit one request per period (leave.md §5.4)",
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §3.3 — the eligibility grammar evaluated against the policy live
+ *  at the evaluation date denies the employee. */
+export function leaveNotEligible(): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_NOT_ELIGIBLE,
+      message:
+        "employee is not eligible for this leave type under the live policy (leave.md §3.3)",
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §5.1 — a body-supplied `unit` that doesn't mirror the type's unit
+ *  (the fallback posture — the column copies the type, never the body). */
+export function leaveUnitMismatch(): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_UNIT_MISMATCH,
+      message:
+        "unit does not match the leave type's unit — the type's unit governs the request shape",
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
   );
 }

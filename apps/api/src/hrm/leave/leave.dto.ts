@@ -314,6 +314,88 @@ export const postAdjustmentBody = z.object({
 });
 export type PostAdjustmentInput = z.infer<typeof postAdjustmentBody>;
 
+// ── P3-T5 — the LeaveRequest write paths (§5.1/§8.1/§10.1) ─────────
+
+export const LEAVE_REQUEST_STATUSES = [
+  "draft",
+  "submitted",
+  "approved",
+  "rejected",
+  "cancelled",
+] as const;
+
+/** `GET /leave/requests?employeeId&status&period` — §10.1's filters;
+ *  `employeeId` is the required scope-intersect anchor (the ledger
+ *  reads' posture). `period` is a leave-year START date — its
+ *  `startDate`-derived window is the service's §5.4 filter. */
+export const listRequestsQuery = z.object({
+  cursor: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  employeeId: uuid,
+  status: z.enum(LEAVE_REQUEST_STATUSES).optional(),
+  period: businessDate.optional(),
+});
+export type ListRequestsQuery = z.infer<typeof listRequestsQuery>;
+
+/** `POST /leave/requests` — create a draft OR direct-submit
+ *  (`submit: true`). The unit-driven shape (hours vs halves,
+ *  single-date hour) is the TYPE's `unit` — shape rules live in the
+ *  service where the type resolves; this shape only enforces what a
+ *  request can never carry (a backwards range, a `unit` string that
+ *  isn't a unit — `unit` itself is advisory: mismatch with the type
+ *  → LEAVE_UNIT_MISMATCH, the §10.2 fallback posture). */
+export const createRequestBody = z
+  .object({
+    /** The filed-for employee — absent = the actor's linked employee
+     *  (the self axis); a foreign id requires `leave:write` coverage. */
+    employeeId: uuid.optional(),
+    leaveTypeId: uuid,
+    startDate: businessDate,
+    endDate: businessDate,
+    startHalf: z.boolean().optional(),
+    endHalf: z.boolean().optional(),
+    /** Hour-unit charge — 0.25 granularity is the type's quantum rule;
+     *  `≤ scheduledHours(date)` is the service's §5.1 cap. */
+    hours: z.number().positive().max(24).multipleOf(0.01).optional(),
+    /** Non-empty at SUBMIT (the column posture: drafts may carry
+     *  NULL); whitespace-only is the service's reason gate. */
+    reason: z.string().trim().max(2000).nullish(),
+    /** §11 — ref-not-serve; existence-validated at write. */
+    attachmentFileObjectId: uuid.nullish(),
+    /** §5.1 — advisory; the type's unit governs. */
+    unit: z.enum(["day", "hour"]).optional(),
+    /** `true` = create-submit in one call (§8.1's "direct submit"). */
+    submit: z.boolean().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.endDate < data.startDate) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["endDate"],
+        message: "endDate must be on or after startDate",
+      });
+    }
+  });
+export type CreateRequestInput = z.infer<typeof createRequestBody>;
+
+/** `POST /leave/requests/:id/cancel` — §8.1: `reason` is REQUIRED on
+ *  an admin cancel (a `leave:write` filer cancelling another's row);
+ *  optional on self-cancel. Presence alone passes — the service names
+ *  the requirement. */
+export const cancelRequestBody = z.object({
+  reason: z.string().trim().max(500).nullish(),
+});
+export type CancelRequestInput = z.infer<typeof cancelRequestBody>;
+
+/** `POST /leave/requests/:id/decision` — §7.3's three authorization
+ *  paths live in the core; this shape carries the decision + comment
+ *  (reject-without-comment is the core's own 422). */
+export const decisionBody = z.object({
+  decision: z.enum(["approved", "rejected"]),
+  comment: z.string().trim().max(2000).nullish(),
+});
+export type DecisionInput = z.infer<typeof decisionBody>;
+
 // ── Parsers ─────────────────────────────────────────────────────────
 
 /** Body validation → canon `VALIDATION_FAILED` (spec 13 §5). */

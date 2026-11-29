@@ -721,7 +721,117 @@ open requests atomically; overlap/eligibility/balance/attachment/
 period denies produce the named codes; an admin-filed request still
 routes to the employee's manager.
 
-**Evidence (on completion):** commit pointer + spec coverage.
+**Evidence (2026-11-29 — prepared on `feature/p3-leave-requests` @
+`development` tip `2a45885` post-T4-merge — uncommitted pending owner
+review):**
+
+- **The LEAVE binding registers at `LeaveService.onModuleInit`** —
+  `subjectType 'leaveRequest'` / `type 'leave.request'` /
+  `overridePermission 'leave:approve'` / `delegationScope
+  'leaveApprovals'` / `readPermission 'leave:read'` on
+  `WorkflowCoreService.registerSubject`; resolvers read
+  `leave_requests.employee_id` + the active employment's `managerId`
+  (§7.3's authority — the employee row's own `managerId` column is a
+  different axis). The core stays vocabulary-free (the `06` §1 test
+  inverted — leave code declares its vocabulary).
+- **`packages/db/business/src/leave-requests-queries.ts` (new)** —
+  request reads/writes (`findLeaveRequestById` ±`FOR UPDATE`,
+  `findLeaveRequestByIdempotencyKey`, `findLeaveRequestByWorkflowInstance`,
+  `listLeaveRequestsPage` on the `(created_at, id)` µs-precision
+  keyset, `listOpenLeaveRequests` §8.3's cancel set,
+  `listLeaveRequestsForOverlap`/`listApprovedDayRequestsCovering`/
+  `listHolidayDatesInRange`, `updateLeaveRequest`) + the §5.2/§5.3
+  pure math (`computeChargeableDays`, `dayEquivalentAt`,
+  `scheduledHoursForDate`, `eachIsoDate`, `patternKeyFor` — numeric
+  `dow` keys, 0=Sunday). `InsertLeaveRequestInput` extended with the
+  F-LEAVE columns (halves, attachment ref, instance backfill, decided
+  columns, idempotency key).
+- **`LeaveService` write paths (~1300 lines)** — every §8.1 row is
+  ONE tx: create-draft / `submit:true` direct-submit /
+  `/:id/submit` leg / cancel (self vs `leave:write` admin-reason) /
+  decide (assignee·delegate·`leave:approve` — the core's three §7.3
+  paths ARE the authorization). Submit-leg gate order verbatim:
+  amount > 0 → eligibility (`findLeavePolicyLiveAt` — NO live window
+  ⇒ eligible, recorded §3.3) → §5.3 per-date overlap → §11 attachment
+  presence → §5.4 span → `ensureLeaveBalance` lock →
+  `assertSpendable`; then `status`+frozen `amount`+`period` +
+  `recomputeLeaveBalance` Σ re-assert + `core.mint` SAME tx
+  (`WORKFLOW_INSTANCE_PENDING` rolls the submit back) +
+  `leave.requested` (verbatim §12.1 incl `taskId`/
+  `assigneeEmployeeId`) + `leave.request.submitted` audit (+ `…created`
+  on direct submit). Approve = decide + `assertSpendable(available +
+  amount, amount)` re-check INSIDE the decide tx
+  (`LEAVE_INSUFFICIENT_BALANCE` rolls the task decision back — the
+  spec proves the parked task survives) → status+`decidedBy/
+  decidedAt` → Σ re-assert → §8.4 edge → `leave.approved`
+  (`decidedBy`+`onLeaveApplied`). Reject/cancel ride the same spine;
+  `actorType 'system'` audits on the consumer path.
+- **§8.4's `onLeave` edge** — `updateEmployeeOnLeaveEdge` is a
+  GUARDED UPDATE on `EmployeeRepository` (the `from` status asserted
+  in `WHERE` — `suspended`/`separated` take zero rows, never the
+  lifecycle writer): approve flips `active→onLeave` iff day-unit
+  covering today (`leave.onleave.started`); cancel re-evals
+  (`leave.onleave.ended` iff no other approved day request covers).
+  Hour-unit NEVER flips.
+- **§8.3's consumer** — `registerHandler` on `employee.resigned` +
+  `employee.terminated`: inside the dispatch tx every open request
+  takes the cancel spine (`reason 'separation'`, `cancelledBy` =
+  the separation's recording actor, `actorType 'system'` audits).
+  `deletedAt` deliberately does NOT cascade (no handler registered).
+- **§11 attachments** — `POST /leave/requests/attachments` rides
+  `documentUploadModule()` (the same engine/gates — a leave
+  attachment is a bare FileObject, never an EmployeeDocument);
+  `attachmentFileObjectId` existence-validated at create (P2-T8's ref
+  posture); submit gates presence only (`LEAVE_ATTACHMENT_REQUIRED`
+  — scan state deliberately unchecked at write);
+  `/:id/attachment/download` mints the clean-checked signed
+  descriptor audited `leave.request.attachment-issued`
+  (`DocumentService.driveFileScan` now public + `fetchContent`
+  back-resolves a FileObject whose only owner is
+  `leave_requests.attachment_file_object_id`).
+- **F-LEAVE-3 shape-scoped replay** — the unique-violation catch
+  reads the first mint back and compares employeeId+type+dates+
+  halves+hours (never `createdBy` — the recorded T4 posture): same
+  shape → the first row; foreign → `409 LEAVE_IDEMPOTENCY_CONFLICT`.
+- **Read gates** — `GET /leave/requests` (+`/:id`) requires
+  `employeeId` anchoring `leave:read`-scoped coverage OR the self
+  axis (`ownEmployeeId`); out-of-scope answers 404, never discloses.
+- **Errors (new vocabulary)** — `LEAVE_NOT_ELIGIBLE`, `LEAVE_OVERLAP`,
+  `LEAVE_PERIOD_SPAN`, `LEAVE_SCHEDULE_MISSING`,
+  `LEAVE_HALF_DAY_NOT_ALLOWED`, `LEAVE_ATTACHMENT_REQUIRED`,
+  `LEAVE_REQUEST_STATE_INVALID` (409 — a transition conflict),
+  `LEAVE_UNIT_MISMATCH`, `LEAVE_REQUEST_NOT_FOUND` (404).
+- **Spec `leave.integration.spec.ts` 54/54 on the dev DB** (13 new
+  P3-T5 cases): the full §8.1 spine (draft→submit→approve moving
+  pending→taken by Σ re-assert, verbatim outbox payloads, both audit
+  trails, assignee-path decide proving the mint binds the
+  EMPLOYMENT's manager not the filer) · direct submit · F-LEAVE-2 (a
+  mid-flight schedule edit does NOT re-derive — `taken` moves the
+  STORED amount) · the atomic decide re-check (a drained balance
+  fails `LEAVE_INSUFFICIENT_BALANCE` and task+request+Σ all roll
+  back) · reject path · owner/admin cancel · every named deny code
+  verbatim · halves edge-math (0.5 single-day, never 0.25) + hour
+  shape + quantum/cap gates · idempotent replay + foreign 409 · the
+  §9.2 axes (self files with NO keys; foreign 404s) · §8.4 edge both
+  ways + suspended/hour never moving · §8.3 consumer (draft+
+  submitted+approved cancel in one dispatch, `reason 'separation'`,
+  system-actor audits) · list filters.
+- **Rulings recorded in leave.md (→v0.4):** no-live-policy ⇒
+  eligible (§3.3); `scheduledHours` cap is a submit gate (§3.3);
+  `409 LEAVE_REQUEST_STATE_INVALID` for transition conflicts (§8.1);
+  direct-submit lands BOTH audits (§8.1); draft-PATCH +
+  `capabilities.modules.leave`/`.approvals` flips ride T7 (§8.1/§10.2
+  — the flags belong to the consumer surface that reads them).
+- **Review round 1 (2026-11-29, leave.md →v0.5)** — three settles:
+  §5.3's overlap candidate set excludes `draft`
+  (`LEAVE_REQUEST_CLAIMING_STATUSES` = submitted|approved — a draft
+  holds no claim, so an abandoned draft can't be a submit-blocker);
+  §11's serve gate gained "the approver" axis — §7.3's three decide
+  paths evaluated read-only on the bound pending task (assignee /
+  `leaveApprovals` delegate / `leave:approve` bound), closing with
+  the decision window; §8.3's system stamp propagates INTO
+  `core.cancel` (`workflow.instance.cancelled` audits
+  `actorType 'system'`, no synthetic-zero-uuid "user" row).
 
 **Non-goals:** ESS routes (T7 — this card ships the domain service +
 admin REST); sweeps (T6); notifications derivation (T8 — outbox

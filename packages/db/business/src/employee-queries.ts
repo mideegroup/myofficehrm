@@ -369,6 +369,29 @@ export async function updateEmployee(
   return rows[0];
 }
 
+/**
+ * leave.md §8.4's narrow dedicated seam — `active ↔ onLeave` ONLY,
+ * the `from` asserted in the WHERE so a `suspended`/`separated` row
+ * (or any other state) takes zero rows and NEVER moves. The lifecycle
+ * writer stays the only path to `suspended`/`separated`; the edge
+ * flip is causal-tx work (the leave decide/cancel spines) and never
+ * the domain lifecycle. Returns the flipped row, or `undefined` when
+ * the guard found no `from`-state row.
+ */
+export async function updateEmployeeOnLeaveEdge(
+  tx: BusinessTx,
+  employeeId: string,
+  to: "onLeave" | "active",
+): Promise<EmployeeRow | undefined> {
+  const from = to === "onLeave" ? "active" : "onLeave";
+  const rows = await tx
+    .update(employees)
+    .set({ status: to, updatedAt: new Date() })
+    .where(and(eq(employees.id, employeeId), eq(employees.status, from)))
+    .returning();
+  return rows[0];
+}
+
 /** §4.4's manager-chain walk — same advisory-lock serialization the
  *  org forests use (`domain` arg on `acquireHierarchyLock`). */
 export const HIERARCHY_LOCK_MANAGERS = 3;

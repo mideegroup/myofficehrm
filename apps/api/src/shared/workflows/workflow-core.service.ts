@@ -232,11 +232,13 @@ export class WorkflowCoreService {
     actor: AuthPrincipal,
     meta: WorkflowRequestMeta | undefined,
     extra?: Partial<AuditEntryInput>,
+    opts?: { system?: boolean },
   ): AuditEntryInput {
+    const system = opts?.system === true;
     return {
       action,
-      actorType: "user",
-      actorId: actor.userId,
+      actorType: system ? "system" : "user",
+      ...(system ? {} : { actorId: actor.userId }),
       entityType,
       entityId,
       ...(meta ?? {}),
@@ -553,6 +555,7 @@ export class WorkflowCoreService {
     instanceId: string,
     actor: AuthPrincipal,
     meta?: WorkflowRequestMeta,
+    opts?: { system?: boolean },
   ): Promise<{
     instance: WorkflowInstanceRow;
     cancelledTasks: WorkflowTaskRow[];
@@ -592,11 +595,16 @@ export class WorkflowCoreService {
           newValues: {
             status: "cancelled",
             previousStatus: instance.status,
-            cancelledBy: actor.userId,
+            // A system-driven cancel (the §8.3 separation cascade)
+            // stamps no synthetic "user" — actorType goes system and
+            // cancelledBy reads null (the subject-side audit carries
+            // the causal actor when the event names one).
+            cancelledBy: opts?.system === true ? null : actor.userId,
             cancelledAt: cancelledAt.toISOString(),
             cancelledTaskIds: cancelledTasks.map((t) => t.id),
           },
         },
+        { system: opts?.system === true },
       ),
     );
     return { instance: updated, cancelledTasks };

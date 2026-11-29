@@ -46,6 +46,7 @@ import {
   listSubtreeEmployeeIds,
   purgeEmployeeData,
   updateEmployee,
+  updateEmployeeOnLeaveEdge,
   updateEmployment,
   upsertAddress,
   type AddressBody,
@@ -156,6 +157,17 @@ export class EmployeeRepository {
   }
   updateEmployee(tx: BusinessTx, id: string, patch: UpdateEmployeePatch) {
     return updateEmployee(tx, id, patch);
+  }
+  /** leave.md §8.4's narrow dedicated seam — `active ↔ onLeave` ONLY;
+   *  the `from` is asserted in the WHERE so a `suspended`/`separated`
+   *  row takes zero rows and never moves (the guarded write returns
+   *  `undefined` then — the caller's "did the edge fire" signal). */
+  updateEmployeeOnLeaveEdge(
+    tx: BusinessTx,
+    employeeId: string,
+    to: "onLeave" | "active",
+  ) {
+    return updateEmployeeOnLeaveEdge(tx, employeeId, to);
   }
   updateEmployeeVisibility(
     tx: BusinessTx,

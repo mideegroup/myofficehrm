@@ -21,6 +21,9 @@ import {
   findLeaveTypeById,
   findLeaveTypeByIdForNoKeyUpdate,
   findLeaveTypeByIdForUpdate,
+  findLeaveRequestByAttachment,
+  findLeaveRequestById,
+  findLeaveRequestByIdempotencyKey,
   getTenantSetting,
   hardDeleteLeaveType,
   insertLeaveAdjustment,
@@ -29,15 +32,20 @@ import {
   insertLeaveRequest,
   insertLeaveType,
   leaveLedgerKeyId,
+  listApprovedDayRequestsCovering,
+  listHolidayDatesInRange,
   listLeaveAdjustmentsPage,
   listLeaveBalancesPage,
   listLeaveEntitlementsPage,
   listLeavePoliciesByType,
   listLeavePoliciesLiveAt,
   listLeavePoliciesPage,
+  listLeaveRequestsForOverlap,
+  listLeaveRequestsPage,
   listLeaveTypes,
   listLeaveTypesByIds,
   listLeaveTypesPage,
+  listOpenLeaveRequests,
   normalizeLeaveTypeCode,
   recomputeLeaveBalance,
   sumCarryoverExpiryAdjustments,
@@ -45,8 +53,10 @@ import {
   sumLeaveCarriedOver,
   sumLeaveCarriedOverByPeriods,
   updateLeavePolicyEffectiveTo,
+  updateLeaveRequest,
   updateLeaveType,
   type BusinessTx,
+  type ChargeableDay,
   type InsertLeaveAdjustmentInput,
   type InsertLeaveEntitlementInput,
   type InsertLeavePolicyInput,
@@ -63,11 +73,14 @@ import {
   type LeaveEntitlementRow,
   type LeavePolicyListOptions,
   type LeavePolicyRow,
+  type LeaveRequestListOptions,
   type LeaveRequestRow,
+  type LeaveRequestStatus,
   type LeaveTypeListOptions,
   type LeaveTypePatch,
   type LeaveTypeRow,
   type TenantSettingRow,
+  type UpdateLeaveRequestPatch,
 } from "@myofficehrm/db-business";
 
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
@@ -306,6 +319,69 @@ export class LeaveRepository {
     return insertLeaveRequest(tx, this.tenantId(), input);
   }
 
+  // ── P3-T5 — the request write-path seams (leave.md §5/§8/§11) ─────
+
+  /** FOR UPDATE is the §8.1 spine's request-level serialization point
+   *  (lock order: request row BEFORE the workflow instance's). */
+  findLeaveRequestById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findLeaveRequestById(tx, id, forUpdate);
+  }
+  findLeaveRequestByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findLeaveRequestByIdempotencyKey(tx, key);
+  }
+  /** §11's serve back-resolution — a live request still referencing
+   *  the file is the token's second legal holder. */
+  findLeaveRequestByAttachment(tx: BusinessTx, fileObjectId: string) {
+    return findLeaveRequestByAttachment(tx, fileObjectId);
+  }
+  listLeaveRequestsPage(tx: BusinessTx, opts: LeaveRequestListOptions) {
+    return listLeaveRequestsPage(tx, opts);
+  }
+  /** §5.3's overlap candidate set — non-terminal requests whose date
+   *  range intersects the candidate's. */
+  listLeaveRequestsForOverlap(
+    tx: BusinessTx,
+    opts: {
+      employeeId: string;
+      statuses: readonly LeaveRequestStatus[];
+      startDate: string;
+      endDate: string;
+      excludeId?: string | undefined;
+    },
+  ) {
+    return listLeaveRequestsForOverlap(tx, opts);
+  }
+  /** §8.3's consumer set — every open live request on the employee. */
+  listOpenLeaveRequests(tx: BusinessTx, employeeId: string) {
+    return listOpenLeaveRequests(tx, employeeId);
+  }
+  /** §8.4's re-eval read — approved day-unit requests covering `date`. */
+  listApprovedDayRequestsCovering(
+    tx: BusinessTx,
+    employeeId: string,
+    date: string,
+  ) {
+    return listApprovedDayRequestsCovering(tx, employeeId, date);
+  }
+  /** §5.2's subtraction source — active holiday dates in `[from, to]`. */
+  listHolidayDatesInRange(
+    tx: BusinessTx,
+    calendarId: string,
+    from: string,
+    to: string,
+  ) {
+    return listHolidayDatesInRange(tx, calendarId, from, to);
+  }
+  /** The §8.1 status/amount/instance/decision write — one patch per
+   *  transition. */
+  updateLeaveRequest(
+    tx: BusinessTx,
+    id: string,
+    patch: UpdateLeaveRequestPatch,
+  ) {
+    return updateLeaveRequest(tx, id, patch);
+  }
+
   // ── §4.6 derivation inputs ─────────────────────────────────────────
 
   findLeavePolicyLiveAt(tx: BusinessTx, leaveTypeId: string, today: string) {
@@ -370,19 +446,26 @@ export {
   amountToQuanta,
   availableQuanta,
   addLeaveMonths,
+  computeChargeableDays,
+  dayEquivalentAt,
   expiryUnpostedQuanta,
   isLeavePeriodStart,
   isUniqueViolation,
   LEAVE_ADJUSTMENT_REASON_CARRYOVER_EXPIRY,
+  LEAVE_REQUEST_CLAIMING_STATUSES,
+  LEAVE_REQUEST_OPEN_STATUSES,
   leavePeriodEnd,
   leavePeriodStart,
   parseLeaveYearStart,
   quantaPerUnit,
   quantaToAmount,
   quantizeAmount,
+  scheduledHoursForDate,
   SEED_LEAVE_YEAR_START,
   SEED_LEAVE_YEAR_START_KEY,
   SEED_SYSADMIN_ROLE_KEY,
+  SUBJECT_TYPE_LEAVE_REQUEST,
+  WORKFLOW_TYPE_LEAVE_REQUEST,
 } from "@myofficehrm/db-business";
 
 export type {
@@ -401,11 +484,15 @@ export type {
   LeaveEntitlementListOptions,
   LeaveEntitlementPageRow,
   LeaveEntitlementRow,
+  ChargeableDay,
   LeavePolicyListOptions,
   LeavePolicyRow,
+  LeaveRequestListOptions,
   LeaveRequestRow,
+  LeaveRequestStatus,
   LeaveTypeListOptions,
   LeaveTypePatch,
   LeaveTypeRow,
   TenantSettingRow,
+  UpdateLeaveRequestPatch,
 };

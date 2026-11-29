@@ -40,6 +40,7 @@ import {
 import { STORAGE_PROVIDER } from "../../shared/documents/storage-provider.js";
 import type { StoredUpload } from "../../shared/documents/upload-storage.engine.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
+import { LeaveRepository } from "../../shared/leave/leave.repository.js";
 import {
   visibilityArchive,
   visibilityHardDelete,
@@ -212,6 +213,10 @@ export class DocumentService {
     @Inject(DocumentRepository) private readonly repo: DocumentRepository,
     @Inject(EmployeeRepository)
     private readonly employeeRepo: EmployeeRepository,
+    /** P3-T5 §11 — the `/files/:id/content` token's second back-
+     *  resolution: a live leave_request still referencing the file. */
+    @Inject(LeaveRepository)
+    private readonly leaveRepo: LeaveRepository,
     @Inject(ScopeResolver) private readonly scope: ScopeResolver,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
@@ -527,6 +532,21 @@ export class DocumentService {
     meta: DocumentRequestMeta,
   ) {
     return this.issueDownload(id, actor, meta, { self: true });
+  }
+
+  /**
+   * P3-T5 §11 — the lazy rescan as a public seam: the leave
+   * attachment issuance drives the same fail-queued pipeline
+   * (`scanning` FileObjects re-drive at serve attempt; clean/
+   * quarantined pass through). Thin wrapper over {@link driveScan} —
+   * same audit rows (`document.file.*`), same posture.
+   */
+  async driveFileScan(
+    file: FileObjectRow,
+    actor: AuthPrincipal,
+    meta: DocumentRequestMeta,
+  ): Promise<FileObjectRow> {
+    return this.driveScan(file, actor, meta);
   }
 
   /**
@@ -1028,7 +1048,15 @@ export class DocumentService {
         doc.deletedAt !== null ||
         doc.purgedAt !== null
       ) {
-        throw fileTokenInvalid();
+        // P3-T5 §11 — the request-attachment holder: a live
+        // leave_request still referencing this FileObject is the
+        // token's second legal back-resolution (the doc list stays a
+        // separate store point).
+        const request = await this.leaveRepo.findLeaveRequestByAttachment(
+          tx,
+          fileObjectId,
+        );
+        if (request === undefined) throw fileTokenInvalid();
       }
       const stream = await this.storage.get({
         bucket: file.bucket,
