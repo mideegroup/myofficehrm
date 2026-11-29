@@ -67,6 +67,7 @@ import {
   type PostEntitlementInput,
 } from "./leave.dto.js";
 import {
+  leaveIdempotencyConflict,
   leaveInactiveReference,
   leaveInsufficientBalance,
   leaveInvalidTransition,
@@ -131,6 +132,21 @@ function windowsOverlap(
  *  clock). */
 function businessToday(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+/** The business date in a named IANA zone — §5.2's "today": the
+ *  employee's timezone context, NOT the server's UTC clock (the two
+ *  disagree for up to a day around midnight; `expiryUnposted`'s
+ *  boundary must evaluate in the zone the employee works). NULL/absent
+ *  falls to UTC — the chain's last leg. `en-CA` formats `YYYY-MM-DD`. */
+function businessTodayInZone(tz: string | null | undefined): string {
+  if (tz === null || tz === undefined) return businessToday();
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 }
 
 const UUID_PATTERN =
@@ -959,11 +975,14 @@ export class LeaveService {
 
   // ── P3-T3 — the ledger surfaces (§4.1/§4.6/§6, §9.2, §10.1) ──────
 
-  /** §9.2's read-key set — `leave:read` scoped, `team:read` the
-   *  manager axis (its resolved set is the bound subtree); the self
-   *  axis (`ownEmployeeId`) is independent — a keyless principal still
-   *  reads own rows. */
-  private static readonly LEDGER_READ_KEYS = ["leave:read", "team:read"];
+  /** §9.2's read-key sets — the balance VIEW is the manager surface
+   *  (`team:read` → the subtree's balance rows); the posting
+   *  histories (entitlements/adjustments) are `leave:read`-only — the
+   *  matrix's manager cell names `/team/balances`, not the ledger
+   *  line items. The self axis (`ownEmployeeId`) is independent — a
+   *  keyless principal still reads own rows. */
+  private static readonly LEDGER_BALANCE_KEYS = ["leave:read", "team:read"];
+  private static readonly LEDGER_HISTORY_KEYS = ["leave:read"];
 
   /** The employee must exist AND sit inside the caller's resolved
    *  read set — out-of-scope answers NOT_FOUND, never a 403 that
@@ -972,12 +991,13 @@ export class LeaveService {
     tx: BusinessTx,
     actor: AuthPrincipal,
     employeeId: string,
+    keys: readonly string[],
   ): Promise<void> {
     const employee = await this.employees.findEmployeeById(tx, employeeId);
     if (employee === undefined) throw leaveNotFound("Employee");
     const scope = await this.scope.resolve(tx, actor);
     if (
-      !scopeCoversAny(scope, employeeId, LeaveService.LEDGER_READ_KEYS) &&
+      !scopeCoversAny(scope, employeeId, keys) &&
       employeeId !== scope.ownEmployeeId
     ) {
       throw leaveNotFound("Employee");
@@ -1009,6 +1029,20 @@ export class LeaveService {
     ) {
       throw employeeInactiveReference("employeeId");
     }
+  }
+
+  /** §5.2's business-date "today" for THIS employee —
+   *  `WorkSchedule.timezone → LegalEntity.timezone → UTC` (the
+   *  recorded fallback chain). The expiryUnposted boundary and the
+   *  live-policy window evaluate in the zone the employee works —
+   *  UTC-only evaluation under-counts expired carry for up to a day
+   *  around the boundary. */
+  private async businessTodayFor(
+    tx: BusinessTx,
+    employeeId: string,
+  ): Promise<string> {
+    const tz = await this.employees.findEmployeeTimezone(tx, employeeId);
+    return businessTodayInZone(tz);
   }
 
   /** §4.1's `leave.yearStart` TenantSetting (`MM-DD`) — the canon
@@ -1070,12 +1104,15 @@ export class LeaveService {
   }
 
   /** `sourcePolicyId` — a live policy OF THE SAME TYPE (§6.1's
-   *  provenance ref); missing/non-live → 422, cross-type →
-   *  VALIDATION_FAILED. */
+   *  provenance ref); missing/visibility-dead → 422, cross-type or
+   *  outside the `[effective_from, effective_to)` window →
+   *  VALIDATION_FAILED (a grant permanently names its authoring
+   *  policy — provenance can't cite a policy that wasn't live). */
   private async assertLedgerSourcePolicy(
     tx: BusinessTx,
     policyId: string,
     leaveTypeId: string,
+    today: string,
   ): Promise<void> {
     const policy = await this.repo.findLeavePolicyByIdForNoKeyUpdate(
       tx,
@@ -1093,6 +1130,19 @@ export class LeaveService {
         {
           path: "sourcePolicyId",
           message: "must name a LeavePolicy of the same leave type",
+        },
+      ]);
+    }
+    if (
+      policy.effectiveFrom > today ||
+      (policy.effectiveTo !== null && policy.effectiveTo <= today)
+    ) {
+      throw validationFailed([
+        {
+          path: "sourcePolicyId",
+          message:
+            "must name a LeavePolicy live at the posting date " +
+            `(the [effective_from, effective_to) window contains ${today})`,
         },
       ]);
     }
@@ -1282,7 +1332,12 @@ export class LeaveService {
     const limit = q.limit ?? 100;
     const after = this.decodeLedgerCursor(q.cursor);
     return this.repo.withTx(async (tx) => {
-      await this.assertLedgerReadable(tx, actor, q.employeeId);
+      await this.assertLedgerReadable(
+        tx,
+        actor,
+        q.employeeId,
+        LeaveService.LEDGER_HISTORY_KEYS,
+      );
       const rows = await this.repo.listLeaveEntitlementsPage(tx, {
         employeeId: q.employeeId,
         limit: limit + 1,
@@ -1325,93 +1380,134 @@ export class LeaveService {
     input: PostEntitlementInput,
     actor: AuthPrincipal,
     meta: LeaveRequestMeta,
+    opts: { idempotencyKey?: string } = {},
   ): Promise<LeaveResult<LeaveEntitlementDto>> {
     const tenantId = this.tenantId();
-    const result = await this.repo.withTx(async (tx) => {
-      await this.assertLedgerWritable(tx, actor, input.employeeId);
-      const type = await this.assertLiveTypeForLedger(tx, input.leaveTypeId);
-      const yearStart = await this.leaveYearStart(tx);
-      this.assertPeriodAligned(yearStart, input.period);
-      const amountQuanta = this.assertOnQuantum(
-        type.unit,
-        "amount",
-        input.amount,
-      );
-      // The CHECK's `> 0` as a domain answer — service-direct
-      // callers (T5's sweeps, T6) bypass the DTO edge.
-      if (amountQuanta <= 0) {
-        throw validationFailed([
-          { path: "amount", message: "amount must be positive" },
-        ]);
-      }
-      const carriedQuanta =
-        input.carriedOver === undefined || input.carriedOver === null
-          ? null
-          : this.assertOnQuantum(type.unit, "carriedOver", input.carriedOver);
-      if (carriedQuanta !== null && carriedQuanta > amountQuanta) {
-        throw validationFailed([
-          {
-            path: "carriedOver",
-            message: "carriedOver must be within [0, amount] (the §6.1 CHECK)",
-          },
-        ]);
-      }
-      if (input.sourcePolicyId !== undefined && input.sourcePolicyId !== null) {
-        await this.assertLedgerSourcePolicy(
-          tx,
-          input.sourcePolicyId,
-          input.leaveTypeId,
+    let result: LeaveResult<LeaveEntitlementDto>;
+    try {
+      result = await this.repo.withTx(async (tx) => {
+        await this.assertLedgerWritable(tx, actor, input.employeeId);
+        const type = await this.assertLiveTypeForLedger(tx, input.leaveTypeId);
+        const yearStart = await this.leaveYearStart(tx);
+        this.assertPeriodAligned(yearStart, input.period);
+        const amountQuanta = this.assertOnQuantum(
+          type.unit,
+          "amount",
+          input.amount,
         );
-      }
-      const key = {
-        employeeId: input.employeeId,
-        leaveTypeId: input.leaveTypeId,
-        period: input.period,
-      };
-      await this.repo.ensureLeaveBalance(tx, key, actor.userId);
-      const row = await this.repo.insertLeaveEntitlement(tx, {
-        ...key,
-        amount: quantaToAmount(type.unit, amountQuanta),
-        carriedOver:
-          carriedQuanta === null
+        // The CHECK's `> 0` as a domain answer — service-direct
+        // callers (T5's sweeps, T6) bypass the DTO edge.
+        if (amountQuanta <= 0) {
+          throw validationFailed([
+            { path: "amount", message: "amount must be positive" },
+          ]);
+        }
+        const carriedQuanta =
+          input.carriedOver === undefined || input.carriedOver === null
             ? null
-            : quantaToAmount(type.unit, carriedQuanta),
-        sourcePolicyId: input.sourcePolicyId ?? null,
-        createdBy: actor.userId,
-      });
-      await this.repo.recomputeLeaveBalance(tx, key);
-      await this.outbox.append(tx, tenantId, {
-        type: "leave.entitlement.posted",
-        payload: {
-          tenant_id: tenantId,
-          entitlementId: row.id,
-          employeeId: row.employeeId,
-          leaveTypeId: row.leaveTypeId,
-          period: row.period,
-          amount: row.amount,
-          carriedOver: row.carriedOver,
-          sourcePolicyId: row.sourcePolicyId,
-        },
-      });
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "leave.entitlement.posted",
-          "leaveEntitlement",
-          row.id,
-          actor,
-          meta,
-          {
-            newValues: {
-              ...toLeaveEntitlementDto(row),
-              balanceDelta: { entitled: `+${row.amount}` },
+            : this.assertOnQuantum(type.unit, "carriedOver", input.carriedOver);
+        if (carriedQuanta !== null && carriedQuanta > amountQuanta) {
+          throw validationFailed([
+            {
+              path: "carriedOver",
+              message:
+                "carriedOver must be within [0, amount] (the §6.1 CHECK)",
             },
+          ]);
+        }
+        if (
+          input.sourcePolicyId !== undefined &&
+          input.sourcePolicyId !== null
+        ) {
+          const today = await this.businessTodayFor(tx, input.employeeId);
+          await this.assertLedgerSourcePolicy(
+            tx,
+            input.sourcePolicyId,
+            input.leaveTypeId,
+            today,
+          );
+        }
+        const key = {
+          employeeId: input.employeeId,
+          leaveTypeId: input.leaveTypeId,
+          period: input.period,
+        };
+        await this.repo.ensureLeaveBalance(tx, key, actor.userId);
+        const row = await this.repo.insertLeaveEntitlement(tx, {
+          ...key,
+          amount: quantaToAmount(type.unit, amountQuanta),
+          carriedOver:
+            carriedQuanta === null
+              ? null
+              : quantaToAmount(type.unit, carriedQuanta),
+          sourcePolicyId: input.sourcePolicyId ?? null,
+          idempotencyKey: opts.idempotencyKey ?? null,
+          createdBy: actor.userId,
+        });
+        await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+        await this.outbox.append(tx, tenantId, {
+          type: "leave.entitlement.posted",
+          payload: {
+            tenant_id: tenantId,
+            entitlementId: row.id,
+            employeeId: row.employeeId,
+            leaveTypeId: row.leaveTypeId,
+            period: row.period,
+            amount: row.amount,
+            carriedOver: row.carriedOver,
+            sourcePolicyId: row.sourcePolicyId,
           },
-        ),
-      );
-      return { item: toLeaveEntitlementDto(row) };
-    });
+        });
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "leave.entitlement.posted",
+            "leaveEntitlement",
+            row.id,
+            actor,
+            meta,
+            {
+              newValues: {
+                ...toLeaveEntitlementDto(row),
+                balanceDelta: { entitled: `+${row.amount}` },
+              },
+            },
+          ),
+        );
+        return { item: toLeaveEntitlementDto(row) };
+      });
+    } catch (error) {
+      // §10.1's `Idempotency-Key` convention — a retried post's insert
+      // hit the partial unique; answer the FIRST mint's row (the
+      // replay writes no second outbox/audit — the original post's
+      // rows are the one true event). A key claimed by a DIFFERENT
+      // shape (another employee, another amount/policy/period) or only
+      // a dead row can never answer this post → 409.
+      if (opts.idempotencyKey !== undefined && isUniqueViolation(error)) {
+        const replayed = await this.repo.withTx((tx) =>
+          this.repo.findLeaveEntitlementByIdempotencyKey(
+            tx,
+            opts.idempotencyKey!,
+          ),
+        );
+        if (
+          replayed === undefined ||
+          replayed.employeeId !== input.employeeId ||
+          replayed.leaveTypeId !== input.leaveTypeId ||
+          replayed.period !== input.period ||
+          Number(replayed.amount) !== input.amount ||
+          (replayed.carriedOver === null
+            ? null
+            : Number(replayed.carriedOver)) !== (input.carriedOver ?? null) ||
+          (replayed.sourcePolicyId ?? null) !== (input.sourcePolicyId ?? null)
+        ) {
+          throw leaveIdempotencyConflict();
+        }
+        return { item: toLeaveEntitlementDto(replayed) };
+      }
+      throw error;
+    }
     await this.outbox.drainPending(tenantId).catch(() => {});
     return result;
   }
@@ -1422,7 +1518,12 @@ export class LeaveService {
     const limit = q.limit ?? 100;
     const after = this.decodeBalanceCursor(q.cursor);
     return this.repo.withTx(async (tx) => {
-      await this.assertLedgerReadable(tx, actor, q.employeeId);
+      await this.assertLedgerReadable(
+        tx,
+        actor,
+        q.employeeId,
+        LeaveService.LEDGER_BALANCE_KEYS,
+      );
       const rows = await this.repo.listLeaveBalancesPage(tx, {
         employeeId: q.employeeId,
         limit: limit + 1,
@@ -1430,7 +1531,7 @@ export class LeaveService {
         after,
       });
       const items = rows.slice(0, limit);
-      const today = businessToday();
+      const today = await this.businessTodayFor(tx, q.employeeId);
       const available = await this.deriveAvailableBatch(
         tx,
         q.employeeId,
@@ -1454,7 +1555,12 @@ export class LeaveService {
     const limit = q.limit ?? 100;
     const after = this.decodeLedgerCursor(q.cursor);
     return this.repo.withTx(async (tx) => {
-      await this.assertLedgerReadable(tx, actor, q.employeeId);
+      await this.assertLedgerReadable(
+        tx,
+        actor,
+        q.employeeId,
+        LeaveService.LEDGER_HISTORY_KEYS,
+      );
       const rows = await this.repo.listLeaveAdjustmentsPage(tx, {
         employeeId: q.employeeId,
         limit: limit + 1,
@@ -1488,85 +1594,120 @@ export class LeaveService {
     input: PostAdjustmentInput,
     actor: AuthPrincipal,
     meta: LeaveRequestMeta,
+    opts: { idempotencyKey?: string } = {},
   ): Promise<LeaveResult<LeaveAdjustmentDto>> {
     const tenantId = this.tenantId();
-    const today = businessToday();
-    const result = await this.repo.withTx(async (tx) => {
-      await this.assertLedgerWritable(tx, actor, input.employeeId);
-      const type = await this.assertLiveTypeForLedger(tx, input.leaveTypeId);
-      const yearStart = await this.leaveYearStart(tx);
-      this.assertPeriodAligned(yearStart, input.period);
-      const amountQuanta = this.assertOnQuantum(
-        type.unit,
-        "amount",
-        input.amount,
-      );
-      // The CHECK's `<> 0` as a domain answer (DTOs reject it at the
-      // edge; the service is the contract for T5/T6's direct posts).
-      if (amountQuanta === 0) {
-        throw validationFailed([
-          { path: "amount", message: "amount must be non-zero" },
-        ]);
-      }
-      const key = {
-        employeeId: input.employeeId,
-        leaveTypeId: input.leaveTypeId,
-        period: input.period,
-      };
-      const balance = await this.repo.ensureLeaveBalance(tx, key, actor.userId);
-      if (amountQuanta < 0) {
-        const available = await this.deriveAvailableQuanta(
-          tx,
-          balance,
+    let result: LeaveResult<LeaveAdjustmentDto>;
+    try {
+      result = await this.repo.withTx(async (tx) => {
+        await this.assertLedgerWritable(tx, actor, input.employeeId);
+        // §5.2's chain — the expiry boundary resolves in the EMPLOYEE's
+        // business date, never the server's UTC clock.
+        const today = await this.businessTodayFor(tx, input.employeeId);
+        const type = await this.assertLiveTypeForLedger(tx, input.leaveTypeId);
+        const yearStart = await this.leaveYearStart(tx);
+        this.assertPeriodAligned(yearStart, input.period);
+        const amountQuanta = this.assertOnQuantum(
           type.unit,
-          today,
+          "amount",
+          input.amount,
         );
-        this.assertSpendable(type.unit, type, available, -amountQuanta);
-      }
-      const row = await this.repo.insertLeaveAdjustment(tx, {
-        ...key,
-        amount: quantaToAmount(type.unit, amountQuanta),
-        reason: input.reason,
-        actorId: actor.userId,
-        createdBy: actor.userId,
-      });
-      await this.repo.recomputeLeaveBalance(tx, key);
-      await this.outbox.append(tx, tenantId, {
-        type: "leave.adjusted",
-        payload: {
-          tenant_id: tenantId,
-          adjustmentId: row.id,
-          employeeId: row.employeeId,
-          leaveTypeId: row.leaveTypeId,
-          period: row.period,
-          amount: row.amount,
-          reason: row.reason,
+        // The CHECK's `<> 0` as a domain answer (DTOs reject it at the
+        // edge; the service is the contract for T5/T6's direct posts).
+        if (amountQuanta === 0) {
+          throw validationFailed([
+            { path: "amount", message: "amount must be non-zero" },
+          ]);
+        }
+        const key = {
+          employeeId: input.employeeId,
+          leaveTypeId: input.leaveTypeId,
+          period: input.period,
+        };
+        const balance = await this.repo.ensureLeaveBalance(
+          tx,
+          key,
+          actor.userId,
+        );
+        if (amountQuanta < 0) {
+          const available = await this.deriveAvailableQuanta(
+            tx,
+            balance,
+            type.unit,
+            today,
+          );
+          this.assertSpendable(type.unit, type, available, -amountQuanta);
+        }
+        const row = await this.repo.insertLeaveAdjustment(tx, {
+          ...key,
+          amount: quantaToAmount(type.unit, amountQuanta),
+          reason: input.reason,
           actorId: actor.userId,
-        },
-      });
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "leave.adjustment.created",
-          "leaveAdjustment",
-          row.id,
-          actor,
-          meta,
-          {
-            newValues: {
-              ...toLeaveAdjustmentDto(row),
-              balanceDelta: {
-                adjusted: row.amount.startsWith("-")
-                  ? row.amount
-                  : `+${row.amount}`,
+          idempotencyKey: opts.idempotencyKey ?? null,
+          createdBy: actor.userId,
+        });
+        await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+        await this.outbox.append(tx, tenantId, {
+          type: "leave.adjusted",
+          payload: {
+            tenant_id: tenantId,
+            adjustmentId: row.id,
+            employeeId: row.employeeId,
+            leaveTypeId: row.leaveTypeId,
+            period: row.period,
+            amount: row.amount,
+            reason: row.reason,
+            actorId: actor.userId,
+          },
+        });
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "leave.adjustment.created",
+            "leaveAdjustment",
+            row.id,
+            actor,
+            meta,
+            {
+              newValues: {
+                ...toLeaveAdjustmentDto(row),
+                balanceDelta: {
+                  adjusted: row.amount.startsWith("-")
+                    ? row.amount
+                    : `+${row.amount}`,
+                },
               },
             },
-          },
-        ),
-      );
-      return { item: toLeaveAdjustmentDto(row) };
-    });
+          ),
+        );
+        return { item: toLeaveAdjustmentDto(row) };
+      });
+    } catch (error) {
+      // §10.1's `Idempotency-Key` convention — same replay rule as the
+      // grant: the FIRST mint answers a same-shape retry; a key
+      // claimed by a different shape or only a dead row 409s.
+      if (opts.idempotencyKey !== undefined && isUniqueViolation(error)) {
+        const replayed = await this.repo.withTx((tx) =>
+          this.repo.findLeaveAdjustmentByIdempotencyKey(
+            tx,
+            opts.idempotencyKey!,
+          ),
+        );
+        if (
+          replayed === undefined ||
+          replayed.employeeId !== input.employeeId ||
+          replayed.leaveTypeId !== input.leaveTypeId ||
+          replayed.period !== input.period ||
+          Number(replayed.amount) !== input.amount ||
+          replayed.reason !== input.reason
+        ) {
+          throw leaveIdempotencyConflict();
+        }
+        return { item: toLeaveAdjustmentDto(replayed) };
+      }
+      throw error;
+    }
     await this.outbox.drainPending(tenantId).catch(() => {});
     return result;
   }

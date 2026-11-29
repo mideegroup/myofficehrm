@@ -12,6 +12,8 @@ import {
   ensureLeaveBalance,
   findActiveLeaveTypeById,
   findLeaveBalance,
+  findLeaveAdjustmentByIdempotencyKey,
+  findLeaveEntitlementByIdempotencyKey,
   findLeavePolicyById,
   findLeavePolicyByIdForNoKeyUpdate,
   findLeavePolicyLiveAt,
@@ -254,9 +256,16 @@ export class LeaveRepository {
   }
 
   /** Each materialized column SET from its §6.2 Σ-source — a
-   *  projection, never an input. Caller must hold the row lock. */
-  recomputeLeaveBalance(tx: BusinessTx, key: LeaveBalanceKey) {
-    return recomputeLeaveBalance(tx, key);
+   *  projection, never an input. Caller must hold the row lock.
+   *  `yearStart` derives the request window's exclusive end — the
+   *  NEXT leave-year start (NOT `period + 12mo`; a `02-29`
+   *  year-start clamps). */
+  recomputeLeaveBalance(
+    tx: BusinessTx,
+    key: LeaveBalanceKey,
+    yearStart: string,
+  ) {
+    return recomputeLeaveBalance(tx, key, yearStart);
   }
 
   // ── Ledger reads ──────────────────────────────────────────────────
@@ -281,6 +290,15 @@ export class LeaveRepository {
   }
   insertLeaveAdjustment(tx: BusinessTx, input: InsertLeaveAdjustmentInput) {
     return insertLeaveAdjustment(tx, this.tenantId(), input);
+  }
+
+  /** The `Idempotency-Key` replay reads — the FIRST mint for a
+   *  claimed key (§10.1 conventions; live-filtered). */
+  findLeaveEntitlementByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findLeaveEntitlementByIdempotencyKey(tx, key);
+  }
+  findLeaveAdjustmentByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findLeaveAdjustmentByIdempotencyKey(tx, key);
   }
   /** The bare request-row mint — the Σ-source for `taken`/`pending`;
    *  P3-T5's submit path composes it, P3-T3's spec fixtures seed it. */
@@ -356,6 +374,7 @@ export {
   isLeavePeriodStart,
   isUniqueViolation,
   LEAVE_ADJUSTMENT_REASON_CARRYOVER_EXPIRY,
+  leavePeriodEnd,
   leavePeriodStart,
   parseLeaveYearStart,
   quantaPerUnit,

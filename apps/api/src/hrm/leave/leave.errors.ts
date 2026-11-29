@@ -23,6 +23,7 @@ export const LEAVE_ERROR_CODES = {
   LEAVE_INVALID_TRANSITION: "LEAVE_INVALID_TRANSITION",
   LEAVE_PURGE_REASON_REQUIRED: "LEAVE_PURGE_REASON_REQUIRED",
   LEAVE_INSUFFICIENT_BALANCE: "LEAVE_INSUFFICIENT_BALANCE",
+  LEAVE_IDEMPOTENCY_CONFLICT: "LEAVE_IDEMPOTENCY_CONFLICT",
 } as const;
 
 export function leaveNotFound(entity: string): HttpException {
@@ -143,5 +144,20 @@ export function leaveInsufficientBalance(
       details: { available, attempted },
     },
     HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+/** §10.1's `Idempotency-Key` convention + F-LEAVE-3's reuse rule — a
+ *  claimed key whose stored mint can't answer THIS post (a foreign
+ *  reuse — different employee, different shape — or only a dead row)
+ *  is a hard 409, never a silent second post. */
+export function leaveIdempotencyConflict(): HttpException {
+  return new HttpException(
+    {
+      code: LEAVE_ERROR_CODES.LEAVE_IDEMPOTENCY_CONFLICT,
+      message:
+        "Idempotency-Key is already claimed by a different posting — a replay must carry the identical shape",
+    },
+    HttpStatus.CONFLICT,
   );
 }

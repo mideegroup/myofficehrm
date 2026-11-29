@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Inject,
   Param,
   Patch,
@@ -327,12 +328,20 @@ export class LeaveController {
   async postEntitlement(
     @CurrentUser() principal: AuthPrincipal,
     @Body() body: unknown,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
     @Req() request: Request & RequestWithId,
   ) {
     const input = parseBody(postEntitlementBody, body);
+    // §10.1 conventions — `Idempotency-Key` honored: a replayed key
+    // answers the first mint, never a second posting.
     return this.envelope(
       request,
-      await this.leave.postEntitlement(input, principal, meta(request)),
+      await this.leave.postEntitlement(
+        input,
+        principal,
+        meta(request),
+        idempotencyKey === undefined ? {} : { idempotencyKey },
+      ),
     );
   }
 
@@ -364,12 +373,18 @@ export class LeaveController {
   async postAdjustment(
     @CurrentUser() principal: AuthPrincipal,
     @Body() body: unknown,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
     @Req() request: Request & RequestWithId,
   ) {
     const input = parseBody(postAdjustmentBody, body);
     return this.envelope(
       request,
-      await this.leave.postAdjustment(input, principal, meta(request)),
+      await this.leave.postAdjustment(
+        input,
+        principal,
+        meta(request),
+        idempotencyKey === undefined ? {} : { idempotencyKey },
+      ),
     );
   }
 

@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { ExecutionContext, INestApplicationContext } from "@nestjs/common";
 import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { connectErasure, upsertTenantSetting } from "@myofficehrm/db-business";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
@@ -412,6 +412,8 @@ async function seedEmployee(
     userId?: string;
     status?: EmployeeStatus;
     managerId?: string;
+    legalEntityId?: string;
+    workScheduleId?: string;
   } = {},
 ) {
   const a = actor(tenantId);
@@ -425,6 +427,12 @@ async function seedEmployee(
         ...(extra.managerId === undefined
           ? {}
           : { managerId: extra.managerId }),
+        ...(extra.legalEntityId === undefined
+          ? {}
+          : { legalEntityId: extra.legalEntityId }),
+        ...(extra.workScheduleId === undefined
+          ? {}
+          : { workScheduleId: extra.workScheduleId }),
         createdBy: a.userId,
       }),
     ),
@@ -2424,7 +2432,7 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
             reason: "carryover-expiry",
             actorId: null,
           });
-          await leaveRepo.recomputeLeaveBalance(tx, key);
+          await leaveRepo.recomputeLeaveBalance(tx, key, "01-01");
         }),
       );
 
@@ -2858,6 +2866,368 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
   );
 
   envIt(
+    "Idempotency-Key — a same-key replay returns the first mint (no double post); a foreign reuse 409s (§10 conventions + F-LEAVE-3)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const emp2 = await seedEmployee(tenantA);
+      const period = currentPeriod();
+      const key = `spec-${randomUUID()}`;
+      const input = {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        period,
+        amount: 5,
+      };
+
+      const first = await run(tenantA, () =>
+        leave.postEntitlement(input, a, META, { idempotencyKey: key }),
+      );
+      const replayed = await run(tenantA, () =>
+        leave.postEntitlement(input, a, META, { idempotencyKey: key }),
+      );
+      expect(replayed.item.id).toBe(first.item.id);
+
+      // The replay IS the stored row — no second post, no second
+      // recompute: one ledger row, `entitled` stays 5, one outbox event.
+      const rows = await run(tenantA, () =>
+        leave.listEntitlements({ employeeId: emp.id, period, limit: 10 }, a),
+      );
+      expect(rows.items.length).toBe(1);
+      const bal = await balanceOf(tenantA, emp.id, t.id, period, a);
+      expect(bal!.entitled).toBe(5);
+      const events = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.entitlement.posted" }),
+        ),
+      );
+      expect(
+        events.filter(
+          (e) =>
+            (e.payload as Record<string, unknown>)["employeeId"] === emp.id,
+        ).length,
+      ).toBe(1);
+
+      // A foreign payload under the same key is a caller misuse — 409.
+      for (const foreign of [
+        { ...input, amount: 7 },
+        { ...input, employeeId: emp2.id },
+      ]) {
+        await expectHttpError(
+          run(tenantA, () =>
+            leave.postEntitlement(foreign, a, META, { idempotencyKey: key }),
+          ),
+          409,
+          LEAVE_ERROR_CODES.LEAVE_IDEMPOTENCY_CONFLICT,
+        );
+      }
+
+      // Adjustments carry the same seam; the key spaces are per-table —
+      // an entitlement key reused on an adjustment is NOT a conflict.
+      const adjInput = {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        period,
+        amount: 1,
+        reason: "manual" as const,
+      };
+      const aFirst = await run(tenantA, () =>
+        leave.postAdjustment(adjInput, a, META, { idempotencyKey: key }),
+      );
+      const aReplayed = await run(tenantA, () =>
+        leave.postAdjustment(adjInput, a, META, { idempotencyKey: key }),
+      );
+      expect(aReplayed.item.id).toBe(aFirst.item.id);
+      const bal2 = await balanceOf(tenantA, emp.id, t.id, period, a);
+      expect(bal2!.adjusted).toBe(1);
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.postAdjustment(
+            { ...adjInput, amount: -1, reason: "correction" },
+            a,
+            META,
+            { idempotencyKey: key },
+          ),
+        ),
+        409,
+        LEAVE_ERROR_CODES.LEAVE_IDEMPOTENCY_CONFLICT,
+      );
+    },
+  );
+
+  envIt(
+    "sourcePolicyId must name a policy LIVE at the posting date — future and closed windows reject; effectiveTo is exclusive",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const period = currentPeriod();
+      const post = (leaveTypeId: string, sourcePolicyId: string) =>
+        run(tenantA, () =>
+          leave.postEntitlement(
+            {
+              employeeId: emp.id,
+              leaveTypeId,
+              period,
+              amount: 2,
+              sourcePolicyId,
+            },
+            a,
+            META,
+          ),
+        );
+
+      // Future window — the policy exists and is visible, but it is not
+      // yet the type's live policy.
+      const tf = await seedType(tenantA);
+      const future = await seedPolicy(tenantA, tf.id, {
+        effectiveFrom: day(30),
+      });
+      await expectHttpError(post(tf.id, future.id), 422, "VALIDATION_FAILED");
+
+      // Closed window ending exactly today — [from, to) is half-open, so
+      // today is already OUT of it.
+      const tc = await seedType(tenantA);
+      const closed = await seedPolicy(tenantA, tc.id, {
+        effectiveFrom: day(-60),
+        effectiveTo: day(0),
+      });
+      await expectHttpError(post(tc.id, closed.id), 422, "VALIDATION_FAILED");
+
+      // Live window — today sits inside [from, to).
+      const tl = await seedType(tenantA);
+      const live = await seedPolicy(tenantA, tl.id, {
+        effectiveFrom: day(-60),
+        effectiveTo: day(60),
+      });
+      const posted = await post(tl.id, live.id);
+      expect(posted.item.sourcePolicyId).toBe(live.id);
+    },
+  );
+
+  envIt(
+    "the request Σ window follows the NEXT leave-year start — a '02-29' yearStart keeps 2028-02-28 inside the 2027 period",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const emp = await seedEmployee(tenantA);
+      try {
+        await run(tenantA, () =>
+          leaveRepo.withTx((tx) =>
+            upsertTenantSetting(
+              tx,
+              tenantA,
+              SEED_LEAVE_YEAR_START_KEY,
+              "02-29",
+            ),
+          ),
+        );
+        // Under '02-29': 2027's period opens 2027-02-28 (Feb clamps); the
+        // leap year's opens 2028-02-29 — so 2028-02-28 is INSIDE the 2027
+        // window, never the head of the next one.
+        const period = "2027-02-28";
+        const key = { employeeId: emp.id, leaveTypeId: t.id, period };
+        await run(tenantA, () =>
+          leave.postEntitlement({ ...key, amount: 5 }, a, META),
+        );
+        await seedRequest(tenantA, {
+          employeeId: emp.id,
+          leaveTypeId: t.id,
+          startDate: "2028-02-28",
+          endDate: "2028-02-28",
+          status: "approved",
+          amount: "2.00",
+        });
+        // Any write re-asserts the Σ — the boundary-day request counts.
+        await run(tenantA, () =>
+          leave.postAdjustment(
+            { ...key, amount: 1, reason: "manual" },
+            a,
+            META,
+          ),
+        );
+        const bal = await balanceOf(tenantA, emp.id, t.id, period, a);
+        expect(bal!.taken).toBe(2);
+      } finally {
+        await run(tenantA, () =>
+          leaveRepo.withTx((tx) =>
+            upsertTenantSetting(
+              tx,
+              tenantA,
+              SEED_LEAVE_YEAR_START_KEY,
+              "01-01",
+            ),
+          ),
+        );
+      }
+    },
+  );
+
+  envIt(
+    "a LATE same-tx failure (the outbox append) rolls back the grant, balance row, and audit — the service path is atomic too",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      const emp = await seedEmployee(tenantA);
+      const key = {
+        employeeId: emp.id,
+        leaveTypeId: t.id,
+        period: currentPeriod(),
+      };
+      const spy = vi
+        .spyOn(outbox, "append")
+        .mockRejectedValueOnce(new Error("spec-forced outbox failure"));
+      try {
+        await expect(
+          run(tenantA, () =>
+            leave.postEntitlement({ ...key, amount: 4 }, a, META),
+          ),
+        ).rejects.toThrow("spec-forced outbox failure");
+      } finally {
+        spy.mockRestore();
+      }
+      const bal = await run(tenantA, () =>
+        leaveRepo.withTx((tx) => leaveRepo.findLeaveBalance(tx, key)),
+      );
+      expect(bal, "balance row must roll back with the tx").toBeUndefined();
+      const rows = await run(tenantA, () =>
+        leave.listEntitlements({ employeeId: emp.id, limit: 10 }, a),
+      );
+      expect(rows.items.length).toBe(0);
+      const events = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.entitlement.posted" }),
+        ),
+      );
+      expect(
+        events.filter(
+          (e) =>
+            (e.payload as Record<string, unknown>)["employeeId"] === emp.id,
+        ).length,
+      ).toBe(0);
+      const logs = await auditLog(tenantA);
+      expect(
+        logs.some(
+          (r) =>
+            r.action === "leave.entitlement.posted" &&
+            (r.newValues as Record<string, unknown> | null)?.["employeeId"] ===
+              emp.id,
+        ),
+      ).toBe(false);
+    },
+  );
+
+  envIt(
+    "the expiry boundary resolves in the EMPLOYEE's business timezone (§5.2 chain) — a UTC-only clock misses the boundary",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const t = await seedType(tenantA);
+      // Boundary: period 2026-01-01 + carryoverExpiryMonths 1 → 2026-02-01.
+      await seedPolicy(tenantA, t.id, {
+        effectiveFrom: "2026-01-01",
+        carryoverExpiryMonths: 1,
+      });
+      const grant = (employeeId: string) => ({
+        employeeId,
+        leaveTypeId: t.id,
+        period: "2026-01-01",
+        amount: 5,
+        carriedOver: 2,
+      });
+      const correction = (employeeId: string) => ({
+        employeeId,
+        leaveTypeId: t.id,
+        period: "2026-01-01",
+        amount: -4,
+        reason: "correction" as const,
+      });
+
+      // Frozen at 2026-01-31T12:00Z: UTC reads 01-31 (pre-boundary);
+      // Kiritimati (+14) and Auckland (+13) already read 02-01 — the
+      // expiry boundary IS the local business date.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2026-01-31T12:00:00Z"));
+
+        // §5.2 leg 1 — workSchedule.timezone WINS over the legal entity's
+        // (the entity's New York clock reads 01-31 — NOT crossed).
+        const ws = await run(tenantA, () =>
+          orgRepo.withTx((tx) =>
+            orgRepo.insertWorkSchedule(tx, {
+              name: `WS ${code("W")}`,
+              weeklyPattern: { mon: 8, tue: 8, wed: 8, thu: 8, fri: 8 },
+              hoursPerWeek: "40.00",
+              timezone: "Pacific/Kiritimati",
+            }),
+          ),
+        );
+        const leNy = await run(tenantA, () =>
+          orgRepo.withTx((tx) =>
+            orgRepo.insertLegalEntity(tx, {
+              name: `LE ${code("L")}`,
+              code: code("LE"),
+              country: "US",
+              currencyCode: "USD",
+              timezone: "America/New_York",
+            }),
+          ),
+        );
+        const wsEmp = await seedEmployee(tenantA, {
+          workScheduleId: ws.id,
+          legalEntityId: leNy.id,
+        });
+        // §5.2 leg 2 — no schedule → the legal entity's timezone.
+        const leNz = await run(tenantA, () =>
+          orgRepo.withTx((tx) =>
+            orgRepo.insertLegalEntity(tx, {
+              name: `LE ${code("L")}`,
+              code: code("LE"),
+              country: "NZ",
+              currencyCode: "NZD",
+              timezone: "Pacific/Auckland",
+            }),
+          ),
+        );
+        const leEmp = await seedEmployee(tenantA, {
+          legalEntityId: leNz.id,
+        });
+        // §5.2 leg 3 — neither → UTC.
+        const utcEmp = await seedEmployee(tenantA);
+
+        for (const emp of [wsEmp, leEmp, utcEmp]) {
+          await run(tenantA, () =>
+            leave.postEntitlement(grant(emp.id), a, META),
+          );
+        }
+
+        // Locally past the boundary: residue 2 is unspendable → a −4
+        // correction leaves available = 5 − 2 − 4 = −1 → 422.
+        for (const emp of [wsEmp, leEmp]) {
+          await expectHttpError(
+            run(tenantA, () =>
+              leave.postAdjustment(correction(emp.id), a, META),
+            ),
+            422,
+            LEAVE_ERROR_CODES.LEAVE_INSUFFICIENT_BALANCE,
+          );
+        }
+        // UTC still reads 01-31 — pre-boundary, the residue spends.
+        const ok = await run(tenantA, () =>
+          leave.postAdjustment(correction(utcEmp.id), a, META),
+        );
+        expect(ok.item.amount).toBe(-4);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  envIt(
     "ledger list reads — cursor-paginated, period/type filtered, and the page boundary never duplicates a row",
     { timeout: TEST_TIMEOUT },
     async () => {
@@ -3044,6 +3414,29 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
         run(tenantA, () =>
           leave.listBalances(
             { employeeId: outsider.id, limit: 10 },
+            teamReader,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+      // §9.2 grants `team:read` the balance VIEW only — the posting
+      // histories are `leave:read` territory. The covered report's
+      // ledger answers 404 (existence never leaks).
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listEntitlements(
+            { employeeId: report.id, limit: 10 },
+            teamReader,
+          ),
+        ),
+        404,
+        LEAVE_ERROR_CODES.NOT_FOUND,
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          leave.listAdjustments(
+            { employeeId: report.id, limit: 10 },
             teamReader,
           ),
         ),

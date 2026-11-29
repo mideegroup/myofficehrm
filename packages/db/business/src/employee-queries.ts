@@ -33,6 +33,7 @@ import {
   fileObjects,
   importJobs,
   leaveRequests,
+  legalEntities,
   lifecycleEvents,
   locations,
   outboxEvents,
@@ -42,6 +43,7 @@ import {
   terminations,
   userRoles,
   userTokens,
+  workSchedules,
 } from "./schema.js";
 
 /**
@@ -146,6 +148,29 @@ export async function findEmployeeByIdForNoKeyUpdate(
     .limit(1)
     .for("no key update");
   return rows[0];
+}
+
+/** The employee's business-date timezone — leave.md §5.2's recorded
+ *  fallback chain `WorkSchedule.timezone → LegalEntity.timezone →
+ *  UTC` (the schedule-less leg returns NULL → the caller falls to
+ *  UTC). Unlocked read — the timezone is a rendering input, not a
+ *  validation row. */
+export async function findEmployeeTimezone(
+  tx: BusinessTx,
+  id: string,
+): Promise<string | null | undefined> {
+  const rows = await tx
+    .select({
+      timezone: sql<
+        string | null
+      >`coalesce(${workSchedules.timezone}, ${legalEntities.timezone})`,
+    })
+    .from(employees)
+    .leftJoin(workSchedules, eq(workSchedules.id, employees.workScheduleId))
+    .leftJoin(legalEntities, eq(legalEntities.id, employees.legalEntityId))
+    .where(eq(employees.id, id))
+    .limit(1);
+  return rows[0] === undefined ? undefined : rows[0].timezone;
 }
 
 export async function listEmployees(

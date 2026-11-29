@@ -150,6 +150,18 @@ export function isLeavePeriodStart(yearStart: string, period: string): boolean {
   return leavePeriodStart(yearStart, period) === period;
 }
 
+/** The NEXT leave-year start after `period` — the exclusive end of the
+ *  window the request Σs charge. NOT `period + 12 months`: a `02-29`
+ *  year-start clamps to Feb 28 in non-leap years, so the leap year
+ *  following one starts Feb 29 — `period + 12mo` would cut the window
+ *  a day short and drop the boundary day's requests. A date 13 months
+ *  after any period start always lands inside the NEXT leave year
+ *  (periods are 365–366 days), so its {@link leavePeriodStart} IS the
+ *  next start. */
+export function leavePeriodEnd(yearStart: string, period: string): string {
+  return leavePeriodStart(yearStart, addLeaveMonths(period, 13));
+}
+
 /** Postgres-compatible month arithmetic on a `YYYY-MM-DD` business
  *  date: day-of-month clamps to the target month (Jan 31 + 1mo → Feb
  *  28/29 — the `+ interval 'N months'` rule, which the §4.6
@@ -312,9 +324,10 @@ export async function ensureLeaveBalance(
  *
  * `leave_requests` carries no `period` column — §5.4 derives it from
  * `startDate` (a request may not span a boundary, so the whole amount
- * charges the period containing its start). `periodEnd = period + 12
- * months` — stored periods are always aligned year-starts, so the next
- * start is exactly one year out.
+ * charges the period containing its start). `periodEnd` is the NEXT
+ * leave-year start under the same `leave.yearStart` ({@link
+ * leavePeriodEnd} — a `02-29` year-start clamps, so `period + 12mo`
+ * is NOT always the next start).
  *
  * Caller must hold the row lock first (`ensureLeaveBalance`); the
  * UPDATE touches the one row and returns its post-write columns.
@@ -322,8 +335,9 @@ export async function ensureLeaveBalance(
 export async function recomputeLeaveBalance(
   tx: BusinessTx,
   key: LeaveBalanceKey,
+  yearStart: string,
 ): Promise<LeaveBalanceRow> {
-  const periodEnd = addLeaveMonths(key.period, 12);
+  const periodEnd = leavePeriodEnd(yearStart, key.period);
   const rows = await tx
     .update(leaveBalances)
     .set({
@@ -561,6 +575,9 @@ export interface InsertLeaveEntitlementInput {
   carriedOver?: string | null | undefined;
   /** The authoring policy — NULL for manual posts (§6.1). */
   sourcePolicyId?: string | null | undefined;
+  /** The `Idempotency-Key` replay seam (§10.1 conventions — the
+   *  partial unique dedupes a double-submit; NULL = no replay claim). */
+  idempotencyKey?: string | null | undefined;
   createdBy?: string | null | undefined;
 }
 
@@ -589,6 +606,9 @@ export interface InsertLeaveAdjustmentInput {
   reason: string;
   /** The posting user — NULL for system sweeps (§6.1). */
   actorId?: string | null | undefined;
+  /** The `Idempotency-Key` replay seam (§10.1 conventions — the
+   *  partial unique dedupes a double-submit; NULL = no replay claim). */
+  idempotencyKey?: string | null | undefined;
   createdBy?: string | null | undefined;
 }
 
@@ -606,6 +626,45 @@ export async function insertLeaveAdjustment(
     throw new Error("leave_adjustments insert returned no row");
   }
   return row;
+}
+
+/** The idempotency replay reads — the unique just proved the key is
+ *  claimed; answer the FIRST mint's row (live-filtered like every
+ *  ledger read — a claimed key whose row is dead still blocks reuse). */
+export async function findLeaveEntitlementByIdempotencyKey(
+  tx: BusinessTx,
+  idempotencyKey: string,
+): Promise<LeaveEntitlementRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(leaveEntitlements)
+    .where(
+      and(
+        eq(leaveEntitlements.idempotencyKey, idempotencyKey),
+        isNull(leaveEntitlements.deletedAt),
+        isNull(leaveEntitlements.purgedAt),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export async function findLeaveAdjustmentByIdempotencyKey(
+  tx: BusinessTx,
+  idempotencyKey: string,
+): Promise<LeaveAdjustmentRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(leaveAdjustments)
+    .where(
+      and(
+        eq(leaveAdjustments.idempotencyKey, idempotencyKey),
+        isNull(leaveAdjustments.deletedAt),
+        isNull(leaveAdjustments.purgedAt),
+      ),
+    )
+    .limit(1);
+  return rows[0];
 }
 
 export interface InsertLeaveRequestInput {
