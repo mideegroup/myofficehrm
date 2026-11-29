@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Inject,
   Param,
   Patch,
@@ -28,9 +29,14 @@ import {
   leavePolicyPatchBody,
   leaveTypeCreateBody,
   leaveTypePatchBody,
+  listAdjustmentsQuery,
+  listBalancesQuery,
+  listEntitlementsQuery,
   listPoliciesQuery,
   listTypesQuery,
   parseBody,
+  postAdjustmentBody,
+  postEntitlementBody,
   purgeBody,
   uuidParam,
 } from "./leave.dto.js";
@@ -42,7 +48,9 @@ import { LeaveService, type LeaveRequestMeta } from "./leave.service.js";
  *   `GET|POST /leave/types`, `GET|PATCH /leave/types/:id`,
  *   `POST /leave/types/:id/{archive,restore,purge,unpurge}`,
  *   `DELETE /leave/types/:id`,
- *   `GET|POST /leave/policies`, `GET|PATCH /leave/policies/:id`.
+ *   `GET|POST /leave/policies`, `GET|PATCH /leave/policies/:id`,
+ *   `GET|POST /leave/entitlements`, `GET /leave/balances`,
+ *   `GET|POST /leave/adjustments`            (P3-T3 — the ledger).
  *
  * Route posture — every route is tenant-resolved + authenticated;
  * reads carry `leave:read`, mutations `leave:write` + the §9.1
@@ -285,6 +293,97 @@ export class LeaveController {
         input,
         principal,
         meta(request),
+      ),
+    );
+  }
+
+  // ── P3-T3 — the ledger surfaces (§4/§6, §9.2, §10.1) ─────────────
+  //
+  //   GET|POST /leave/entitlements   manual grant posting
+  //   GET      /leave/balances       materialized rows + derived available
+  //   GET|POST /leave/adjustments    the correction ledger
+  //
+  // The GETs carry NO @RequiresPermissions — §9.2's read axes are an
+  // OR: `leave:read`/`team:read` scoped coverage OR the self axis
+  // (`ownEmployeeId`), and the decorator can't express "key OR self".
+  // The service's scope-intersect answers out-of-scope with 404
+  // (never a leak); POSTs still gate `leave:write` at the route —
+  // ledger writes have NO self axis.
+
+  @Get("entitlements")
+  async listEntitlements(
+    @CurrentUser() principal: AuthPrincipal,
+    @Query() query: unknown,
+    @Req() request: RequestWithId,
+  ) {
+    const q = parseBody(listEntitlementsQuery, query ?? {});
+    return this.envelope(
+      request,
+      await this.leave.listEntitlements(q, principal),
+    );
+  }
+
+  @RequiresPermissions("leave:write")
+  @Post("entitlements")
+  async postEntitlement(
+    @CurrentUser() principal: AuthPrincipal,
+    @Body() body: unknown,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
+    @Req() request: Request & RequestWithId,
+  ) {
+    const input = parseBody(postEntitlementBody, body);
+    // §10.1 conventions — `Idempotency-Key` honored: a replayed key
+    // answers the first mint, never a second posting.
+    return this.envelope(
+      request,
+      await this.leave.postEntitlement(
+        input,
+        principal,
+        meta(request),
+        idempotencyKey === undefined ? {} : { idempotencyKey },
+      ),
+    );
+  }
+
+  @Get("balances")
+  async listBalances(
+    @CurrentUser() principal: AuthPrincipal,
+    @Query() query: unknown,
+    @Req() request: RequestWithId,
+  ) {
+    const q = parseBody(listBalancesQuery, query ?? {});
+    return this.envelope(request, await this.leave.listBalances(q, principal));
+  }
+
+  @Get("adjustments")
+  async listAdjustments(
+    @CurrentUser() principal: AuthPrincipal,
+    @Query() query: unknown,
+    @Req() request: RequestWithId,
+  ) {
+    const q = parseBody(listAdjustmentsQuery, query ?? {});
+    return this.envelope(
+      request,
+      await this.leave.listAdjustments(q, principal),
+    );
+  }
+
+  @RequiresPermissions("leave:write")
+  @Post("adjustments")
+  async postAdjustment(
+    @CurrentUser() principal: AuthPrincipal,
+    @Body() body: unknown,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
+    @Req() request: Request & RequestWithId,
+  ) {
+    const input = parseBody(postAdjustmentBody, body);
+    return this.envelope(
+      request,
+      await this.leave.postAdjustment(
+        input,
+        principal,
+        meta(request),
+        idempotencyKey === undefined ? {} : { idempotencyKey },
       ),
     );
   }

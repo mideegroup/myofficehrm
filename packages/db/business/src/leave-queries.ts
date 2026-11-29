@@ -289,6 +289,26 @@ export async function findLeaveTypeByIdForUpdate(
   return rows[0];
 }
 
+/** The FOR NO KEY UPDATE variant — the reference-validation lock
+ *  (P3-T3's ledger writes): blocks archive/delete/state transitions
+ *  on the type while a post validates it, but COEXISTS with sibling
+ *  reference reads and the implicit FOR KEY SHARE an FK check takes —
+ *  FOR UPDATE would serialize ledger posts against each other and
+ *  deadlock against reparent-style key-share holds (the eligibility-
+ *  lock precedent). */
+export async function findLeaveTypeByIdForNoKeyUpdate(
+  tx: BusinessTx,
+  id: string,
+): Promise<LeaveTypeRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(leaveTypes)
+    .where(eq(leaveTypes.id, id))
+    .limit(1)
+    .for("no key update");
+  return rows[0];
+}
+
 /** Config columns a PATCH may write — `code`/`codeNormalized` are
  *  absent BY TYPE: the code is reserved forever (§10 — immutable after
  *  create), and the generated column can't be written anyway. `unit`
@@ -489,6 +509,23 @@ export async function findLeavePolicyById(
     .limit(1)
     .$dynamic();
   const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+/** The FOR NO KEY UPDATE variant — the ledger write's
+ *  `sourcePolicyId` validation lock (P3-T3): a window-close PATCH or a
+ *  hard delete mid-post serializes instead of leaving a dangling
+ *  "live policy" verdict, while sibling reference reads coexist. */
+export async function findLeavePolicyByIdForNoKeyUpdate(
+  tx: BusinessTx,
+  id: string,
+): Promise<LeavePolicyRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(leavePolicies)
+    .where(eq(leavePolicies.id, id))
+    .limit(1)
+    .for("no key update");
   return rows[0];
 }
 

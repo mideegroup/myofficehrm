@@ -33,6 +33,7 @@ import {
   fileObjects,
   importJobs,
   leaveRequests,
+  legalEntities,
   lifecycleEvents,
   locations,
   outboxEvents,
@@ -42,6 +43,7 @@ import {
   terminations,
   userRoles,
   userTokens,
+  workSchedules,
 } from "./schema.js";
 
 /**
@@ -123,6 +125,53 @@ export async function findEmployeeById(
     .limit(1)
     .$dynamic();
   const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+/** The FOR NO KEY UPDATE variant — P3-T3's ledger write validates the
+ *  employee is live under this lock: status/visibility writes (a
+ *  separation, a purge stamp, a delete) serialize against it, while an
+ *  FK-validation's implicit FOR KEY SHARE slips under it. NKU↔NKU DO
+ *  conflict — two concurrent posts on the same employee serialize on
+ *  this row — which is correct (conservative): the real distinction vs
+ *  FOR UPDATE is that FOR UPDATE would ALSO block FOR KEY SHARE, so
+ *  every insert that FK-references employees would queue behind a
+ *  ledger post's liveness check. */
+export async function findEmployeeByIdForNoKeyUpdate(
+  tx: BusinessTx,
+  id: string,
+): Promise<EmployeeRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(employees)
+    .where(eq(employees.id, id))
+    .limit(1)
+    .for("no key update");
+  return rows[0];
+}
+
+/** The employee's business-date timezone INPUTS — leave.md §5.2's
+ *  recorded fallback chain `WorkSchedule.timezone → LegalEntity.timezone
+ *  → UTC`, returned as both legs: org rows store free text, so a
+ *  corrupt schedule value must not dead-end the chain — the caller
+ *  takes the first USABLE leg and falls to UTC. Unlocked read — the
+ *  timezone is a rendering input, not a validation row. */
+export async function findEmployeeTimezone(
+  tx: BusinessTx,
+  id: string,
+): Promise<
+  { workSchedule: string | null; legalEntity: string | null } | undefined
+> {
+  const rows = await tx
+    .select({
+      workSchedule: workSchedules.timezone,
+      legalEntity: legalEntities.timezone,
+    })
+    .from(employees)
+    .leftJoin(workSchedules, eq(workSchedules.id, employees.workScheduleId))
+    .leftJoin(legalEntities, eq(legalEntities.id, employees.legalEntityId))
+    .where(eq(employees.id, id))
+    .limit(1);
   return rows[0];
 }
 

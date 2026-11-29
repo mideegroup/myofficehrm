@@ -2189,6 +2189,7 @@ export const leaveEntitlements = business.table(
     amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
     carriedOver: numeric("carried_over", { precision: 10, scale: 2 }),
     sourcePolicyId: uuid("source_policy_id"),
+    idempotencyKey: text("idempotency_key"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2207,6 +2208,9 @@ export const leaveEntitlements = business.table(
       t.leaveTypeId,
       t.period,
     ),
+    uniqueIndex("leave_entitlements_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} is not null`),
     check("leave_entitlements_amount_check", sql`${t.amount} > 0`),
     check(
       "leave_entitlements_carried_over_check",
@@ -2398,6 +2402,7 @@ export const leaveAdjustments = business.table(
     amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
     reason: text("reason").notNull(),
     actorId: uuid("actor_id"), // value ref → users; NULL = system sweep
+    idempotencyKey: text("idempotency_key"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2413,6 +2418,9 @@ export const leaveAdjustments = business.table(
       t.leaveTypeId,
       t.period,
     ),
+    uniqueIndex("leave_adjustments_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} is not null`),
     check("leave_adjustments_amount_check", sql`${t.amount} <> 0`),
     check("leave_adjustments_reason_check", sql`btrim(${t.reason}) <> ''`),
     foreignKey({

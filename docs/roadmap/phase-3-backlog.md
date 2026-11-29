@@ -384,7 +384,91 @@ produces exact materialized columns; concurrent same-key writes
 serialize on the row lock (spec proves no lost update); outbox + audit
 rows land in the causal tx.
 
-**Evidence (on completion):** commit pointer + spec coverage.
+**Evidence (2026-11-29 — prepared on `feature/p3-leave-ledger` @
+`development` tip `f21d696` post-T2-merge — uncommitted pending owner
+review):**
+
+- **Spine (`packages/db/business/src/leave-ledger.ts`, new)** — the
+  §6.3 discipline as one seam every ledger write flows through:
+  `ensureLeaveBalance` = `INSERT … ON CONFLICT DO NOTHING` then
+  `SELECT … FOR UPDATE` (the row lock IS the serialization point —
+  insert-or-read race converges to ONE row, proven in spec);
+  `recomputeLeaveBalance` SETs each of `entitled`/`adjusted`/`taken`/
+  `pending` from its §6.2 Σ-source inside the caller's tx — a
+  projection, never a `+=`. §4.1 helpers: `amountToQuanta`/
+  `quantaToAmount` (integer counts — day→0.5, hour→0.25; off-quantum
+  rejects, never rounds), `leavePeriodStart`/`assertPeriodAligned`
+  against the `leave.yearStart` TenantSetting (`'01-01'` default).
+  §4.6 `expiryUnpostedQuanta` verbatim — live-policy
+  `carryoverExpiryMonths` ∧ `today ≥ periodStart + N months` ⇒
+  `max(0, residueNow − |posted 'carryover-expiry'|)`; self-converging
+  once the sweep's adjustment lands inside `adjusted`.
+- **Repositories** — `LeaveRepository` gains the tx-parameterized
+  ledger wraps + re-exports the pure helpers/row types (hrm can't
+  reach `db-business`); `findLeaveTypeByIdForNoKeyUpdate`,
+  `findLeavePolicyByIdForNoKeyUpdate`,
+  `findEmployeeByIdForNoKeyUpdate` added for the reference-validation
+  lock level.
+- **Routes (§10.1 verbatim)** — `GET/POST /leave/entitlements`,
+  `GET /leave/balances`, `GET/POST /leave/adjustments`. GETs ride
+  `assertLedgerReadable` (`leave:read`/`team:read` coverage via
+  `resolveCoverage`, OR own-employee self reads — §9.2's independent
+  axes, so no decorator on the GETs); POSTs are
+  `@RequiresPermissions("leave:write")` + `assertLedgerWritable`
+  (scope coverage + live-employee check →
+  `employeeInactiveReference`). `employeeId` is required on all three
+  GETs per §10.1; missing/out-of-scope employees answer 404 (the
+  scope answer, not existence). Cursor = `(created_at, id)` keyset
+  decoded through `extract(epoch)` — µs-exact, no ISO-truncation
+  boundary duplicates.
+- **Writes (ONE tx each)** — `postEntitlement`: live employee + live
+  type (`findActiveLeaveTypeById`) + aligned period + on-quantum
+  `amount > 0` + `carriedOver ∈ [0, amount]` + same-type live
+  `sourcePolicyId` → insert → ensure+recompute →
+  `leave.entitlement.posted` outbox (§12.1 verbatim) → audit
+  `leave.entitlement.posted` with `newValues.balanceDelta`.
+  `postAdjustment`: same guards + signed non-zero on-quantum amount +
+  `manual | correction` reason (the zod enum IS the sweep-word gate —
+  `carryover-expiry` never enters via a user post) + `actorId` =
+  posting user → §4.6 gate on negative posts (`assertSpendable` —
+  overdraw needs the type's `allowNegativeBalance`, no admin bypass)
+  → insert → recompute → `leave.adjusted` outbox + audit
+  `leave.adjustment.created` (the namespace split is verbatim §12.1
+  vs §12.3). The balance row itself is never separately audited.
+- **`available` is derived, never stored** — `GET /leave/balances`
+  returns the materialized columns + `available` computed on read
+  (`expiryUnposted` included via the batched derivation — one live-
+  policy + one expiry-Σ read per page, not per row).
+- **Lanes run (interim discipline — fresh scratch DB `leave_t3_spec`
+  on the local postgres, `migrate bootstrap` + `apply` clean through
+  `0071`):**
+  - `pnpm -F @myofficehrm/api exec vitest run
+    src/leave.integration.spec.ts` — **36/36** incl. exact-Σ columns
+    on a grant+adjustment+request fixture, the held-lock
+    serialization proof (owner `FOR UPDATE` + a racing post → both
+    land, full Σ), the insert-or-read race converging to ONE row,
+    same-tx atomicity (a CHECK-tripped post leaves no balance/outbox/
+    audit residue), the `expiryUnposted` boundary fixture + post-
+    sweep self-convergence, `LEAVE_INSUFFICIENT_BALANCE` on flag-off
+    overdraw + flag-on honest negative, the admin-vocabulary reason
+    gate, and the admin/scoped/self deny matrix on all five routes.
+  - `pnpm turbo build typecheck lint` · `pnpm test` · `pnpm
+    format:check` — all green.
+- **Post-review (2026-11-29, verdict approve — no blockers; findings
+  fixed same day):** `findEmployeeByIdForNoKeyUpdate`'s comment
+  corrected — NKU↔NKU DO conflict (concurrent posts on one employee
+  serialize on the row); the real distinction vs FOR UPDATE is FOR
+  KEY SHARE compatibility. `findLeavePolicyLiveAt` flipped to
+  `effective_from DESC` — the batch twin's Map-overwrite already kept
+  latest; both helpers now pin the same row and the "latest start"
+  comment is true. `deriveAvailableBatch`'s `?? "day"` fallback
+  replaced with an explicit invariant throw — RESTRICT +
+  zero-reference hard-delete keep the type row while balances
+  reference it; a silent "day" default would mis-quantize an hour
+  type. `insertLeaveRequest` left in the ledger-writes section as
+  documented — it IS the T5 submit seam; a fixture-seam move would
+  only be moved back. Re-verified: typecheck/lint/format clean,
+  `leave.integration.spec.ts` 36/36 on `leave_t3_spec`.
 
 **Non-goals:** accrual/carryover sweeps (T6 — this card ships the
 primitives they post through); request writes (T5); ESS reads (T7).
