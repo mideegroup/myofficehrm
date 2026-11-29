@@ -469,6 +469,11 @@ async function suppress(tenantId: string, userId: string, category: string) {
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
+  // The document-expiring fixtures assume the default lead windows
+  // — pin the knob (set, not ??=) so an ambient override can't
+  // shrink the sweep's selection out from under the emitted-event
+  // assertions.
+  process.env.JOBS_DOC_EXPIRING_LEAD_DAYS = "30,14,7";
   app = await boot();
   context = app.get(TenantContext);
   leave = app.get(LeaveService);
