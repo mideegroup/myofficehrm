@@ -1,4 +1,10 @@
 import { Inject, Injectable } from "@nestjs/common";
+import {
+  isTimeZone,
+  todayIn,
+  toTimeZone,
+  type TimeZone,
+} from "@myofficehrm/types";
 
 import {
   type AuditEntryInput,
@@ -134,19 +140,21 @@ function businessToday(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-/** The business date in a named IANA zone — §5.2's "today": the
- *  employee's timezone context, NOT the server's UTC clock (the two
- *  disagree for up to a day around midnight; `expiryUnposted`'s
- *  boundary must evaluate in the zone the employee works). NULL/absent
- *  falls to UTC — the chain's last leg. `en-CA` formats `YYYY-MM-DD`. */
-function businessTodayInZone(tz: string | null | undefined): string {
-  if (tz === null || tz === undefined) return businessToday();
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+/** The first USABLE zone in §5.2's chain — org rows store free text,
+ *  so a corrupt schedule value can't dead-end the employee's leave ops
+ *  (a stored `"UTC+05:30"` offset isn't an IANA zone): skip it to the
+ *  legal entity's zone, then to the chain's last leg — UTC. */
+function resolveBusinessZone(
+  workSchedule: string | null | undefined,
+  legalEntity: string | null | undefined,
+): TimeZone {
+  if (workSchedule != null && isTimeZone(workSchedule)) {
+    return toTimeZone(workSchedule);
+  }
+  if (legalEntity != null && isTimeZone(legalEntity)) {
+    return toTimeZone(legalEntity);
+  }
+  return toTimeZone("UTC");
 }
 
 const UUID_PATTERN =
@@ -1041,8 +1049,11 @@ export class LeaveService {
     tx: BusinessTx,
     employeeId: string,
   ): Promise<string> {
-    const tz = await this.employees.findEmployeeTimezone(tx, employeeId);
-    return businessTodayInZone(tz);
+    const zones = await this.employees.findEmployeeTimezone(tx, employeeId);
+    return todayIn(
+      resolveBusinessZone(zones?.workSchedule, zones?.legalEntity),
+      new Date(),
+    );
   }
 
   /** §4.1's `leave.yearStart` TenantSetting (`MM-DD`) — the canon
@@ -1601,9 +1612,6 @@ export class LeaveService {
     try {
       result = await this.repo.withTx(async (tx) => {
         await this.assertLedgerWritable(tx, actor, input.employeeId);
-        // §5.2's chain — the expiry boundary resolves in the EMPLOYEE's
-        // business date, never the server's UTC clock.
-        const today = await this.businessTodayFor(tx, input.employeeId);
         const type = await this.assertLiveTypeForLedger(tx, input.leaveTypeId);
         const yearStart = await this.leaveYearStart(tx);
         this.assertPeriodAligned(yearStart, input.period);
@@ -1630,6 +1638,11 @@ export class LeaveService {
           actor.userId,
         );
         if (amountQuanta < 0) {
+          // §5.2's chain — the expiry boundary resolves in the
+          // EMPLOYEE's business date, never the server's UTC clock.
+          // Looked up only when spendability needs it — a corrupt
+          // stored zone can't reach a spend-free post.
+          const today = await this.businessTodayFor(tx, input.employeeId);
           const available = await this.deriveAvailableQuanta(
             tx,
             balance,

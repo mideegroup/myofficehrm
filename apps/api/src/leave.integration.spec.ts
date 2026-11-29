@@ -22,6 +22,7 @@ import {
   LeaveService,
   type LeaveRequestMeta,
 } from "./hrm/leave/leave.service.js";
+import { legalEntityCreateBody } from "./hrm/org/org.dto.js";
 import { OrgService } from "./hrm/org/org.service.js";
 import { AuthGuard } from "./shared/auth/auth.guard.js";
 import { AuthRepository } from "./shared/auth/auth.repository.js";
@@ -3147,6 +3148,8 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
         reason: "correction" as const,
       });
 
+      // §5.2 leg 3 — neither → UTC.
+      const utcEmp = await seedEmployee(tenantA);
       // Frozen at 2026-01-31T12:00Z: UTC reads 01-31 (pre-boundary);
       // Kiritimati (+14) and Auckland (+13) already read 02-01 — the
       // expiry boundary IS the local business date.
@@ -3196,10 +3199,38 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
         const leEmp = await seedEmployee(tenantA, {
           legalEntityId: leNz.id,
         });
-        // §5.2 leg 3 — neither → UTC.
-        const utcEmp = await seedEmployee(tenantA);
+        // Corrupt stored zones skip to the first USABLE leg: an
+        // offset-shaped schedule value falls through to the legal
+        // entity's Auckland (crossed), a wholly-corrupt chain to UTC.
+        const wsOffset = await run(tenantA, () =>
+          orgRepo.withTx((tx) =>
+            orgRepo.insertWorkSchedule(tx, {
+              name: `WS ${code("W")}`,
+              weeklyPattern: { mon: 8 },
+              hoursPerWeek: "8.00",
+              timezone: "UTC+05:30",
+            }),
+          ),
+        );
+        const badWsEmp = await seedEmployee(tenantA, {
+          workScheduleId: wsOffset.id,
+          legalEntityId: leNz.id,
+        });
+        const wsBogus = await run(tenantA, () =>
+          orgRepo.withTx((tx) =>
+            orgRepo.insertWorkSchedule(tx, {
+              name: `WS ${code("W")}`,
+              weeklyPattern: { mon: 8 },
+              hoursPerWeek: "8.00",
+              timezone: "Mars/Olympus",
+            }),
+          ),
+        );
+        const badOnlyEmp = await seedEmployee(tenantA, {
+          workScheduleId: wsBogus.id,
+        });
 
-        for (const emp of [wsEmp, leEmp, utcEmp]) {
+        for (const emp of [wsEmp, leEmp, utcEmp, badWsEmp, badOnlyEmp]) {
           await run(tenantA, () =>
             leave.postEntitlement(grant(emp.id), a, META),
           );
@@ -3207,7 +3238,7 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
 
         // Locally past the boundary: residue 2 is unspendable → a −4
         // correction leaves available = 5 − 2 − 4 = −1 → 422.
-        for (const emp of [wsEmp, leEmp]) {
+        for (const emp of [wsEmp, leEmp, badWsEmp]) {
           await expectHttpError(
             run(tenantA, () =>
               leave.postAdjustment(correction(emp.id), a, META),
@@ -3217,13 +3248,62 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
           );
         }
         // UTC still reads 01-31 — pre-boundary, the residue spends.
-        const ok = await run(tenantA, () =>
-          leave.postAdjustment(correction(utcEmp.id), a, META),
-        );
-        expect(ok.item.amount).toBe(-4);
+        // The wholly-corrupt chain lands on the same UTC leg.
+        for (const emp of [utcEmp, badOnlyEmp]) {
+          const ok = await run(tenantA, () =>
+            leave.postAdjustment(correction(emp.id), a, META),
+          );
+          expect(ok.item.amount).toBe(-4);
+        }
       } finally {
         vi.useRealTimers();
       }
+
+      // The chain resolves only when spendability needs it — a
+      // spend-free post never touches the timezone lookup.
+      const tzSpy = vi.spyOn(employeeRepo, "findEmployeeTimezone");
+      try {
+        await run(tenantA, () =>
+          leave.postAdjustment(
+            {
+              employeeId: utcEmp.id,
+              leaveTypeId: t.id,
+              period: "2026-01-01",
+              amount: 1,
+              reason: "manual",
+            },
+            a,
+            META,
+          ),
+        );
+        expect(tzSpy).not.toHaveBeenCalled();
+      } finally {
+        tzSpy.mockRestore();
+      }
+
+      // The write edge rejects non-IANA values outright — offsets and
+      // free text can't be stored by the API (repo seeds bypass it).
+      for (const tz of ["UTC+05:30", "Mars/Olympus", "+05:30"]) {
+        expect(
+          legalEntityCreateBody.safeParse({
+            name: "Spec LE",
+            code: "LE-1",
+            country: "US",
+            currencyCode: "USD",
+            timezone: tz,
+          }).success,
+          `timezone ${tz} must reject`,
+        ).toBe(false);
+      }
+      expect(
+        legalEntityCreateBody.safeParse({
+          name: "Spec LE",
+          code: "LE-1",
+          country: "US",
+          currencyCode: "USD",
+          timezone: "Asia/Colombo",
+        }).success,
+      ).toBe(true);
     },
   );
 

@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { isTimeZone } from "@myofficehrm/types";
+
 import { validationFailed } from "../../shared/auth/errors.js";
 
 /**
@@ -22,7 +24,19 @@ const uuid = z
 const codeField = z.string().trim().min(1).max(64);
 const nameField = z.string().trim().min(1).max(200);
 const countryField = z.string().trim().min(2).max(64);
-const tzField = z.string().trim().min(1).max(64);
+// A timezone is a NAMED IANA zone ("Asia/Colombo") — the §5.2 business-
+// date chain resolves leave/attendance "today" through these values, so
+// free text can't be stored: offsets like "UTC+05:30" and typos reject
+// at the write edge instead of breaking every downstream evaluation.
+const tzField = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine(
+    (v): boolean => isTimeZone(v),
+    "must be a named IANA time zone (e.g. Asia/Colombo)",
+  );
 const nullableRef = uuid.nullable().optional();
 
 export const listQuery = z.object({

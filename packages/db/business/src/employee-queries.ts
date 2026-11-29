@@ -150,27 +150,29 @@ export async function findEmployeeByIdForNoKeyUpdate(
   return rows[0];
 }
 
-/** The employee's business-date timezone — leave.md §5.2's recorded
- *  fallback chain `WorkSchedule.timezone → LegalEntity.timezone →
- *  UTC` (the schedule-less leg returns NULL → the caller falls to
- *  UTC). Unlocked read — the timezone is a rendering input, not a
- *  validation row. */
+/** The employee's business-date timezone INPUTS — leave.md §5.2's
+ *  recorded fallback chain `WorkSchedule.timezone → LegalEntity.timezone
+ *  → UTC`, returned as both legs: org rows store free text, so a
+ *  corrupt schedule value must not dead-end the chain — the caller
+ *  takes the first USABLE leg and falls to UTC. Unlocked read — the
+ *  timezone is a rendering input, not a validation row. */
 export async function findEmployeeTimezone(
   tx: BusinessTx,
   id: string,
-): Promise<string | null | undefined> {
+): Promise<
+  { workSchedule: string | null; legalEntity: string | null } | undefined
+> {
   const rows = await tx
     .select({
-      timezone: sql<
-        string | null
-      >`coalesce(${workSchedules.timezone}, ${legalEntities.timezone})`,
+      workSchedule: workSchedules.timezone,
+      legalEntity: legalEntities.timezone,
     })
     .from(employees)
     .leftJoin(workSchedules, eq(workSchedules.id, employees.workScheduleId))
     .leftJoin(legalEntities, eq(legalEntities.id, employees.legalEntityId))
     .where(eq(employees.id, id))
     .limit(1);
-  return rows[0] === undefined ? undefined : rows[0].timezone;
+  return rows[0];
 }
 
 export async function listEmployees(
