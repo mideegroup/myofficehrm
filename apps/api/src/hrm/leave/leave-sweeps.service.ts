@@ -1026,7 +1026,13 @@ export class LeaveSweepsService implements OnModuleInit {
           ) {
             return;
           }
-          await this.carryoverPair(tx, pair);
+          // Re-read the type inside the item tx — the enumeration
+          // snapshot's `active` flag is stale by posting time; a
+          // deactivation between enumeration and write must close
+          // §2.1's no-new-references gate.
+          const type = await this.repo.findLeaveTypeById(tx, pair.type.id);
+          if (type === undefined) return;
+          await this.carryoverPair(tx, { ...pair, type });
         });
       } catch (error) {
         failures.push(
