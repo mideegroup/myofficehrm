@@ -757,6 +757,16 @@ describe("workflow core — decision idempotency + state posture (F-LEAVE-3)", (
       expect(replay.replayed).toBe(true);
       expect(replay.task.decidedAt?.getTime()).toBe(firstDecidedAt?.getTime());
 
+      // The replay wrote NOTHING — one `workflow.task.decided` audit
+      // row total (the original decide's); a second would mean the
+      // replay re-fired the decision write.
+      const decideAudits = await auditLog(tenantA);
+      expect(
+        decideAudits.filter(
+          (r) => r.action === "workflow.task.decided" && r.entityId === task.id,
+        ),
+      ).toHaveLength(1);
+
       // Same key, DIFFERENT decision — foreign shape → 409.
       await expectHttpError(
         run(tenantA, () =>
@@ -975,6 +985,16 @@ describe("workflow core — cancel cascade + the §10.1 inspection gate", () => 
       expect(replay.replayed).toBe(true);
       expect(replay.task.status).toBe("approved");
       expect(replay.instance.status).toBe("cancelled");
+
+      // …and the replay wrote NOTHING — exactly one `workflow.task.
+      // decided` row exists for the task (the store check is read-only;
+      // a second decide audit would mean the replay re-fired).
+      const after = await auditLog(tenantA);
+      expect(
+        after.filter(
+          (r) => r.action === "workflow.task.decided" && r.entityId === task.id,
+        ),
+      ).toHaveLength(1);
 
       // Rejected is immutable — no withdrawal from a terminal reject.
       const subjectId2 = randomUUID();

@@ -679,6 +679,11 @@ review):**
     no-write signal (a replayed decide never re-emits the domain
     event). Recorded in the `decide` F-LEAVE-3 comment; spec
     asserts the pair after approve→cancel→replay.
+- **Post-review (PR #65 r3 — devin-review lane, 1 finding,
+  addressed):** the replay tests now assert the store check is
+  READ-ONLY — exactly one `workflow.task.decided` audit row per task
+  after replay (same-shape replay AND post-withdrawal replay); a
+  second row would mean the replay re-fired the decision write.
 
 **Non-goals:** the `leave.request` mint call-site (T5 wires submit);
 any Phase-5 machinery (definitions/nodes/conditions/SLA — spec §7.2's
