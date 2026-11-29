@@ -507,6 +507,18 @@ const nextMonday = (): string => {
   return monday;
 };
 
+/** `addDays` result pulled back into the current leave year — same
+ *  walk-back `nextMonday` uses, weekday-preserving (±7 steps). A
+ *  `mon + N` fixture date can spill into January near year-end, where
+ *  `seedRequestReady` holds no entitlement (`currentPeriod()` only)
+ *  and the submit leg would fail before the assertion under test. */
+const clampToLeaveYear = (iso: string): string => {
+  const dec31 = `${day(0).slice(0, 4)}-12-31`;
+  let d = iso;
+  while (d > dec31) d = addDays(d, -7);
+  return d;
+};
+
 /** §5.2's chargeable count under the Mon–Fri fixture pattern. */
 const weekdaysInRange = (start: string, end: string): number => {
   let n = 0;
@@ -5324,11 +5336,12 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       // under an already-submitted request doesn't flip the retry to
       // a reference error — the request's own state gate wins
       // (`409 STATE_INVALID`: the row can never submit again).
+      const resubmitDate = clampToLeaveYear(addDays(mon, 14));
       const r2b = await submitRequestFixture(tenantA, {
         employeeId: f2.emp.id,
         leaveTypeId: f2.type.id,
-        startDate: addDays(mon, 14),
-        endDate: addDays(mon, 14),
+        startDate: resubmitDate,
+        endDate: resubmitDate,
       });
       await run(tenantA, () =>
         leave.updateType(f2.type.id, { active: false }, a, META),
@@ -5443,8 +5456,8 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
             {
               employeeId: f5.emp.id,
               leaveTypeId: f5.type.id,
-              startDate: addDays(mon, 14),
-              endDate: addDays(mon, 14),
+              startDate: clampToLeaveYear(addDays(mon, 14)),
+              endDate: clampToLeaveYear(addDays(mon, 14)),
               reason: "x",
               attachmentFileObjectId: foreignFile.id,
             },
@@ -5462,8 +5475,8 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       const r2 = await submitRequestFixture(tenantA, {
         employeeId: f5.emp.id,
         leaveTypeId: f5.type.id,
-        startDate: addDays(mon, 7),
-        endDate: addDays(mon, 8),
+        startDate: clampToLeaveYear(addDays(mon, 7)),
+        endDate: clampToLeaveYear(addDays(mon, 8)),
       });
       const teamOnly = actor(tenantA, { permissions: ["team:read"] });
       await expectHttpError(
@@ -5515,14 +5528,25 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
         startDate: mon,
         endDate: addDays(mon, 1),
       });
-      // A direct report — `reportsReassigned` on the applied emission
-      // only materializes when the departed actually manages someone.
+      // TWO direct reports — `reportsReassigned` materializes only
+      // when the departed manages someone, and the pair exercises the
+      // cascade's multi-report iteration (the audit-deferral race
+      // proof lives in the next case).
       const report = await seedEmployee(tenantA, {
         legalEntityId: f.entity.id,
         workScheduleId: f.schedule.id,
         managerId: f.emp.id,
       });
+      const report2 = await seedEmployee(tenantA, {
+        legalEntityId: f.entity.id,
+        workScheduleId: f.schedule.id,
+        managerId: f.emp.id,
+      });
       await seedEmployment(tenantA, report.id, f.entity.id, {
+        managerId: f.emp.id,
+        startDate: "2020-01-01",
+      });
+      await seedEmployment(tenantA, report2.id, f.entity.id, {
         managerId: f.emp.id,
         startDate: "2020-01-01",
       });
@@ -5611,10 +5635,111 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
         }
       ).reportsReassigned;
       expect(reassignments).toBeDefined();
-      expect(reassignments!.some((r) => r.employeeId === report.id)).toBe(true);
+      for (const id of [report.id, report2.id]) {
+        expect(reassignments!.some((r) => r.employeeId === id)).toBe(true);
+      }
       for (const id of [req.id, noticeReq.id]) {
         const cancelled = await run(tenantA, () => leave.getRequest(id, a));
         expect(cancelled.item.status).toBe("cancelled");
+      }
+    },
+  );
+
+  envIt(
+    "§8.3's cascade holds NO audit lock while it takes the next report's rows — a competing audit-writer (the cancel leg's signature) never deadlocks the separation",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, {
+        entitlement: 10,
+        employmentStartDate: "2020-01-01",
+      });
+      // TWO reports — with one, `separate` never takes another
+      // report's row after writing an audit, so the deferral has
+      // nothing to prove. listDirectReports orders by id; the LAST
+      // processed report is the contested row (the first must clear
+      // its iteration — the OLD code's in-loop audit append — before
+      // the cascade reaches the held one).
+      for (let i = 0; i < 2; i += 1) {
+        const report = await seedEmployee(tenantA, {
+          legalEntityId: f.entity.id,
+          workScheduleId: f.schedule.id,
+          managerId: f.emp.id,
+        });
+        await seedEmployment(tenantA, report.id, f.entity.id, {
+          managerId: f.emp.id,
+          startDate: "2020-01-01",
+        });
+      }
+      const reports = await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.listDirectReports(tx, f.emp.id),
+        ),
+      );
+      const held = reports[reports.length - 1]!;
+      // The pending resignation the sweep applies in one tx.
+      await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.insertLifecycleEvent(tx, {
+            employeeId: f.emp.id,
+            type: "resignation",
+            effectiveDate: day(0),
+            payload: {
+              employmentId: f.employment.id,
+              noticeDate: null,
+              lastWorkingDate: day(0),
+              requestedReportReassignments: [],
+            },
+            actorId: a.userId,
+            appliedAt: null,
+          }),
+        ),
+      );
+      // The competing writer — the cancel leg's lock signature:
+      // holds the report's EMPLOYEE row FOR NO KEY UPDATE (the exact
+      // lock `findEmployeeByIdForNoKeyUpdate` takes at the top of a
+      // leave write), then asks for the tenant audit chain lock —
+      // the pair a request cancel holds when it appends.
+      await owner!.query("BEGIN");
+      try {
+        await owner!.query(
+          "SELECT set_config('app.current_tenant_id', $1, true)",
+          [tenantA],
+        );
+        await owner!.query(
+          "SELECT id FROM business.employees WHERE id = $1 FOR NO KEY UPDATE",
+          [held.id],
+        );
+        const pending = run(tenantA, () =>
+          employees.applyPendingLifecycleEvents(META),
+        );
+        // The sweep is parked on the held row — under the OLD
+        // audit-in-loop order it already holds the chain lock (the
+        // first report's append), so the owner's advisory request
+        // closes the cycle and pg's detector aborts one tx. With the
+        // deferral it holds NO audit lock yet — the owner acquires
+        // it, commits, and the sweep resumes to completion.
+        await waitForLockWaiter();
+        await owner!.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+          [`myofficehrm-audit-business:${tenantA}`],
+        );
+        await owner!.query("COMMIT");
+        const applied = await pending;
+        expect(applied.failed).toBe(0);
+        expect(applied.applied).toBe(1);
+        // The cascade ran to completion once the row released — both
+        // reports moved off the departed (skip-level `to` = null).
+        for (const r of reports) {
+          const row = await run(tenantA, () =>
+            employeeRepo.withTx((tx) =>
+              employeeRepo.findEmployeeById(tx, r.id),
+            ),
+          );
+          expect(row!.managerId).toBeNull();
+        }
+      } finally {
+        await owner!.query("ROLLBACK").catch(() => {});
       }
     },
   );

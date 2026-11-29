@@ -873,6 +873,19 @@ review):**
   spec seeds a fixed past employment start (Jan-1-safe) + a direct
   report proving `reportsReassigned`. Spec → **57/57** (employee
   suite 60/60 confirms the deferral is regression-free).
+- **Review round 5 (2026-11-29, r5 pass)** — spec-side hardening of
+  the round-4 fixes: `mon + N` fixture dates now clamp into the
+  leave year (`clampToLeaveYear` — near year-end they spilled into
+  the unfunded next period, failing setup before the assertions);
+  the §8.3 consumer test seeds TWO direct reports (one report never
+  exercises the cascade's next-row acquisition the audit deferral
+  protects); and a new lock-order race proof holds the
+  last-processed report's employee row owner-side (`FOR NO KEY
+  UPDATE` — the cancel leg's first lock), parks the sweep on it
+  (`pg_locks` xid-wait), then takes the audit chain advisory lock
+  and commits — under the old in-loop append that closes the cycle
+  and deadlocks; under the deferral the sweep resumes and applies.
+  Spec → **58/58**.
 
 **Non-goals:** ESS routes (T7 — this card ships the domain service +
 admin REST); sweeps (T6); notifications derivation (T8 — outbox
