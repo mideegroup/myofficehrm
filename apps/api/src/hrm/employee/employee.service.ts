@@ -53,6 +53,7 @@ import {
   SEED_SYSADMIN_ROLE_KEY,
 } from "../../shared/org/org.repository.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
+import { StudioEngineService } from "../../shared/studio/studio-engine.service.js";
 import { SensitiveService } from "./sensitive.service.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type {
@@ -144,6 +145,7 @@ export type EmployeeDto = {
   purgedAt: string | null;
   personalEmail?: string | null;
   dateOfBirth?: string | null;
+  customFields?: Record<string, unknown>;
 };
 
 export interface EmploymentDto {
@@ -403,6 +405,7 @@ export class EmployeeService {
     @Inject(AuthRepository) private readonly authRepo: AuthRepository,
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
     @Inject(SensitiveService) private readonly sensitive: SensitiveService,
+    @Inject(StudioEngineService) private readonly studio: StudioEngineService,
   ) {}
 
   private tenantId(): string {
@@ -510,7 +513,11 @@ export class EmployeeService {
   /** The dto's `identity` group slice — §8.2's intersection: a grant
    *  covering BOTH the row and `identity:read`, or the §8.3 self
    *  column (identity read own). */
-  private employeeDto(row: EmployeeRow, scope: EmployeeScope): EmployeeDto {
+  private employeeDto(
+    row: EmployeeRow,
+    scope: EmployeeScope,
+    customFields?: Record<string, unknown>,
+  ): EmployeeDto {
     const identity = scopeGroupRead(scope, "identity", row.id);
     return {
       id: row.id,
@@ -538,7 +545,49 @@ export class EmployeeService {
       ...(identity
         ? { personalEmail: row.personalEmail, dateOfBirth: row.dateOfBirth }
         : {}),
+      ...(customFields === undefined ? {} : { customFields }),
     };
+  }
+
+  /** config-engine §4.4 read filtering — the resolved form is born
+   *  axis+group-filtered, so projecting the stored blob through its
+   *  custom binding set is the omit-don't-error posture. Returns the
+   *  filtered object plus the grouped keys actually exposed (the read-
+   *  audit input). */
+  private async customFieldsForRead(
+    tx: BusinessTx,
+    row: EmployeeRow,
+    actor: AuthPrincipal,
+    surfaceAxis: "admin" | "self" = "admin",
+  ): Promise<{ values: Record<string, unknown>; groupedKeys: string[] }> {
+    const descriptor = await this.studio.resolveForm(
+      "employee",
+      surfaceAxis,
+      { principal: actor, subjectEmployeeId: row.id },
+      tx,
+    );
+    const custom = new Map<string, string | undefined>();
+    for (const section of descriptor.sections) {
+      for (const field of section.fields) {
+        if (field.bindingKind === "custom" && !custom.has(field.bindingRef)) {
+          custom.set(field.bindingRef, field.group);
+        }
+      }
+    }
+    const stored =
+      typeof row.customFields === "object" &&
+      row.customFields !== null &&
+      !Array.isArray(row.customFields)
+        ? (row.customFields as Record<string, unknown>)
+        : {};
+    const values: Record<string, unknown> = {};
+    const groupedKeys: string[] = [];
+    for (const [key, value] of Object.entries(stored)) {
+      if (!custom.has(key)) continue;
+      values[key] = value;
+      if (custom.get(key) !== undefined) groupedKeys.push(key);
+    }
+    return { values, groupedKeys };
   }
 
   // ── Reads ─────────────────────────────────────────────────────────
@@ -638,7 +687,25 @@ export class EmployeeService {
           ),
         );
       }
-      return this.employeeDto(row, scope);
+      const custom = await this.customFieldsForRead(tx, row, actor);
+      // §13 — a non-owner read that exposes grouped custom values is
+      // audited once per row read; the own-record exemption is the
+      // same one the identity-group read carries.
+      if (id !== scope.ownEmployeeId && custom.groupedKeys.length > 0) {
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "employee.customfield.read",
+            "employee",
+            id,
+            actor,
+            meta,
+            { newValues: { fields: custom.groupedKeys.sort() } },
+          ),
+        );
+      }
+      return this.employeeDto(row, scope, custom.values);
     });
   }
 
@@ -1511,6 +1578,7 @@ export class EmployeeService {
         EmployeeService.EMPLOYEE_PATCH_FIELDS,
         actor,
         meta,
+        "admin",
       );
     });
     await this.outbox.drainPending(tenantId).catch(() => {});
@@ -1532,11 +1600,51 @@ export class EmployeeService {
     fields: readonly string[],
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
+    customSurfaceAxis?: "admin" | "self",
   ): Promise<{ item: EmployeeDto }> {
     const tenantId = this.tenantId();
     const changed: Record<string, { from: unknown; to: unknown }> = {};
     const write: UpdateEmployeePatch = {};
     const existingRow = existing as unknown as Record<string, unknown>;
+
+    // config-engine §4.2 — custom values validate through the studio
+    // engine BEFORE the host write. The engine returns the blob merged
+    // under the row lock; audit granularity stays per submitted key
+    // (`customFields.<key>`), never the whole blob.
+    const customInput = patch["customFields"];
+    if (
+      typeof customInput === "object" &&
+      customInput !== null &&
+      !Array.isArray(customInput)
+    ) {
+      const values = customInput as Record<string, unknown>;
+      const validated = await this.studio.validateValues(tx, {
+        target: "employee",
+        surfaceAxis: customSurfaceAxis ?? "admin",
+        employeeId: id,
+        caller: { principal: actor, subjectEmployeeId: id },
+        values,
+      });
+      const before =
+        typeof existing.customFields === "object" &&
+        existing.customFields !== null &&
+        !Array.isArray(existing.customFields)
+          ? (existing.customFields as Record<string, unknown>)
+          : {};
+      let differs = false;
+      for (const key of Object.keys(values)) {
+        const from = before[key];
+        const to = validated.mergedCustomFields[key];
+        if (JSON.stringify(from) === JSON.stringify(to)) continue;
+        differs = true;
+        changed[`customFields.${key}`] = {
+          from: from === undefined ? null : from,
+          to: to === undefined ? null : to,
+        };
+      }
+      if (differs) write.customFields = validated.mergedCustomFields;
+    }
+
     for (const f of fields) {
       const to = patch[f];
       if (to === undefined) continue;
@@ -1546,7 +1654,16 @@ export class EmployeeService {
       changed[f] = { from, to };
     }
     if (Object.keys(write).length === 0) {
-      return { item: this.employeeDto(existing, scope) };
+      if (customSurfaceAxis === undefined) {
+        return { item: this.employeeDto(existing, scope) };
+      }
+      const custom = await this.customFieldsForRead(
+        tx,
+        existing,
+        actor,
+        customSurfaceAxis,
+      );
+      return { item: this.employeeDto(existing, scope, custom.values) };
     }
     let row;
     try {
@@ -1578,7 +1695,16 @@ export class EmployeeService {
         ),
       }),
     );
-    return { item: this.employeeDto(row, scope) };
+    if (customSurfaceAxis === undefined) {
+      return { item: this.employeeDto(row, scope) };
+    }
+    const custom = await this.customFieldsForRead(
+      tx,
+      row,
+      actor,
+      customSurfaceAxis,
+    );
+    return { item: this.employeeDto(row, scope, custom.values) };
   }
 
   // ── §10's ESS surface (P2-T11 — `/bff/v1/` delegates here) ───────
@@ -1644,6 +1770,7 @@ export class EmployeeService {
         EmployeeService.SELF_WRITE_FIELDS,
         actor,
         meta,
+        "self",
       );
     });
     await this.outbox.drainPending(tenantId).catch(() => {});

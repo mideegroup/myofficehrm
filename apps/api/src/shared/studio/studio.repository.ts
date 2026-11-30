@@ -2,6 +2,11 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import {
   findActiveEmployment,
+  countEmployeesWithCustomFieldKey,
+  countFormFieldBindingsForCustomField,
+  deleteCustomFieldDefinition,
+  findCustomFieldDefinitionById,
+  findCustomFieldDefinitionByIdempotencyKey,
   findCustomFieldDefinitionByKey,
   findDepartmentById,
   findEmployeeById,
@@ -23,6 +28,7 @@ import {
   insertMenuItem,
   insertThemeDefinition,
   insertThemeToken,
+  listCustomFieldDefinitions,
   listCustomFieldDefinitionsByKeys,
   listAddressesByEmployee,
   listDashboardWidgets,
@@ -83,6 +89,25 @@ export class StudioRepository {
   }
   findCustomFieldDefinitionByKey(tx: BusinessTx, target: string, key: string) {
     return findCustomFieldDefinitionByKey(tx, target, key);
+  }
+
+  findCustomFieldDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findCustomFieldDefinitionById(tx, id, forUpdate);
+  }
+  findCustomFieldDefinitionByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findCustomFieldDefinitionByIdempotencyKey(tx, key);
+  }
+  listCustomFieldDefinitions(tx: BusinessTx) {
+    return listCustomFieldDefinitions(tx);
+  }
+  deleteCustomFieldDefinition(tx: BusinessTx, id: string) {
+    return deleteCustomFieldDefinition(tx, id);
+  }
+  countFormFieldBindingsForCustomField(tx: BusinessTx, id: string) {
+    return countFormFieldBindingsForCustomField(tx, id);
+  }
+  countEmployeesWithCustomFieldKey(tx: BusinessTx, key: string) {
+    return countEmployeesWithCustomFieldKey(tx, key);
   }
 
   findPublishedMenuDefinition(tx: BusinessTx, key: string) {

@@ -2667,6 +2667,7 @@ export const customFieldDefinitions = business.table(
     helpText: text("help_text"),
     fieldGroup: text("field_group"),
     config: jsonb("config").notNull().default({}),
+    idempotencyKey: text("idempotency_key"),
     active: boolean("active").notNull().default(true),
     schemaVersion: integer("schema_version").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -2686,6 +2687,9 @@ export const customFieldDefinitions = business.table(
       t.target,
       t.keyNormalized,
     ),
+    uniqueIndex("custom_field_definitions_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
     check(
       "custom_field_definitions_key_check",
       sql`${t.key} ~ '^[a-z][a-z0-9_]{0,63}$'`,

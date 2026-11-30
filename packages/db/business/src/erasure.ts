@@ -245,8 +245,12 @@ function ruleApplies(
 /** The subject's own file objects — collected BEFORE the referencing
  *  rows die: `employee_documents.file_object_id` +
  *  `employee_qualifications.attachment_file_object_id` +
- *  `leave_requests.attachment_file_object_id` (RESTRICT —
- *  the refs must be held by value, not re-derived mid-walk). */
+ *  `leave_requests.attachment_file_object_id` + the file/image values
+ *  inside `employees.custom_fields` (config-engine §4.3 — RESTRICT /
+ *  value-ref alike, the refs must be held by value, never re-derived
+ *  mid-walk). The JSONB arm joins the atom definition by key so only
+ *  file/image-typed values count — a text value that happens to be
+ *  UUID-shaped never becomes a file ownership claim. */
 async function collectSubjectFileRefs(
   client: pg.Client,
   tenantId: string,
@@ -266,7 +270,19 @@ async function collectSubjectFileRefs(
           OR f.id IN (SELECT attachment_file_object_id
                         FROM business.leave_requests
                        WHERE tenant_id = $1 AND employee_id = $2
-                         AND attachment_file_object_id IS NOT NULL))`,
+                         AND attachment_file_object_id IS NOT NULL)
+          OR f.id IN (SELECT (j.value #>> '{}')::uuid
+                        FROM business.employees e
+                       CROSS JOIN LATERAL jsonb_each(e.custom_fields) j
+                       JOIN business.custom_field_definitions c
+                         ON c.tenant_id = e.tenant_id
+                        AND c.target = 'employee'
+                        AND c.key = j.key
+                       WHERE e.tenant_id = $1
+                         AND e.id = $2
+                         AND c.type IN ('file', 'image')
+                         AND jsonb_typeof(j.value) = 'string'
+                         AND (j.value #>> '{}') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'))`,
     [tenantId, employeeId],
   );
   return rows.rows;

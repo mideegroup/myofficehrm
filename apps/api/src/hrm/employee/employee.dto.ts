@@ -166,6 +166,12 @@ export const employeePatchBody = z.object({
   userId: nullableRef,
   workScheduleId: nullableRef,
   holidayCalendarId: nullableRef,
+  /** config-engine §4.1 — the custom-field value patch. Keys are the
+   *  definition keys; a key present with `null` clears its stored
+   *  value. Validation/gating is the studio engine's §4.2 write path. */
+  customFields: z
+    .record(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), z.unknown())
+    .optional(),
 });
 export type EmployeePatchBody = z.infer<typeof employeePatchBody>;
 
