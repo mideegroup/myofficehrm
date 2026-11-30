@@ -161,6 +161,8 @@ jobs:
               - "packages/contracts/package.json"
               - "packages/types/package.json"
               - "packages/sdk/package.json"
+              - "packages/studio-schemas/package.json"
+              - "packages/theme/package.json"
               - "packages/db/catalog/package.json"
               - "packages/db/business/package.json"
               - "tooling/tsconfig/package.json"

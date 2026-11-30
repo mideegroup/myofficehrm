@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -33,7 +33,7 @@ depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             modules/leave (§6.4 assertion lane, §13 sweep posture),
             roadmap/development-roadmap (§3 authoring rule — the named
             resolutions), adr/0007
-last-updated: 2026-11-30
+last-updated: 2026-12-01
 -->
 
 Phase-4 build spec per `09` §6. `04` is the canon source — §1–§11 stand;
@@ -264,6 +264,18 @@ menu_items:       id, tenant_id, menu_definition_id (CASCADE),
   gated groups; they cannot remove or re-gate code items (a code item's
   `permission`/`feature` gates are code-owned). Depth ≤ 2 matches the
   shipped sidebar's group→item shape — a deeper tree is not renderable.
+- **The merge algorithm [DECIDED — P4-T3 review ruling]:** tenant items
+  carry no group-assignment mechanism (the self-FK trees a tenant
+  group→item pair inside the def, never a reference into code groups),
+  so "within the gated groups" resolves by **key identity**: a tenant
+  item whose `key` matches a code item overrides that item's display
+  props (`label`/`icon`/`position`/`badge` + appended children) **in
+  place** — `route_id`, `required_permission`, and `required_module`
+  stay code-owned and are never overridden (the tenant can relabel and
+  reorder, never re-gate). Tenant keys the code nav never shipped
+  append in position order under the tenant layer's own trailing
+  group. Group keys are code-owned outright — a tenant item cannot
+  create, rename, or reparent a gated group.
 
 ### 2.5 `DashboardDefinition` / `DashboardWidget`
 

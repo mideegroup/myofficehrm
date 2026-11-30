@@ -38,6 +38,8 @@ import { TenantContext } from "./tenancy/tenant-context.js";
 import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
 import { WorkflowCoreService } from "./workflows/workflow-core.service.js";
 import { WorkflowRepository } from "./workflows/workflow.repository.js";
+import { StudioEngineService } from "./studio/studio-engine.service.js";
+import { StudioRepository } from "./studio/studio.repository.js";
 
 /**
  * Foundation layer — infra seams every bucket may consume: validated env
@@ -106,6 +108,8 @@ import { WorkflowRepository } from "./workflows/workflow.repository.js";
     NotificationRepository,
     WorkflowRepository,
     WorkflowCoreService,
+    StudioRepository,
+    StudioEngineService,
     ConsistencyRepository,
   ],
   // TenantResolver is deliberately NOT provided/exported here: its
@@ -139,6 +143,8 @@ import { WorkflowRepository } from "./workflows/workflow.repository.js";
     NotificationRepository,
     WorkflowRepository,
     WorkflowCoreService,
+    StudioRepository,
+    StudioEngineService,
     ConsistencyRepository,
   ],
 })

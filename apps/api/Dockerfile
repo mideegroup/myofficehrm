@@ -17,6 +17,8 @@ COPY apps/api/package.json apps/api/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/types/package.json packages/types/
 COPY packages/sdk/package.json packages/sdk/
+COPY packages/studio-schemas/package.json packages/studio-schemas/
+COPY packages/theme/package.json packages/theme/
 COPY packages/db/catalog/package.json packages/db/catalog/
 COPY packages/db/business/package.json packages/db/business/
 COPY tooling/tsconfig/package.json tooling/tsconfig/
@@ -26,6 +28,8 @@ COPY apps/api ./apps/api
 COPY packages/contracts ./packages/contracts
 COPY packages/types ./packages/types
 COPY packages/sdk ./packages/sdk
+COPY packages/studio-schemas ./packages/studio-schemas
+COPY packages/theme ./packages/theme
 COPY packages/db/catalog ./packages/db/catalog
 COPY packages/db/business ./packages/db/business
 COPY tooling/tsconfig ./tooling/tsconfig
@@ -38,7 +42,11 @@ RUN pnpm --filter @myofficehrm/api deploy --prod /prod/api
 # it) and Node refuses to strip types inside node_modules — point the
 # deployed copies at the built dist. Packaging seam contained to this
 # image; a proper exports condition is a Phase-1 decision.
-RUN node -e "const fs=require('node:fs');for (const name of ['contracts','types','sdk','db-catalog','db-business']) {const p='/prod/api/node_modules/@myofficehrm/'+name+'/package.json',j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));}"
+# `theme` stays off this list on purpose: the api runtime never imports its
+# root `.` — only the `./colourmap.json` subpath (studio-schemas' scheme
+# registry), which resolves to the packed package-root file untouched. Its
+# dist layout (`dist/src/`) also differs from the flat rewrite below.
+RUN node -e "const fs=require('node:fs');for (const name of ['contracts','types','sdk','studio-schemas','db-catalog','db-business']) {const p='/prod/api/node_modules/@myofficehrm/'+name+'/package.json',j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));}"
 
 FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS runtime
 ENV NODE_ENV=production

@@ -1,0 +1,468 @@
+import { and, asc, eq, inArray } from "drizzle-orm";
+
+import type { BusinessTx } from "./executor.js";
+import {
+  customFieldDefinitions,
+  dashboardDefinitions,
+  dashboardWidgets,
+  formDefinitions,
+  formFields,
+  formSections,
+  menuDefinitions,
+  menuItems,
+  themeDefinitions,
+  themeTokens,
+} from "./schema.js";
+
+/**
+ * Studio config-definition query functions (config-engine §2/§7 — P4-T3).
+ * Same seam as every other db-business query file: this is the ONLY place
+ * drizzle operators are composed for the studio tables; `shared/studio/`
+ * orchestrates them inside `withTenant()` and every read/write is already
+ * RLS-scoped. These are persistence primitives, not the P4-T5 def-write
+ * service — no publish machine, grammar validation, or cache policy here.
+ */
+export type CustomFieldDefinitionRow =
+  typeof customFieldDefinitions.$inferSelect;
+export type FormDefinitionRow = typeof formDefinitions.$inferSelect;
+export type FormSectionRow = typeof formSections.$inferSelect;
+export type FormFieldRow = typeof formFields.$inferSelect;
+export type MenuDefinitionRow = typeof menuDefinitions.$inferSelect;
+export type MenuItemRow = typeof menuItems.$inferSelect;
+export type DashboardDefinitionRow = typeof dashboardDefinitions.$inferSelect;
+export type DashboardWidgetRow = typeof dashboardWidgets.$inferSelect;
+export type ThemeDefinitionRow = typeof themeDefinitions.$inferSelect;
+export type ThemeTokenRow = typeof themeTokens.$inferSelect;
+
+export interface InsertCustomFieldDefinitionInput {
+  key: string;
+  target: string;
+  type: string;
+  label: string;
+  helpText?: string | null | undefined;
+  fieldGroup?: string | null | undefined;
+  config?: unknown;
+  active?: boolean | undefined;
+  schemaVersion: number;
+  createdBy?: string | null | undefined;
+}
+
+export interface UpdateCustomFieldDefinitionPatch {
+  label?: string | undefined;
+  helpText?: string | null | undefined;
+  fieldGroup?: string | null | undefined;
+  config?: unknown;
+  active?: boolean | undefined;
+  type?: string | undefined;
+  schemaVersion?: number | undefined;
+  deletedAt?: Date | null | undefined;
+  purgedAt?: Date | null | undefined;
+}
+
+export async function insertCustomFieldDefinition(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertCustomFieldDefinitionInput,
+): Promise<CustomFieldDefinitionRow> {
+  const rows = await tx
+    .insert(customFieldDefinitions)
+    .values({ tenantId, ...input })
+    .returning();
+  const row = rows[0];
+  if (row === undefined)
+    throw new Error("custom_field_definitions insert returned no row");
+  return row;
+}
+
+export async function updateCustomFieldDefinition(
+  tx: BusinessTx,
+  id: string,
+  patch: UpdateCustomFieldDefinitionPatch,
+): Promise<CustomFieldDefinitionRow | undefined> {
+  const rows = await tx
+    .update(customFieldDefinitions)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(eq(customFieldDefinitions.id, id))
+    .returning();
+  return rows[0];
+}
+
+export async function findCustomFieldDefinitionByKey(
+  tx: BusinessTx,
+  target: string,
+  key: string,
+): Promise<CustomFieldDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(customFieldDefinitions)
+    .where(
+      and(
+        eq(customFieldDefinitions.target, target),
+        eq(customFieldDefinitions.key, key),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export async function listCustomFieldDefinitionsByKeys(
+  tx: BusinessTx,
+  target: string,
+  keys: readonly string[],
+): Promise<CustomFieldDefinitionRow[]> {
+  if (keys.length === 0) return [];
+  return tx
+    .select()
+    .from(customFieldDefinitions)
+    .where(
+      and(
+        eq(customFieldDefinitions.target, target),
+        inArray(customFieldDefinitions.key, [...keys]),
+      ),
+    );
+}
+
+export interface InsertCompositeDefinitionInput {
+  key: string;
+  version: number;
+  status?: "draft" | "published" | "superseded" | undefined;
+  schemaVersion: number;
+  publishedAt?: Date | null | undefined;
+  publishedBy?: string | null | undefined;
+  createdBy?: string | null | undefined;
+}
+
+async function insertReturning<T>(rows: T[], table: string): Promise<T> {
+  const row = rows[0];
+  if (row === undefined) throw new Error(`${table} insert returned no row`);
+  return row;
+}
+
+export async function insertFormDefinition(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertCompositeDefinitionInput,
+): Promise<FormDefinitionRow> {
+  return insertReturning(
+    await tx
+      .insert(formDefinitions)
+      .values({ tenantId, ...input })
+      .returning(),
+    "form_definitions",
+  );
+}
+
+export async function findPublishedFormDefinition(
+  tx: BusinessTx,
+  key: string,
+): Promise<FormDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(formDefinitions)
+    .where(
+      and(
+        eq(formDefinitions.key, key),
+        eq(formDefinitions.status, "published"),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export interface InsertFormSectionInput {
+  formDefinitionId: string;
+  key: string;
+  title: string;
+  position: number;
+  collapsible?: boolean | undefined;
+  visibility?: unknown;
+  schemaVersion: number;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertFormSection(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertFormSectionInput,
+): Promise<FormSectionRow> {
+  return insertReturning(
+    await tx
+      .insert(formSections)
+      .values({ tenantId, ...input })
+      .returning(),
+    "form_sections",
+  );
+}
+
+export async function listFormSections(
+  tx: BusinessTx,
+  formDefinitionId: string,
+): Promise<FormSectionRow[]> {
+  return tx
+    .select()
+    .from(formSections)
+    .where(eq(formSections.formDefinitionId, formDefinitionId))
+    .orderBy(asc(formSections.position), asc(formSections.key));
+}
+
+export interface InsertFormFieldInput {
+  formSectionId: string;
+  key: string;
+  position: number;
+  bindingKind: "builtin" | "custom";
+  bindingRef: string;
+  customFieldDefinitionId?: string | null | undefined;
+  overrides?: unknown;
+  schemaVersion: number;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertFormField(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertFormFieldInput,
+): Promise<FormFieldRow> {
+  return insertReturning(
+    await tx
+      .insert(formFields)
+      .values({ tenantId, ...input })
+      .returning(),
+    "form_fields",
+  );
+}
+
+export async function listFormFieldsBySectionIds(
+  tx: BusinessTx,
+  formSectionIds: readonly string[],
+): Promise<FormFieldRow[]> {
+  if (formSectionIds.length === 0) return [];
+  return tx
+    .select()
+    .from(formFields)
+    .where(inArray(formFields.formSectionId, [...formSectionIds]))
+    .orderBy(asc(formFields.position), asc(formFields.key));
+}
+
+export async function insertMenuDefinition(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertCompositeDefinitionInput,
+): Promise<MenuDefinitionRow> {
+  return insertReturning(
+    await tx
+      .insert(menuDefinitions)
+      .values({ tenantId, ...input })
+      .returning(),
+    "menu_definitions",
+  );
+}
+
+export async function findPublishedMenuDefinition(
+  tx: BusinessTx,
+  key: string,
+): Promise<MenuDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(menuDefinitions)
+    .where(
+      and(
+        eq(menuDefinitions.key, key),
+        eq(menuDefinitions.status, "published"),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export interface InsertMenuItemInput {
+  menuDefinitionId: string;
+  key: string;
+  label: string;
+  icon?: string | null | undefined;
+  position: number;
+  parentItemId?: string | null | undefined;
+  routeId: string;
+  badge?: unknown;
+  requiredPermission?: string | null | undefined;
+  requiredModule?: string | null | undefined;
+  schemaVersion: number;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertMenuItem(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertMenuItemInput,
+): Promise<MenuItemRow> {
+  return insertReturning(
+    await tx
+      .insert(menuItems)
+      .values({ tenantId, ...input })
+      .returning(),
+    "menu_items",
+  );
+}
+
+export async function listMenuItems(
+  tx: BusinessTx,
+  menuDefinitionId: string,
+): Promise<MenuItemRow[]> {
+  return tx
+    .select()
+    .from(menuItems)
+    .where(eq(menuItems.menuDefinitionId, menuDefinitionId))
+    .orderBy(asc(menuItems.position), asc(menuItems.key));
+}
+
+export async function insertDashboardDefinition(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertCompositeDefinitionInput,
+): Promise<DashboardDefinitionRow> {
+  return insertReturning(
+    await tx
+      .insert(dashboardDefinitions)
+      .values({ tenantId, ...input })
+      .returning(),
+    "dashboard_definitions",
+  );
+}
+
+export async function findPublishedDashboardDefinition(
+  tx: BusinessTx,
+  key: string,
+): Promise<DashboardDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(dashboardDefinitions)
+    .where(
+      and(
+        eq(dashboardDefinitions.key, key),
+        eq(dashboardDefinitions.status, "published"),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export interface InsertDashboardWidgetInput {
+  dashboardDefinitionId: string;
+  key: string;
+  componentId: string;
+  position: unknown;
+  title?: string | null | undefined;
+  dataConfig?: unknown;
+  requiredPermission?: string | null | undefined;
+  requiredModule?: string | null | undefined;
+  schemaVersion: number;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertDashboardWidget(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertDashboardWidgetInput,
+): Promise<DashboardWidgetRow> {
+  return insertReturning(
+    await tx
+      .insert(dashboardWidgets)
+      .values({ tenantId, ...input })
+      .returning(),
+    "dashboard_widgets",
+  );
+}
+
+export async function listDashboardWidgets(
+  tx: BusinessTx,
+  dashboardDefinitionId: string,
+): Promise<DashboardWidgetRow[]> {
+  return tx
+    .select()
+    .from(dashboardWidgets)
+    .where(eq(dashboardWidgets.dashboardDefinitionId, dashboardDefinitionId))
+    .orderBy(asc(dashboardWidgets.key));
+}
+
+export interface InsertThemeDefinitionInput extends InsertCompositeDefinitionInput {
+  scheme: string;
+  modeDefault: "light" | "dark" | "system";
+}
+
+export async function insertThemeDefinition(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertThemeDefinitionInput,
+): Promise<ThemeDefinitionRow> {
+  return insertReturning(
+    await tx
+      .insert(themeDefinitions)
+      .values({ tenantId, ...input })
+      .returning(),
+    "theme_definitions",
+  );
+}
+
+export async function findPublishedThemeDefinitionByKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<ThemeDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(themeDefinitions)
+    .where(
+      and(
+        eq(themeDefinitions.key, key),
+        eq(themeDefinitions.status, "published"),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export interface InsertThemeTokenInput {
+  themeDefinitionId: string;
+  token: string;
+  value: string;
+  schemaVersion: number;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertThemeToken(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertThemeTokenInput,
+): Promise<ThemeTokenRow> {
+  return insertReturning(
+    await tx
+      .insert(themeTokens)
+      .values({ tenantId, ...input })
+      .returning(),
+    "theme_tokens",
+  );
+}
+
+export async function listThemeTokens(
+  tx: BusinessTx,
+  themeDefinitionId: string,
+): Promise<ThemeTokenRow[]> {
+  return tx
+    .select()
+    .from(themeTokens)
+    .where(eq(themeTokens.themeDefinitionId, themeDefinitionId))
+    .orderBy(asc(themeTokens.token));
+}
+
+/** Fixture/retention teardown — children first; custom-field RESTRICT refs
+ *  must disappear before the atom rows. */
+export async function purgeStudioData(tx: BusinessTx): Promise<void> {
+  await tx.delete(formFields);
+  await tx.delete(formSections);
+  await tx.delete(menuItems);
+  await tx.delete(dashboardWidgets);
+  await tx.delete(themeTokens);
+  await tx.delete(formDefinitions);
+  await tx.delete(menuDefinitions);
+  await tx.delete(dashboardDefinitions);
+  await tx.delete(themeDefinitions);
+  await tx.delete(customFieldDefinitions);
+}

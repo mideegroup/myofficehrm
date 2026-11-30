@@ -272,6 +272,9 @@ importers:
       '@myofficehrm/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
+      '@myofficehrm/studio-schemas':
+        specifier: workspace:*
+        version: link:../../packages/studio-schemas
       '@myofficehrm/types':
         specifier: workspace:*
         version: link:../../packages/types

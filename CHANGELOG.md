@@ -8,6 +8,82 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T3 review disposition — cache + menu-merge ledger items**
+  (2026-12-01, on `feature/p4-studio-engine` — uncommitted pending
+  owner review): owner review approved the engine with two bookkeeping
+  rulings — **D-P4-9** records the in-process config cache's
+  cross-instance invalidation decision (correct-by-topology at one
+  process; a `LISTEN/NOTIFY`/version-stamp/shared-cache decision is
+  required before any multi-instance deploy, rolling-deploy overlap
+  named explicitly) and config-engine §2.4 gains the **[DECIDED]
+  menu-merge algorithm** (key-identity in-place override of display
+  props — routes/gates code-owned, never re-gated; unshipped keys
+  append in position order under the tenant layer's trailing group;
+  group keys code-owned outright) so P4-T7 never re-derives it.
+  Docs-only: `config-engine.md` → v0.2, `phase-4-backlog` → v0.6.
+- **P4-T3 — `shared/studio/` engine: resolve + validate +
+  descriptors** (2026-12-01, prepared on `feature/p4-studio-engine` —
+  uncommitted pending owner review; merge SHA fills at merge) — the
+  callable engine every bucket's write/read tx reaches, mirroring the
+  `shared/workflows/` trio: `studio-engine.service.ts` (the callables),
+  `studio.repository.ts` (tx-parameterized def/host persistence seam),
+  `studio.errors.ts` (the §10.3 typed-error surface). The resolve
+  family (`resolveForm`/`resolveMenu`/`resolveDashboard`/
+  `resolveTheme`/`resolveLayout`) composes per §7.4: published def OR
+  §7.3 built-in default (absence is never an error — descriptors carry
+  `source: 'builtin' | 'definition'`), custom-atom in-lining, registry
+  resolution, §6.3 `{unresolved: true, reason}` marking (dangling
+  bindings/routes/component ids, below-floor and newer-than-current
+  defs degrade, never crash), and born-filtered axis+group filtering
+  server-side at resolve — filtered fields/items are absent from the
+  descriptor entirely. Unbound builtins fall back to their canonical
+  registry placement (§2.3 — the def is an arrangement layer).
+  `validateValues` implements §4.2's write order verbatim inside the
+  caller's tx: resolve → visibility/read-only evaluation over the
+  merged candidate record (the package evaluator — never reimplemented;
+  `businessDate` rides the tenant-calendar seam) → `hidden-field`/
+  `read-only-field`/`unbound-field` 422s → §3.1+§5.2 type shape with no
+  coercion, required, constraints, reference liveness per `03` §10
+  (archived/purged/separated never newly referenced), file provenance
+  per §4.3 (`uploadedBy` = writer) → group+axis write gates (§4.4) →
+  the exported `mergeCustomFieldValues` per-key merge helper (`null`
+  clears, untouched keys survive, defaults never materialize).
+  Newer-than-current form defs mark `unresolved` on reads yet reject
+  writes with the standalone `422 SCHEMA_VERSION_UNSUPPORTED` (§8.1).
+  The `02` §9 tenant-scoped config cache keys resolved descriptors per
+  `(kind, key/target, surface-axis, axes-hash)` with tenant-prefixed
+  invalidation hooks P4-T5's def-write service calls
+  (`invalidateDefinition`/`invalidateCustomField`/`invalidateSetting`/
+  `invalidateTenant`) — second resolve performs zero def queries, a def
+  mutation + hook re-loads the next resolve. Supporting machinery:
+  `packages/db/business` gains `studio-queries.ts` (the only drizzle
+  composition point for the nine studio tables + the fixture teardown
+  seam), and `@myofficehrm/studio-schemas` registries fix their JSON
+  import attribute so NodeNext consumers (the api) compile.
+  Review hardening (PR #80): the menu key-match merge runs over the
+  UNFILTERED code nav with gating as a post-merge filter pass — an
+  override for a code item the caller cannot see can never leak as a
+  new link, and tenant-specified gates cannot suppress a relabel;
+  canonical fallback never duplicates a key a configured field claims;
+  malformed reference/file ids reject as typed `bad-value-type` before
+  any uuid comparison reaches Postgres; reference `{id,displayName}`
+  pairs embellish per-request copies of the cached skeleton (§4.3 —
+  per-record state never enters the cache); cache writes are
+  commit-aware — engine-owned txs write through only after commit,
+  compositions riding a caller tx read the cache but never write it
+  (a rolled-back tx cannot publish phantom descriptors); theme/layout
+  invalidation evicts the kind family since both cache under the
+  `active` indirection. The api image build copies
+  `studio-schemas`+`theme` and rewrites the studio-schemas production
+  export — the compose build was broken without them. DB-gated
+  suite `apps/api/src/studio.integration.spec.ts`: 31/31 on a real
+  tenant — every acceptance line (built-in fallback, atom in-lining,
+  axis/group omission, unresolved marks, the §4.2 order end-to-end,
+  reference liveness, file provenance, group-denied writes, cache
+  hit/invalidation/tenant isolation) plus the review-hardening cases
+  (merge-before-gate both directions, key-collision fallback,
+  malformed-id 422s, per-request reference freshness, theme eviction,
+  rollback/foreign-tx cache safety).
 - **P4-T2 — `packages/studio-schemas`: grammars + registries + rule
   algebra** (2026-11-30, prepared on `feature/p4-studio-schemas` —
   uncommitted pending owner review; merge SHA fills at merge) — the
