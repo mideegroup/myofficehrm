@@ -682,7 +682,7 @@ export async function eraseSubjectRows(
                      WHERE e.tenant_id = $1
                        AND e.id <> $3
                        AND e.custom_fields ? cd.key
-                       AND (e.custom_fields ->> cd.key) = f.id::text)
+                       AND lower(e.custom_fields ->> cd.key) = f.id::text)
                 RETURNING f.id, f.bucket,
                           f.storage_key AS "storageKey",
                           f.original_name AS "originalName"`,

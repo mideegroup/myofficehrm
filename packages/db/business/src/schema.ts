@@ -1260,7 +1260,6 @@ export const employeeDocuments = business.table(
     // NULL = the request carried no key; the partial unique below
     // makes only key-bearing rows compete.
     idempotencyKey: text("idempotency_key"),
-    idempotencyFingerprint: text("idempotency_fingerprint"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
