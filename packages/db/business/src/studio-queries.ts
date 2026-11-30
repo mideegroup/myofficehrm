@@ -212,9 +212,10 @@ export async function listCustomFieldDefinitionsByKeys(
   tx: BusinessTx,
   target: string,
   keys: readonly string[],
+  forUpdate = false,
 ): Promise<CustomFieldDefinitionRow[]> {
   if (keys.length === 0) return [];
-  return tx
+  const q = tx
     .select()
     .from(customFieldDefinitions)
     .where(
@@ -222,7 +223,12 @@ export async function listCustomFieldDefinitionsByKeys(
         eq(customFieldDefinitions.target, target),
         inArray(customFieldDefinitions.key, [...keys]),
       ),
-    );
+    )
+    .orderBy(asc(customFieldDefinitions.key))
+    .$dynamic();
+  // Row locks serialize against the fields service's lifecycle writes;
+  // key order keeps multi-row acquisition deterministic (deadlock-safe).
+  return forUpdate ? q.for("update") : q;
 }
 
 export interface InsertCompositeDefinitionInput {
@@ -241,10 +247,16 @@ async function insertReturning<T>(rows: T[], table: string): Promise<T> {
   return row;
 }
 
+export interface InsertFormDefinitionInput extends InsertCompositeDefinitionInput {
+  id?: string | undefined;
+  idempotencyKey?: string | null | undefined;
+  idempotencyFingerprint?: string | null | undefined;
+}
+
 export async function insertFormDefinition(
   tx: BusinessTx,
   tenantId: string,
-  input: InsertCompositeDefinitionInput,
+  input: InsertFormDefinitionInput,
 ): Promise<FormDefinitionRow> {
   return insertReturning(
     await tx
@@ -253,6 +265,142 @@ export async function insertFormDefinition(
       .returning(),
     "form_definitions",
   );
+}
+
+/** Serialize creates competing for a form key or create idempotency key. */
+export async function lockFormCreate(
+  tx: BusinessTx,
+  tenantId: string,
+  key: string,
+  idempotencyKey: string | undefined,
+): Promise<void> {
+  const names = [
+    `form:${key}`,
+    ...(idempotencyKey === undefined ? [] : [`idem:${idempotencyKey}`]),
+  ].sort();
+  for (const name of names) {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId + "|" + name}, 0))`,
+    );
+  }
+}
+
+export async function findFormDefinitionByIdempotencyKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<FormDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(formDefinitions)
+    .where(eq(formDefinitions.idempotencyKey, key))
+    .limit(1);
+  return rows[0];
+}
+
+export async function findFormDefinitionById(
+  tx: BusinessTx,
+  id: string,
+  forUpdate = false,
+): Promise<FormDefinitionRow | undefined> {
+  const q = tx
+    .select()
+    .from(formDefinitions)
+    .where(eq(formDefinitions.id, id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+export async function listFormDefinitions(
+  tx: BusinessTx,
+): Promise<FormDefinitionRow[]> {
+  return tx
+    .select()
+    .from(formDefinitions)
+    .orderBy(asc(formDefinitions.key), asc(formDefinitions.version));
+}
+
+export async function listFormDefinitionsByKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<FormDefinitionRow[]> {
+  return tx
+    .select()
+    .from(formDefinitions)
+    .where(eq(formDefinitions.key, key))
+    .orderBy(asc(formDefinitions.version));
+}
+
+export async function findDraftFormDefinition(
+  tx: BusinessTx,
+  key: string,
+): Promise<FormDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(formDefinitions)
+    .where(
+      and(eq(formDefinitions.key, key), eq(formDefinitions.status, "draft")),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export interface UpdateFormDefinitionPatch {
+  status?: "draft" | "published" | "superseded" | undefined;
+  schemaVersion?: number | undefined;
+  publishedAt?: Date | null | undefined;
+  publishedBy?: string | null | undefined;
+  deletedAt?: Date | null | undefined;
+  purgedAt?: Date | null | undefined;
+}
+
+export async function updateFormDefinition(
+  tx: BusinessTx,
+  id: string,
+  patch: UpdateFormDefinitionPatch,
+  expectedStatus?: "draft" | "published" | "superseded" | undefined,
+): Promise<FormDefinitionRow | undefined> {
+  const rows = await tx
+    .update(formDefinitions)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(
+      and(
+        eq(formDefinitions.id, id),
+        ...(expectedStatus === undefined
+          ? []
+          : [eq(formDefinitions.status, expectedStatus)]),
+      ),
+    )
+    .returning();
+  return rows[0];
+}
+
+/** Blind incumbent supersession — publish never SELECT-then-decides; the
+ * singleton-publish partial unique remains the race backstop. */
+export async function supersedePublishedFormDefinitions(
+  tx: BusinessTx,
+  key: string,
+  exceptId: string,
+): Promise<FormDefinitionRow[]> {
+  return tx
+    .update(formDefinitions)
+    .set({ status: "superseded", updatedAt: new Date() })
+    .where(
+      and(
+        eq(formDefinitions.key, key),
+        eq(formDefinitions.status, "published"),
+        sql`${formDefinitions.id} <> ${exceptId}`,
+      ),
+    )
+    .returning();
+}
+
+export async function deleteFormDefinition(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx.delete(formDefinitions).where(eq(formDefinitions.id, id));
 }
 
 export async function findPublishedFormDefinition(
@@ -273,6 +421,7 @@ export async function findPublishedFormDefinition(
 }
 
 export interface InsertFormSectionInput {
+  id?: string | undefined;
   formDefinitionId: string;
   key: string;
   title: string;
@@ -308,7 +457,19 @@ export async function listFormSections(
     .orderBy(asc(formSections.position), asc(formSections.key));
 }
 
+/** Tree replacement deletes the version's sections inside the caller's one
+ * transaction; form_fields cascade with their sections. */
+export async function deleteFormSectionsForDefinition(
+  tx: BusinessTx,
+  formDefinitionId: string,
+): Promise<void> {
+  await tx
+    .delete(formSections)
+    .where(eq(formSections.formDefinitionId, formDefinitionId));
+}
+
 export interface InsertFormFieldInput {
+  id?: string | undefined;
   formSectionId: string;
   key: string;
   position: number;

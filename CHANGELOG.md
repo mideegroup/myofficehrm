@@ -8,6 +8,20 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T5 — form definitions tree + lifecycle + resolved descriptors**
+  (2026-12-01, on `feature/p4-form-defs` — uncommitted pending owner
+  review): the first composite-definition write surface. `/studio/forms`
+  implements the §10.1 routes with §9.1/§9.3 keys, Idempotency-Key mints
+  (migration `0087` adds key + original-payload fingerprint), strict
+  one-transaction draft-tree replacement, publish-time migrate/revalidate/
+  liveness checks, singleton-publish supersession with 23505 →
+  `STUDIO_PUBLISH_CONFLICT`, revise copying published/superseded trees,
+  unpublish-to-superseded, §10 archive/restore/purge/unpurge/hard-delete,
+  same-tx `studio.def.*` audit rows, and descriptor-cache invalidation.
+  The P4-T2 validator's internal issue names are normalized at this HTTP
+  boundary into the documented §10.3 vocabulary. DB-gated evidence:
+  `studio-forms.integration.spec.ts` 8/8 on scratch `p4t5_spec`.
+
 - **P4-T4 — custom field definitions admin surface + employee values**
   (2026-12-01, on `feature/p4-field-defs` — uncommitted pending owner
   review): the first consumer-facing studio card. `/studio/fields`

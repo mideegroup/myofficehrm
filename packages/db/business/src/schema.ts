@@ -2723,6 +2723,8 @@ export const formDefinitions = business.table(
     version: integer("version").notNull(),
     status: text("status").notNull().default("draft"),
     schemaVersion: integer("schema_version").notNull(),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -2748,6 +2750,9 @@ export const formDefinitions = business.table(
     uniqueIndex("form_definitions_one_published_per_key")
       .on(t.tenantId, t.key)
       .where(sql`${t.status} = 'published'`),
+    uniqueIndex("form_definitions_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
     check(
       "form_definitions_key_check",
       sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,

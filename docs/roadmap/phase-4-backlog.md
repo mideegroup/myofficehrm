@@ -424,6 +424,10 @@ uncommitted pending owner review; the landed SHA fills at merge):**
 **Non-goals:** routes/controllers (P4-T7); the value write path on
 employee (P4-T6); builder impls.
 
+### P4-T5 — Form definitions: tree + lifecycle + resolved descriptors (spec §§2.1, 2.3, 7, 10)
+
+**Evidence (prepared on `feature/p4-form-defs`, uncommitted pending owner review):** routes — `GET/POST /studio/forms`, `GET/PATCH/DELETE /studio/forms/:id`, `POST /studio/forms/validate`, `POST /studio/forms/:id/{revise,publish,unpublish,archive,restore,purge,unpurge}`; migration `0087` applied on scratch `p4t5_spec`. DB-gated `studio-forms.integration.spec.ts` 8/8: lifecycle round-trip + resolveForm definition/builtin fallback, idempotent replay, dry-run/save 422 unknown-binding atomicity, mid-draft custom-field liveness failure, tighten-only save/publish rejection, concurrent double-publish exactly one `STUDIO_PUBLISH_CONFLICT`, lifecycle/visibility round-trips, and all-verb permission metadata.
+
 ### P4-T4 — Custom field defs admin surface + values on employee (spec §§2.2, 3, 4, 10.1)
 
 **Objective:** `studio/` field-def CRUD + lifecycle + the

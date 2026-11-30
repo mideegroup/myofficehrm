@@ -5,13 +5,18 @@ import {
   countEmployeesWithCustomFieldKey,
   countFormFieldBindingsForCustomField,
   deleteCustomFieldDefinition,
+  deleteFormDefinition,
+  deleteFormSectionsForDefinition,
   findCustomFieldDefinitionById,
   findCustomFieldDefinitionByIdempotencyKey,
   findCustomFieldDefinitionByKey,
   findDepartmentById,
+  findDraftFormDefinition,
   findEmployeeById,
   findEmployeeTimezone,
   findFileObjectById,
+  findFormDefinitionById,
+  findFormDefinitionByIdempotencyKey,
   findLocationById,
   findPublishedDashboardDefinition,
   findPublishedFormDefinition,
@@ -20,6 +25,7 @@ import {
   getTenantSetting,
   insertCustomFieldDefinition,
   lockCustomFieldCreate,
+  lockFormCreate,
   insertDashboardDefinition,
   insertDashboardWidget,
   insertFormDefinition,
@@ -33,22 +39,28 @@ import {
   listCustomFieldDefinitionsByKeys,
   listAddressesByEmployee,
   listDashboardWidgets,
+  listFormDefinitions,
+  listFormDefinitionsByKey,
   listFormFieldsBySectionIds,
   listFormSections,
   listMenuItems,
   listThemeTokens,
   purgeStudioData,
+  supersedePublishedFormDefinitions,
   updateCustomFieldDefinition,
+  updateFormDefinition,
   type BusinessTx,
   type InsertCustomFieldDefinitionInput,
   type InsertCompositeDefinitionInput,
   type InsertDashboardWidgetInput,
+  type InsertFormDefinitionInput,
   type InsertFormFieldInput,
   type InsertFormSectionInput,
   type InsertMenuItemInput,
   type InsertThemeDefinitionInput,
   type InsertThemeTokenInput,
   type UpdateCustomFieldDefinitionPatch,
+  type UpdateFormDefinitionPatch,
 } from "@myofficehrm/db-business";
 
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
@@ -85,8 +97,9 @@ export class StudioRepository {
     tx: BusinessTx,
     target: string,
     keys: readonly string[],
+    forUpdate = false,
   ) {
-    return listCustomFieldDefinitionsByKeys(tx, target, keys);
+    return listCustomFieldDefinitionsByKeys(tx, target, keys, forUpdate);
   }
   findCustomFieldDefinitionByKey(tx: BusinessTx, target: string, key: string) {
     return findCustomFieldDefinitionByKey(tx, target, key);
@@ -183,8 +196,51 @@ export class StudioRepository {
   ) {
     return updateCustomFieldDefinition(tx, id, patch);
   }
-  insertFormDefinition(tx: BusinessTx, input: InsertCompositeDefinitionInput) {
+  insertFormDefinition(tx: BusinessTx, input: InsertFormDefinitionInput) {
     return insertFormDefinition(tx, this.tenantId(), input);
+  }
+  findFormDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findFormDefinitionById(tx, id, forUpdate);
+  }
+  findFormDefinitionByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findFormDefinitionByIdempotencyKey(tx, key);
+  }
+  findDraftFormDefinition(tx: BusinessTx, key: string) {
+    return findDraftFormDefinition(tx, key);
+  }
+  listFormDefinitions(tx: BusinessTx) {
+    return listFormDefinitions(tx);
+  }
+  listFormDefinitionsByKey(tx: BusinessTx, key: string) {
+    return listFormDefinitionsByKey(tx, key);
+  }
+  lockFormCreate(
+    tx: BusinessTx,
+    key: string,
+    idempotencyKey: string | undefined,
+  ) {
+    return lockFormCreate(tx, this.tenantId(), key, idempotencyKey);
+  }
+  updateFormDefinition(
+    tx: BusinessTx,
+    id: string,
+    patch: UpdateFormDefinitionPatch,
+    expectedStatus?: "draft" | "published" | "superseded" | undefined,
+  ) {
+    return updateFormDefinition(tx, id, patch, expectedStatus);
+  }
+  supersedePublishedFormDefinitions(
+    tx: BusinessTx,
+    key: string,
+    exceptId: string,
+  ) {
+    return supersedePublishedFormDefinitions(tx, key, exceptId);
+  }
+  deleteFormDefinition(tx: BusinessTx, id: string) {
+    return deleteFormDefinition(tx, id);
+  }
+  deleteFormSectionsForDefinition(tx: BusinessTx, formDefinitionId: string) {
+    return deleteFormSectionsForDefinition(tx, formDefinitionId);
   }
   insertFormSection(tx: BusinessTx, input: InsertFormSectionInput) {
     return insertFormSection(tx, this.tenantId(), input);

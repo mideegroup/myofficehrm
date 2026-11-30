@@ -84,3 +84,44 @@ export function studioFieldStateInvalid(
     HttpStatus.CONFLICT,
   );
 }
+
+/** config-engine §10.3's composite-definition error surface. */
+export const STUDIO_DEF_ERROR_CODES = {
+  NOT_FOUND: "STUDIO_DEF_NOT_FOUND",
+  STATE_INVALID: "STUDIO_DEF_STATE_INVALID",
+  PUBLISH_CONFLICT: "STUDIO_PUBLISH_CONFLICT",
+} as const;
+
+export function studioDefNotFound(): HttpException {
+  return new HttpException(
+    {
+      code: STUDIO_DEF_ERROR_CODES.NOT_FOUND,
+      message: "Studio definition not found",
+    },
+    HttpStatus.NOT_FOUND,
+  );
+}
+
+export function studioDefStateInvalid(
+  attempted: string,
+  current: string,
+): HttpException {
+  return new HttpException(
+    {
+      code: STUDIO_DEF_ERROR_CODES.STATE_INVALID,
+      message: `Studio definition cannot ${attempted} while ${current}`,
+      details: { attempted, current },
+    },
+    HttpStatus.CONFLICT,
+  );
+}
+
+export function studioPublishConflict(): HttpException {
+  return new HttpException(
+    {
+      code: STUDIO_DEF_ERROR_CODES.PUBLISH_CONFLICT,
+      message: "Another publish won the singleton-published race for this key",
+    },
+    HttpStatus.CONFLICT,
+  );
+}
