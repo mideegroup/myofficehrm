@@ -48,6 +48,31 @@ function conditionLeaves(
     : [];
 }
 
+const GRAMMAR_ERROR_CODES: ReadonlySet<string> = new Set([
+  "unknown-component",
+  "unknown-route",
+  "unknown-binding",
+  "unknown-field",
+  "option-unknown",
+  "condition-cycle",
+  "depth-limit",
+  "leaf-limit",
+  "bad-operator",
+  "bad-value-type",
+  "icon-unknown",
+  "scheme-unknown",
+  "layout-unknown",
+  "token-unknown",
+  "token-not-permitted",
+  "axis-unknown",
+  "permission-unknown",
+  "module-unknown",
+  "hidden-field",
+  "read-only-field",
+  "unbound-field",
+  "group-denied",
+]);
+
 export function validateFormDefinition(
   input: FormValidationInput,
 ): FormValidationIssue[] {
@@ -275,8 +300,11 @@ export function validateFormDefinition(
             field.overrides.default,
             custom.config,
           )) {
+            const code = GRAMMAR_ERROR_CODES.has(configIssue.code)
+              ? configIssue.code
+              : "bad-value-type";
             issues.push(
-              issue(configIssue.code, `default: ${configIssue.message}`, [
+              issue(code, `default: ${configIssue.message}`, [
                 "fields",
                 field.key,
                 "overrides",

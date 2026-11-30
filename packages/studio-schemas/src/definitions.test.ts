@@ -471,7 +471,7 @@ describe("definition grammars", () => {
         { amountMinor: "100", currencyCode: "USD" },
         currencyCustom,
       ),
-    ).toContain("currency-code");
+    ).toContain("bad-value-type");
     expect(
       validateDefault(
         { amountMinor: "100", currencyCode: "LKR" },
@@ -486,7 +486,25 @@ describe("definition grammars", () => {
       config: { maxLength: 5 },
     });
     expect(validateDefault("abcde", shortTextCustom)).toEqual([]);
-    expect(validateDefault("abcdef", shortTextCustom)).toContain("maxLength");
+    expect(validateDefault("abcdef", shortTextCustom)).toContain(
+      "bad-value-type",
+    );
+    expect(
+      validateFormDefinition({
+        definition: formDefinitionSchema.parse(formDefinition),
+        sections: [formSectionSchema.parse(formSection)],
+        fields: [
+          formFieldSchema.parse({
+            ...selectField,
+            bindingRef: "nickname",
+            overrides: { default: "abcdef" },
+          }),
+        ],
+        customFieldDefinitions: [shortTextCustom],
+      })
+        .filter((entry) => entry.code === "bad-value-type")
+        .map((entry) => entry.message),
+    ).toEqual([expect.stringContaining("exceeds 5")]);
   });
 
   it("round-trips menu rows and refuses free paths or external URLs", () => {
