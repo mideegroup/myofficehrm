@@ -15,13 +15,19 @@
     "src"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "echo \"no tests yet — runner wired in P0-T4\""
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@myofficehrm/theme": "workspace:*",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@myofficehrm/tsconfig": "workspace:*",
-    "typescript": "catalog:"
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

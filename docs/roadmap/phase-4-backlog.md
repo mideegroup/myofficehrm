@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§6 phase
@@ -284,8 +284,65 @@ the schemas; the evaluator is deterministic + covered by unit tests
 incl. the cycle/depth/leaf caps + every §5.4 exclusion rejecting;
 registries export typed vocabularies; `pnpm test` green on the package.
 
-**Evidence (on completion):** the package's public surface + test
-counts.
+**Evidence (2026-11-30 — prepared on `feature/p4-studio-schemas`,
+uncommitted pending owner review; the landed SHA fills at merge):**
+
+- **Public surface** — `packages/studio-schemas/src/index.ts` exports
+  the pure modules `primitives`, `field-types`, `conditions`,
+  `evaluator`, `registries`, `definitions`, `form-validator`,
+  `menu-validator`, `dashboard-validator`, and `versions`. The package build/typecheck/lint
+  wiring matches its peer packages; its test script is a real
+  `vitest run` runner. Runtime dependencies are only `zod` and
+  `@myofficehrm/theme` — no DB/drizzle/React import exists.
+- **Type vocabulary** — all 18 §3.1 types are present verbatim with
+  per-type value, config, and closed constraint schemas. Currency is
+  the D18 structural shape `{amountMinor:<int-string>,currencyCode:<ISO-4217>}`;
+  `parseMoney` is deliberately not a dependency — integration is a
+  consumer-boundary concern. Boolean `required` is encoded/evaluated
+  as “must be true”. Select-family options are closed at 1..200 unique
+  normalized keys; file/image MIME and byte vocabularies narrow the
+  coded allowlists only.
+- **Def grammars** — the atom and composite skeletons, form sections
+  and fields (including tighten-only override envelopes and access
+  axes), menu items, dashboard widgets, theme tokens, and the four-value
+  layout selection are strict zod schemas. `validateFormDefinition`
+  packages the publish-gate context checks: sibling-only condition
+  references, registry binding resolution, per-type constraint checks,
+  and dependency-cycle rejection. `validateMenuDefinition` checks
+  same-version parents, cycles, and depth ≤2; both menu and dashboard
+  validators accept an injected permission catalog and reject unknown
+  `requiredPermission` keys (`permission-unknown`).
+- **Rule algebra** — conditions close over `all`/`any`/`not` and
+  the ten recorded operators with depth ≤3/leaves ≤16 enforced in
+  schema. The pure evaluator implements typed operator semantics,
+  topological field-rule evaluation, effective visibility through
+  ancestor sections, and constraint evaluation with `today` resolved
+  only from an injected `businessDate` — no ambient clock.
+- **Registries** — the nine §6.1 widget ids, curated linkable
+  authenticated routes, employee field bindings plus the canonical
+  default form, exact target/layout/icon/token vocabularies, and
+  `SCHEME_NAMES` derived at import time from
+  `@myofficehrm/theme/colourmap.json`. Direct person/mirror bindings
+  name real `employees` columns; employment/address bindings use
+  explicit qualified storage paths because the real schema stores them
+  in `employments`/`addresses` rather than invented employee columns.
+  System-mirror chains are `writable:false`; identity bindings carry
+  the §9 group tag.
+- **Version machinery** — `SCHEMA_VERSIONS` pins all five kinds at 1;
+  `DECODERS` is keyed by kind/version; `decoderFloor` derives the
+  floor; `migrateDef` is a real step-chain interface with a v0→v1
+  fixture whose output decodes as v1; newer-than-current rejects through
+  exported `SCHEMA_VERSION_UNSUPPORTED`, and below-floor stored rows
+  reject through `SCHEMA_VERSION_BELOW_FLOOR`.
+- **Tests** — 127/127 passing in five colocated vitest files:
+  §3.1 round-trips and wrong-operator negatives, unsafe-regex rejection,
+  depth/leaf caps, every typed operator semantic, deterministic
+  `today`, cycle rejection, §5.4 exclusion negatives including
+  conditional-required/display-only/`type:"custom"`, registry
+  consistency, canonical-form binding resolution, menu depth, dashboard
+  data-config closure, theme-token validation, migration, floor, and a
+  production-source boundary scan for passthrough/catch-all/DB/React/
+  ambient-clock violations.
 
 **Non-goals:** DB access, React, api wiring — the package is pure
 grammar; consumer impls (widget React components) are P4-T9.
