@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 1.11
+version: 1.12
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
-last-updated: 2026-11-28
+last-updated: 2026-11-30
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -511,6 +511,11 @@ locationId
 managerId
 workScheduleId
 holidayCalendarId
+customFields            -- jsonb NOT NULL DEFAULT '{}' — the Phase-4
+                        -- custom-field value store (config-engine §4.1,
+                        -- F-CONFIG-3): keyed by custom_field_definitions.key,
+                        -- values die with the host row (§11 needs no
+                        -- values-table entry)
 createdAt
 updatedAt
 ```
@@ -798,7 +803,7 @@ workflowInstanceId
 ## 7. Business DB — Configuration Entities (tenant-scoped)
 
 Carried over from the original doc — `CustomFieldDefinition`,
-`CustomFieldValue`, `FormDefinition`/`FormSection`/`FormField`, `Dashboard`/
+`FormDefinition`/`FormSection`/`FormField`, `Dashboard`/
 `DashboardWidget`, `MenuDefinition`/`MenuItem`, `ThemeDefinition`/`ThemeToken`,
 `WorkflowDefinition`/`WorkflowVersion`/`WorkflowNode`/`WorkflowTransition`/
 `WorkflowInstance`/`WorkflowTask`, `ReportDefinition` — with two additions:
@@ -806,11 +811,15 @@ Carried over from the original doc — `CustomFieldDefinition`,
 - Every definition table gains `schemaVersion` — config-as-data must survive
   product upgrades; migrations touch definitions as well as tables (`04`,
   `14`).
-- `CustomFieldValue` polymorphic shape (`entityType` + `entityId`) is kept
-  **provisionally** — no FK enforcement and weak indexing. Evaluate
-  per-entity value tables or a JSONB column on the entity during Phase-3
-  design; whichever wins, uniqueness is `(tenant_id, fieldDefinitionId,
-  entityId)` and the value column supports typed coercion.
+- `CustomFieldValue` is **retired** — the provisional polymorphic shape
+  (`entityType` + `entityId`) never ships. The Phase-3/4 evaluation
+  resolves to **a JSONB column on the host entity** (config-engine §4.1,
+  F-CONFIG-2): `employees.custom_fields jsonb NOT NULL DEFAULT '{}'`
+  keyed by `custom_field_definitions.key`. Uniqueness is structural — one
+  value per field per host row by construction (the canon rule stands
+  satisfied semantically: `key`↔`fieldDefinitionId` is 1:1 and keys are
+  unique per object); typed coercion is native to JSONB; values ride the
+  host row for erasure/export. No `custom_field_values` table exists.
 
 ### WorkflowInstance / WorkflowTask (Phase-3 minimal approval core)
 

@@ -175,6 +175,18 @@ describe("erasure manifest (adr/0007 cond 12)", () => {
       ["leave_policies", "leave_types"],
       ["notifications", "users"],
       ["notification_preferences", "users"],
+      // P4-T1 — the studio config set (config-engine §15): children
+      // precede their parent version rows (CASCADE — the ordering is
+      // belt-and-braces, same as workflow_tasks→instances), and
+      // form_fields MUST precede custom_field_definitions because the
+      // RESTRICT composite FK gates the def's delete on zero
+      // references.
+      ["form_fields", "form_sections"],
+      ["form_fields", "custom_field_definitions"],
+      ["form_sections", "form_definitions"],
+      ["menu_items", "menu_definitions"],
+      ["dashboard_widgets", "dashboard_definitions"],
+      ["theme_tokens", "theme_definitions"],
     ] as const) {
       expect(
         pos(dependent),

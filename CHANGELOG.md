@@ -8,6 +8,57 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T1 — Studio config schema foundation** (2026-11-30, prepared
+  on `feature/p4-config-schema` — uncommitted pending owner review;
+  merge SHA fills at merge) — **Phase 4 opens**: migrations
+  `0074`–`0084` land the config-engine §15 shape verbatim —
+  `employees.custom_fields jsonb NOT NULL DEFAULT '{}'` (0074, the
+  F-CONFIG-3 host column; no erasure-manifest row — values die with
+  the host) plus the nine def tables: `custom_field_definitions`
+  (0075 — the §2.2 config ATOM: `active`, no version/status machine,
+  `(tenant_id, target, key_normalized)` forever-reserved NON-partial
+  unique, frozen-axis columns per §3.2), the form trio
+  (`form_definitions`/`form_sections`/`form_fields` 0076–0078), the
+  menu pair (0079–0080), the dashboard pair (0081–0082), the theme
+  pair (0083–0084 — `scheme` + `mode_default` per §2.6's resolved
+  D-th-4; `theme_tokens` token/value override rows). Composite
+  posture per §15 verbatim: `(tenant_id, key, version)` uniques per
+  kind, `(tenant_id, key) WHERE status='draft'` on all four parents,
+  singleton-publish `(tenant_id, key) WHERE status='published'` on
+  the target-bound kinds only (forms/menus/dashboards — themes hold
+  a named published library per §7.1/§2.6, no index), per-parent
+  `key` uniques on all five child kinds, `schema_version NOT NULL`
+  on every table children included. FK postures verbatim: children
+  → parent version row CASCADE; `form_fields.
+  custom_field_definition_id` composite RESTRICT (config is never
+  disposable — the row-local mirror of the custom binding, coupled
+  to `binding_kind='custom'` by CHECK; `binding_ref` stays the
+  portable registry reference); no FKs for ref-values inside
+  `config`/`overrides`/JSONB blobs. Grants: standard DML on all nine
+  (admin content — `superseded` immutability is app-enforced), so
+  `policy-coverage.json` needs no `grantExceptions` diff — the
+  coverage check auto-discovers and asserts the RLS posture
+  structurally. **`ERASURE_MANIFEST` registers all nine** scope
+  `tenant` (defs are tenant property, not subject data) in FK-safe
+  order — `form_fields` precedes `custom_field_definitions`
+  (RESTRICT), children precede parents; the FK-pair invariant list
+  gains the six new edges. **Seeds:** `studio:{read,write,publish,
+  archive,restore,purge,hard-delete}` per §9.1 verbatim —
+  tenant-admin + sysadmin hold all seven, manager unchanged;
+  existing tenants converge via `seed refresh` (proven idempotent:
+  permission/grant counts stable across re-runs). Zero definition
+  rows seeded (§16 — built-in defaults are the no-def surface);
+  `studio.layout`/`studio.activeTheme` TenantSetting keys documented
+  in the spec, no rows. **Recorded canon amendments only:** `03` →
+  v1.12 — F-CONFIG-3 (`customFields` in §5's Employee block) +
+  F-CONFIG-2 (§7's provisional `CustomFieldValue` paragraph replaced
+  with the §4.1 JSONB-on-host posture; the retired entity name
+  leaves the §7 intro list). Nothing else in canon moves.
+  `phase-4-backlog` → v0.3 (P4-T1 evidence block). Verified: fresh
+  PG18 bootstrap/apply/coverage/drift/status/isolation/compat green;
+  populated `0073`-era scratch converges with pre-existing employees
+  reading `custom_fields='{}'`; RESTRICT/CASCADE/partial-unique
+  behavior proven live.
 - **P3-T10 — `docs/spec/modules/config-engine.md` authored (the
   Phase-4 gate) + `docs/roadmap/phase-4-backlog.md` seeded**
   (2026-11-30, prepared on `feature/p3-config-engine-spec` —

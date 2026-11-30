@@ -907,6 +907,10 @@ export const employees = business.table(
     managerId: uuid("manager_id"),
     workScheduleId: uuid("work_schedule_id"),
     holidayCalendarId: uuid("holiday_calendar_id"),
+    /** config-engine §4.1/§15 (F-CONFIG-3) — the JSONB-on-host custom
+     *  field value store, keyed by custom_field_definitions.key. Values
+     *  die with the host row (no erasure-manifest row). */
+    customFields: jsonb("custom_fields").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2636,5 +2640,550 @@ export const consistencyFindings = business.table(
       "consistency_findings_severity_check",
       sql`${t.severity} IN ('drift', 'warning')`,
     ),
+  ],
+);
+
+// ── Studio config definitions (config-engine §2/§15 — P4-T1) ─────────
+/** config-engine §2.2 — the config ATOM: one row per tenant-authored
+ *  custom field. `active` + the §10 visibility layer, NO composite
+ *  draft/publish machine. `key` is the value store's JSONB key and a
+ *  frozen axis with `target`; `type`/`fieldGroup` freeze once referenced
+ *  (service-enforced per §3.2). `keyNormalized` reserves the key forever
+ *  across visibility states — the unique is deliberately NOT partial.
+ *  `config` carries the §3.1 type grammar + the §9.2 access axes as
+ *  write-validated data, never executable content. */
+export const customFieldDefinitions = business.table(
+  "custom_field_definitions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    key: text("key").notNull(),
+    keyNormalized: text("key_normalized").generatedAlwaysAs(
+      (): SQL => sql`lower(btrim(${customFieldDefinitions.key}))`,
+    ),
+    target: text("target").notNull(),
+    type: text("type").notNull(),
+    label: text("label").notNull(),
+    helpText: text("help_text"),
+    fieldGroup: text("field_group"),
+    config: jsonb("config").notNull().default({}),
+    active: boolean("active").notNull().default(true),
+    schemaVersion: integer("schema_version").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("custom_field_definitions_tenant_target_key_normalized_key").on(
+      t.tenantId,
+      t.target,
+      t.keyNormalized,
+    ),
+    check(
+      "custom_field_definitions_key_check",
+      sql`${t.key} ~ '^[a-z][a-z0-9_]{0,63}$'`,
+    ),
+    check(
+      "custom_field_definitions_type_check",
+      sql`${t.type} IN ('text', 'textarea', 'number', 'currency', 'date', 'date-time', 'boolean', 'email', 'phone', 'url', 'select', 'multi-select', 'radio', 'file', 'image', 'employee-ref', 'department-ref', 'location-ref')`,
+    ),
+    check(
+      "custom_field_definitions_field_group_check",
+      sql`${t.fieldGroup} IS NULL OR ${t.fieldGroup} IN ('compensation', 'financial', 'identity', 'documents', 'notes')`,
+    ),
+    check(
+      "custom_field_definitions_schema_version_check",
+      sql`${t.schemaVersion} > 0`,
+    ),
+  ],
+);
+
+/** config-engine §2.3/§7 — a versioned form definition. `key` IS the
+ *  FORM_TARGETS member ('employee' in Phase 4); target-bound publish is
+ *  apply, so the draft + published partial uniques resolve the machine's
+ *  races (§7.1). `publishedBy`/`createdBy` are value refs, never FKs. */
+export const formDefinitions = business.table(
+  "form_definitions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    key: text("key").notNull(),
+    version: integer("version").notNull(),
+    status: text("status").notNull().default("draft"),
+    schemaVersion: integer("schema_version").notNull(),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedBy: uuid("published_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("form_definitions_tenant_key_version_key").on(
+      t.tenantId,
+      t.key,
+      t.version,
+    ),
+    uniqueIndex("form_definitions_one_draft_per_key")
+      .on(t.tenantId, t.key)
+      .where(sql`${t.status} = 'draft'`),
+    uniqueIndex("form_definitions_one_published_per_key")
+      .on(t.tenantId, t.key)
+      .where(sql`${t.status} = 'published'`),
+    check(
+      "form_definitions_key_check",
+      sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
+    ),
+    check("form_definitions_version_check", sql`${t.version} > 0`),
+    check(
+      "form_definitions_status_check",
+      sql`${t.status} IN ('draft', 'published', 'superseded')`,
+    ),
+    check("form_definitions_schema_version_check", sql`${t.schemaVersion} > 0`),
+  ],
+);
+/** config-engine §2.3 — one section content row of exactly one form
+ *  version (CASCADE; no standalone business value). `visibility` is the
+ *  §5 condition algebra as data (NULL = always). Children carry
+ *  `schemaVersion` uniformly — they decode under their version row's
+ *  grammar (§15). */
+export const formSections = business.table(
+  "form_sections",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    formDefinitionId: uuid("form_definition_id").notNull(),
+    key: text("key").notNull(),
+    title: text("title").notNull(),
+    position: integer("position").notNull(),
+    collapsible: boolean("collapsible").notNull().default(false),
+    visibility: jsonb("visibility"),
+    schemaVersion: integer("schema_version").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("form_sections_tenant_form_definition_key_key").on(
+      t.tenantId,
+      t.formDefinitionId,
+      t.key,
+    ),
+    index("form_sections_tenant_form_definition_idx").on(
+      t.tenantId,
+      t.formDefinitionId,
+    ),
+    check("form_sections_key_check", sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`),
+    check("form_sections_schema_version_check", sql`${t.schemaVersion} > 0`),
+    foreignKey({
+      columns: [t.tenantId, t.formDefinitionId],
+      foreignColumns: [formDefinitions.tenantId, formDefinitions.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** config-engine §2.3/§15 — one field cell inside one section.
+ *  `bindingRef` is the portable registry reference (builtin:
+ *  FIELD_BINDINGS[target] id; custom: custom_field_definitions.key,
+ *  resolved at read); `customFieldDefinitionId` is the composite
+ *  RESTRICT mirror exactly on custom bindings — config is never
+ *  disposable, so hard delete gates on references. `overrides` is the
+ *  tighten-only JSONB bag; refs inside blobs carry no FK. */
+export const formFields = business.table(
+  "form_fields",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    formSectionId: uuid("form_section_id").notNull(),
+    key: text("key").notNull(),
+    position: integer("position").notNull(),
+    bindingKind: text("binding_kind").notNull(),
+    bindingRef: text("binding_ref").notNull(),
+    customFieldDefinitionId: uuid("custom_field_definition_id"),
+    overrides: jsonb("overrides").notNull().default({}),
+    schemaVersion: integer("schema_version").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("form_fields_tenant_form_section_key_key").on(
+      t.tenantId,
+      t.formSectionId,
+      t.key,
+    ),
+    index("form_fields_tenant_form_section_idx").on(
+      t.tenantId,
+      t.formSectionId,
+    ),
+    index("form_fields_tenant_custom_field_definition_idx").on(
+      t.tenantId,
+      t.customFieldDefinitionId,
+    ),
+    check("form_fields_key_check", sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`),
+    check(
+      "form_fields_binding_kind_check",
+      sql`${t.bindingKind} IN ('builtin', 'custom')`,
+    ),
+    check(
+      "form_fields_custom_binding_reference_check",
+      sql`(${t.bindingKind} = 'custom') = (${t.customFieldDefinitionId} IS NOT NULL)`,
+    ),
+    check("form_fields_schema_version_check", sql`${t.schemaVersion} > 0`),
+    foreignKey({
+      columns: [t.tenantId, t.formSectionId],
+      foreignColumns: [formSections.tenantId, formSections.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.customFieldDefinitionId],
+      foreignColumns: [
+        customFieldDefinitions.tenantId,
+        customFieldDefinitions.id,
+      ],
+    }).onDelete("restrict"),
+  ],
+);
+/** config-engine §2.4/§7 — the versioned tenant layer over the code
+ *  nav. `key` is the MENU_TARGETS member ('main-nav' in Phase 4);
+ *  publish IS apply, hence the singleton-publish partial unique. */
+export const menuDefinitions = business.table(
+  "menu_definitions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    key: text("key").notNull(),
+    version: integer("version").notNull(),
+    status: text("status").notNull().default("draft"),
+    schemaVersion: integer("schema_version").notNull(),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedBy: uuid("published_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("menu_definitions_tenant_key_version_key").on(
+      t.tenantId,
+      t.key,
+      t.version,
+    ),
+    uniqueIndex("menu_definitions_one_draft_per_key")
+      .on(t.tenantId, t.key)
+      .where(sql`${t.status} = 'draft'`),
+    uniqueIndex("menu_definitions_one_published_per_key")
+      .on(t.tenantId, t.key)
+      .where(sql`${t.status} = 'published'`),
+    check(
+      "menu_definitions_key_check",
+      sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
+    ),
+    check("menu_definitions_version_check", sql`${t.version} > 0`),
+    check(
+      "menu_definitions_status_check",
+      sql`${t.status} IN ('draft', 'published', 'superseded')`,
+    ),
+    check("menu_definitions_schema_version_check", sql`${t.schemaVersion} > 0`),
+  ],
+);
+
+/** config-engine §2.4 — one item in exactly one menu version (CASCADE).
+ *  `parentItemId` is the bounded self-FK (depth ≤ 2 is grammar/app
+ *  enforced); `routeId`/`requiredPermission`/`requiredModule`/`badge`/
+ *  `icon` are registry references or data — write-validated, never FKs
+ *  into code registries, never free paths. */
+export const menuItems = business.table(
+  "menu_items",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    menuDefinitionId: uuid("menu_definition_id").notNull(),
+    key: text("key").notNull(),
+    label: text("label").notNull(),
+    icon: text("icon"),
+    position: integer("position").notNull(),
+    parentItemId: uuid("parent_item_id"),
+    routeId: text("route_id").notNull(),
+    badge: jsonb("badge"),
+    requiredPermission: text("required_permission"),
+    requiredModule: text("required_module"),
+    schemaVersion: integer("schema_version").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("menu_items_tenant_menu_definition_key_key").on(
+      t.tenantId,
+      t.menuDefinitionId,
+      t.key,
+    ),
+    unique("menu_items_tenant_menu_definition_id_key").on(
+      t.tenantId,
+      t.menuDefinitionId,
+      t.id,
+    ),
+    index("menu_items_tenant_menu_definition_idx").on(
+      t.tenantId,
+      t.menuDefinitionId,
+    ),
+    index("menu_items_tenant_parent_item_idx").on(t.tenantId, t.parentItemId),
+    check("menu_items_key_check", sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`),
+    check("menu_items_schema_version_check", sql`${t.schemaVersion} > 0`),
+    foreignKey({
+      columns: [t.tenantId, t.menuDefinitionId],
+      foreignColumns: [menuDefinitions.tenantId, menuDefinitions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.menuDefinitionId, t.parentItemId],
+      foreignColumns: [t.tenantId, t.menuDefinitionId, t.id],
+    }).onDelete("cascade"),
+  ],
+);
+/** config-engine §2.5/§7 — the versioned dashboard def. `key` is the
+ *  DASHBOARD_TARGETS member ('home' in Phase 4); publish IS apply,
+ *  hence the singleton-publish partial unique. */
+export const dashboardDefinitions = business.table(
+  "dashboard_definitions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    key: text("key").notNull(),
+    version: integer("version").notNull(),
+    status: text("status").notNull().default("draft"),
+    schemaVersion: integer("schema_version").notNull(),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedBy: uuid("published_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("dashboard_definitions_tenant_key_version_key").on(
+      t.tenantId,
+      t.key,
+      t.version,
+    ),
+    uniqueIndex("dashboard_definitions_one_draft_per_key")
+      .on(t.tenantId, t.key)
+      .where(sql`${t.status} = 'draft'`),
+    uniqueIndex("dashboard_definitions_one_published_per_key")
+      .on(t.tenantId, t.key)
+      .where(sql`${t.status} = 'published'`),
+    check(
+      "dashboard_definitions_key_check",
+      sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
+    ),
+    check("dashboard_definitions_version_check", sql`${t.version} > 0`),
+    check(
+      "dashboard_definitions_status_check",
+      sql`${t.status} IN ('draft', 'published', 'superseded')`,
+    ),
+    check(
+      "dashboard_definitions_schema_version_check",
+      sql`${t.schemaVersion} > 0`,
+    ),
+  ],
+);
+
+/** config-engine §2.5 — one widget cell in exactly one dashboard
+ *  version (CASCADE). `componentId` is a WIDGET_REGISTRY member;
+ *  `position` the bounded grid object {x,y,w,h}; `dataConfig` validates
+ *  against the component's registered propSchema at write — data, never
+ *  query/SQL or executable content. */
+export const dashboardWidgets = business.table(
+  "dashboard_widgets",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    dashboardDefinitionId: uuid("dashboard_definition_id").notNull(),
+    key: text("key").notNull(),
+    componentId: text("component_id").notNull(),
+    position: jsonb("position").notNull(),
+    title: text("title"),
+    dataConfig: jsonb("data_config"),
+    requiredPermission: text("required_permission"),
+    requiredModule: text("required_module"),
+    schemaVersion: integer("schema_version").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("dashboard_widgets_tenant_dashboard_definition_key_key").on(
+      t.tenantId,
+      t.dashboardDefinitionId,
+      t.key,
+    ),
+    index("dashboard_widgets_tenant_dashboard_definition_idx").on(
+      t.tenantId,
+      t.dashboardDefinitionId,
+    ),
+    check(
+      "dashboard_widgets_key_check",
+      sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
+    ),
+    check(
+      "dashboard_widgets_schema_version_check",
+      sql`${t.schemaVersion} > 0`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.dashboardDefinitionId],
+      foreignColumns: [dashboardDefinitions.tenantId, dashboardDefinitions.id],
+    }).onDelete("cascade"),
+  ],
+);
+/** config-engine §2.6/§7 — a NAMED theme def, NOT a target-bound
+ *  singleton: a tenant may hold a library of published themes and
+ *  `studio.activeTheme` selects one — hence NO (tenant_id,key)
+ *  published partial unique (§15). `scheme` is a SCHEME_NAMES member;
+ *  `modeDefault` the closed light|dark|system selection. */
+export const themeDefinitions = business.table(
+  "theme_definitions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    key: text("key").notNull(),
+    version: integer("version").notNull(),
+    status: text("status").notNull().default("draft"),
+    schemaVersion: integer("schema_version").notNull(),
+    scheme: text("scheme").notNull(),
+    modeDefault: text("mode_default").notNull(),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedBy: uuid("published_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("theme_definitions_tenant_key_version_key").on(
+      t.tenantId,
+      t.key,
+      t.version,
+    ),
+    uniqueIndex("theme_definitions_one_draft_per_key")
+      .on(t.tenantId, t.key)
+      .where(sql`${t.status} = 'draft'`),
+    check(
+      "theme_definitions_key_check",
+      sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
+    ),
+    check("theme_definitions_version_check", sql`${t.version} > 0`),
+    check(
+      "theme_definitions_status_check",
+      sql`${t.status} IN ('draft', 'published', 'superseded')`,
+    ),
+    check(
+      "theme_definitions_schema_version_check",
+      sql`${t.schemaVersion} > 0`,
+    ),
+    check(
+      "theme_definitions_mode_default_check",
+      sql`${t.modeDefault} IN ('light', 'dark', 'system')`,
+    ),
+  ],
+);
+
+/** config-engine §2.6 (D-th-4 resolved) — the token/value override pair
+ *  for exactly one theme version (CASCADE). `token` is one of the
+ *  permitted non-colour override names (registry-validated at write);
+ *  `value` is text — the taxonomy spans px bounds, font names, and
+ *  FileObject ids (value-carried refs never FK, §15). */
+export const themeTokens = business.table(
+  "theme_tokens",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    themeDefinitionId: uuid("theme_definition_id").notNull(),
+    token: text("token").notNull(),
+    value: text("value").notNull(),
+    schemaVersion: integer("schema_version").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("theme_tokens_tenant_theme_definition_token_key").on(
+      t.tenantId,
+      t.themeDefinitionId,
+      t.token,
+    ),
+    index("theme_tokens_tenant_theme_definition_idx").on(
+      t.tenantId,
+      t.themeDefinitionId,
+    ),
+    check("theme_tokens_schema_version_check", sql`${t.schemaVersion} > 0`),
+    foreignKey({
+      columns: [t.tenantId, t.themeDefinitionId],
+      foreignColumns: [themeDefinitions.tenantId, themeDefinitions.id],
+    }).onDelete("cascade"),
   ],
 );

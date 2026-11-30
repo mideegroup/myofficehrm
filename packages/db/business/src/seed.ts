@@ -175,6 +175,22 @@ export const SEED_PERMISSIONS: readonly string[] = [
   // path (resolution is derived, never an operator verb). Existing
   // tenants converge via `seed refresh`.
   "consistency:read",
+  // P4-T1 — the studio surface (config-engine §9.1): one namespace for
+  // the whole configuration layer — read gates the studio surfaces +
+  // resolved descriptors + the registry read; write gates def/field
+  // create/patch + the `studio.layout`/`studio.activeTheme` settings +
+  // import; publish is the live-flip act's own key (the
+  // `leave:approve` precedent — drafting and shipping are different
+  // authorities); the lifecycle four ride §10's convention on def/
+  // field rows. `manager` holds none — studio is admin surface.
+  // Existing tenants converge via `seed refresh`.
+  "studio:read",
+  "studio:write",
+  "studio:publish",
+  "studio:archive",
+  "studio:restore",
+  "studio:purge",
+  "studio:hard-delete",
 ];
 
 /**

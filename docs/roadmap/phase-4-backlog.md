@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§6 phase
@@ -140,8 +140,113 @@ structural).
 seeded `studio:*` keys present at provisioning + refresh;
 `pnpm turbo build typecheck lint` + format gate green.
 
-**Evidence (on completion):** migration ids + coverage/manifest diffs +
-spec pointer.
+**Evidence (2026-11-30 — prepared on `feature/p4-config-schema`,
+uncommitted pending owner review; the landed SHA fills at merge):**
+
+- **The host column + nine tables** — migrations `0074`–`0084` (one
+  table per file, FK order): `0074` `employees.custom_fields jsonb
+  NOT NULL DEFAULT '{}'` (F-CONFIG-3 — additive expand-contract, no
+  erasure-manifest row: values die with the host); `0075`
+  `custom_field_definitions` (the §2.2 ATOM — `active`, NO
+  version/status machine; `(tenant_id, target, key_normalized)`
+  forever-reserved unique deliberately NOT partial; `key`
+  `[a-z][a-z0-9_]{0,63}` lowercase-normalized generated column, the
+  `0061` pattern; `type`/`field_group` closed CHECK vocabularies per
+  §3.1/§2.2 — reference-gated freezing is service-side per §3.2);
+  `0076`–`0078` the form trio; `0079`–`0080` the menu pair;
+  `0081`–`0082` the dashboard pair; `0083`–`0084` the theme pair
+  (`scheme` + `mode_default` per §2.6's resolved D-th-4). All
+  `(tenant_id, id)` composite PKs, RLS + `FORCE` + the canonical
+  tenant policy, §10 visibility layer everywhere, `schema_version
+  NOT NULL` on every table — children included (§15's uniform
+  rule).
+- **FK/unique postures (§15 verbatim)** — children → parent version
+  row composite CASCADE (`form_sections`/`form_fields`/`menu_items`/
+  `dashboard_widgets`/`theme_tokens`); `menu_items.parent_item_id`
+  self-FK CASCADE — composite `(tenant_id, menu_definition_id,
+  parent_item_id)` so the parent must live in the SAME version row
+  (PR #78 review: a cross-version parent would let one version's
+  delete cascade silently into another version's items; depth ≤ 2
+  is grammar/app-enforced — SQL cannot count depth); `form_fields.custom_field_definition_id` composite
+  RESTRICT — the row-local mirror of a custom binding, coupled to
+  `binding_kind='custom'` by CHECK (config is never disposable:
+  archive works, delete gates); `binding_ref` stays the portable
+  registry reference (builtin: `FIELD_BINDINGS[target]` id; custom:
+  the def's `key`, resolved at read per §2.3). No FKs for ref-values
+  inside `config`/`overrides`/`badge`/`data_config` JSONB blobs.
+  Uniques: `(tenant_id, key, version)` per composite kind;
+  `(tenant_id, key) WHERE status='draft'` on all four composite
+  parents; singleton-publish `(tenant_id, key) WHERE
+  status='published'` ONLY on the target-bound kinds
+  (forms/menus/dashboards — themes hold a named published library
+  per §7.1/§2.6, so `theme_definitions` deliberately lacks it);
+  per-parent `key` uniques on all five child kinds
+  (`theme_tokens` per-parent `token`).
+- **Grants (§15 verbatim)** — standard DML `SELECT, INSERT, UPDATE,
+  DELETE` on all nine: defs are admin content, no append-only;
+  `superseded` immutability is app-enforced (the audit trail is
+  `audit_logs`). **`policy-coverage.json` carries NO diff** — the
+  coverage check auto-discovers business tables and asserts the
+  RLS/FORCE/policy posture structurally; `grantExceptions` enumerates
+  only non-standard postures and all nine are standard. §15's
+  "enumeration" discharges through the auto-discovery coverage test,
+  same as the P3-T1 standard-DML tables (`leave_types`).
+- **`ERASURE_MANIFEST`** — all nine registered scope `tenant` (defs
+  are tenant property, not subject data — no subject rules) in
+  FK-safe order: `form_fields` first (its RESTRICT edge gates the
+  atom's delete), children before parents within each tree. No new
+  `via` kinds, no `subjectRelease`/`selfNull` additions (the
+  CASCADE self-FK mass-deletes inside the cascade). The manifest
+  test's FK-pair invariant list gained the six new edges.
+  `employees.custom_fields` rides the host row — §17's file-refs
+  note (`logoFileObjectId` token values, `file`/`image` field
+  values) has NO collector extension here: the schema-only card has
+  no write path for custom values, blobs stay `'{}'`, and the
+  collector lands with the values card (P4-T4/T6) that can mint
+  them.
+- **Seeds** — `studio:{read,write,publish,archive,restore,purge,
+  hard-delete}` land in `SEED_PERMISSIONS` verbatim per §9.1;
+  tenant-admin + sysadmin hold all seven via the shared
+  `SEED_ROLE_PERMISSIONS` map, `manager` unchanged. Zero definition
+  rows seeded (§16 — the code-defined builtin default IS the
+  no-def surface). `studio.layout`/`studio.activeTheme` are
+  documented TenantSetting keys — no rows seeded (absent =
+  built-in default).
+- **`03` amendments (the recorded F-CONFIG dispositions — the ONLY
+  canon edits)** — `03` → v1.12: F-CONFIG-3 (`customFields` in §5's
+  Employee column block); F-CONFIG-2 (§7's provisional
+  `CustomFieldValue` paragraph replaced with the §4.1 JSONB-on-host
+  posture — uniqueness structural, coercion native, values ride the
+  host row — and the retired entity name leaves the §7 intro list,
+  the staleness the finding itself names).
+- **Lanes run (fresh scratch PG18.6 cluster, disposable):**
+  - `migrate bootstrap` + `migrate apply` — all 84 migrations apply
+    clean on a fresh DB.
+  - `migrate coverage` — PASS (all ten new shapes asserted:
+    RLS+FORCE + canonical policy each).
+  - `migrate drift` — PASS (live posture matches the baseline).
+  - `migrate status` — converged, none pending.
+  - `migrate isolation` — all assertions pass.
+  - `migrate compat` — 14/14 replay PASS (the new tables add no
+    contract-affecting shape to the N−1 query set).
+  - Populated-tenant lane: scratch DB applied `--upto 73` (the
+    `0073` era), seeded a tenant with employee rows, then applied
+    `0074`–`0084` clean — pre-existing rows read
+    `custom_fields='{}'` (2/2), a post-migration insert without the
+    column defaults `'{}'` (3/3).
+  - Behavioral proofs on the populated DB: the one-draft partial
+    unique rejects a second draft (23505); the RESTRICT edge rejects
+    deleting a referenced def; deleting a form version CASCADEs the
+    section/field tree to zero; the binding-mirror CHECK rejects a
+    builtin row carrying a def id.
+  - `pnpm -F @myofficehrm/api seed refresh` on a scratch tenant —
+    the 7 `studio:*` keys land on both admin roles, `manager` holds
+    none; re-run converges idempotent (permissions/role-permissions
+    counts 67/136 stable, same adminUserId — no duplicate admin).
+  - `pnpm -F @myofficehrm/db-business test` — manifest coverage +
+    FK-order invariants green.
+  - `pnpm turbo build typecheck lint` · `pnpm test` · `pnpm
+    format:check` — all green.
 
 **Non-goals:** any service/route/UI; grammar implementation (P4-T2);
 canon edits beyond the recorded F-CONFIG amendments.

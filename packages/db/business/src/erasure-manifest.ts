@@ -423,6 +423,24 @@ export const ERASURE_MANIFEST = {
       ],
       note: "P3-T6's checker journal (leave.md §6.4/§11) — tenant-scoped operational data; employee-scoped findings die with the subject via the column rule",
     },
+    // ── Studio config defs (config-engine §15/§17 — P4-T1) ─────────
+    // Scope `tenant` for all nine — defs are tenant property, not
+    // subject data. FK-safe order: form_fields dies first (RESTRICT →
+    // custom_field_definitions gates on it; CASCADE → form_sections),
+    // children before their parent version rows. `employees.
+    // custom_fields` values ride the host row — no manifest entry.
+    { table: "form_fields", tenant: "delete" },
+    { table: "form_sections", tenant: "delete" },
+    { table: "form_definitions", tenant: "delete" },
+    { table: "custom_field_definitions", tenant: "delete" },
+    // menu_items.parent_item_id is a CASCADE self-FK — a whole-set
+    // delete satisfies it inside the cascade; no selfNull needed.
+    { table: "menu_items", tenant: "delete" },
+    { table: "menu_definitions", tenant: "delete" },
+    { table: "dashboard_widgets", tenant: "delete" },
+    { table: "dashboard_definitions", tenant: "delete" },
+    { table: "theme_tokens", tenant: "delete" },
+    { table: "theme_definitions", tenant: "delete" },
     // ── Org tail — RESTRICT chains after the people set (`03` §4) ───
     { table: "positions", tenant: "delete" },
     {
