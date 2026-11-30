@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import colourMap from "@myofficehrm/theme/colourmap.json";
+import colourMap from "@myofficehrm/theme/colourmap.json" with { type: "json" };
 
 import type { FieldType } from "./field-types.js";
 

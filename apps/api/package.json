@@ -22,6 +22,7 @@
     "@myofficehrm/db-business": "workspace:*",
     "@myofficehrm/db-catalog": "workspace:*",
     "@myofficehrm/sdk": "workspace:*",
+    "@myofficehrm/studio-schemas": "workspace:*",
     "@myofficehrm/types": "workspace:*",
     "@nestjs/common": "catalog:",
     "@nestjs/config": "catalog:",

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.6
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§6 phase
@@ -10,7 +10,7 @@ depends-on: 00 (decision log — pending-owner items), 09 (§6 phase
             spec/modules/config-engine (the build spec — P3-T10),
             roadmap/phase-3-backlog (carried deferred cards + card
             format), adr/0007 (deferred conditions)
-last-updated: 2026-11-30
+last-updated: 2026-12-01
 -->
 
 Spec `09` §6: "Custom fields/values · form definitions/sections/fields ·
@@ -376,7 +376,37 @@ on DB-gated specs (hidden-field and read-only rejects, group-denied
 omission, builtin-default fallback, unresolved marking, axis filtering);
 double-resolve hits the cache; invalidation lands on def writes.
 
-**Evidence (on completion):** spec file + DB-gated test counts.
+**Evidence (2026-12-01 — prepared on `feature/p4-studio-engine`,
+uncommitted pending owner review; the landed SHA fills at merge):**
+
+- **Callable surface** — `apps/api/src/shared/studio/` mirrors the
+  `shared/workflows/` trio: `studio-engine.service.ts`
+  (`resolveForm`/`resolveMenu`/`resolveDashboard`/`resolveTheme`/
+  `resolveLayout`, `validateValues`, the exported
+  `mergeCustomFieldValues` + `evaluateConditions` seams, the
+  invalidation hooks P4-T5 calls), `studio.repository.ts` (the
+  tx-parameterized def/host seam — every read/write inside
+  `withTenant()`, reference liveness in the caller's tx),
+  `studio.errors.ts` (the §10.3 canon-envelope surface).
+  `packages/db/business/src/studio-queries.ts` is the only drizzle
+  composition point for the nine studio tables.
+- **Descriptor posture** — published-def-or-builtin composition with
+  `source` on every descriptor; atom in-lining; canonical fallback
+  for unbound builtins (§2.3); born-filtered axis+group omission;
+  §6.3 `unresolved` marks on dangling bindings/routes/components
+  and below-floor/newer versions; never a crash, never a silent drop.
+- **DB-gated proof** — `apps/api/src/studio.integration.spec.ts`
+  23/23 on a real tenant: built-in fallback, atom in-lining + canonical
+  fallback, axis/group omission both directions, dangling-binding/
+  route/component unresolved marks, newer-version resolve-degrades /
+  write-422 split, the §4.2 order end-to-end (hidden-field,
+  read-only-field, unbound-field, no-coercion type shape, required,
+  archived-department reference liveness, foreign-uploader file
+  provenance, group-denied write, host 404), per-key merge semantics,
+  defaults-never-materialize, cache double-resolve zero def queries,
+  invalidation-on-write re-load, tenant-prefixed cache isolation.
+- **Gates** — `pnpm turbo build typecheck lint` green (45 tasks);
+  full vitest lane incl. the new suite; prettier clean.
 
 **Non-goals:** routes/controllers (P4-T7); the value write path on
 employee (P4-T6); builder impls.
@@ -840,6 +870,43 @@ be evaluated honestly.
 
 **Non-goals:** checklist implementation in the authorship card;
 expense/F&F scope; weakening P4-T12's workflow-reporting mandate.
+
+### D-P4-9 — Config-cache invalidation across horizontally scaled api instances
+
+**Objective:** decide the cross-instance invalidation posture for the
+`02` §9 tenant-scoped config cache before the api ever runs more than
+one process — the P4-T3 cache is in-process memory, correct for the
+modular monolith exactly as long as "one process" stays true.
+
+**Context:** P4-T3 implements the config cache as a per-process `Map`
+with tenant-prefixed prefix-sweep invalidation hooks
+(`invalidateDefinition`/`invalidateCustomField`/`invalidateSetting`/
+`invalidateTenant`). Inside one instance the posture is exact: a def
+write evicts and the next resolve re-loads. If a deployment ever runs
+two api processes (horizontal scaling, a rolling deploy with overlap,
+a split worker/web topology), a def mutation on instance A leaves
+instance B's entries stale until process restart — the cache has no
+cross-instance signal, and the `02` §9 spec text is silent on topology.
+The Phase-3 review ruling on P4-T3 recorded this as a ledger item so
+it is never rediscovered as a production bug: at single-instance
+topology nothing is wrong today, and the invalidation-hook surface is
+already the right shape to hang a signal on (the hooks are the seam —
+a broadcast implementation plugs in without touching consumers).
+
+**Acceptance (when its card lands):** the decision is recorded in `00`
+§6 — either (a) single-instance topology becomes the recorded Phase-4/5
+deployment posture with the cache correct-by-topology, or (b) a
+cross-invalidate mechanism ships before any multi-instance deploy:
+options include postgres `LISTEN/NOTIFY` on the def-write tx (the
+single-DB posture makes this cheap), a version-stamp row re-read per
+resolve window, or a shared cache — with the invalidation hooks P4-T3
+exported as the integration seam either way. Rolling-deploy overlap
+must be addressed explicitly — it is a multi-instance window even on a
+"single-instance" deployment.
+
+**Non-goals:** changing the P4-T3 cache semantics; weakening the
+invalidation-on-write guarantee inside one process; importing a cache
+framework before the decision.
 
 ---
 

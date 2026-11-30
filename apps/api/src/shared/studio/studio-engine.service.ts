@@ -1,0 +1,1850 @@
+import { createHash } from "node:crypto";
+
+import { Inject, Injectable } from "@nestjs/common";
+import {
+  DEFAULT_FIELD_ACCESS,
+  DEFAULT_FORMS,
+  FIELD_BINDINGS,
+  LAYOUTS,
+  NAV_ROUTE_REGISTRY,
+  SCHEMA_VERSIONS,
+  WIDGET_REGISTRY,
+  decodeDef,
+  evaluateConstraints,
+  evaluateFieldRules,
+  decoderFloor,
+  evaluateCondition,
+  type ConditionOrLiteralBoolean,
+  type CustomFieldDefinition,
+  type FieldAccess,
+  type FieldType,
+  type FormTarget,
+  SCHEMA_VERSION_BELOW_FLOOR,
+  SCHEMA_VERSION_UNSUPPORTED,
+} from "@myofficehrm/studio-schemas";
+import {
+  isTimeZone,
+  todayIn,
+  toTimeZone,
+  type TimeZone,
+} from "@myofficehrm/types";
+
+import type { AuthPrincipal } from "../auth/principal.js";
+import {
+  type EmployeeScope,
+  ScopeResolver,
+  scopeCovers,
+  scopeGroupRead,
+  scopeGroupWrite,
+} from "../auth/scope-resolver.js";
+import type { BusinessTx } from "../db/tenant-executor.js";
+import { StudioRepository } from "./studio.repository.js";
+import {
+  studioHostNotFound,
+  studioSchemaVersionUnsupported,
+  studioValidationFailed,
+  type StudioValidationIssue,
+} from "./studio.errors.js";
+
+/** The caller context the engine authorizes against. `subjectEmployeeId` is
+ *  supplied by record-aware consumers (the employee PATCH); when absent a
+ *  `self` surface uses the caller's own linked employee and row-scoped axes
+ *  that cannot be decided conservatively fail closed. */
+export interface StudioCaller {
+  principal: AuthPrincipal;
+  subjectEmployeeId?: string | undefined;
+  modules?: Readonly<Record<string, boolean>> | undefined;
+}
+
+export type StudioSurfaceAxis = "admin" | "self" | (string & {});
+export type DescriptorSource = "builtin" | "definition";
+
+export interface UnresolvedMark {
+  unresolved?: true | undefined;
+  reason?: string | undefined;
+}
+
+export interface ResolvedReference {
+  id: string;
+  displayName: string;
+}
+
+export interface ResolvedFormField extends UnresolvedMark {
+  key: string;
+  position: number;
+  bindingKind: "builtin" | "custom";
+  bindingRef: string;
+  /** The JSONB key a value write names — present on custom bindings. */
+  valueKey?: string | undefined;
+  type?: FieldType | undefined;
+  label: string;
+  helpText?: string | undefined;
+  placeholder?: string | undefined;
+  default?: unknown;
+  required: boolean;
+  readOnly: ConditionOrLiteralBoolean;
+  visibility?: ConditionOrLiteralBoolean | undefined;
+  validation: Record<string, unknown>;
+  access?: FieldAccess | undefined;
+  group?: string | undefined;
+  writable: boolean;
+  config?: unknown;
+  options?: readonly { key: string; label: string }[] | undefined;
+  reference?: ResolvedReference | undefined;
+}
+
+export interface ResolvedFormSection extends UnresolvedMark {
+  key: string;
+  title: string;
+  position: number;
+  collapsible: boolean;
+  visibility?: ConditionOrLiteralBoolean | undefined;
+  fields: ResolvedFormField[];
+}
+
+export interface ResolvedFormDescriptor extends UnresolvedMark {
+  kind: "form";
+  target: FormTarget;
+  surfaceAxis: string;
+  source: DescriptorSource;
+  schemaVersion: number;
+  definition?: { id: string; key: string; version: number } | undefined;
+  sections: ResolvedFormSection[];
+}
+
+export interface ResolvedMenuItem extends UnresolvedMark {
+  key: string;
+  label: string;
+  icon?: string | undefined;
+  position: number;
+  routeId?: string | undefined;
+  path?: string | undefined;
+  requiredPermission?: string | undefined;
+  requiredModule?: string | undefined;
+  badge?: unknown;
+  source: DescriptorSource;
+  children: ResolvedMenuItem[];
+}
+
+export interface ResolvedMenuGroup {
+  key: string;
+  title: string;
+  items: ResolvedMenuItem[];
+}
+
+export interface ResolvedMenuDescriptor extends UnresolvedMark {
+  kind: "menu";
+  target: string;
+  source: DescriptorSource;
+  schemaVersion: number;
+  definition?: { id: string; key: string; version: number } | undefined;
+  groups: ResolvedMenuGroup[];
+}
+
+export interface ResolvedDashboardWidget extends UnresolvedMark {
+  key: string;
+  componentId: string;
+  title?: string | undefined;
+  registryTitle?: string | undefined;
+  position: unknown;
+  dataConfig?: unknown;
+  defaultSize?: { w: number; h: number } | undefined;
+  requiredPermission?: string | undefined;
+  requiredModule?: string | undefined;
+}
+
+export interface ResolvedDashboardDescriptor extends UnresolvedMark {
+  kind: "dashboard";
+  key: string;
+  source: DescriptorSource;
+  schemaVersion: number;
+  definition?: { id: string; key: string; version: number } | undefined;
+  widgets: ResolvedDashboardWidget[];
+}
+
+export interface ResolvedThemeDescriptor extends UnresolvedMark {
+  kind: "theme";
+  source: DescriptorSource;
+  key: string;
+  scheme: string;
+  modeDefault: "light" | "dark" | "system";
+  tokens: Record<string, string>;
+  definition?: { id: string; key: string; version: number } | undefined;
+}
+
+export interface ResolvedLayoutDescriptor extends UnresolvedMark {
+  kind: "layout";
+  source: DescriptorSource;
+  layout: (typeof LAYOUTS)[number];
+}
+
+export interface ValidateValuesInput {
+  target: FormTarget;
+  surfaceAxis: StudioSurfaceAxis;
+  employeeId: string;
+  caller: StudioCaller;
+  values: Readonly<Record<string, unknown>>;
+}
+
+export interface ValidateValuesResult {
+  /** The accepted per-key patch exactly as submitted (no coercion). */
+  values: Record<string, unknown>;
+  /** `host blob + patch` merge — null-named keys are absent here. */
+  mergedCustomFields: Record<string, unknown>;
+  references: Record<string, ResolvedReference>;
+}
+
+/** config-engine §4.2's merge posture, exported for P4-T6's host write:
+ *  only named keys change; `null` clears its key and every other key keeps
+ *  its stored value/object identity semantics. */
+export function mergeCustomFieldValues(
+  host: unknown,
+  patch: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const base =
+    typeof host === "object" && host !== null && !Array.isArray(host)
+      ? { ...(host as Record<string, unknown>) }
+      : {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete base[key];
+    else base[key] = value;
+  }
+  return base;
+}
+
+/** The package evaluator is THE implementation — this export is the seam
+ *  descriptor consumers use so condition logic is never reimplemented in
+ *  domain buckets. */
+export function evaluateConditions(
+  fields: Parameters<typeof evaluateFieldRules>[0],
+  values: Readonly<Record<string, unknown>>,
+  context: Parameters<typeof evaluateFieldRules>[2],
+): ReturnType<typeof evaluateFieldRules> {
+  return evaluateFieldRules(fields, values, context);
+}
+
+const ADMIN_ROLES = new Set(["tenant-admin", "system-administrator"]);
+const BUILTIN_MODULES: Readonly<Record<string, boolean>> = {
+  me: true,
+  profile: true,
+  documents: true,
+  directory: true,
+  team: true,
+  leave: true,
+  attendance: false,
+  schedule: false,
+  approvals: true,
+  payslips: false,
+  notifications: true,
+  ask: false,
+};
+
+interface BuiltinNavItem {
+  key: string;
+  label: string;
+  icon?: string | undefined;
+  routeId?: string | undefined;
+  permission?: string | undefined;
+  module?: string | undefined;
+  badge?: unknown;
+  children?: readonly BuiltinNavItem[] | undefined;
+}
+
+/** The api-side mirror of `apps/web/src/config/nav.ts` (api can never import
+ *  web). Keys are stable slugs; only `to`-bearing entries carry route ids. */
+const BUILTIN_NAV: readonly {
+  key: string;
+  title: string;
+  items: readonly BuiltinNavItem[];
+}[] = [
+  {
+    key: "workspace",
+    title: "WORKSPACE",
+    items: [
+      {
+        key: "dashboard",
+        label: "Dashboard",
+        icon: "LayoutDashboard",
+        routeId: "dashboard",
+      },
+      {
+        key: "notifications",
+        label: "Notifications",
+        icon: "Bell",
+        routeId: "notifications",
+        module: "notifications",
+        badge: { kind: "count", source: "unreadNotifications" },
+      },
+    ],
+  },
+  {
+    key: "people",
+    title: "PEOPLE",
+    items: [
+      {
+        key: "employee",
+        label: "Employee",
+        icon: "CircleUserRound",
+        permission: "employee:read",
+      },
+      { key: "work-schedules", label: "Work Schedules", icon: "CalendarCheck" },
+      { key: "workflows", label: "Workflows", icon: "Activity" },
+    ],
+  },
+  {
+    key: "time-leave",
+    title: "TIME & LEAVE",
+    items: [
+      {
+        key: "leave",
+        label: "Leave",
+        icon: "CalendarDays",
+        routeId: "leave",
+        module: "leave",
+      },
+      {
+        key: "approvals",
+        label: "Approvals",
+        icon: "Inbox",
+        routeId: "approvals",
+        module: "approvals",
+      },
+      {
+        key: "team",
+        label: "Team",
+        icon: "Users",
+        routeId: "team",
+        permission: "team:read",
+        module: "leave",
+      },
+      { key: "attendance", label: "Attendance", icon: "Clock3" },
+    ],
+  },
+  {
+    key: "payroll",
+    title: "PAYROLL",
+    items: [{ key: "payroll", label: "Payroll", icon: "Wallet" }],
+  },
+  {
+    key: "administration",
+    title: "ADMINISTRATION",
+    items: [
+      {
+        key: "admin-leave",
+        label: "Leave",
+        icon: "Settings2",
+        routeId: "admin-leave",
+        permission: "leave:read",
+        module: "leave",
+      },
+      {
+        key: "organization",
+        label: "Organization",
+        icon: "Building2",
+        permission: "settings:write",
+      },
+      {
+        key: "user-management",
+        label: "User Management",
+        icon: "CircleUserRound",
+        permission: "user:invite",
+      },
+      {
+        key: "security",
+        label: "Security",
+        icon: "ShieldCheck",
+        permission: "settings:write",
+      },
+    ],
+  },
+];
+
+function iso(value: Date | null): string | null {
+  return value === null ? null : value.toISOString();
+}
+
+function definitionSkeleton(row: {
+  tenantId: string;
+  id: string;
+  key: string;
+  version: number;
+  status: string;
+  schemaVersion: number;
+  publishedAt: Date | null;
+  publishedBy: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  deletedAt: Date | null;
+  purgedAt: Date | null;
+}): Record<string, unknown> {
+  return {
+    tenantId: row.tenantId,
+    id: row.id,
+    key: row.key,
+    version: row.version,
+    status: row.status,
+    schemaVersion: row.schemaVersion,
+    publishedAt: iso(row.publishedAt),
+    publishedBy: row.publishedBy,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    createdBy: row.createdBy,
+    deletedAt: iso(row.deletedAt),
+    purgedAt: iso(row.purgedAt),
+  };
+}
+
+function versionIssue(
+  kind: keyof typeof SCHEMA_VERSIONS,
+  version: number,
+): string | undefined {
+  if (version > SCHEMA_VERSIONS[kind]) return SCHEMA_VERSION_UNSUPPORTED;
+  if (version < decoderFloor(kind)) return SCHEMA_VERSION_BELOW_FLOOR;
+  return undefined;
+}
+
+function mark(reason: string): { unresolved: true; reason: string } {
+  return { unresolved: true, reason };
+}
+
+function objectOrEmpty(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function accessFromConfig(config: unknown): FieldAccess | undefined {
+  const access = objectOrEmpty(config)["access"];
+  return typeof access === "object" && access !== null
+    ? (access as FieldAccess)
+    : undefined;
+}
+
+function displayName(parts: {
+  preferredName?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  name?: string | null;
+  originalName?: string | null;
+}): string {
+  if (parts.preferredName != null && parts.preferredName !== "")
+    return parts.preferredName;
+  if (parts.name != null && parts.name !== "") return parts.name;
+  if (parts.originalName != null && parts.originalName !== "")
+    return parts.originalName;
+  return [parts.firstName, parts.lastName]
+    .filter((v) => v != null && v !== "")
+    .join(" ");
+}
+
+function canonicalAxisHash(caller: StudioCaller): string {
+  const p = caller.principal;
+  const grants = p.scope.grants.map((g) => ({
+    roleKey: g.roleKey,
+    keys: [...g.keys].sort(),
+    scopeDepartmentId: g.scopeDepartmentId,
+    scopeLocationId: g.scopeLocationId,
+    scopeManagerId: g.scopeManagerId,
+    scopeGroupId: g.scopeGroupId,
+  }));
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        userId: p.userId,
+        roles: [...p.roles].sort(),
+        permissions: [...p.permissions].sort(),
+        grants,
+        subjectEmployeeId: caller.subjectEmployeeId ?? null,
+        modules: caller.modules ?? null,
+      }),
+    )
+    .digest("hex");
+}
+
+function pathGet(root: unknown, dotted: string): unknown {
+  let current = root;
+  for (const part of dotted.split(".")) {
+    if (typeof current !== "object" || current === null) return undefined;
+    current = (current as Record<string, unknown>)[part];
+  }
+  return current;
+}
+
+@Injectable()
+export class StudioEngineService {
+  constructor(
+    @Inject(StudioRepository) private readonly repo: StudioRepository,
+    @Inject(ScopeResolver) private readonly scopeResolver: ScopeResolver,
+  ) {}
+
+  private readonly cache = new Map<string, unknown>();
+
+  withTx<T>(fn: (tx: BusinessTx) => Promise<T>): Promise<T> {
+    return this.repo.withTx(fn);
+  }
+
+  private runTx<T>(
+    tx: BusinessTx | undefined,
+    fn: (tx: BusinessTx) => Promise<T>,
+  ): Promise<T> {
+    return tx === undefined ? this.repo.withTx(fn) : fn(tx);
+  }
+
+  private cacheKey(tenantId: string, parts: readonly string[]): string {
+    return [tenantId, ...parts].join("\u0000");
+  }
+
+  /** P4-T5's write-service hook: a composite definition mutation evicts that
+   *  `(tenant, kind, key)` descriptor family. */
+  invalidateDefinition(tenantId: string, kind: string, key: string): void {
+    const prefix = this.cacheKey(tenantId, [kind, key]);
+    for (const keyOfCache of [...this.cache.keys()]) {
+      if (keyOfCache.startsWith(prefix)) this.cache.delete(keyOfCache);
+    }
+  }
+
+  /** Custom-field atoms are embedded in form descriptors — a field mutation
+   *  conservatively evicts the tenant's form cache for the atom's target. */
+  invalidateCustomField(tenantId: string, target: string): void {
+    this.invalidateDefinition(tenantId, "form", target);
+  }
+
+  /** Setting writes evict the theme/layout descriptor families. */
+  invalidateSetting(
+    tenantId: string,
+    settingKey: "studio.activeTheme" | "studio.layout",
+  ): void {
+    this.invalidateDefinition(
+      tenantId,
+      settingKey === "studio.activeTheme" ? "theme" : "layout",
+      "active",
+    );
+  }
+
+  invalidateTenant(tenantId: string): void {
+    const prefix = `${tenantId}\u0000`;
+    for (const key of [...this.cache.keys()]) {
+      if (key.startsWith(prefix)) this.cache.delete(key);
+    }
+  }
+
+  clearCache(): void {
+    this.cache.clear();
+  }
+
+  private async cached<T>(
+    tx: BusinessTx,
+    tenantId: string,
+    parts: readonly string[],
+    produce: () => Promise<T>,
+  ): Promise<T> {
+    const key = this.cacheKey(tenantId, parts);
+    if (this.cache.has(key)) return this.cache.get(key) as T;
+    const value = await produce();
+    this.cache.set(key, value);
+    return value;
+  }
+
+  private unboundedGrant(scope: EmployeeScope, key: string): boolean {
+    return scope.grants.some(
+      (grant) => grant.keys.has(key) && grant.employees === "all",
+    );
+  }
+
+  private subjectFor(
+    surfaceAxis: string,
+    caller: StudioCaller,
+    scope: EmployeeScope,
+  ): string | undefined {
+    return (
+      caller.subjectEmployeeId ??
+      (surfaceAxis === "self" ? scope.ownEmployeeId : undefined)
+    );
+  }
+
+  private axisHolds(
+    axis: string,
+    caller: StudioCaller,
+    scope: EmployeeScope,
+    subjectEmployeeId: string | undefined,
+  ): boolean {
+    if (axis === "admin") {
+      return [...caller.principal.roles].some((role) => ADMIN_ROLES.has(role));
+    }
+    if (axis === "self") {
+      return (
+        subjectEmployeeId !== undefined &&
+        subjectEmployeeId === scope.ownEmployeeId
+      );
+    }
+    if (axis === "manager") {
+      return (
+        subjectEmployeeId !== undefined &&
+        scopeCovers(scope, subjectEmployeeId, "team:read")
+      );
+    }
+    if (axis.startsWith("permission:")) {
+      const key = axis.slice("permission:".length);
+      return subjectEmployeeId === undefined
+        ? this.unboundedGrant(scope, key)
+        : scopeCovers(scope, subjectEmployeeId, key);
+    }
+    return false;
+  }
+
+  private groupReadHolds(
+    group: string,
+    scope: EmployeeScope,
+    subjectEmployeeId: string | undefined,
+  ): boolean {
+    if (subjectEmployeeId !== undefined) {
+      return scopeGroupRead(scope, group as never, subjectEmployeeId);
+    }
+    const key = `${group}:read`;
+    return this.unboundedGrant(scope, key);
+  }
+
+  private groupWriteHolds(
+    group: string,
+    scope: EmployeeScope,
+    subjectEmployeeId: string | undefined,
+  ): boolean {
+    if (subjectEmployeeId !== undefined) {
+      return scopeGroupWrite(scope, group as never, subjectEmployeeId);
+    }
+    return this.unboundedGrant(scope, `${group}:write`);
+  }
+
+  private modules(caller: StudioCaller): Readonly<Record<string, boolean>> {
+    return caller.modules ?? BUILTIN_MODULES;
+  }
+
+  private async decodeParent(
+    kind: keyof typeof SCHEMA_VERSIONS,
+    row: Parameters<typeof definitionSkeleton>[0],
+    extra: Record<string, unknown> = {},
+  ): Promise<{
+    parsed?: Record<string, unknown> | undefined;
+    issue?: string | undefined;
+  }> {
+    const versioned = { ...definitionSkeleton(row), ...extra };
+    const direct = versionIssue(kind, row.schemaVersion);
+    if (direct !== undefined) return { issue: direct };
+    try {
+      return {
+        parsed: decodeDef(kind, row.schemaVersion, versioned) as Record<
+          string,
+          unknown
+        >,
+      };
+    } catch {
+      return { issue: "bad-value-type" };
+    }
+  }
+
+  private async resolveReference(
+    tx: BusinessTx,
+    type: string,
+    id: string,
+  ): Promise<ResolvedReference | undefined> {
+    if (type === "employee-ref") {
+      const row = await this.repo.findEmployeeById(tx, id);
+      return row === undefined
+        ? undefined
+        : { id, displayName: displayName(row) };
+    }
+    if (type === "department-ref") {
+      const row = await this.repo.findDepartmentById(tx, id);
+      return row === undefined ? undefined : { id, displayName: row.name };
+    }
+    if (type === "location-ref") {
+      const row = await this.repo.findLocationById(tx, id);
+      return row === undefined ? undefined : { id, displayName: row.name };
+    }
+    if (type === "file" || type === "image") {
+      const row = await this.repo.findFileObjectById(tx, id);
+      return row === undefined
+        ? undefined
+        : { id, displayName: row.originalName };
+    }
+    return undefined;
+  }
+
+  private compileFormRows(args: {
+    target: FormTarget;
+    surfaceAxis: string;
+    source: DescriptorSource;
+    definition?:
+      | { id: string; key: string; version: number; schemaVersion: number }
+      | undefined;
+    sections: readonly {
+      key: string;
+      title: string;
+      position: number;
+      collapsible?: boolean | undefined;
+      visibility?: unknown;
+      schemaVersion?: number | undefined;
+    }[];
+    fields: readonly {
+      formSectionId?: string | undefined;
+      sectionKey?: string | undefined;
+      key: string;
+      position: number;
+      bindingKind: "builtin" | "custom";
+      bindingRef: string;
+      overrides?: unknown;
+      schemaVersion?: number | undefined;
+    }[];
+    custom: ReadonlyMap<string, CustomFieldDefinition>;
+    missingCustom: ReadonlySet<string>;
+    caller: StudioCaller;
+    scope: EmployeeScope;
+    subjectEmployeeId: string | undefined;
+    applyAxisFilter: boolean;
+  }): ResolvedFormDescriptor {
+    const bindings = FIELD_BINDINGS[args.target];
+    const bySection = new Map<string, ResolvedFormSection>();
+    const sectionOrder: ResolvedFormSection[] = [];
+    for (const section of [...args.sections].sort(
+      (a, b) => a.position - b.position,
+    )) {
+      const out: ResolvedFormSection = {
+        key: section.key,
+        title: section.title,
+        position: section.position,
+        collapsible: section.collapsible ?? false,
+        ...(section.visibility == null
+          ? {}
+          : { visibility: section.visibility as ConditionOrLiteralBoolean }),
+        fields: [],
+      };
+      const issue = versionIssue(
+        "form",
+        section.schemaVersion ?? SCHEMA_VERSIONS.form,
+      );
+      if (issue !== undefined) Object.assign(out, mark(issue));
+      bySection.set(section.key, out);
+      sectionOrder.push(out);
+    }
+
+    const boundBuiltins = new Set(
+      args.fields
+        .filter((f) => f.bindingKind === "builtin")
+        .map((f) => f.bindingRef),
+    );
+    const allFields = [...args.fields];
+    // §2.3/§7.3 — a definition is an arrangement layer, not a replacement
+    // form: canonical builtin placements materialize for bindings the def
+    // never named.
+    for (const section of DEFAULT_FORMS[args.target].sections) {
+      for (const field of section.fields) {
+        if (boundBuiltins.has(field.bindingRef)) continue;
+        allFields.push({
+          sectionKey: section.key,
+          key: field.key,
+          position: field.position + 1000,
+          bindingKind: "builtin",
+          bindingRef: field.bindingRef,
+          overrides: { label: field.label },
+        });
+      }
+      if (!bySection.has(section.key)) {
+        const out: ResolvedFormSection = {
+          key: section.key,
+          title: section.title,
+          position: section.position + 1000,
+          collapsible: false,
+          fields: [],
+        };
+        bySection.set(section.key, out);
+        sectionOrder.push(out);
+      }
+    }
+
+    for (const field of allFields) {
+      const sectionKey =
+        field.sectionKey ??
+        args.sections.find(
+          (s) => (s as { id?: string }).id === field.formSectionId,
+        )?.key;
+      const section =
+        sectionKey === undefined ? undefined : bySection.get(sectionKey);
+      if (section === undefined) continue;
+      const overrides = objectOrEmpty(field.overrides);
+      const binding =
+        field.bindingKind === "builtin" &&
+        Object.hasOwn(bindings, field.bindingRef)
+          ? bindings[field.bindingRef as keyof typeof bindings]
+          : undefined;
+      const custom =
+        field.bindingKind === "custom"
+          ? args.custom.get(field.bindingRef)
+          : undefined;
+      let type: FieldType | undefined;
+      let group: string | undefined;
+      let writable = true;
+      let access: FieldAccess | undefined;
+      let config: unknown;
+      let unresolvedReason: string | undefined;
+      if (field.bindingKind === "builtin") {
+        if (binding === undefined) unresolvedReason = "unknown-binding";
+        else {
+          type = binding.valueType;
+          group = "group" in binding ? binding.group : undefined;
+          writable = binding.writable;
+        }
+      } else {
+        if (args.missingCustom.has(field.bindingRef) || custom === undefined) {
+          unresolvedReason = "unknown-field";
+        } else {
+          type = custom.type;
+          group = custom.fieldGroup ?? undefined;
+          config = custom.config;
+          access = accessFromConfig(custom.config) ?? DEFAULT_FIELD_ACCESS;
+        }
+      }
+      const overrideAccess = overrides["access"] as FieldAccess | undefined;
+      if (overrideAccess !== undefined) access = overrideAccess;
+      const childIssue = versionIssue(
+        "form",
+        field.schemaVersion ?? SCHEMA_VERSIONS.form,
+      );
+      if (childIssue !== undefined) unresolvedReason = childIssue;
+
+      const visibleToCaller = (() => {
+        if (!args.applyAxisFilter) return true;
+        if (
+          access !== undefined &&
+          !this.axisHolds(
+            access.read,
+            args.caller,
+            args.scope,
+            args.subjectEmployeeId,
+          )
+        )
+          return false;
+        if (
+          group !== undefined &&
+          !this.groupReadHolds(group, args.scope, args.subjectEmployeeId)
+        )
+          return false;
+        return true;
+      })();
+      if (!visibleToCaller) continue;
+
+      const required = overrides["required"] === true;
+      const validation = { ...objectOrEmpty(overrides["validation"]) };
+      if (required) validation["required"] = true;
+      const out: ResolvedFormField = {
+        key: field.key,
+        position: field.position,
+        bindingKind: field.bindingKind,
+        bindingRef: field.bindingRef,
+        ...(field.bindingKind === "custom"
+          ? { valueKey: field.bindingRef }
+          : {}),
+        ...(type === undefined ? {} : { type }),
+        label:
+          typeof overrides["label"] === "string"
+            ? overrides["label"]
+            : (custom?.label ?? field.bindingRef),
+        ...(typeof overrides["helpText"] === "string" ||
+        custom?.helpText != null
+          ? {
+              helpText:
+                (overrides["helpText"] as string | undefined) ??
+                custom?.helpText ??
+                undefined,
+            }
+          : {}),
+        ...(typeof overrides["placeholder"] === "string"
+          ? { placeholder: overrides["placeholder"] as string }
+          : {}),
+        ...(Object.hasOwn(overrides, "default")
+          ? { default: overrides["default"] }
+          : {}),
+        required,
+        readOnly:
+          binding?.writable === false
+            ? true
+            : ((overrides["readOnly"] as
+                ConditionOrLiteralBoolean | undefined) ?? false),
+        ...(overrides["visibility"] === undefined
+          ? {}
+          : {
+              visibility: overrides["visibility"] as ConditionOrLiteralBoolean,
+            }),
+        validation,
+        ...(access === undefined ? {} : { access }),
+        ...(group === undefined ? {} : { group }),
+        writable,
+        ...(config === undefined ? {} : { config }),
+        ...(typeof config === "object" &&
+        config !== null &&
+        Array.isArray((config as Record<string, unknown>)["options"])
+          ? {
+              options: (config as { options: { key: string; label: string }[] })
+                .options,
+            }
+          : {}),
+      };
+      if (unresolvedReason !== undefined)
+        Object.assign(out, mark(unresolvedReason));
+      section.fields.push(out);
+    }
+    for (const section of sectionOrder)
+      section.fields.sort((a, b) => a.position - b.position);
+    return {
+      kind: "form",
+      target: args.target,
+      surfaceAxis: args.surfaceAxis,
+      source: args.source,
+      schemaVersion: args.definition?.schemaVersion ?? SCHEMA_VERSIONS.form,
+      ...(args.definition === undefined
+        ? {}
+        : {
+            definition: {
+              id: args.definition.id,
+              key: args.definition.key,
+              version: args.definition.version,
+            },
+          }),
+      sections: sectionOrder.sort((a, b) => a.position - b.position),
+    };
+  }
+
+  private async loadFormDescriptor(
+    tx: BusinessTx,
+    target: FormTarget,
+    surfaceAxis: string,
+    caller: StudioCaller,
+    applyAxisFilter: boolean,
+  ): Promise<{
+    descriptor: ResolvedFormDescriptor;
+    scope: EmployeeScope;
+    subjectEmployeeId?: string | undefined;
+  }> {
+    const scope = await this.scopeResolver.resolve(tx, caller.principal);
+    const subjectEmployeeId = this.subjectFor(surfaceAxis, caller, scope);
+    const row = await this.repo.findPublishedFormDefinition(tx, target);
+    if (row === undefined) {
+      const descriptor = this.compileFormRows({
+        target,
+        surfaceAxis,
+        source: "builtin",
+        sections: DEFAULT_FORMS[target].sections.map((s) => ({
+          key: s.key,
+          title: s.title,
+          position: s.position,
+        })),
+        fields: DEFAULT_FORMS[target].sections.flatMap((s) =>
+          s.fields.map((f) => ({
+            sectionKey: s.key,
+            key: f.key,
+            position: f.position,
+            bindingKind: "builtin" as const,
+            bindingRef: f.bindingRef,
+            overrides: { label: f.label },
+          })),
+        ),
+        custom: new Map(),
+        missingCustom: new Set(),
+        caller,
+        scope,
+        subjectEmployeeId,
+        applyAxisFilter,
+      });
+      return { descriptor, scope, subjectEmployeeId };
+    }
+
+    const parent = await this.decodeParent("form", row);
+    if (parent.issue !== undefined) {
+      return {
+        descriptor: {
+          kind: "form",
+          target,
+          surfaceAxis,
+          source: "definition",
+          schemaVersion: row.schemaVersion,
+          definition: { id: row.id, key: row.key, version: row.version },
+          sections: [],
+          ...mark(parent.issue),
+        },
+        scope,
+        subjectEmployeeId,
+      };
+    }
+    const sections = await this.repo.listFormSections(tx, row.id);
+    const fields = await this.repo.listFormFieldsBySectionIds(
+      tx,
+      sections.map((s) => s.id),
+    );
+    const customKeys = [
+      ...new Set(
+        fields
+          .filter((f) => f.bindingKind === "custom")
+          .map((f) => f.bindingRef),
+      ),
+    ];
+    const customRows = await this.repo.listCustomFieldDefinitionsByKeys(
+      tx,
+      target,
+      customKeys,
+    );
+    const custom = new Map<string, CustomFieldDefinition>();
+    const missingCustom = new Set(customKeys);
+    for (const atom of customRows) {
+      // §7.2/§6.3 — a deactivated/archived/purged atom is a dangling ref at
+      // resolve: the binding stays on the form and marks unresolved, values
+      // already stored degrade per §4.2's persistence posture.
+      if (
+        atom.active !== true ||
+        atom.deletedAt !== null ||
+        atom.purgedAt !== null
+      )
+        continue;
+      missingCustom.delete(atom.key);
+      const versioned = {
+        tenantId: atom.tenantId,
+        id: atom.id,
+        key: atom.key,
+        target: atom.target,
+        type: atom.type,
+        label: atom.label,
+        helpText: atom.helpText,
+        fieldGroup: atom.fieldGroup,
+        config: atom.config,
+        active: atom.active,
+        schemaVersion: atom.schemaVersion,
+        createdAt: atom.createdAt.toISOString(),
+        updatedAt: atom.updatedAt.toISOString(),
+        createdBy: atom.createdBy,
+        deletedAt: iso(atom.deletedAt),
+        purgedAt: iso(atom.purgedAt),
+      };
+      const issue = versionIssue("field", atom.schemaVersion);
+      if (issue !== undefined) continue;
+      try {
+        custom.set(
+          atom.key,
+          decodeDef(
+            "field",
+            atom.schemaVersion,
+            versioned,
+          ) as CustomFieldDefinition,
+        );
+      } catch {
+        // A drifted atom stays absent from the live map; the binding marks unknown-field.
+      }
+    }
+    for (const atom of customRows) {
+      if (!custom.has(atom.key)) missingCustom.add(atom.key);
+    }
+    const descriptor = this.compileFormRows({
+      target,
+      surfaceAxis,
+      source: "definition",
+      definition: {
+        id: row.id,
+        key: row.key,
+        version: row.version,
+        schemaVersion: row.schemaVersion,
+      },
+      sections: sections.map(
+        (s) =>
+          ({
+            id: s.id,
+            key: s.key,
+            title: s.title,
+            position: s.position,
+            collapsible: s.collapsible,
+            visibility: s.visibility,
+            schemaVersion: s.schemaVersion,
+          }) as never,
+      ),
+      fields: fields.map((f) => ({
+        formSectionId: f.formSectionId,
+        key: f.key,
+        position: f.position,
+        bindingKind: f.bindingKind as "builtin" | "custom",
+        bindingRef: f.bindingRef,
+        overrides: f.overrides,
+        schemaVersion: f.schemaVersion,
+      })),
+      custom,
+      missingCustom,
+      caller,
+      scope,
+      subjectEmployeeId,
+      applyAxisFilter,
+    });
+    return { descriptor, scope, subjectEmployeeId };
+  }
+
+  async resolveForm(
+    target: FormTarget,
+    surfaceAxis: StudioSurfaceAxis,
+    caller: StudioCaller,
+    tx?: BusinessTx,
+  ): Promise<ResolvedFormDescriptor> {
+    return this.runTx(tx, async (trx) => {
+      const tenantId = caller.principal.tenantId;
+      return this.cached(
+        trx,
+        tenantId,
+        ["form", target, surfaceAxis, canonicalAxisHash(caller)],
+        async () =>
+          (
+            await this.loadFormDescriptor(
+              trx,
+              target,
+              surfaceAxis,
+              caller,
+              true,
+            )
+          ).descriptor,
+      );
+    });
+  }
+
+  private compileBuiltinMenu(caller: StudioCaller): ResolvedMenuGroup[] {
+    const modules = this.modules(caller);
+    const compile = (
+      item: BuiltinNavItem,
+      position: number,
+    ): ResolvedMenuItem | undefined => {
+      const route =
+        item.routeId === undefined
+          ? undefined
+          : NAV_ROUTE_REGISTRY.find((r) => r.routeId === item.routeId);
+      const permission =
+        item.permission ??
+        (route !== undefined && "permission" in route
+          ? route.permission
+          : undefined);
+      const module =
+        item.module ??
+        (route !== undefined && "module" in route ? route.module : undefined);
+      if (
+        permission !== undefined &&
+        !caller.principal.permissions.has(permission)
+      )
+        return undefined;
+      if (module !== undefined && modules[module] !== true) return undefined;
+      const children = (item.children ?? [])
+        .map(compile)
+        .filter((v): v is ResolvedMenuItem => v !== undefined);
+      return {
+        key: item.key,
+        label: item.label,
+        ...(item.icon === undefined ? {} : { icon: item.icon }),
+        position,
+        ...(item.routeId === undefined ? {} : { routeId: item.routeId }),
+        ...(route?.path === undefined ? {} : { path: route.path }),
+        ...(permission === undefined ? {} : { requiredPermission: permission }),
+        ...(module === undefined ? {} : { requiredModule: module }),
+        ...(item.badge === undefined ? {} : { badge: item.badge }),
+        source: "builtin",
+        children,
+      };
+    };
+    return BUILTIN_NAV.map((group) => ({
+      key: group.key,
+      title: group.title,
+      items: group.items
+        .map(compile)
+        .filter((v): v is ResolvedMenuItem => v !== undefined),
+    })).filter((group) => group.items.length > 0);
+  }
+
+  private compileTenantMenuItems(
+    rows: {
+      id: string;
+      key: string;
+      label: string;
+      icon: string | null;
+      position: number;
+      parentItemId: string | null;
+      routeId: string;
+      badge: unknown;
+      requiredPermission: string | null;
+      requiredModule: string | null;
+      schemaVersion: number;
+    }[],
+    caller: StudioCaller,
+  ): ResolvedMenuItem[] {
+    const modules = this.modules(caller);
+    const byParent = new Map<string | null, typeof rows>();
+    for (const row of rows) {
+      const parent = row.parentItemId ?? null;
+      byParent.set(parent, [...(byParent.get(parent) ?? []), row]);
+    }
+    const compile = (
+      row: (typeof rows)[number],
+      depth: number,
+    ): ResolvedMenuItem | undefined => {
+      const route = NAV_ROUTE_REGISTRY.find((r) => r.routeId === row.routeId);
+      const permission =
+        row.requiredPermission ??
+        (route !== undefined && "permission" in route
+          ? route.permission
+          : undefined);
+      const module =
+        row.requiredModule ??
+        (route !== undefined && "module" in route ? route.module : undefined);
+      // Born-filtered (§7.4): items the caller's gates exclude are absent
+      // from the descriptor entirely — never marked, never post-hoc hidden.
+      if (
+        permission !== undefined &&
+        !caller.principal.permissions.has(permission)
+      )
+        return undefined;
+      if (module !== undefined && modules[module] !== true) return undefined;
+      const children =
+        depth < 2
+          ? (byParent.get(row.id) ?? [])
+              .sort((a, b) => a.position - b.position)
+              .map((child) => compile(child, depth + 1))
+              .filter((v): v is ResolvedMenuItem => v !== undefined)
+          : [];
+      const out: ResolvedMenuItem = {
+        key: row.key,
+        label: row.label,
+        ...(row.icon == null ? {} : { icon: row.icon }),
+        position: row.position,
+        ...(route === undefined
+          ? {}
+          : { routeId: row.routeId, path: route.path }),
+        ...(permission === undefined ? {} : { requiredPermission: permission }),
+        ...(module === undefined ? {} : { requiredModule: module }),
+        ...(row.badge == null ? {} : { badge: row.badge }),
+        source: "definition",
+        children,
+      };
+      const issue =
+        versionIssue("menu", row.schemaVersion) ??
+        (route === undefined ? "unknown-route" : undefined);
+      if (issue !== undefined) Object.assign(out, mark(issue));
+      return out;
+    };
+    const roots = (byParent.get(null) ?? []).sort(
+      (a, b) => a.position - b.position,
+    );
+    return roots
+      .map((row) => compile(row, 1))
+      .filter((v): v is ResolvedMenuItem => v !== undefined);
+  }
+
+  async resolveMenu(
+    target: string,
+    caller: StudioCaller,
+    tx?: BusinessTx,
+  ): Promise<ResolvedMenuDescriptor> {
+    return this.runTx(tx, async (trx) => {
+      const tenantId = caller.principal.tenantId;
+      return this.cached(
+        trx,
+        tenantId,
+        ["menu", target, "-", canonicalAxisHash(caller)],
+        async () => {
+          const row = await this.repo.findPublishedMenuDefinition(trx, target);
+          const groups = this.compileBuiltinMenu(caller);
+          if (row === undefined) {
+            return {
+              kind: "menu",
+              target,
+              source: "builtin",
+              schemaVersion: SCHEMA_VERSIONS.menu,
+              groups,
+            };
+          }
+          const parent = await this.decodeParent("menu", row);
+          if (parent.issue !== undefined) {
+            return {
+              kind: "menu",
+              target,
+              source: "definition",
+              schemaVersion: row.schemaVersion,
+              definition: { id: row.id, key: row.key, version: row.version },
+              groups,
+              ...mark(parent.issue),
+            };
+          }
+          const rows = await this.repo.listMenuItems(trx, row.id);
+          const tenantItems = this.compileTenantMenuItems(rows, caller);
+          // §2.4 — tenant items merge OVER the code nav: a key matching a
+          // code item overrides its display props in place (route + gates
+          // stay code-owned — config can never remove or re-gate a code
+          // item); keys the code nav never shipped append in the tenant
+          // layer's own group.
+          const remainder: ResolvedMenuItem[] = [];
+          for (const item of tenantItems) {
+            let merged = false;
+            for (const group of groups) {
+              const existing = group.items.find((i) => i.key === item.key);
+              if (existing !== undefined) {
+                existing.label = item.label;
+                existing.position = item.position;
+                if (item.icon !== undefined) existing.icon = item.icon;
+                if (item.badge !== undefined) existing.badge = item.badge;
+                existing.children = [...existing.children, ...item.children];
+                merged = true;
+                break;
+              }
+            }
+            if (!merged) remainder.push(item);
+          }
+          for (const group of groups) {
+            group.items.sort((a, b) => a.position - b.position);
+          }
+          if (remainder.length > 0) {
+            groups.push({
+              key: "configured",
+              title: "CONFIGURED",
+              items: remainder,
+            });
+          }
+          return {
+            kind: "menu",
+            target,
+            source: "definition",
+            schemaVersion: row.schemaVersion,
+            definition: { id: row.id, key: row.key, version: row.version },
+            groups,
+          };
+        },
+      );
+    });
+  }
+
+  async resolveDashboard(
+    key: string,
+    caller: StudioCaller,
+    tx?: BusinessTx,
+  ): Promise<ResolvedDashboardDescriptor> {
+    return this.runTx(tx, async (trx) => {
+      const tenantId = caller.principal.tenantId;
+      return this.cached(
+        trx,
+        tenantId,
+        ["dashboard", key, "-", canonicalAxisHash(caller)],
+        async () => {
+          const row = await this.repo.findPublishedDashboardDefinition(
+            trx,
+            key,
+          );
+          if (row === undefined) {
+            return {
+              kind: "dashboard",
+              key,
+              source: "builtin",
+              schemaVersion: SCHEMA_VERSIONS.dashboard,
+              widgets: [],
+            };
+          }
+          const parent = await this.decodeParent("dashboard", row);
+          if (parent.issue !== undefined) {
+            return {
+              kind: "dashboard",
+              key,
+              source: "definition",
+              schemaVersion: row.schemaVersion,
+              definition: { id: row.id, key: row.key, version: row.version },
+              widgets: [],
+              ...mark(parent.issue),
+            };
+          }
+          const modules = this.modules(caller);
+          const widgets: ResolvedDashboardWidget[] = [];
+          for (const widget of await this.repo.listDashboardWidgets(
+            trx,
+            row.id,
+          )) {
+            const registered = Object.hasOwn(
+              WIDGET_REGISTRY,
+              widget.componentId,
+            )
+              ? WIDGET_REGISTRY[
+                  widget.componentId as keyof typeof WIDGET_REGISTRY
+                ]
+              : undefined;
+            const permission = widget.requiredPermission ?? undefined;
+            const module =
+              widget.requiredModule ??
+              (registered !== undefined && "requiredModule" in registered
+                ? (registered as { requiredModule?: string }).requiredModule
+                : undefined) ??
+              undefined;
+            if (
+              permission !== undefined &&
+              !caller.principal.permissions.has(permission)
+            )
+              continue;
+            if (module !== undefined && modules[module] !== true) continue;
+            let issue = versionIssue("dashboard", widget.schemaVersion);
+            if (issue === undefined && registered === undefined)
+              issue = "unknown-component";
+            if (
+              issue === undefined &&
+              registered !== undefined &&
+              widget.dataConfig != null &&
+              !registered.propSchema.safeParse(widget.dataConfig).success
+            ) {
+              issue = "bad-value-type";
+            }
+            widgets.push({
+              key: widget.key,
+              componentId: widget.componentId,
+              ...(widget.title == null ? {} : { title: widget.title }),
+              ...(registered?.title === undefined
+                ? {}
+                : { registryTitle: registered.title }),
+              position: widget.position,
+              ...(widget.dataConfig == null
+                ? {}
+                : { dataConfig: widget.dataConfig }),
+              ...(registered?.defaultSize === undefined
+                ? {}
+                : { defaultSize: registered.defaultSize }),
+              ...(permission === undefined
+                ? {}
+                : { requiredPermission: permission }),
+              ...(module === undefined ? {} : { requiredModule: module }),
+              ...(issue === undefined ? {} : mark(issue)),
+            });
+          }
+          return {
+            kind: "dashboard",
+            key,
+            source: "definition",
+            schemaVersion: row.schemaVersion,
+            definition: { id: row.id, key: row.key, version: row.version },
+            widgets,
+          };
+        },
+      );
+    });
+  }
+
+  async resolveTheme(
+    caller: StudioCaller,
+    tx?: BusinessTx,
+  ): Promise<ResolvedThemeDescriptor> {
+    return this.runTx(tx, async (trx) => {
+      const tenantId = caller.principal.tenantId;
+      return this.cached(
+        trx,
+        tenantId,
+        ["theme", "active", "-", canonicalAxisHash(caller)],
+        async () => {
+          const builtin: ResolvedThemeDescriptor = {
+            kind: "theme",
+            source: "builtin",
+            key: "default",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: {},
+          };
+          const setting = await this.repo.getTenantSetting(
+            trx,
+            "studio.activeTheme",
+          );
+          const selected =
+            typeof setting?.value === "string" ? setting.value : undefined;
+          if (selected === undefined) return builtin;
+          const row = await this.repo.findPublishedThemeDefinitionByKey(
+            trx,
+            selected,
+          );
+          if (row === undefined)
+            return { ...builtin, ...mark("dangling-setting") };
+          const parent = await this.decodeParent("theme", row, {
+            scheme: row.scheme,
+            modeDefault: row.modeDefault,
+          });
+          if (parent.issue !== undefined)
+            return { ...builtin, ...mark(parent.issue) };
+          const tokens: Record<string, string> = {};
+          for (const token of await this.repo.listThemeTokens(trx, row.id))
+            tokens[token.token] = token.value;
+          return {
+            kind: "theme",
+            source: "definition",
+            key: row.key,
+            scheme: row.scheme,
+            modeDefault: row.modeDefault as "light" | "dark" | "system",
+            tokens,
+            definition: { id: row.id, key: row.key, version: row.version },
+          };
+        },
+      );
+    });
+  }
+
+  async resolveLayout(
+    caller: StudioCaller,
+    tx?: BusinessTx,
+  ): Promise<ResolvedLayoutDescriptor> {
+    return this.runTx(tx, async (trx) => {
+      const tenantId = caller.principal.tenantId;
+      return this.cached(
+        trx,
+        tenantId,
+        ["layout", "active", "-", canonicalAxisHash(caller)],
+        async () => {
+          const setting = await this.repo.getTenantSetting(
+            trx,
+            "studio.layout",
+          );
+          const value =
+            typeof setting?.value === "string" ? setting.value : undefined;
+          if (
+            value !== undefined &&
+            (LAYOUTS as readonly string[]).includes(value)
+          ) {
+            return {
+              kind: "layout",
+              source: "definition",
+              layout: value as (typeof LAYOUTS)[number],
+            };
+          }
+          return {
+            kind: "layout",
+            source: "builtin",
+            layout: "left-sidebar",
+            ...(value === undefined ? {} : mark("dangling-setting")),
+          };
+        },
+      );
+    });
+  }
+
+  private async hostRecord(
+    tx: BusinessTx,
+    descriptor: ResolvedFormDescriptor,
+    employee: Record<string, unknown>,
+    employment: unknown,
+    addresses: unknown[],
+    mergedCustom: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const values: Record<string, unknown> = {};
+    const host = {
+      ...employee,
+      employments: employment ?? {},
+      addresses: {
+        home:
+          addresses.find((a) => (a as { type?: string }).type === "home") ?? {},
+      },
+    };
+    for (const section of descriptor.sections) {
+      for (const field of section.fields) {
+        if (field.bindingKind === "custom")
+          values[field.key] = mergedCustom[field.bindingRef];
+        else {
+          const binding =
+            FIELD_BINDINGS[descriptor.target][
+              field.bindingRef as keyof typeof FIELD_BINDINGS.employee
+            ];
+          values[field.key] =
+            binding === undefined ? undefined : pathGet(host, binding.column);
+        }
+      }
+    }
+    return values;
+  }
+
+  private async businessDateForEmployee(
+    tx: BusinessTx,
+    employeeId: string,
+  ): Promise<string> {
+    const zones = await this.repo.findEmployeeTimezone(tx, employeeId);
+    const zone = (() => {
+      const work = zones?.workSchedule;
+      const legal = zones?.legalEntity;
+      if (work != null && isTimeZone(work)) return toTimeZone(work);
+      if (legal != null && isTimeZone(legal)) return toTimeZone(legal);
+      return toTimeZone("UTC");
+    })() as TimeZone;
+    return todayIn(zone, new Date());
+  }
+
+  async validateValues(
+    tx: BusinessTx,
+    input: ValidateValuesInput,
+  ): Promise<ValidateValuesResult> {
+    const loaded = await this.loadFormDescriptor(
+      tx,
+      input.target,
+      input.surfaceAxis,
+      {
+        ...input.caller,
+        subjectEmployeeId: input.employeeId,
+      },
+      false,
+    );
+    const descriptor = loaded.descriptor;
+    if (
+      descriptor.unresolved === true &&
+      descriptor.reason === SCHEMA_VERSION_UNSUPPORTED
+    ) {
+      throw studioSchemaVersionUnsupported("form", descriptor.schemaVersion);
+    }
+    const employee = await this.repo.findEmployeeById(
+      tx,
+      input.employeeId,
+      true,
+    );
+    if (employee === undefined) throw studioHostNotFound("Employee");
+    const employment = await this.repo.findActiveEmployment(
+      tx,
+      input.employeeId,
+    );
+    const addresses = await this.repo.listAddressesByEmployee(
+      tx,
+      input.employeeId,
+    );
+    const mergedCustom = mergeCustomFieldValues(
+      employee.customFields,
+      input.values,
+    );
+    const record = await this.hostRecord(
+      tx,
+      descriptor,
+      employee as never,
+      employment,
+      addresses,
+      mergedCustom,
+    );
+
+    const allFields = descriptor.sections.flatMap((section) =>
+      section.fields.map((field) => ({ section, field })),
+    );
+    const fieldTypes = Object.fromEntries(
+      allFields
+        .filter(({ field }) => field.type !== undefined)
+        .map(({ field }) => [field.key, field.type!]),
+    );
+    const rules = Object.fromEntries(
+      allFields.map(({ field }) => [
+        field.key,
+        { visibility: field.visibility, readOnly: field.readOnly },
+      ]),
+    );
+    let evaluated: ReturnType<typeof evaluateFieldRules>;
+    try {
+      evaluated = evaluateFieldRules(rules, record, { fieldTypes });
+    } catch (error) {
+      throw studioValidationFailed([
+        {
+          path: "form",
+          code: "bad-operator",
+          message:
+            error instanceof Error
+              ? error.message
+              : "condition evaluation failed",
+        },
+      ]);
+    }
+    const businessDate = await this.businessDateForEmployee(
+      tx,
+      input.employeeId,
+    );
+    const byValueKey = new Map<
+      string,
+      { section: ResolvedFormSection; field: ResolvedFormField }
+    >();
+    for (const pair of allFields) {
+      if (
+        pair.field.bindingKind === "custom" &&
+        !byValueKey.has(pair.field.bindingRef)
+      )
+        byValueKey.set(pair.field.bindingRef, pair);
+    }
+
+    const issues: StudioValidationIssue[] = [];
+    const references: Record<string, ResolvedReference> = {};
+    for (const [valueKey, value] of Object.entries(input.values)) {
+      const pair = byValueKey.get(valueKey);
+      if (pair === undefined) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "unbound-field",
+          message: "the field is not bound on the resolved form",
+        });
+        continue;
+      }
+      const { section, field } = pair;
+      if (field.unresolved === true) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: field.reason ?? "unknown-field",
+          message: "the bound field definition is unresolved",
+        });
+        continue;
+      }
+      const subjectEmployeeId = input.employeeId;
+      const access = field.access ?? DEFAULT_FIELD_ACCESS;
+      if (
+        !this.axisHolds(
+          access.write,
+          input.caller,
+          loaded.scope,
+          subjectEmployeeId,
+        )
+      ) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "group-denied",
+          message: "the caller's write axis does not reach this field",
+        });
+        continue;
+      }
+      if (
+        field.group !== undefined &&
+        !this.groupWriteHolds(field.group, loaded.scope, subjectEmployeeId)
+      ) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "group-denied",
+          message: `missing ${field.group}:write`,
+        });
+        continue;
+      }
+      let sectionVisible = true;
+      if (section.visibility !== undefined) {
+        sectionVisible =
+          typeof section.visibility === "boolean"
+            ? section.visibility
+            : evaluateCondition(section.visibility, record, { fieldTypes });
+      }
+      const visible =
+        (evaluated.visibility[field.key] ?? true) && sectionVisible;
+      if (!visible) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "hidden-field",
+          message:
+            "the field is hidden by the server-side condition evaluation",
+        });
+        continue;
+      }
+      const readOnly =
+        field.writable === false
+          ? true
+          : (evaluated.readOnly[field.key] ?? false);
+      if (readOnly) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "read-only-field",
+          message: "the field is read-only on the resolved form",
+        });
+        continue;
+      }
+
+      let file:
+        Awaited<ReturnType<StudioRepository["findFileObjectById"]>> | undefined;
+      if (
+        (field.type === "file" || field.type === "image") &&
+        value !== null &&
+        typeof value === "string"
+      ) {
+        file = await this.repo.findFileObjectById(tx, value);
+        if (
+          file === undefined ||
+          file.uploadedBy !== input.caller.principal.userId
+        ) {
+          issues.push({
+            path: `customFields.${valueKey}`,
+            code: "bad-value-type",
+            message: "file reference does not name a file the writer uploaded",
+          });
+          continue;
+        }
+      }
+      const violations = evaluateConstraints(
+        field.type!,
+        value,
+        field.validation,
+        {
+          businessDate,
+          ...(file === undefined
+            ? {}
+            : {
+                file: {
+                  sizeBytes: file.sizeBytes,
+                  mimeType: file.mimeDetected ?? file.mimeDeclared ?? "",
+                },
+              }),
+        },
+        field.config ?? {},
+      );
+      if (violations.length > 0) {
+        for (const violation of violations) {
+          issues.push({
+            path: `customFields.${valueKey}`,
+            code: violation.code,
+            message: violation.message,
+          });
+        }
+        continue;
+      }
+
+      if (
+        ["employee-ref", "department-ref", "location-ref"].includes(
+          field.type ?? "",
+        ) &&
+        value !== null
+      ) {
+        const live =
+          typeof value === "string"
+            ? await this.resolveReference(tx, field.type!, value)
+            : undefined;
+        let liveRowValid = live !== undefined;
+        if (liveRowValid && field.type === "employee-ref") {
+          const row = await this.repo.findEmployeeById(tx, value as string);
+          liveRowValid =
+            row !== undefined &&
+            row.deletedAt === null &&
+            row.purgedAt === null &&
+            row.status !== "separated";
+        } else if (liveRowValid && field.type === "department-ref") {
+          const row = await this.repo.findDepartmentById(tx, value as string);
+          liveRowValid =
+            row !== undefined &&
+            row.deletedAt === null &&
+            row.purgedAt === null &&
+            row.active === true;
+        } else if (liveRowValid && field.type === "location-ref") {
+          const row = await this.repo.findLocationById(tx, value as string);
+          liveRowValid =
+            row !== undefined &&
+            row.deletedAt === null &&
+            row.purgedAt === null &&
+            row.active === true;
+        }
+        if (!liveRowValid) {
+          issues.push({
+            path: `customFields.${valueKey}`,
+            code: "bad-value-type",
+            message: "reference does not name a live row",
+          });
+          continue;
+        }
+        references[valueKey] = live!;
+      }
+      if (
+        (field.type === "file" || field.type === "image") &&
+        file !== undefined
+      ) {
+        references[valueKey] = { id: file.id, displayName: file.originalName };
+      }
+    }
+    if (issues.length > 0) throw studioValidationFailed(issues);
+    return {
+      values: { ...input.values },
+      mergedCustomFields: mergedCustom,
+      references,
+    };
+  }
+}
