@@ -450,6 +450,14 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
           meta,
         );
         await forms.patch(created.id, tree(), admin, meta);
+        /* Both calls start in the same tick; each publish's first act is
+         * the unlocked classification read (one round trip), while the
+         * winner's commit is several round trips of validation, supersession,
+         * update, and audit writes behind the FOR UPDATE serialization —
+         * so in practice both losers-to-be classify a draft before either
+         * can commit, and the loser of the row-lock race observes the
+         * winner's committed publication when its blocked re-read proceeds:
+         * the changed-while-waiting branch, STUDIO_PUBLISH_CONFLICT. */
         const results = await Promise.allSettled([
           forms.publish(created.id, admin, meta),
           forms.publish(created.id, admin, meta),
@@ -459,6 +467,34 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
           PromiseRejectedResult | undefined;
         expect(rejection).toBeDefined();
         expect(errorCode(rejection?.reason)).toBe("STUDIO_PUBLISH_CONFLICT");
+      });
+    },
+  );
+
+  envIt(
+    "publishing an already-published row is the caller's own state error, not a race conflict",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const admin = actor(tenantId);
+        const created = await forms.create(
+          { key: "employee" },
+          undefined,
+          admin,
+          meta,
+        );
+        await forms.patch(created.id, tree(), admin, meta);
+        await forms.publish(created.id, admin, meta);
+        /* The row is committed-published before this call starts, so the
+         * classification read observes a non-draft: this is the targeted-
+         * a-non-draft branch — deterministically STATE_INVALID, distinct
+         * from the changed-while-waiting PUBLISH_CONFLICT above. */
+        await expectHttpError(
+          forms.publish(created.id, admin, meta),
+          409,
+          "STUDIO_DEF_STATE_INVALID",
+        );
       });
     },
   );
@@ -590,6 +626,41 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
         const replay = await forms.revise(created.id, admin, meta, key);
         expect(replay.id).toBe(first.id);
         expect(replay.version).toBe(first.version);
+      });
+    },
+  );
+
+  envIt(
+    "a revise retry replays even after the source version is archived",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const admin = actor(tenantId, true);
+        const created = await forms.create(
+          { key: "employee" },
+          undefined,
+          admin,
+          meta,
+        );
+        await forms.patch(created.id, tree(), admin, meta);
+        await forms.publish(created.id, admin, meta);
+        const key = `revise-${randomUUID()}`;
+        const minted = await forms.revise(created.id, admin, meta, key);
+        // The minted revision publishes, superseding the source — which is
+        // then archived. The keyed retry must still replay the mint.
+        await forms.patch(minted.id, tree(), admin, meta);
+        await forms.publish(minted.id, admin, meta);
+        await forms.archive(created.id, admin, meta);
+        const replay = await forms.revise(created.id, admin, meta, key);
+        expect(replay.id).toBe(minted.id);
+        // Without the key, the same request is a lifecycle error — the
+        // replay short-circuit is keyed, not a general relaxation.
+        await expectHttpError(
+          forms.revise(created.id, admin, meta),
+          409,
+          "STUDIO_DEF_STATE_INVALID",
+        );
       });
     },
   );

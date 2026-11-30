@@ -855,34 +855,42 @@ export class StudioFormsService {
     const fingerprint = stable({ op: "revise", sourceDefinitionId: id });
     try {
       const result = await this.repo.withTx(async (tx) => {
+        /* Revise mints a row, so it carries the §10.1 idempotency posture:
+         * a retry with the same key replays the original draft instead of
+         * hitting the live-draft conflict. The fingerprint binds the key to
+         * this operation and source definition, so the key cannot replay a
+         * different mint (create fingerprints are a different shape).
+         * Replay resolves BEFORE source lifecycle checks: the key and
+         * fingerprint live on the minted version, so a retry must replay
+         * even after the source is archived, purged, or hard-deleted —
+         * lifecycle gates apply to minting a new revision only. */
+        const replayFor = async () => {
+          if (idempotencyKey === undefined) return undefined;
+          const replay = await this.repo.findFormDefinitionByIdempotencyKey(
+            tx,
+            idempotencyKey,
+          );
+          if (replay === undefined) return undefined;
+          if ((replay.idempotencyFingerprint ?? fingerprint) !== fingerprint) {
+            throw studioIdempotencyConflict();
+          }
+          return replay;
+        };
+        const earlyReplay = await replayFor();
+        if (earlyReplay !== undefined) return this.detail(earlyReplay, [], []);
         const source = await this.repo.findFormDefinitionById(tx, id, true);
         if (source === undefined) throw studioDefNotFound();
+        /* Concurrent first-time retries both miss the early lookup, then
+         * serialize on the source row lock — recheck under the lock so the
+         * loser replays the winner's mint instead of conflicting. */
+        const lockedReplay = await replayFor();
+        if (lockedReplay !== undefined)
+          return this.detail(lockedReplay, [], []);
         this.assertMutable(source, "revise");
         if (source.status !== "published" && source.status !== "superseded") {
           throw studioDefStateInvalid("revise", source.status);
         }
         key = source.key;
-        /* Revise mints a row, so it carries the §10.1 idempotency posture:
-         * a retry with the same key replays the original draft instead of
-         * hitting the live-draft conflict. The fingerprint binds the key to
-         * this operation and source definition, so the key cannot replay a
-         * different mint (create fingerprints are a different shape). The
-         * source row lock serializes concurrent attempts, so the replay
-         * check is race-safe. */
-        if (idempotencyKey !== undefined) {
-          const replay = await this.repo.findFormDefinitionByIdempotencyKey(
-            tx,
-            idempotencyKey,
-          );
-          if (replay !== undefined) {
-            if (
-              (replay.idempotencyFingerprint ?? fingerprint) !== fingerprint
-            ) {
-              throw studioIdempotencyConflict();
-            }
-            return this.detail(replay, [], []);
-          }
-        }
         if (
           (await this.repo.findDraftFormDefinition(tx, source.key)) !==
           undefined
