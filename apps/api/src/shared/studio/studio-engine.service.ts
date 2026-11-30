@@ -408,6 +408,23 @@ function mark(reason: string): { unresolved: true; reason: string } {
   return { unresolved: true, reason };
 }
 
+/** Reference/file values name uuid primary keys — a malformed value must
+ *  fail as a typed `bad-value-type` BEFORE any lookup reaches Postgres,
+ *  whose uuid-comparison error (22P02) would otherwise surface as an
+ *  untyped 500 instead of the §10 grammar's 422. */
+const UUID_SHAPE =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/** The custom-field types whose values are entity/file references carrying
+ *  `{id, displayName}` pairs in resolved descriptors (§4.3). */
+const REFERENCE_TYPES = new Set([
+  "employee-ref",
+  "department-ref",
+  "location-ref",
+  "file",
+  "image",
+]);
+
 function objectOrEmpty(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -484,21 +501,19 @@ export class StudioEngineService {
     return this.repo.withTx(fn);
   }
 
-  private runTx<T>(
-    tx: BusinessTx | undefined,
-    fn: (tx: BusinessTx) => Promise<T>,
-  ): Promise<T> {
-    return tx === undefined ? this.repo.withTx(fn) : fn(tx);
-  }
-
   private cacheKey(tenantId: string, parts: readonly string[]): string {
     return [tenantId, ...parts].join("\u0000");
   }
 
   /** P4-T5's write-service hook: a composite definition mutation evicts that
-   *  `(tenant, kind, key)` descriptor family. */
+   *  `(tenant, kind, key)` descriptor family. Theme and layout descriptors
+   *  cache under the `active` indirection regardless of the selected def's
+   *  key (the TenantSetting names the def at resolve time), so a mutation of
+   *  ANY theme/layout def must evict the kind's whole family — key-scoped
+   *  eviction would miss the `active` entry the resolver actually populated. */
   invalidateDefinition(tenantId: string, kind: string, key: string): void {
-    const prefix = this.cacheKey(tenantId, [kind, key]);
+    const family = kind === "theme" || kind === "layout" ? [kind] : [kind, key];
+    const prefix = this.cacheKey(tenantId, family);
     for (const keyOfCache of [...this.cache.keys()]) {
       if (keyOfCache.startsWith(prefix)) this.cache.delete(keyOfCache);
     }
@@ -533,17 +548,40 @@ export class StudioEngineService {
     this.cache.clear();
   }
 
-  private async cached<T>(
-    tx: BusinessTx,
+  /** The `02` §9 cache read-through, rollback-safe by construction. Cache
+   *  READS are always safe — entries only ever reflect committed state —
+   *  but a cache WRITE inside a caller-supplied tx would publish a
+   *  descriptor derived from that tx's uncommitted writes, surviving its
+   *  rollback. Writes therefore happen only for engine-owned txs, after
+   *  `withTx` has resolved (commit completed). Composition callers riding
+   *  their own tx get fresh produce + cache hits, never new entries; the
+   *  write-path invalidation hooks stay the coherence contract either way.
+   *  `embellish` runs per request inside the tx on the (possibly cached)
+   *  skeleton — per-record state like reference labels never enters the
+   *  cache, so it stays exactly as fresh as the requesting tx. */
+  private async cacheReadThrough<S, R = S>(
+    tx: BusinessTx | undefined,
     tenantId: string,
     parts: readonly string[],
-    produce: () => Promise<T>,
-  ): Promise<T> {
+    produce: (trx: BusinessTx) => Promise<S>,
+    embellish?: (trx: BusinessTx, skeleton: S) => Promise<R>,
+  ): Promise<R> {
     const key = this.cacheKey(tenantId, parts);
-    if (this.cache.has(key)) return this.cache.get(key) as T;
-    const value = await produce();
-    this.cache.set(key, value);
-    return value;
+    let produced: S | undefined;
+    const run = async (trx: BusinessTx): Promise<R> => {
+      let skeleton = this.cache.get(key) as S | undefined;
+      if (skeleton === undefined) {
+        skeleton = await produce(trx);
+        produced = skeleton;
+      }
+      return embellish !== undefined
+        ? embellish(trx, skeleton)
+        : (skeleton as unknown as R);
+    };
+    if (tx !== undefined) return run(tx);
+    const out = await this.repo.withTx(run);
+    if (produced !== undefined) this.cache.set(key, produced);
+    return out;
   }
 
   private unboundedGrant(scope: EmployeeScope, key: string): boolean {
@@ -736,10 +774,15 @@ export class StudioEngineService {
     const allFields = [...args.fields];
     // §2.3/§7.3 — a definition is an arrangement layer, not a replacement
     // form: canonical builtin placements materialize for bindings the def
-    // never named.
+    // never named. The arrangement layer also owns the key namespace: a
+    // configured field that claims an unbound builtin's canonical key wins
+    // it — materializing the builtin under the taken key would duplicate
+    // the key and collapse the rule/value maps keyed on it.
+    const claimedKeys = new Set(args.fields.map((f) => f.key));
     for (const section of DEFAULT_FORMS[args.target].sections) {
       for (const field of section.fields) {
-        if (boundBuiltins.has(field.bindingRef)) continue;
+        if (boundBuiltins.has(field.bindingRef) || claimedKeys.has(field.key))
+          continue;
         allFields.push({
           sectionKey: section.key,
           key: field.key,
@@ -1082,38 +1125,107 @@ export class StudioEngineService {
     return { descriptor, scope, subjectEmployeeId };
   }
 
+  /** §4.3 — resolved descriptors carry `{id, displayName}` pairs so
+   *  renderers never re-fetch. The cache stores the per-axis skeleton only;
+   *  the pairs are per-record state, resolved fresh inside the requesting
+   *  tx on every call and applied to a COPY — the cached skeleton never
+   *  mutates. Stored refs resolve with no liveness filter: archived rows
+   *  keep their display names as history (§4.3's persistence posture); a
+   *  purged or absent row leaves the pair off and the renderer falls back
+   *  to the raw value. */
+  private async embellishFormReferences(
+    tx: BusinessTx,
+    skeleton: ResolvedFormDescriptor,
+    subjectEmployeeId: string | undefined,
+  ): Promise<ResolvedFormDescriptor> {
+    if (subjectEmployeeId === undefined) return skeleton;
+    const candidates: { bindingRef: string; type: string }[] = [];
+    for (const section of skeleton.sections) {
+      for (const field of section.fields) {
+        if (
+          field.bindingKind === "custom" &&
+          field.type !== undefined &&
+          REFERENCE_TYPES.has(field.type)
+        )
+          candidates.push({ bindingRef: field.bindingRef, type: field.type });
+      }
+    }
+    if (candidates.length === 0) return skeleton;
+    const employee = await this.repo.findEmployeeById(tx, subjectEmployeeId);
+    if (employee === undefined) return skeleton;
+    const blob =
+      typeof employee.customFields === "object" &&
+      employee.customFields !== null
+        ? (employee.customFields as Record<string, unknown>)
+        : {};
+    const resolved = new Map<string, ResolvedReference>();
+    for (const candidate of candidates) {
+      if (resolved.has(candidate.bindingRef)) continue;
+      const value = blob[candidate.bindingRef];
+      if (typeof value !== "string" || !UUID_SHAPE.test(value)) continue;
+      const reference = await this.resolveReference(tx, candidate.type, value);
+      if (reference !== undefined)
+        resolved.set(candidate.bindingRef, reference);
+    }
+    if (resolved.size === 0) return skeleton;
+    return {
+      ...skeleton,
+      sections: skeleton.sections.map((section) => ({
+        ...section,
+        fields: section.fields.map((field) => {
+          if (field.bindingKind !== "custom") return field;
+          const reference = resolved.get(field.bindingRef);
+          return reference === undefined ? field : { ...field, reference };
+        }),
+      })),
+    };
+  }
+
   async resolveForm(
     target: FormTarget,
     surfaceAxis: StudioSurfaceAxis,
     caller: StudioCaller,
     tx?: BusinessTx,
   ): Promise<ResolvedFormDescriptor> {
-    return this.runTx(tx, async (trx) => {
-      const tenantId = caller.principal.tenantId;
-      return this.cached(
-        trx,
-        tenantId,
-        ["form", target, surfaceAxis, canonicalAxisHash(caller)],
-        async () =>
-          (
-            await this.loadFormDescriptor(
-              trx,
-              target,
-              surfaceAxis,
-              caller,
-              true,
-            )
-          ).descriptor,
-      );
-    });
+    const tenantId = caller.principal.tenantId;
+    return this.cacheReadThrough(
+      tx,
+      tenantId,
+      ["form", target, surfaceAxis, canonicalAxisHash(caller)],
+      async (trx) => {
+        const loaded = await this.loadFormDescriptor(
+          trx,
+          target,
+          surfaceAxis,
+          caller,
+          true,
+        );
+        return {
+          descriptor: loaded.descriptor,
+          subjectEmployeeId: loaded.subjectEmployeeId,
+        };
+      },
+      async (trx, skeleton) =>
+        this.embellishFormReferences(
+          trx,
+          skeleton.descriptor,
+          skeleton.subjectEmployeeId,
+        ),
+    );
   }
 
-  private compileBuiltinMenu(caller: StudioCaller): ResolvedMenuGroup[] {
-    const modules = this.modules(caller);
+  /** Compiles the code nav UNFILTERED — gate metadata rides each item so
+   *  the post-merge filter pass can apply it. Filtering before the tenant
+   *  merge would corrupt key-matching both ways: a tenant override for a
+   *  code item the caller cannot see would miss its match and surface as a
+   *  "new" link (escaping the code-owned gate entirely), and a tenant gate
+   *  could suppress a relabel for a code item the caller CAN see. §2.4's
+   *  ownership split only holds when identity-matching precedes gating. */
+  private compileBuiltinMenu(): ResolvedMenuGroup[] {
     const compile = (
       item: BuiltinNavItem,
       position: number,
-    ): ResolvedMenuItem | undefined => {
+    ): ResolvedMenuItem => {
       const route =
         item.routeId === undefined
           ? undefined
@@ -1126,15 +1238,7 @@ export class StudioEngineService {
       const module =
         item.module ??
         (route !== undefined && "module" in route ? route.module : undefined);
-      if (
-        permission !== undefined &&
-        !caller.principal.permissions.has(permission)
-      )
-        return undefined;
-      if (module !== undefined && modules[module] !== true) return undefined;
-      const children = (item.children ?? [])
-        .map(compile)
-        .filter((v): v is ResolvedMenuItem => v !== undefined);
+      const children = (item.children ?? []).map(compile);
       return {
         key: item.key,
         label: item.label,
@@ -1152,10 +1256,47 @@ export class StudioEngineService {
     return BUILTIN_NAV.map((group) => ({
       key: group.key,
       title: group.title,
-      items: group.items
-        .map(compile)
-        .filter((v): v is ResolvedMenuItem => v !== undefined),
-    })).filter((group) => group.items.length > 0);
+      items: group.items.map(compile),
+    }));
+  }
+
+  /** Born-filtered (§7.4): items whose effective gates exclude the caller
+   *  are absent from the descriptor entirely — never marked, never post-hoc
+   *  hidden. Runs AFTER the tenant merge so key-matched overrides inherit
+   *  the code item's gates (tenant-specified gates on an override are
+   *  inert — §2.4 keeps re-gating impossible) while genuinely new tenant
+   *  items gate on their own rows. Emptied groups drop out entirely. */
+  private filterMenuGroups(
+    groups: readonly ResolvedMenuGroup[],
+    caller: StudioCaller,
+  ): ResolvedMenuGroup[] {
+    const modules = this.modules(caller);
+    const filterItem = (
+      item: ResolvedMenuItem,
+    ): ResolvedMenuItem | undefined => {
+      if (
+        item.requiredPermission !== undefined &&
+        !caller.principal.permissions.has(item.requiredPermission)
+      )
+        return undefined;
+      if (
+        item.requiredModule !== undefined &&
+        modules[item.requiredModule] !== true
+      )
+        return undefined;
+      const children = item.children
+        .map(filterItem)
+        .filter((v): v is ResolvedMenuItem => v !== undefined);
+      return { ...item, children };
+    };
+    return groups
+      .map((group) => ({
+        ...group,
+        items: group.items
+          .map(filterItem)
+          .filter((v): v is ResolvedMenuItem => v !== undefined),
+      }))
+      .filter((group) => group.items.length > 0);
   }
 
   private compileTenantMenuItems(
@@ -1172,9 +1313,7 @@ export class StudioEngineService {
       requiredModule: string | null;
       schemaVersion: number;
     }[],
-    caller: StudioCaller,
   ): ResolvedMenuItem[] {
-    const modules = this.modules(caller);
     const byParent = new Map<string | null, typeof rows>();
     for (const row of rows) {
       const parent = row.parentItemId ?? null;
@@ -1183,7 +1322,7 @@ export class StudioEngineService {
     const compile = (
       row: (typeof rows)[number],
       depth: number,
-    ): ResolvedMenuItem | undefined => {
+    ): ResolvedMenuItem => {
       const route = NAV_ROUTE_REGISTRY.find((r) => r.routeId === row.routeId);
       const permission =
         row.requiredPermission ??
@@ -1193,20 +1332,11 @@ export class StudioEngineService {
       const module =
         row.requiredModule ??
         (route !== undefined && "module" in route ? route.module : undefined);
-      // Born-filtered (§7.4): items the caller's gates exclude are absent
-      // from the descriptor entirely — never marked, never post-hoc hidden.
-      if (
-        permission !== undefined &&
-        !caller.principal.permissions.has(permission)
-      )
-        return undefined;
-      if (module !== undefined && modules[module] !== true) return undefined;
       const children =
         depth < 2
           ? (byParent.get(row.id) ?? [])
               .sort((a, b) => a.position - b.position)
               .map((child) => compile(child, depth + 1))
-              .filter((v): v is ResolvedMenuItem => v !== undefined)
           : [];
       const out: ResolvedMenuItem = {
         key: row.key,
@@ -1231,9 +1361,7 @@ export class StudioEngineService {
     const roots = (byParent.get(null) ?? []).sort(
       (a, b) => a.position - b.position,
     );
-    return roots
-      .map((row) => compile(row, 1))
-      .filter((v): v is ResolvedMenuItem => v !== undefined);
+    return roots.map((row) => compile(row, 1));
   }
 
   async resolveMenu(
@@ -1241,81 +1369,82 @@ export class StudioEngineService {
     caller: StudioCaller,
     tx?: BusinessTx,
   ): Promise<ResolvedMenuDescriptor> {
-    return this.runTx(tx, async (trx) => {
-      const tenantId = caller.principal.tenantId;
-      return this.cached(
-        trx,
-        tenantId,
-        ["menu", target, "-", canonicalAxisHash(caller)],
-        async () => {
-          const row = await this.repo.findPublishedMenuDefinition(trx, target);
-          const groups = this.compileBuiltinMenu(caller);
-          if (row === undefined) {
-            return {
-              kind: "menu",
-              target,
-              source: "builtin",
-              schemaVersion: SCHEMA_VERSIONS.menu,
-              groups,
-            };
-          }
-          const parent = await this.decodeParent("menu", row);
-          if (parent.issue !== undefined) {
-            return {
-              kind: "menu",
-              target,
-              source: "definition",
-              schemaVersion: row.schemaVersion,
-              definition: { id: row.id, key: row.key, version: row.version },
-              groups,
-              ...mark(parent.issue),
-            };
-          }
-          const rows = await this.repo.listMenuItems(trx, row.id);
-          const tenantItems = this.compileTenantMenuItems(rows, caller);
-          // §2.4 — tenant items merge OVER the code nav: a key matching a
-          // code item overrides its display props in place (route + gates
-          // stay code-owned — config can never remove or re-gate a code
-          // item); keys the code nav never shipped append in the tenant
-          // layer's own group.
-          const remainder: ResolvedMenuItem[] = [];
-          for (const item of tenantItems) {
-            let merged = false;
-            for (const group of groups) {
-              const existing = group.items.find((i) => i.key === item.key);
-              if (existing !== undefined) {
-                existing.label = item.label;
-                existing.position = item.position;
-                if (item.icon !== undefined) existing.icon = item.icon;
-                if (item.badge !== undefined) existing.badge = item.badge;
-                existing.children = [...existing.children, ...item.children];
-                merged = true;
-                break;
-              }
-            }
-            if (!merged) remainder.push(item);
-          }
-          for (const group of groups) {
-            group.items.sort((a, b) => a.position - b.position);
-          }
-          if (remainder.length > 0) {
-            groups.push({
-              key: "configured",
-              title: "CONFIGURED",
-              items: remainder,
-            });
-          }
+    const tenantId = caller.principal.tenantId;
+    return this.cacheReadThrough(
+      tx,
+      tenantId,
+      ["menu", target, "-", canonicalAxisHash(caller)],
+      async (trx) => {
+        const row = await this.repo.findPublishedMenuDefinition(trx, target);
+        const groups = this.compileBuiltinMenu();
+        if (row === undefined) {
+          return {
+            kind: "menu",
+            target,
+            source: "builtin",
+            schemaVersion: SCHEMA_VERSIONS.menu,
+            groups: this.filterMenuGroups(groups, caller),
+          };
+        }
+        const parent = await this.decodeParent("menu", row);
+        if (parent.issue !== undefined) {
           return {
             kind: "menu",
             target,
             source: "definition",
             schemaVersion: row.schemaVersion,
             definition: { id: row.id, key: row.key, version: row.version },
-            groups,
+            groups: this.filterMenuGroups(groups, caller),
+            ...mark(parent.issue),
           };
-        },
-      );
-    });
+        }
+        const rows = await this.repo.listMenuItems(trx, row.id);
+        const tenantItems = this.compileTenantMenuItems(rows);
+        // §2.4 — tenant items merge OVER the code nav: a key matching a
+        // code item overrides its display props in place (route + gates
+        // stay code-owned — config can never remove or re-gate a code
+        // item); keys the code nav never shipped append in the tenant
+        // layer's own group. The match runs over the UNFILTERED code nav —
+        // gating happens in the filter pass after the merge, so a caller's
+        // gates can neither smuggle an override in as a "new" link nor
+        // suppress a relabel.
+        const remainder: ResolvedMenuItem[] = [];
+        for (const item of tenantItems) {
+          let merged = false;
+          for (const group of groups) {
+            const existing = group.items.find((i) => i.key === item.key);
+            if (existing !== undefined) {
+              existing.label = item.label;
+              existing.position = item.position;
+              if (item.icon !== undefined) existing.icon = item.icon;
+              if (item.badge !== undefined) existing.badge = item.badge;
+              existing.children = [...existing.children, ...item.children];
+              merged = true;
+              break;
+            }
+          }
+          if (!merged) remainder.push(item);
+        }
+        for (const group of groups) {
+          group.items.sort((a, b) => a.position - b.position);
+        }
+        if (remainder.length > 0) {
+          groups.push({
+            key: "configured",
+            title: "CONFIGURED",
+            items: remainder,
+          });
+        }
+        return {
+          kind: "menu",
+          target,
+          source: "definition",
+          schemaVersion: row.schemaVersion,
+          definition: { id: row.id, key: row.key, version: row.version },
+          groups: this.filterMenuGroups(groups, caller),
+        };
+      },
+    );
   }
 
   async resolveDashboard(
@@ -1323,201 +1452,186 @@ export class StudioEngineService {
     caller: StudioCaller,
     tx?: BusinessTx,
   ): Promise<ResolvedDashboardDescriptor> {
-    return this.runTx(tx, async (trx) => {
-      const tenantId = caller.principal.tenantId;
-      return this.cached(
-        trx,
-        tenantId,
-        ["dashboard", key, "-", canonicalAxisHash(caller)],
-        async () => {
-          const row = await this.repo.findPublishedDashboardDefinition(
-            trx,
+    const tenantId = caller.principal.tenantId;
+    return this.cacheReadThrough(
+      tx,
+      tenantId,
+      ["dashboard", key, "-", canonicalAxisHash(caller)],
+      async (trx) => {
+        const row = await this.repo.findPublishedDashboardDefinition(trx, key);
+        if (row === undefined) {
+          return {
+            kind: "dashboard",
             key,
-          );
-          if (row === undefined) {
-            return {
-              kind: "dashboard",
-              key,
-              source: "builtin",
-              schemaVersion: SCHEMA_VERSIONS.dashboard,
-              widgets: [],
-            };
-          }
-          const parent = await this.decodeParent("dashboard", row);
-          if (parent.issue !== undefined) {
-            return {
-              kind: "dashboard",
-              key,
-              source: "definition",
-              schemaVersion: row.schemaVersion,
-              definition: { id: row.id, key: row.key, version: row.version },
-              widgets: [],
-              ...mark(parent.issue),
-            };
-          }
-          const modules = this.modules(caller);
-          const widgets: ResolvedDashboardWidget[] = [];
-          for (const widget of await this.repo.listDashboardWidgets(
-            trx,
-            row.id,
-          )) {
-            const registered = Object.hasOwn(
-              WIDGET_REGISTRY,
-              widget.componentId,
-            )
-              ? WIDGET_REGISTRY[
-                  widget.componentId as keyof typeof WIDGET_REGISTRY
-                ]
-              : undefined;
-            const permission = widget.requiredPermission ?? undefined;
-            const module =
-              widget.requiredModule ??
-              (registered !== undefined && "requiredModule" in registered
-                ? (registered as { requiredModule?: string }).requiredModule
-                : undefined) ??
-              undefined;
-            if (
-              permission !== undefined &&
-              !caller.principal.permissions.has(permission)
-            )
-              continue;
-            if (module !== undefined && modules[module] !== true) continue;
-            let issue = versionIssue("dashboard", widget.schemaVersion);
-            if (issue === undefined && registered === undefined)
-              issue = "unknown-component";
-            if (
-              issue === undefined &&
-              registered !== undefined &&
-              widget.dataConfig != null &&
-              !registered.propSchema.safeParse(widget.dataConfig).success
-            ) {
-              issue = "bad-value-type";
-            }
-            widgets.push({
-              key: widget.key,
-              componentId: widget.componentId,
-              ...(widget.title == null ? {} : { title: widget.title }),
-              ...(registered?.title === undefined
-                ? {}
-                : { registryTitle: registered.title }),
-              position: widget.position,
-              ...(widget.dataConfig == null
-                ? {}
-                : { dataConfig: widget.dataConfig }),
-              ...(registered?.defaultSize === undefined
-                ? {}
-                : { defaultSize: registered.defaultSize }),
-              ...(permission === undefined
-                ? {}
-                : { requiredPermission: permission }),
-              ...(module === undefined ? {} : { requiredModule: module }),
-              ...(issue === undefined ? {} : mark(issue)),
-            });
-          }
+            source: "builtin",
+            schemaVersion: SCHEMA_VERSIONS.dashboard,
+            widgets: [],
+          };
+        }
+        const parent = await this.decodeParent("dashboard", row);
+        if (parent.issue !== undefined) {
           return {
             kind: "dashboard",
             key,
             source: "definition",
             schemaVersion: row.schemaVersion,
             definition: { id: row.id, key: row.key, version: row.version },
-            widgets,
+            widgets: [],
+            ...mark(parent.issue),
           };
-        },
-      );
-    });
+        }
+        const modules = this.modules(caller);
+        const widgets: ResolvedDashboardWidget[] = [];
+        for (const widget of await this.repo.listDashboardWidgets(
+          trx,
+          row.id,
+        )) {
+          const registered = Object.hasOwn(WIDGET_REGISTRY, widget.componentId)
+            ? WIDGET_REGISTRY[
+                widget.componentId as keyof typeof WIDGET_REGISTRY
+              ]
+            : undefined;
+          const permission = widget.requiredPermission ?? undefined;
+          const module =
+            widget.requiredModule ??
+            (registered !== undefined && "requiredModule" in registered
+              ? (registered as { requiredModule?: string }).requiredModule
+              : undefined) ??
+            undefined;
+          if (
+            permission !== undefined &&
+            !caller.principal.permissions.has(permission)
+          )
+            continue;
+          if (module !== undefined && modules[module] !== true) continue;
+          let issue = versionIssue("dashboard", widget.schemaVersion);
+          if (issue === undefined && registered === undefined)
+            issue = "unknown-component";
+          if (
+            issue === undefined &&
+            registered !== undefined &&
+            widget.dataConfig != null &&
+            !registered.propSchema.safeParse(widget.dataConfig).success
+          ) {
+            issue = "bad-value-type";
+          }
+          widgets.push({
+            key: widget.key,
+            componentId: widget.componentId,
+            ...(widget.title == null ? {} : { title: widget.title }),
+            ...(registered?.title === undefined
+              ? {}
+              : { registryTitle: registered.title }),
+            position: widget.position,
+            ...(widget.dataConfig == null
+              ? {}
+              : { dataConfig: widget.dataConfig }),
+            ...(registered?.defaultSize === undefined
+              ? {}
+              : { defaultSize: registered.defaultSize }),
+            ...(permission === undefined
+              ? {}
+              : { requiredPermission: permission }),
+            ...(module === undefined ? {} : { requiredModule: module }),
+            ...(issue === undefined ? {} : mark(issue)),
+          });
+        }
+        return {
+          kind: "dashboard",
+          key,
+          source: "definition",
+          schemaVersion: row.schemaVersion,
+          definition: { id: row.id, key: row.key, version: row.version },
+          widgets,
+        };
+      },
+    );
   }
 
   async resolveTheme(
     caller: StudioCaller,
     tx?: BusinessTx,
   ): Promise<ResolvedThemeDescriptor> {
-    return this.runTx(tx, async (trx) => {
-      const tenantId = caller.principal.tenantId;
-      return this.cached(
-        trx,
-        tenantId,
-        ["theme", "active", "-", canonicalAxisHash(caller)],
-        async () => {
-          const builtin: ResolvedThemeDescriptor = {
-            kind: "theme",
-            source: "builtin",
-            key: "default",
-            scheme: "default",
-            modeDefault: "system",
-            tokens: {},
-          };
-          const setting = await this.repo.getTenantSetting(
-            trx,
-            "studio.activeTheme",
-          );
-          const selected =
-            typeof setting?.value === "string" ? setting.value : undefined;
-          if (selected === undefined) return builtin;
-          const row = await this.repo.findPublishedThemeDefinitionByKey(
-            trx,
-            selected,
-          );
-          if (row === undefined)
-            return { ...builtin, ...mark("dangling-setting") };
-          const parent = await this.decodeParent("theme", row, {
-            scheme: row.scheme,
-            modeDefault: row.modeDefault,
-          });
-          if (parent.issue !== undefined)
-            return { ...builtin, ...mark(parent.issue) };
-          const tokens: Record<string, string> = {};
-          for (const token of await this.repo.listThemeTokens(trx, row.id))
-            tokens[token.token] = token.value;
-          return {
-            kind: "theme",
-            source: "definition",
-            key: row.key,
-            scheme: row.scheme,
-            modeDefault: row.modeDefault as "light" | "dark" | "system",
-            tokens,
-            definition: { id: row.id, key: row.key, version: row.version },
-          };
-        },
-      );
-    });
+    const tenantId = caller.principal.tenantId;
+    return this.cacheReadThrough(
+      tx,
+      tenantId,
+      ["theme", "active", "-", canonicalAxisHash(caller)],
+      async (trx) => {
+        const builtin: ResolvedThemeDescriptor = {
+          kind: "theme",
+          source: "builtin",
+          key: "default",
+          scheme: "default",
+          modeDefault: "system",
+          tokens: {},
+        };
+        const setting = await this.repo.getTenantSetting(
+          trx,
+          "studio.activeTheme",
+        );
+        const selected =
+          typeof setting?.value === "string" ? setting.value : undefined;
+        if (selected === undefined) return builtin;
+        const row = await this.repo.findPublishedThemeDefinitionByKey(
+          trx,
+          selected,
+        );
+        if (row === undefined)
+          return { ...builtin, ...mark("dangling-setting") };
+        const parent = await this.decodeParent("theme", row, {
+          scheme: row.scheme,
+          modeDefault: row.modeDefault,
+        });
+        if (parent.issue !== undefined)
+          return { ...builtin, ...mark(parent.issue) };
+        const tokens: Record<string, string> = {};
+        for (const token of await this.repo.listThemeTokens(trx, row.id))
+          tokens[token.token] = token.value;
+        return {
+          kind: "theme",
+          source: "definition",
+          key: row.key,
+          scheme: row.scheme,
+          modeDefault: row.modeDefault as "light" | "dark" | "system",
+          tokens,
+          definition: { id: row.id, key: row.key, version: row.version },
+        };
+      },
+    );
   }
 
   async resolveLayout(
     caller: StudioCaller,
     tx?: BusinessTx,
   ): Promise<ResolvedLayoutDescriptor> {
-    return this.runTx(tx, async (trx) => {
-      const tenantId = caller.principal.tenantId;
-      return this.cached(
-        trx,
-        tenantId,
-        ["layout", "active", "-", canonicalAxisHash(caller)],
-        async () => {
-          const setting = await this.repo.getTenantSetting(
-            trx,
-            "studio.layout",
-          );
-          const value =
-            typeof setting?.value === "string" ? setting.value : undefined;
-          if (
-            value !== undefined &&
-            (LAYOUTS as readonly string[]).includes(value)
-          ) {
-            return {
-              kind: "layout",
-              source: "definition",
-              layout: value as (typeof LAYOUTS)[number],
-            };
-          }
+    const tenantId = caller.principal.tenantId;
+    return this.cacheReadThrough(
+      tx,
+      tenantId,
+      ["layout", "active", "-", canonicalAxisHash(caller)],
+      async (trx) => {
+        const setting = await this.repo.getTenantSetting(trx, "studio.layout");
+        const value =
+          typeof setting?.value === "string" ? setting.value : undefined;
+        if (
+          value !== undefined &&
+          (LAYOUTS as readonly string[]).includes(value)
+        ) {
           return {
             kind: "layout",
-            source: "builtin",
-            layout: "left-sidebar",
-            ...(value === undefined ? {} : mark("dangling-setting")),
+            source: "definition",
+            layout: value as (typeof LAYOUTS)[number],
           };
-        },
-      );
-    });
+        }
+        return {
+          kind: "layout",
+          source: "builtin",
+          layout: "left-sidebar",
+          ...(value === undefined ? {} : mark("dangling-setting")),
+        };
+      },
+    );
   }
 
   private async hostRecord(
@@ -1749,6 +1863,14 @@ export class StudioEngineService {
         value !== null &&
         typeof value === "string"
       ) {
+        if (!UUID_SHAPE.test(value)) {
+          issues.push({
+            path: `customFields.${valueKey}`,
+            code: "bad-value-type",
+            message: "file reference is not a well-formed file_objects id",
+          });
+          continue;
+        }
         file = await this.repo.findFileObjectById(tx, value);
         if (
           file === undefined ||
@@ -1796,6 +1918,14 @@ export class StudioEngineService {
         ) &&
         value !== null
       ) {
+        if (typeof value === "string" && !UUID_SHAPE.test(value)) {
+          issues.push({
+            path: `customFields.${valueKey}`,
+            code: "bad-value-type",
+            message: "reference value is not a well-formed id",
+          });
+          continue;
+        }
         const live =
           typeof value === "string"
             ? await this.resolveReference(tx, field.type!, value)

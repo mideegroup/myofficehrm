@@ -396,7 +396,7 @@ uncommitted pending owner review; the landed SHA fills at merge):**
   §6.3 `unresolved` marks on dangling bindings/routes/components
   and below-floor/newer versions; never a crash, never a silent drop.
 - **DB-gated proof** — `apps/api/src/studio.integration.spec.ts`
-  23/23 on a real tenant: built-in fallback, atom in-lining + canonical
+  31/31 on a real tenant: built-in fallback, atom in-lining + canonical
   fallback, axis/group omission both directions, dangling-binding/
   route/component unresolved marks, newer-version resolve-degrades /
   write-422 split, the §4.2 order end-to-end (hidden-field,
@@ -405,6 +405,19 @@ uncommitted pending owner review; the landed SHA fills at merge):**
   provenance, group-denied write, host 404), per-key merge semantics,
   defaults-never-materialize, cache double-resolve zero def queries,
   invalidation-on-write re-load, tenant-prefixed cache isolation.
+- **Review hardening (PR #80)** — menu key-match merge runs over the
+  UNFILTERED code nav with gating as a post-merge filter pass (an
+  override for an invisible code item can never leak as a new link;
+  tenant gates cannot suppress a relabel); canonical fallback never
+  duplicates a configured key; malformed ref/file ids reject typed
+  `bad-value-type` before any uuid comparison reaches Postgres;
+  §4.3 reference pairs embellish per-request descriptor copies, never
+  the cache; cache writes are commit-aware (engine-owned txs write
+  after commit, caller-tx compositions read-only) — rollback cannot
+  publish phantom descriptors; theme/layout invalidation evicts the
+  kind family (both cache under `active`). The api image copies
+  `studio-schemas`+`theme` + rewrites the studio-schemas prod export
+  (compose build verified).
 - **Gates** — `pnpm turbo build typecheck lint` green (45 tasks);
   full vitest lane incl. the new suite; prettier clean.
 

@@ -354,6 +354,10 @@ export interface UpdateEmployeePatch extends EmployeeVisibilityPatch {
   managerId?: string | null | undefined;
   workScheduleId?: string | null | undefined;
   holidayCalendarId?: string | null | undefined;
+  /** The custom-fields blob — written only through the studio engine's
+   *  per-key merge output (config-engine §4.2); never a partial patch
+   *  shape, always the whole merged object. */
+  customFields?: Record<string, unknown> | undefined;
 }
 
 export async function updateEmployee(

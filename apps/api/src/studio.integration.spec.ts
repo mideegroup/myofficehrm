@@ -15,7 +15,10 @@ import {
   vi,
 } from "vitest";
 
-import { insertFileObject } from "@myofficehrm/db-business";
+import {
+  insertFileObject,
+  upsertTenantSetting,
+} from "@myofficehrm/db-business";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
 import type { AuthPrincipal, ScopedGrant } from "./shared/auth/principal.js";
@@ -489,6 +492,212 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
   );
 
   envIt(
+    "canonical fallback never duplicates a key a configured field claims",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, () =>
+        studioRepo.withTx(async (tx) => {
+          const form = await studioRepo.insertFormDefinition(tx, {
+            key: "employee",
+            version: 1,
+            status: "published",
+            schemaVersion: 1,
+            publishedAt: new Date(),
+          });
+          const section = await studioRepo.insertFormSection(tx, {
+            formDefinitionId: form.id,
+            key: "custom",
+            title: "Custom",
+            position: 1,
+            schemaVersion: 1,
+          });
+          const atom = await studioRepo.insertCustomFieldDefinition(tx, {
+            key: "nickname",
+            target: "employee",
+            type: "text",
+            label: "Nickname",
+            config: {},
+            active: true,
+            schemaVersion: 1,
+          });
+          // The def claims the canonical `first-name` key for a CUSTOM
+          // binding while the builtin firstName stays unbound — the
+          // arrangement layer owns the key, so the fallback must not
+          // materialize the builtin under it a second time.
+          await studioRepo.insertFormField(tx, {
+            formSectionId: section.id,
+            key: "first-name",
+            position: 1,
+            bindingKind: "custom",
+            bindingRef: "nickname",
+            customFieldDefinitionId: atom.id,
+            overrides: {},
+            schemaVersion: 1,
+          });
+        }),
+      );
+      const descriptor = await run(tenantId, () =>
+        engine.resolveForm("employee", "admin", adminCaller(tenantId)),
+      );
+      const occurrences = descriptor.sections
+        .flatMap((s) => s.fields)
+        .filter((f) => f.key === "first-name");
+      expect(occurrences).toHaveLength(1);
+      expect(occurrences[0]?.bindingKind).toBe("custom");
+      // …while every other unbound canonical builtin still materializes.
+      expect(
+        descriptor.sections
+          .flatMap((s) => s.fields)
+          .some((f) => f.key === "last-name" && f.bindingKind === "builtin"),
+      ).toBe(true);
+    },
+  );
+
+  envIt(
+    "stored reference values resolve {id, displayName} per request (§4.3)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await seedPublishedForm(tenantId, [
+        { key: "mentor", type: "employee-ref" },
+      ]);
+      const target = await run(tenantId, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.insertEmployee(tx, {
+            firstName: "Mentor",
+            lastName: "Target",
+            status: "active",
+          }),
+        ),
+      );
+      const subject = await seedEmployee(tenantId);
+      await run(tenantId, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.updateEmployee(tx, subject.id, {
+            customFields: { mentor: target.id },
+          }),
+        ),
+      );
+      const caller: StudioCaller = {
+        ...adminCaller(tenantId),
+        subjectEmployeeId: subject.id,
+      };
+      const first = await run(tenantId, () =>
+        engine.resolveForm("employee", "admin", caller),
+      );
+      const mentor = first.sections
+        .flatMap((s) => s.fields)
+        .find((f) => f.bindingRef === "mentor");
+      expect(mentor?.reference).toEqual({
+        id: target.id,
+        displayName: "Mentor Target",
+      });
+      // The pairs are per-request state, never cached: a blob rewrite
+      // re-resolves on the very next read — even for a warm-cache caller —
+      // and a dangling stored ref leaves the pair absent.
+      await run(tenantId, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.updateEmployee(tx, subject.id, {
+            customFields: { mentor: randomUUID() },
+          }),
+        ),
+      );
+      const second = await run(tenantId, () =>
+        engine.resolveForm("employee", "admin", caller),
+      );
+      const dangling = second.sections
+        .flatMap((s) => s.fields)
+        .find((f) => f.bindingRef === "mentor");
+      expect(dangling?.reference).toBeUndefined();
+    },
+  );
+
+  envIt(
+    "menu merge: an override for a code item the caller cannot see never surfaces as a new link",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, () =>
+        studioRepo.withTx(async (tx) => {
+          const menu = await studioRepo.insertMenuDefinition(tx, {
+            key: "main-nav",
+            version: 1,
+            status: "published",
+            schemaVersion: 1,
+            publishedAt: new Date(),
+          });
+          // `organization` is code-gated by settings:write — this caller
+          // lacks it. The override rides a permissionless route, so a
+          // filter-then-merge order would miss the code item and append
+          // the override as a "new" link the caller should never see.
+          await studioRepo.insertMenuItem(tx, {
+            menuDefinitionId: menu.id,
+            key: "organization",
+            label: "Our Org",
+            position: 1,
+            routeId: "dashboard",
+            schemaVersion: 1,
+          });
+        }),
+      );
+      const descriptor = await run(tenantId, () =>
+        engine.resolveMenu("main-nav", adminCaller(tenantId)),
+      );
+      const keys = descriptor.groups.flatMap((g) => g.items.map((i) => i.key));
+      expect(keys).not.toContain("organization");
+      expect(
+        descriptor.groups.find((g) => g.key === "configured"),
+      ).toBeUndefined();
+    },
+  );
+
+  envIt(
+    "menu merge: a tenant-specified gate cannot suppress the display override of a visible code item",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, () =>
+        studioRepo.withTx(async (tx) => {
+          const menu = await studioRepo.insertMenuDefinition(tx, {
+            key: "main-nav",
+            version: 1,
+            status: "published",
+            schemaVersion: 1,
+            publishedAt: new Date(),
+          });
+          await studioRepo.insertMenuItem(tx, {
+            menuDefinitionId: menu.id,
+            key: "organization",
+            label: "Our Org",
+            position: 1,
+            routeId: "dashboard",
+            requiredPermission: "user:invite",
+            schemaVersion: 1,
+          });
+        }),
+      );
+      // The caller sees the code item (settings:write) but NOT the tenant
+      // row's own gate (user:invite) — §2.4 keeps gates code-owned, so the
+      // relabel must apply anyway.
+      const caller: StudioCaller = {
+        principal: actor(tenantId, {
+          permissions: ["settings:write"],
+          roles: ["tenant-admin"],
+        }),
+      };
+      const descriptor = await run(tenantId, () =>
+        engine.resolveMenu("main-nav", caller),
+      );
+      const item = descriptor.groups
+        .flatMap((g) => g.items)
+        .find((i) => i.key === "organization");
+      expect(item?.label).toBe("Our Org");
+      expect(item?.requiredPermission).toBe("settings:write");
+    },
+  );
+
+  envIt(
     "menu: no def → builtin nav; dangling route_id marks unresolved",
     { timeout: TEST_TIMEOUT },
     async () => {
@@ -724,6 +933,30 @@ describe("validateValues — §4.2's write order end-to-end", () => {
   );
 
   envIt(
+    "malformed reference/file ids reject as typed bad-value-type — never a database error",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await seedPublishedForm(tenantId, [
+        { key: "home_dept", type: "department-ref" },
+        { key: "contract_scan", type: "file" },
+      ]);
+      const employee = await seedEmployee(tenantId);
+      // A non-uuid string reaching the lookup would explode inside
+      // Postgres (22P02) as an untyped 500 — the grammar's 422 must fire
+      // BEFORE any id comparison runs.
+      await expectValidationError(
+        validate(tenantId, employee.id, { home_dept: "not-a-uuid" }),
+        "bad-value-type",
+      );
+      await expectValidationError(
+        validate(tenantId, employee.id, { contract_scan: "also-not-a-uuid" }),
+        "bad-value-type",
+      );
+    },
+  );
+
+  envIt(
     "file provenance — another uploader's file rejects; own file passes (§4.3)",
     { timeout: TEST_TIMEOUT },
     async () => {
@@ -917,6 +1150,120 @@ describe("the 02 §9 tenant-scoped config cache", () => {
         engine.resolveForm("employee", "admin", adminCaller(tenantB)),
       );
       expect(b.source).toBe("builtin");
+    },
+  );
+
+  envIt(
+    "invalidateDefinition evicts the active theme whatever the mutated def's key",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      const theme = await run(tenantId, () =>
+        studioRepo.withTx(async (tx) => {
+          const row = await studioRepo.insertThemeDefinition(tx, {
+            key: "acme",
+            version: 1,
+            status: "published",
+            schemaVersion: 1,
+            publishedAt: new Date(),
+            scheme: "teal",
+            modeDefault: "system",
+          });
+          await upsertTenantSetting(tx, tenantId, "studio.activeTheme", "acme");
+          return row;
+        }),
+      );
+      const first = await run(tenantId, () =>
+        engine.resolveTheme(adminCaller(tenantId)),
+      );
+      expect(first.source).toBe("definition");
+      expect(first.tokens).toEqual({});
+      await run(tenantId, () =>
+        studioRepo.withTx((tx) =>
+          studioRepo.insertThemeToken(tx, {
+            themeDefinitionId: theme.id,
+            token: "accent",
+            value: "#123456",
+            schemaVersion: 1,
+          }),
+        ),
+      );
+      // The descriptor caches under `active` — key-scoped eviction naming
+      // the def ('acme') would miss it; the kind family must evict whole.
+      engine.invalidateDefinition(tenantId, "theme", "acme");
+      const second = await run(tenantId, () =>
+        engine.resolveTheme(adminCaller(tenantId)),
+      );
+      expect(second.tokens["accent"]).toBe("#123456");
+    },
+  );
+
+  envIt(
+    "a resolve inside a rolled-back tx never pollutes the cache",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await seedPublishedForm(tenantId, [{ key: "nickname", type: "text" }]);
+      const caller = adminCaller(tenantId);
+      const atom = await run(tenantId, () =>
+        studioRepo.withTx((tx) =>
+          studioRepo.findCustomFieldDefinitionByKey(tx, "employee", "nickname"),
+        ),
+      );
+      // The tx rewrites the label, resolves its own uncommitted write,
+      // then rolls back — the phantom descriptor must never be cached.
+      await run(tenantId, async () => {
+        await expect(
+          engine.withTx(async (tx) => {
+            await studioRepo.updateCustomFieldDefinition(tx, atom!.id, {
+              label: "Phantom",
+            });
+            await engine.resolveForm("employee", "admin", caller, tx);
+            throw new Error("spec-rollback");
+          }),
+        ).rejects.toThrow("spec-rollback");
+      });
+      const after = await run(tenantId, () =>
+        engine.resolveForm("employee", "admin", caller),
+      );
+      const label = after.sections
+        .flatMap((s) => s.fields)
+        .find((f) => f.bindingRef === "nickname")?.label;
+      expect(label).toBe("Label nickname");
+    },
+  );
+
+  envIt(
+    "a resolve riding a caller's tx reads the cache but never writes it",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await seedPublishedForm(tenantId, [{ key: "nickname", type: "text" }]);
+      const caller = adminCaller(tenantId);
+      const spy = vi.spyOn(studioRepo, "findPublishedFormDefinition");
+      try {
+        // Composition mode: the resolve rides the caller's tx — it must
+        // compute fresh but leave the cache cold (commit unknown).
+        await run(tenantId, () =>
+          engine.withTx((tx) =>
+            engine.resolveForm("employee", "admin", caller, tx),
+          ),
+        );
+        expect(spy.mock.calls.length).toBe(1);
+        // The next engine-owned resolve re-loads (no write-through
+        // happened)…
+        await run(tenantId, () =>
+          engine.resolveForm("employee", "admin", caller),
+        );
+        expect(spy.mock.calls.length).toBe(2);
+        // …and only THAT committed resolution warms the cache.
+        await run(tenantId, () =>
+          engine.resolveForm("employee", "admin", caller),
+        );
+        expect(spy.mock.calls.length).toBe(2);
+      } finally {
+        spy.mockRestore();
+      }
     },
   );
 });
