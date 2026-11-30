@@ -14,7 +14,10 @@ import { permissionDenied, validationFailed } from "../shared/auth/errors.js";
 import type { AuthPrincipal } from "../shared/auth/principal.js";
 import type { BusinessTx } from "../shared/db/tenant-executor.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
-import { SEED_SYSADMIN_ROLE_KEY } from "../shared/org/org.repository.js";
+import {
+  isUniqueViolation,
+  SEED_SYSADMIN_ROLE_KEY,
+} from "../shared/org/org.repository.js";
 import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
 import { studioValidationFailed } from "../shared/studio/studio.errors.js";
 import { StudioRepository } from "../shared/studio/studio.repository.js";
@@ -144,14 +147,6 @@ function rowFingerprint(row: Row): string {
   });
 }
 
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    (error as { code?: unknown }).code === "23505"
-  );
-}
-
 function auditEntry(
   action: string,
   row: Row,
@@ -230,8 +225,19 @@ export class StudioFieldsService {
       if (view === "purged" && !actor.roles.has(SEED_SYSADMIN_ROLE_KEY)) {
         throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
       }
-      let rows = (await this.repo.listCustomFieldDefinitions(tx)).filter(
-        (row) => {
+      let rows = (await this.repo.listCustomFieldDefinitions(tx))
+        .sort((a, b) =>
+          a.target === b.target
+            ? a.key < b.key
+              ? -1
+              : a.key > b.key
+                ? 1
+                : 0
+            : a.target < b.target
+              ? -1
+              : 1,
+        )
+        .filter((row) => {
           if (query.target !== undefined && row.target !== query.target)
             return false;
           if (view === "archived")
@@ -239,8 +245,7 @@ export class StudioFieldsService {
           if (view === "purged")
             return row.deletedAt !== null && row.purgedAt !== null;
           return row.deletedAt === null;
-        },
-      );
+        });
       if (query.cursor !== undefined) {
         const [target = "", key = ""] = query.cursor.split(":", 2);
         rows = rows.filter(
@@ -278,6 +283,12 @@ export class StudioFieldsService {
     this.validateConfig(input.type, input.config ?? {});
     const fp = inputFingerprint(input);
     const result = await this.repo.withTx(async (tx) => {
+      await this.repo.lockCustomFieldCreate(
+        tx,
+        input.target,
+        input.key,
+        idempotencyKey,
+      );
       if (idempotencyKey !== undefined) {
         const replay =
           await this.repo.findCustomFieldDefinitionByIdempotencyKey(
@@ -285,7 +296,8 @@ export class StudioFieldsService {
             idempotencyKey,
           );
         if (replay !== undefined) {
-          if (rowFingerprint(replay) !== fp) throw studioIdempotencyConflict();
+          if ((replay.idempotencyFingerprint ?? rowFingerprint(replay)) !== fp)
+            throw studioIdempotencyConflict();
           return { row: replay, replayed: true };
         }
       }
@@ -313,7 +325,9 @@ export class StudioFieldsService {
           active: true,
           schemaVersion: 1,
           createdBy: actor.userId,
-          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+          ...(idempotencyKey === undefined
+            ? {}
+            : { idempotencyKey, idempotencyFingerprint: fp }),
         });
       } catch (error) {
         if (!isUniqueViolation(error)) throw error;
@@ -333,7 +347,9 @@ export class StudioFieldsService {
               idempotencyKey,
             );
           if (holder !== undefined) {
-            if (rowFingerprint(holder) !== fp)
+            if (
+              (holder.idempotencyFingerprint ?? rowFingerprint(holder)) !== fp
+            )
               throw studioIdempotencyConflict();
             return { row: holder, replayed: true };
           }
@@ -560,6 +576,11 @@ export class StudioFieldsService {
     return this.transition(id, "purged", actor, meta, reason.trim());
   }
   unpurge(id: string, actor: AuthPrincipal, meta: StudioRequestMeta) {
+    // 03 §10 — purged-state reversion is system-administrator-only even
+    // though §9.1 mints no separate unpurge permission key.
+    if (!actor.roles.has(SEED_SYSADMIN_ROLE_KEY)) {
+      throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
+    }
     return this.transition(id, "unpurged", actor, meta);
   }
 

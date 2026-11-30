@@ -115,14 +115,14 @@ export class StudioFieldsController {
 
   @RequiresPermissions("studio:write")
   @Post(":id/deactivate")
-  deactivate(
+  async deactivate(
     @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Req() request: Request & RequestWithId,
   ) {
     return envelope(
       request,
-      this.fields.deactivate(
+      await this.fields.deactivate(
         parseBody(uuidParam, id),
         principal,
         meta(request),
@@ -132,46 +132,58 @@ export class StudioFieldsController {
 
   @RequiresPermissions("studio:write")
   @Post(":id/activate")
-  activate(
+  async activate(
     @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Req() request: Request & RequestWithId,
   ) {
     return envelope(
       request,
-      this.fields.activate(parseBody(uuidParam, id), principal, meta(request)),
+      await this.fields.activate(
+        parseBody(uuidParam, id),
+        principal,
+        meta(request),
+      ),
     );
   }
 
   @RequiresPermissions("studio:archive")
   @Post(":id/archive")
-  archive(
+  async archive(
     @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Req() request: Request & RequestWithId,
   ) {
     return envelope(
       request,
-      this.fields.archive(parseBody(uuidParam, id), principal, meta(request)),
+      await this.fields.archive(
+        parseBody(uuidParam, id),
+        principal,
+        meta(request),
+      ),
     );
   }
 
   @RequiresPermissions("studio:restore")
   @Post(":id/restore")
-  restore(
+  async restore(
     @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Req() request: Request & RequestWithId,
   ) {
     return envelope(
       request,
-      this.fields.restore(parseBody(uuidParam, id), principal, meta(request)),
+      await this.fields.restore(
+        parseBody(uuidParam, id),
+        principal,
+        meta(request),
+      ),
     );
   }
 
   @RequiresPermissions("studio:purge")
   @Post(":id/purge")
-  purge(
+  async purge(
     @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Body() body: unknown,
@@ -179,7 +191,7 @@ export class StudioFieldsController {
   ) {
     return envelope(
       request,
-      this.fields.purge(
+      await this.fields.purge(
         parseBody(uuidParam, id),
         parseBody(purgeFieldBody, body).reason,
         principal,
@@ -192,27 +204,31 @@ export class StudioFieldsController {
    *  authority governs the purged-state pair. */
   @RequiresPermissions("studio:purge")
   @Post(":id/unpurge")
-  unpurge(
+  async unpurge(
     @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Req() request: Request & RequestWithId,
   ) {
     return envelope(
       request,
-      this.fields.unpurge(parseBody(uuidParam, id), principal, meta(request)),
+      await this.fields.unpurge(
+        parseBody(uuidParam, id),
+        principal,
+        meta(request),
+      ),
     );
   }
 
   @RequiresPermissions("studio:hard-delete")
   @Delete(":id")
-  hardDelete(
+  async hardDelete(
     @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Req() request: Request & RequestWithId,
   ) {
     return envelope(
       request,
-      this.fields.hardDelete(
+      await this.fields.hardDelete(
         parseBody(uuidParam, id),
         principal,
         meta(request),

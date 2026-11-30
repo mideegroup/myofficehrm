@@ -673,10 +673,20 @@ export async function eraseSubjectRows(
                     SELECT 1 FROM business.leave_requests r
                      WHERE r.tenant_id = $1
                        AND r.attachment_file_object_id = f.id)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM business.employees e
+                      JOIN business.custom_field_definitions cd
+                        ON cd.tenant_id = e.tenant_id
+                       AND cd.target = 'employee'
+                       AND cd.type IN ('file', 'image')
+                     WHERE e.tenant_id = $1
+                       AND e.id <> $3
+                       AND e.custom_fields ? cd.key
+                       AND (e.custom_fields ->> cd.key) = f.id::text)
                 RETURNING f.id, f.bucket,
                           f.storage_key AS "storageKey",
                           f.original_name AS "originalName"`,
-              [tenantId, fileRefs.map((r) => r.id)],
+              [tenantId, fileRefs.map((r) => r.id), subject.employeeId],
             );
             deleted[key] = (deleted[key] ?? 0) + (res.rowCount ?? 0);
             deletedFileRefs = res.rows;

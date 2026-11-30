@@ -47,6 +47,7 @@ export interface InsertCustomFieldDefinitionInput {
   schemaVersion: number;
   createdBy?: string | null | undefined;
   idempotencyKey?: string | null | undefined;
+  idempotencyFingerprint?: string | null | undefined;
 }
 
 export interface UpdateCustomFieldDefinitionPatch {
@@ -102,6 +103,29 @@ export async function findCustomFieldDefinitionById(
     .$dynamic();
   const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
+}
+
+/** Serialize creates competing for a field key or idempotency key. A
+ * unique violation aborts the PostgreSQL transaction, so catch-and-retry
+ * inside the same transaction cannot recover; transaction-scoped advisory
+ * locks make the preflight checks authoritative. Sorted lock names avoid
+ * cross-competing deadlocks. */
+export async function lockCustomFieldCreate(
+  tx: BusinessTx,
+  tenantId: string,
+  target: string,
+  key: string,
+  idempotencyKey: string | undefined,
+): Promise<void> {
+  const names = [
+    "field:" + target + ":" + key,
+    ...(idempotencyKey === undefined ? [] : ["idem:" + idempotencyKey]),
+  ].sort();
+  for (const name of names) {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId + "|" + name}, 0))`,
+    );
+  }
 }
 
 /** Idempotency replay lookup — the key-bearing mint's first winner. */

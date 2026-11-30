@@ -1260,6 +1260,7 @@ export const employeeDocuments = business.table(
     // NULL = the request carried no key; the partial unique below
     // makes only key-bearing rows compete.
     idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2668,6 +2669,7 @@ export const customFieldDefinitions = business.table(
     fieldGroup: text("field_group"),
     config: jsonb("config").notNull().default({}),
     idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
     active: boolean("active").notNull().default(true),
     schemaVersion: integer("schema_version").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })

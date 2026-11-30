@@ -560,6 +560,15 @@ export class EmployeeService {
     actor: AuthPrincipal,
     surfaceAxis: "admin" | "self" = "admin",
   ): Promise<{ values: Record<string, unknown>; groupedKeys: string[] }> {
+    const stored =
+      typeof row.customFields === "object" &&
+      row.customFields !== null &&
+      !Array.isArray(row.customFields)
+        ? (row.customFields as Record<string, unknown>)
+        : {};
+    if (Object.keys(stored).length === 0) {
+      return { values: {}, groupedKeys: [] };
+    }
     const descriptor = await this.studio.resolveForm(
       "employee",
       surfaceAxis,
@@ -569,17 +578,15 @@ export class EmployeeService {
     const custom = new Map<string, string | undefined>();
     for (const section of descriptor.sections) {
       for (const field of section.fields) {
-        if (field.bindingKind === "custom" && !custom.has(field.bindingRef)) {
+        if (
+          field.bindingKind === "custom" &&
+          field.unresolved !== true &&
+          !custom.has(field.bindingRef)
+        ) {
           custom.set(field.bindingRef, field.group);
         }
       }
     }
-    const stored =
-      typeof row.customFields === "object" &&
-      row.customFields !== null &&
-      !Array.isArray(row.customFields)
-        ? (row.customFields as Record<string, unknown>)
-        : {};
     const values: Record<string, unknown> = {};
     const groupedKeys: string[] = [];
     for (const [key, value] of Object.entries(stored)) {
@@ -1624,6 +1631,9 @@ export class EmployeeService {
         employeeId: id,
         caller: { principal: actor, subjectEmployeeId: id },
         values,
+        hostPatch: Object.fromEntries(
+          Object.entries(patch).filter(([key]) => key !== "customFields"),
+        ),
       });
       const before =
         typeof existing.customFields === "object" &&
@@ -1663,6 +1673,20 @@ export class EmployeeService {
         actor,
         customSurfaceAxis,
       );
+      if (id !== scope.ownEmployeeId && custom.groupedKeys.length > 0) {
+        await this.audit.append(
+          tx,
+          tenantId,
+          this.auditEntry(
+            "employee.customfield.read",
+            "employee",
+            id,
+            actor,
+            meta,
+            { newValues: { fields: custom.groupedKeys.sort() } },
+          ),
+        );
+      }
       return { item: this.employeeDto(existing, scope, custom.values) };
     }
     let row;
@@ -1704,6 +1728,20 @@ export class EmployeeService {
       actor,
       customSurfaceAxis,
     );
+    if (id !== scope.ownEmployeeId && custom.groupedKeys.length > 0) {
+      await this.audit.append(
+        tx,
+        tenantId,
+        this.auditEntry(
+          "employee.customfield.read",
+          "employee",
+          id,
+          actor,
+          meta,
+          { newValues: { fields: custom.groupedKeys.sort() } },
+        ),
+      );
+    }
     return { item: this.employeeDto(row, scope, custom.values) };
   }
 

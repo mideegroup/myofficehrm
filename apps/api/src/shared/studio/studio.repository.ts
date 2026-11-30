@@ -19,6 +19,7 @@ import {
   findPublishedThemeDefinitionByKey,
   getTenantSetting,
   insertCustomFieldDefinition,
+  lockCustomFieldCreate,
   insertDashboardDefinition,
   insertDashboardWidget,
   insertFormDefinition,
@@ -94,6 +95,21 @@ export class StudioRepository {
   findCustomFieldDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
     return findCustomFieldDefinitionById(tx, id, forUpdate);
   }
+  lockCustomFieldCreate(
+    tx: BusinessTx,
+    target: string,
+    key: string,
+    idempotencyKey: string | undefined,
+  ) {
+    return lockCustomFieldCreate(
+      tx,
+      this.tenantId(),
+      target,
+      key,
+      idempotencyKey,
+    );
+  }
+
   findCustomFieldDefinitionByIdempotencyKey(tx: BusinessTx, key: string) {
     return findCustomFieldDefinitionByIdempotencyKey(tx, key);
   }
