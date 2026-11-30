@@ -1,7 +1,12 @@
 import { z } from "zod";
 
-import { currencyValueSchema, type CurrencyValue } from "./field-types.js";
-import { conditionFieldKeySchema } from "./primitives.js";
+import {
+  currencyValueSchema,
+  fieldValueSchemas,
+  type CurrencyValue,
+  type FieldType,
+} from "./field-types.js";
+import { conditionFieldKeySchema, optionKeySchema } from "./primitives.js";
 
 export const CONDITION_OPS = [
   "eq",
@@ -166,6 +171,39 @@ export function analyzeCondition(condition: Condition): {
     };
   }
   return walk(condition, 1);
+}
+
+export function validateConditionLiteral(
+  type: FieldType,
+  leaf: ConditionLeaf,
+): string | undefined {
+  if (leaf.op === "empty" || leaf.op === "notEmpty") return undefined;
+  const value = leaf.value;
+  if (value === undefined) return undefined;
+  if (
+    leaf.op === "lt" ||
+    leaf.op === "lte" ||
+    leaf.op === "gt" ||
+    leaf.op === "gte"
+  ) {
+    return fieldValueSchemas[type].safeParse(value).success
+      ? undefined
+      : `${leaf.op} literal does not conform to ${type}`;
+  }
+  if (leaf.op === "in" || leaf.op === "notIn") {
+    if (!Array.isArray(value)) return undefined;
+    const elementSchema =
+      type === "multi-select" ? optionKeySchema : fieldValueSchemas[type];
+    return value.some(
+      (entry) => entry !== null && !elementSchema.safeParse(entry).success,
+    )
+      ? `${leaf.op} elements do not conform to ${type}`
+      : undefined;
+  }
+  if (value === null) return undefined;
+  return fieldValueSchemas[type].safeParse(value).success
+    ? undefined
+    : `${leaf.op} literal does not conform to ${type}`;
 }
 
 export function collectConditionLeaves(condition: Condition): ConditionLeaf[] {

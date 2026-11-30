@@ -98,7 +98,9 @@ function assertLeafType(
   leaf: ConditionLeaf,
   context: ConditionEvaluationContext,
 ): FieldType {
-  const type = context.fieldTypes[leaf.field];
+  const type = Object.hasOwn(context.fieldTypes, leaf.field)
+    ? context.fieldTypes[leaf.field]
+    : undefined;
   if (type === undefined) {
     throw new StudioEvaluationError(
       "unknown-field",
@@ -164,7 +166,9 @@ export function evaluateCondition(
 ): boolean {
   if ("field" in condition) {
     const type = assertLeafType(condition, context);
-    const actual = values[condition.field];
+    const actual = Object.hasOwn(values, condition.field)
+      ? values[condition.field]
+      : undefined;
     const expected = condition.value;
     switch (condition.op) {
       case "empty":
@@ -192,13 +196,19 @@ export function evaluateCondition(
         return condition.op === "in" ? hit : !hit;
       }
       case "lt":
-        return compareOrdered(type, actual, expected) < 0;
       case "lte":
-        return compareOrdered(type, actual, expected) <= 0;
       case "gt":
-        return compareOrdered(type, actual, expected) > 0;
-      case "gte":
-        return compareOrdered(type, actual, expected) >= 0;
+      case "gte": {
+        if (isEmptyValue(actual)) return false;
+        const order = compareOrdered(type, actual, expected);
+        return condition.op === "lt"
+          ? order < 0
+          : condition.op === "lte"
+            ? order <= 0
+            : condition.op === "gt"
+              ? order > 0
+              : order >= 0;
+      }
     }
   }
   if ("not" in condition)
@@ -267,6 +277,71 @@ function appendFileCheck(
   }
 }
 
+function configuredValueRuleViolations(
+  type: FieldType,
+  value: unknown,
+  config: Record<string, unknown>,
+): ConstraintViolation[] {
+  const violations: ConstraintViolation[] = [];
+  if (
+    type === "number" &&
+    config["integer"] === true &&
+    typeof value === "number" &&
+    !Number.isInteger(value)
+  ) {
+    violations.push(violation("bad-value-type", "value must be an integer"));
+  }
+  if (
+    type === "currency" &&
+    typeof config["currencyCode"] === "string" &&
+    typeof value === "object" &&
+    value !== null &&
+    (value as { currencyCode?: unknown }).currencyCode !==
+      config["currencyCode"]
+  ) {
+    violations.push(
+      violation("currency-code", "currency is pinned by the field config"),
+    );
+  }
+  if (type === "select" || type === "radio" || type === "multi-select") {
+    if (!Array.isArray(config["options"])) return violations;
+    const keys = new Set(
+      (config["options"] as unknown[]).map((option) =>
+        typeof option === "object" && option !== null
+          ? (option as { key?: unknown }).key
+          : undefined,
+      ),
+    );
+    const selected =
+      type === "multi-select" && Array.isArray(value) ? value : [value];
+    if (selected.some((entry) => !keys.has(entry))) {
+      violations.push(
+        violation(
+          "option-unknown",
+          "value names an option outside the field config",
+        ),
+      );
+    }
+  }
+  return violations;
+}
+
+export function validateConfiguredValueRules(
+  type: FieldType,
+  value: unknown,
+  configInput: unknown,
+): ConstraintViolation[] {
+  const parsedConfig = fieldConfigSchemas[type].safeParse(configInput);
+  if (!parsedConfig.success) {
+    return [violation("bad-value-type", `config is invalid for ${type}`)];
+  }
+  return configuredValueRuleViolations(
+    type,
+    value,
+    parsedConfig.data as Record<string, unknown>,
+  );
+}
+
 export function evaluateConstraints(
   type: FieldType,
   value: unknown,
@@ -329,48 +404,7 @@ export function evaluateConstraints(
     }
     return violations;
   }
-  if (
-    type === "number" &&
-    config["integer"] === true &&
-    !Number.isInteger(value)
-  ) {
-    violations.push(violation("bad-value-type", "value must be an integer"));
-  }
-  if (
-    type === "currency" &&
-    typeof config["currencyCode"] === "string" &&
-    typeof value === "object" &&
-    value !== null &&
-    (value as { currencyCode?: unknown }).currencyCode !==
-      config["currencyCode"]
-  ) {
-    violations.push(
-      violation("currency-code", "currency is pinned by the field config"),
-    );
-  }
-  if (
-    (type === "select" || type === "radio" || type === "multi-select") &&
-    parsedConfig !== undefined
-  ) {
-    const options = Array.isArray(config["options"]) ? config["options"] : [];
-    const keys = new Set(
-      options.map((option) =>
-        typeof option === "object" && option !== null
-          ? (option as { key?: unknown }).key
-          : undefined,
-      ),
-    );
-    const selected =
-      type === "multi-select" && Array.isArray(value) ? value : [value];
-    if (selected.some((entry) => !keys.has(entry))) {
-      violations.push(
-        violation(
-          "option-unknown",
-          "value names an option outside the field config",
-        ),
-      );
-    }
-  }
+  violations.push(...configuredValueRuleViolations(type, value, config));
   const stringValue = typeof value === "string" ? value : undefined;
   if (stringValue !== undefined) {
     if (
@@ -384,12 +418,22 @@ export function evaluateConstraints(
         ),
       );
     }
+    const constraintMaxLength =
+      typeof constraints["maxLength"] === "number"
+        ? constraints["maxLength"]
+        : undefined;
+    const configMaxLength =
+      typeof config["maxLength"] === "number" ? config["maxLength"] : undefined;
+    const effectiveMaxLength =
+      constraintMaxLength !== undefined && configMaxLength !== undefined
+        ? Math.min(constraintMaxLength, configMaxLength)
+        : (constraintMaxLength ?? configMaxLength);
     if (
-      typeof constraints["maxLength"] === "number" &&
-      stringValue.length > constraints["maxLength"]
+      effectiveMaxLength !== undefined &&
+      stringValue.length > effectiveMaxLength
     ) {
       violations.push(
-        violation("maxLength", `value exceeds ${constraints["maxLength"]}`),
+        violation("maxLength", `value exceeds ${effectiveMaxLength}`),
       );
     }
     if (
@@ -511,6 +555,18 @@ export function validateConstraintsForType(
     : {};
   const constraints = parsed.data as Record<string, unknown>;
   const issues: ConstraintValidationIssue[] = [];
+  if (
+    (type === "text" || type === "textarea") &&
+    typeof config["maxLength"] === "number" &&
+    typeof constraints["maxLength"] === "number" &&
+    constraints["maxLength"] > config["maxLength"]
+  ) {
+    issues.push({
+      path: ["maxLength"],
+      code: "bad-operator",
+      message: "maxLength widens the field config",
+    });
+  }
   if (type === "file") {
     const configMax =
       typeof config["maxBytes"] === "number"

@@ -238,7 +238,7 @@ export const dashboardWidgetSchema = z
     id: uuidSchema,
     dashboardDefinitionId: uuidSchema,
     key: definitionKeySchema,
-    componentId: z.string().refine((id) => id in WIDGET_REGISTRY, {
+    componentId: z.string().refine((id) => Object.hasOwn(WIDGET_REGISTRY, id), {
       message: "componentId must be a WIDGET_REGISTRY member",
       params: { code: "unknown-registry-member" },
     }),
@@ -253,7 +253,7 @@ export const dashboardWidgetSchema = z
   .superRefine((widget, ctx) => {
     if (widget.dataConfig == null) return;
     const component = widget.componentId as keyof typeof WIDGET_REGISTRY;
-    if (!(component in WIDGET_REGISTRY)) return;
+    if (!Object.hasOwn(WIDGET_REGISTRY, component)) return;
     const result = WIDGET_REGISTRY[component].propSchema.safeParse(
       widget.dataConfig,
     );

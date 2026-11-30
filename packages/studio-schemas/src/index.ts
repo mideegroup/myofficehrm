@@ -8,4 +8,5 @@ export * from "./registries.js";
 export * from "./definitions.js";
 export * from "./form-validator.js";
 export * from "./menu-validator.js";
+export * from "./dashboard-validator.js";
 export * from "./versions.js";

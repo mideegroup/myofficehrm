@@ -290,7 +290,7 @@ uncommitted pending owner review; the landed SHA fills at merge):**
 - **Public surface** — `packages/studio-schemas/src/index.ts` exports
   the pure modules `primitives`, `field-types`, `conditions`,
   `evaluator`, `registries`, `definitions`, `form-validator`,
-  `menu-validator`, and `versions`. The package build/typecheck/lint
+  `menu-validator`, `dashboard-validator`, and `versions`. The package build/typecheck/lint
   wiring matches its peer packages; its test script is a real
   `vitest run` runner. Runtime dependencies are only `zod` and
   `@myofficehrm/theme` — no DB/drizzle/React import exists.
@@ -309,7 +309,9 @@ uncommitted pending owner review; the landed SHA fills at merge):**
   packages the publish-gate context checks: sibling-only condition
   references, registry binding resolution, per-type constraint checks,
   and dependency-cycle rejection. `validateMenuDefinition` checks
-  same-version parents, cycles, and depth ≤2.
+  same-version parents, cycles, and depth ≤2; both menu and dashboard
+  validators accept an injected permission catalog and reject unknown
+  `requiredPermission` keys (`permission-unknown`).
 - **Rule algebra** — conditions close over `all`/`any`/`not` and
   the ten recorded operators with depth ≤3/leaves ≤16 enforced in
   schema. The pure evaluator implements typed operator semantics,
@@ -332,7 +334,7 @@ uncommitted pending owner review; the landed SHA fills at merge):**
   fixture whose output decodes as v1; newer-than-current rejects through
   exported `SCHEMA_VERSION_UNSUPPORTED`, and below-floor stored rows
   reject through `SCHEMA_VERSION_BELOW_FLOOR`.
-- **Tests** — 117/117 passing in five colocated vitest files:
+- **Tests** — 126/126 passing in five colocated vitest files:
   §3.1 round-trips and wrong-operator negatives, unsafe-regex rejection,
   depth/leaf caps, every typed operator semantic, deterministic
   `today`, cycle rejection, §5.4 exclusion negatives including

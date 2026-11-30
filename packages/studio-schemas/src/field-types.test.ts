@@ -233,6 +233,22 @@ describe("§3.1 field type vocabulary", () => {
     ).toBe(false);
   });
 
+  it("reports malformed currency bounds as validation issues without throwing", () => {
+    expect(() =>
+      constraintSchemas.currency.safeParse({ min: "10.50", max: "2000" }),
+    ).not.toThrow();
+    expect(
+      constraintSchemas.currency.safeParse({ min: "10.50", max: "2000" })
+        .success,
+    ).toBe(false);
+    expect(
+      constraintSchemas.currency.safeParse({ min: "2000", max: "abc" }).success,
+    ).toBe(false);
+    expect(
+      constraintSchemas.currency.safeParse({ min: "100", max: "2000" }).success,
+    ).toBe(true);
+  });
+
   it("has no type:custom or later-vocabulary escape hatch", () => {
     for (const type of [
       "custom",

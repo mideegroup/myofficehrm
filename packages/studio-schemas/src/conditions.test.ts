@@ -258,6 +258,47 @@ describe("evaluateCondition", () => {
     ).toThrow(/not valid/);
   });
 
+  it("returns false for ordered comparisons on missing or null values", () => {
+    expect(
+      evaluateCondition({ field: "age", op: "gt", value: 100 }, {}, context),
+    ).toBe(false);
+    expect(
+      evaluateCondition(
+        { field: "age", op: "gt", value: 100 },
+        { age: null },
+        context,
+      ),
+    ).toBe(false);
+    expect(
+      evaluateCondition(
+        { field: "age", op: "lte", value: 100 },
+        { age: "" },
+        context,
+      ),
+    ).toBe(false);
+    expect(
+      evaluateCondition(
+        { field: "startDate", op: "lt", value: "2026-01-01" },
+        { startDate: null },
+        context,
+      ),
+    ).toBe(false);
+    expect(
+      evaluateCondition(
+        { field: "startDate", op: "gte", value: "2026-01-01" },
+        {},
+        context,
+      ),
+    ).toBe(false);
+    expect(() =>
+      evaluateCondition(
+        { field: "age", op: "gt", value: 100 },
+        { age: "abc" },
+        context,
+      ),
+    ).toThrow(/number comparison requires numbers/);
+  });
+
   it("makes eq the only legal boolean comparison", () => {
     expect(
       evaluateCondition(
@@ -406,6 +447,63 @@ describe("evaluateConstraints", () => {
         { options: [{ key: "present", label: "Present" }] },
       )[0]?.code,
     ).toBe("option-unknown");
+  });
+
+  it("enforces config-level maxLength as the strictest length bound", () => {
+    expect(
+      evaluateConstraints("text", "abcdef", {}, {}, { maxLength: 5 }).map(
+        (entry) => entry.code,
+      ),
+    ).toEqual(["maxLength"]);
+    expect(
+      evaluateConstraints("text", "abcde", {}, {}, { maxLength: 5 }),
+    ).toEqual([]);
+    expect(
+      evaluateConstraints(
+        "text",
+        "abcdef",
+        { maxLength: 10 },
+        {},
+        {
+          maxLength: 5,
+        },
+      )[0]?.code,
+    ).toBe("maxLength");
+    expect(
+      evaluateConstraints(
+        "text",
+        "abcdef",
+        { maxLength: 4 },
+        {},
+        {
+          maxLength: 5,
+        },
+      )[0]?.code,
+    ).toBe("maxLength");
+    expect(
+      evaluateConstraints("textarea", "abcdef", {}, {}, { maxLength: 5 })[0]
+        ?.code,
+    ).toBe("maxLength");
+  });
+
+  it("rejects length overrides that widen the field config", () => {
+    expect(
+      validateConstraintsForType("text", { maxLength: 10 }, { maxLength: 5 })[0]
+        ?.code,
+    ).toBe("bad-operator");
+    expect(
+      validateConstraintsForType("text", { maxLength: 3 }, { maxLength: 5 }),
+    ).toEqual([]);
+    expect(
+      validateConstraintsForType(
+        "textarea",
+        { maxLength: 10 },
+        { maxLength: 5 },
+      )[0]?.code,
+    ).toBe("bad-operator");
+    expect(validateConstraintsForType("text", { maxLength: 10 }, {})).toEqual(
+      [],
+    );
   });
 
   it("evaluates file size and MIME facts without widening image MIME", () => {

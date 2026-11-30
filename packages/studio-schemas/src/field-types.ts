@@ -276,6 +276,8 @@ function checkMinorRange(
   if (
     value.min !== undefined &&
     value.max !== undefined &&
+    moneyAmountMinorSchema.safeParse(value.min).success &&
+    moneyAmountMinorSchema.safeParse(value.max).success &&
     compareIntegerStrings(value.min, value.max) > 0
   ) {
     ctx.addIssue({

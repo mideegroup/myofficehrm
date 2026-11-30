@@ -16,7 +16,9 @@ import {
   menuItemSchema,
   themeDefinitionSchema,
   themeTokenSchema,
+  type CustomFieldDefinition,
 } from "./definitions.js";
+import { validateDashboardDefinition } from "./dashboard-validator.js";
 import { validateFormDefinition } from "./form-validator.js";
 import { validateMenuDefinition } from "./menu-validator.js";
 import {
@@ -306,6 +308,178 @@ describe("definition grammars", () => {
     ).toContain("override-loosens");
   });
 
+  it("rejects archived custom fields and mismatched binding ids", () => {
+    const customBoundField = {
+      ...builtinField,
+      bindingKind: "custom",
+      bindingRef: "allergies",
+      customFieldDefinitionId: customId,
+      overrides: {},
+    };
+    const validate = (
+      definitions: readonly CustomFieldDefinition[],
+      field: unknown = customBoundField,
+    ) =>
+      validateFormDefinition({
+        definition: formDefinitionSchema.parse(formDefinition),
+        sections: [formSectionSchema.parse(formSection)],
+        fields: [formFieldSchema.parse(field)],
+        customFieldDefinitions: definitions,
+      }).map((entry) => entry.code);
+
+    expect(validate([customFieldDefinitionSchema.parse(customField)])).toEqual(
+      [],
+    );
+    expect(
+      validate([
+        customFieldDefinitionSchema.parse({
+          ...customField,
+          deletedAt: now,
+        }),
+      ]),
+    ).toContain("binding-unavailable");
+    expect(
+      validate([
+        customFieldDefinitionSchema.parse({
+          ...customField,
+          purgedAt: now,
+        }),
+      ]),
+    ).toContain("binding-unavailable");
+    expect(
+      validate([customFieldDefinitionSchema.parse(customField)], {
+        ...customBoundField,
+        customFieldDefinitionId: "123e4567-e89b-42d3-a456-426614174020",
+      }),
+    ).toContain("binding-mismatch");
+  });
+
+  it("rejects inherited object member names as registry bindings", () => {
+    expect(
+      validateFormDefinition({
+        definition: formDefinitionSchema.parse(formDefinition),
+        sections: [formSectionSchema.parse(formSection)],
+        fields: [
+          {
+            ...formFieldSchema.parse(builtinField),
+            bindingRef: "constructor",
+          },
+        ],
+      }).map((entry) => entry.code),
+    ).toContain("unknown-registry-member");
+  });
+
+  it("validates condition literal types against the referenced field", () => {
+    const numberCustom = customFieldDefinitionSchema.parse({
+      ...customField,
+      key: "budget",
+      type: "number",
+      config: {},
+    });
+    const budgetField = {
+      ...builtinField,
+      key: "budget",
+      bindingKind: "custom",
+      bindingRef: "budget",
+      customFieldDefinitionId: customId,
+      overrides: {},
+    };
+    const dependent = {
+      ...builtinField,
+      id: "123e4567-e89b-42d3-a456-426614174006",
+      key: "last-name",
+      position: 2,
+    };
+    const validateWith = (visibility: unknown) =>
+      validateFormDefinition({
+        definition: formDefinitionSchema.parse(formDefinition),
+        sections: [formSectionSchema.parse(formSection)],
+        fields: [
+          formFieldSchema.parse(budgetField),
+          formFieldSchema.parse({ ...dependent, overrides: { visibility } }),
+        ],
+        customFieldDefinitions: [numberCustom],
+      }).map((entry) => entry.code);
+
+    expect(validateWith({ field: "budget", op: "gt", value: 100 })).toEqual([]);
+    expect(validateWith({ field: "budget", op: "gt", value: "100" })).toContain(
+      "bad-value-type",
+    );
+    expect(validateWith({ field: "budget", op: "eq", value: "100" })).toContain(
+      "bad-value-type",
+    );
+    expect(validateWith({ field: "budget", op: "eq", value: null })).toEqual(
+      [],
+    );
+    expect(
+      validateWith({ field: "budget", op: "in", value: [1, "two"] }),
+    ).toContain("bad-value-type");
+    expect(validateWith({ field: "budget", op: "in", value: [1, 2] })).toEqual(
+      [],
+    );
+  });
+
+  it("validates form defaults against configured value rules", () => {
+    const selectCustom = customFieldDefinitionSchema.parse({
+      ...customField,
+      key: "employment_type",
+      type: "select",
+      config: {
+        options: [{ key: "permanent", label: "Permanent" }],
+      },
+    });
+    const selectField = {
+      ...builtinField,
+      bindingKind: "custom",
+      bindingRef: "employment_type",
+      customFieldDefinitionId: customId,
+    };
+    const validateDefault = (value: unknown, configType = selectCustom) =>
+      validateFormDefinition({
+        definition: formDefinitionSchema.parse(formDefinition),
+        sections: [formSectionSchema.parse(formSection)],
+        fields: [
+          formFieldSchema.parse({
+            ...selectField,
+            bindingRef: configType.key,
+            overrides: { default: value },
+          }),
+        ],
+        customFieldDefinitions: [configType],
+      }).map((entry) => entry.code);
+
+    expect(validateDefault("permanent")).toEqual([]);
+    expect(validateDefault("contract")).toContain("option-unknown");
+
+    const integerCustom = customFieldDefinitionSchema.parse({
+      ...customField,
+      key: "headcount",
+      type: "number",
+      config: { integer: true },
+    });
+    expect(validateDefault(1.5, integerCustom)).toContain("bad-value-type");
+    expect(validateDefault(2, integerCustom)).toEqual([]);
+
+    const currencyCustom = customFieldDefinitionSchema.parse({
+      ...customField,
+      key: "salary",
+      type: "currency",
+      config: { currencyCode: "LKR" },
+    });
+    expect(
+      validateDefault(
+        { amountMinor: "100", currencyCode: "USD" },
+        currencyCustom,
+      ),
+    ).toContain("currency-code");
+    expect(
+      validateDefault(
+        { amountMinor: "100", currencyCode: "LKR" },
+        currencyCustom,
+      ),
+    ).toEqual([]);
+  });
+
   it("round-trips menu rows and refuses free paths or external URLs", () => {
     const menuDefinition = {
       ...formDefinition,
@@ -383,6 +557,75 @@ describe("definition grammars", () => {
     ).toContain("menu-depth");
   });
 
+  it("validates requiredPermission against an injected permission catalog", () => {
+    const menuDefinition = menuDefinitionSchema.parse({
+      ...formDefinition,
+      key: "main-nav",
+    });
+    const item = menuItemSchema.parse({
+      tenantId,
+      id: "123e4567-e89b-42d3-a456-426614174010",
+      menuDefinitionId: id,
+      key: "leave",
+      label: "Leave",
+      position: 1,
+      routeId: "leave",
+      requiredPermission: "leave:write",
+      schemaVersion: 1,
+      ...audit,
+    });
+    expect(
+      validateMenuDefinition({
+        definition: menuDefinition,
+        items: [item],
+      }),
+    ).toEqual([]);
+    expect(
+      validateMenuDefinition({
+        definition: menuDefinition,
+        items: [item],
+        knownPermissions: ["leave:write"],
+      }),
+    ).toEqual([]);
+    expect(
+      validateMenuDefinition({
+        definition: menuDefinition,
+        items: [item],
+        knownPermissions: ["employee:read"],
+      }).map((entry) => entry.code),
+    ).toEqual(["permission-unknown"]);
+
+    const dashboardDefinition = dashboardDefinitionSchema.parse({
+      ...formDefinition,
+      key: "home",
+    });
+    const widget = dashboardWidgetSchema.parse({
+      tenantId,
+      id: fieldId,
+      dashboardDefinitionId: id,
+      key: "stats",
+      componentId: "employee-stats",
+      position: { x: 0, y: 0, w: 4, h: 2 },
+      requiredPermission: "invented:permission",
+      schemaVersion: 1,
+      ...audit,
+    });
+    expect(
+      validateDashboardDefinition({
+        definition: dashboardDefinition,
+        widgets: [widget],
+        knownPermissions: ["employee:read"],
+      }).map((entry) => entry.code),
+    ).toEqual(["permission-unknown"]);
+    expect(
+      validateDashboardDefinition({
+        definition: dashboardDefinition,
+        widgets: [widget],
+        knownPermissions: ["invented:permission"],
+      }),
+    ).toEqual([]);
+  });
+
   it("round-trips dashboard rows and validates component dataConfig closedly", () => {
     const dashboardDefinition = { ...formDefinition, key: "home" };
     const widget = {
@@ -425,6 +668,27 @@ describe("definition grammars", () => {
       dashboardWidgetSchema.safeParse({
         ...widget,
         componentId: "custom-react-component",
+      }).success,
+    ).toBe(false);
+    expect(
+      dashboardWidgetSchema.safeParse({
+        ...widget,
+        componentId: "constructor",
+        dataConfig: null,
+      }).success,
+    ).toBe(false);
+    expect(() =>
+      dashboardWidgetSchema.safeParse({
+        ...widget,
+        componentId: "constructor",
+        dataConfig: {},
+      }),
+    ).not.toThrow();
+    expect(
+      dashboardWidgetSchema.safeParse({
+        ...widget,
+        componentId: "constructor",
+        dataConfig: {},
       }).success,
     ).toBe(false);
   });

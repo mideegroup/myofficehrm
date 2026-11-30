@@ -4,6 +4,7 @@ import type { FormValidationIssue } from "./form-validator.js";
 export type MenuValidationInput = {
   definition: MenuDefinition;
   items: readonly MenuItem[];
+  knownPermissions?: readonly string[] | undefined;
 };
 
 function issue(
@@ -23,7 +24,24 @@ export function validateMenuDefinition(
   );
   const byId = new Map(items.map((item) => [item.id, item]));
   const byKey = new Set<string>();
+  const permissions =
+    input.knownPermissions === undefined
+      ? undefined
+      : new Set(input.knownPermissions);
   for (const item of items) {
+    if (
+      permissions !== undefined &&
+      item.requiredPermission != null &&
+      !permissions.has(item.requiredPermission)
+    ) {
+      issues.push(
+        issue(
+          "permission-unknown",
+          `unknown permission key ${item.requiredPermission}`,
+          ["items", item.key, "requiredPermission"],
+        ),
+      );
+    }
     if (byKey.has(item.key)) {
       issues.push(
         issue("duplicate-menu-key", `duplicate menu item key ${item.key}`, [

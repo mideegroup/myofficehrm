@@ -1,9 +1,11 @@
 import {
   collectConditionLeaves,
+  validateConditionLiteral,
   type ConditionOrLiteralBoolean,
 } from "./conditions.js";
 import {
   isConditionOpAllowedForType,
+  validateConfiguredValueRules,
   validateConstraintsForType,
   topologicalConditionOrder,
   ConditionCycleError,
@@ -54,7 +56,7 @@ export function validateFormDefinition(
     input.sections.map((section) => [section.id, section]),
   );
   const fieldsByKey = new Map<string, FormField>();
-  const fieldTypes: Record<string, FieldType> = {};
+  const fieldTypes = new Map<string, FieldType>();
   const customByKey = new Map(
     (input.customFieldDefinitions ?? []).map((definition) => [
       definition.key,
@@ -84,8 +86,9 @@ export function validateFormDefinition(
     }
     fieldsByKey.set(field.key, field);
     if (field.bindingKind === "builtin") {
-      const binding =
-        builtinBindings[field.bindingRef as keyof typeof builtinBindings];
+      const binding = Object.hasOwn(builtinBindings, field.bindingRef)
+        ? builtinBindings[field.bindingRef as keyof typeof builtinBindings]
+        : undefined;
       if (binding === undefined) {
         issues.push(
           issue(
@@ -95,7 +98,7 @@ export function validateFormDefinition(
           ),
         );
       } else {
-        fieldTypes[field.key] = binding.valueType;
+        fieldTypes.set(field.key, binding.valueType);
         if (binding.writable === false && field.overrides.required === true) {
           issues.push(
             issue(
@@ -127,7 +130,9 @@ export function validateFormDefinition(
         );
       } else if (
         custom.target !== input.definition.key ||
-        custom.active === false
+        custom.active === false ||
+        custom.deletedAt != null ||
+        custom.purgedAt != null
       ) {
         issues.push(
           issue(
@@ -137,7 +142,19 @@ export function validateFormDefinition(
           ),
         );
       } else {
-        fieldTypes[field.key] = custom.type;
+        if (
+          field.customFieldDefinitionId != null &&
+          custom.id !== field.customFieldDefinitionId
+        ) {
+          issues.push(
+            issue(
+              "binding-mismatch",
+              `customFieldDefinitionId does not match the ${field.bindingRef} definition row`,
+              ["fields", field.key, "customFieldDefinitionId"],
+            ),
+          );
+        }
+        fieldTypes.set(field.key, custom.type);
       }
     }
   }
@@ -159,17 +176,26 @@ export function validateFormDefinition(
         );
         continue;
       }
-      const dependencyType = fieldTypes[leaf.field];
-      if (
-        dependencyType !== undefined &&
-        !isConditionOpAllowedForType(dependencyType, leaf.op)
-      ) {
+      const dependencyType = fieldTypes.get(leaf.field);
+      if (dependencyType === undefined) continue;
+      if (!isConditionOpAllowedForType(dependencyType, leaf.op)) {
         issues.push(
           issue(
             "bad-operator",
             `operator ${leaf.op} is not valid for ${dependencyType}`,
             ["sections", section.key, "visibility"],
           ),
+        );
+        continue;
+      }
+      const literalIssue = validateConditionLiteral(dependencyType, leaf);
+      if (literalIssue !== undefined) {
+        issues.push(
+          issue("bad-value-type", literalIssue, [
+            "sections",
+            section.key,
+            "visibility",
+          ]),
         );
       }
     }
@@ -202,11 +228,9 @@ export function validateFormDefinition(
           );
           continue;
         }
-        const dependencyType = fieldTypes[leaf.field];
-        if (
-          dependencyType !== undefined &&
-          !isConditionOpAllowedForType(dependencyType, leaf.op)
-        ) {
+        const dependencyType = fieldTypes.get(leaf.field);
+        if (dependencyType === undefined) continue;
+        if (!isConditionOpAllowedForType(dependencyType, leaf.op)) {
           issues.push(
             issue(
               "bad-operator",
@@ -214,23 +238,54 @@ export function validateFormDefinition(
               ["fields", field.key, "overrides", ruleName],
             ),
           );
+          continue;
+        }
+        const literalIssue = validateConditionLiteral(dependencyType, leaf);
+        if (literalIssue !== undefined) {
+          issues.push(
+            issue("bad-value-type", literalIssue, [
+              "fields",
+              field.key,
+              "overrides",
+              ruleName,
+            ]),
+          );
         }
       }
     }
-    const type = fieldTypes[field.key];
-    if (
-      type !== undefined &&
-      field.overrides.default !== undefined &&
-      !fieldValueSchemas[type].safeParse(field.overrides.default).success
-    ) {
-      issues.push(
-        issue("bad-value-type", `default does not conform to ${type}`, [
-          "fields",
-          field.key,
-          "overrides",
-          "default",
-        ]),
-      );
+    const type = fieldTypes.get(field.key);
+    if (type !== undefined && field.overrides.default !== undefined) {
+      if (!fieldValueSchemas[type].safeParse(field.overrides.default).success) {
+        issues.push(
+          issue("bad-value-type", `default does not conform to ${type}`, [
+            "fields",
+            field.key,
+            "overrides",
+            "default",
+          ]),
+        );
+      } else {
+        const custom =
+          field.bindingKind === "custom"
+            ? customByKey.get(field.bindingRef)
+            : undefined;
+        if (custom?.config !== undefined) {
+          for (const configIssue of validateConfiguredValueRules(
+            type,
+            field.overrides.default,
+            custom.config,
+          )) {
+            issues.push(
+              issue(configIssue.code, `default: ${configIssue.message}`, [
+                "fields",
+                field.key,
+                "overrides",
+                "default",
+              ]),
+            );
+          }
+        }
+      }
     }
     if (type !== undefined && field.overrides.validation !== undefined) {
       const custom =
