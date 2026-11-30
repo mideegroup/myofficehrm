@@ -6,7 +6,7 @@
 # FROM lines pin the manifest-list digest (spec 10 §9) — the tag stays
 # inline for readability; bumps ride dependabot's docker watcher.
 
-FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS build
+FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 WORKDIR /app
@@ -48,7 +48,7 @@ RUN pnpm --filter @myofficehrm/api deploy --prod /prod/api
 # dist layout (`dist/src/`) also differs from the flat rewrite below.
 RUN node -e "const fs=require('node:fs');for (const name of ['contracts','types','sdk','studio-schemas','db-catalog','db-business']) {const p='/prod/api/node_modules/@myofficehrm/'+name+'/package.json',j=JSON.parse(fs.readFileSync(p));j.exports['.'].default='./dist/index.js';fs.writeFileSync(p,JSON.stringify(j,null,2));}"
 
-FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS runtime
+FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build /prod/api ./
