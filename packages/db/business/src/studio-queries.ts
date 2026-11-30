@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import {
@@ -8,6 +8,7 @@ import {
   formDefinitions,
   formFields,
   formSections,
+  employees,
   menuDefinitions,
   menuItems,
   themeDefinitions,
@@ -45,6 +46,8 @@ export interface InsertCustomFieldDefinitionInput {
   active?: boolean | undefined;
   schemaVersion: number;
   createdBy?: string | null | undefined;
+  idempotencyKey?: string | null | undefined;
+  idempotencyFingerprint?: string | null | undefined;
 }
 
 export interface UpdateCustomFieldDefinitionPatch {
@@ -85,6 +88,106 @@ export async function updateCustomFieldDefinition(
     .where(eq(customFieldDefinitions.id, id))
     .returning();
   return rows[0];
+}
+
+export async function findCustomFieldDefinitionById(
+  tx: BusinessTx,
+  id: string,
+  forUpdate = false,
+): Promise<CustomFieldDefinitionRow | undefined> {
+  const q = tx
+    .select()
+    .from(customFieldDefinitions)
+    .where(eq(customFieldDefinitions.id, id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+/** Serialize creates competing for a field key or idempotency key. A
+ * unique violation aborts the PostgreSQL transaction, so catch-and-retry
+ * inside the same transaction cannot recover; transaction-scoped advisory
+ * locks make the preflight checks authoritative. Sorted lock names avoid
+ * cross-competing deadlocks. */
+export async function lockCustomFieldCreate(
+  tx: BusinessTx,
+  tenantId: string,
+  target: string,
+  key: string,
+  idempotencyKey: string | undefined,
+): Promise<void> {
+  const names = [
+    "field:" + target + ":" + key,
+    ...(idempotencyKey === undefined ? [] : ["idem:" + idempotencyKey]),
+  ].sort();
+  for (const name of names) {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId + "|" + name}, 0))`,
+    );
+  }
+}
+
+/** Idempotency replay lookup — the key-bearing mint's first winner. */
+export async function findCustomFieldDefinitionByIdempotencyKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<CustomFieldDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(customFieldDefinitions)
+    .where(eq(customFieldDefinitions.idempotencyKey, key))
+    .limit(1);
+  return rows[0];
+}
+
+/** Admin browse — all visibility states; callers apply §10's view. */
+export async function listCustomFieldDefinitions(
+  tx: BusinessTx,
+): Promise<CustomFieldDefinitionRow[]> {
+  return tx
+    .select()
+    .from(customFieldDefinitions)
+    .orderBy(
+      asc(customFieldDefinitions.target),
+      asc(customFieldDefinitions.key),
+    );
+}
+
+/** Physical delete — the §10 hard-delete path (zero references first). */
+export async function deleteCustomFieldDefinition(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx
+    .delete(customFieldDefinitions)
+    .where(eq(customFieldDefinitions.id, id));
+}
+
+/** §3.2/§10 reference counting — form bindings of this custom atom. */
+export async function countFormFieldBindingsForCustomField(
+  tx: BusinessTx,
+  customFieldDefinitionId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ n: count() })
+    .from(formFields)
+    .where(eq(formFields.customFieldDefinitionId, customFieldDefinitionId));
+  return rows[0]?.n ?? 0;
+}
+
+/** §3.2/§10 reference counting — any employee blob carrying this key
+ *  counts as a reference. The JSONB object is keyed by key, never by
+ *  def id (§4.1), so this arm key-matches rather than id-matching. */
+export async function countEmployeesWithCustomFieldKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ n: count() })
+    .from(employees)
+    .where(sql`${employees.customFields} ? ${key}`);
+  return rows[0]?.n ?? 0;
 }
 
 export async function findCustomFieldDefinitionByKey(

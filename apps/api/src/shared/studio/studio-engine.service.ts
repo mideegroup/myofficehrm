@@ -184,6 +184,9 @@ export interface ValidateValuesInput {
   employeeId: string;
   caller: StudioCaller;
   values: Readonly<Record<string, unknown>>;
+  /** Scalar host-field writes riding the same PATCH — visibility/read-only
+   * rules evaluate the candidate record, not the pre-patch row. */
+  hostPatch?: Readonly<Record<string, unknown>> | undefined;
 }
 
 export interface ValidateValuesResult {
@@ -1725,7 +1728,10 @@ export class StudioEngineService {
     const record = await this.hostRecord(
       tx,
       descriptor,
-      employee as never,
+      {
+        ...(employee as Record<string, unknown>),
+        ...(input.hostPatch ?? {}),
+      } as never,
       employment,
       addresses,
       mergedCustom,

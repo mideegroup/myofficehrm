@@ -2,6 +2,11 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import {
   findActiveEmployment,
+  countEmployeesWithCustomFieldKey,
+  countFormFieldBindingsForCustomField,
+  deleteCustomFieldDefinition,
+  findCustomFieldDefinitionById,
+  findCustomFieldDefinitionByIdempotencyKey,
   findCustomFieldDefinitionByKey,
   findDepartmentById,
   findEmployeeById,
@@ -14,6 +19,7 @@ import {
   findPublishedThemeDefinitionByKey,
   getTenantSetting,
   insertCustomFieldDefinition,
+  lockCustomFieldCreate,
   insertDashboardDefinition,
   insertDashboardWidget,
   insertFormDefinition,
@@ -23,6 +29,7 @@ import {
   insertMenuItem,
   insertThemeDefinition,
   insertThemeToken,
+  listCustomFieldDefinitions,
   listCustomFieldDefinitionsByKeys,
   listAddressesByEmployee,
   listDashboardWidgets,
@@ -83,6 +90,40 @@ export class StudioRepository {
   }
   findCustomFieldDefinitionByKey(tx: BusinessTx, target: string, key: string) {
     return findCustomFieldDefinitionByKey(tx, target, key);
+  }
+
+  findCustomFieldDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findCustomFieldDefinitionById(tx, id, forUpdate);
+  }
+  lockCustomFieldCreate(
+    tx: BusinessTx,
+    target: string,
+    key: string,
+    idempotencyKey: string | undefined,
+  ) {
+    return lockCustomFieldCreate(
+      tx,
+      this.tenantId(),
+      target,
+      key,
+      idempotencyKey,
+    );
+  }
+
+  findCustomFieldDefinitionByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findCustomFieldDefinitionByIdempotencyKey(tx, key);
+  }
+  listCustomFieldDefinitions(tx: BusinessTx) {
+    return listCustomFieldDefinitions(tx);
+  }
+  deleteCustomFieldDefinition(tx: BusinessTx, id: string) {
+    return deleteCustomFieldDefinition(tx, id);
+  }
+  countFormFieldBindingsForCustomField(tx: BusinessTx, id: string) {
+    return countFormFieldBindingsForCustomField(tx, id);
+  }
+  countEmployeesWithCustomFieldKey(tx: BusinessTx, key: string) {
+    return countEmployeesWithCustomFieldKey(tx, key);
   }
 
   findPublishedMenuDefinition(tx: BusinessTx, key: string) {

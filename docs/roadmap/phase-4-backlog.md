@@ -452,7 +452,23 @@ grouped values omit-don't-error on reads, audit
 `group-denied`…); concurrent per-key PATCHes merge; deny matrix on all
 verbs; DB-gated specs prove §4.2's order + audit dotted paths.
 
-**Evidence (on completion):** route list + spec counts.
+**Evidence (prepared on `feature/p4-field-defs`, uncommitted pending
+owner review):** routes — `GET/POST /studio/fields`,
+`GET/PATCH/DELETE /studio/fields/:id`,
+`POST /studio/fields/:id/{deactivate,activate,archive,restore,purge,unpurge}`;
+employee `PATCH/GET /employees/:id` customFields path; migration 0085
+(idempotency key, applied to the local tenant DB; `migrate coverage`
+and `migrate drift` PASS). DB-gated counts on the real tenant DB:
+`studio.integration.spec.ts` 34/34 (create replay/conflict, forever-key,
+reference-gated freeze both directions, hard-delete reference gate,
+archived-row edit + sysadmin purged-view semantics);
+`studio-fields.integration.spec.ts` 4/4 (real `EmployeeController`
+PATCH/GET §4.2 failures, per-key audit + grouped-read audit, concurrent
+different-key merged-blob proof, all-verb `/studio/fields` guard deny
+matrix); `erase.integration.spec.ts` 7/7 with a file ref held only inside
+`employees.custom_fields`. Full gates: `pnpm turbo build typecheck lint`
+45/45 tasks PASS; root `pnpm test` 31/31 tasks PASS (api 202 passed /
+385 DB-gated skipped without env in the turbo lane).
 
 **Non-goals:** form defs (P4-T5), ESS write surface (P4-T6), builder
 entities, the studio web UI (P4-T9).

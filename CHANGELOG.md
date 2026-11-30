@@ -8,6 +8,23 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T4 — custom field definitions admin surface + employee values**
+  (2026-12-01, on `feature/p4-field-defs` — uncommitted pending owner
+  review): the first consumer-facing studio card. `/studio/fields`
+  implements config-engine §10.1's atom CRUD + lifecycle routes with
+  §9.1 keys on every verb, §3.2's reference-gated frozen axes
+  (`STUDIO_FIELD_FROZEN` counts form bindings OR stored values inside
+  the write tx), forever-key collisions as `STUDIO_FIELD_KEY_IN_USE`,
+  zero-reference hard delete as `STUDIO_FIELD_REFERENCED`, and
+  Idempotency-Key replay/foreign-reuse posture backed by migration
+  `0085`. Every state write lands its same-tx §13 audit row and calls
+  the P4-T3 invalidation hook. `PATCH/GET /employees/:id` now carry
+  `customFields`: writes ride the §4.2 engine gate under the employee
+  row lock, merge per key with dotted `customFields.<key>` audit
+  paths, and reads are born axis+group-filtered with
+  `employee.customfield.read` on non-owner grouped exposure. The §17
+  subject file-refs collector now walks file/image refs inside
+  `employees.custom_fields` JSONB.
 - **P4-T3 review disposition — cache + menu-merge ledger items**
   (2026-12-01, on `feature/p4-studio-engine` — uncommitted pending
   owner review): owner review approved the engine with two bookkeeping

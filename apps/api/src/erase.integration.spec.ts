@@ -88,7 +88,13 @@ interface Seed {
   employeeId1: string;
   employeeId2: string;
   departmentId: string;
-  fileIds: { doc: string; qual: string; imp: string; leave: string };
+  fileIds: {
+    doc: string;
+    qual: string;
+    imp: string;
+    leave: string;
+    custom: string;
+  };
   workflowInstanceIds: {
     bound: string;
     sibling: string;
@@ -204,6 +210,7 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
   const wi3 = randomUUID();
   const wi4 = randomUUID();
   const fLeave = randomUUID();
+  const fCustom = randomUUID();
 
   await client.query("BEGIN");
   try {
@@ -403,6 +410,7 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
       [fDoc, "doc.bin"],
       [fQual, "qual.bin"],
       [fImp, "import.csv"],
+      [fCustom, "custom.pdf"],
     ] as const) {
       await q(
         `INSERT INTO business.file_objects
@@ -427,6 +435,21 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
          (tenant_id, employee_id, file_object_id, document_type)
        VALUES ($1, $2, $3, 'idCopy')`,
       [tenantId, e1, fDoc],
+    );
+    // config-engine §4.3 — a file/image custom-field value inside the
+    // JSONB blob is a file reference even though no FK column carries it.
+    // The collector must count this ref for subject erasure.
+    await q(
+      `INSERT INTO business.custom_field_definitions
+         (tenant_id, id, key, target, type, label, field_group, config, active, schema_version)
+       VALUES ($1, $2, 'contract_scan', 'employee', 'file', 'Contract scan', NULL, '{}'::jsonb, true, 1)`,
+      [tenantId, randomUUID()],
+    );
+    await q(
+      `UPDATE business.employees
+          SET custom_fields = jsonb_build_object('contract_scan', $3::text)
+        WHERE tenant_id = $1 AND id = $2`,
+      [tenantId, e1, fCustom],
     );
     // Identity & access — the linked user's account set.
     await q(
@@ -669,7 +692,13 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     employeeId1: e1,
     employeeId2: e2,
     departmentId: d1,
-    fileIds: { doc: fDoc, qual: fQual, imp: fImp, leave: fLeave },
+    fileIds: {
+      doc: fDoc,
+      qual: fQual,
+      imp: fImp,
+      leave: fLeave,
+      custom: fCustom,
+    },
     workflowInstanceIds: {
       bound: wi1,
       sibling: wi2,
@@ -753,7 +782,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       );
       expect(rows.business["business.users"]?.[0]?.["id"]).toBe(seed.userId1);
       expect(rows.business["business.tax_identifiers"]).toHaveLength(1);
-      expect(rows.business["business.file_objects"]).toHaveLength(3);
+      expect(rows.business["business.file_objects"]).toHaveLength(4);
       // P3-T1 — the bound workflow instances export through
       // leave_request_subject: BOTH collector arms proven — the
       // FK-arm-only instance (drifted subject_type) and the
@@ -953,7 +982,15 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           t,
           "business.file_objects",
           "tenant_id=$1 AND id = ANY($2)",
-          [t, [seed.fileIds.doc, seed.fileIds.qual, seed.fileIds.leave]],
+          [
+            t,
+            [
+              seed.fileIds.doc,
+              seed.fileIds.qual,
+              seed.fileIds.leave,
+              seed.fileIds.custom,
+            ],
+          ],
         ),
       ).toBe(0);
       expect(
@@ -1044,7 +1081,12 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       )[0]?.account_number;
       expect(stillSealed).toBe("plain-999");
       expect(result.fileRefs.map((f) => f.id).sort()).toEqual(
-        [seed.fileIds.doc, seed.fileIds.qual, seed.fileIds.leave].sort(),
+        [
+          seed.fileIds.doc,
+          seed.fileIds.qual,
+          seed.fileIds.leave,
+          seed.fileIds.custom,
+        ].sort(),
       );
       // The operator-side audit seam erase.ts uses — the destructive
       // verb lands on the GLOBAL platform chain (14 §6).

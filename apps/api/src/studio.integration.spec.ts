@@ -37,6 +37,7 @@ import {
 } from "./shared/studio/studio-engine.service.js";
 import { StudioRepository } from "./shared/studio/studio.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { StudioFieldsService } from "./studio/studio-fields.service.js";
 
 /**
  * P4-T3 `shared/studio/` engine acceptance suite (config-engine §§4.2, 4.3,
@@ -79,6 +80,7 @@ let engine: StudioEngineService;
 let studioRepo: StudioRepository;
 let employeeRepo: EmployeeRepository;
 let orgRepo: OrgRepository;
+let fieldsService: StudioFieldsService;
 
 const tenantIds: string[] = [];
 function freshTenant(): string {
@@ -88,7 +90,10 @@ function freshTenant(): string {
 }
 
 async function bootStudioContext(): Promise<INestApplicationContext> {
-  const { SharedModule } = await import("./shared/shared.module.js");
+  const [{ SharedModule }, { StudioModule }] = await Promise.all([
+    import("./shared/shared.module.js"),
+    import("./studio/studio.module.js"),
+  ]);
   @Global()
   @Module({
     providers: [
@@ -104,7 +109,7 @@ async function bootStudioContext(): Promise<INestApplicationContext> {
     exports: [TenantDekService],
   })
   class SpecCryptoModule {}
-  @Module({ imports: [SharedModule, SpecCryptoModule] })
+  @Module({ imports: [SharedModule, StudioModule, SpecCryptoModule] })
   class TestStudioModule {}
   const ctx = await NestFactory.createApplicationContext(TestStudioModule, {
     logger: false,
@@ -320,6 +325,7 @@ beforeAll(async () => {
   studioRepo = app.get(StudioRepository);
   employeeRepo = app.get(EmployeeRepository);
   orgRepo = app.get(OrgRepository);
+  fieldsService = app.get(StudioFieldsService);
 });
 
 beforeEach(() => {
@@ -1264,6 +1270,244 @@ describe("the 02 §9 tenant-scoped config cache", () => {
       } finally {
         spy.mockRestore();
       }
+    },
+  );
+});
+
+describe("P4-T4 /studio/fields service — create replay, forever keys, reference-gated freeze", () => {
+  const meta = { requestId: randomUUID() };
+
+  envIt(
+    "create replays the first idempotent mint, foreign key reuse 409s, normalized keys stay reserved",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      const principal = actor(tenantId, { roles: ["tenant-admin"] });
+      const body = {
+        key: "flight_number",
+        target: "employee" as const,
+        type: "text",
+        label: "Flight number",
+        config: {},
+      };
+      const first = await run(tenantId, () =>
+        fieldsService.create(body, "mint-1", principal, meta),
+      );
+      const replay = await run(tenantId, () =>
+        fieldsService.create(body, "mint-1", principal, meta),
+      );
+      expect(replay.item.id).toBe(first.item.id);
+      await expectHttpErrorLike(
+        run(tenantId, () =>
+          fieldsService.create(
+            { ...body, key: "other_key" },
+            "mint-1",
+            principal,
+            meta,
+          ),
+        ),
+        409,
+        "STUDIO_IDEMPOTENCY_CONFLICT",
+      );
+      await expectHttpErrorLike(
+        run(tenantId, () =>
+          fieldsService.create(
+            { ...body, key: "flight_number" },
+            "mint-2",
+            principal,
+            meta,
+          ),
+        ),
+        409,
+        "STUDIO_FIELD_KEY_IN_USE",
+      );
+
+      // Archive/purge do not free the key — the forever-reservation
+      // spans every visibility state, purged included (§10).
+      await run(tenantId, () =>
+        fieldsService.archive(first.item.id, principal, meta),
+      );
+      await run(tenantId, () =>
+        fieldsService.purge(first.item.id, "spec purge", principal, meta),
+      );
+      await expectHttpErrorLike(
+        run(tenantId, () =>
+          fieldsService.create(
+            { ...body, key: "flight_number" },
+            "mint-3",
+            principal,
+            meta,
+          ),
+        ),
+        409,
+        "STUDIO_FIELD_KEY_IN_USE",
+      );
+    },
+  );
+
+  envIt(
+    "type patch succeeds unreferenced but freezes under a form binding or a stored value",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      const principal = actor(tenantId, { roles: ["tenant-admin"] });
+      const free = await run(tenantId, () =>
+        fieldsService.create(
+          {
+            key: "free_text",
+            target: "employee",
+            type: "text",
+            label: "Free",
+            config: {},
+          },
+          undefined,
+          principal,
+          meta,
+        ),
+      );
+      const patched = await run(tenantId, () =>
+        fieldsService.patch(
+          free.item.id,
+          { type: "textarea", config: {} },
+          principal,
+          meta,
+        ),
+      );
+      expect(patched.item.type).toBe("textarea");
+
+      await seedPublishedForm(tenantId, [{ key: "bound_text", type: "text" }]);
+      const bound = await run(tenantId, () =>
+        studioRepo.withTx((tx) =>
+          studioRepo.findCustomFieldDefinitionByKey(
+            tx,
+            "employee",
+            "bound_text",
+          ),
+        ),
+      );
+      await expectHttpErrorLike(
+        run(tenantId, () =>
+          fieldsService.patch(
+            bound!.id,
+            { type: "textarea", config: {} },
+            principal,
+            meta,
+          ),
+        ),
+        422,
+        "STUDIO_FIELD_FROZEN",
+      );
+
+      const valued = await run(tenantId, () =>
+        fieldsService.create(
+          {
+            key: "valued_text",
+            target: "employee",
+            type: "text",
+            label: "Valued",
+            config: {},
+          },
+          undefined,
+          principal,
+          meta,
+        ),
+      );
+      const employee = await seedEmployee(tenantId);
+      await run(tenantId, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.updateEmployee(tx, employee.id, {
+            customFields: { valued_text: "x" },
+          }),
+        ),
+      );
+      await expectHttpErrorLike(
+        run(tenantId, () =>
+          fieldsService.patch(
+            valued.item.id,
+            { type: "textarea", config: {} },
+            principal,
+            meta,
+          ),
+        ),
+        422,
+        "STUDIO_FIELD_FROZEN",
+      );
+      await expectHttpErrorLike(
+        run(tenantId, () =>
+          fieldsService.hardDelete(valued.item.id, principal, meta),
+        ),
+        409,
+        "STUDIO_FIELD_REFERENCED",
+      );
+    },
+  );
+});
+
+async function expectHttpErrorLike(
+  promise: Promise<unknown>,
+  status: number,
+  code: string,
+): Promise<void> {
+  const err = await promise.catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(HttpException);
+  expect((err as HttpException).getStatus()).toBe(status);
+  expect(errorCode(err)).toBe(code);
+}
+
+describe("P4-T4 visibility semantics — archived edits + purged view gate", () => {
+  const meta = { requestId: randomUUID() };
+
+  envIt(
+    "an archived field still takes label edits; the purged view is sysadmin-role-gated",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      const admin = actor(tenantId, { roles: ["tenant-admin"] });
+      const created = await run(tenantId, () =>
+        fieldsService.create(
+          {
+            key: "lifecycle_note",
+            target: "employee",
+            type: "text",
+            label: "Lifecycle note",
+            config: {},
+          },
+          undefined,
+          admin,
+          meta,
+        ),
+      );
+      await run(tenantId, () =>
+        fieldsService.archive(created.item.id, admin, meta),
+      );
+      const edited = await run(tenantId, () =>
+        fieldsService.patch(
+          created.item.id,
+          { label: "Lifecycle note corrected" },
+          admin,
+          meta,
+        ),
+      );
+      expect(edited.item.label).toBe("Lifecycle note corrected");
+      expect(edited.item.deletedAt).not.toBeNull();
+
+      await run(tenantId, () =>
+        fieldsService.purge(created.item.id, "spec purge", admin, meta),
+      );
+      await expectHttpErrorLike(
+        run(tenantId, () =>
+          fieldsService.list({ view: "purged", limit: 50 }, admin),
+        ),
+        403,
+        "PERMISSION_DENIED",
+      );
+      const sys = actor(tenantId, {
+        roles: ["tenant-admin", "system-administrator"],
+      });
+      const purged = await run(tenantId, () =>
+        fieldsService.list({ view: "purged", limit: 50 }, sys),
+      );
+      expect(purged.items.map((item) => item.id)).toContain(created.item.id);
     },
   );
 });
