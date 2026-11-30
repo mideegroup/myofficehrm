@@ -504,6 +504,39 @@ describe("evaluateConstraints", () => {
     expect(validateConstraintsForType("text", { maxLength: 10 }, {})).toEqual(
       [],
     );
+    expect(
+      validateConstraintsForType("text", { minLength: 10 }, { maxLength: 5 }),
+    ).toEqual([
+      {
+        path: ["minLength"],
+        code: "bad-operator",
+        message: "minLength exceeds the field config maxLength",
+      },
+    ]);
+    expect(
+      validateConstraintsForType(
+        "textarea",
+        { minLength: 6 },
+        { maxLength: 5 },
+      )[0]?.code,
+    ).toBe("bad-operator");
+    expect(
+      validateConstraintsForType("text", { minLength: 5 }, { maxLength: 5 }),
+    ).toEqual([]);
+    expect(validateConstraintsForType("text", { minLength: 10 }, {})).toEqual(
+      [],
+    );
+  });
+
+  it("emits exactly one maxLength violation when both limits are exceeded", () => {
+    const violations = evaluateConstraints(
+      "text",
+      "xxxxxxxxxxxx",
+      { maxLength: 10 },
+      {},
+      { maxLength: 5 },
+    );
+    expect(violations.map((entry) => entry.code)).toEqual(["maxLength"]);
   });
 
   it("evaluates file size and MIME facts without widening image MIME", () => {

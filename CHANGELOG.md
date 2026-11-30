@@ -32,7 +32,7 @@ versioning follows SemVer once tagged releases begin.
   exported `SCHEMA_VERSION_UNSUPPORTED` contract. No DB/drizzle/React
   import, no `.passthrough()`/catch-all def object, no ambient clock;
   negative tests name the §5.4 exclusions and `type:"custom"`.
-  `phase-4-backlog` → v0.4. Package suite: 126/126 vitest tests
+  `phase-4-backlog` → v0.4. Package suite: 127/127 vitest tests
   across five files.
 - **P4-T1 — Studio config schema foundation** (2026-11-30, prepared
   on `feature/p4-config-schema` — uncommitted pending owner review;

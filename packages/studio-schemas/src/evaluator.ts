@@ -326,6 +326,24 @@ function configuredValueRuleViolations(
   return violations;
 }
 
+function maxLengthViolation(
+  stringValue: string,
+  configMaxLength: number | undefined,
+  constraintMaxLength: number | undefined,
+): ConstraintViolation | undefined {
+  const effectiveMaxLength =
+    constraintMaxLength !== undefined && configMaxLength !== undefined
+      ? Math.min(constraintMaxLength, configMaxLength)
+      : (constraintMaxLength ?? configMaxLength);
+  if (
+    effectiveMaxLength !== undefined &&
+    stringValue.length > effectiveMaxLength
+  ) {
+    return violation("maxLength", `value exceeds ${effectiveMaxLength}`);
+  }
+  return undefined;
+}
+
 export function validateConfiguredValueRules(
   type: FieldType,
   value: unknown,
@@ -335,11 +353,17 @@ export function validateConfiguredValueRules(
   if (!parsedConfig.success) {
     return [violation("bad-value-type", `config is invalid for ${type}`)];
   }
-  return configuredValueRuleViolations(
-    type,
-    value,
-    parsedConfig.data as Record<string, unknown>,
-  );
+  const config = parsedConfig.data as Record<string, unknown>;
+  const violations = configuredValueRuleViolations(type, value, config);
+  if (typeof value === "string" && typeof config["maxLength"] === "number") {
+    const lengthViolation = maxLengthViolation(
+      value,
+      config["maxLength"],
+      undefined,
+    );
+    if (lengthViolation !== undefined) violations.push(lengthViolation);
+  }
+  return violations;
 }
 
 export function evaluateConstraints(
@@ -418,24 +442,14 @@ export function evaluateConstraints(
         ),
       );
     }
-    const constraintMaxLength =
+    const lengthViolation = maxLengthViolation(
+      stringValue,
+      typeof config["maxLength"] === "number" ? config["maxLength"] : undefined,
       typeof constraints["maxLength"] === "number"
         ? constraints["maxLength"]
-        : undefined;
-    const configMaxLength =
-      typeof config["maxLength"] === "number" ? config["maxLength"] : undefined;
-    const effectiveMaxLength =
-      constraintMaxLength !== undefined && configMaxLength !== undefined
-        ? Math.min(constraintMaxLength, configMaxLength)
-        : (constraintMaxLength ?? configMaxLength);
-    if (
-      effectiveMaxLength !== undefined &&
-      stringValue.length > effectiveMaxLength
-    ) {
-      violations.push(
-        violation("maxLength", `value exceeds ${effectiveMaxLength}`),
-      );
-    }
+        : undefined,
+    );
+    if (lengthViolation !== undefined) violations.push(lengthViolation);
     if (
       typeof constraints["pattern"] === "string" &&
       !new RegExp(constraints["pattern"]).test(stringValue)
@@ -557,15 +571,29 @@ export function validateConstraintsForType(
   const issues: ConstraintValidationIssue[] = [];
   if (
     (type === "text" || type === "textarea") &&
-    typeof config["maxLength"] === "number" &&
-    typeof constraints["maxLength"] === "number" &&
-    constraints["maxLength"] > config["maxLength"]
+    typeof config["maxLength"] === "number"
   ) {
-    issues.push({
-      path: ["maxLength"],
-      code: "bad-operator",
-      message: "maxLength widens the field config",
-    });
+    const configMaxLength = config["maxLength"];
+    if (
+      typeof constraints["maxLength"] === "number" &&
+      constraints["maxLength"] > configMaxLength
+    ) {
+      issues.push({
+        path: ["maxLength"],
+        code: "bad-operator",
+        message: "maxLength widens the field config",
+      });
+    }
+    if (
+      typeof constraints["minLength"] === "number" &&
+      constraints["minLength"] > configMaxLength
+    ) {
+      issues.push({
+        path: ["minLength"],
+        code: "bad-operator",
+        message: "minLength exceeds the field config maxLength",
+      });
+    }
   }
   if (type === "file") {
     const configMax =

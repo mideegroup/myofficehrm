@@ -478,6 +478,15 @@ describe("definition grammars", () => {
         currencyCustom,
       ),
     ).toEqual([]);
+
+    const shortTextCustom = customFieldDefinitionSchema.parse({
+      ...customField,
+      key: "nickname",
+      type: "text",
+      config: { maxLength: 5 },
+    });
+    expect(validateDefault("abcde", shortTextCustom)).toEqual([]);
+    expect(validateDefault("abcdef", shortTextCustom)).toContain("maxLength");
   });
 
   it("round-trips menu rows and refuses free paths or external URLs", () => {

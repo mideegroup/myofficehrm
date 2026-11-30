@@ -334,7 +334,7 @@ uncommitted pending owner review; the landed SHA fills at merge):**
   fixture whose output decodes as v1; newer-than-current rejects through
   exported `SCHEMA_VERSION_UNSUPPORTED`, and below-floor stored rows
   reject through `SCHEMA_VERSION_BELOW_FLOOR`.
-- **Tests** — 126/126 passing in five colocated vitest files:
+- **Tests** — 127/127 passing in five colocated vitest files:
   §3.1 round-trips and wrong-operator negatives, unsafe-regex rejection,
   depth/leaf caps, every typed operator semantic, deterministic
   `today`, cycle rejection, §5.4 exclusion negatives including
