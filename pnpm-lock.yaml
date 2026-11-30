@@ -522,13 +522,26 @@ importers:
         version: 5.9.3
 
   packages/studio-schemas:
+    dependencies:
+      '@myofficehrm/theme':
+        specifier: workspace:*
+        version: link:../theme
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
     devDependencies:
       '@myofficehrm/tsconfig':
         specifier: workspace:*
         version: link:../../tooling/tsconfig
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.2
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
 
   packages/theme:
     dependencies:

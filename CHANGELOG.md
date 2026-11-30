@@ -8,6 +8,32 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T2 — `packages/studio-schemas`: grammars + registries + rule
+  algebra** (2026-11-30, prepared on `feature/p4-studio-schemas` —
+  uncommitted pending owner review; merge SHA fills at merge) — the
+  placeholder package becomes the config engine's pure grammar layer.
+  It ships the §3.1 18-type vocabulary verbatim (value/config/allowed
+  constraint schemas; D18 currency encoded structurally with
+  `parseMoney` deliberately left consumer-side; boolean `required`
+  = must-be-true), strict def-kind grammars for the custom-field atom
+  and form/menu/dashboard/theme composites plus layout selection,
+  reusable form/menu validators (sibling-only conditions, registry
+  bindings, dependency cycles, menu depth ≤2), and the §5 closed
+  predicate/constraint algebra with the single deterministic evaluator
+  both future consumers run — typed ops, topological rule evaluation,
+  ancestor-section visibility, and `today` only through injected
+  `businessDate`. §6.1 registries land as code: nine widgets with
+  closed prop schemas, curated linkable routes, employee bindings plus
+  the canonical default form, exact targets/layouts/icons/theme-token
+  vocabularies, and `SCHEME_NAMES` derived from
+  `@myofficehrm/theme/colourmap.json` rather than copied. §8 machinery
+  pins every kind at v1 with keyed decoders, floor derivation, a real
+  migration-step chain proven by a decodable v0→v1 fixture, and the
+  exported `SCHEMA_VERSION_UNSUPPORTED` contract. No DB/drizzle/React
+  import, no `.passthrough()`/catch-all def object, no ambient clock;
+  negative tests name the §5.4 exclusions and `type:"custom"`.
+  `phase-4-backlog` → v0.4. Package suite: 117/117 vitest tests
+  across five files.
 - **P4-T1 — Studio config schema foundation** (2026-11-30, prepared
   on `feature/p4-config-schema` — uncommitted pending owner review;
   merge SHA fills at merge) — **Phase 4 opens**: migrations
