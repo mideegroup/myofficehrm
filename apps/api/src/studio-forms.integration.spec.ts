@@ -496,6 +496,191 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
       });
     },
   );
+
+  envIt(
+    "archived drafts accept content corrections while purged drafts stay frozen",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const admin = actor(tenantId, true);
+        const created = await forms.create(
+          { key: "employee" },
+          undefined,
+          admin,
+          meta,
+        );
+        await forms.patch(created.id, tree(), admin, meta);
+        await forms.archive(created.id, admin, meta);
+        const corrected = await forms.patch(
+          created.id,
+          tree({ required: true }),
+          admin,
+          meta,
+        );
+        expect(corrected.sections[0]?.fields[0]?.overrides).toMatchObject({
+          required: true,
+        });
+        await forms.purge(created.id, "freeze", admin, meta);
+        await expectHttpError(
+          forms.patch(created.id, tree(), admin, meta),
+          409,
+          "STUDIO_DEF_STATE_INVALID",
+        );
+      });
+    },
+  );
+
+  envIt(
+    "rejects a repeated bindingRef at save — one placement per binding",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const admin = actor(tenantId);
+        const created = await forms.create(
+          { key: "employee" },
+          undefined,
+          admin,
+          meta,
+        );
+        const base = tree();
+        const dupe: PatchFormBody = {
+          sections: [
+            {
+              ...base.sections[0]!,
+              fields: [
+                base.sections[0]!.fields[0]!,
+                {
+                  ...base.sections[0]!.fields[0]!,
+                  key: "first-name-copy",
+                  position: 2,
+                },
+              ],
+            },
+          ],
+        };
+        const err = await expectHttpError(
+          forms.patch(created.id, dupe, admin, meta),
+          422,
+          "VALIDATION_FAILED",
+        );
+        expect(detailCodes(err)).toContain("bad-value-type");
+      });
+    },
+  );
+
+  envIt(
+    "revise replays its Idempotency-Key instead of conflicting on the live draft",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const admin = actor(tenantId);
+        const created = await forms.create(
+          { key: "employee" },
+          undefined,
+          admin,
+          meta,
+        );
+        await forms.patch(created.id, tree(), admin, meta);
+        await forms.publish(created.id, admin, meta);
+        const key = `revise-${randomUUID()}`;
+        const first = await forms.revise(created.id, admin, meta, key);
+        const replay = await forms.revise(created.id, admin, meta, key);
+        expect(replay.id).toBe(first.id);
+        expect(replay.version).toBe(first.version);
+      });
+    },
+  );
+
+  envIt(
+    "the purged list view is sysadmin-only",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const admin = actor(tenantId);
+        await expectHttpError(
+          forms.list({ view: "purged", limit: 50 } as never, admin),
+          403,
+          "PERMISSION_DENIED",
+        );
+        const sysadmin = actor(tenantId, true);
+        const result = await forms.list(
+          { view: "purged", limit: 50 } as never,
+          sysadmin,
+        );
+        expect(result.items).toEqual([]);
+      });
+    },
+  );
+
+  envIt(
+    "a revoked custom-field axis wins over the frozen published override at resolve time",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        // The admin axis holds only for admin-role callers — the spec actor
+        // needs tenant-admin here or the field filters regardless.
+        const admin = { ...actor(tenantId), roles: new Set(["tenant-admin"]) };
+        const key = `cf_${randomUUID().slice(0, 8).replace(/-/g, "x")}`;
+        const atom = await studioRepo.withTx((tx) =>
+          studioRepo.insertCustomFieldDefinition(tx, {
+            key,
+            target: "employee",
+            type: "text",
+            label: "Spec",
+            config: { access: { read: "admin", write: "admin" } },
+            active: true,
+            schemaVersion: 1,
+          }),
+        );
+        const created = await forms.create(
+          { key: "employee" },
+          undefined,
+          admin,
+          meta,
+        );
+        const withAccess = customTree(key);
+        withAccess.sections[0]!.fields[0]!.overrides = {
+          access: { read: "admin", write: "admin" },
+        };
+        await forms.patch(created.id, withAccess, admin, meta);
+        await forms.publish(created.id, admin, meta);
+        const before = await engine.resolveForm(
+          "employee",
+          "admin",
+          caller(admin),
+        );
+        expect(
+          before.sections
+            .flatMap((x) => x.fields)
+            .some((f) => f.bindingRef === key),
+        ).toBe(true);
+
+        // Revocation: the field def tightens to self-only AFTER publication.
+        await studioRepo.withTx((tx) =>
+          studioRepo.updateCustomFieldDefinition(tx, atom.id, {
+            config: { access: { read: "self", write: "self" } },
+          }),
+        );
+        engine.invalidateDefinition(tenantId, "form", "employee");
+        const after = await engine.resolveForm(
+          "employee",
+          "admin",
+          caller(admin),
+        );
+        // The frozen override (admin) may not widen the now-intrinsic self axis.
+        expect(
+          after.sections
+            .flatMap((x) => x.fields)
+            .some((f) => f.bindingRef === key),
+        ).toBe(false);
+      });
+    },
+  );
 });
 
 describe("P4-T5 /studio/forms permission metadata", () => {

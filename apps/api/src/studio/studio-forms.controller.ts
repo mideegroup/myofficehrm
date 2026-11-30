@@ -141,6 +141,7 @@ export class StudioFormsController {
   async revise(
     @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
+    @Headers("idempotency-key") idempotencyKey: string | undefined,
     @Req() request: RequestWithId,
   ) {
     return envelope(
@@ -149,6 +150,7 @@ export class StudioFormsController {
         uuidOrNotFound(id, studioDefNotFound),
         principal,
         meta(request),
+        idempotencyKey,
       ),
     );
   }

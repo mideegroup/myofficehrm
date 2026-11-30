@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { Inject, Injectable } from "@nestjs/common";
 import {
+  accessAxisIsSubset,
   DEFAULT_FIELD_ACCESS,
   DEFAULT_FORMS,
   FIELD_BINDINGS,
@@ -850,8 +851,29 @@ export class StudioEngineService {
           access = accessFromConfig(custom.config) ?? DEFAULT_FIELD_ACCESS;
         }
       }
+      /* §9.2 — axes are the field's INTRINSIC audience: arrangement may
+       * narrow, never widen. The write-time tighten-only check freezes
+       * into the published row, but the field def's config can tighten
+       * afterwards (revocation). Compose at resolve time: an override
+       * applies only while it remains a narrowing of the CURRENT config
+       * access; once the intrinsic gate tightens past it, the intrinsic
+       * gate wins — revocation can never be defeated by a frozen
+       * published override. Builtins carry no intrinsic axis, so their
+       * override is the only gate. */
       const overrideAccess = overrides["access"] as FieldAccess | undefined;
-      if (overrideAccess !== undefined) access = overrideAccess;
+      if (overrideAccess !== undefined) {
+        if (custom === undefined) {
+          access = overrideAccess;
+        } else {
+          const intrinsic =
+            accessFromConfig(custom.config) ?? DEFAULT_FIELD_ACCESS;
+          access =
+            accessAxisIsSubset(overrideAccess.read, intrinsic.read) &&
+            accessAxisIsSubset(overrideAccess.write, intrinsic.write)
+              ? overrideAccess
+              : intrinsic;
+        }
+      }
       const childIssue = versionIssue(
         "form",
         field.schemaVersion ?? SCHEMA_VERSIONS.form,

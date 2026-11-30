@@ -212,9 +212,10 @@ export async function listCustomFieldDefinitionsByKeys(
   tx: BusinessTx,
   target: string,
   keys: readonly string[],
+  forUpdate = false,
 ): Promise<CustomFieldDefinitionRow[]> {
   if (keys.length === 0) return [];
-  return tx
+  const q = tx
     .select()
     .from(customFieldDefinitions)
     .where(
@@ -222,7 +223,12 @@ export async function listCustomFieldDefinitionsByKeys(
         eq(customFieldDefinitions.target, target),
         inArray(customFieldDefinitions.key, [...keys]),
       ),
-    );
+    )
+    .orderBy(asc(customFieldDefinitions.key))
+    .$dynamic();
+  // Row locks serialize against the fields service's lifecycle writes;
+  // key order keeps multi-row acquisition deterministic (deadlock-safe).
+  return forUpdate ? q.for("update") : q;
 }
 
 export interface InsertCompositeDefinitionInput {

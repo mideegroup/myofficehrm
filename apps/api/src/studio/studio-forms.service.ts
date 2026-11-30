@@ -409,6 +409,7 @@ export class StudioFormsService {
     tx: RepoTx,
     row: FormRow,
     tree: CandidateTree,
+    options: { lockCustomBindings?: boolean } = {},
   ): Promise<PreparedTree> {
     if (row.schemaVersion > SCHEMA_VERSIONS.form) {
       throw studioSchemaVersionUnsupported("form", row.schemaVersion);
@@ -422,6 +423,12 @@ export class StudioFormsService {
         ),
       ),
     ];
+    /* Locked reads serialize the liveness re-check against the fields
+     * service's lifecycle writes — a mid-publish deactivation either
+     * commits first (validation then sees the dead binding and 422s) or
+     * waits for this tx (the published form keeps a live binding). The
+     * query layer acquires rows in key order, keeping multi-row lock
+     * acquisition deterministic. Dry-run validation stays unlocked. */
     const customRows =
       customKeys.length === 0
         ? []
@@ -429,6 +436,7 @@ export class StudioFormsService {
             tx,
             row.key,
             customKeys,
+            options.lockCustomBindings === true,
           );
     const customDefinitions: CustomFieldDefinition[] = [];
     for (const customRow of customRows) {
@@ -474,6 +482,26 @@ export class StudioFormsService {
           code: "bad-value-type",
           message: "section keys must be unique within a form version",
         });
+      }
+    }
+    /* A repeated bindingRef is pathological for both kinds: customs write
+     * values by the definition key, so only one placement's rules would
+     * ever run; builtins write the same host column twice. Reject at save
+     * AND publish through this shared gate. */
+    const seenBindings = new Map<string, string>();
+    for (const section of tree.sections) {
+      for (const field of section.fields) {
+        const bindingId = `${field.bindingKind}:${field.bindingRef}`;
+        const firstKey = seenBindings.get(bindingId);
+        if (firstKey !== undefined) {
+          shapeIssues.push({
+            path: `fields.${field.key}.bindingRef`,
+            code: "bad-value-type",
+            message: `binding ${field.bindingRef} is already placed as field ${firstKey}`,
+          });
+        } else {
+          seenBindings.set(bindingId, field.key);
+        }
       }
     }
 
@@ -597,7 +625,14 @@ export class StudioFormsService {
   }
 
   async list(query: ListFormsQuery, actor: Actor) {
-    void actor;
+    /* The Purged view is sysadmin-only (`03` §10 — the role itself is the
+     * gate, not a permission key; same posture as /studio/fields). */
+    if (
+      query.view === "purged" &&
+      actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true
+    ) {
+      throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
+    }
     return this.repo.withTx(async (tx) => {
       let rows = await this.repo.listFormDefinitions(tx);
       rows = rows.filter((row) => visibilityState(row) === query.view);
@@ -718,11 +753,18 @@ export class StudioFormsService {
     const result = await this.repo.withTx(async (tx) => {
       const row = await this.repo.findFormDefinitionById(tx, id, true);
       if (row === undefined) throw studioDefNotFound();
-      this.assertMutable(row, "update");
+      /* `03` §10: archived rows remain editable — visibility is orthogonal
+       * to the version machine, so an archived draft still accepts content
+       * corrections. Purged rows stay frozen. Publication itself keeps the
+       * live-only gate (assertMutable in publish). */
+      if (row.purgedAt !== null)
+        throw studioDefStateInvalid("update", "purged");
       if (row.status !== "draft")
         throw studioDefStateInvalid("update", row.status);
       key = row.key;
-      const prepared = await this.prepareTree(tx, row, input);
+      const prepared = await this.prepareTree(tx, row, input, {
+        lockCustomBindings: true,
+      });
       await this.repo.deleteFormSectionsForDefinition(tx, row.id);
       const insertedSections: FormSectionRow[] = [];
       const insertedFields: FormFieldRow[] = [];
@@ -803,8 +845,14 @@ export class StudioFormsService {
     });
   }
 
-  async revise(id: string, actor: Actor, meta: StudioRequestMeta) {
+  async revise(
+    id: string,
+    actor: Actor,
+    meta: StudioRequestMeta,
+    idempotencyKey?: string | undefined,
+  ) {
     let key = "";
+    const fingerprint = stable({ op: "revise", sourceDefinitionId: id });
     try {
       const result = await this.repo.withTx(async (tx) => {
         const source = await this.repo.findFormDefinitionById(tx, id, true);
@@ -814,6 +862,27 @@ export class StudioFormsService {
           throw studioDefStateInvalid("revise", source.status);
         }
         key = source.key;
+        /* Revise mints a row, so it carries the §10.1 idempotency posture:
+         * a retry with the same key replays the original draft instead of
+         * hitting the live-draft conflict. The fingerprint binds the key to
+         * this operation and source definition, so the key cannot replay a
+         * different mint (create fingerprints are a different shape). The
+         * source row lock serializes concurrent attempts, so the replay
+         * check is race-safe. */
+        if (idempotencyKey !== undefined) {
+          const replay = await this.repo.findFormDefinitionByIdempotencyKey(
+            tx,
+            idempotencyKey,
+          );
+          if (replay !== undefined) {
+            if (
+              (replay.idempotencyFingerprint ?? fingerprint) !== fingerprint
+            ) {
+              throw studioIdempotencyConflict();
+            }
+            return this.detail(replay, [], []);
+          }
+        }
         if (
           (await this.repo.findDraftFormDefinition(tx, source.key)) !==
           undefined
@@ -831,6 +900,9 @@ export class StudioFormsService {
           status: "draft",
           schemaVersion: SCHEMA_VERSIONS.form,
           createdBy: actor.userId,
+          idempotencyKey,
+          idempotencyFingerprint:
+            idempotencyKey === undefined ? null : fingerprint,
         });
         const { sections, fields } = await this.loadTree(tx, source.id);
         const sectionIdMap = new Map<string, string>();
@@ -893,15 +965,33 @@ export class StudioFormsService {
     let key = "";
     try {
       const result = await this.repo.withTx(async (tx) => {
-        const row = await this.repo.findFormDefinitionById(tx, id);
+        /* Two-phase state classification. The unlocked first read
+         * classifies the caller's intent: targeting a row that is already
+         * non-draft is the caller's own error → STUDIO_DEF_STATE_INVALID.
+         * The FOR UPDATE re-read is authoritative and held through commit,
+         * so a concurrent tree save/archive/publish serializes behind this
+         * tx; if the row flipped to published while we waited on the lock,
+         * that is the concurrent-publish race → STUDIO_PUBLISH_CONFLICT.
+         * The conditional draft-status update below plus the partial unique
+         * remain the race backstops. */
+        const initial = await this.repo.findFormDefinitionById(tx, id);
+        if (initial === undefined) throw studioDefNotFound();
+        this.assertMutable(initial, "publish");
+        if (initial.status !== "draft")
+          throw studioDefStateInvalid("publish", initial.status);
+        const row = await this.repo.findFormDefinitionById(tx, id, true);
         if (row === undefined) throw studioDefNotFound();
-        this.assertMutable(row, "publish");
-        if (row.status !== "draft")
+        if (row.status !== "draft") {
+          if (row.status === "published") throw studioPublishConflict();
           throw studioDefStateInvalid("publish", row.status);
+        }
+        this.assertMutable(row, "publish");
         key = row.key;
         const { sections, fields } = await this.loadTree(tx, row.id);
         const candidate = this.candidateTreeFromRows(sections, fields);
-        await this.prepareTree(tx, row, candidate);
+        await this.prepareTree(tx, row, candidate, {
+          lockCustomBindings: true,
+        });
         const incumbents = await this.repo.supersedePublishedFormDefinitions(
           tx,
           row.key,
@@ -1103,7 +1193,15 @@ export class StudioFormsService {
       const references = 0;
       if (references > 0)
         throw studioDefStateInvalid("hard-delete", "referenced");
-      const snapshot = this.summary(row);
+      /* §13's pre-delete snapshot covers the whole aggregate — the cascade
+       * removes the child tree with the version row, so the audit record
+       * must carry sections, fields, and their rules, not just parent
+       * metadata. Loaded under the row lock already held. */
+      const tree = await this.loadTree(tx, row.id);
+      const snapshot = {
+        ...this.summary(row),
+        sections: this.treeDto(tree.sections, tree.fields),
+      };
       await this.repo.deleteFormDefinition(tx, row.id);
       await this.audit(tx, actor, meta, {
         action: "studio.def.hard-deleted",

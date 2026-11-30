@@ -97,8 +97,9 @@ export class StudioRepository {
     tx: BusinessTx,
     target: string,
     keys: readonly string[],
+    forUpdate = false,
   ) {
-    return listCustomFieldDefinitionsByKeys(tx, target, keys);
+    return listCustomFieldDefinitionsByKeys(tx, target, keys, forUpdate);
   }
   findCustomFieldDefinitionByKey(tx: BusinessTx, target: string, key: string) {
     return findCustomFieldDefinitionByKey(tx, target, key);
