@@ -163,8 +163,11 @@ uncommitted pending owner review; the landed SHA fills at merge):**
 - **FK/unique postures (§15 verbatim)** — children → parent version
   row composite CASCADE (`form_sections`/`form_fields`/`menu_items`/
   `dashboard_widgets`/`theme_tokens`); `menu_items.parent_item_id`
-  self-FK CASCADE (depth ≤ 2 is grammar/app-enforced — SQL cannot
-  count depth); `form_fields.custom_field_definition_id` composite
+  self-FK CASCADE — composite `(tenant_id, menu_definition_id,
+  parent_item_id)` so the parent must live in the SAME version row
+  (PR #78 review: a cross-version parent would let one version's
+  delete cascade silently into another version's items; depth ≤ 2
+  is grammar/app-enforced — SQL cannot count depth); `form_fields.custom_field_definition_id` composite
   RESTRICT — the row-local mirror of a custom binding, coupled to
   `binding_kind='custom'` by CHECK (config is never disposable:
   archive works, delete gates); `binding_ref` stays the portable

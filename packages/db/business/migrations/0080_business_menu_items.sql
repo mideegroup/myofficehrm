@@ -3,7 +3,14 @@
 -- version (parent version row CASCADE). `parent_item_id` is the bounded
 -- self-FK for the shipped group→item depth (≤2 is grammar/app-enforced —
 -- SQL cannot count depth without recursion); its delete posture is
--- CASCADE under §10's dependent-children rule. `route_id`,
+-- CASCADE under §10's dependent-children rule. The self-FK is the
+-- COMPOSITE (tenant_id, menu_definition_id, parent_item_id): children
+-- are content rows of exactly one version (§10) — a tree spanning
+-- versions is incoherent in the model (revise copies the tree into the
+-- new version, §7.1), and a cross-version parent would let one
+-- version's delete cascade silently into another version's items. The
+-- (tenant_id, menu_definition_id, id) unique exists as the FK target —
+-- a superset of the PK, kept narrow-table cheap. `route_id`,
 -- `required_permission`, `required_module`, `badge` and `icon` are
 -- registry references/value blobs — membership-checked at write, never
 -- free paths or executable content, and never FKs into code registries.
@@ -28,13 +35,14 @@ CREATE TABLE business.menu_items (
   purged_at           timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, menu_definition_id, key),
+  UNIQUE (tenant_id, menu_definition_id, id),
   CHECK (key ~ '^[a-z][a-z0-9-]{0,63}$'),
   CHECK (schema_version > 0),
   FOREIGN KEY (tenant_id, menu_definition_id)
     REFERENCES business.menu_definitions (tenant_id, id)
     ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, parent_item_id)
-    REFERENCES business.menu_items (tenant_id, id)
+  FOREIGN KEY (tenant_id, menu_definition_id, parent_item_id)
+    REFERENCES business.menu_items (tenant_id, menu_definition_id, id)
     ON DELETE CASCADE
 );
 

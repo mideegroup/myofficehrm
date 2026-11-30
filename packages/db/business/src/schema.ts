@@ -2958,6 +2958,11 @@ export const menuItems = business.table(
       t.menuDefinitionId,
       t.key,
     ),
+    unique("menu_items_tenant_menu_definition_id_key").on(
+      t.tenantId,
+      t.menuDefinitionId,
+      t.id,
+    ),
     index("menu_items_tenant_menu_definition_idx").on(
       t.tenantId,
       t.menuDefinitionId,
@@ -2970,8 +2975,8 @@ export const menuItems = business.table(
       foreignColumns: [menuDefinitions.tenantId, menuDefinitions.id],
     }).onDelete("cascade"),
     foreignKey({
-      columns: [t.tenantId, t.parentItemId],
-      foreignColumns: [t.tenantId, t.id],
+      columns: [t.tenantId, t.menuDefinitionId, t.parentItemId],
+      foreignColumns: [t.tenantId, t.menuDefinitionId, t.id],
     }).onDelete("cascade"),
   ],
 );
