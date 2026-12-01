@@ -452,8 +452,8 @@ function conditionUsesOmittedField(
 type RuleDependencyPruning = {
   /** Seed unavailable inputs plus every control pruned through the cascade. */
   unavailableFieldKeys: Set<string>;
-  /** Controls removed because their own/section rules cannot be evaluated. */
-  prunedFieldKeys: Map<string, "hidden-field" | "read-only-field">;
+  /** Non-seed controls the cascade removed (descriptor filtering). */
+  prunedFieldKeys: Set<string>;
   /** Sections whose visibility rule cannot be evaluated. */
   prunedSectionKeys: Set<string>;
 };
@@ -462,14 +462,14 @@ type RuleDependencyPruning = {
  *  write validation. Seeds are inputs the caller cannot use (filtered away,
  *  unresolved, or otherwise unreadable); the closure then cascades through
  *  visibility/read-only rules because a pruned control is itself unavailable
- *  as an input to downstream rules. */
+ *  as an input to downstream rules. The unavailable set is computed to its
+ *  fixpoint BEFORE anything is classified against it — assigning outcomes
+ *  mid-iteration would make them depend on form ordering. */
 function pruneRuleDependents(
   sections: readonly ResolvedFormSection[],
   seedUnavailableFieldKeys: ReadonlySet<string>,
 ): RuleDependencyPruning {
   const unavailableFieldKeys = new Set(seedUnavailableFieldKeys);
-  const prunedFieldKeys = new Map<string, "hidden-field" | "read-only-field">();
-  const prunedSectionKeys = new Set<string>();
   let changed = true;
   while (changed) {
     changed = false;
@@ -478,22 +478,30 @@ function pruneRuleDependents(
         section.visibility,
         unavailableFieldKeys,
       );
-      if (sectionHidden) prunedSectionKeys.add(section.key);
       for (const field of section.fields) {
         if (unavailableFieldKeys.has(field.key)) continue;
-        const reason =
+        if (
           sectionHidden ||
-          conditionUsesOmittedField(field.visibility, unavailableFieldKeys)
-            ? "hidden-field"
-            : conditionUsesOmittedField(field.readOnly, unavailableFieldKeys)
-              ? "read-only-field"
-              : undefined;
-        if (reason !== undefined) {
+          conditionUsesOmittedField(field.visibility, unavailableFieldKeys) ||
+          conditionUsesOmittedField(field.readOnly, unavailableFieldKeys)
+        ) {
           unavailableFieldKeys.add(field.key);
-          prunedFieldKeys.set(field.key, reason);
           changed = true;
         }
       }
+    }
+  }
+  const prunedFieldKeys = new Set<string>();
+  const prunedSectionKeys = new Set<string>();
+  for (const section of sections) {
+    if (conditionUsesOmittedField(section.visibility, unavailableFieldKeys))
+      prunedSectionKeys.add(section.key);
+    for (const field of section.fields) {
+      if (
+        !seedUnavailableFieldKeys.has(field.key) &&
+        unavailableFieldKeys.has(field.key)
+      )
+        prunedFieldKeys.add(field.key);
     }
   }
   return { unavailableFieldKeys, prunedFieldKeys, prunedSectionKeys };
@@ -2036,20 +2044,33 @@ export class StudioEngineService {
         continue;
       }
       /* Mirror the filtered descriptor's pruning closure on the write gate:
-       * a control omitted because its rule input chain is unavailable is not
-       * writable merely because the server can evaluate that chain against
-       * the full record. */
-      const prunedReason = rulePruning.prunedSectionKeys.has(section.key)
-        ? "hidden-field"
-        : rulePruning.prunedFieldKeys.get(field.key);
-      if (prunedReason !== undefined) {
+       * a control whose rule input chain is unavailable is not writable
+       * merely because the server can evaluate that chain against the full
+       * record. The write target is classified directly against the
+       * fixpoint — visibility before read-only per §4.2's evaluation order,
+       * independent of form ordering — and the check applies even when the
+       * target is itself an unavailable input (a write-only field): its own
+       * rules still fail closed rather than being evaluated against
+       * protected values. */
+      const prunedHidden =
+        rulePruning.prunedSectionKeys.has(section.key) ||
+        conditionUsesOmittedField(
+          field.visibility,
+          rulePruning.unavailableFieldKeys,
+        );
+      const prunedReadOnly =
+        !prunedHidden &&
+        conditionUsesOmittedField(
+          field.readOnly,
+          rulePruning.unavailableFieldKeys,
+        );
+      if (prunedHidden || prunedReadOnly) {
         issues.push({
           path: `customFields.${valueKey}`,
-          code: prunedReason,
-          message:
-            prunedReason === "hidden-field"
-              ? "the visibility rule depends on a field the caller cannot read"
-              : "the read-only rule depends on a field the caller cannot read",
+          code: prunedHidden ? "hidden-field" : "read-only-field",
+          message: prunedHidden
+            ? "the visibility rule depends on a field the caller cannot read"
+            : "the read-only rule depends on a field the caller cannot read",
         });
         continue;
       }

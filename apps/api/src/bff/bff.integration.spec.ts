@@ -790,11 +790,35 @@ describe("P2-T11 ESS surface", () => {
           config: { access: { read: "admin", write: "admin" } },
         },
         {
+          // Placed BEFORE its visibility input on purpose: rejection codes
+          // must not depend on form ordering (visibility precedence per
+          // §4.2). Its read-only rule compares against a value the stored
+          // record never holds, so only the pruning gate can reject it.
+          key: "chain_before",
+          type: "text",
+          config: selfAccess,
+          overrides: {
+            visibility: { op: "eq", field: "f-dependent-self", value: "x" },
+            readOnly: { op: "eq", field: "f-admin-only", value: "y" },
+          },
+        },
+        {
           key: "dependent_self",
           type: "text",
           config: selfAccess,
           overrides: {
             visibility: { op: "eq", field: "f-admin-only", value: "x" },
+          },
+        },
+        {
+          // The same rules as chain_before, placed AFTER the visibility
+          // input — both orders must produce the same hidden-field denial.
+          key: "chain_after",
+          type: "text",
+          config: selfAccess,
+          overrides: {
+            visibility: { op: "eq", field: "f-dependent-self", value: "x" },
+            readOnly: { op: "eq", field: "f-admin-only", value: "y" },
           },
         },
         {
@@ -882,8 +906,10 @@ describe("P2-T11 ESS surface", () => {
         // cannot read, so the dependent field is fail-closed absent too.
         "dependent_self",
         // The second rule hop cascades: a control depending on the pruned
-        // dependent is absent as well.
+        // dependent is absent as well — in both form orders.
         "downstream_self",
+        "chain_before",
+        "chain_after",
         // Deactivation must not widen the admin-only atom's audience.
         "inactive_admin",
       ]) {
@@ -1055,6 +1081,13 @@ describe("P2-T11 ESS surface", () => {
       // rejects through the same shared pruning closure and writes nothing.
       await expectFieldDenied("dependent_self", "hidden-field");
       await expectFieldDenied("downstream_self", "hidden-field");
+      // Both chain targets carry the same rules in opposite form orders.
+      // Their server-side visibility evaluates TRUE (dependent_self = "x")
+      // and their read-only rule evaluates FALSE (admin_only ≠ "y"), so only
+      // the pruning gate can reject — and §4.2's visibility-before-read-only
+      // precedence must yield hidden-field regardless of ordering.
+      await expectFieldDenied("chain_before", "hidden-field");
+      await expectFieldDenied("chain_after", "hidden-field");
       const afterCascadeDenial = await run(tenantA, () =>
         employeeRepo.withTx((tx) =>
           employeeRepo.findEmployeeById(tx, employee.id),
@@ -1062,6 +1095,12 @@ describe("P2-T11 ESS surface", () => {
       );
       expect(afterCascadeDenial?.customFields).not.toHaveProperty(
         "downstream_self",
+      );
+      expect(afterCascadeDenial?.customFields).not.toHaveProperty(
+        "chain_before",
+      );
+      expect(afterCascadeDenial?.customFields).not.toHaveProperty(
+        "chain_after",
       );
       const customReadsBefore = await run(tenantA, () =>
         orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),

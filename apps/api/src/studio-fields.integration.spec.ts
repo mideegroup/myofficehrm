@@ -484,6 +484,57 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
   );
 
   envIt(
+    "write-only grouped edits fail closed on protected rule inputs instead of evaluating them server-side",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      /* The editor holds identity:write but NOT identity:read — a grouped
+       * field they can write but cannot read. write-only-via-axis is
+       * schema-invalid (write ⊆ read), so the group grant is the only way
+       * this state exists with valid config. */
+      await seedPublishedForm(tenantId, [
+        { key: "protected_input", type: "text", fieldGroup: "identity" },
+        {
+          key: "write_only_target",
+          type: "text",
+          fieldGroup: "identity",
+          overrides: {
+            visibility: { op: "eq", field: "f-protected-input", value: "x" },
+          },
+        },
+      ]);
+      const employee = await seedEmployee(tenantId);
+      const patch = (body: unknown, principal: AuthPrincipal) =>
+        run(tenantId, () =>
+          employeeController.update(principal, employee.id, body, request()),
+        );
+
+      // Server-side the visibility rule is SATISFIED — without the pruning
+      // gate the edit would evaluate against the protected value and land.
+      await patch(
+        { customFields: { protected_input: "x" } },
+        adminActor(tenantId),
+      );
+
+      const writeOnlyEditor = adminActor(tenantId, {
+        permissions: ["employee:read", "employee:write", "identity:write"],
+      });
+      const err = await expectHttpError(
+        patch({ customFields: { write_only_target: "x" } }, writeOnlyEditor),
+        422,
+        "VALIDATION_FAILED",
+      );
+      expect(detailCodes(err)).toContain("hidden-field");
+      const row = await run(tenantId, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, employee.id),
+        ),
+      );
+      expect(row?.customFields).not.toHaveProperty("write_only_target");
+    },
+  );
+
+  envIt(
     "successful PATCH writes per-key audit; GET omits denied groups and audits non-owner grouped reads",
     { timeout: TEST_TIMEOUT },
     async () => {
