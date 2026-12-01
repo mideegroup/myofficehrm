@@ -113,6 +113,28 @@ that first needs it (the P2-T12 → P3-T1 precedent):
   service integration posture.
 - **P4-T5 `prepareTree` migrated-content persistence refactor** —
   mandatory when the first non-identity schema migration ships.
+- **P4-T7 export lifecycle fidelity** (PR#84 round-4 review, three
+  interacting findings — one fix shape, needs a spec-level posture
+  decision first): (a) export sweeps purged field tombstones past the
+  sysadmin-only enumeration gate under plain `studio:read`; (b) archived
+  atoms export without lifecycle state and revive as ordinary inactive
+  fields on import; (c) `validateFormDefinition` may reject bindings to
+  inactive atoms even when the atom is in the bundle (unverified) — if
+  true, deactivated-field forms are non-promotable by validator design
+  and the honest posture (strip-bindings-with-disposition vs export
+  warning vs validator import-mode) is a spec amendment, not an
+  implementation detail. Fix must reconcile (a)+(b)'s exclusion instinct
+  with the bundle self-consistency requirement that motivated round 3.
+- **P4-T7 import/publish lock-order inversion** (PR#84 round-4 review):
+  import locks version rows ascending (published first) while publish
+  locks draft-then-superseded — a genuine deadlock cycle PostgreSQL
+  aborts under concurrency. Fix: consistent ordering or a shared
+  key-scoped advisory lock across both paths; regression coverage then
+  lands under the P4-T5 concurrency harness above.
+- **P4-T7 export/import HTTP-level smoke** — the round-trip spec
+  exercises services directly; controller query parsing/envelope wiring
+  accepted as a gap in round 3 (extends the P4-T5 smoke-pass debt to
+  the definitions surface).
 
 ---
 
