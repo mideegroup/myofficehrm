@@ -51,7 +51,15 @@ versioning follows SemVer once tagged releases begin.
   receive in-place edits (the published row is never mutated — import
   mints a fresh draft instead); and import's zod mapping now preserves
   documented grammar codes (`condition-depth`, `axis-unknown`…) exactly
-  as the direct write path does.
+  as the direct write path does. Round-3 CI repair: the T5
+  forms spec now self-provisions the KMS fixture key like every sibling
+  (it previously survived only on vitest worker-order env leakage — CI
+  exposed it once the drift fix unblocked the api test step), and the
+  e2e lane raises AUTH_RATE_LIMIT_MAX to 500 — 50 was sized before the
+  suite grew past 26 login call-sites inside one fixed window; no spec
+  asserts throttle behavior. Verified locally: forms spec 15/15 with
+  KMS_MASTER_KEY unset; full playwright lane 30/30 including both
+  previously-429ing screen-pattern tests.
 
 - **P4-T6 — ESS custom-field descriptor + validated self-service values**
   (2026-12-01, on `feature/p4-ess-custom-fields` — uncommitted pending

@@ -34,6 +34,12 @@ import type { PatchFormBody } from "./studio/studio-forms.dto.js";
 
 const DB =
   !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+// Self-provision the KMS fixture key exactly like the sibling specs —
+// nothing in CI sets it, and relying on another spec's process-wide env
+// leak makes this file's pass/fail a function of vitest worker ordering.
+if (DB && !process.env.KMS_MASTER_KEY) {
+  process.env.KMS_MASTER_KEY = "ab".repeat(32);
+}
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
