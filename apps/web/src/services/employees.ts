@@ -90,4 +90,14 @@ export const employeesApi = {
   listAddresses(id: string) {
     return apiData<{ items: AddressDto[] }>(`/employees/${id}/addresses`);
   },
+  upsertAddress(
+    id: string,
+    type: "home" | "mailing",
+    body: Record<string, unknown>,
+  ) {
+    return apiData<AddressDto>(`/employees/${id}/addresses/${type}`, {
+      method: "PUT",
+      body,
+    });
+  },
 };

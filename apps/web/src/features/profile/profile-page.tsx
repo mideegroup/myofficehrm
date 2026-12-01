@@ -70,6 +70,19 @@ export function ProfilePage() {
           : (profile.employee?.customFields?.[field.valueKey] ?? null);
     }
   }
+  // Builtin values are read-only inputs to evaluation: a visibility or
+  // read-only condition on a custom field may reference a builtin input
+  // (e.g. preferredName) — stripping the builtin rows from the render
+  // descriptor must not strip them from the evaluator's record, or the
+  // condition evaluates against a missing value.
+  const builtinValues: Record<string, unknown> = {};
+  for (const section of descriptor.sections) {
+    for (const field of section.fields) {
+      if (field.bindingKind !== "builtin") continue;
+      builtinValues[field.key] =
+        (profile.employee?.[field.bindingRef] as unknown) ?? null;
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -92,6 +105,7 @@ export function ProfilePage() {
         <ResolvedForm
           descriptor={customOnly}
           initialValues={initialValues}
+          extraValues={builtinValues}
           errors={errors}
           submitting={submitting}
           onSubmit={(changed) => {

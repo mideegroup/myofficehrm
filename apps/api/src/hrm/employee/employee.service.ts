@@ -623,6 +623,7 @@ export class EmployeeService {
       }
       const result = await this.repo.listEmployees(tx, {
         limit: (q.limit ?? 100) + 1,
+        ...(q.q === undefined ? {} : { q: q.q }),
         ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
         ...(q.status === undefined ? {} : { status: q.status }),
         ...(q.view === undefined ? {} : { view: q.view }),

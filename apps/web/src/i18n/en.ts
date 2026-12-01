@@ -64,6 +64,13 @@ export const en: TranslationDictionary = {
   "studio.helpText": "Help text",
   "studio.configJson": "Configuration JSON",
   "studio.invalidJson": "Invalid JSON",
+  "studio.formErrorSummary": "Some changes could not be saved:",
+  "studio.ungrouped": "(ungrouped)",
+  "studio.accessRead": "Read axis (admin|self|manager|permission:…)",
+  "studio.accessWrite": "Write axis (admin|self|manager|permission:…)",
+  "studio.options": "Options",
+  "studio.optionsHint": "One option per line: key|Label (label optional)",
+  "studio.optionsRequired": "Choice fields need at least one option.",
   "studio.frozenAxesHint":
     "Key, type, and field group are immutable or server-locked once referenced.",
   "studio.logoUpload": "Theme logo",

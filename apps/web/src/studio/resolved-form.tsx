@@ -84,6 +84,10 @@ function FieldControl({
         <Input
           {...common}
           type="number"
+          // The browser default step of 1 makes native validation reject
+          // valid fractional input; the schema bounds magnitude, not
+          // fractions (config.integer is server-validated on submit).
+          step="any"
           value={text}
           placeholder={field.placeholder}
           onChange={(event) =>
@@ -94,41 +98,47 @@ function FieldControl({
         />
       );
     case "currency": {
+      // currencyValueSchema is `{amountMinor: decimal-integer-STRING,
+      // currencyCode}` — the wire type is a string, and clearing the
+      // amount must clear the FIELD (null), not send a null inside the
+      // object.
       const row =
         typeof value === "object" && value !== null
           ? (value as Record<string, unknown>)
           : {};
+      const currencyCode =
+        typeof row["currencyCode"] === "string" ? row["currencyCode"] : "LKR";
       return (
         <div className="grid grid-cols-[1fr_96px] gap-2">
           <Input
             {...common}
             type="number"
+            step="any"
             value={row["amountMinor"] == null ? "" : String(row["amountMinor"])}
-            onChange={(event) =>
+            onChange={(event) => {
+              if (event.target.value === "") {
+                onChange(null);
+                return;
+              }
               onChange({
-                amountMinor:
-                  event.target.value === "" ? null : Number(event.target.value),
-                currencyCode:
-                  typeof row["currencyCode"] === "string"
-                    ? row["currencyCode"]
-                    : "LKR",
-              })
-            }
+                amountMinor: String(event.target.value),
+                currencyCode,
+              });
+            }}
           />
           <Input
             aria-label={`${field.label} currency`}
             disabled={disabled}
-            value={
-              typeof row["currencyCode"] === "string"
-                ? row["currencyCode"]
-                : "LKR"
-            }
-            onChange={(event) =>
+            value={currencyCode}
+            onChange={(event) => {
+              if (row["amountMinor"] == null || row["amountMinor"] === "") {
+                return;
+              }
               onChange({
-                amountMinor: row["amountMinor"] ?? null,
+                amountMinor: String(row["amountMinor"]),
                 currencyCode: event.target.value.toUpperCase(),
-              })
-            }
+              });
+            }}
           />
         </div>
       );
@@ -143,12 +153,24 @@ function FieldControl({
         />
       );
     case "date-time":
+      // datetimeValueSchema demands an offset-bearing ISO instant; the
+      // datetime-local input carries no zone. Convert local-input → UTC
+      // ISO on change and ISO → local-input for display.
       return (
         <Input
           {...common}
           type="datetime-local"
-          value={text.slice(0, 16)}
-          onChange={(event) => onChange(event.target.value || null)}
+          value={isoToLocalInput(text)}
+          onChange={(event) => {
+            if (event.target.value === "") {
+              onChange(null);
+              return;
+            }
+            const parsed = new Date(event.target.value);
+            onChange(
+              Number.isNaN(parsed.getTime()) ? null : parsed.toISOString(),
+            );
+          }}
         />
       );
     case "boolean":
@@ -264,6 +286,16 @@ function fieldTypesOf(
   );
 }
 
+/** ISO instant → `datetime-local` input value in the browser's own zone.
+ *  Unparseable input passes through unchanged (the control shows blank). */
+function isoToLocalInput(iso: string): string {
+  if (iso === "") return "";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(0, 16);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
+
 function rulesFor(fields: FormFieldDescriptor[]): FieldRuleMap {
   const rules: Record<
     string,
@@ -286,12 +318,18 @@ function rulesFor(fields: FormFieldDescriptor[]): FieldRuleMap {
 function ResolvedFormInner({
   descriptor,
   initialValues,
+  extraValues = {},
   errors = {},
   submitting = false,
   onSubmit,
 }: {
   descriptor: FormDescriptor;
   initialValues: StudioDraftValues;
+  /** Read-only inputs to rule evaluation only — never rendered (they
+   *  are not descriptor fields), never submitted (submission iterates
+   *  descriptor fields). ESS surfaces use this for builtin values a
+   *  visibility/read-only condition may reference. */
+  extraValues?: StudioDraftValues;
   errors?: Record<string, string>;
   submitting?: boolean;
   onSubmit(changed: StudioDraftValues): void;
@@ -301,7 +339,7 @@ function ResolvedFormInner({
     [descriptor],
   );
   const [values, setValues] = useState<StudioDraftValues>(() => {
-    const draft: StudioDraftValues = {};
+    const draft: StudioDraftValues = { ...extraValues };
     for (const field of fields) {
       draft[field.key] = initialValues[field.key] ?? field.default ?? null;
     }
@@ -326,6 +364,18 @@ function ResolvedFormInner({
   const submit = () => {
     const changed: StudioDraftValues = {};
     for (const field of fields) {
+      // Submission uses the same visibility/read-only evaluation as
+      // rendering: a field a live condition hides (or locks) is not the
+      // user's edit to make, and the server correctly rejects it with
+      // `hidden-field`/`read-only-field` — an error with no visible
+      // control to attach to. Pruned dependents never appear in the
+      // descriptor, so they are absent here by construction.
+      if (
+        evaluation.visibility[field.key] === false ||
+        evaluation.readOnly[field.key] === true
+      ) {
+        continue;
+      }
       if (!valueEquals(values[field.key], initial[field.key])) {
         changed[field.key] = values[field.key] ?? null;
       }
@@ -337,6 +387,24 @@ function ResolvedFormInner({
     console.warn("Unresolved form descriptor", descriptor.reason);
   }
 
+  // Form-level error summary: server rejections keyed to a field that is
+  // not currently rendered (hidden by a live condition, or unmappable —
+  // `__form`) have no control to attach to; surface them here instead of
+  // dropping them.
+  const visibleKeys = new Set(
+    fields
+      .filter(
+        (field) =>
+          field.unresolved !== true &&
+          field.type !== undefined &&
+          evaluation.visibility[field.key] !== false,
+      )
+      .map((field) => field.key),
+  );
+  const formLevelErrors = Object.entries(errors).filter(
+    ([key]) => key === "__form" || !visibleKeys.has(key),
+  );
+
   return (
     <form
       className="space-y-6"
@@ -345,6 +413,19 @@ function ResolvedFormInner({
         submit();
       }}
     >
+      {formLevelErrors.length === 0 ? null : (
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          <p className="font-medium">{t("studio.formErrorSummary")}</p>
+          <ul className="mt-1 list-disc pl-5">
+            {formLevelErrors.map(([key, message]) => (
+              <li key={key}>{message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {descriptor.sections
         .slice()
         .sort((a, b) => a.position - b.position)
@@ -448,11 +529,15 @@ function ResolvedFormInner({
 export function ResolvedForm(props: {
   descriptor: FormDescriptor;
   initialValues: StudioDraftValues;
+  extraValues?: StudioDraftValues;
   errors?: Record<string, string>;
   submitting?: boolean;
   onSubmit(changed: StudioDraftValues): void;
 }) {
   return (
-    <ResolvedFormInner key={JSON.stringify(props.initialValues)} {...props} />
+    <ResolvedFormInner
+      key={JSON.stringify([props.initialValues, props.extraValues ?? {}])}
+      {...props}
+    />
   );
 }

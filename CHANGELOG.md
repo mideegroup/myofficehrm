@@ -34,6 +34,28 @@ versioning follows SemVer once tagged releases begin.
   root test tasks 31/31, Prettier PASS; screenshots in
   `docs/roadmap/evidence/p4-t9/`.
 
+- **P4-T9 review round — descriptor visibility + consumer correctness**
+  (2026-12-02, same branch): the PR-review round fixes the posture break
+  and twenty consumer defects. `/studio/resolve/*` is now
+  authenticated-only rather than `studio:read`-gated — the §7.4
+  per-caller born-filtering is the content protection (spec §9.1 amended,
+  config-engine v0.4), proven by a per-caller filtering integration test
+  and a strengthened member-resolution e2e leg. Studio nav children
+  render in the sidebar/palette/top-nav; menu/dashboard create bodies
+  match the strict `{key}` schemas; builder editors load PATCH-shaped
+  projections so details round-trip; employment mirrors render read-only
+  (no silent drop — §3.2 lifecycle events are their write path) while
+  address edits route through the address upsert with partial-failure
+  reporting; hidden/read-only fields no longer submit (a form-level error
+  summary carries unmappable rejections); ESS evaluation keeps builtin
+  inputs; unsaved-changes guarding covers the top-nav strip + user menu;
+  revise offers on superseded definitions; field creation expresses
+  access axes + ungrouped fields + choice options; currency/datetime/number
+  wire formats validate; employee search filters server-side and lists
+  paginate; theme mode defaults ride their own storage key; and theme
+  layout/typography tokens (baseSize, headingScale, sidebarWidth,
+  contentWidth) gained real shell consumers.
+
 - **P4-T8 — studio builders for menus, dashboards, and themes** (2026-12-01,
   on `feature/p4-builders` — uncommitted pending owner review): the three
   remaining composite write surfaces land on the shared P4-T5 lifecycle

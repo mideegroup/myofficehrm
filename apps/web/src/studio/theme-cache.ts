@@ -1,6 +1,6 @@
 import { colourMap, resetScheme } from "@myofficehrm/theme";
 
-import { applyModePreference } from "../theme/use-dark-mode";
+import { applyThemeModeDefault } from "../theme/use-dark-mode";
 import type { ThemeDescriptor } from "../types/studio";
 
 const LAST_TENANT_KEY = "moh.theme.lastTenant";
@@ -14,7 +14,10 @@ const THEME_TOKEN_VARS: Record<string, string> = {
   headingScale: "--studio-heading-scale",
   sidebarWidth: "--studio-sidebar-width",
   contentWidth: "--studio-content-width",
-  logoFileObjectId: "--studio-logo-file-object-id",
+  // logoFileObjectId is deliberately NOT a CSS variable — an object id
+  // is not a consumable style value. A sidebar render through the file
+  // pipeline is the honest consumer; until it lands the token still
+  // round-trips in the descriptor/server tree, unwritten here.
 };
 
 function clearThemeTokens(el: HTMLElement): void {
@@ -72,16 +75,12 @@ export function applyThemeDescriptor(
     /* storage unavailable */
   }
 
-  try {
-    if (
-      localStorage.getItem("mode") === null &&
-      descriptor.modeDefault !== "system"
-    ) {
-      applyModePreference(descriptor.modeDefault);
-    }
-  } catch {
-    /* storage unavailable */
-  }
+  // The theme default applies on every paint of THIS theme — a user who
+  // never toggled follows the current theme, while an explicit toggle
+  // (the `mode` key) keeps winning (use-dark-mode's resolution order).
+  applyThemeModeDefault(
+    descriptor.modeDefault === "system" ? null : descriptor.modeDefault,
+  );
 }
 
 export function cachedTenantTheme(): {

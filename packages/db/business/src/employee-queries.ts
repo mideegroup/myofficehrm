@@ -5,6 +5,7 @@ import {
   eq,
   gt,
   gte,
+  ilike,
   inArray,
   isNotNull,
   isNull,
@@ -92,6 +93,15 @@ export interface EmployeeListOptions {
   /** P2-T8 — the resolved row-scope bound: when set, only these ids
    *  satisfy (the caller unions its per-grant sets + the self axis). */
   ids?: readonly string[] | undefined;
+  /** Case-insensitive substring over the directory columns — name,
+   *  employee number, work email (the employees-page search box). */
+  q?: string | undefined;
+}
+
+/** ILIKE pattern for a user-typed substring — the wildcard characters
+ *  are data, not pattern syntax (backslash is ILIKE's default escape). */
+function containsPattern(raw: string): string {
+  return "%" + raw.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
 }
 
 function where(...clauses: (SQL | undefined)[]): SQL | undefined {
@@ -195,6 +205,15 @@ export async function listEmployees(
           ? undefined
           : eq(employees.departmentId, opts.departmentId),
         opts.ids === undefined ? undefined : inArray(employees.id, opts.ids),
+        opts.q === undefined || opts.q.trim() === ""
+          ? undefined
+          : or(
+              ilike(employees.firstName, containsPattern(opts.q.trim())),
+              ilike(employees.lastName, containsPattern(opts.q.trim())),
+              ilike(employees.preferredName, containsPattern(opts.q.trim())),
+              ilike(employees.employeeNumber, containsPattern(opts.q.trim())),
+              ilike(employees.workEmail, containsPattern(opts.q.trim())),
+            ),
         opts.cursor === undefined ? undefined : gt(employees.id, opts.cursor),
       ),
     )

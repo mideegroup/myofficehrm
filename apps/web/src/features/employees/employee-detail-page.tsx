@@ -12,9 +12,34 @@ import {
 } from "../../services/employees";
 import { studioApi } from "../../services/studio";
 import { studioFieldErrors } from "../../studio/error-map";
-import { hostValuesFor, splitChangedValues } from "../../studio/host-values";
+import {
+  hostValuesFor,
+  isSavableBuiltin,
+  splitChangedValues,
+} from "../../studio/host-values";
 import { ResolvedForm } from "../../studio/resolved-form";
 import type { FormDescriptor } from "../../types/studio";
+
+/** Employment mirrors and lifecycle-managed assignment refs have no
+ *  direct write endpoint (§3.2 moves them through dated lifecycle
+ *  events — a form-field edit is not an event). Rendering them editable
+ *  was a silent-drop: the page reported success while the edit vanished.
+ *  The host forces those bindings read-only until a lifecycle-event
+ *  write surface lands (backlog deferral, see phase-4-backlog P4-T9
+ *  evidence). */
+function savableDescriptor(descriptor: FormDescriptor): FormDescriptor {
+  return {
+    ...descriptor,
+    sections: descriptor.sections.map((section) => ({
+      ...section,
+      fields: section.fields.map((field) =>
+        field.bindingKind === "builtin" && !isSavableBuiltin(field.bindingRef)
+          ? { ...field, readOnly: true }
+          : field,
+      ),
+    })),
+  };
+}
 
 export function EmployeeDetailPage() {
   const { id = "" } = useParams();
@@ -95,7 +120,7 @@ export function EmployeeDetailPage() {
         </p>
       ) : null}
       <ResolvedForm
-        descriptor={descriptor}
+        descriptor={savableDescriptor(descriptor)}
         initialValues={hostValuesFor(
           descriptor,
           employee,
@@ -106,23 +131,50 @@ export function EmployeeDetailPage() {
         submitting={submitting}
         onSubmit={(changed) => {
           setSaved(false);
-          const split = splitChangedValues(descriptor, changed);
+          const split = splitChangedValues(descriptor, changed, addresses);
           const body: Record<string, unknown> = { ...split.hostPatch };
           if (Object.keys(split.customFields).length > 0)
             body["customFields"] = split.customFields;
           setSubmitting(true);
           setErrors({});
-          employeesApi.patch(id, body).then(
-            () => {
-              setSubmitting(false);
-              setSaved(true);
+          // Partial-failure reporting: the employee patch and each
+          // address upsert are independent writes — every failure is
+          // collected and surfaced; success is only reported when every
+          // write the edit implied actually landed.
+          const writes: Promise<unknown>[] = [];
+          const failures: Record<string, string>[] = [];
+          if (Object.keys(body).length > 0) {
+            writes.push(
+              employeesApi.patch(id, body).then(undefined, (error: unknown) => {
+                failures.push(studioFieldErrors(error, descriptor));
+              }),
+            );
+          }
+          for (const address of split.addresses) {
+            writes.push(
+              employeesApi
+                .upsertAddress(id, address.type, address.body)
+                .then(undefined, (error: unknown) => {
+                  failures.push(
+                    error instanceof ApiError
+                      ? {
+                          __form: `${address.type} address: ${error.message}`,
+                        }
+                      : { __form: `${address.type} address: save failed` },
+                  );
+                }),
+            );
+          }
+          Promise.all(writes).then(() => {
+            setSubmitting(false);
+            if (failures.length > 0) {
+              setErrors(Object.assign({}, ...failures));
               setReload((n) => n + 1);
-            },
-            (error) => {
-              setSubmitting(false);
-              setErrors(studioFieldErrors(error, descriptor));
-            },
-          );
+              return;
+            }
+            setSaved(true);
+            setReload((n) => n + 1);
+          });
         }}
       />
     </div>

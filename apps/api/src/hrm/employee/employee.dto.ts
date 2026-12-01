@@ -43,6 +43,9 @@ export const uuidParam = uuid;
 
 export const listQuery = z.object({
   cursor: z.string().optional(),
+  /** Directory search — case-insensitive substring over name, employee
+   *  number and work email (the employees-page search box). */
+  q: z.string().trim().min(1).max(200).optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
   /** Domain-state filter (the domain profile's `status`). */
   status: z.enum(["active", "onLeave", "suspended", "separated"]).optional(),

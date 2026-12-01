@@ -35,6 +35,78 @@ function ErrorLine({ error }: { error: unknown }) {
   return <StudioErrorDetails error={error} />;
 }
 
+/* Detail responses are server-serialized trees; the PATCH schemas accept
+ * only their input shapes. Project one into the other before the editor
+ * sees it — otherwise the editor's own load fails its save (server `id`s,
+ * `schemaVersion` metadata, menu `parentItemId` + null icons where the
+ * input wants `parentKey` + absent icons). */
+function projectContentForPatch(contentKey: string, detail: Row): unknown {
+  if (contentKey === "__themeContent") {
+    return {
+      scheme: detail["scheme"],
+      modeDefault: detail["modeDefault"],
+      tokens: detail["tokens"] ?? {},
+    };
+  }
+  if (contentKey === "items") {
+    const rows = Array.isArray(detail["items"])
+      ? (detail["items"] as Record<string, unknown>[])
+      : [];
+    const keyById = new Map(
+      rows.map((row) => [row["id"], row["key"]] as const),
+    );
+    return rows.map((row) => ({
+      key: row["key"],
+      label: row["label"],
+      ...(row["icon"] == null ? {} : { icon: row["icon"] }),
+      position: row["position"],
+      parentKey:
+        row["parentItemId"] == null
+          ? null
+          : (keyById.get(row["parentItemId"]) ?? null),
+      routeId: row["routeId"] ?? null,
+      badge: row["badge"] ?? null,
+      requiredPermission: row["requiredPermission"] ?? null,
+      requiredModule: row["requiredModule"] ?? null,
+    }));
+  }
+  if (contentKey === "widgets") {
+    const rows = Array.isArray(detail["widgets"])
+      ? (detail["widgets"] as Record<string, unknown>[])
+      : [];
+    return rows.map((row) => ({
+      key: row["key"],
+      componentId: row["componentId"],
+      position: row["position"],
+      title: row["title"] ?? null,
+      dataConfig: row["dataConfig"] ?? null,
+      requiredPermission: row["requiredPermission"] ?? null,
+      requiredModule: row["requiredModule"] ?? null,
+    }));
+  }
+  // form sections — strip row ids + schema metadata, keep the input axes.
+  const sections = Array.isArray(detail["sections"])
+    ? (detail["sections"] as Record<string, unknown>[])
+    : [];
+  return sections.map((section) => ({
+    key: section["key"],
+    title: section["title"],
+    position: section["position"],
+    collapsible: section["collapsible"],
+    visibility: section["visibility"] ?? null,
+    fields: (Array.isArray(section["fields"])
+      ? (section["fields"] as Record<string, unknown>[])
+      : []
+    ).map((field) => ({
+      key: field["key"],
+      position: field["position"],
+      bindingKind: field["bindingKind"],
+      bindingRef: field["bindingRef"],
+      overrides: field["overrides"] ?? {},
+    })),
+  }));
+}
+
 function DefinitionManager({
   kind,
   title,
@@ -47,10 +119,14 @@ function DefinitionManager({
   createBody,
   contentKey,
   activeView,
+  editableKey = false,
 }: {
   kind: string;
   title: string;
-  list(view: string): Promise<{ items: Row[] }>;
+  list(
+    view: string,
+    cursor?: string,
+  ): Promise<{ items: Row[]; nextCursor?: string | null }>;
   get(id: string): Promise<Row>;
   create(body: Record<string, unknown>): Promise<unknown>;
   patch(id: string, body: Record<string, unknown>): Promise<unknown>;
@@ -63,11 +139,15 @@ function DefinitionManager({
   createBody: Record<string, unknown>;
   contentKey: string;
   activeView: string;
+  editableKey?: boolean;
 }) {
   const session = useShell();
   const can = (permission: string) => session.nav.permissions.has(permission);
   const [view, setView] = useState(activeView);
   const [items, setItems] = useState<Row[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [createKey, setCreateKey] = useState(String(createBody["key"] ?? ""));
   const [selected, setSelected] = useState<Row | null>(null);
   const [text, setText] = useState("[]");
   const [error, setError] = useState<unknown>(null);
@@ -75,21 +155,27 @@ function DefinitionManager({
   const listRef = useRef(list);
   listRef.current = list;
   useEffect(() => {
-    listRef.current(view).then((page) => setItems(page.items), setError);
+    listRef.current(view).then((page) => {
+      setItems(page.items);
+      setNextCursor(page.nextCursor ?? null);
+    }, setError);
   }, [reload, view]);
   const refresh = () => setReload((n) => n + 1);
+  const loadMore = () => {
+    if (nextCursor === null) return;
+    setLoadingMore(true);
+    listRef.current(view, nextCursor).then((page) => {
+      setItems((current) => [...(current ?? []), ...page.items]);
+      setNextCursor(page.nextCursor ?? null);
+      setLoadingMore(false);
+    }, setError);
+  };
   const open = (row: Row) => {
     get(row.id).then((detail) => {
       setSelected(detail);
-      const content =
-        contentKey === "__themeContent"
-          ? {
-              scheme: detail["scheme"],
-              modeDefault: detail["modeDefault"],
-              tokens: detail["tokens"] ?? {},
-            }
-          : (detail[contentKey] ?? []);
-      setText(JSON.stringify(content, null, 2));
+      setText(
+        JSON.stringify(projectContentForPatch(contentKey, detail), null, 2),
+      );
     }, setError);
   };
   const save = () => {
@@ -165,9 +251,22 @@ function DefinitionManager({
             <option value="archived">{t("studio.viewArchived")}</option>
             <option value="purged">{t("studio.viewPurged")}</option>
           </select>
+          {editableKey ? (
+            <input
+              aria-label={t("studio.key")}
+              placeholder={t("studio.key")}
+              className={input}
+              value={createKey}
+              onChange={(event) => setCreateKey(event.target.value)}
+            />
+          ) : null}
           <Button
             size="sm"
-            onClick={() => create(createBody).then(refresh, setError)}
+            onClick={() =>
+              create(
+                editableKey ? { ...createBody, key: createKey } : createBody,
+              ).then(refresh, setError)
+            }
           >
             {t("studio.createDraft")}
           </Button>
@@ -175,21 +274,39 @@ function DefinitionManager({
         {items === null ? (
           <Skeleton className="h-24 w-full" />
         ) : (
-          <table className="w-full text-sm">
-            <tbody>
-              {items.map((row) => (
-                <tr key={row.id} className="border-t border-border">
-                  <td className="py-2">{row.key}</td>
-                  <td>{String(row.status ?? row.state ?? "")}</td>
-                  <td className="text-right">
-                    <Button size="sm" variant="ghost" onClick={() => open(row)}>
-                      {t("common.edit")}
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <>
+            <table className="w-full text-sm">
+              <tbody>
+                {items.map((row) => (
+                  <tr key={row.id} className="border-t border-border">
+                    <td className="py-2">{row.key}</td>
+                    <td>{String(row.status ?? row.state ?? "")}</td>
+                    <td className="text-right">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => open(row)}
+                      >
+                        {t("common.edit")}
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {nextCursor === null ? null : (
+              <div className="mt-3 text-center">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={loadingMore}
+                  onClick={loadMore}
+                >
+                  {t("common.loadMore")}
+                </Button>
+              </div>
+            )}
+          </>
         )}
       </Card>
       {selected === null ? null : (
@@ -202,8 +319,8 @@ function DefinitionManager({
           </p>
           {kind === "theme" &&
           view === activeView &&
-          status === "published" &&
-          can("studio:publish") ? (
+          status === "draft" &&
+          can("studio:write") ? (
             <div className="space-y-2 rounded-lg border border-border p-3">
               <label
                 className="text-sm font-medium text-foreground"
@@ -282,7 +399,7 @@ function DefinitionManager({
               </Button>
             ) : null}
             {view === activeView &&
-            status === "published" &&
+            (status === "published" || status === "superseded") &&
             can("studio:write") ? (
               <Button
                 size="sm"
@@ -382,7 +499,7 @@ export function StudioMenusPage() {
       kind="menu"
       title={t("studio.menusTitle")}
       contentKey="items"
-      createBody={{ key: "main-nav", items: [] }}
+      createBody={{ key: "main-nav" }}
       activeView="active"
       list={(view) =>
         studioApi.listMenus({ limit: 50, view }) as unknown as Promise<{
@@ -403,7 +520,7 @@ export function StudioDashboardsPage() {
       kind="dashboard"
       title={t("studio.dashboardsTitle")}
       contentKey="widgets"
-      createBody={{ key: "home", widgets: [] }}
+      createBody={{ key: "home" }}
       activeView="active"
       list={(view) =>
         studioApi.listDashboards({ limit: 50, view }) as unknown as Promise<{
@@ -434,6 +551,7 @@ export function StudioThemesPage() {
           modeDefault: "system",
           tokens: {},
         }}
+        editableKey
         activeView="active"
         list={(view) =>
           studioApi.listThemes({ limit: 50, view }) as unknown as Promise<{

@@ -36,8 +36,13 @@ export function StudioFieldsPage() {
     key: "",
     label: "",
     type: "text",
-    fieldGroup: "notes",
+    fieldGroup: "",
+    accessRead: "admin",
+    accessWrite: "admin",
+    options: "",
   });
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [reload, setReload] = useState(0);
   const [view, setView] = useState("list");
 
@@ -46,24 +51,78 @@ export function StudioFieldsPage() {
   useEffect(() => {
     studioApi
       .listFields({ target: "employee", limit: 100, view })
-      .then((page) => setItems(page.items), setError);
+      .then((page) => {
+        setItems(page.items);
+        setNextCursor(page.nextCursor ?? null);
+      }, setError);
   }, [reload, view]);
 
   const refresh = () => setReload((n) => n + 1);
 
+  const loadMore = () => {
+    if (nextCursor === null) return;
+    setLoadingMore(true);
+    studioApi
+      .listFields({ target: "employee", limit: 100, view, cursor: nextCursor })
+      .then((page) => {
+        setItems((current) => [...(current ?? []), ...page.items]);
+        setNextCursor(page.nextCursor ?? null);
+        setLoadingMore(false);
+      }, setError);
+  };
+
+  const choiceType = ["select", "multi-select", "radio"].includes(form.type);
+
   const create = () => {
+    // Choice types are invalid without options — the field can never
+    // hold a value. Parse one `key|label` (or bare key) per line; refuse
+    // creation with a visible error instead of producing a broken def.
+    let options: { key: string; label: string }[] = [];
+    if (choiceType) {
+      options = form.options
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== "")
+        .map((line) => {
+          const [key, label] = line.split("|");
+          const trimmed = (key ?? "").trim();
+          return { key: trimmed, label: (label ?? trimmed).trim() };
+        })
+        .filter((option) => option.key !== "");
+      if (options.length === 0) {
+        setError(new Error(t("studio.optionsRequired")));
+        return;
+      }
+    }
+    const access = {
+      read: form.accessRead.trim() || "admin",
+      write: form.accessWrite.trim() || "admin",
+    };
     studioApi
       .createField({
         key: form.key,
         target: "employee",
         type: form.type,
-        fieldGroup: form.fieldGroup,
+        // Empty selection = ungrouped — the only posture a self-writable
+        // ESS field can take (grouped self-writes are server-rejected).
+        fieldGroup: form.fieldGroup === "" ? null : form.fieldGroup,
         label: form.label,
-        config: { access: { read: "admin", write: "admin" } },
+        config: {
+          access,
+          ...(options.length > 0 ? { options } : {}),
+        },
       })
       .then(() => {
         setError(null);
-        setForm({ key: "", label: "", type: "text", fieldGroup: "notes" });
+        setForm({
+          key: "",
+          label: "",
+          type: "text",
+          fieldGroup: "",
+          accessRead: "admin",
+          accessWrite: "admin",
+          options: "",
+        });
         refresh();
       }, setError);
   };
@@ -82,7 +141,9 @@ export function StudioFieldsPage() {
       studioApi
         .patchField(selected.id, {
           label: editLabel,
-          ...(editHelp === "" ? {} : { helpText: editHelp }),
+          // patchFieldBody accepts nullable helpText — omitting the key
+          // keeps the old value, so clearing must send the explicit null.
+          helpText: editHelp === "" ? null : editHelp,
           config,
         })
         .then(() => {
@@ -153,6 +214,7 @@ export function StudioFieldsPage() {
           value={form.fieldGroup}
           onChange={(e) => setForm({ ...form, fieldGroup: e.target.value })}
         >
+          <option value="">{t("studio.ungrouped")}</option>
           {(registry?.fieldGroups ?? []).map((group) => (
             <option key={group} value={group}>
               {group}
@@ -162,6 +224,29 @@ export function StudioFieldsPage() {
         <Button onClick={create} disabled={!can("studio:write")}>
           {t("studio.createField")}
         </Button>
+        <Input
+          aria-label={t("studio.accessRead")}
+          className={inputCx}
+          placeholder={t("studio.accessRead")}
+          value={form.accessRead}
+          onChange={(e) => setForm({ ...form, accessRead: e.target.value })}
+        />
+        <Input
+          aria-label={t("studio.accessWrite")}
+          className={inputCx}
+          placeholder={t("studio.accessWrite")}
+          value={form.accessWrite}
+          onChange={(e) => setForm({ ...form, accessWrite: e.target.value })}
+        />
+        {choiceType ? (
+          <Textarea
+            aria-label={t("studio.options")}
+            placeholder={t("studio.optionsHint")}
+            className="min-h-20 font-mono text-xs md:col-span-3"
+            value={form.options}
+            onChange={(e) => setForm({ ...form, options: e.target.value })}
+          />
+        ) : null}
       </Card>
       <Card className="flex max-w-sm items-center gap-2 p-3">
         <label className="text-xs text-muted-foreground" htmlFor="field-view">
@@ -288,6 +373,18 @@ export function StudioFieldsPage() {
               })}
             </tbody>
           </table>
+        )}
+        {nextCursor === null ? null : (
+          <div className="mt-3 text-center">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={loadingMore}
+              onClick={loadMore}
+            >
+              {t("common.loadMore")}
+            </Button>
+          </div>
         )}
       </Card>
       {selected === null ? null : (

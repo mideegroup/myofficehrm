@@ -32,12 +32,14 @@ export function studioFieldErrors(
         .flatMap((section) => section.fields)
         .find((field) => field.key === root || field.bindingRef === root)?.key;
     }
-    if (key !== undefined) {
-      out[key] =
-        typeof row.message === "string"
-          ? row.message
-          : String(row.code ?? "Invalid value");
-    }
+    const message =
+      typeof row.message === "string"
+        ? row.message
+        : String(row.code ?? "Invalid value");
+    // Unmappable rows must not vanish — the form-level summary renders
+    // them under the synthetic `__form` key (a server rejection the user
+    // can neither see nor act on is a silent failure).
+    out[key ?? "__form"] = message;
   }
   return out;
 }

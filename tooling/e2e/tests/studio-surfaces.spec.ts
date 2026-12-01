@@ -564,9 +564,23 @@ test("ESS profile renders only the self axis and round-trips its custom value", 
 test("member without employee:read does not receive the gated configured nav item", async ({
   browser,
 }) => {
+  // The resolve routes are authenticated-only (ungated in the P4-T9
+  // review round) — this leg no longer passes vacuously on a 403. The
+  // per-caller born-filtering IS the protection: an ungated builtin nav
+  // item (Profile/Team depending on the member's own grants) must be
+  // present — proving resolution succeeded — while the
+  // employee:read-gated configured item is filtered out.
   const resolved = await authed(member, "GET", "/api/studio/resolve/menu");
   expect(resolved.status, JSON.stringify(resolved.body)).toBe(200);
-  expect(JSON.stringify(resolved.body)).not.toContain("e2e-hr-link");
+  const bodyText = JSON.stringify(resolved.body);
+  expect(bodyText).not.toContain("e2e-hr-link");
+  expect(bodyText).toContain("main-nav");
+  const keys = JSON.stringify(
+    data<{ groups?: { items?: { key?: string; routeId?: string }[] }[] }>(
+      resolved.body,
+    ),
+  );
+  expect(keys).toContain("dashboard");
   const { page, close } = await pageAs(browser, MEMBER, "/");
   try {
     await expect(
@@ -661,6 +675,114 @@ test("dangling active theme falls back to default with a console warning", async
       path: `${SHOTS}/theme-fallback.png`,
       fullPage: true,
     });
+  } finally {
+    await close();
+  }
+});
+
+test("menu/dashboard create buttons create empty drafts; detail round-trip saves", async ({
+  browser,
+}) => {
+  // Regression (P4-T9 review): create bodies are strict {key} — the UI
+  // must not send items/widgets, and the editor loads a PATCH-shaped
+  // projection so a loaded detail saves back without a 422.
+  const suffix = Date.now().toString(36);
+  for (const [path, key] of [
+    ["menus", "main-nav"],
+    ["dashboards", "home"],
+  ] as const) {
+    // Ensure no live draft blocks the create — archive it first.
+    const drafts = await authed(
+      admin,
+      "GET",
+      `/api/studio/${path}?key=${key}&status=draft&limit=20`,
+    );
+    for (const row of items<{ id: string }>(drafts.body)) {
+      await authed(admin, "POST", `/api/studio/${path}/${row.id}/archive`, {
+        reason: `e2e-create-${suffix}`,
+      });
+    }
+  }
+  const { page, close } = await pageAs(browser, ADMIN, "/studio/menus");
+  try {
+    await page.getByRole("button", { name: /create draft/i }).click();
+    // The created draft lands in the list — a 422 would surface in the
+    // error details instead.
+    await expect(page.locator("tr", { hasText: "draft" }).first()).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(page.getByText("unexpected-key")).toHaveCount(0);
+    // Round-trip: open the draft, save the loaded content unchanged —
+    // the projected editor JSON must satisfy its own PATCH schema.
+    await page
+      .locator("tr", { hasText: "draft" })
+      .first()
+      .getByRole("button", { name: "Edit" })
+      .click();
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText("strict-shape")).toHaveCount(0);
+    await page.waitForTimeout(1000);
+    await page.screenshot({
+      path: `${SHOTS}/studio-menu-roundtrip.png`,
+      fullPage: true,
+    });
+  } finally {
+    await close();
+  }
+  const { page: dash, close: closeDash } = await pageAs(
+    browser,
+    ADMIN,
+    "/studio/dashboards",
+  );
+  try {
+    await dash.getByRole("button", { name: /create draft/i }).click();
+    await expect(dash.locator("tr", { hasText: "draft" }).first()).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(dash.getByText("unexpected-key")).toHaveCount(0);
+  } finally {
+    await closeDash();
+  }
+});
+
+test("hidden-field edits are not submitted — no server 422 on hidden-write", async ({
+  browser,
+}) => {
+  // Regression (P4-T9 review): submission skips values for fields a
+  // live condition hides. Edit the dependent while visible, hide it by
+  // the toggle, then change a VISIBLE field and save — the hidden value
+  // must not ride the payload (the server would correctly 422 it).
+  const { page, close } = await pageAs(
+    browser,
+    ADMIN,
+    `/employees/${adminEmployeeId}`,
+  );
+  try {
+    const adminNote = page.getByLabel("E2E Admin Note");
+    await expect(adminNote).toBeVisible({ timeout: 20_000 });
+    const toggle = page.getByLabel("E2E Toggle");
+    await toggle.check();
+    const dependent = page.getByLabel("E2E Dependent");
+    await expect(dependent).toBeVisible();
+    await dependent.fill("hidden-edit");
+    await toggle.uncheck();
+    await expect(dependent).toHaveCount(0);
+    await adminNote.fill(`vis-${Date.now().toString(36)}`);
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByText("Employee saved.")).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(page.getByText("hidden-field")).toHaveCount(0);
+    // The hidden edit must not have persisted either.
+    const readback = await authed(
+      admin,
+      "GET",
+      `/api/employees/${adminEmployeeId}`,
+    );
+    const custom = data<{ customFields?: Record<string, unknown> }>(
+      readback.body,
+    ).customFields;
+    expect(custom?.["e2e_dependent"]).not.toBe("hidden-edit");
   } finally {
     await close();
   }

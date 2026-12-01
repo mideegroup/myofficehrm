@@ -14,6 +14,28 @@ import { LogoMini, LogoWordmark } from "../logo";
 const ITEM_CX =
   "flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-muted-foreground transition-colors";
 
+function useGuardedClick(to: string, onNavigate: () => void) {
+  const guardedNav = useGuardedNavigate();
+  return (e: React.MouseEvent) => {
+    // Leave-guard (P2-T3): the dirty screen's dialog consults via
+    // guardedLeave. Only a plain primary click is ours to consult —
+    // modifier clicks (new tab/window), non-primary buttons and
+    // already-handled events keep native behaviour.
+    if (
+      e.defaultPrevented ||
+      e.button !== 0 ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.shiftKey ||
+      e.altKey
+    ) {
+      return;
+    }
+    e.preventDefault();
+    guardedNav(to, onNavigate);
+  };
+}
+
 function NavEntry({
   item,
   collapsed,
@@ -23,7 +45,7 @@ function NavEntry({
   collapsed: boolean;
   onNavigate: () => void;
 }) {
-  const guardedNav = useGuardedNavigate();
+  const onParentClick = useGuardedClick(item.to ?? "", onNavigate);
   const Icon = item.icon;
   const title = collapsed ? item.label : undefined;
   const rowCx = collapsed ? cn(ITEM_CX, "justify-center px-0") : ITEM_CX;
@@ -34,11 +56,13 @@ function NavEntry({
       </b>
     );
 
-  // No route yet — the module card owns it. Rendered as a disabled
-  // affordance (aria-disabled, never a link to a 404), the prototype's
-  // "not yet shipped" convention — distinct from gate-driven absence.
-  if (item.to === undefined) {
-    return (
+  const parent =
+    item.to === undefined ? (
+      // No route yet — the module card owns it. Rendered as a disabled
+      // affordance (aria-disabled, never a link to a 404), the prototype's
+      // "not yet shipped" convention — distinct from gate-driven absence.
+      // A route-less parent with children is the section header for its
+      // child rows below (the Studio/Organization pattern).
       <span
         title={title}
         aria-disabled="true"
@@ -52,31 +76,85 @@ function NavEntry({
           </>
         )}
       </span>
+    ) : (
+      <NavLink
+        to={item.to}
+        title={title}
+        onClick={onParentClick}
+        className={({ isActive }) =>
+          cn(
+            rowCx,
+            isActive
+              ? "bg-accent-10 font-semibold text-accent"
+              : "hover:bg-muted hover:text-foreground",
+          )
+        }
+      >
+        <Icon size={17} className="shrink-0" />
+        {!collapsed && (
+          <>
+            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+            {badge}
+          </>
+        )}
+      </NavLink>
+    );
+
+  // Children ride the parent's gate (the whole item drops when it fails).
+  // They carry no icons, so the collapsed icon-rail cannot represent
+  // them — they render only in the expanded sidebar; the palette and the
+  // top-nav strip flatten them on every layout.
+  if (collapsed || item.children === undefined || item.children.length === 0) {
+    return parent;
+  }
+  return (
+    <>
+      {parent}
+      {item.children.map((child) => (
+        <NavChildEntry
+          key={child.label}
+          child={child}
+          onNavigate={onNavigate}
+        />
+      ))}
+    </>
+  );
+}
+
+function NavChildEntry({
+  child,
+  onNavigate,
+}: {
+  child: {
+    label: string;
+    to?: string | undefined;
+    badge?: number | string | undefined;
+  };
+  onNavigate: () => void;
+}) {
+  const onClick = useGuardedClick(child.to ?? "", onNavigate);
+  const rowCx = cn(ITEM_CX, "pl-9 text-[12.5px]");
+  const badge =
+    child.badge == null ? null : (
+      <b className="grid size-[18px] place-items-center rounded-md bg-muted text-[9px] font-bold text-accent">
+        {child.badge}
+      </b>
+    );
+  if (child.to === undefined) {
+    return (
+      <span
+        aria-disabled="true"
+        className={cn(rowCx, "cursor-default opacity-50")}
+      >
+        <span className="min-w-0 flex-1 truncate">{child.label}</span>
+        {badge}
+      </span>
     );
   }
-
   return (
     <NavLink
-      to={item.to}
-      title={title}
-      onClick={(e) => {
-        // Leave-guard (P2-T3): the dirty screen's dialog consults via
-        // guardedLeave. Only a plain primary click is ours to consult —
-        // modifier clicks (new tab/window), non-primary buttons and
-        // already-handled events keep native behaviour.
-        if (
-          e.defaultPrevented ||
-          e.button !== 0 ||
-          e.metaKey ||
-          e.ctrlKey ||
-          e.shiftKey ||
-          e.altKey
-        ) {
-          return;
-        }
-        e.preventDefault();
-        guardedNav(item.to as string, onNavigate);
-      }}
+      to={child.to}
+      onClick={onClick}
       className={({ isActive }) =>
         cn(
           rowCx,
@@ -86,13 +164,8 @@ function NavEntry({
         )
       }
     >
-      <Icon size={17} className="shrink-0" />
-      {!collapsed && (
-        <>
-          <span className="min-w-0 flex-1 truncate">{item.label}</span>
-          {badge}
-        </>
-      )}
+      <span className="min-w-0 flex-1 truncate">{child.label}</span>
+      {badge}
     </NavLink>
   );
 }
@@ -133,9 +206,13 @@ export function AppSidebar({
 }) {
   return (
     <aside
+      style={{
+        // config-engine §2.6's sidebarWidth consumer — the tenant theme
+        // writes --studio-sidebar-width on documentElement at paint.
+        width: collapsed ? "72px" : "var(--studio-sidebar-width, 248px)",
+      }}
       className={cn(
         "fixed inset-y-0 left-0 z-30 flex h-screen flex-none flex-col border-r border-border bg-card transition-all duration-200 lg:sticky lg:translate-x-0",
-        collapsed ? "w-[72px]" : "w-[248px]",
         mobileOpen
           ? "max-lg:translate-x-0"
           : "max-lg:invisible max-lg:-translate-x-full",

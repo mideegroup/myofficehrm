@@ -7,6 +7,8 @@ import { employeesApi, type EmployeeDto } from "../../services/employees";
 
 export function EmployeesPage() {
   const [items, setItems] = useState<EmployeeDto[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [query, setQuery] = useState("");
   const [failed, setFailed] = useState(false);
 
@@ -16,6 +18,7 @@ export function EmployeesPage() {
       (page) => {
         if (mounted) {
           setItems(page.items);
+          setNextCursor(page.nextCursor ?? null);
           setFailed(false);
         }
       },
@@ -27,6 +30,19 @@ export function EmployeesPage() {
       mounted = false;
     };
   }, [query]);
+
+  const loadMore = () => {
+    if (nextCursor === null) return;
+    setLoadingMore(true);
+    employeesApi.list({ limit: 100, q: query, cursor: nextCursor }).then(
+      (page) => {
+        setItems((current) => [...(current ?? []), ...page.items]);
+        setNextCursor(page.nextCursor ?? null);
+        setLoadingMore(false);
+      },
+      () => setLoadingMore(false),
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -90,6 +106,18 @@ export function EmployeesPage() {
               ))}
             </tbody>
           </table>
+        )}
+        {nextCursor === null || failed ? null : (
+          <div className="border-t border-border p-3 text-center">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={loadingMore}
+              onClick={loadMore}
+            >
+              {t("common.loadMore")}
+            </Button>
+          </div>
         )}
       </Card>
     </div>

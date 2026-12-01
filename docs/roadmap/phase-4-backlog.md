@@ -807,6 +807,25 @@ Screenshot set in `docs/roadmap/evidence/p4-t9/`:
 build/typecheck/lint 45/45, root test tasks 31/31, `pnpm format:check`
 PASS.
 
+**Evidence amendment (review round, 2026-12-02):** the PR-review round
+(21 comments) fixed the §9.1 posture break — `/studio/resolve/*` is
+authenticated-only and per-caller born-filtering is the protection
+(integration-test proven) — plus twenty consumer defects: nav children
+reachability across sidebar/palette/top-nav, strict create-body
+conformance, PATCH-shaped editor projection round-trips, read-only
+employment mirrors (their write path is §3.2 lifecycle events — a form
+lifecycle-event editor is recorded as a deferral), address upsert routing
+with partial-failure reporting, visibility-aware submission + form-level
+error summaries, builtin inputs to ESS evaluation, guarded navigation on
+the top-nav/user-menu, revise on superseded, access-axis/ungrouped/
+choice-option field creation, currency/datetime/number wire formats,
+server-side employee search + cursor load-more, separate user-vs-theme
+mode keys, and real shell consumers for the layout/typography theme
+tokens (logo rendering through the file pipeline is an open question —
+the meaningless CSS-variable write was dropped). Regression e2e legs:
+menu/dashboard create buttons, detail round-trip save, hidden-field
+submission behavior, strengthened member-resolution proof.
+
 **Non-goals:** visual drag-drop workflow designer (`12` §3 premium),
 marketplace components, per-user themes.
 
