@@ -438,7 +438,7 @@ export class StudioThemesController {
       ),
     );
   }
-  @RequiresPermissions("studio:write")
+  @RequiresPermissions("studio:publish")
   @Post(":id/apply")
   async apply(
     @CurrentUser() actor: AuthPrincipal,

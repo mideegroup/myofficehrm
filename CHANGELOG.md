@@ -24,12 +24,21 @@ versioning follows SemVer once tagged releases begin.
   `studio.theme.applied`, and invalidates the setting/theme cache;
   unpublished or dangling defs reject `422 STUDIO_THEME_NOT_PUBLISHED`.
   Migration `0089` adds tenant-scoped idempotency columns/partials to the
-  three definition tables. DB-gated `studio-builders.integration.spec.ts`
-  7/7 proves lifecycle round trips, merge behavior, validation vocabulary,
-  coexistence/supersession directions, apply + resolve, dangling fallback,
-  idempotent create/revise replay/conflict, §4.3 logo file validation,
-  lifecycle visibility, and permission metadata; migration coverage/drift
-  PASS.
+  three definition tables; migration `0090` permits null routes only so
+  display-only overrides of route-less builtin items can be represented.
+  Review hardening inherits omitted code-owned menu gates/routes for
+  key-matched display overrides, orders publish chain locks consistently,
+  freezes archived/purged rows, hides purged rows from non-sysadmin
+  `view=all`, reserves theme apply for `studio:publish`, permits unchanged
+  stored logo references across publisher handoff, and counts published
+  theme logos as document hard-delete references. DB-gated
+  `studio-builders.integration.spec.ts` 10/10 proves lifecycle round trips,
+  merge behavior, validation vocabulary, coexistence/supersession
+  directions, apply + resolve, dangling fallback, idempotent create/revise
+  replay/conflict, §4.3 logo file validation, lifecycle visibility, and
+  permission metadata; the same builder spec proves a referenced
+  published theme logo blocks employee-document file retirement. Migration
+  coverage/drift PASS.
 
 - **P4-T7 — studio admin REST + registry surface** (2026-12-01, on
   `feature/p4-studio-surface` — uncommitted pending owner review): the

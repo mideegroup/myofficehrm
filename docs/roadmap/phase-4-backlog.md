@@ -142,6 +142,13 @@ that first needs it (the P2-T12 → P3-T1 precedent):
   current version of that named theme) and never touches differently keyed
   sibling themes, whose coexistence is the tenant library. The schema still
   carries no one-published partial unique because multiple keys coexist.
+- **P4-T8 display-override normalization ruling** — a key-matched builtin
+  menu override may omit code-owned route/gate fields; omission means inherit
+  the code value, while an explicit conflicting value still rejects loudly.
+  Route-less builtin items store a null route on their display-only override;
+  new tenant links still require a registered route. Theme logo uploader
+  provenance is enforced when a reference is introduced or replaced, while an
+  unchanged stored reference may be published by a different authorized admin.
 
 ---
 
@@ -734,17 +741,21 @@ flags.
 review):** routes — full §10 verb sets under `/studio/menus`,
 `/studio/dashboards`, and `/studio/themes` (create/list/get/patch-tree/
 revise/publish/unpublish/validate/archive/restore/purge/unpurge/hard
-DELETE) plus `POST /studio/themes/:id/apply`; migration `0089` applied
-locally. DB-gated `studio-builders.integration.spec.ts` 7/7 — menu
+DELETE) plus `POST /studio/themes/:id/apply`; migrations `0089`/`0090`
+applied locally. DB-gated `studio-builders.integration.spec.ts` 10/10 — menu
 create→patch→publish→revise→publish→unpublish with builtin fallback,
 display-only merge proof + re-gate 422; dashboard lifecycle plus
 registry/grid/propSchema accepts and rejects; theme validation taxonomy,
 two published sibling keys coexisting, same-key supersession, unpublished
 apply `STUDIO_THEME_NOT_PUBLISHED`, apply→`studio.activeTheme`→resolved
 tokens, dangling-setting fallback mark, §4.3 logo provenance/MIME
-accepts and rejects, archive→purge/unpurge visibility lifecycle,
-create/revise idempotent replay/conflict; all-verb permission metadata on the three controllers. Migration coverage and
-drift PASS.
+accepts and rejects, omitted display-override gates inherited from code,
+route-less builtin display overrides, publisher handoff of unchanged logos,
+archive→purge/unpurge visibility lifecycle, purged-view sysadmin gating,
+create/revise idempotent replay/conflict; all-verb permission metadata on
+the three controllers. A cross-module leg proves published theme-logo
+references block employee-document file hard deletion. Migration coverage
+and drift PASS.
 
 **Non-goals:** the builder UIs + runtime consumption (P4-T9), external
 URLs / freeform colour / multi-dashboard (§18 deferrals).

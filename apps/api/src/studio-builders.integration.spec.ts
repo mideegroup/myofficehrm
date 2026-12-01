@@ -12,7 +12,14 @@ import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
-import { insertFileObject } from "@myofficehrm/db-business";
+import {
+  countPublishedThemeLogoReferences,
+  findFileObjectById,
+  insertEmployee,
+  insertEmployeeDocument,
+  insertFileObject,
+  insertPermission,
+} from "@myofficehrm/db-business";
 
 import { REQUIRED_PERMISSIONS_KEY } from "./shared/auth/decorators.js";
 import type { AuthPrincipal } from "./shared/auth/principal.js";
@@ -28,7 +35,10 @@ import {
   type StudioCaller,
 } from "./shared/studio/studio-engine.service.js";
 import { StudioRepository } from "./shared/studio/studio.repository.js";
+import { EmployeeRepository } from "./shared/employee/employee.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { DOCUMENT_ERROR_CODES } from "./hrm/documents/document.errors.js";
+import { DocumentService } from "./hrm/documents/document.service.js";
 import {
   StudioDashboardsController,
   StudioMenusController,
@@ -52,6 +62,8 @@ let dashboards: StudioDashboardsService;
 let themes: StudioThemesService;
 let engine: StudioEngineService;
 let repo: StudioRepository;
+let documents: DocumentService;
+let employeeRepo: EmployeeRepository;
 const tenantIds: string[] = [];
 const freshTenant = () => {
   const id = randomUUID();
@@ -60,10 +72,13 @@ const freshTenant = () => {
 };
 
 async function boot() {
-  const [{ SharedModule }, { StudioModule }] = await Promise.all([
-    import("./shared/shared.module.js"),
-    import("./studio/studio.module.js"),
-  ]);
+  const [{ SharedModule }, { StudioModule }, { HrmModule }] = await Promise.all(
+    [
+      import("./shared/shared.module.js"),
+      import("./studio/studio.module.js"),
+      import("./hrm/hrm.module.js"),
+    ],
+  );
   @Global()
   @Module({
     providers: [
@@ -79,7 +94,9 @@ async function boot() {
     exports: [TenantDekService],
   })
   class SpecCryptoModule {}
-  @Module({ imports: [SharedModule, StudioModule, SpecCryptoModule] })
+  @Module({
+    imports: [SharedModule, HrmModule, StudioModule, SpecCryptoModule],
+  })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
     logger: false,
@@ -155,12 +172,17 @@ beforeAll(async () => {
   themes = app.get(StudioThemesService);
   engine = app.get(StudioEngineService);
   repo = app.get(StudioRepository);
+  documents = app.get(DocumentService);
+  employeeRepo = app.get(EmployeeRepository);
 });
 afterAll(async () => {
   if (!DB) return;
   try {
     for (const tenantId of tenantIds)
-      await run(tenantId, () => repo.withTx((tx) => repo.purgeStudioData(tx)));
+      await run(tenantId, async () => {
+        await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
+        await repo.withTx((tx) => repo.purgeStudioData(tx));
+      });
   } finally {
     await app?.close();
   }
@@ -228,7 +250,10 @@ describe("P4-T8 studio builders", () => {
             ?.items.map((i) => i.key),
         ).toContain("hr-shortcut");
 
-        const revised = await menus.revise(created.id, a, randomUUID());
+        const reviseIdem = randomUUID();
+        const revised = await menus.revise(created.id, a, reviseIdem);
+        const revisedReplay = await menus.revise(created.id, a, reviseIdem);
+        expect(revisedReplay.id).toBe(revised.id);
         await menus.publish(revised.id, a);
         const first = await menus.get(created.id, a);
         expect(first.status).toBe("superseded");
@@ -277,17 +302,72 @@ describe("P4-T8 studio builders", () => {
   );
 
   envIt(
+    "menu display-only overrides may omit code-owned routes and gates",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        await repo.withTx(async (tx) => {
+          await insertPermission(tx, tenantId, { key: "employee:read" });
+          await insertPermission(tx, tenantId, { key: "team:read" });
+        });
+        const created = await menus.create({ key: "main-nav" }, a);
+        await menus.patch(
+          created.id,
+          {
+            items: [
+              { key: "employee", label: "People Directory", position: 1 },
+              { key: "team", label: "Team Directory", position: 2 },
+            ],
+          },
+          a,
+        );
+        await menus.publish(created.id, a);
+        const menuReader = {
+          ...a,
+          permissions: new Set([
+            ...a.permissions,
+            "employee:read",
+            "team:read",
+          ]),
+        };
+        const resolved = await engine.resolveMenu(
+          "main-nav",
+          caller(menuReader),
+        );
+        const employee = resolved.groups
+          .find((group) => group.key === "people")
+          ?.items.find((item) => item.key === "employee");
+        expect(employee?.label).toBe("People Directory");
+        expect(employee?.routeId).toBeUndefined();
+        expect(employee?.requiredPermission).toBe("employee:read");
+        const team = resolved.groups
+          .find((group) => group.key === "time-leave")
+          ?.items.find((item) => item.key === "team");
+        expect(team?.label).toBe("Team Directory");
+        expect(team?.routeId).toBe("team");
+        expect(team?.requiredPermission).toBe("team:read");
+        expect(team?.requiredModule).toBe("leave");
+      });
+    },
+  );
+
+  envIt(
     "dashboards round-trip lifecycle and enforce registry, propSchema, and grid bounds",
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await dashboards.create(
+        const createIdem = randomUUID();
+        const created = await dashboards.create({ key: "home" }, a, createIdem);
+        const createReplay = await dashboards.create(
           { key: "home" },
           a,
-          randomUUID(),
+          createIdem,
         );
+        expect(createReplay.id).toBe(created.id);
         await dashboards.patch(
           created.id,
           {
@@ -375,7 +455,14 @@ describe("P4-T8 studio builders", () => {
         expect((await themes.get(first.id, a)).status).toBe("published");
         expect((await themes.get(second.id, a)).status).toBe("published");
 
-        const revision = await themes.revise(first.id, a, randomUUID());
+        const reviseIdem = randomUUID();
+        const revision = await themes.revise(first.id, a, reviseIdem);
+        const revisionReplay = await themes.revise(first.id, a, reviseIdem);
+        expect(revisionReplay.id).toBe(revision.id);
+        const revisionConflict = await themes
+          .revise(second.id, a, reviseIdem)
+          .catch((e: unknown) => e);
+        expect(code(revisionConflict)).toBe("STUDIO_IDEMPOTENCY_CONFLICT");
         await themes.publish(revision.id, a);
         expect((await themes.get(first.id, a)).status).toBe("superseded");
         expect((await themes.get(second.id, a)).status).toBe("published");
@@ -558,6 +645,131 @@ describe("P4-T8 studio builders", () => {
     },
   );
   envIt(
+    "theme logo handoff revalidates existence without requiring publisher ownership",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const alice = actor(tenantId);
+        const bob = actor(tenantId);
+        const logo = await repo.withTx((tx) =>
+          insertFileObject(tx, tenantId, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "logo.png",
+            mimeDeclared: "image/png",
+            mimeDetected: "image/png",
+            sizeBytes: 128,
+            status: "clean",
+            uploadedBy: alice.userId,
+          }),
+        );
+        const created = await themes.create(
+          {
+            key: "handoff-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id },
+          },
+          alice,
+        );
+        await themes.patch(
+          created.id,
+          {
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id },
+          },
+          bob,
+        );
+        const published = await themes.publish(created.id, bob);
+        expect(published.status).toBe("published");
+        const logoReferences = await repo.withTx((tx) =>
+          countPublishedThemeLogoReferences(tx, logo.id),
+        );
+        expect(logoReferences).toBe(1);
+      });
+    },
+  );
+
+  envIt(
+    "document hard delete refuses a file still used as a published theme logo",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const uploader = actor(tenantId);
+        const employee = await repo.withTx((tx) =>
+          insertEmployee(tx, tenantId, {
+            employeeNumber: `EMP-${randomUUID().slice(0, 8)}`,
+            firstName: "Theme",
+            lastName: "Logo",
+            status: "active",
+            createdBy: uploader.userId,
+          }),
+        );
+        const logo = await repo.withTx((tx) =>
+          insertFileObject(tx, tenantId, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "logo.png",
+            mimeDeclared: "image/png",
+            mimeDetected: "image/png",
+            sizeBytes: 128,
+            status: "clean",
+            uploadedBy: uploader.userId,
+          }),
+        );
+        const document = await repo.withTx((tx) =>
+          insertEmployeeDocument(tx, tenantId, {
+            employeeId: employee.id,
+            fileObjectId: logo.id,
+            documentType: "other",
+            createdBy: uploader.userId,
+          }),
+        );
+        const created = await themes.create(
+          {
+            key: "document-logo-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id },
+          },
+          uploader,
+        );
+        await themes.publish(created.id, uploader);
+
+        const documentAdmin = {
+          ...uploader,
+          permissions: new Set([
+            ...uploader.permissions,
+            "employee:read",
+            "documents:read",
+            "documents:write",
+            "documents:archive",
+            "documents:restore",
+            "documents:purge",
+            "documents:hard-delete",
+          ]),
+        };
+        await expectHttp(
+          documents.hardDelete(document.id, documentAdmin, {
+            ip: "203.0.113.10",
+            userAgent: "studio-builders-spec/1.0",
+            requestId: randomUUID(),
+          }),
+          409,
+          DOCUMENT_ERROR_CODES.DOCUMENT_REFERENCED,
+        );
+        const fileStillThere = await repo.withTx(
+          async (tx) => (await findFileObjectById(tx, logo.id)) !== undefined,
+        );
+        expect(fileStillThere).toBe(true);
+      });
+    },
+  );
+
+  envIt(
     "composite lifecycle visibility freezes purged rows and follows archive→purge gates",
     { timeout: TEST_TIMEOUT },
     async () => {
@@ -582,11 +794,21 @@ describe("P4-T8 studio builders", () => {
           .patch(created.id, { items: [] }, a)
           .catch((e: unknown) => e);
         expect(code(purgedPatch)).toBe("STUDIO_DEF_STATE_INVALID");
+        const adminAll = await menus.list({ view: "all", limit: 100 }, a);
+        expect(adminAll.items.some((row) => row.id === created.id)).toBe(false);
+        const sysadmin = actor(tenantId, true);
+        const sysadminAll = await menus.list(
+          { view: "all", limit: 100 },
+          sysadmin,
+        );
+        expect(sysadminAll.items.some((row) => row.id === created.id)).toBe(
+          true,
+        );
         const deniedUnpurge = await menus
           .unpurge(created.id, a)
           .catch((e: unknown) => e);
         expect((deniedUnpurge as HttpException).getStatus()).toBe(403);
-        await menus.unpurge(created.id, actor(tenantId, true));
+        await menus.unpurge(created.id, sysadmin);
         const afterUnpurge = await menus.get(created.id, a);
         expect(afterUnpurge.purgedAt).toBeNull();
         expect(afterUnpurge.deletedAt).not.toBeNull();
@@ -635,6 +857,6 @@ describe("P4-T8 builder permission metadata", () => {
     >;
     expect(
       Reflect.getMetadata(REQUIRED_PERMISSIONS_KEY, proto["apply"]!),
-    ).toEqual(["studio:write"]);
+    ).toEqual(["studio:publish"]);
   });
 });

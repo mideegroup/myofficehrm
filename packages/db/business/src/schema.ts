@@ -2951,7 +2951,7 @@ export const menuItems = business.table(
     icon: text("icon"),
     position: integer("position").notNull(),
     parentItemId: uuid("parent_item_id"),
-    routeId: text("route_id").notNull(),
+    routeId: text("route_id"),
     badge: jsonb("badge"),
     requiredPermission: text("required_permission"),
     requiredModule: text("required_module"),

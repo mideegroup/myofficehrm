@@ -1135,11 +1135,26 @@ export class DocumentService {
       references: async (tx, id) => {
         const doc = await this.repo.findEmployeeDocumentById(tx, id);
         if (doc === undefined) return [];
-        const n = await this.repo.countEmployeeQualificationsByFileObject(
+        const references: { entity: string; count: number }[] = [];
+        const qualifications =
+          await this.repo.countEmployeeQualificationsByFileObject(
+            tx,
+            doc.fileObjectId,
+          );
+        if (qualifications > 0) {
+          references.push({
+            entity: "employeeQualification",
+            count: qualifications,
+          });
+        }
+        const themeLogos = await this.repo.countPublishedThemeLogoReferences(
           tx,
           doc.fileObjectId,
         );
-        return n > 0 ? [{ entity: "employeeQualification", count: n }] : [];
+        if (themeLogos > 0) {
+          references.push({ entity: "themeToken", count: themeLogos });
+        }
+        return references;
       },
       toDto: (r) => docDto(r),
       errors: {

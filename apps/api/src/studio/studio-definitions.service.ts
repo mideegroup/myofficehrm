@@ -32,6 +32,7 @@ import {
 } from "../shared/audit/audit-writer.js";
 import type { AuthPrincipal } from "../shared/auth/principal.js";
 import type { BusinessTx } from "../shared/db/tenant-executor.js";
+import { BUILTIN_NAV } from "../shared/studio/studio-engine.service.js";
 import { StudioRepository } from "../shared/studio/studio.repository.js";
 import { type StudioValidationIssue } from "../shared/studio/studio.errors.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
@@ -71,6 +72,20 @@ export type ImportReport = {
   mode: "dry-run" | "apply";
   defs: ImportDefReport[];
 };
+
+const ROUTELESS_BUILTIN_MENU_KEYS = (() => {
+  const keys = new Set<string>();
+  const collect = (
+    items: readonly (typeof BUILTIN_NAV)[number]["items"][number][],
+  ): void => {
+    for (const item of items) {
+      if (item.routeId === undefined) keys.add(item.key);
+      collect(item.children ?? []);
+    }
+  };
+  for (const group of BUILTIN_NAV) collect(group.items);
+  return keys;
+})();
 
 const KINDS = Object.keys(SCHEMA_VERSIONS) as DefKind[];
 const DRY_RUN_ROLLBACK = Symbol("studio-import-dry-run");
@@ -1245,7 +1260,20 @@ export class StudioDefinitionsService {
         errors.push(...zod);
         continue;
       }
-      items.push(parsed.data);
+      if (
+        parsed.data.routeId == null &&
+        !ROUTELESS_BUILTIN_MENU_KEYS.has(parsed.data.key)
+      ) {
+        errors.push(
+          issue(
+            `${path}.routeId`,
+            "bad-value-type",
+            "routeId may be null only on a display override of a route-less builtin item",
+          ),
+        );
+      } else {
+        items.push(parsed.data);
+      }
     }
     /* Installed-permission membership is runtime tenant state, not static
      * grammar — it runs as an indexed overlay on the RAW item so an invalid

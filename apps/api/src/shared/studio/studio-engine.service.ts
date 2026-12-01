@@ -1471,7 +1471,7 @@ export class StudioEngineService {
       icon: string | null;
       position: number;
       parentItemId: string | null;
-      routeId: string;
+      routeId: string | null;
       badge: unknown;
       requiredPermission: string | null;
       requiredModule: string | null;
@@ -1487,7 +1487,10 @@ export class StudioEngineService {
       row: (typeof rows)[number],
       depth: number,
     ): ResolvedMenuItem => {
-      const route = NAV_ROUTE_REGISTRY.find((r) => r.routeId === row.routeId);
+      const route =
+        row.routeId === null
+          ? undefined
+          : NAV_ROUTE_REGISTRY.find((r) => r.routeId === row.routeId);
       const permission =
         row.requiredPermission ??
         (route !== undefined && "permission" in route
@@ -1509,7 +1512,7 @@ export class StudioEngineService {
         position: row.position,
         ...(route === undefined
           ? {}
-          : { routeId: row.routeId, path: route.path }),
+          : { routeId: row.routeId as string, path: route.path }),
         ...(permission === undefined ? {} : { requiredPermission: permission }),
         ...(module === undefined ? {} : { requiredModule: module }),
         ...(row.badge == null ? {} : { badge: row.badge }),
@@ -1518,7 +1521,9 @@ export class StudioEngineService {
       };
       const issue =
         versionIssue("menu", row.schemaVersion) ??
-        (route === undefined ? "unknown-route" : undefined);
+        (row.routeId !== null && route === undefined
+          ? "unknown-route"
+          : undefined);
       if (issue !== undefined) Object.assign(out, mark(issue));
       return out;
     };

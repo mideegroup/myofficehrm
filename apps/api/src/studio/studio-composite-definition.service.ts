@@ -267,6 +267,7 @@ export abstract class StudioCompositeDefinitionService<
       throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
     }
     return this.repo.withTx(async (tx) => {
+      const includePurged = actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) === true;
       const all = (await this.listAll(tx)).filter((row) => {
         if (query.key !== undefined && row.key !== query.key) return false;
         if (query.status !== undefined && row.status !== query.status)
@@ -275,6 +276,7 @@ export abstract class StudioCompositeDefinitionService<
         if (query.view === "active") return lifecycle === "live";
         if (query.view === "archived") return lifecycle === "archived";
         if (query.view === "purged") return lifecycle === "purged";
+        if (!includePurged && lifecycle === "purged") return false;
         return true;
       });
       const start = query.cursor
@@ -507,6 +509,11 @@ export abstract class StudioCompositeDefinitionService<
         this.assertLive(initial, "publish");
         if (initial.status !== "draft")
           throw studioDefStateInvalid("publish", initial.status);
+        /* Import locks the whole version chain in ascending version order.
+         * Take the same ordered chain lock before touching the draft so a
+         * concurrent import/publish cannot acquire the published predecessor
+         * and the draft in opposite order. */
+        await this.listByKey(tx, initial.key, true);
         const row = await this.findById(tx, id, true);
         if (row === undefined) throw studioDefNotFound();
         if (row.status !== "draft") {

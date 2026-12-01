@@ -551,7 +551,7 @@ export interface InsertMenuItemInput {
   icon?: string | null | undefined;
   position: number;
   parentItemId?: string | null | undefined;
-  routeId: string;
+  routeId?: string | null | undefined;
   badge?: unknown;
   requiredPermission?: string | null | undefined;
   requiredModule?: string | null | undefined;
@@ -1248,4 +1248,31 @@ export async function supersedePublishedThemeDefinitions(
       ),
     )
     .returning();
+}
+
+/** Published theme logo anchors on a FileObject. Document hard delete must
+ * treat these as inbound references: deleting the bytes would otherwise leave
+ * a live published theme pointing at a missing logo. */
+export async function countPublishedThemeLogoReferences(
+  tx: BusinessTx,
+  fileObjectId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(themeTokens)
+    .innerJoin(
+      themeDefinitions,
+      and(
+        eq(themeTokens.tenantId, themeDefinitions.tenantId),
+        eq(themeTokens.themeDefinitionId, themeDefinitions.id),
+      ),
+    )
+    .where(
+      and(
+        eq(themeTokens.token, "logoFileObjectId"),
+        eq(themeTokens.value, fileObjectId),
+        eq(themeDefinitions.status, "published"),
+      ),
+    );
+  return rows[0]?.count ?? 0;
 }

@@ -179,6 +179,9 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
     );
     const issues: BuilderIssue[] = [...definitionResult.issues];
     const parsedTokens: ThemeToken[] = [];
+    const storedLogo = (await this.repo.listThemeTokens(tx, row.id)).find(
+      (token) => token.token === "logoFileObjectId",
+    );
     for (const [token, value] of Object.entries(input.tokens)) {
       const path = `tokens.${token}`;
       if (!taxonomyTokens.has(token)) {
@@ -218,9 +221,14 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
         if (token === "logoFileObjectId") {
           const file = await this.repo.findFileObjectById(tx, value);
           const mime = file?.mimeDetected ?? file?.mimeDeclared ?? null;
+          /* Uploader provenance is a write-time property of an introduced or
+           * replaced reference. An unchanged stored reference was authorized
+           * when it was written; publish/handoff revalidates only its current
+           * existence and image shape. */
+          const introducedOrReplaced = storedLogo?.value !== value;
           if (
             file === undefined ||
-            file.uploadedBy !== actor.userId ||
+            (introducedOrReplaced && file.uploadedBy !== actor.userId) ||
             mime === null ||
             !(IMAGE_MIME_TYPES as readonly string[]).includes(mime)
           ) {
@@ -228,7 +236,7 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
               builderIssue(
                 path,
                 "bad-value-type",
-                "logoFileObjectId must reference an image file uploaded by the writer",
+                "logoFileObjectId must reference an existing image file; a new or replacement reference must be uploaded by the writer",
               ),
             );
           }

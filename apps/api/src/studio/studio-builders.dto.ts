@@ -53,7 +53,7 @@ export const menuItemInputSchema = z.strictObject({
   icon: z.string().trim().min(1).max(64).optional(),
   position: z.number().int(),
   parentKey: keySchema.nullable().optional(),
-  routeId: z.string().trim().min(1).max(64),
+  routeId: z.string().trim().min(1).max(64).nullable().optional(),
   badge: menuBadgeSchema.nullable().optional(),
   requiredPermission: permissionKeySchema.nullable().optional(),
   requiredModule: z.string().trim().min(1).max(64).nullable().optional(),
