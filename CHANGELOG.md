@@ -8,6 +8,38 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T7 — studio admin REST + registry surface** (2026-12-01, on
+  `feature/p4-studio-surface` — uncommitted pending owner review): the
+  remaining §10 studio reads/writes land. `GET /studio/registry` projects
+  the code registries (widgets with JSON-Schema prop summaries, routes,
+  bindings, targets, layouts, schemes, icons, tokens); the five admin
+  `/studio/resolve/*` reads delegate to the engine with closed-registry
+  query validation; `GET/PUT /studio/layout` writes only the
+  `studio.layout` TenantSetting in one tenant transaction, audits
+  `studio.layout.changed` (§13 verbatim), and invalidates the setting
+  cache. §8.3
+  export/import lands published-only portable bundles, envelope
+  `formatVersion` validation, per-def schema-version migration/validation,
+  rollback-simulated dry runs, drafts-only apply, atom conflict/merge
+  disposition, per-def audit rows, and migration `0088`'s append-only
+  import idempotency receipts (replay + foreign-reuse 409). Draft
+  replacement is a lifecycle-safe content edit — children are replaced in
+  place inside the surviving parent row (never a physical delete, which is
+  hard-delete-class per spec 03 §10), archived drafts take the edit,
+  purged drafts reject per-def as `lifecycle-frozen`. Import validation
+  is grammar-equivalent by construction: portable content is hydrated
+  into the canonical studio-schemas row shapes and validated by the same
+  zod grammars + cross-item validators the write paths run (closed
+  form/menu/dashboard target keys, label/helpText/title bounds, the
+  fieldGroup enum, grid positions, prop schemas, the closed
+  `z.enum(ESS_MODULES)` module registry), so invalid content reports
+  per-def instead of escaping as a database-constraint 500. DB-gated
+  `studio-surface.integration.spec.ts` 6/6 proves the two-tenant
+  export→dry-run→apply round trip, the registry/error vocabulary sweep,
+  live/archived/purged replacement semantics across all four composite
+  kinds, nested-menu parent linkage, and the grammar negative matrix;
+  migration coverage/drift PASS.
+
 - **P4-T6 — ESS custom-field descriptor + validated self-service values**
   (2026-12-01, on `feature/p4-ess-custom-fields` — uncommitted pending
   owner review): `GET /bff/v1/forms/{target}` serves the engine's

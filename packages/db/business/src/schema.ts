@@ -3197,3 +3197,30 @@ export const themeTokens = business.table(
     }).onDelete("cascade"),
   ],
 );
+
+/** config-engine §8.3 — the import apply's idempotency receipt. One row per
+ *  tenant-scoped `Idempotency-Key`; `result` is the exact per-def transcript
+ *  the first apply returned so a replay is byte-stable instead of re-running
+ *  a bundle against since-mutated drafts. Append-only by grant posture (the
+ *  receipt is the replay contract); rows die with their tenant. */
+export const studioImportOperations = business.table(
+  "studio_import_operations",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    idempotencyFingerprint: text("idempotency_fingerprint").notNull(),
+    result: jsonb("result").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    createdBy: uuid("created_by"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    uniqueIndex("studio_import_operations_tenant_idempotency_key").on(
+      t.tenantId,
+      t.idempotencyKey,
+    ),
+  ],
+);

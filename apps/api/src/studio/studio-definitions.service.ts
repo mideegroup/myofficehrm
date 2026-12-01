@@ -1,0 +1,1688 @@
+import { createHash, randomUUID } from "node:crypto";
+
+import { HttpException, HttpStatus, Inject, Injectable } from "@nestjs/common";
+import type { z } from "zod";
+
+import {
+  FORM_TARGETS,
+  MENU_TARGETS,
+  DASHBOARD_TARGETS,
+  PERMITTED_THEME_TOKENS,
+  SCHEMA_VERSIONS,
+  SCHEME_NAMES,
+  customFieldDefinitionSchema,
+  dashboardWidgetSchema,
+  definitionKeySchema,
+  menuItemSchema,
+  migrateDef,
+  themeTokenValueSchemas,
+  validateDashboardDefinition,
+  validateMenuDefinition,
+  type CustomFieldDefinition,
+  type DashboardDefinition,
+  type DashboardWidget,
+  type DefKind,
+  type MenuDefinition,
+  type MenuItem,
+} from "@myofficehrm/studio-schemas";
+
+import {
+  AuditWriter,
+  type AuditEntryInput,
+} from "../shared/audit/audit-writer.js";
+import type { AuthPrincipal } from "../shared/auth/principal.js";
+import type { BusinessTx } from "../shared/db/tenant-executor.js";
+import { StudioRepository } from "../shared/studio/studio.repository.js";
+import { type StudioValidationIssue } from "../shared/studio/studio.errors.js";
+import { TenantContext } from "../shared/tenancy/tenant-context.js";
+import { studioIdempotencyConflict } from "./studio.errors.js";
+import { patchFormBody, type PatchFormBody } from "./studio-forms.dto.js";
+import { StudioFormsService } from "./studio-forms.service.js";
+
+export type StudioRequestMeta = {
+  ip?: string | undefined;
+  userAgent?: string | undefined;
+  requestId?: string | undefined;
+};
+
+type JsonObject = Record<string, unknown>;
+
+type PortableTheme = {
+  scheme: string;
+  modeDefault: "light" | "dark" | "system";
+  tokens: Record<string, string>;
+};
+
+export type ImportDefReport = {
+  kind: DefKind;
+  key: string;
+  action: "create-draft" | "replace-draft" | "create" | "merge";
+  migrated: boolean;
+  errors: StudioValidationIssue[];
+  applied: boolean;
+  version?: number;
+};
+
+export type ImportReport = {
+  mode: "dry-run" | "apply";
+  defs: ImportDefReport[];
+};
+
+const KINDS = Object.keys(SCHEMA_VERSIONS) as DefKind[];
+const DRY_RUN_ROLLBACK = Symbol("studio-import-dry-run");
+
+type DryRunRollback = { marker: typeof DRY_RUN_ROLLBACK; report: ImportReport };
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function issue(
+  path: string,
+  code: string,
+  message: string,
+): StudioValidationIssue {
+  return { path, code, message };
+}
+
+/** Hydration identity for grammar validation — the portable content is
+ *  checked against the canonical ROW schemas, which require tenant/row
+ *  identity fields. This zero uuid never persists: hydration exists only so
+ *  the one grammar in studio-schemas is the single source of truth. */
+const HYDRATION_TENANT_ID = "00000000-0000-0000-0000-000000000000";
+
+/** spec 03 §10 — a purged row is frozen entirely: no content write of any
+ *  kind, and physical removal belongs exclusively to the gated hard-delete
+ *  path. Import reports the block as a per-def lifecycle error so the bundle
+ *  itself is never rejected. */
+function frozenDraftReport(
+  kind: DefKind,
+  key: string,
+  action: ImportDefReport["action"],
+  migrated: boolean,
+  base: string,
+): ImportDefReport {
+  return {
+    kind,
+    key,
+    action,
+    migrated,
+    errors: [
+      issue(
+        `${base}.key`,
+        "lifecycle-frozen",
+        `a purged ${kind} draft occupies this key — purged rows are frozen; unpurge or hard-delete it through the lifecycle endpoints before importing`,
+      ),
+    ],
+    applied: false,
+  };
+}
+
+function stable(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((v) => stable(v)).join(",")}]`;
+  if (isObject(value)) {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stable(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
+}
+
+function fingerprint(mode: string, bundle: unknown): string {
+  return createHash("sha256").update(stable({ mode, bundle })).digest("hex");
+}
+
+function zodIssues(
+  error: z.ZodError,
+  basePath: string,
+): StudioValidationIssue[] {
+  return error.issues.map((i) => {
+    const path = [basePath, ...i.path.map(String)].filter(Boolean).join(".");
+    let code = "bad-value-type";
+    const last = String(i.path[i.path.length - 1] ?? "");
+    if (last === "icon") code = "icon-unknown";
+    if (last === "routeId") code = "unknown-route";
+    if (last === "componentId") code = "unknown-component";
+    if (last === "requiredPermission") code = "permission-unknown";
+    if (last === "requiredModule") code = "module-unknown";
+    return issue(path, code, i.message);
+  });
+}
+
+function validationIssuesFrom(
+  error: unknown,
+): StudioValidationIssue[] | undefined {
+  if (!(error instanceof HttpException)) return undefined;
+  const response = error.getResponse();
+  if (!isObject(response) || response["code"] !== "VALIDATION_FAILED") {
+    return undefined;
+  }
+  const details = response["details"];
+  if (!Array.isArray(details)) return [];
+  return details.filter(isObject).map((detail) => ({
+    path: String(detail["path"] ?? ""),
+    code: String(detail["code"] ?? "bad-value-type"),
+    message: String(detail["message"] ?? "invalid value"),
+  }));
+}
+
+function importInvalid(details: StudioValidationIssue[]): never {
+  throw new HttpException(
+    {
+      code: "STUDIO_IMPORT_INVALID",
+      message: "Studio import bundle is malformed",
+      details,
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+
+function expectString(
+  obj: JsonObject,
+  key: string,
+  path: string,
+  errors: StudioValidationIssue[],
+  opts: { nullable?: boolean; optional?: boolean } = {},
+): string | null | undefined {
+  const value = obj[key];
+  if (value === undefined && opts.optional) return undefined;
+  if (value === null && opts.nullable) return null;
+  if (typeof value !== "string") {
+    errors.push(issue(path, "bad-value-type", `${key} must be a string`));
+    return undefined;
+  }
+  return value;
+}
+
+@Injectable()
+export class StudioDefinitionsService {
+  constructor(
+    @Inject(StudioRepository) private readonly repo: StudioRepository,
+    @Inject(StudioFormsService) private readonly forms: StudioFormsService,
+    @Inject(AuditWriter) private readonly auditWriter: AuditWriter,
+    @Inject(TenantContext) private readonly context: TenantContext,
+  ) {}
+
+  private tenantId(): string {
+    return this.context.require().tenantId;
+  }
+
+  private async audit(
+    tx: BusinessTx,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    entry: Pick<
+      AuditEntryInput,
+      | "action"
+      | "entityType"
+      | "entityId"
+      | "changedFields"
+      | "previousValues"
+      | "newValues"
+    >,
+  ) {
+    await this.auditWriter.append(tx, this.tenantId(), {
+      ...entry,
+      actorId: actor.userId,
+      actorType: "user",
+      ...(meta.ip === undefined ? {} : { ip: meta.ip }),
+      ...(meta.userAgent === undefined ? {} : { userAgent: meta.userAgent }),
+      ...(meta.requestId === undefined ? {} : { requestId: meta.requestId }),
+    });
+  }
+
+  async export(
+    kinds: readonly DefKind[],
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+  ) {
+    return this.repo.withTx(async (tx) => {
+      const defs: JsonObject[] = [];
+      const customRows = await this.repo.listCustomFieldDefinitions(tx);
+      const customById = new Map(customRows.map((row) => [row.id, row]));
+
+      if (kinds.includes("field")) {
+        for (const row of customRows.filter((row) => row.active)) {
+          defs.push({
+            kind: "field",
+            key: row.key,
+            version: 1,
+            schemaVersion: row.schemaVersion,
+            publishedAt: row.createdAt.toISOString(),
+            content: {
+              target: row.target,
+              type: row.type,
+              label: row.label,
+              helpText: row.helpText,
+              fieldGroup: row.fieldGroup,
+              config: row.config,
+              active: row.active,
+            },
+          });
+        }
+      }
+
+      if (kinds.includes("form")) {
+        for (const definition of await this.repo.listPublishedFormDefinitions(
+          tx,
+        )) {
+          const sections = await this.repo.listFormSections(tx, definition.id);
+          const fields = await this.repo.listFormFieldsBySectionIds(
+            tx,
+            sections.map((section) => section.id),
+          );
+          defs.push({
+            kind: "form",
+            key: definition.key,
+            version: definition.version,
+            schemaVersion: definition.schemaVersion,
+            publishedAt: definition.publishedAt?.toISOString() ?? null,
+            content: {
+              sections: sections.map((section) => ({
+                key: section.key,
+                title: section.title,
+                position: section.position,
+                collapsible: section.collapsible,
+                visibility: section.visibility ?? undefined,
+                fields: fields
+                  .filter((field) => field.formSectionId === section.id)
+                  .map((field) => ({
+                    key: field.key,
+                    position: field.position,
+                    bindingKind: field.bindingKind,
+                    bindingRef:
+                      field.bindingKind === "custom"
+                        ? ((field.customFieldDefinitionId
+                            ? customById.get(field.customFieldDefinitionId)?.key
+                            : undefined) ?? field.bindingRef)
+                        : field.bindingRef,
+                    overrides: field.overrides ?? undefined,
+                  })),
+              })),
+            },
+          });
+        }
+      }
+
+      if (kinds.includes("menu")) {
+        for (const definition of await this.repo.listPublishedMenuDefinitions(
+          tx,
+        )) {
+          const items = await this.repo.listMenuItems(tx, definition.id);
+          const byId = new Map(items.map((item) => [item.id, item]));
+          defs.push({
+            kind: "menu",
+            key: definition.key,
+            version: definition.version,
+            schemaVersion: definition.schemaVersion,
+            publishedAt: definition.publishedAt?.toISOString() ?? null,
+            content: {
+              items: items.map((item) => ({
+                key: item.key,
+                label: item.label,
+                icon: item.icon,
+                position: item.position,
+                parentKey: item.parentItemId
+                  ? byId.get(item.parentItemId)?.key
+                  : null,
+                routeId: item.routeId,
+                badge: item.badge ?? undefined,
+                requiredPermission: item.requiredPermission,
+                requiredModule: item.requiredModule,
+              })),
+            },
+          });
+        }
+      }
+
+      if (kinds.includes("dashboard")) {
+        for (const definition of await this.repo.listPublishedDashboardDefinitions(
+          tx,
+        )) {
+          defs.push({
+            kind: "dashboard",
+            key: definition.key,
+            version: definition.version,
+            schemaVersion: definition.schemaVersion,
+            publishedAt: definition.publishedAt?.toISOString() ?? null,
+            content: {
+              widgets: (
+                await this.repo.listDashboardWidgets(tx, definition.id)
+              ).map((widget) => ({
+                key: widget.key,
+                componentId: widget.componentId,
+                position: widget.position,
+                title: widget.title,
+                dataConfig: widget.dataConfig ?? undefined,
+                requiredPermission: widget.requiredPermission,
+                requiredModule: widget.requiredModule,
+              })),
+            },
+          });
+        }
+      }
+
+      if (kinds.includes("theme")) {
+        for (const definition of await this.repo.listPublishedThemeDefinitions(
+          tx,
+        )) {
+          const tokens: Record<string, string> = {};
+          for (const token of await this.repo.listThemeTokens(
+            tx,
+            definition.id,
+          )) {
+            if (token.token !== "logoFileObjectId")
+              tokens[token.token] = token.value;
+          }
+          defs.push({
+            kind: "theme",
+            key: definition.key,
+            version: definition.version,
+            schemaVersion: definition.schemaVersion,
+            publishedAt: definition.publishedAt?.toISOString() ?? null,
+            content: {
+              scheme: definition.scheme,
+              modeDefault: definition.modeDefault,
+              tokens,
+            },
+          });
+        }
+      }
+
+      const bundle = {
+        formatVersion: 1,
+        exportedAt: new Date().toISOString(),
+        tenantId: this.tenantId(),
+        defs,
+      };
+      // §13 — a definitions export is a config-data egress event and audits
+      // once per export (never per def — the row count rides the payload).
+      await this.audit(tx, actor, meta, {
+        action: "studio.definitions.exported",
+        entityType: "studioDefinition",
+        changedFields: ["kinds"],
+        previousValues: {},
+        newValues: { kinds: [...kinds], count: defs.length },
+      });
+      return bundle;
+    });
+  }
+
+  async import(
+    body: unknown,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    idempotencyKey?: string,
+  ): Promise<ImportReport> {
+    if (!isObject(body)) {
+      importInvalid([
+        issue("body", "bad-value-type", "import body must be an object"),
+      ]);
+    }
+    const mode = body["mode"];
+    if (mode !== "dry-run" && mode !== "apply") {
+      importInvalid([
+        issue("mode", "bad-value-type", "mode must be dry-run or apply"),
+      ]);
+    }
+    const bundle = body["bundle"];
+    if (!isObject(bundle)) {
+      importInvalid([
+        issue("bundle", "bad-value-type", "bundle must be an object"),
+      ]);
+    }
+    if (bundle["formatVersion"] !== 1) {
+      importInvalid([
+        issue(
+          "bundle.formatVersion",
+          "bad-value-type",
+          "formatVersion must be the supported value 1",
+        ),
+      ]);
+    }
+    const shapeIssues: StudioValidationIssue[] = [];
+    const bundleKeys = new Set(Object.keys(bundle));
+    for (const key of ["formatVersion", "exportedAt", "tenantId", "defs"]) {
+      if (!bundleKeys.has(key)) {
+        shapeIssues.push(
+          issue(`bundle.${key}`, "bad-value-type", `${key} is required`),
+        );
+      }
+    }
+    for (const key of bundleKeys) {
+      if (!["formatVersion", "exportedAt", "tenantId", "defs"].includes(key)) {
+        shapeIssues.push(
+          issue(`bundle.${key}`, "bad-value-type", "unknown bundle field"),
+        );
+      }
+    }
+    if (typeof bundle["exportedAt"] !== "string") {
+      shapeIssues.push(
+        issue(
+          "bundle.exportedAt",
+          "bad-value-type",
+          "exportedAt must be an ISO timestamp string",
+        ),
+      );
+    }
+    if (typeof bundle["tenantId"] !== "string") {
+      shapeIssues.push(
+        issue(
+          "bundle.tenantId",
+          "bad-value-type",
+          "tenantId must be the exporting tenant id string",
+        ),
+      );
+    }
+    if (!Array.isArray(bundle["defs"])) {
+      shapeIssues.push(
+        issue("bundle.defs", "bad-value-type", "defs must be an array"),
+      );
+    }
+    if (shapeIssues.length > 0) importInvalid(shapeIssues);
+    const defs = bundle["defs"] as unknown[];
+
+    if (mode === "dry-run") {
+      try {
+        await this.repo.withTx(async (tx) => {
+          const report = await this.executeImport(
+            tx,
+            defs,
+            mode,
+            actor,
+            meta,
+            false,
+          );
+          throw { marker: DRY_RUN_ROLLBACK, report } satisfies DryRunRollback;
+        });
+      } catch (error) {
+        if (
+          isObject(error) &&
+          error["marker"] === DRY_RUN_ROLLBACK &&
+          isObject(error["report"])
+        ) {
+          return error["report"] as unknown as ImportReport;
+        }
+        throw error;
+      }
+      throw new Error("dry-run import rollback did not return a report");
+    }
+
+    const fp = fingerprint(mode, bundle);
+    return this.repo.withTx(async (tx) => {
+      if (idempotencyKey !== undefined) {
+        await this.repo.lockStudioImportNames(tx, [
+          `import-key:${idempotencyKey}`,
+        ]);
+        const existing = await this.repo.findStudioImportOperation(
+          tx,
+          idempotencyKey,
+        );
+        if (existing !== undefined) {
+          if (existing.idempotencyFingerprint !== fp) {
+            throw studioIdempotencyConflict();
+          }
+          return existing.result as ImportReport;
+        }
+      }
+      const report = await this.executeImport(
+        tx,
+        defs,
+        mode,
+        actor,
+        meta,
+        true,
+      );
+      if (idempotencyKey !== undefined) {
+        await this.repo.insertStudioImportOperation(tx, {
+          idempotencyKey,
+          idempotencyFingerprint: fp,
+          result: report,
+          createdBy: actor.userId,
+        });
+      }
+      return report;
+    });
+  }
+
+  private async executeImport(
+    tx: BusinessTx,
+    defs: unknown[],
+    mode: "dry-run" | "apply",
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    audit: boolean,
+  ): Promise<ImportReport> {
+    const lockNames: string[] = [];
+    for (const raw of defs) {
+      if (
+        isObject(raw) &&
+        typeof raw["kind"] === "string" &&
+        typeof raw["key"] === "string"
+      ) {
+        lockNames.push(`def:${String(raw["kind"])}:${String(raw["key"])}`);
+      }
+    }
+    await this.repo.lockStudioImportNames(tx, lockNames);
+
+    const reports: ImportDefReport[] = [];
+    const seen = new Set<string>();
+    const order = defs
+      .map((_, index) => index)
+      .sort((left, right) => {
+        const kindOf = (index: number): string => {
+          const raw = defs[index];
+          return isObject(raw) && typeof raw["kind"] === "string"
+            ? raw["kind"]
+            : "";
+        };
+        const rank = (index: number): number =>
+          kindOf(index) === "field" ? 0 : 1;
+        return rank(left) - rank(right) || left - right;
+      });
+    for (const index of order) {
+      const raw = defs[index];
+      const base = `bundle.defs.${index}`;
+      const parsed = this.parseEntry(raw, base);
+      if ("errors" in parsed) {
+        reports[index] = parsed.report;
+        continue;
+      }
+      const identity = `${parsed.entry.kind}:${parsed.entry.key}`;
+      if (seen.has(identity)) {
+        reports[index] = {
+          kind: parsed.entry.kind,
+          key: parsed.entry.key,
+          action: parsed.entry.kind === "field" ? "merge" : "create-draft",
+          migrated: false,
+          errors: [
+            issue(
+              `${base}.key`,
+              "bad-value-type",
+              "duplicate definition key in bundle",
+            ),
+          ],
+          applied: false,
+        };
+        continue;
+      }
+      seen.add(identity);
+      const applied = await this.applyEntry(
+        tx,
+        parsed.entry,
+        base,
+        actor,
+        meta,
+        audit,
+      );
+      reports[index] =
+        mode === "dry-run" ? { ...applied, applied: false } : applied;
+    }
+    return { mode, defs: defs.map((_, index) => reports[index]!) };
+  }
+
+  private parseEntry(
+    raw: unknown,
+    base: string,
+  ):
+    | {
+        entry: {
+          kind: DefKind;
+          key: string;
+          version: number;
+          schemaVersion: number;
+          content: unknown;
+        };
+      }
+    | { errors: true; report: ImportDefReport } {
+    const errors: StudioValidationIssue[] = [];
+    const rawObj = isObject(raw) ? raw : {};
+    if (!isObject(raw))
+      errors.push(
+        issue(base, "bad-value-type", "definition entry must be an object"),
+      );
+    const kindValue = rawObj["kind"];
+    const keyValue = rawObj["key"];
+    const versionValue = rawObj["version"];
+    const schemaValue = rawObj["schemaVersion"];
+    const kind =
+      typeof kindValue === "string" && KINDS.includes(kindValue as DefKind)
+        ? (kindValue as DefKind)
+        : undefined;
+    if (kind === undefined)
+      errors.push(
+        issue(`${base}.kind`, "bad-value-type", "unknown definition kind"),
+      );
+    const keyGrammarValid =
+      typeof keyValue === "string" &&
+      (kind === "field"
+        ? /^[a-z][a-z0-9_]{0,63}$/.test(keyValue)
+        : definitionKeySchema.safeParse(keyValue).success);
+    if (!keyGrammarValid) {
+      errors.push(
+        issue(
+          `${base}.key`,
+          "bad-value-type",
+          kind === "field"
+            ? "field keys must use the custom-field key grammar"
+            : "key must use the definition-key grammar",
+        ),
+      );
+    }
+    /* Composite keys are CLOSED target registries, not free definition keys —
+     * formDefinitionSchema/menuDefinitionSchema/dashboardDefinitionSchema all
+     * narrow the skeleton key to their target enum, and the write paths
+     * enforce the same closure. A draft minted under any other key could
+     * never resolve. Theme keys stay free-form (themes are named entities);
+     * field atoms keep the underscore grammar. */
+    const closedTargets =
+      kind === "form"
+        ? FORM_TARGETS
+        : kind === "menu"
+          ? MENU_TARGETS
+          : kind === "dashboard"
+            ? DASHBOARD_TARGETS
+            : undefined;
+    if (
+      keyGrammarValid &&
+      closedTargets !== undefined &&
+      !(closedTargets as readonly string[]).includes(keyValue as string)
+    ) {
+      errors.push(
+        issue(
+          `${base}.key`,
+          "bad-value-type",
+          `key must be a ${kind} target registry member — composite definition keys are closed`,
+        ),
+      );
+    }
+    if (!Number.isInteger(versionValue) || (versionValue as number) <= 0) {
+      errors.push(
+        issue(
+          `${base}.version`,
+          "bad-value-type",
+          "version must be a positive integer",
+        ),
+      );
+    }
+    if (!Number.isInteger(schemaValue) || (schemaValue as number) < 0) {
+      errors.push(
+        issue(
+          `${base}.schemaVersion`,
+          "bad-value-type",
+          "schemaVersion must be a non-negative integer",
+        ),
+      );
+    }
+    if (!isObject(rawObj["content"])) {
+      errors.push(
+        issue(`${base}.content`, "bad-value-type", "content must be an object"),
+      );
+    }
+    const fallbackKind = kind ?? "form";
+    const fallbackKey = typeof keyValue === "string" ? keyValue : "<invalid>";
+    if (errors.length > 0) {
+      return {
+        errors: true,
+        report: {
+          kind: fallbackKind,
+          key: fallbackKey,
+          action: fallbackKind === "field" ? "merge" : "create-draft",
+          migrated: false,
+          errors,
+          applied: false,
+        },
+      };
+    }
+    return {
+      entry: {
+        kind: kind as DefKind,
+        key: keyValue as string,
+        version: versionValue as number,
+        schemaVersion: schemaValue as number,
+        content: rawObj["content"],
+      },
+    };
+  }
+
+  private async applyEntry(
+    tx: BusinessTx,
+    entry: {
+      kind: DefKind;
+      key: string;
+      version: number;
+      schemaVersion: number;
+      content: unknown;
+    },
+    base: string,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    audit: boolean,
+  ): Promise<ImportDefReport> {
+    const current = SCHEMA_VERSIONS[entry.kind];
+    let content = entry.content;
+    const migrated = entry.schemaVersion < current;
+    try {
+      content = migrateDef(entry.kind, content, entry.schemaVersion);
+      if (isObject(content) && "schemaVersion" in content) {
+        const portable = { ...content };
+        delete portable["schemaVersion"];
+        content = portable;
+      }
+    } catch (error) {
+      const code = isObject(error) ? error["code"] : undefined;
+      const message =
+        error instanceof Error ? error.message : "unsupported schema version";
+      return {
+        kind: entry.kind,
+        key: entry.key,
+        action: entry.kind === "field" ? "merge" : "create-draft",
+        migrated: false,
+        errors: [
+          issue(
+            `${base}.schemaVersion`,
+            String(code ?? "SCHEMA_VERSION_UNSUPPORTED"),
+            message,
+          ),
+        ],
+        applied: false,
+      };
+    }
+
+    if (entry.kind === "field") {
+      return this.applyField(
+        tx,
+        entry,
+        content,
+        base,
+        actor,
+        meta,
+        audit,
+        migrated,
+      );
+    }
+    if (entry.kind === "form") {
+      return this.applyForm(
+        tx,
+        entry,
+        content,
+        base,
+        actor,
+        meta,
+        audit,
+        migrated,
+      );
+    }
+    if (entry.kind === "menu") {
+      return this.applyMenu(
+        tx,
+        entry,
+        content,
+        base,
+        actor,
+        meta,
+        audit,
+        migrated,
+      );
+    }
+    if (entry.kind === "dashboard") {
+      return this.applyDashboard(
+        tx,
+        entry,
+        content,
+        base,
+        actor,
+        meta,
+        audit,
+        migrated,
+      );
+    }
+    return this.applyTheme(
+      tx,
+      entry,
+      content,
+      base,
+      actor,
+      meta,
+      audit,
+      migrated,
+    );
+  }
+
+  private fieldContent(
+    raw: unknown,
+    base: string,
+    key: string,
+  ): {
+    value?: CustomFieldDefinition;
+    errors: StudioValidationIssue[];
+  } {
+    const errors: StudioValidationIssue[] = [];
+    if (!isObject(raw)) {
+      errors.push(
+        issue(base, "bad-value-type", "field content must be an object"),
+      );
+      return { errors };
+    }
+    /* Grammar-equivalence is structural, not copied: the portable content is
+     * hydrated into the canonical row shape with synthesized identity and
+     * validated by the same customFieldDefinitionSchema the write path runs —
+     * label/helpText bounds, the closed fieldGroup enum, and the per-type
+     * config grammar cannot diverge here. Identity fields are synthesized
+     * AFTER the spread, so a bundle cannot smuggle row identity in; unknown
+     * keys survive the spread and fail the strict object — the same
+     * write-strict posture the DTOs enforce. */
+    const now = new Date().toISOString();
+    const hydrated = {
+      ...raw,
+      tenantId: HYDRATION_TENANT_ID,
+      id: randomUUID(),
+      key,
+      helpText: raw["helpText"] ?? null,
+      fieldGroup: raw["fieldGroup"] ?? null,
+      config: raw["config"] ?? {},
+      active: raw["active"] ?? true,
+      schemaVersion: SCHEMA_VERSIONS.field,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const parsed = customFieldDefinitionSchema.safeParse(hydrated);
+    if (!parsed.success) return { errors: zodIssues(parsed.error, base) };
+    return { errors, value: parsed.data };
+  }
+
+  private async applyField(
+    tx: BusinessTx,
+    entry: { kind: DefKind; key: string },
+    raw: unknown,
+    base: string,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    audit: boolean,
+    migrated: boolean,
+  ): Promise<ImportDefReport> {
+    const parsed = this.fieldContent(raw, `${base}.content`, entry.key);
+    if (parsed.errors.length > 0 || parsed.value === undefined) {
+      return {
+        kind: "field",
+        key: entry.key,
+        action: "merge",
+        migrated,
+        errors: parsed.errors,
+        applied: false,
+      };
+    }
+    const value = parsed.value;
+    const existing = await this.repo.findCustomFieldDefinitionByKey(
+      tx,
+      value.target,
+      entry.key,
+    );
+    if (existing !== undefined) {
+      const same =
+        existing.type === value.type &&
+        existing.label === value.label &&
+        (existing.helpText ?? null) === (value.helpText ?? null) &&
+        (existing.fieldGroup ?? null) === (value.fieldGroup ?? null) &&
+        stable(existing.config) === stable(value.config ?? {}) &&
+        existing.active === value.active;
+      if (!same) {
+        return {
+          kind: "field",
+          key: entry.key,
+          action: "merge",
+          migrated,
+          errors: [
+            issue(
+              `${base}.key`,
+              "STUDIO_FIELD_KEY_IN_USE",
+              "a colliding live custom-field key is tenant state and is never overwritten by import",
+            ),
+          ],
+          applied: false,
+        };
+      }
+      return {
+        kind: "field",
+        key: entry.key,
+        action: "merge",
+        migrated,
+        errors: [],
+        applied: false,
+      };
+    }
+    const inserted = await this.repo.insertCustomFieldDefinition(tx, {
+      key: entry.key,
+      target: value.target,
+      type: value.type,
+      label: value.label,
+      helpText: value.helpText ?? null,
+      fieldGroup: value.fieldGroup ?? null,
+      config: value.config ?? {},
+      active: value.active ?? true,
+      schemaVersion: SCHEMA_VERSIONS.field,
+      createdBy: actor.userId,
+    });
+    if (audit) {
+      await this.audit(tx, actor, meta, {
+        action: "studio.definitions.imported",
+        entityType: "customFieldDefinition",
+        entityId: inserted.id,
+        changedFields: ["key", "target", "type", "label", "config"],
+        previousValues: {},
+        newValues: { key: entry.key, target: value.target, type: value.type },
+      });
+    }
+    return {
+      kind: "field",
+      key: entry.key,
+      action: "create",
+      migrated,
+      errors: [],
+      applied: true,
+    };
+  }
+
+  private async applyForm(
+    tx: BusinessTx,
+    entry: { key: string },
+    raw: unknown,
+    base: string,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    audit: boolean,
+    migrated: boolean,
+  ): Promise<ImportDefReport> {
+    const parsed = patchFormBody.safeParse(raw);
+    let errors: StudioValidationIssue[] = [];
+    let prepared:
+      | Awaited<ReturnType<StudioFormsService["prepareValidatedTreeInTx"]>>
+      | undefined;
+    if (!parsed.success) {
+      errors = zodIssues(parsed.error, `${base}.content`);
+    } else {
+      try {
+        prepared = await this.forms.prepareValidatedTreeInTx(
+          tx,
+          entry.key,
+          parsed.data as PatchFormBody,
+          actor,
+        );
+      } catch (error) {
+        const validation = validationIssuesFrom(error);
+        if (validation === undefined) throw error;
+        errors = validation.map((i) => ({
+          ...i,
+          path: `${base}.content.${i.path}`,
+        }));
+      }
+    }
+    const versions = await this.repo.listFormDefinitionsByKey(tx, entry.key);
+    const draft = versions.find((row) => row.status === "draft");
+    const action = draft === undefined ? "create-draft" : "replace-draft";
+    if (errors.length > 0 || prepared === undefined) {
+      return {
+        kind: "form",
+        key: entry.key,
+        action,
+        migrated,
+        errors,
+        applied: false,
+      };
+    }
+    if (draft !== undefined && draft.purgedAt !== null) {
+      return frozenDraftReport("form", entry.key, action, migrated, base);
+    }
+    /* Replacement is a content edit, never a physical delete (spec 03 §10 —
+     * hard delete is the only physical-removal path and it is gated). The
+     * parent row survives with its id, version, and visibility state; the
+     * dependent child tree is replaced in place, exactly like the write
+     * path's patch. Archived drafts take the edit (visibility is orthogonal
+     * to the version machine); purged drafts are frozen and rejected above. */
+    let definitionId: string;
+    let version: number;
+    if (draft !== undefined) {
+      await this.repo.updateFormDefinition(tx, draft.id, {
+        schemaVersion: SCHEMA_VERSIONS.form,
+      });
+      await this.repo.deleteFormSectionsForDefinition(tx, draft.id);
+      definitionId = draft.id;
+      version = draft.version;
+    } else {
+      version = Math.max(0, ...versions.map((row) => row.version)) + 1;
+      const definition = await this.repo.insertFormDefinition(tx, {
+        key: entry.key,
+        version,
+        status: "draft",
+        schemaVersion: SCHEMA_VERSIONS.form,
+        createdBy: actor.userId,
+      });
+      definitionId = definition.id;
+    }
+    for (const section of prepared.sections) {
+      await this.repo.insertFormSection(tx, {
+        id: section.id,
+        formDefinitionId: definitionId,
+        key: section.key,
+        title: section.title,
+        position: section.position,
+        collapsible: section.collapsible,
+        visibility: section.visibility,
+        schemaVersion: SCHEMA_VERSIONS.form,
+        createdBy: actor.userId,
+      });
+    }
+    for (const field of prepared.fields) {
+      await this.repo.insertFormField(tx, {
+        id: field.id,
+        formSectionId: field.formSectionId,
+        key: field.key,
+        position: field.position,
+        bindingKind: field.bindingKind,
+        bindingRef: field.bindingRef,
+        customFieldDefinitionId: field.customFieldDefinitionId,
+        overrides: field.overrides,
+        schemaVersion: SCHEMA_VERSIONS.form,
+        createdBy: actor.userId,
+      });
+    }
+    if (audit) {
+      await this.audit(tx, actor, meta, {
+        action: "studio.definitions.imported",
+        entityType: "formDefinition",
+        entityId: definitionId,
+        changedFields: ["key", "version", "status"],
+        previousValues:
+          draft === undefined ? {} : { draftVersion: draft.version },
+        newValues: { key: entry.key, version, status: "draft" },
+      });
+    }
+    return {
+      kind: "form",
+      key: entry.key,
+      action,
+      migrated,
+      errors: [],
+      applied: true,
+      version,
+    };
+  }
+
+  private menuContent(
+    raw: unknown,
+    base: string,
+    permissionKeys: readonly string[],
+  ) {
+    const errors: StudioValidationIssue[] = [];
+    const obj = isObject(raw) ? raw : {};
+    if (!Array.isArray(obj["items"])) {
+      errors.push(
+        issue(`${base}.items`, "bad-value-type", "items must be an array"),
+      );
+      return { errors };
+    }
+    /* Grammar-equivalence is structural: every item is hydrated into the
+     * canonical menuItemSchema row shape (scalar bounds, icon/route/module
+     * enums, badge grammar) and cross-item semantics (duplicates, parent
+     * resolution, cycles, depth, installed permissions) run through the
+     * canonical validateMenuDefinition — no parallel hand-rolled grammar
+     * exists to diverge. `parentKey` is the portable key reference; it is
+     * resolved to the synthesized per-key id BEFORE hydration, and an
+     * unresolvable reference becomes a dangling id the canonical validator
+     * reports as unknown-parent. The synthesized ids are also the inserted
+     * row ids, so parent linkage is correct by construction. */
+    const rawItems = obj["items"] as unknown[];
+    const now = new Date().toISOString();
+    const definitionId = randomUUID();
+    const keyIds = new Map<string, string>();
+    for (const rawItem of rawItems) {
+      if (
+        isObject(rawItem) &&
+        typeof rawItem["key"] === "string" &&
+        !keyIds.has(rawItem["key"])
+      ) {
+        keyIds.set(rawItem["key"], randomUUID());
+      }
+    }
+    const items: MenuItem[] = [];
+    const flaggedPaths = new Set<string>();
+    for (const [index, rawItem] of rawItems.entries()) {
+      const path = `${base}.items.${index}`;
+      if (!isObject(rawItem)) {
+        errors.push(issue(path, "bad-value-type", "item must be an object"));
+        continue;
+      }
+      const parentKey = rawItem["parentKey"];
+      if (
+        parentKey !== undefined &&
+        parentKey !== null &&
+        typeof parentKey !== "string"
+      ) {
+        errors.push(
+          issue(
+            `${path}.parentKey`,
+            "bad-value-type",
+            "parentKey must name an item key in the same menu",
+          ),
+        );
+      }
+      const rest = { ...rawItem };
+      delete rest["parentKey"];
+      /* icon is the one portable field whose row column is nullable while
+       * the canonical grammar is optional-not-nullable — null and absent
+       * carry the same meaning (no icon), so null normalizes to absent
+       * rather than failing the enum. */
+      if (rest["icon"] === null) delete rest["icon"];
+      const parentItemId =
+        typeof parentKey === "string"
+          ? (keyIds.get(parentKey) ?? randomUUID())
+          : null;
+      const key = rawItem["key"];
+      const hydrated = {
+        ...rest,
+        tenantId: HYDRATION_TENANT_ID,
+        id: keyIds.get(key as string) ?? randomUUID(),
+        menuDefinitionId: definitionId,
+        parentItemId,
+        schemaVersion: SCHEMA_VERSIONS.menu,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const parsed = menuItemSchema.safeParse(hydrated);
+      if (!parsed.success) {
+        const zod = zodIssues(parsed.error, path);
+        for (const zodIssue of zod) flaggedPaths.add(zodIssue.path);
+        errors.push(...zod);
+        continue;
+      }
+      items.push(parsed.data);
+    }
+    /* Installed-permission membership is runtime tenant state, not static
+     * grammar — it runs as an indexed overlay on the RAW item so an invalid
+     * sibling field (which excludes the item from cross-validation) can
+     * never mask it. Paths already zod-flagged (a format-invalid key) are
+     * skipped, keeping the report free of duplicates. */
+    for (const [index, rawItem] of rawItems.entries()) {
+      if (!isObject(rawItem)) continue;
+      const permission = rawItem["requiredPermission"];
+      const path = `${base}.items.${index}.requiredPermission`;
+      if (
+        typeof permission === "string" &&
+        !permissionKeys.includes(permission) &&
+        !flaggedPaths.has(path)
+      ) {
+        errors.push(
+          issue(path, "permission-unknown", "permission key is not installed"),
+        );
+      }
+    }
+    if (items.length > 0) {
+      const cross = validateMenuDefinition({
+        definition: { id: definitionId } as MenuDefinition,
+        items,
+      });
+      for (const crossIssue of cross) {
+        errors.push(
+          issue(
+            [base, ...crossIssue.path.map(String)].join("."),
+            crossIssue.code,
+            crossIssue.message,
+          ),
+        );
+      }
+    }
+    return { errors, value: { items } };
+  }
+
+  private async applyMenu(
+    tx: BusinessTx,
+    entry: { key: string },
+    raw: unknown,
+    base: string,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    audit: boolean,
+    migrated: boolean,
+  ): Promise<ImportDefReport> {
+    const permissions = await this.repo.listPermissionKeys(tx);
+    const parsed = this.menuContent(raw, `${base}.content`, permissions);
+    const versions = await this.repo.listMenuDefinitionsByKey(tx, entry.key);
+    const draft = versions.find((row) => row.status === "draft");
+    const action = draft === undefined ? "create-draft" : "replace-draft";
+    if (parsed.errors.length > 0 || parsed.value === undefined) {
+      return {
+        kind: "menu",
+        key: entry.key,
+        action,
+        migrated,
+        errors: parsed.errors,
+        applied: false,
+      };
+    }
+    if (draft !== undefined && draft.purgedAt !== null) {
+      return frozenDraftReport("menu", entry.key, action, migrated, base);
+    }
+    /* Replacement is a content edit, never a physical delete (spec 03 §10) —
+     * the parent row survives; items are replaced in place. Item ids were
+     * minted during validation, so parent linkage is correct by construction
+     * (a hand-minted parentItemId that never lands as a row id would violate
+     * the self-referencing FK). Roots insert before children; the canonical
+     * depth bound makes the two-pass ordering sufficient. */
+    let definitionId: string;
+    let version: number;
+    if (draft !== undefined) {
+      await this.repo.updateMenuDefinition(tx, draft.id, {
+        schemaVersion: SCHEMA_VERSIONS.menu,
+      });
+      await this.repo.deleteMenuItemsForDefinition(tx, draft.id);
+      definitionId = draft.id;
+      version = draft.version;
+    } else {
+      version = Math.max(0, ...versions.map((row) => row.version)) + 1;
+      const definition = await this.repo.insertMenuDefinition(tx, {
+        key: entry.key,
+        version,
+        status: "draft",
+        schemaVersion: SCHEMA_VERSIONS.menu,
+        createdBy: actor.userId,
+      });
+      definitionId = definition.id;
+    }
+    const ordered = [
+      ...parsed.value.items.filter((item) => item.parentItemId == null),
+      ...parsed.value.items.filter((item) => item.parentItemId != null),
+    ];
+    for (const item of ordered) {
+      await this.repo.insertMenuItem(tx, {
+        id: item.id,
+        menuDefinitionId: definitionId,
+        key: item.key,
+        label: item.label,
+        icon: item.icon ?? null,
+        position: item.position,
+        parentItemId: item.parentItemId ?? null,
+        routeId: item.routeId,
+        badge: item.badge,
+        requiredPermission: item.requiredPermission ?? null,
+        requiredModule: item.requiredModule ?? null,
+        schemaVersion: SCHEMA_VERSIONS.menu,
+        createdBy: actor.userId,
+      });
+    }
+    if (audit) {
+      await this.audit(tx, actor, meta, {
+        action: "studio.definitions.imported",
+        entityType: "menuDefinition",
+        entityId: definitionId,
+        changedFields: ["key", "version", "status"],
+        previousValues:
+          draft === undefined ? {} : { draftVersion: draft.version },
+        newValues: { key: entry.key, version, status: "draft" },
+      });
+    }
+    return {
+      kind: "menu",
+      key: entry.key,
+      action,
+      migrated,
+      errors: [],
+      applied: true,
+      version,
+    };
+  }
+
+  private dashboardContent(
+    raw: unknown,
+    base: string,
+    permissionKeys: readonly string[],
+  ) {
+    const errors: StudioValidationIssue[] = [];
+    const obj = isObject(raw) ? raw : {};
+    if (!Array.isArray(obj["widgets"])) {
+      errors.push(
+        issue(`${base}.widgets`, "bad-value-type", "widgets must be an array"),
+      );
+      return { errors };
+    }
+    /* Grammar-equivalence is structural: every widget is hydrated into the
+     * canonical dashboardWidgetSchema row shape — key grammar, title bounds,
+     * the grid-position refinement, the closed requiredModule enum, the
+     * component registry membership, and the per-component propSchema
+     * superRefine all come from the one grammar. Cross-widget semantics run
+     * through the canonical validateDashboardDefinition. */
+    const rawWidgets = obj["widgets"] as unknown[];
+    const now = new Date().toISOString();
+    const definitionId = randomUUID();
+    const widgets: DashboardWidget[] = [];
+    const flaggedPaths = new Set<string>();
+    for (const [index, rawWidget] of rawWidgets.entries()) {
+      const path = `${base}.widgets.${index}`;
+      if (!isObject(rawWidget)) {
+        errors.push(issue(path, "bad-value-type", "widget must be an object"));
+        continue;
+      }
+      const hydrated = {
+        ...rawWidget,
+        tenantId: HYDRATION_TENANT_ID,
+        id: randomUUID(),
+        dashboardDefinitionId: definitionId,
+        schemaVersion: SCHEMA_VERSIONS.dashboard,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const parsed = dashboardWidgetSchema.safeParse(hydrated);
+      if (!parsed.success) {
+        const zod = zodIssues(parsed.error, path);
+        for (const zodIssue of zod) flaggedPaths.add(zodIssue.path);
+        errors.push(...zod);
+        continue;
+      }
+      widgets.push(parsed.data);
+    }
+    /* Installed-permission membership is runtime tenant state, not static
+     * grammar — the same indexed overlay posture as menu items. */
+    for (const [index, rawWidget] of rawWidgets.entries()) {
+      if (!isObject(rawWidget)) continue;
+      const permission = rawWidget["requiredPermission"];
+      const path = `${base}.widgets.${index}.requiredPermission`;
+      if (
+        typeof permission === "string" &&
+        !permissionKeys.includes(permission) &&
+        !flaggedPaths.has(path)
+      ) {
+        errors.push(
+          issue(path, "permission-unknown", "permission key is not installed"),
+        );
+      }
+    }
+    if (widgets.length > 0) {
+      const cross = validateDashboardDefinition({
+        definition: { id: definitionId } as DashboardDefinition,
+        widgets,
+      });
+      for (const crossIssue of cross) {
+        errors.push(
+          issue(
+            [base, ...crossIssue.path.map(String)].join("."),
+            crossIssue.code,
+            crossIssue.message,
+          ),
+        );
+      }
+    }
+    return { errors, value: { widgets } };
+  }
+
+  private async applyDashboard(
+    tx: BusinessTx,
+    entry: { key: string },
+    raw: unknown,
+    base: string,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    audit: boolean,
+    migrated: boolean,
+  ): Promise<ImportDefReport> {
+    const parsed = this.dashboardContent(
+      raw,
+      `${base}.content`,
+      await this.repo.listPermissionKeys(tx),
+    );
+    const versions = await this.repo.listDashboardDefinitionsByKey(
+      tx,
+      entry.key,
+    );
+    const draft = versions.find((row) => row.status === "draft");
+    const action = draft === undefined ? "create-draft" : "replace-draft";
+    if (parsed.errors.length > 0 || parsed.value === undefined) {
+      return {
+        kind: "dashboard",
+        key: entry.key,
+        action,
+        migrated,
+        errors: parsed.errors,
+        applied: false,
+      };
+    }
+    if (draft !== undefined && draft.purgedAt !== null) {
+      return frozenDraftReport("dashboard", entry.key, action, migrated, base);
+    }
+    /* Replacement is a content edit, never a physical delete (spec 03 §10) —
+     * the parent row survives; widgets are replaced in place. */
+    let definitionId: string;
+    let version: number;
+    if (draft !== undefined) {
+      await this.repo.updateDashboardDefinition(tx, draft.id, {
+        schemaVersion: SCHEMA_VERSIONS.dashboard,
+      });
+      await this.repo.deleteDashboardWidgetsForDefinition(tx, draft.id);
+      definitionId = draft.id;
+      version = draft.version;
+    } else {
+      version = Math.max(0, ...versions.map((row) => row.version)) + 1;
+      const definition = await this.repo.insertDashboardDefinition(tx, {
+        key: entry.key,
+        version,
+        status: "draft",
+        schemaVersion: SCHEMA_VERSIONS.dashboard,
+        createdBy: actor.userId,
+      });
+      definitionId = definition.id;
+    }
+    for (const widget of parsed.value.widgets) {
+      await this.repo.insertDashboardWidget(tx, {
+        dashboardDefinitionId: definitionId,
+        key: widget.key,
+        componentId: widget.componentId,
+        position: widget.position,
+        title: widget.title ?? null,
+        dataConfig: widget.dataConfig ?? {},
+        requiredPermission: widget.requiredPermission ?? null,
+        requiredModule: widget.requiredModule ?? null,
+        schemaVersion: SCHEMA_VERSIONS.dashboard,
+        createdBy: actor.userId,
+      });
+    }
+    if (audit) {
+      await this.audit(tx, actor, meta, {
+        action: "studio.definitions.imported",
+        entityType: "dashboardDefinition",
+        entityId: definitionId,
+        changedFields: ["key", "version", "status"],
+        previousValues:
+          draft === undefined ? {} : { draftVersion: draft.version },
+        newValues: { key: entry.key, version, status: "draft" },
+      });
+    }
+    return {
+      kind: "dashboard",
+      key: entry.key,
+      action,
+      migrated,
+      errors: [],
+      applied: true,
+      version,
+    };
+  }
+
+  private themeContent(raw: unknown, base: string) {
+    const errors: StudioValidationIssue[] = [];
+    const obj = isObject(raw) ? raw : {};
+    const scheme = expectString(obj, "scheme", `${base}.scheme`, errors);
+    const modeDefault = expectString(
+      obj,
+      "modeDefault",
+      `${base}.modeDefault`,
+      errors,
+    );
+    if (
+      scheme !== undefined &&
+      !(SCHEME_NAMES as readonly string[]).includes(scheme!)
+    ) {
+      errors.push(
+        issue(
+          `${base}.scheme`,
+          "scheme-unknown",
+          "scheme is not in the theme colourmap",
+        ),
+      );
+    }
+    if (
+      modeDefault !== undefined &&
+      !["light", "dark", "system"].includes(modeDefault!)
+    ) {
+      errors.push(
+        issue(
+          `${base}.modeDefault`,
+          "bad-value-type",
+          "modeDefault must be light, dark, or system",
+        ),
+      );
+    }
+    const rawTokens = obj["tokens"];
+    if (!isObject(rawTokens)) {
+      errors.push(
+        issue(`${base}.tokens`, "bad-value-type", "tokens must be an object"),
+      );
+      return { errors };
+    }
+    const tokens: Record<string, string> = {};
+    for (const [token, value] of Object.entries(rawTokens)) {
+      const path = `${base}.tokens.${token}`;
+      if (!(PERMITTED_THEME_TOKENS as readonly string[]).includes(token)) {
+        errors.push(
+          issue(
+            path,
+            "token-unknown",
+            "token is not in the permitted override list",
+          ),
+        );
+        continue;
+      }
+      if (token === "logoFileObjectId") {
+        errors.push(
+          issue(
+            path,
+            "token-not-permitted",
+            "logoFileObjectId is tenant-local file state and is not portable in import bundles",
+          ),
+        );
+        continue;
+      }
+      if (typeof value !== "string" || value.trim() === "") {
+        errors.push(
+          issue(
+            path,
+            "bad-value-type",
+            "token value must be a non-empty string",
+          ),
+        );
+        continue;
+      }
+      const tokenSchema =
+        themeTokenValueSchemas[token as keyof typeof themeTokenValueSchemas];
+      if (!tokenSchema.safeParse(value).success) {
+        errors.push(
+          issue(path, "bad-value-type", `value does not conform to ${token}`),
+        );
+        continue;
+      }
+      tokens[token] = value;
+    }
+    if (scheme === undefined || modeDefault === undefined) return { errors };
+    return {
+      errors,
+      value: {
+        scheme: scheme!,
+        modeDefault: modeDefault as PortableTheme["modeDefault"],
+        tokens,
+      } satisfies PortableTheme,
+    };
+  }
+
+  private async applyTheme(
+    tx: BusinessTx,
+    entry: { key: string },
+    raw: unknown,
+    base: string,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    audit: boolean,
+    migrated: boolean,
+  ): Promise<ImportDefReport> {
+    const parsed = this.themeContent(raw, `${base}.content`);
+    const versions = await this.repo.listThemeDefinitionsByKey(tx, entry.key);
+    const draft = versions.find((row) => row.status === "draft");
+    const action = draft === undefined ? "create-draft" : "replace-draft";
+    if (parsed.errors.length > 0 || parsed.value === undefined) {
+      return {
+        kind: "theme",
+        key: entry.key,
+        action,
+        migrated,
+        errors: parsed.errors,
+        applied: false,
+      };
+    }
+    if (draft !== undefined && draft.purgedAt !== null) {
+      return frozenDraftReport("theme", entry.key, action, migrated, base);
+    }
+    /* Replacement is a content edit, never a physical delete (spec 03 §10) —
+     * the parent row survives; scheme/modeDefault ride the parent row and
+     * are updated in place, tokens are replaced in place. */
+    let definitionId: string;
+    let version: number;
+    if (draft !== undefined) {
+      await this.repo.updateThemeDefinition(tx, draft.id, {
+        schemaVersion: SCHEMA_VERSIONS.theme,
+        scheme: parsed.value.scheme,
+        modeDefault: parsed.value.modeDefault,
+      });
+      await this.repo.deleteThemeTokensForDefinition(tx, draft.id);
+      definitionId = draft.id;
+      version = draft.version;
+    } else {
+      version = Math.max(0, ...versions.map((row) => row.version)) + 1;
+      const definition = await this.repo.insertThemeDefinition(tx, {
+        key: entry.key,
+        version,
+        status: "draft",
+        schemaVersion: SCHEMA_VERSIONS.theme,
+        scheme: parsed.value.scheme,
+        modeDefault: parsed.value.modeDefault,
+        createdBy: actor.userId,
+      });
+      definitionId = definition.id;
+    }
+    for (const [token, value] of Object.entries(parsed.value.tokens)) {
+      await this.repo.insertThemeToken(tx, {
+        themeDefinitionId: definitionId,
+        token,
+        value,
+        schemaVersion: SCHEMA_VERSIONS.theme,
+        createdBy: actor.userId,
+      });
+    }
+    if (audit) {
+      await this.audit(tx, actor, meta, {
+        action: "studio.definitions.imported",
+        entityType: "themeDefinition",
+        entityId: definitionId,
+        changedFields: ["key", "version", "status"],
+        previousValues:
+          draft === undefined ? {} : { draftVersion: draft.version },
+        newValues: { key: entry.key, version, status: "draft" },
+      });
+    }
+    return {
+      kind: "theme",
+      key: entry.key,
+      action,
+      migrated,
+      errors: [],
+      applied: true,
+      version,
+    };
+  }
+}

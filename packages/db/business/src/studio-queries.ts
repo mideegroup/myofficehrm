@@ -13,6 +13,7 @@ import {
   menuItems,
   themeDefinitions,
   themeTokens,
+  studioImportOperations,
 } from "./schema.js";
 
 /**
@@ -539,6 +540,7 @@ export async function findPublishedMenuDefinition(
 }
 
 export interface InsertMenuItemInput {
+  id?: string | undefined;
   menuDefinitionId: string;
   key: string;
   label: string;
@@ -716,8 +718,239 @@ export async function listThemeTokens(
     .orderBy(asc(themeTokens.token));
 }
 
+export type StudioImportOperationRow =
+  typeof studioImportOperations.$inferSelect;
+
+/** Export reads — published rows only; RLS supplies the tenant boundary. */
+export async function listPublishedFormDefinitions(
+  tx: BusinessTx,
+): Promise<FormDefinitionRow[]> {
+  return tx
+    .select()
+    .from(formDefinitions)
+    .where(eq(formDefinitions.status, "published"))
+    .orderBy(asc(formDefinitions.key), asc(formDefinitions.version));
+}
+
+export async function listPublishedMenuDefinitions(
+  tx: BusinessTx,
+): Promise<MenuDefinitionRow[]> {
+  return tx
+    .select()
+    .from(menuDefinitions)
+    .where(eq(menuDefinitions.status, "published"))
+    .orderBy(asc(menuDefinitions.key), asc(menuDefinitions.version));
+}
+
+export async function listPublishedDashboardDefinitions(
+  tx: BusinessTx,
+): Promise<DashboardDefinitionRow[]> {
+  return tx
+    .select()
+    .from(dashboardDefinitions)
+    .where(eq(dashboardDefinitions.status, "published"))
+    .orderBy(asc(dashboardDefinitions.key), asc(dashboardDefinitions.version));
+}
+
+export async function listPublishedThemeDefinitions(
+  tx: BusinessTx,
+): Promise<ThemeDefinitionRow[]> {
+  return tx
+    .select()
+    .from(themeDefinitions)
+    .where(eq(themeDefinitions.status, "published"))
+    .orderBy(asc(themeDefinitions.key), asc(themeDefinitions.version));
+}
+
+export async function listMenuDefinitionsByKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<MenuDefinitionRow[]> {
+  return tx
+    .select()
+    .from(menuDefinitions)
+    .where(eq(menuDefinitions.key, key))
+    .orderBy(asc(menuDefinitions.version));
+}
+
+export async function listDashboardDefinitionsByKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<DashboardDefinitionRow[]> {
+  return tx
+    .select()
+    .from(dashboardDefinitions)
+    .where(eq(dashboardDefinitions.key, key))
+    .orderBy(asc(dashboardDefinitions.version));
+}
+
+export async function listThemeDefinitionsByKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<ThemeDefinitionRow[]> {
+  return tx
+    .select()
+    .from(themeDefinitions)
+    .where(eq(themeDefinitions.key, key))
+    .orderBy(asc(themeDefinitions.version));
+}
+
+export async function deleteMenuDefinition(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx.delete(menuDefinitions).where(eq(menuDefinitions.id, id));
+}
+
+export async function deleteDashboardDefinition(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx.delete(dashboardDefinitions).where(eq(dashboardDefinitions.id, id));
+}
+
+export async function deleteThemeDefinition(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx.delete(themeDefinitions).where(eq(themeDefinitions.id, id));
+}
+
+/** In-place draft replacement primitives — import (and T8's write paths)
+ *  rewrite a draft's content by replacing its dependent children inside the
+ *  same parent row. The parent row itself is never physically deleted outside
+ *  the hard-delete gate (spec 03 §10): purged rows are frozen entirely, and
+ *  even live drafts are lifecycle entities whose physical removal is
+ *  hard-delete-class. */
+export async function deleteMenuItemsForDefinition(
+  tx: BusinessTx,
+  menuDefinitionId: string,
+): Promise<void> {
+  await tx
+    .delete(menuItems)
+    .where(eq(menuItems.menuDefinitionId, menuDefinitionId));
+}
+
+export async function deleteDashboardWidgetsForDefinition(
+  tx: BusinessTx,
+  dashboardDefinitionId: string,
+): Promise<void> {
+  await tx
+    .delete(dashboardWidgets)
+    .where(eq(dashboardWidgets.dashboardDefinitionId, dashboardDefinitionId));
+}
+
+export async function deleteThemeTokensForDefinition(
+  tx: BusinessTx,
+  themeDefinitionId: string,
+): Promise<void> {
+  await tx
+    .delete(themeTokens)
+    .where(eq(themeTokens.themeDefinitionId, themeDefinitionId));
+}
+
+export interface UpdateCompositeDefinitionPatch {
+  status?: "draft" | "published" | "superseded" | undefined;
+  schemaVersion?: number | undefined;
+  publishedAt?: Date | null | undefined;
+  publishedBy?: string | null | undefined;
+  deletedAt?: Date | null | undefined;
+  purgedAt?: Date | null | undefined;
+}
+
+export async function updateMenuDefinition(
+  tx: BusinessTx,
+  id: string,
+  patch: UpdateCompositeDefinitionPatch,
+): Promise<void> {
+  await tx
+    .update(menuDefinitions)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(eq(menuDefinitions.id, id));
+}
+
+export async function updateDashboardDefinition(
+  tx: BusinessTx,
+  id: string,
+  patch: UpdateCompositeDefinitionPatch,
+): Promise<void> {
+  await tx
+    .update(dashboardDefinitions)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(eq(dashboardDefinitions.id, id));
+}
+
+export async function updateThemeDefinition(
+  tx: BusinessTx,
+  id: string,
+  patch: UpdateCompositeDefinitionPatch & {
+    scheme?: string | undefined;
+    modeDefault?: string | undefined;
+  },
+): Promise<void> {
+  await tx
+    .update(themeDefinitions)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(eq(themeDefinitions.id, id));
+}
+
+/** Transaction-scoped advisory locks for the import replacement/mint paths.
+ *  Names are sorted by the caller so competing multi-def imports acquire in
+ *  one deterministic order. */
+export async function lockStudioImportNames(
+  tx: BusinessTx,
+  tenantId: string,
+  names: readonly string[],
+): Promise<void> {
+  for (const name of [...new Set(names)].sort()) {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId + "|" + name}, 0))`,
+    );
+  }
+}
+
+export async function findStudioImportOperation(
+  tx: BusinessTx,
+  idempotencyKey: string,
+): Promise<StudioImportOperationRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(studioImportOperations)
+    .where(eq(studioImportOperations.idempotencyKey, idempotencyKey))
+    .limit(1);
+  return rows[0];
+}
+
+export interface InsertStudioImportOperationInput {
+  idempotencyKey: string;
+  idempotencyFingerprint: string;
+  result: unknown;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertStudioImportOperation(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertStudioImportOperationInput,
+): Promise<StudioImportOperationRow> {
+  return insertReturning(
+    await tx
+      .insert(studioImportOperations)
+      .values({ tenantId, ...input })
+      .returning(),
+    "studio_import_operations",
+  );
+}
+
 /** Fixture/retention teardown — children first; custom-field RESTRICT refs
  *  must disappear before the atom rows. */
+/** Test-fixture teardown. `studio_import_operations` is deliberately NOT
+ *  purged here: import idempotency receipts are append-only by grant posture
+ *  (SELECT,INSERT — `app_runtime` holds no DELETE, mirroring the audit
+ *  chain), so teardown could not delete them without breaking the very
+ *  invariant it exercises. Tenant-scoped deletion of receipts is the
+ *  erasure engine's job (registered in the erasure manifest), and specs
+ *  avoid cross-run interference by randomizing idempotency keys. */
 export async function purgeStudioData(tx: BusinessTx): Promise<void> {
   await tx.delete(formFields);
   await tx.delete(formSections);

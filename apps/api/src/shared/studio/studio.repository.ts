@@ -6,7 +6,25 @@ import {
   countFormFieldBindingsForCustomField,
   deleteCustomFieldDefinition,
   deleteFormDefinition,
+  deleteDashboardWidgetsForDefinition,
   deleteFormSectionsForDefinition,
+  deleteMenuItemsForDefinition,
+  deleteThemeTokensForDefinition,
+  upsertTenantSetting,
+  lockStudioImportNames,
+  listThemeDefinitionsByKey,
+  listPublishedThemeDefinitions,
+  listPublishedMenuDefinitions,
+  listPublishedFormDefinitions,
+  listPublishedDashboardDefinitions,
+  listPermissionKeys,
+  listMenuDefinitionsByKey,
+  listDashboardDefinitionsByKey,
+  insertStudioImportOperation,
+  findStudioImportOperation,
+  deleteThemeDefinition,
+  deleteMenuDefinition,
+  deleteDashboardDefinition,
   findCustomFieldDefinitionById,
   findCustomFieldDefinitionByIdempotencyKey,
   findCustomFieldDefinitionByKey,
@@ -48,17 +66,22 @@ import {
   purgeStudioData,
   supersedePublishedFormDefinitions,
   updateCustomFieldDefinition,
+  updateDashboardDefinition,
+  updateMenuDefinition,
+  updateThemeDefinition,
   updateFormDefinition,
   type BusinessTx,
   type InsertCustomFieldDefinitionInput,
   type InsertCompositeDefinitionInput,
   type InsertDashboardWidgetInput,
   type InsertFormDefinitionInput,
+  type InsertStudioImportOperationInput,
   type InsertFormFieldInput,
   type InsertFormSectionInput,
   type InsertMenuItemInput,
   type InsertThemeDefinitionInput,
   type InsertThemeTokenInput,
+  type UpdateCompositeDefinitionPatch,
   type UpdateCustomFieldDefinitionPatch,
   type UpdateFormDefinitionPatch,
 } from "@myofficehrm/db-business";
@@ -268,6 +291,90 @@ export class StudioRepository {
   }
   insertThemeToken(tx: BusinessTx, input: InsertThemeTokenInput) {
     return insertThemeToken(tx, this.tenantId(), input);
+  }
+  upsertTenantSetting(tx: BusinessTx, key: string, value: unknown) {
+    return upsertTenantSetting(tx, this.tenantId(), key, value);
+  }
+  listPermissionKeys(tx: BusinessTx) {
+    return listPermissionKeys(tx);
+  }
+  listPublishedFormDefinitions(tx: BusinessTx) {
+    return listPublishedFormDefinitions(tx);
+  }
+  listPublishedMenuDefinitions(tx: BusinessTx) {
+    return listPublishedMenuDefinitions(tx);
+  }
+  listPublishedDashboardDefinitions(tx: BusinessTx) {
+    return listPublishedDashboardDefinitions(tx);
+  }
+  listPublishedThemeDefinitions(tx: BusinessTx) {
+    return listPublishedThemeDefinitions(tx);
+  }
+  listMenuDefinitionsByKey(tx: BusinessTx, key: string) {
+    return listMenuDefinitionsByKey(tx, key);
+  }
+  listDashboardDefinitionsByKey(tx: BusinessTx, key: string) {
+    return listDashboardDefinitionsByKey(tx, key);
+  }
+  listThemeDefinitionsByKey(tx: BusinessTx, key: string) {
+    return listThemeDefinitionsByKey(tx, key);
+  }
+  deleteMenuDefinition(tx: BusinessTx, id: string) {
+    return deleteMenuDefinition(tx, id);
+  }
+  deleteDashboardDefinition(tx: BusinessTx, id: string) {
+    return deleteDashboardDefinition(tx, id);
+  }
+  deleteThemeDefinition(tx: BusinessTx, id: string) {
+    return deleteThemeDefinition(tx, id);
+  }
+  deleteMenuItemsForDefinition(tx: BusinessTx, menuDefinitionId: string) {
+    return deleteMenuItemsForDefinition(tx, menuDefinitionId);
+  }
+  deleteDashboardWidgetsForDefinition(
+    tx: BusinessTx,
+    dashboardDefinitionId: string,
+  ) {
+    return deleteDashboardWidgetsForDefinition(tx, dashboardDefinitionId);
+  }
+  deleteThemeTokensForDefinition(tx: BusinessTx, themeDefinitionId: string) {
+    return deleteThemeTokensForDefinition(tx, themeDefinitionId);
+  }
+  updateMenuDefinition(
+    tx: BusinessTx,
+    id: string,
+    patch: UpdateCompositeDefinitionPatch,
+  ) {
+    return updateMenuDefinition(tx, id, patch);
+  }
+  updateDashboardDefinition(
+    tx: BusinessTx,
+    id: string,
+    patch: UpdateCompositeDefinitionPatch,
+  ) {
+    return updateDashboardDefinition(tx, id, patch);
+  }
+  updateThemeDefinition(
+    tx: BusinessTx,
+    id: string,
+    patch: UpdateCompositeDefinitionPatch & {
+      scheme?: string | undefined;
+      modeDefault?: string | undefined;
+    },
+  ) {
+    return updateThemeDefinition(tx, id, patch);
+  }
+  lockStudioImportNames(tx: BusinessTx, names: readonly string[]) {
+    return lockStudioImportNames(tx, this.tenantId(), names);
+  }
+  findStudioImportOperation(tx: BusinessTx, idempotencyKey: string) {
+    return findStudioImportOperation(tx, idempotencyKey);
+  }
+  insertStudioImportOperation(
+    tx: BusinessTx,
+    input: InsertStudioImportOperationInput,
+  ) {
+    return insertStudioImportOperation(tx, this.tenantId(), input);
   }
   purgeStudioData(tx: BusinessTx) {
     return purgeStudioData(tx);

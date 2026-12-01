@@ -429,6 +429,7 @@ export const ERASURE_MANIFEST = {
     // custom_field_definitions gates on it; CASCADE → form_sections),
     // children before their parent version rows. `employees.
     // custom_fields` values ride the host row — no manifest entry.
+    { table: "studio_import_operations", tenant: "delete" },
     { table: "form_fields", tenant: "delete" },
     { table: "form_sections", tenant: "delete" },
     { table: "form_definitions", tenant: "delete" },
