@@ -292,6 +292,7 @@ export const BUILTIN_NAV: readonly {
         label: "Employee",
         icon: "CircleUserRound",
         permission: "employee:read",
+        routeId: "employees",
       },
       { key: "work-schedules", label: "Work Schedules", icon: "CalendarCheck" },
       { key: "workflows", label: "Workflows", icon: "Activity" },
@@ -354,6 +355,41 @@ export const BUILTIN_NAV: readonly {
         label: "User Management",
         icon: "CircleUserRound",
         permission: "user:invite",
+      },
+      {
+        key: "studio",
+        label: "Studio",
+        icon: "LayoutGrid",
+        permission: "studio:read",
+        children: [
+          { key: "studio-fields", label: "Fields", routeId: "studio-fields" },
+          {
+            key: "studio-forms",
+            label: "Form builder",
+            routeId: "studio-forms",
+          },
+          {
+            key: "studio-menus",
+            label: "Menu builder",
+            routeId: "studio-menus",
+          },
+          {
+            key: "studio-dashboards",
+            label: "Dashboard builder",
+            routeId: "studio-dashboards",
+          },
+          {
+            key: "studio-themes",
+            label: "Theme builder",
+            routeId: "studio-themes",
+          },
+          { key: "studio-layout", label: "Layout", routeId: "studio-layout" },
+          {
+            key: "studio-definitions",
+            label: "Export / import",
+            routeId: "studio-definitions",
+          },
+        ],
       },
       {
         key: "security",

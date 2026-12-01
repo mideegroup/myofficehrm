@@ -9,6 +9,7 @@ import {
   Clock3,
   Inbox,
   LayoutDashboard,
+  LayoutGrid,
   Settings2,
   ShieldCheck,
   Users,
@@ -102,7 +103,12 @@ export const appNavGroups: AppNavGroup[] = [
       // The P2-T6 employee surface owns the route; the seeded
       // `employee:read` key is the canonical gate — a role-less member
       // never sees the item (the e2e nav spec asserts this).
-      { label: "Employee", icon: CircleUserRound, permission: "employee:read" },
+      {
+        label: "Employee",
+        icon: CircleUserRound,
+        to: "/employees",
+        permission: "employee:read",
+      },
       { label: "Work Schedules", icon: CalendarCheck },
       { label: "Workflows", icon: Activity },
     ],
@@ -177,6 +183,20 @@ export const appNavGroups: AppNavGroup[] = [
           { label: "Roles" },
           { label: "Permissions" },
           { label: "Defaults" },
+        ],
+      },
+      {
+        label: "Studio",
+        icon: LayoutGrid,
+        permission: "studio:read",
+        children: [
+          { label: "Fields", to: "/studio/fields" },
+          { label: "Form builder", to: "/studio/forms" },
+          { label: "Menu builder", to: "/studio/menus" },
+          { label: "Dashboard builder", to: "/studio/dashboards" },
+          { label: "Theme builder", to: "/studio/themes" },
+          { label: "Layout", to: "/studio/layout" },
+          { label: "Export / import", to: "/studio/definitions" },
         ],
       },
       {
@@ -255,7 +275,7 @@ function badgeFor(
   return item.badge;
 }
 
-function filterGroups(
+export function filterNavGroups(
   nav: AppNavGroup[],
   session: NavSession,
   badges: NavBadges = {},
@@ -283,7 +303,7 @@ export function visibleNavGroups(
   session: NavSession,
   badges: NavBadges = {},
 ): AppNavGroup[] {
-  return filterGroups(appNavGroups, session, badges);
+  return filterNavGroups(appNavGroups, session, badges);
 }
 
 /**
@@ -307,7 +327,7 @@ export function pageTitleFor(
   session: NavSession,
   nav: AppNavGroup[] = appNavGroups,
 ): string {
-  for (const group of filterGroups(nav, session)) {
+  for (const group of filterNavGroups(nav, session)) {
     for (const item of group.items) {
       if (item.to === pathname) return pageTitles[pathname] ?? item.label;
       for (const child of item.children ?? []) {

@@ -121,6 +121,35 @@ export type NavRoute = {
 };
 export const NAV_ROUTE_REGISTRY = [
   { routeId: "dashboard", path: "/" },
+  { routeId: "employees", path: "/employees", permission: "employee:read" },
+  { routeId: "profile", path: "/profile" },
+  {
+    routeId: "studio-fields",
+    path: "/studio/fields",
+    permission: "studio:read",
+  },
+  { routeId: "studio-forms", path: "/studio/forms", permission: "studio:read" },
+  { routeId: "studio-menus", path: "/studio/menus", permission: "studio:read" },
+  {
+    routeId: "studio-dashboards",
+    path: "/studio/dashboards",
+    permission: "studio:read",
+  },
+  {
+    routeId: "studio-themes",
+    path: "/studio/themes",
+    permission: "studio:read",
+  },
+  {
+    routeId: "studio-layout",
+    path: "/studio/layout",
+    permission: "studio:read",
+  },
+  {
+    routeId: "studio-definitions",
+    path: "/studio/definitions",
+    permission: "studio:read",
+  },
   { routeId: "leave", path: "/leave", module: "leave" },
   { routeId: "leave-new", path: "/leave/new", module: "leave" },
   { routeId: "approvals", path: "/approvals", module: "approvals" },

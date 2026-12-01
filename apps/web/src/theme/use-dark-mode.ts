@@ -85,6 +85,10 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+export function applyModePreference(next: Mode): void {
+  applyMode(next);
+}
+
 function applyMode(next: Mode): void {
   try {
     localStorage.setItem(MODE_KEY, next);

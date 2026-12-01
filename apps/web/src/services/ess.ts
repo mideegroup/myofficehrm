@@ -5,6 +5,11 @@ import type {
 
 import { api } from "./api";
 
+export interface EssProfileData {
+  employee?: { customFields?: Record<string, unknown>; [key: string]: unknown };
+  [key: string]: unknown;
+}
+
 /**
  * The `/bff/v1` ESS surface (`13` §1) — thin-client reads. The thin
  * controller mounts carry `data` already unwrapped by `api()`.
@@ -17,6 +22,25 @@ import { api } from "./api";
  * `nav.features` seam lands here).
  */
 export const essApi = {
+  async form(target: string) {
+    const { data } = await api<import("../types/studio").FormDescriptor>(
+      `/bff/v1/forms/${target}`,
+    );
+    return data;
+  },
+
+  async profile(): Promise<EssProfileData> {
+    const { data } = await api<EssProfileData>("/bff/v1/me/profile");
+    return data;
+  },
+
+  async patchProfile(body: Record<string, unknown>): Promise<EssProfileData> {
+    const { data } = await api<EssProfileData>("/bff/v1/me/profile", {
+      method: "PATCH",
+      body,
+    });
+    return data;
+  },
   async capabilities(): Promise<EssCapabilitiesData> {
     const { data } = await api<EssCapabilitiesData>("/bff/v1/capabilities");
     return data;

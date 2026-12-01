@@ -6,7 +6,7 @@
  */
 
 /** The dedicated compose project — its own volume namespace. */
-export const COMPOSE_PROJECT = "e2e";
+export const COMPOSE_PROJECT = process.env.E2E_COMPOSE_PROJECT ?? "e2e";
 
 /** Web host ports — the two tenant origins the host map resolves. */
 export const WEB_PORT = 18080;

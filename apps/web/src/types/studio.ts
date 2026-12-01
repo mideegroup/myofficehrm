@@ -1,0 +1,225 @@
+import type {
+  ConditionOrLiteralBoolean,
+  FieldAccess,
+  FieldType,
+} from "@myofficehrm/studio-schemas";
+
+export interface UnresolvedMark {
+  unresolved?: true | undefined;
+  reason?: string | undefined;
+}
+
+export interface FormFieldDescriptor extends UnresolvedMark {
+  key: string;
+  position: number;
+  bindingKind: "builtin" | "custom";
+  bindingRef: string;
+  valueKey?: string | undefined;
+  type?: FieldType | undefined;
+  label: string;
+  helpText?: string | undefined;
+  placeholder?: string | undefined;
+  required: boolean;
+  readOnly: ConditionOrLiteralBoolean;
+  visibility?: ConditionOrLiteralBoolean | undefined;
+  validation?: Record<string, unknown>;
+  access?: FieldAccess | undefined;
+  group?: string | undefined;
+  writable: boolean;
+  default?: unknown;
+  config?: unknown;
+  options?: readonly { key: string; label: string }[] | undefined;
+  reference?: { id: string; displayName: string } | undefined;
+}
+
+export interface FormSectionDescriptor extends UnresolvedMark {
+  key: string;
+  title: string;
+  position: number;
+  collapsible: boolean;
+  visibility?: ConditionOrLiteralBoolean | undefined;
+  fields: FormFieldDescriptor[];
+}
+
+export interface FormDescriptor extends UnresolvedMark {
+  kind: "form";
+  target: string;
+  surfaceAxis: string;
+  source: "builtin" | "definition";
+  schemaVersion: number;
+  definition?: { id: string; key: string; version: number } | undefined;
+  sections: FormSectionDescriptor[];
+}
+
+export interface MenuItemDescriptor extends UnresolvedMark {
+  key: string;
+  label: string;
+  icon?: string | undefined;
+  position: number;
+  routeId?: string | undefined;
+  path?: string | undefined;
+  badge?: unknown;
+  requiredPermission?: string | undefined;
+  requiredModule?: string | undefined;
+  source: "builtin" | "definition";
+  children: MenuItemDescriptor[];
+}
+
+export interface MenuGroupDescriptor {
+  key: string;
+  title: string;
+  items: MenuItemDescriptor[];
+}
+
+export interface MenuDescriptor extends UnresolvedMark {
+  kind: "menu";
+  target: string;
+  source: "builtin" | "definition";
+  schemaVersion: number;
+  definition?: { id: string; key: string; version: number } | undefined;
+  groups: MenuGroupDescriptor[];
+}
+
+export interface DashboardWidgetDescriptor extends UnresolvedMark {
+  key: string;
+  componentId: string;
+  position: unknown;
+  title?: string | undefined;
+  registryTitle?: string | undefined;
+  dataConfig?: unknown;
+  defaultSize?: { w: number; h: number } | undefined;
+  requiredPermission?: string | undefined;
+  requiredModule?: string | undefined;
+}
+
+export interface DashboardDescriptor extends UnresolvedMark {
+  kind: "dashboard";
+  key: string;
+  source: "builtin" | "definition";
+  schemaVersion: number;
+  definition?: { id: string; key: string; version: number } | undefined;
+  widgets: DashboardWidgetDescriptor[];
+}
+
+export interface ThemeDescriptor extends UnresolvedMark {
+  kind: "theme";
+  source: "builtin" | "definition";
+  key: string;
+  scheme: string;
+  modeDefault: "light" | "dark" | "system";
+  tokens: Record<string, string>;
+  definition?: { id: string; key: string; version: number } | undefined;
+}
+
+export interface LayoutDescriptor extends UnresolvedMark {
+  kind: "layout";
+  source: "builtin" | "definition";
+  layout: string;
+}
+
+export interface StudioRegistry {
+  widgets: Array<{
+    componentId: string;
+    title: string;
+    propSchema?: unknown;
+    defaultSize: { w: number; h: number };
+    requiredModule?: string;
+  }>;
+  navRoutes: Array<{
+    routeId: string;
+    path: string;
+    permission?: string;
+    module?: string;
+  }>;
+  fieldBindings: Record<
+    string,
+    Array<{
+      binding: string;
+      type: FieldType;
+      label: string;
+      readOnly?: boolean;
+      writable?: boolean;
+    }>
+  >;
+  formTargets: string[];
+  menuTargets: string[];
+  dashboardTargets: string[];
+  layouts: string[];
+  schemeNames: string[];
+  iconSet: string[];
+  permittedThemeTokens: string[];
+  fieldTypes?: readonly string[];
+  fieldGroups?: readonly string[];
+}
+
+export interface StudioFieldItem {
+  id: string;
+  key: string;
+  target: string;
+  type: FieldType;
+  fieldGroup: string;
+  label: string;
+  helpText?: string | null;
+  active: boolean;
+  config: Record<string, unknown>;
+  schemaVersion: number;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  deletedAt: string | null;
+  purgedAt: string | null;
+}
+
+export interface StudioList<T> {
+  items: T[];
+  nextCursor: string | null;
+  total?: number;
+}
+
+export interface StudioLifecycleDefinition {
+  id: string;
+  kind: "form" | "menu" | "dashboard" | "theme";
+  key: string;
+  state: "draft" | "published" | "archived" | "purged" | "superseded";
+  version: number;
+  target?: string;
+  surface?: string;
+  deletedAt: string | null;
+}
+
+export interface StudioFormDefinition extends StudioLifecycleDefinition {
+  kind: "form";
+  sections: unknown[];
+}
+
+export interface StudioMenuDefinition extends StudioLifecycleDefinition {
+  kind: "menu";
+  items: unknown[];
+}
+
+export interface StudioDashboardDefinition extends StudioLifecycleDefinition {
+  kind: "dashboard";
+  widgets: unknown[];
+}
+
+export interface StudioThemeDefinition extends StudioLifecycleDefinition {
+  kind: "theme";
+  scheme: string;
+  modeDefault: "light" | "dark" | "system";
+  tokens: Record<string, unknown>;
+}
+
+export interface ImportReportItem {
+  key: string;
+  kind: string;
+  action: string;
+  errors?: Array<{ path?: string; code?: string; message?: string }>;
+}
+
+export interface ImportReport {
+  dryRun: boolean;
+  items: ImportReportItem[];
+  counts?: Record<string, number>;
+}
+
+export type { ConditionOrLiteralBoolean, FieldAccess, FieldType };

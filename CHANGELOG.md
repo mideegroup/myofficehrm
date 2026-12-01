@@ -8,6 +8,32 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T9 — web surfaces: studio UIs + consumers** (2026-12-02, on
+  `feature/p4-web-surfaces` — uncommitted pending owner review): `apps/web`
+  now renders tenant configuration from resolved descriptors only. Session
+  chrome resolves menu/theme/layout in parallel; published menu definitions
+  replace builtin navigation without re-owning gates, themes apply through
+  scheme selection plus CSS custom-property token writes with tenant-scoped
+  pre-paint cache restore, layout selection switches the shell, and
+  unresolved descriptor entries skip with console warnings. The employee
+  admin surface and ESS profile render resolved forms through the shared
+  `@myofficehrm/studio-schemas` evaluator, submit per-key `customFields`,
+  and map server validation details back to fields. Home dashboards mount
+  registry-keyed widget components and tolerate unresolved widgets. Studio
+  gains `studio:*`-gated field/form/menu/dashboard/theme/layout/definition
+  surfaces: functional whole-tree JSON builders write only through §10.1,
+  lifecycle verbs are exposed, theme logo upload rides the file-object
+  pipeline, theme apply is available, export/import is surfaced, and
+  `VALIDATION_FAILED details[].{path,code,message}` renders inline.
+  `/studio/registry` gained additive field type/group palette data. The
+  studio e2e spec proves the custom-field arc, live visibility/read-only
+  behavior and hidden-write 422, menu publication and permission absence,
+  theme token movement and dangling fallback, unresolved dashboard skip,
+  ESS self-axis round-trip, and inline builder validation. Evidence:
+  Playwright 36/36 (studio legs 6/6), turbo build/typecheck/lint 45/45,
+  root test tasks 31/31, Prettier PASS; screenshots in
+  `docs/roadmap/evidence/p4-t9/`.
+
 - **P4-T8 — studio builders for menus, dashboards, and themes** (2026-12-01,
   on `feature/p4-builders` — uncommitted pending owner review): the three
   remaining composite write surfaces land on the shared P4-T5 lifecycle

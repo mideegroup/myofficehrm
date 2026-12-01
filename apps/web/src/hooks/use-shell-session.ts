@@ -4,7 +4,13 @@ import { useCallback, useEffect, useState } from "react";
 import type { NavSession } from "../config/nav";
 import { authApi } from "../services/auth";
 import { essApi } from "../services/ess";
+import { studioApi } from "../services/studio";
 import { tenancyApi, type TenancyContextData } from "../services/tenancy";
+import type {
+  LayoutDescriptor,
+  MenuDescriptor,
+  ThemeDescriptor,
+} from "../types/studio";
 
 export interface ShellSession {
   /** `GET /auth/me` — identity + resolved `resource:action` keys. */
@@ -20,6 +26,9 @@ export interface ShellSession {
    *  empty permission set and module map until the reads land, so
    *  gated items fail closed. */
   nav: NavSession;
+  menuDescriptor: MenuDescriptor | null;
+  themeDescriptor: ThemeDescriptor | null;
+  layoutDescriptor: LayoutDescriptor | null;
   /** true when any read rejected — the header renders the retry
    *  affordance UserBadge established (P1-T9). A dead session never
    *  surfaces here: `onSessionCleared` drops to /login via the guard. */
@@ -28,16 +37,11 @@ export interface ShellSession {
 }
 
 /**
- * The shell's session data — one `me` + `tenancy/context` +
- * `bff/v1/capabilities` read on mount (the `13` §3 session-start
- * negotiation, joined here because nav gating consumes it), shared by
- * the sidebar, header, user menu, palette and route gates so every
- * chrome surface renders the same session (P2-T1). Provided to pages
- * through `use-shell.ts`'s context — pages read `useShell()`.
- *
- * `nav.modules`/`nav.features` stay empty-mapped until the
- * capabilities read lands — fail-closed, matching `isFeatureEnabled`
- * (an unlisted flag/module is not entitled, never assumed on).
+ * The shell's session data — `me` + `tenancy/context` +
+ * `bff/v1/capabilities` on mount, then the three studio chrome resolves in
+ * parallel once the session exists. Provided through `use-shell.ts` so every
+ * chrome surface renders the same session. Nav modules/features stay
+ * empty-mapped until capabilities land — fail-closed.
  */
 export function useShellSession(): ShellSession {
   const [me, setMe] = useState<MeData | null>(null);
@@ -47,6 +51,13 @@ export function useShellSession(): ShellSession {
   const [capabilities, setCapabilities] = useState<EssCapabilitiesData | null>(
     null,
   );
+  const [menuDescriptor, setMenuDescriptor] = useState<MenuDescriptor | null>(
+    null,
+  );
+  const [themeDescriptor, setThemeDescriptor] =
+    useState<ThemeDescriptor | null>(null);
+  const [layoutDescriptor, setLayoutDescriptor] =
+    useState<LayoutDescriptor | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
@@ -73,10 +84,33 @@ export function useShellSession(): ShellSession {
     };
   }, [attempt]);
 
+  useEffect(() => {
+    if (me === null || capabilities === null) return;
+    let mounted = true;
+    const settle = <T>(result: PromiseSettledResult<T>): T | null =>
+      result.status === "fulfilled" ? result.value : null;
+    void Promise.allSettled([
+      studioApi.resolveMenu(),
+      studioApi.resolveTheme(),
+      studioApi.resolveLayout(),
+    ]).then(([menu, theme, layout]) => {
+      if (!mounted) return;
+      setMenuDescriptor(settle(menu));
+      setThemeDescriptor(settle(theme));
+      setLayoutDescriptor(settle(layout));
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [me, capabilities, attempt]);
+
   const retry = useCallback(() => {
     setMe(null);
     setTenant(null);
     setCapabilities(null);
+    setMenuDescriptor(null);
+    setThemeDescriptor(null);
+    setLayoutDescriptor(null);
     setAttempt((n) => n + 1);
   }, []);
 
@@ -89,6 +123,9 @@ export function useShellSession(): ShellSession {
       features: capabilities?.features ?? {},
       modules: { ...(capabilities?.modules ?? {}) } as Record<string, boolean>,
     },
+    menuDescriptor,
+    themeDescriptor,
+    layoutDescriptor,
     failed,
     retry,
   };

@@ -26,6 +26,24 @@
             (mode !== "light" &&
               window.matchMedia("(prefers-color-scheme: dark)").matches);
           document.documentElement.classList.toggle("dark", dark);
+          var tenant = localStorage.getItem("moh.theme.lastTenant");
+          if (tenant) {
+            var tenantScheme = localStorage.getItem(
+              "moh.theme.scheme." + tenant,
+            );
+            if (tenantScheme)
+              document.documentElement.setAttribute(
+                "data-scheme",
+                tenantScheme,
+              );
+            var cached = localStorage.getItem("moh.theme.tokens." + tenant);
+            if (cached) {
+              var tokens = JSON.parse(cached);
+              Object.keys(tokens).forEach(function (key) {
+                document.documentElement.style.setProperty(key, tokens[key]);
+              });
+            }
+          }
         } catch {
           /* storage unavailable — defaults apply */
         }

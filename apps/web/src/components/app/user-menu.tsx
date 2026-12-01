@@ -9,9 +9,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@myofficehrm/ui";
-import { ChevronDown, LogOut } from "lucide-react";
+import { ChevronDown, LogOut, UserRound } from "lucide-react";
+import { useNavigate } from "react-router";
 
 import { useAuth } from "../../features/auth/auth-context";
+import { t } from "../../i18n";
 
 /** "Alpha Admin" → "AA" — avatar initials from the session name. */
 function initialsOf(displayName: string): string {
@@ -43,6 +45,7 @@ export function UserMenu({
   tenantName: string | undefined;
 }) {
   const { signOut } = useAuth();
+  const navigate = useNavigate();
   const name = me.user.displayName;
 
   return (
@@ -75,6 +78,10 @@ export function UserMenu({
           )}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => navigate("/profile")}>
+          <UserRound size={14} aria-hidden="true" />
+          {t("userMenu.profile")}
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut size={14} aria-hidden="true" />
           Sign out

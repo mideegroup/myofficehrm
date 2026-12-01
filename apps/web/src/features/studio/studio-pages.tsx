@@ -1,0 +1,553 @@
+import { Button, Card, Skeleton, Textarea } from "@myofficehrm/ui";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+import { useShell } from "../../hooks/use-shell";
+import { t } from "../../i18n";
+import { studioApi } from "../../services/studio";
+import type { StudioRegistry } from "../../types/studio";
+import { StudioErrorDetails } from "./studio-error-details";
+
+const input = "h-9 rounded-lg border border-input bg-background px-2 text-sm";
+type Row = Record<string, unknown> & {
+  id: string;
+  key?: string;
+  state?: string;
+};
+
+function useRegistry() {
+  const [registry, setRegistry] = useState<StudioRegistry | null>(null);
+  useEffect(() => {
+    studioApi.registry().then(setRegistry, () => setRegistry(null));
+  }, []);
+  return registry;
+}
+
+function Shell({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="space-y-4">
+      <h1 className="text-xl font-semibold">{title}</h1>
+      {children}
+    </div>
+  );
+}
+
+function ErrorLine({ error }: { error: unknown }) {
+  return <StudioErrorDetails error={error} />;
+}
+
+function DefinitionManager({
+  kind,
+  title,
+  list,
+  get,
+  create,
+  patch,
+  action,
+  remove,
+  createBody,
+  contentKey,
+  activeView,
+}: {
+  kind: string;
+  title: string;
+  list(view: string): Promise<{ items: Row[] }>;
+  get(id: string): Promise<Row>;
+  create(body: Record<string, unknown>): Promise<unknown>;
+  patch(id: string, body: Record<string, unknown>): Promise<unknown>;
+  action(
+    id: string,
+    action: string,
+    body?: Record<string, unknown>,
+  ): Promise<unknown>;
+  remove(id: string): Promise<unknown>;
+  createBody: Record<string, unknown>;
+  contentKey: string;
+  activeView: string;
+}) {
+  const session = useShell();
+  const can = (permission: string) => session.nav.permissions.has(permission);
+  const [view, setView] = useState(activeView);
+  const [items, setItems] = useState<Row[] | null>(null);
+  const [selected, setSelected] = useState<Row | null>(null);
+  const [text, setText] = useState("[]");
+  const [error, setError] = useState<unknown>(null);
+  const [reload, setReload] = useState(0);
+  const listRef = useRef(list);
+  listRef.current = list;
+  useEffect(() => {
+    listRef.current(view).then((page) => setItems(page.items), setError);
+  }, [reload, view]);
+  const refresh = () => setReload((n) => n + 1);
+  const open = (row: Row) => {
+    get(row.id).then((detail) => {
+      setSelected(detail);
+      const content =
+        contentKey === "__themeContent"
+          ? {
+              scheme: detail["scheme"],
+              modeDefault: detail["modeDefault"],
+              tokens: detail["tokens"] ?? {},
+            }
+          : (detail[contentKey] ?? []);
+      setText(JSON.stringify(content, null, 2));
+    }, setError);
+  };
+  const save = () => {
+    if (selected === null) return;
+    try {
+      const content = JSON.parse(text) as unknown;
+      const patchBody =
+        contentKey === "__themeContent" ? content : { [contentKey]: content };
+      patch(selected.id, patchBody as Record<string, unknown>).then(() => {
+        setError(null);
+        refresh();
+      }, setError);
+    } catch {
+      setError(new Error(t("studio.invalidJson")));
+    }
+  };
+  const act = (verb: string) => {
+    if (selected === null) return;
+    const body =
+      verb === "purge"
+        ? { reason: window.prompt(t("studio.purgeReason")) ?? "" }
+        : {};
+    if (verb === "purge" && body.reason === "") return;
+    action(selected.id, verb, body).then(() => {
+      setError(null);
+      setSelected(null);
+      refresh();
+    }, setError);
+  };
+  const status =
+    selected === null ? "" : String(selected.status ?? selected.state ?? "");
+  const hardDelete = () => {
+    if (selected === null) return;
+    if (
+      !window.confirm(
+        t("studio.hardDeleteConfirm", { key: selected.key ?? selected.id }),
+      )
+    )
+      return;
+    remove(selected.id).then(() => {
+      setError(null);
+      setSelected(null);
+      refresh();
+    }, setError);
+  };
+  return (
+    <Shell title={title}>
+      <ErrorLine error={error} />
+      <Card className="p-4">
+        <div className="mb-3 flex items-center gap-2">
+          <label
+            className="text-xs text-muted-foreground"
+            htmlFor={`${kind}-view`}
+          >
+            {t("studio.view")}
+          </label>
+          <select
+            id={`${kind}-view`}
+            aria-label={t("studio.view")}
+            className={input}
+            value={view}
+            onChange={(event) => {
+              setView(event.target.value);
+              setSelected(null);
+              setItems(null);
+            }}
+          >
+            <option value={activeView}>
+              {activeView === "live"
+                ? t("studio.viewLive")
+                : t("studio.viewActive")}
+            </option>
+            <option value="archived">{t("studio.viewArchived")}</option>
+            <option value="purged">{t("studio.viewPurged")}</option>
+          </select>
+          <Button
+            size="sm"
+            onClick={() => create(createBody).then(refresh, setError)}
+          >
+            {t("studio.createDraft")}
+          </Button>
+        </div>
+        {items === null ? (
+          <Skeleton className="h-24 w-full" />
+        ) : (
+          <table className="w-full text-sm">
+            <tbody>
+              {items.map((row) => (
+                <tr key={row.id} className="border-t border-border">
+                  <td className="py-2">{row.key}</td>
+                  <td>{String(row.status ?? row.state ?? "")}</td>
+                  <td className="text-right">
+                    <Button size="sm" variant="ghost" onClick={() => open(row)}>
+                      {t("common.edit")}
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+      {selected === null ? null : (
+        <Card className="space-y-3 p-4">
+          <h2 className="font-semibold">
+            {selected.key} · {String(selected.status ?? selected.state ?? "")}
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            {t("studio.wholeTreeHint", { kind })}
+          </p>
+          {kind === "theme" &&
+          view === activeView &&
+          status === "published" &&
+          can("studio:publish") ? (
+            <div className="space-y-2 rounded-lg border border-border p-3">
+              <label
+                className="text-sm font-medium text-foreground"
+                htmlFor="theme-logo-upload"
+              >
+                {t("studio.logoUpload")}
+              </label>
+              <input
+                id="theme-logo-upload"
+                type="file"
+                accept="image/*"
+                className="block text-sm text-muted-foreground"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file === undefined) return;
+                  studioApi.uploadFile(file).then((uploaded) => {
+                    const id = uploaded.item?.id ?? uploaded.id;
+                    if (id === undefined) return;
+                    try {
+                      const parsed = JSON.parse(text) as Record<
+                        string,
+                        unknown
+                      >;
+                      const tokens =
+                        typeof parsed["tokens"] === "object" &&
+                        parsed["tokens"] !== null
+                          ? (parsed["tokens"] as Record<string, unknown>)
+                          : {};
+                      tokens["logoFileObjectId"] = id;
+                      parsed["tokens"] = tokens;
+                      setText(JSON.stringify(parsed, null, 2));
+                      setError(null);
+                    } catch {
+                      setError(new Error(t("studio.invalidJson")));
+                    }
+                  }, setError);
+                }}
+              />
+              <p className="text-xs text-muted-foreground">
+                {t("studio.logoUploadHint")}
+              </p>
+            </div>
+          ) : null}
+          <Textarea
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            className="min-h-72 font-mono text-xs"
+          />
+          <StudioErrorDetails error={error} />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={save}>
+              {t("common.save")}
+            </Button>
+            {view === activeView &&
+            status === "draft" &&
+            can("studio:publish") ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => act("publish")}
+                >
+                  {t("studio.publish")}
+                </Button>
+              </>
+            ) : null}
+            {view === activeView &&
+            status === "published" &&
+            can("studio:publish") ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => act("unpublish")}
+              >
+                {t("studio.unpublish")}
+              </Button>
+            ) : null}
+            {view === activeView &&
+            status === "published" &&
+            can("studio:write") ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => act("revise")}
+              >
+                {t("studio.revise")}
+              </Button>
+            ) : null}
+            {view === activeView && can("studio:archive") ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => act("archive")}
+              >
+                {t("studio.archive")}
+              </Button>
+            ) : null}
+            {view === "archived" && can("studio:restore") ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => act("restore")}
+              >
+                {t("studio.restore")}
+              </Button>
+            ) : null}
+            {view === "archived" && can("studio:purge") ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => act("purge")}
+              >
+                {t("studio.purge")}
+              </Button>
+            ) : null}
+            {view === "purged" && can("studio:purge") ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => act("unpurge")}
+              >
+                {t("studio.unpurge")}
+              </Button>
+            ) : null}
+            {view === activeView &&
+            (status === "draft" || status === "superseded") &&
+            can("studio:hard-delete") ? (
+              <Button size="sm" variant="secondary" onClick={hardDelete}>
+                {t("studio.hardDelete")}
+              </Button>
+            ) : null}
+            {kind === "theme" ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => act("apply")}
+              >
+                {t("studio.applyTheme")}
+              </Button>
+            ) : null}
+          </div>
+        </Card>
+      )}
+    </Shell>
+  );
+}
+
+export { StudioFieldsPage } from "./studio-fields-page";
+
+export function StudioFormsPage() {
+  return (
+    <DefinitionManager
+      kind="form"
+      title={t("studio.formsTitle")}
+      contentKey="sections"
+      createBody={{ key: "employee" }}
+      activeView="live"
+      list={(view) =>
+        studioApi.listForms({
+          key: "employee",
+          limit: 50,
+          view,
+        }) as unknown as Promise<{ items: Row[] }>
+      }
+      get={(id) => studioApi.getForm(id) as unknown as Promise<Row>}
+      create={(body) => studioApi.createForm(body)}
+      patch={(id, body) => studioApi.patchForm(id, body)}
+      action={(id, verb, body) => studioApi.formAction(id, verb, body)}
+      remove={(id) => studioApi.deleteForm(id)}
+    />
+  );
+}
+export function StudioMenusPage() {
+  return (
+    <DefinitionManager
+      kind="menu"
+      title={t("studio.menusTitle")}
+      contentKey="items"
+      createBody={{ key: "main-nav", items: [] }}
+      activeView="active"
+      list={(view) =>
+        studioApi.listMenus({ limit: 50, view }) as unknown as Promise<{
+          items: Row[];
+        }>
+      }
+      get={(id) => studioApi.getMenu(id) as unknown as Promise<Row>}
+      create={(body) => studioApi.createMenu(body)}
+      patch={(id, body) => studioApi.patchMenu(id, body)}
+      action={(id, verb, body) => studioApi.menuAction(id, verb, body)}
+      remove={(id) => studioApi.deleteMenu(id)}
+    />
+  );
+}
+export function StudioDashboardsPage() {
+  return (
+    <DefinitionManager
+      kind="dashboard"
+      title={t("studio.dashboardsTitle")}
+      contentKey="widgets"
+      createBody={{ key: "home", widgets: [] }}
+      activeView="active"
+      list={(view) =>
+        studioApi.listDashboards({ limit: 50, view }) as unknown as Promise<{
+          items: Row[];
+        }>
+      }
+      get={(id) => studioApi.getDashboard(id) as unknown as Promise<Row>}
+      create={(body) => studioApi.createDashboard(body)}
+      patch={(id, body) => studioApi.patchDashboard(id, body)}
+      action={(id, verb, body) => studioApi.dashboardAction(id, verb, body)}
+      remove={(id) => studioApi.deleteDashboard(id)}
+    />
+  );
+}
+
+export function StudioThemesPage() {
+  const registry = useRegistry();
+  return (
+    <>
+      <RegistryHint registry={registry} />
+      <DefinitionManager
+        kind="theme"
+        title={t("studio.themesTitle")}
+        contentKey="__themeContent"
+        createBody={{
+          key: "tenant",
+          scheme: "default",
+          modeDefault: "system",
+          tokens: {},
+        }}
+        activeView="active"
+        list={(view) =>
+          studioApi.listThemes({ limit: 50, view }) as unknown as Promise<{
+            items: Row[];
+          }>
+        }
+        get={(id) => studioApi.getTheme(id) as unknown as Promise<Row>}
+        create={(body) => studioApi.createTheme(body)}
+        patch={(id, body) => studioApi.patchTheme(id, body)}
+        action={(id, verb, body) => studioApi.themeAction(id, verb, body)}
+        remove={(id) => studioApi.deleteTheme(id)}
+      />
+    </>
+  );
+}
+
+function RegistryHint({ registry }: { registry: StudioRegistry | null }) {
+  if (registry === null) return null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      {t("studio.registryTokens")}: {registry.permittedThemeTokens.join(", ")}
+    </p>
+  );
+}
+
+export function StudioLayoutPage() {
+  const registry = useRegistry();
+  const [layout, setLayout] = useState("left-sidebar");
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => {
+    studioApi.getLayout().then((row) => setLayout(row.layout), setError);
+  }, []);
+  return (
+    <Shell title={t("studio.layoutTitle")}>
+      <ErrorLine error={error} />
+      <Card className="flex max-w-xl gap-3 p-4">
+        <select
+          className={input}
+          value={layout}
+          onChange={(e) => setLayout(e.target.value)}
+        >
+          {(registry?.layouts ?? []).map((row) => (
+            <option key={row} value={row}>
+              {row}
+            </option>
+          ))}
+        </select>
+        <Button
+          onClick={() =>
+            studioApi.putLayout(layout).then(() => setError(null), setError)
+          }
+        >
+          {t("common.save")}
+        </Button>
+      </Card>
+    </Shell>
+  );
+}
+
+export function StudioDefinitionsPage() {
+  const [bundle, setBundle] = useState("");
+  const [report, setReport] = useState<unknown>(null);
+  const [error, setError] = useState<unknown>(null);
+  const run = (dryRun: boolean) => {
+    try {
+      const parsed = JSON.parse(bundle) as {
+        formatVersion?: number;
+        definitions?: unknown[];
+      };
+      studioApi
+        .importDefinitions({
+          formatVersion: parsed.formatVersion ?? 1,
+          dryRun,
+          definitions: parsed.definitions ?? [],
+        })
+        .then(setReport, setError);
+    } catch {
+      setError(new Error("Invalid JSON"));
+    }
+  };
+  return (
+    <Shell title={t("studio.definitionsTitle")}>
+      <ErrorLine error={error} />
+      <Card className="space-y-3 p-4">
+        <div className="flex gap-2">
+          <Button
+            size="sm"
+            onClick={() =>
+              studioApi
+                .exportDefinitions()
+                .then(
+                  (data) => setBundle(JSON.stringify(data, null, 2)),
+                  setError,
+                )
+            }
+          >
+            {t("studio.export")}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => run(true)}>
+            {t("studio.dryRun")}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => run(false)}>
+            {t("studio.applyImport")}
+          </Button>
+        </div>
+        <Textarea
+          value={bundle}
+          onChange={(e) => setBundle(e.target.value)}
+          className="min-h-72 font-mono text-xs"
+        />
+        <pre className="max-h-72 overflow-auto rounded-lg bg-muted p-3 text-xs">
+          {report == null ? "" : JSON.stringify(report, null, 2)}
+        </pre>
+      </Card>
+    </Shell>
+  );
+}

@@ -5,6 +5,8 @@ import { z } from "zod";
 import {
   DASHBOARD_TARGETS,
   FIELD_BINDINGS,
+  FIELD_GROUPS,
+  FIELD_TYPES,
   FORM_TARGETS,
   ICON_SET,
   LAYOUTS,
@@ -72,6 +74,8 @@ function registryPalette() {
     schemeNames: SCHEME_NAMES,
     iconSet: ICON_SET,
     permittedThemeTokens: PERMITTED_THEME_TOKENS,
+    fieldTypes: FIELD_TYPES,
+    fieldGroups: FIELD_GROUPS,
   };
 }
 

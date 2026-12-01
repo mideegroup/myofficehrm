@@ -172,11 +172,10 @@ describe("pageTitleFor", () => {
   });
 
   it("never titles a route outside the session-filtered nav", () => {
-    // `/employees` is forward-registered in `pageTitles` but its nav
-    // item has no `to` yet — unreachable, so no override leaks (and a
-    // gated-out member is equally title-less once it ships).
+    // `/employees` is routed now: the permissionless member still gets
+    // the fallback, while the admin reaches the nav-owned title.
     expect(pageTitleFor("/employees", member)).toBe("Dashboard");
-    expect(pageTitleFor("/employees", admin)).toBe("Dashboard");
+    expect(pageTitleFor("/employees", admin)).toBe("Employee Directory");
   });
 
   it("withholds a gated route's title from a session lacking the gate", () => {
