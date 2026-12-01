@@ -8,6 +8,59 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T7 — studio admin REST + registry surface** (2026-12-01, on
+  `feature/p4-studio-surface` — uncommitted pending owner review): the
+  remaining §10 studio reads/writes land. `GET /studio/registry` projects
+  the code registries (widgets with JSON-Schema prop summaries, routes,
+  bindings, targets, layouts, schemes, icons, tokens); the five admin
+  `/studio/resolve/*` reads delegate to the engine with closed-registry
+  query validation; `GET/PUT /studio/layout` writes only the
+  `studio.layout` TenantSetting in one tenant transaction, audits
+  `studio.layout.changed` (§13 verbatim), and invalidates the setting
+  cache. §8.3
+  export/import lands published-only portable bundles, envelope
+  `formatVersion` validation, per-def schema-version migration/validation,
+  rollback-simulated dry runs, drafts-only apply, atom conflict/merge
+  disposition, per-def audit rows, and migration `0088`'s append-only
+  import idempotency receipts (replay + foreign-reuse 409). Draft
+  replacement is a lifecycle-safe content edit — children are replaced in
+  place inside the surviving parent row (never a physical delete, which is
+  hard-delete-class per spec 03 §10), archived drafts take the edit,
+  purged drafts reject per-def as `lifecycle-frozen`. Import validation
+  is grammar-equivalent by construction: portable content is hydrated
+  into the canonical studio-schemas row shapes and validated by the same
+  zod grammars + cross-item validators the write paths run (closed
+  form/menu/dashboard target keys, label/helpText/title bounds, the
+  fieldGroup enum, grid positions, prop schemas, the closed
+  `z.enum(ESS_MODULES)` module registry), so invalid content reports
+  per-def instead of escaping as a database-constraint 500. DB-gated
+  `studio-surface.integration.spec.ts` 6/6 proves the two-tenant
+  export→dry-run→apply round trip, the registry/error vocabulary sweep,
+  live/archived/purged replacement semantics across all four composite
+  kinds, nested-menu parent linkage, and the grammar negative matrix;
+  migration coverage/drift PASS. PR review round 3 (Devin Review, PR#84)
+  hardened four further seams: migration `0088` now carries the
+  load-bearing `REVOKE UPDATE, DELETE` so the append-only receipt posture
+  survives bootstrap's default-privileges net (the drift failure CI
+  caught); export includes inactive atoms so bundles stay self-consistent
+  when a published form still binds a deactivated field; reference-typed
+  defaults (`file`/`image`/`*-ref` — tenant-local row ids) are stripped
+  from exported atom config and binding overrides, matching the
+  `logoFileObjectId` non-portable posture; import locks definition rows
+  `FOR UPDATE` before replacement so a concurrent publish can never
+  receive in-place edits (the published row is never mutated — import
+  mints a fresh draft instead); and import's zod mapping now preserves
+  documented grammar codes (`condition-depth`, `axis-unknown`…) exactly
+  as the direct write path does. Round-3 CI repair: the T5
+  forms spec now self-provisions the KMS fixture key like every sibling
+  (it previously survived only on vitest worker-order env leakage — CI
+  exposed it once the drift fix unblocked the api test step), and the
+  e2e lane raises AUTH_RATE_LIMIT_MAX to 500 — 50 was sized before the
+  suite grew past 26 login call-sites inside one fixed window; no spec
+  asserts throttle behavior. Verified locally: forms spec 15/15 with
+  KMS_MASTER_KEY unset; full playwright lane 30/30 including both
+  previously-429ing screen-pattern tests.
+
 - **P4-T6 — ESS custom-field descriptor + validated self-service values**
   (2026-12-01, on `feature/p4-ess-custom-fields` — uncommitted pending
   owner review): `GET /bff/v1/forms/{target}` serves the engine's

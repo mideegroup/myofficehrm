@@ -1,0 +1,73 @@
+import { Inject, Injectable } from "@nestjs/common";
+
+import type { Layout } from "@myofficehrm/studio-schemas";
+import {
+  AuditWriter,
+  type AuditEntryInput,
+} from "../shared/audit/audit-writer.js";
+import type { AuthPrincipal } from "../shared/auth/principal.js";
+import type { BusinessTx } from "../shared/db/tenant-executor.js";
+import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
+import { StudioRepository } from "../shared/studio/studio.repository.js";
+import { TenantContext } from "../shared/tenancy/tenant-context.js";
+
+export type StudioRequestMeta = {
+  ip?: string | undefined;
+  userAgent?: string | undefined;
+  requestId?: string | undefined;
+};
+
+@Injectable()
+export class StudioLayoutService {
+  constructor(
+    @Inject(StudioRepository) private readonly repo: StudioRepository,
+    @Inject(StudioEngineService) private readonly engine: StudioEngineService,
+    @Inject(AuditWriter) private readonly auditWriter: AuditWriter,
+    @Inject(TenantContext) private readonly context: TenantContext,
+  ) {}
+
+  private tenantId(): string {
+    return this.context.require().tenantId;
+  }
+
+  private async audit(
+    tx: BusinessTx,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+    entry: Pick<
+      AuditEntryInput,
+      "action" | "entityType" | "changedFields" | "previousValues" | "newValues"
+    >,
+  ) {
+    await this.auditWriter.append(tx, this.tenantId(), {
+      ...entry,
+      actorId: actor.userId,
+      actorType: "user",
+      ...(meta.ip === undefined ? {} : { ip: meta.ip }),
+      ...(meta.userAgent === undefined ? {} : { userAgent: meta.userAgent }),
+      ...(meta.requestId === undefined ? {} : { requestId: meta.requestId }),
+    });
+  }
+
+  async get(actor: AuthPrincipal) {
+    return this.engine.resolveLayout({ principal: actor });
+  }
+
+  async put(layout: Layout, actor: AuthPrincipal, meta: StudioRequestMeta) {
+    await this.repo.withTx(async (tx) => {
+      const previous = await this.repo.getTenantSetting(tx, "studio.layout");
+      await this.repo.upsertTenantSetting(tx, "studio.layout", layout);
+      await this.audit(tx, actor, meta, {
+        action: "studio.layout.changed",
+        entityType: "tenantSetting",
+        changedFields: ["studio.layout"],
+        previousValues: {
+          layout: typeof previous?.value === "string" ? previous.value : null,
+        },
+        newValues: { layout },
+      });
+    });
+    this.engine.invalidateSetting(this.tenantId(), "studio.layout");
+    return this.engine.resolveLayout({ principal: actor });
+  }
+}

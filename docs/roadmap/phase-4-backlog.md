@@ -113,6 +113,28 @@ that first needs it (the P2-T12 → P3-T1 precedent):
   service integration posture.
 - **P4-T5 `prepareTree` migrated-content persistence refactor** —
   mandatory when the first non-identity schema migration ships.
+- **P4-T7 export lifecycle fidelity** (PR#84 round-4 review, three
+  interacting findings — one fix shape, needs a spec-level posture
+  decision first): (a) export sweeps purged field tombstones past the
+  sysadmin-only enumeration gate under plain `studio:read`; (b) archived
+  atoms export without lifecycle state and revive as ordinary inactive
+  fields on import; (c) `validateFormDefinition` may reject bindings to
+  inactive atoms even when the atom is in the bundle (unverified) — if
+  true, deactivated-field forms are non-promotable by validator design
+  and the honest posture (strip-bindings-with-disposition vs export
+  warning vs validator import-mode) is a spec amendment, not an
+  implementation detail. Fix must reconcile (a)+(b)'s exclusion instinct
+  with the bundle self-consistency requirement that motivated round 3.
+- **P4-T7 import/publish lock-order inversion** (PR#84 round-4 review):
+  import locks version rows ascending (published first) while publish
+  locks draft-then-superseded — a genuine deadlock cycle PostgreSQL
+  aborts under concurrency. Fix: consistent ordering or a shared
+  key-scoped advisory lock across both paths; regression coverage then
+  lands under the P4-T5 concurrency harness above.
+- **P4-T7 export/import HTTP-level smoke** — the round-trip spec
+  exercises services directly; controller query parsing/envelope wiring
+  accepted as a gap in round 3 (extends the P4-T5 smoke-pass debt to
+  the definitions surface).
 
 ---
 
@@ -595,8 +617,80 @@ round-trip on a second tenant produces identical drafts (dry-run
 reports actions; apply lands drafts, published untouched);
 idempotency replay + foreign-reuse 409 proven.
 
-**Evidence (on completion):** route list + spec counts + a recorded
-export/import dry-run transcript.
+**Evidence (prepared on `feature/p4-studio-surface`, uncommitted pending
+owner review):** routes — `GET /studio/registry`; `GET
+/studio/resolve/form?target=employee&surface=admin`; `GET
+/studio/resolve/menu`; `GET /studio/resolve/dashboard?key=home`; `GET
+/studio/resolve/theme`; `GET /studio/resolve/layout`; `GET/PUT
+/studio/layout`; `GET /studio/definitions/export?kinds=`; `POST
+/studio/definitions/import`. Migration `0088` adds the append-only
+`studio_import_operations` receipt table (RLS/FORCE + tenant policy,
+`SELECT,INSERT` grant exception, erasure-manifest registered) because one
+import apply mints a variable-size draft set no single def row can key.
+DB-gated `apps/api/src/studio-surface.integration.spec.ts` 6/6 on the real
+tenant DB: permission metadata for every new verb; registry projection +
+closed query validation + `layout-unknown`; builtin-vs-set layout source
+round trip; two-tenant export→dry-run→apply→replay/foreign-reuse round
+trip; malformed-envelope and newer-per-def-schema behavior; lifecycle-safe
+in-place replacement (live/archived/purged across all four composite
+kinds), nested-menu FK linkage, the every-module positive matrix, and the
+grammar negative matrix; registry
+vocabulary sweep (`icon-unknown`, `unknown-route`, `permission-unknown`,
+`module-unknown`, `unknown-component`, `scheme-unknown`, `token-unknown`,
+`token-not-permitted`). `migrate coverage` PASS and `migrate drift` PASS
+after applying `0088` locally.
+
+Recorded dry-run transcript (actual run, target tenant already carrying a
+published `employee` v1 — the imported form therefore lands draft v2 while
+published v1 stays untouched):
+
+```json
+{"mode":"dry-run","defs":[{"kind":"field","key":"fav_colour","action":"create","migrated":false,"errors":[],"applied":false},{"kind":"form","key":"employee","action":"create-draft","migrated":false,"errors":[],"applied":false,"version":2},{"kind":"menu","key":"main-nav","action":"create-draft","migrated":false,"errors":[],"applied":false,"version":1},{"kind":"dashboard","key":"home","action":"create-draft","migrated":false,"errors":[],"applied":false,"version":1},{"kind":"theme","key":"acme","action":"create-draft","migrated":false,"errors":[],"applied":false,"version":1}]}
+```
+
+Disposition decisions recorded: field atoms use the existing kind key
+`field` and the atom key grammar (`[a-z][a-z0-9_]`); live atoms export as
+unversioned library rows notwithstanding the composite-authored
+`publishedAt` envelope field (`createdAt` is reported); an exact same
+`(target,key,config)` atom merge is a no-op, while any material collision
+is a per-def `STUDIO_FIELD_KEY_IN_USE` import error rather than overwrite.
+`logoFileObjectId` is tenant-local file state: export strips it and import
+rejects it as non-portable (`token-not-permitted`). Audit actions use §13's
+normative vocabulary verbatim — `studio.layout.changed` on the setting
+write, `studio.definitions.imported` per applied def, and
+`studio.definitions.exported` once per export egress (kinds + def count in
+payload); review round 1 renamed the card prompt's `layout.updated` /
+`def.imported` spellings onto the spec contract before any consumer could
+depend on them. Review round 2 (verify-and-apply) corrected three
+confirmed defects: import replacement no longer physically deletes draft
+rows — hard delete is the only physical-removal path (spec 03 §10) and is
+gated, so replacement now edits in place (children swapped inside the
+surviving parent row; version and visibility untouched), with purged
+drafts rejected per-def as `lifecycle-frozen` since frozen rows accept
+no writes at all; import validation is grammar-equivalent by construction
+— portable content hydrates into the canonical studio-schemas row shapes
+and validates through the same zod grammars plus canonical cross-item
+validators rather than a hand-rolled copy that had diverged (closed
+composite target keys, scalar bounds, the fieldGroup enum whose violation
+previously escaped as a transaction-level database-constraint 500, and
+the dashboard `requiredModule` check that tested array indices with
+`in` and admitted a non-grammar `custom:*` escape — both directions
+fixed by the closed `z.enum(ESS_MODULES)`). Nested menu items now
+insert with validation-minted ids as their real row ids, so the
+self-referencing parent FK always links (previously a dangling uuid
+would have violated the FK on any non-root item — a latent defect the
+flat fixture never exercised). Menu `icon: null` normalizes to absent
+(the one nullable-column/optional-grammar mismatch). Installed-permission
+membership is runtime tenant state, checked as an indexed overlay on raw
+items so an invalid sibling field can never mask it; static registry
+vocabulary rides the canonical zod grammars through the existing
+path-segment code mapping. `purgeStudioData`'s exclusion of the
+append-only receipt table is grant-forced (no DELETE for `app_runtime`,
+mirroring the audit chain) and now documented in place. The web chrome
+session-paint consumer
+seam remains a consumer-card question; no non-admin resolve route was
+invented here. `STUDIO_THEME_NOT_PUBLISHED` remains T8's apply-verb
+vocabulary and is not fake-exercised on this surface.
 
 **Non-goals:** builder UIs (P4-T9), consistency assertions (P4-T10).
 

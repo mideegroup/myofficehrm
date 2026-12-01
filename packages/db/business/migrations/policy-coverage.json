@@ -69,6 +69,10 @@
     "business.consistency_findings": {
       "privileges": ["SELECT", "INSERT", "UPDATE"],
       "reason": "the checker's journal (P3-T6, leave.md §6.4/§14): INSERT lands the finding, UPDATE refreshes/resolves it (resolved_at is the lifecycle); DELETE never — resolved rows are the audit trail"
+    },
+    "business.studio_import_operations": {
+      "privileges": ["SELECT", "INSERT"],
+      "reason": "import idempotency receipts (P4-T7, config-engine §8.3) are append-only replay contracts — UPDATE/DELETE would rewrite the first apply's transcript or drop the foreign-reuse proof"
     }
   }
 }

@@ -29,6 +29,7 @@ import {
   isUniqueViolation,
   SEED_SYSADMIN_ROLE_KEY,
 } from "../shared/org/org.repository.js";
+import type { BusinessTx } from "../shared/db/tenant-executor.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
 import {
   studioSchemaVersionUnsupported,
@@ -83,7 +84,7 @@ type CandidateSection = Omit<FormSectionInput, "fields"> & {
 };
 type CandidateTree = { sections: CandidateSection[] };
 
-type PreparedTree = {
+export type PreparedTree = {
   sections: FormSection[];
   fields: FormField[];
 };
@@ -818,6 +819,39 @@ export class StudioFormsService {
     });
     this.invalidate(key);
     return result;
+  }
+
+  /** Tx-composed validation for import/write orchestration. The caller
+   *  owns the transaction so bundled custom-field atoms minted earlier in
+   *  the same tx are visible to the binding liveness checks; the prepared
+   *  tree carries the resolved custom-field row ids needed for insertion. */
+  async prepareValidatedTreeInTx(
+    tx: BusinessTx,
+    keyInput: string,
+    input: PatchFormBody,
+    actor: Actor,
+  ): Promise<PreparedTree> {
+    const now = new Date();
+    const synthetic = {
+      tenantId: this.tenantId(),
+      id: randomUUID(),
+      key: keyInput,
+      version: 1,
+      status: "draft",
+      schemaVersion: SCHEMA_VERSIONS.form,
+      idempotencyKey: null,
+      idempotencyFingerprint: null,
+      publishedAt: null,
+      publishedBy: null,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: actor.userId,
+      deletedAt: null,
+      purgedAt: null,
+    } as FormRow;
+    return this.prepareTree(tx, synthetic, input, {
+      lockCustomBindings: true,
+    });
   }
 
   async validateDraft(keyInput: string, input: PatchFormBody, actor: Actor) {

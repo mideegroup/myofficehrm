@@ -808,6 +808,11 @@ export async function insertRole(
   return row;
 }
 
+export async function listPermissionKeys(tx: BusinessTx): Promise<string[]> {
+  const rows = await tx.select({ key: permissions.key }).from(permissions);
+  return rows.map((row) => row.key);
+}
+
 export async function findPermissionByKey(
   tx: BusinessTx,
   key: string,
