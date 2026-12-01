@@ -243,6 +243,7 @@ interface FieldSeed {
 async function seedPublishedForm(
   tenantId: string,
   fields: readonly FieldSeed[],
+  sectionVisibility?: unknown,
 ) {
   return run(tenantId, () =>
     studioRepo.withTx(async (tx) => {
@@ -258,6 +259,9 @@ async function seedPublishedForm(
         key: "custom",
         title: "Custom",
         position: 1,
+        ...(sectionVisibility === undefined
+          ? {}
+          : { visibility: sectionVisibility }),
         schemaVersion: 1,
       });
       let position = 1;
@@ -480,6 +484,154 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
         "VALIDATION_FAILED",
       );
       expect(detailCodes(deptErr)).toContain("bad-value-type");
+    },
+  );
+
+  envIt(
+    "write-only grouped edits fail closed on protected rule inputs instead of evaluating them server-side",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      /* The editor holds identity:write but NOT identity:read — a grouped
+       * field they can write but cannot read. write-only-via-axis is
+       * schema-invalid (write ⊆ read), so the group grant is the only way
+       * this state exists with valid config. */
+      await seedPublishedForm(tenantId, [
+        { key: "protected_input", type: "text", fieldGroup: "identity" },
+        {
+          key: "write_only_target",
+          type: "text",
+          fieldGroup: "identity",
+          overrides: {
+            visibility: { op: "eq", field: "f-protected-input", value: "x" },
+          },
+        },
+        {
+          // Literally hidden (no rule inputs) with a read-only rule on the
+          // protected sibling: §4.2 checks visibility before read-only, so
+          // the denial must be hidden-field even though the read-only
+          // dependency is also unevaluable for this editor.
+          key: "write_only_hidden",
+          type: "text",
+          fieldGroup: "identity",
+          overrides: {
+            visibility: false,
+            readOnly: { op: "eq", field: "f-protected-input", value: "x" },
+          },
+        },
+      ]);
+      const employee = await seedEmployee(tenantId);
+      const patch = (body: unknown, principal: AuthPrincipal) =>
+        run(tenantId, () =>
+          employeeController.update(principal, employee.id, body, request()),
+        );
+
+      // Server-side the visibility rule is SATISFIED — without the pruning
+      // gate the edit would evaluate against the protected value and land.
+      await patch(
+        { customFields: { protected_input: "x" } },
+        adminActor(tenantId),
+      );
+
+      const writeOnlyEditor = adminActor(tenantId, {
+        permissions: ["employee:read", "employee:write", "identity:write"],
+      });
+      const err = await expectHttpError(
+        patch({ customFields: { write_only_target: "x" } }, writeOnlyEditor),
+        422,
+        "VALIDATION_FAILED",
+      );
+      expect(detailCodes(err)).toContain("hidden-field");
+
+      // The literally-hidden field's read-only rule references the protected
+      // sibling — which the stored record SATISFIES — yet visibility wins
+      // per §4.2: the denial is hidden-field, never read-only-field.
+      const hiddenErr = await expectHttpError(
+        patch({ customFields: { write_only_hidden: "x" } }, writeOnlyEditor),
+        422,
+        "VALIDATION_FAILED",
+      );
+      expect(detailCodes(hiddenErr)).toContain("hidden-field");
+      expect(detailCodes(hiddenErr)).not.toContain("read-only-field");
+
+      const row = await run(tenantId, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, employee.id),
+        ),
+      );
+      expect(row?.customFields).not.toHaveProperty("write_only_target");
+      expect(row?.customFields).not.toHaveProperty("write_only_hidden");
+    },
+  );
+
+  envIt(
+    "ordered section rules over type-invalid candidate values yield per-field denials, never a 500",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      /* The reviewer's scenario: the editor reads amount (compensation:read)
+       * but cannot write it; note is writable yet its read-only rule
+       * references an unreadable identity sibling. The section visibility
+       * rule is an ordered comparison over amount — evaluating it against
+       * the submitted STRING "10" throws inside the candidate-record
+       * evaluation, which must surface as per-field denials, not a 500. */
+      await seedPublishedForm(
+        tenantId,
+        [
+          { key: "amount", type: "number", fieldGroup: "compensation" },
+          {
+            key: "note",
+            type: "text",
+            overrides: {
+              readOnly: { op: "eq", field: "f-secret-id", value: "x" },
+            },
+          },
+          { key: "secret_id", type: "text", fieldGroup: "identity" },
+        ],
+        { op: "gt", field: "f-amount", value: 0 },
+      );
+      const employee = await seedEmployee(tenantId);
+      const editor = adminActor(tenantId, {
+        permissions: [
+          "employee:read",
+          "employee:write",
+          "compensation:read",
+          "identity:write",
+        ],
+      });
+      const err = await expectHttpError(
+        run(tenantId, () =>
+          employeeController.update(
+            editor,
+            employee.id,
+            { customFields: { amount: "10", note: "Reviewed" } },
+            request(),
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      const details = ((err.getResponse() as Record<string, unknown>)[
+        "details"
+      ] as {
+        path: string;
+        code: string;
+      }[])!;
+      // amount's own denial is unaffected, and note rejects per-field with
+      // the evaluation error instead of crashing the whole patch.
+      expect(details.find((d) => d.path === "customFields.amount")?.code).toBe(
+        "group-denied",
+      );
+      expect(details.find((d) => d.path === "customFields.note")?.code).toBe(
+        "bad-value-type",
+      );
+      const row = await run(tenantId, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, employee.id),
+        ),
+      );
+      expect(row?.customFields ?? {}).not.toHaveProperty("amount");
+      expect(row?.customFields ?? {}).not.toHaveProperty("note");
     },
   );
 

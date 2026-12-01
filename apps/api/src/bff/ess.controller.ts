@@ -4,6 +4,7 @@ import {
   type EssCapabilitiesData,
 } from "@myofficehrm/contracts";
 import type { StorageProvider } from "@myofficehrm/sdk";
+import { FORM_TARGETS } from "@myofficehrm/studio-schemas";
 import {
   Body,
   Controller,
@@ -32,7 +33,10 @@ import {
   resolveRequestId,
   type RequestWithId,
 } from "../shared/request-id/request-id.interceptor.js";
+import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
+import { studioHostNotFound } from "../shared/studio/studio.errors.js";
 import { DocumentService } from "../hrm/documents/document.service.js";
+import { employeeNotLinked } from "../hrm/employee/employee.errors.js";
 import { EmployeeService } from "../hrm/employee/employee.service.js";
 import {
   essDocumentQuery,
@@ -74,6 +78,7 @@ export class EssController {
   constructor(
     @Inject(EmployeeService) private readonly employees: EmployeeService,
     @Inject(DocumentService) private readonly documents: DocumentService,
+    @Inject(StudioEngineService) private readonly studio: StudioEngineService,
     @Inject(EntitlementCheckService)
     private readonly entitlements: EntitlementCheckService,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
@@ -122,6 +127,30 @@ export class EssController {
       deprecations: [],
     };
     return this.envelope(request, data);
+  }
+
+  /** config-engine §11 — the self-axis resolved descriptor. The subject is
+   *  resolved fresh from the caller's CURRENT linked employee before the
+   *  engine cache key is formed; an unlinked account 404s and a relinked
+   *  account can never reuse reference state cached under the former row.
+   *  `{target}` is the closed FORM_TARGETS registry, never a free string. */
+  @Get("forms/:target")
+  async form(
+    @CurrentUser() principal: AuthPrincipal,
+    @Param("target") target: string,
+    @Req() request: RequestWithId,
+  ) {
+    const formTarget = FORM_TARGETS.find((candidate) => candidate === target);
+    if (formTarget === undefined) throw studioHostNotFound("Form target");
+    const employeeId = await this.employees.selfEmployeeId(principal);
+    if (employeeId === undefined) throw employeeNotLinked();
+    return this.envelope(
+      request,
+      await this.studio.resolveForm(formTarget, "self", {
+        principal,
+        subjectEmployeeId: employeeId,
+      }),
+    );
   }
 
   @Get("documents")

@@ -10,11 +10,13 @@ import {
   NAV_ROUTE_REGISTRY,
   SCHEMA_VERSIONS,
   WIDGET_REGISTRY,
+  collectConditionFields,
   decodeDef,
   evaluateConstraints,
   evaluateFieldRules,
   decoderFloor,
   evaluateCondition,
+  StudioEvaluationError,
   type ConditionOrLiteralBoolean,
   type CustomFieldDefinition,
   type FieldAccess,
@@ -435,6 +437,77 @@ function objectOrEmpty(value: unknown): Record<string, unknown> {
     : {};
 }
 
+/** Does a visibility/read-only rule depend on any field key the filtered
+ *  descriptor omitted? Literal booleans carry no dependency. */
+function conditionUsesOmittedField(
+  rule: ConditionOrLiteralBoolean | undefined,
+  omittedFieldKeys: ReadonlySet<string>,
+): boolean {
+  return (
+    typeof rule === "object" &&
+    rule !== null &&
+    collectConditionFields(rule).some((field) => omittedFieldKeys.has(field))
+  );
+}
+
+type RuleDependencyPruning = {
+  /** Seed unavailable inputs plus every control pruned through the cascade. */
+  unavailableFieldKeys: Set<string>;
+  /** Non-seed controls the cascade removed (descriptor filtering). */
+  prunedFieldKeys: Set<string>;
+  /** Sections whose visibility rule cannot be evaluated. */
+  prunedSectionKeys: Set<string>;
+};
+
+/** Compute the rule-dependency closure shared by filtered descriptors and
+ *  write validation. Seeds are inputs the caller cannot use (filtered away,
+ *  unresolved, or otherwise unreadable); the closure then cascades through
+ *  visibility/read-only rules because a pruned control is itself unavailable
+ *  as an input to downstream rules. The unavailable set is computed to its
+ *  fixpoint BEFORE anything is classified against it — assigning outcomes
+ *  mid-iteration would make them depend on form ordering. */
+function pruneRuleDependents(
+  sections: readonly ResolvedFormSection[],
+  seedUnavailableFieldKeys: ReadonlySet<string>,
+): RuleDependencyPruning {
+  const unavailableFieldKeys = new Set(seedUnavailableFieldKeys);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const section of sections) {
+      const sectionHidden = conditionUsesOmittedField(
+        section.visibility,
+        unavailableFieldKeys,
+      );
+      for (const field of section.fields) {
+        if (unavailableFieldKeys.has(field.key)) continue;
+        if (
+          sectionHidden ||
+          conditionUsesOmittedField(field.visibility, unavailableFieldKeys) ||
+          conditionUsesOmittedField(field.readOnly, unavailableFieldKeys)
+        ) {
+          unavailableFieldKeys.add(field.key);
+          changed = true;
+        }
+      }
+    }
+  }
+  const prunedFieldKeys = new Set<string>();
+  const prunedSectionKeys = new Set<string>();
+  for (const section of sections) {
+    if (conditionUsesOmittedField(section.visibility, unavailableFieldKeys))
+      prunedSectionKeys.add(section.key);
+    for (const field of section.fields) {
+      if (
+        !seedUnavailableFieldKeys.has(field.key) &&
+        unavailableFieldKeys.has(field.key)
+      )
+        prunedFieldKeys.add(field.key);
+    }
+  }
+  return { unavailableFieldKeys, prunedFieldKeys, prunedSectionKeys };
+}
+
 function accessFromConfig(config: unknown): FieldAccess | undefined {
   const access = objectOrEmpty(config)["access"];
   return typeof access === "object" && access !== null
@@ -647,6 +720,21 @@ export class StudioEngineService {
     return this.unboundedGrant(scope, key);
   }
 
+  /** config-engine §4.4's custom-value hard gate: the employee-core
+   *  self column does not substitute for a custom field's `<group>:read`
+   *  grant — the own-read exemption covers audit noise, never access. */
+  private customGroupReadHolds(
+    group: string,
+    scope: EmployeeScope,
+    subjectEmployeeId: string | undefined,
+  ): boolean {
+    const key = `${group}:read`;
+    if (subjectEmployeeId !== undefined) {
+      return scopeCovers(scope, subjectEmployeeId, key);
+    }
+    return this.unboundedGrant(scope, key);
+  }
+
   private groupWriteHolds(
     group: string,
     scope: EmployeeScope,
@@ -809,6 +897,7 @@ export class StudioEngineService {
       }
     }
 
+    const omittedFieldKeys = new Set<string>();
     for (const field of allFields) {
       const sectionKey =
         field.sectionKey ??
@@ -842,13 +931,19 @@ export class StudioEngineService {
           writable = binding.writable;
         }
       } else {
-        if (args.missingCustom.has(field.bindingRef) || custom === undefined) {
+        if (custom === undefined) {
           unresolvedReason = "unknown-field";
         } else {
+          /* Even a dangling custom binding keeps using the atom's metadata
+           * for audience filtering when the row still exists (notably a
+           * deactivated atom): deactivation makes the binding unresolved,
+           * never more visible. */
           type = custom.type;
           group = custom.fieldGroup ?? undefined;
           config = custom.config;
           access = accessFromConfig(custom.config) ?? DEFAULT_FIELD_ACCESS;
+          if (args.missingCustom.has(field.bindingRef))
+            unresolvedReason = "unknown-field";
         }
       }
       /* §9.2 — axes are the field's INTRINSIC audience: arrangement may
@@ -882,6 +977,11 @@ export class StudioEngineService {
 
       const visibleToCaller = (() => {
         if (!args.applyAxisFilter) return true;
+        // A custom atom that cannot be decoded at all carries no access
+        // rules to enforce; a filtered descriptor fails closed rather
+        // than trusting arrangement overrides or exposing the binding.
+        if (field.bindingKind === "custom" && custom === undefined)
+          return false;
         if (
           access !== undefined &&
           !this.axisHolds(
@@ -894,12 +994,21 @@ export class StudioEngineService {
           return false;
         if (
           group !== undefined &&
-          !this.groupReadHolds(group, args.scope, args.subjectEmployeeId)
+          !(field.bindingKind === "custom"
+            ? this.customGroupReadHolds(
+                group,
+                args.scope,
+                args.subjectEmployeeId,
+              )
+            : this.groupReadHolds(group, args.scope, args.subjectEmployeeId))
         )
           return false;
         return true;
       })();
-      if (!visibleToCaller) continue;
+      if (!visibleToCaller) {
+        omittedFieldKeys.add(field.key);
+        continue;
+      }
 
       const required = overrides["required"] === true;
       const validation = { ...objectOrEmpty(overrides["validation"]) };
@@ -957,12 +1066,41 @@ export class StudioEngineService {
             }
           : {}),
       };
-      if (unresolvedReason !== undefined)
+      if (unresolvedReason !== undefined) {
         Object.assign(out, mark(unresolvedReason));
+        // Renderers skip unresolved bindings and reads omit their values, so
+        // they are unavailable as rule inputs even when the mark itself is
+        // visible to this caller.
+        omittedFieldKeys.add(field.key);
+      }
       section.fields.push(out);
     }
     for (const section of sectionOrder)
       section.fields.sort((a, b) => a.position - b.position);
+
+    /* A filtered descriptor must never carry a rule whose input fields were
+     * themselves filtered away: the client cannot evaluate such a rule,
+     * while the write gate evaluates it against the full server-side record.
+     * Drop dependent fields/sections fail-closed through the same pruning
+     * closure the write gate consumes. */
+    if (args.applyAxisFilter && omittedFieldKeys.size > 0) {
+      const pruning = pruneRuleDependents(sectionOrder, omittedFieldKeys);
+      for (
+        let sectionIndex = sectionOrder.length - 1;
+        sectionIndex >= 0;
+        sectionIndex--
+      ) {
+        const section = sectionOrder[sectionIndex]!;
+        if (pruning.prunedSectionKeys.has(section.key)) {
+          sectionOrder.splice(sectionIndex, 1);
+          continue;
+        }
+        section.fields = section.fields.filter(
+          (field) => !pruning.prunedFieldKeys.has(field.key),
+        );
+      }
+    }
+
     return {
       kind: "form",
       target: args.target,
@@ -1065,14 +1203,15 @@ export class StudioEngineService {
     for (const atom of customRows) {
       // §7.2/§6.3 — a deactivated/archived/purged atom is a dangling ref at
       // resolve: the binding stays on the form and marks unresolved, values
-      // already stored degrade per §4.2's persistence posture.
-      if (
+      // already stored degrade per §4.2's persistence posture. The atom is
+      // still decoded when its row exists so its access/group metadata keeps
+      // filtering the dangling binding — deactivation must never widen the
+      // audience that can see the binding's key, label, or overrides.
+      const dangling =
         atom.active !== true ||
         atom.deletedAt !== null ||
-        atom.purgedAt !== null
-      )
-        continue;
-      missingCustom.delete(atom.key);
+        atom.purgedAt !== null;
+      if (!dangling) missingCustom.delete(atom.key);
       const versioned = {
         tenantId: atom.tenantId,
         id: atom.id,
@@ -1803,6 +1942,50 @@ export class StudioEngineService {
       )
         byValueKey.set(pair.field.bindingRef, pair);
     }
+    const ruleInputAvailable = (dependency: ResolvedFormField): boolean => {
+      if (dependency.type === undefined || dependency.unresolved === true)
+        return false;
+      if (
+        dependency.bindingKind === "custom" &&
+        dependency.access === undefined
+      )
+        return false;
+      if (
+        dependency.access !== undefined &&
+        !this.axisHolds(
+          dependency.access.read,
+          input.caller,
+          loaded.scope,
+          input.employeeId,
+        )
+      )
+        return false;
+      if (
+        dependency.group !== undefined &&
+        !(dependency.bindingKind === "custom"
+          ? this.customGroupReadHolds(
+              dependency.group,
+              loaded.scope,
+              input.employeeId,
+            )
+          : this.groupReadHolds(
+              dependency.group,
+              loaded.scope,
+              input.employeeId,
+            ))
+      )
+        return false;
+      return true;
+    };
+    const unavailableRuleInputKeys = new Set(
+      allFields
+        .filter(({ field }) => !ruleInputAvailable(field))
+        .map(({ field }) => field.key),
+    );
+    const rulePruning = pruneRuleDependents(
+      descriptor.sections,
+      unavailableRuleInputKeys,
+    );
 
     const issues: StudioValidationIssue[] = [];
     const references: Record<string, ResolvedReference> = {};
@@ -1827,14 +2010,21 @@ export class StudioEngineService {
       }
       const subjectEmployeeId = input.employeeId;
       const access = field.access ?? DEFAULT_FIELD_ACCESS;
-      if (
-        !this.axisHolds(
-          access.write,
-          input.caller,
-          loaded.scope,
-          subjectEmployeeId,
-        )
-      ) {
+      /* The self surface is deliberately narrower than the caller's raw
+       * privilege set: config-engine §11 admits `self`-writable UNGROUPED
+       * fields only. Admin roles or scoped group grants held by the same
+       * principal must not turn the ESS route into an approval-less admin/
+       * grouped write path. */
+      const writeAxisDenied =
+        input.surfaceAxis === "self"
+          ? access.write !== "self"
+          : !this.axisHolds(
+              access.write,
+              input.caller,
+              loaded.scope,
+              subjectEmployeeId,
+            );
+      if (writeAxisDenied) {
         issues.push({
           path: `customFields.${valueKey}`,
           code: "group-denied",
@@ -1842,10 +2032,11 @@ export class StudioEngineService {
         });
         continue;
       }
-      if (
+      const groupWriteDenied =
         field.group !== undefined &&
-        !this.groupWriteHolds(field.group, loaded.scope, subjectEmployeeId)
-      ) {
+        (input.surfaceAxis === "self" ||
+          !this.groupWriteHolds(field.group, loaded.scope, subjectEmployeeId));
+      if (groupWriteDenied) {
         issues.push({
           path: `customFields.${valueKey}`,
           code: "group-denied",
@@ -1853,12 +2044,56 @@ export class StudioEngineService {
         });
         continue;
       }
+      /* Mirror the filtered descriptor's pruning closure on the write gate,
+       * interleaved with §4.2's evaluation order: visibility first in all
+       * forms — the fail-closed dependency check, then the server-side
+       * evaluation — before any read-only rejection. The write target is
+       * classified directly against the fixpoint, independent of form
+       * ordering, and the checks apply even when the target is itself an
+       * unavailable input (a write-only field): its own rules still fail
+       * closed rather than being evaluated against protected values.
+       * Evaluating visibility here is oracle-free because reaching the
+       * evaluation means every visibility input is caller-readable. */
+      const prunedHidden =
+        rulePruning.prunedSectionKeys.has(section.key) ||
+        conditionUsesOmittedField(
+          field.visibility,
+          rulePruning.unavailableFieldKeys,
+        );
+      if (prunedHidden) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "hidden-field",
+          message:
+            "the visibility rule depends on a field the caller cannot read",
+        });
+        continue;
+      }
       let sectionVisible = true;
       if (section.visibility !== undefined) {
-        sectionVisible =
-          typeof section.visibility === "boolean"
-            ? section.visibility
-            : evaluateCondition(section.visibility, record, { fieldTypes });
+        /* The candidate record merges proposed values BEFORE their per-key
+         * type validation (§4.2's ordering), so a type-poisoned submission
+         * can make an ordered section comparison throw. That is an expected
+         * evaluation failure, not a server fault: convert it to a per-field
+         * denial so the rest of the patch still reports its own issues
+         * instead of the whole write crashing to a 500. The rejection is
+         * fail-closed (visibility was never proven) and oracle-free (the
+         * error is about the candidate record's type consistency, never
+         * about protected values). */
+        try {
+          sectionVisible =
+            typeof section.visibility === "boolean"
+              ? section.visibility
+              : evaluateCondition(section.visibility, record, { fieldTypes });
+        } catch (error) {
+          if (!(error instanceof StudioEvaluationError)) throw error;
+          issues.push({
+            path: `customFields.${valueKey}`,
+            code: error.code,
+            message: error.message,
+          });
+          continue;
+        }
       }
       const visible =
         (evaluated.visibility[field.key] ?? true) && sectionVisible;
@@ -1868,6 +2103,20 @@ export class StudioEngineService {
           code: "hidden-field",
           message:
             "the field is hidden by the server-side condition evaluation",
+        });
+        continue;
+      }
+      if (
+        conditionUsesOmittedField(
+          field.readOnly,
+          rulePruning.unavailableFieldKeys,
+        )
+      ) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "read-only-field",
+          message:
+            "the read-only rule depends on a field the caller cannot read",
         });
         continue;
       }

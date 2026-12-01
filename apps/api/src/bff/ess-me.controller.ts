@@ -102,7 +102,9 @@ export class EssMeController {
     @CurrentUser() principal: AuthPrincipal,
     @Req() request: RequestWithId,
   ) {
-    const employee = await this.employees.selfProfile(principal);
+    const employee = await this.employees.selfProfile(principal, {
+      includeCustomFields: true,
+    });
     if (employee === null) throw employeeNotLinked();
     const m = requestMeta(request);
     // The composite is unconditional by construction — every section
@@ -138,10 +140,11 @@ export class EssMeController {
     @Req() request: Request & RequestWithId,
   ) {
     const parsed = parseBody(selfProfilePatchBody, body ?? {});
-    // §10's loud deny — every key past the two-field carve-out names
-    // itself in the per-field 422; nothing is silently dropped.
+    // §10's loud deny — every key past the base-field carve-out + the
+    // engine-gated customFields patch names itself in the per-field 422;
+    // nothing is silently dropped.
     const extras = Object.keys(parsed).filter(
-      (k) => k !== "preferredName" && k !== "phone",
+      (k) => k !== "preferredName" && k !== "phone" && k !== "customFields",
     );
     if (extras.length > 0) {
       throw validationFailed(
@@ -158,6 +161,9 @@ export class EssMeController {
         ? {}
         : { preferredName: parsed.preferredName }),
       ...(parsed.phone === undefined ? {} : { phone: parsed.phone }),
+      ...(parsed.customFields === undefined
+        ? {}
+        : { customFields: parsed.customFields }),
     };
     return this.envelope(
       request,

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.6
+version: 0.7
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§6 phase
@@ -102,6 +102,17 @@ that first needs it (the P2-T12 → P3-T1 precedent):
   the i18n seam (P4-T11), onboarding/offboarding checklists build —
   gated on `checklists.md` authored (P4-T11's conditional scope).
 - **D-P3-1/D-P3-2/D-P3-4** — leave-domain deferrals; untouched by Phase 4.
+
+### Implementation debt carried forward
+
+- **P4-T5 concurrency-test harness** — deterministic interleaving is
+  needed for double-publish + revise replay coverage; P4-T8 hits the
+  same barrier.
+- **P4-T5 HTTP-level smoke pass** — one pass across the studio surfaces
+  through the real Nest HTTP stack, complementing the direct controller/
+  service integration posture.
+- **P4-T5 `prepareTree` migrated-content persistence refactor** —
+  mandatory when the first non-identity schema migration ships.
 
 ---
 
@@ -534,7 +545,24 @@ admin/manager/permission axes + grouped fields + hidden/read-only;
 `bff.integration.spec.ts` extended on the real stack; `13` §1 rows land
 with the implementation per F-CONFIG-5.
 
-**Evidence (on completion):** spec counts + the `13` diff.
+**Evidence (prepared on `feature/p4-ess-custom-fields`, uncommitted
+pending owner review):** routes/surfaces — `GET /bff/v1/forms/{target}`
+born-filtered self-axis descriptor, `GET /bff/v1/me/profile`
+axis/group-filtered `customFields`, `PATCH /bff/v1/me/profile`
+`customFields` through the same §4.2 `validateValues` gate as admin
+employee PATCH. `13` diff: v0.8 → v0.9, §1 gains config-engine §11's
+three rows verbatim (`GET /bff/v1/forms/{target}`, `me/profile`
+`customFields` read, `PATCH me/profile` `customFields`); config-engine
+v0.2 → v0.3 records F-CONFIG-5 landed. Real-stack
+`bff.integration.spec.ts` 13/13: descriptor absence (not hidden-marking)
+for admin/manager/permission/grouped definitions; self-axis write
+success + per-key merge/null clear/concurrent different-key merge;
+per-field 422 matrix (`group-denied` for admin/manager/permission and
+grouped fields, `hidden-field`, `read-only-field`, `unbound-field`,
+`bad-value-type`); foreign `employeeId`/`subjectEmployeeId` inputs reject
+without writes; stored grouped/admin-only keys omit from the profile;
+own-record reads write no `employee.customfield.read`; write audit uses
+`customFields.<key>` dotted paths.
 
 **Non-goals:** grouped self-writes (the approval consumer is its own
 card), the admin employee-form UI (P4-T9).
