@@ -29,3 +29,12 @@ CREATE POLICY studio_import_operations_tenant_isolation
   WITH CHECK (tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid);
 
 GRANT SELECT, INSERT ON business.studio_import_operations TO app_runtime;
+
+-- The REVOKE below is load-bearing, not belt-and-braces (the audit_logs
+-- precedent): bootstrap's default-privileges net auto-grants full DML to
+-- app_runtime on every table the migration role creates, but the receipt
+-- is append-only by design — it is the replay contract, and rewriting or
+-- deleting receipt history is exactly what idempotency evidence exists to
+-- prevent. The runtime role must not hold either verb; `app_migration`
+-- (owner) retains full rights for fixture teardown and erasure.
+REVOKE UPDATE, DELETE ON business.studio_import_operations FROM app_runtime;

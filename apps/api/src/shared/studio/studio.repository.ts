@@ -234,8 +234,8 @@ export class StudioRepository {
   listFormDefinitions(tx: BusinessTx) {
     return listFormDefinitions(tx);
   }
-  listFormDefinitionsByKey(tx: BusinessTx, key: string) {
-    return listFormDefinitionsByKey(tx, key);
+  listFormDefinitionsByKey(tx: BusinessTx, key: string, forUpdate = false) {
+    return listFormDefinitionsByKey(tx, key, forUpdate);
   }
   lockFormCreate(
     tx: BusinessTx,
@@ -310,14 +310,18 @@ export class StudioRepository {
   listPublishedThemeDefinitions(tx: BusinessTx) {
     return listPublishedThemeDefinitions(tx);
   }
-  listMenuDefinitionsByKey(tx: BusinessTx, key: string) {
-    return listMenuDefinitionsByKey(tx, key);
+  listMenuDefinitionsByKey(tx: BusinessTx, key: string, forUpdate = false) {
+    return listMenuDefinitionsByKey(tx, key, forUpdate);
   }
-  listDashboardDefinitionsByKey(tx: BusinessTx, key: string) {
-    return listDashboardDefinitionsByKey(tx, key);
+  listDashboardDefinitionsByKey(
+    tx: BusinessTx,
+    key: string,
+    forUpdate = false,
+  ) {
+    return listDashboardDefinitionsByKey(tx, key, forUpdate);
   }
-  listThemeDefinitionsByKey(tx: BusinessTx, key: string) {
-    return listThemeDefinitionsByKey(tx, key);
+  listThemeDefinitionsByKey(tx: BusinessTx, key: string, forUpdate = false) {
+    return listThemeDefinitionsByKey(tx, key, forUpdate);
   }
   deleteMenuDefinition(tx: BusinessTx, id: string) {
     return deleteMenuDefinition(tx, id);

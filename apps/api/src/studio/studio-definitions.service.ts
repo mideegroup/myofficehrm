@@ -36,7 +36,11 @@ import { StudioRepository } from "../shared/studio/studio.repository.js";
 import { type StudioValidationIssue } from "../shared/studio/studio.errors.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
 import { studioIdempotencyConflict } from "./studio.errors.js";
-import { patchFormBody, type PatchFormBody } from "./studio-forms.dto.js";
+import {
+  patchFormBody,
+  zodIssuesToStudio,
+  type PatchFormBody,
+} from "./studio-forms.dto.js";
 import { StudioFormsService } from "./studio-forms.service.js";
 
 export type StudioRequestMeta = {
@@ -139,15 +143,42 @@ function zodIssues(
 ): StudioValidationIssue[] {
   return error.issues.map((i) => {
     const path = [basePath, ...i.path.map(String)].filter(Boolean).join(".");
-    let code = "bad-value-type";
     const last = String(i.path[i.path.length - 1] ?? "");
-    if (last === "icon") code = "icon-unknown";
-    if (last === "routeId") code = "unknown-route";
-    if (last === "componentId") code = "unknown-component";
-    if (last === "requiredPermission") code = "permission-unknown";
-    if (last === "requiredModule") code = "module-unknown";
+    // Preserve documented grammar codes (condition-depth, condition-leaf,
+    // axis-invalid…) the same way the direct write path does — the params
+    // the canonical zod refinements carry — then fall back to the
+    // path-final vocabulary for the registry-grammar failures.
+    let code = zodIssuesToStudio([i])[0]?.code ?? "bad-value-type";
+    if (code === "bad-value-type") {
+      if (last === "icon") code = "icon-unknown";
+      if (last === "routeId") code = "unknown-route";
+      if (last === "componentId") code = "unknown-component";
+      if (last === "requiredPermission") code = "permission-unknown";
+      if (last === "requiredModule") code = "module-unknown";
+    }
     return issue(path, code, i.message);
   });
+}
+
+// Reference-typed values (file/image/employee-ref/department-ref/
+// location-ref) are tenant-local row ids — the same non-portable class as
+// a theme's logoFileObjectId. A default carrying one is meaningless on the
+// destination tenant and would import as a dangling reference, so export
+// strips it (the field itself still round-trips; the default simply
+// reverts to unset on the target, where an admin can re-pick a local row).
+const TENANT_LOCAL_REFERENCE_TYPES = new Set([
+  "file",
+  "image",
+  "employee-ref",
+  "department-ref",
+  "location-ref",
+]);
+
+function stripTenantLocalDefault<T>(value: T): T {
+  if (!isObject(value) || !("default" in value)) return value;
+  const clone = { ...value } as Record<string, unknown>;
+  delete clone["default"];
+  return clone as T;
 }
 
 function validationIssuesFrom(
@@ -243,7 +274,11 @@ export class StudioDefinitionsService {
       const customById = new Map(customRows.map((row) => [row.id, row]));
 
       if (kinds.includes("field")) {
-        for (const row of customRows.filter((row) => row.active)) {
+        // Inactive atoms export too: a published form may still bind a
+        // deactivated field, and the bundle must be self-consistent —
+        // every binding key needs its atom present or the import can
+        // never validate on the target tenant.
+        for (const row of customRows) {
           defs.push({
             kind: "field",
             key: row.key,
@@ -256,7 +291,9 @@ export class StudioDefinitionsService {
               label: row.label,
               helpText: row.helpText,
               fieldGroup: row.fieldGroup,
-              config: row.config,
+              config: TENANT_LOCAL_REFERENCE_TYPES.has(row.type)
+                ? stripTenantLocalDefault(row.config)
+                : row.config,
               active: row.active,
             },
           });
@@ -297,7 +334,15 @@ export class StudioDefinitionsService {
                             ? customById.get(field.customFieldDefinitionId)?.key
                             : undefined) ?? field.bindingRef)
                         : field.bindingRef,
-                    overrides: field.overrides ?? undefined,
+                    overrides:
+                      field.overrides !== null &&
+                      field.bindingKind === "custom" &&
+                      TENANT_LOCAL_REFERENCE_TYPES.has(
+                        customById.get(field.customFieldDefinitionId ?? "")
+                          ?.type ?? "",
+                      )
+                        ? stripTenantLocalDefault(field.overrides)
+                        : (field.overrides ?? undefined),
                   })),
               })),
             },
@@ -1018,7 +1063,11 @@ export class StudioDefinitionsService {
         }));
       }
     }
-    const versions = await this.repo.listFormDefinitionsByKey(tx, entry.key);
+    const versions = await this.repo.listFormDefinitionsByKey(
+      tx,
+      entry.key,
+      true,
+    );
     const draft = versions.find((row) => row.status === "draft");
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (errors.length > 0 || prepared === undefined) {
@@ -1247,7 +1296,11 @@ export class StudioDefinitionsService {
   ): Promise<ImportDefReport> {
     const permissions = await this.repo.listPermissionKeys(tx);
     const parsed = this.menuContent(raw, `${base}.content`, permissions);
-    const versions = await this.repo.listMenuDefinitionsByKey(tx, entry.key);
+    const versions = await this.repo.listMenuDefinitionsByKey(
+      tx,
+      entry.key,
+      true,
+    );
     const draft = versions.find((row) => row.status === "draft");
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (parsed.errors.length > 0 || parsed.value === undefined) {
@@ -1432,6 +1485,7 @@ export class StudioDefinitionsService {
     const versions = await this.repo.listDashboardDefinitionsByKey(
       tx,
       entry.key,
+      true,
     );
     const draft = versions.find((row) => row.status === "draft");
     const action = draft === undefined ? "create-draft" : "replace-draft";
@@ -1612,7 +1666,11 @@ export class StudioDefinitionsService {
     migrated: boolean,
   ): Promise<ImportDefReport> {
     const parsed = this.themeContent(raw, `${base}.content`);
-    const versions = await this.repo.listThemeDefinitionsByKey(tx, entry.key);
+    const versions = await this.repo.listThemeDefinitionsByKey(
+      tx,
+      entry.key,
+      true,
+    );
     const draft = versions.find((row) => row.status === "draft");
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (parsed.errors.length > 0 || parsed.value === undefined) {

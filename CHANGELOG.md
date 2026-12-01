@@ -38,7 +38,20 @@ versioning follows SemVer once tagged releases begin.
   export→dry-run→apply round trip, the registry/error vocabulary sweep,
   live/archived/purged replacement semantics across all four composite
   kinds, nested-menu parent linkage, and the grammar negative matrix;
-  migration coverage/drift PASS.
+  migration coverage/drift PASS. PR review round 3 (Devin Review, PR#84)
+  hardened four further seams: migration `0088` now carries the
+  load-bearing `REVOKE UPDATE, DELETE` so the append-only receipt posture
+  survives bootstrap's default-privileges net (the drift failure CI
+  caught); export includes inactive atoms so bundles stay self-consistent
+  when a published form still binds a deactivated field; reference-typed
+  defaults (`file`/`image`/`*-ref` — tenant-local row ids) are stripped
+  from exported atom config and binding overrides, matching the
+  `logoFileObjectId` non-portable posture; import locks definition rows
+  `FOR UPDATE` before replacement so a concurrent publish can never
+  receive in-place edits (the published row is never mutated — import
+  mints a fresh draft instead); and import's zod mapping now preserves
+  documented grammar codes (`condition-depth`, `axis-unknown`…) exactly
+  as the direct write path does.
 
 - **P4-T6 — ESS custom-field descriptor + validated self-service values**
   (2026-12-01, on `feature/p4-ess-custom-fields` — uncommitted pending

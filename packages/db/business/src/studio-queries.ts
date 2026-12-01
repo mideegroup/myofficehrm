@@ -325,12 +325,14 @@ export async function listFormDefinitions(
 export async function listFormDefinitionsByKey(
   tx: BusinessTx,
   key: string,
+  forUpdate = false,
 ): Promise<FormDefinitionRow[]> {
-  return tx
+  const q = tx
     .select()
     .from(formDefinitions)
     .where(eq(formDefinitions.key, key))
     .orderBy(asc(formDefinitions.version));
+  return forUpdate ? q.for("update") : q;
 }
 
 export async function findDraftFormDefinition(
@@ -765,34 +767,40 @@ export async function listPublishedThemeDefinitions(
 export async function listMenuDefinitionsByKey(
   tx: BusinessTx,
   key: string,
+  forUpdate = false,
 ): Promise<MenuDefinitionRow[]> {
-  return tx
+  const q = tx
     .select()
     .from(menuDefinitions)
     .where(eq(menuDefinitions.key, key))
     .orderBy(asc(menuDefinitions.version));
+  return forUpdate ? q.for("update") : q;
 }
 
 export async function listDashboardDefinitionsByKey(
   tx: BusinessTx,
   key: string,
+  forUpdate = false,
 ): Promise<DashboardDefinitionRow[]> {
-  return tx
+  const q = tx
     .select()
     .from(dashboardDefinitions)
     .where(eq(dashboardDefinitions.key, key))
     .orderBy(asc(dashboardDefinitions.version));
+  return forUpdate ? q.for("update") : q;
 }
 
 export async function listThemeDefinitionsByKey(
   tx: BusinessTx,
   key: string,
+  forUpdate = false,
 ): Promise<ThemeDefinitionRow[]> {
-  return tx
+  const q = tx
     .select()
     .from(themeDefinitions)
     .where(eq(themeDefinitions.key, key))
     .orderBy(asc(themeDefinitions.version));
+  return forUpdate ? q.for("update") : q;
 }
 
 export async function deleteMenuDefinition(
