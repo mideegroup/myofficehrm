@@ -41,6 +41,10 @@ import {
   zodIssuesToStudio,
   type PatchFormBody,
 } from "./studio-forms.dto.js";
+import {
+  normalizeMenuMergeItems,
+  routelessBuiltinMenuKeys,
+} from "./studio-menu-merge.js";
 import { StudioFormsService } from "./studio-forms.service.js";
 
 export type StudioRequestMeta = {
@@ -72,6 +76,7 @@ export type ImportReport = {
   defs: ImportDefReport[];
 };
 
+const ROUTELESS_BUILTIN_MENU_KEYS = routelessBuiltinMenuKeys();
 const KINDS = Object.keys(SCHEMA_VERSIONS) as DefKind[];
 const DRY_RUN_ROLLBACK = Symbol("studio-import-dry-run");
 
@@ -1194,6 +1199,42 @@ export class StudioDefinitionsService {
         keyIds.set(rawItem["key"], randomUUID());
       }
     }
+    /* Import must apply the same display-only merge normalization as the
+     * builder write path. In particular, an omitted route/gate on a builtin
+     * override means "inherit the code-owned value", so the persisted rows
+     * are canonical for both surfaces; an explicit conflicting value is a
+     * per-item validation error instead of a publish-time surprise. Only
+     * key-grammar-valid object rows participate — malformed rows are reported
+     * by the canonical grammar below without duplicate merge noise. */
+    const mergeCandidates: Array<{
+      index: number;
+      item: Record<string, unknown> & { key: string };
+    }> = [];
+    for (const [index, rawItem] of rawItems.entries()) {
+      if (
+        isObject(rawItem) &&
+        typeof rawItem["key"] === "string" &&
+        /^[a-z][a-z0-9-]{0,63}$/.test(rawItem["key"])
+      ) {
+        mergeCandidates.push({
+          index,
+          item: { ...rawItem, key: rawItem["key"] },
+        });
+      }
+    }
+    const normalizedMerge = normalizeMenuMergeItems(
+      mergeCandidates.map((candidate) => candidate.item),
+      (normalizedIndex) =>
+        `${base}.items.${mergeCandidates[normalizedIndex]?.index ?? normalizedIndex}`,
+    );
+    errors.push(...normalizedMerge.issues);
+    const normalizedByIndex = new Map<number, unknown>();
+    for (const [normalizedIndex, candidate] of mergeCandidates.entries()) {
+      normalizedByIndex.set(
+        candidate.index,
+        normalizedMerge.items[normalizedIndex],
+      );
+    }
     const items: MenuItem[] = [];
     const flaggedPaths = new Set<string>();
     for (const [index, rawItem] of rawItems.entries()) {
@@ -1216,7 +1257,10 @@ export class StudioDefinitionsService {
           ),
         );
       }
-      const rest = { ...rawItem };
+      const normalizedItem = normalizedByIndex.get(index);
+      const rest = {
+        ...(isObject(normalizedItem) ? normalizedItem : rawItem),
+      };
       delete rest["parentKey"];
       /* icon is the one portable field whose row column is nullable while
        * the canonical grammar is optional-not-nullable — null and absent
@@ -1245,7 +1289,20 @@ export class StudioDefinitionsService {
         errors.push(...zod);
         continue;
       }
-      items.push(parsed.data);
+      if (
+        parsed.data.routeId == null &&
+        !ROUTELESS_BUILTIN_MENU_KEYS.has(parsed.data.key)
+      ) {
+        errors.push(
+          issue(
+            `${path}.routeId`,
+            "bad-value-type",
+            "routeId may be null only on a display override of a route-less builtin item",
+          ),
+        );
+      } else {
+        items.push(parsed.data);
+      }
     }
     /* Installed-permission membership is runtime tenant state, not static
      * grammar — it runs as an indexed overlay on the RAW item so an invalid

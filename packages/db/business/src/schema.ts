@@ -2892,6 +2892,8 @@ export const menuDefinitions = business.table(
     version: integer("version").notNull(),
     status: text("status").notNull().default("draft"),
     schemaVersion: integer("schema_version").notNull(),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -2917,6 +2919,9 @@ export const menuDefinitions = business.table(
     uniqueIndex("menu_definitions_one_published_per_key")
       .on(t.tenantId, t.key)
       .where(sql`${t.status} = 'published'`),
+    uniqueIndex("menu_definitions_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
     check(
       "menu_definitions_key_check",
       sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
@@ -2946,7 +2951,7 @@ export const menuItems = business.table(
     icon: text("icon"),
     position: integer("position").notNull(),
     parentItemId: uuid("parent_item_id"),
-    routeId: text("route_id").notNull(),
+    routeId: text("route_id"),
     badge: jsonb("badge"),
     requiredPermission: text("required_permission"),
     requiredModule: text("required_module"),
@@ -3002,6 +3007,8 @@ export const dashboardDefinitions = business.table(
     version: integer("version").notNull(),
     status: text("status").notNull().default("draft"),
     schemaVersion: integer("schema_version").notNull(),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -3027,6 +3034,9 @@ export const dashboardDefinitions = business.table(
     uniqueIndex("dashboard_definitions_one_published_per_key")
       .on(t.tenantId, t.key)
       .where(sql`${t.status} = 'published'`),
+    uniqueIndex("dashboard_definitions_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
     check(
       "dashboard_definitions_key_check",
       sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
@@ -3111,6 +3121,8 @@ export const themeDefinitions = business.table(
     version: integer("version").notNull(),
     status: text("status").notNull().default("draft"),
     schemaVersion: integer("schema_version").notNull(),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
     scheme: text("scheme").notNull(),
     modeDefault: text("mode_default").notNull(),
     publishedAt: timestamp("published_at", { withTimezone: true }),
@@ -3135,6 +3147,9 @@ export const themeDefinitions = business.table(
     uniqueIndex("theme_definitions_one_draft_per_key")
       .on(t.tenantId, t.key)
       .where(sql`${t.status} = 'draft'`),
+    uniqueIndex("theme_definitions_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
     check(
       "theme_definitions_key_check",
       sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,

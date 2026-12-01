@@ -62,6 +62,48 @@ export const PERMITTED_THEME_TOKENS = [
 ] as const;
 export type PermittedThemeToken = (typeof PERMITTED_THEME_TOKENS)[number];
 
+/** spec 17 §2's broader token taxonomy. Phase-4 tenant writes are
+ *  restricted to PERMITTED_THEME_TOKENS; membership here distinguishes a
+ *  real-but-forbidden taxonomy token (`token-not-permitted`, especially the
+ *  colour roles) from a meaningless token name (`token-unknown`). */
+export const THEME_TOKEN_TAXONOMY = [
+  "background",
+  "card",
+  "popover",
+  "muted",
+  "secondary",
+  "surface-elevated",
+  "foreground",
+  "muted-foreground",
+  "card-foreground",
+  "popover-foreground",
+  "secondary-foreground",
+  "surface-elevated-foreground",
+  "primary",
+  "primary-foreground",
+  "accent",
+  "accent-foreground",
+  "destructive",
+  "destructive-foreground",
+  "success",
+  "success-foreground",
+  "warning",
+  "warning-foreground",
+  "border",
+  "input",
+  "ring",
+  "shadow-sm",
+  "shadow-md",
+  "shadow-lg",
+  "font-sans",
+  "font-mono",
+  "radius-sm",
+  "radius-md",
+  "radius-lg",
+  "radius-xl",
+  ...PERMITTED_THEME_TOKENS,
+] as const;
+
 export type SchemeName = keyof typeof colourMap;
 export const SCHEME_NAMES = Object.keys(colourMap) as readonly SchemeName[];
 export const schemeNameSchema = z

@@ -8,6 +8,38 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T8 — studio builders for menus, dashboards, and themes** (2026-12-01,
+  on `feature/p4-builders` — uncommitted pending owner review): the three
+  remaining composite write surfaces land on the shared P4-T5 lifecycle
+  machine. Routes: full §10 verb sets under `/studio/menus`,
+  `/studio/dashboards`, `/studio/themes`, plus `POST
+  /studio/themes/:id/apply`. Menus validate the recorded display-only merge
+  (key-matched builtin items may change display props only; route/gate
+  overrides reject loudly), dashboards validate registry membership, grid
+  bounds, and closed widget propSchemas, and themes validate scheme/mode,
+  the permitted-token taxonomy, and §4.3 logo file refs. Publish is
+  kind-conditional: target-bound singletons supersede incumbents, themes
+  supersede only the same logical key while sibling published themes
+  coexist. Theme apply writes only `studio.activeTheme`, audits
+  `studio.theme.applied`, and invalidates the setting/theme cache;
+  unpublished or dangling defs reject `422 STUDIO_THEME_NOT_PUBLISHED`.
+  Migration `0089` adds tenant-scoped idempotency columns/partials to the
+  three definition tables; migration `0090` permits null routes only so
+  display-only overrides of route-less builtin items can be represented.
+  Review hardening inherits omitted code-owned menu gates/routes for
+  key-matched display overrides, orders publish chain locks consistently,
+  freezes purged rows, hides purged rows from non-sysadmin
+  `view=all`, reserves theme apply for `studio:publish`, permits unchanged
+  stored logo references across publisher handoff, and counts published
+  theme logos as document hard-delete references. DB-gated
+  `studio-builders.integration.spec.ts` 10/10 proves lifecycle round trips,
+  merge behavior, validation vocabulary, coexistence/supersession
+  directions, apply + resolve, dangling fallback, idempotent create/revise
+  replay/conflict, §4.3 logo file validation, lifecycle visibility, and
+  permission metadata; the same builder spec proves a referenced
+  published theme logo blocks employee-document file retirement. Migration
+  coverage/drift PASS.
+
 - **P4-T7 — studio admin REST + registry surface** (2026-12-01, on
   `feature/p4-studio-surface` — uncommitted pending owner review): the
   remaining §10 studio reads/writes land. `GET /studio/registry` projects

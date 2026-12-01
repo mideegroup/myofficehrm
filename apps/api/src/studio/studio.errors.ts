@@ -125,3 +125,14 @@ export function studioPublishConflict(): HttpException {
     HttpStatus.CONFLICT,
   );
 }
+
+export function studioThemeNotPublished(): HttpException {
+  return new HttpException(
+    {
+      code: "STUDIO_THEME_NOT_PUBLISHED",
+      message:
+        "Studio theme definition must be published before it can be applied",
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}

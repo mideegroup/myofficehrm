@@ -114,7 +114,7 @@ const DOCUMENTED_GRAMMAR_CODES = new Set([
   "group-denied",
 ]);
 
-function stable(value: unknown): string {
+export function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
   if (typeof value === "object" && value !== null) {
     return `{${Object.keys(value)

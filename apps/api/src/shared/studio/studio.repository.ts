@@ -4,6 +4,7 @@ import {
   findActiveEmployment,
   countEmployeesWithCustomFieldKey,
   countFormFieldBindingsForCustomField,
+  countPublishedThemeLogoReferences,
   deleteCustomFieldDefinition,
   deleteFormDefinition,
   deleteDashboardWidgetsForDefinition,
@@ -37,6 +38,22 @@ import {
   findFormDefinitionByIdempotencyKey,
   findLocationById,
   findPublishedDashboardDefinition,
+  listThemeDefinitions,
+  findDraftThemeDefinition,
+  findThemeDefinitionByIdempotencyKey,
+  findThemeDefinitionById,
+  supersedePublishedDashboardDefinitions,
+  supersedePublishedThemeDefinitions,
+  listDashboardDefinitions,
+  findDraftDashboardDefinition,
+  findDashboardDefinitionByIdempotencyKey,
+  findDashboardDefinitionById,
+  supersedePublishedMenuDefinitions,
+  listMenuDefinitions,
+  findDraftMenuDefinition,
+  findMenuDefinitionByIdempotencyKey,
+  findMenuDefinitionById,
+  lockCompositeDefinitionCreate,
   findPublishedFormDefinition,
   findPublishedMenuDefinition,
   findPublishedThemeDefinitionByKey,
@@ -180,6 +197,9 @@ export class StudioRepository {
   listThemeTokens(tx: BusinessTx, themeDefinitionId: string) {
     return listThemeTokens(tx, themeDefinitionId);
   }
+  countPublishedThemeLogoReferences(tx: BusinessTx, fileObjectId: string) {
+    return countPublishedThemeLogoReferences(tx, fileObjectId);
+  }
   getTenantSetting(tx: BusinessTx, key: string) {
     return getTenantSetting(tx, key);
   }
@@ -202,8 +222,8 @@ export class StudioRepository {
   findLocationById(tx: BusinessTx, id: string) {
     return findLocationById(tx, id);
   }
-  findFileObjectById(tx: BusinessTx, id: string) {
-    return findFileObjectById(tx, id);
+  findFileObjectById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findFileObjectById(tx, id, forUpdate);
   }
 
   insertCustomFieldDefinition(
@@ -344,19 +364,93 @@ export class StudioRepository {
   deleteThemeTokensForDefinition(tx: BusinessTx, themeDefinitionId: string) {
     return deleteThemeTokensForDefinition(tx, themeDefinitionId);
   }
+
+  lockCompositeDefinitionCreate(
+    tx: BusinessTx,
+    kind: "menu" | "dashboard" | "theme",
+    key: string,
+    idempotencyKey: string | undefined,
+  ) {
+    return lockCompositeDefinitionCreate(
+      tx,
+      this.tenantId(),
+      kind,
+      key,
+      idempotencyKey,
+    );
+  }
+  findMenuDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findMenuDefinitionById(tx, id, forUpdate);
+  }
+  findMenuDefinitionByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findMenuDefinitionByIdempotencyKey(tx, key);
+  }
+  findDraftMenuDefinition(tx: BusinessTx, key: string) {
+    return findDraftMenuDefinition(tx, key);
+  }
+  listMenuDefinitions(tx: BusinessTx) {
+    return listMenuDefinitions(tx);
+  }
+  supersedePublishedMenuDefinitions(
+    tx: BusinessTx,
+    key: string,
+    exceptId: string,
+  ) {
+    return supersedePublishedMenuDefinitions(tx, key, exceptId);
+  }
+  findDashboardDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findDashboardDefinitionById(tx, id, forUpdate);
+  }
+  findDashboardDefinitionByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findDashboardDefinitionByIdempotencyKey(tx, key);
+  }
+  findDraftDashboardDefinition(tx: BusinessTx, key: string) {
+    return findDraftDashboardDefinition(tx, key);
+  }
+  listDashboardDefinitions(tx: BusinessTx) {
+    return listDashboardDefinitions(tx);
+  }
+  supersedePublishedDashboardDefinitions(
+    tx: BusinessTx,
+    key: string,
+    exceptId: string,
+  ) {
+    return supersedePublishedDashboardDefinitions(tx, key, exceptId);
+  }
+  supersedePublishedThemeDefinitions(
+    tx: BusinessTx,
+    key: string,
+    exceptId: string,
+  ) {
+    return supersedePublishedThemeDefinitions(tx, key, exceptId);
+  }
+  findThemeDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findThemeDefinitionById(tx, id, forUpdate);
+  }
+  findThemeDefinitionByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findThemeDefinitionByIdempotencyKey(tx, key);
+  }
+  findDraftThemeDefinition(tx: BusinessTx, key: string) {
+    return findDraftThemeDefinition(tx, key);
+  }
+  listThemeDefinitions(tx: BusinessTx) {
+    return listThemeDefinitions(tx);
+  }
   updateMenuDefinition(
     tx: BusinessTx,
     id: string,
     patch: UpdateCompositeDefinitionPatch,
+    expectedStatus?: "draft" | "published" | "superseded" | undefined,
   ) {
-    return updateMenuDefinition(tx, id, patch);
+    return updateMenuDefinition(tx, id, patch, expectedStatus);
   }
   updateDashboardDefinition(
     tx: BusinessTx,
     id: string,
     patch: UpdateCompositeDefinitionPatch,
+    expectedStatus?: "draft" | "published" | "superseded" | undefined,
   ) {
-    return updateDashboardDefinition(tx, id, patch);
+    return updateDashboardDefinition(tx, id, patch, expectedStatus);
   }
   updateThemeDefinition(
     tx: BusinessTx,
@@ -365,8 +459,9 @@ export class StudioRepository {
       scheme?: string | undefined;
       modeDefault?: string | undefined;
     },
+    expectedStatus?: "draft" | "published" | "superseded" | undefined,
   ) {
-    return updateThemeDefinition(tx, id, patch);
+    return updateThemeDefinition(tx, id, patch, expectedStatus);
   }
   lockStudioImportNames(tx: BusinessTx, names: readonly string[]) {
     return lockStudioImportNames(tx, this.tenantId(), names);

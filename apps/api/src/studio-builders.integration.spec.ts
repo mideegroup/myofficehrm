@@ -1,0 +1,1079 @@
+import "reflect-metadata";
+
+import { randomUUID } from "node:crypto";
+
+import {
+  Global,
+  HttpException,
+  Module,
+  type INestApplicationContext,
+} from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
+import {
+  countPublishedThemeLogoReferences,
+  findFileObjectById,
+  insertEmployee,
+  insertEmployeeDocument,
+  insertFileObject,
+  insertPermission,
+} from "@myofficehrm/db-business";
+
+import { REQUIRED_PERMISSIONS_KEY } from "./shared/auth/decorators.js";
+import type { AuthPrincipal } from "./shared/auth/principal.js";
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "./shared/crypto/env-kms.provider.js";
+import { TenantDekService } from "./shared/crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "./shared/crypto/tenant-key-store.js";
+import { SEED_SYSADMIN_ROLE_KEY } from "./shared/org/org.repository.js";
+import {
+  StudioEngineService,
+  type StudioCaller,
+} from "./shared/studio/studio-engine.service.js";
+import { StudioRepository } from "./shared/studio/studio.repository.js";
+import { EmployeeRepository } from "./shared/employee/employee.repository.js";
+import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { DOCUMENT_ERROR_CODES } from "./hrm/documents/document.errors.js";
+import { DocumentService } from "./hrm/documents/document.service.js";
+import {
+  StudioDashboardsController,
+  StudioMenusController,
+  StudioThemesController,
+} from "./studio/studio-builders.controller.js";
+import { StudioDashboardsService } from "./studio/studio-dashboards.service.js";
+import { StudioDefinitionsService } from "./studio/studio-definitions.service.js";
+import { StudioMenusService } from "./studio/studio-menus.service.js";
+import { StudioThemesService } from "./studio/studio-themes.service.js";
+
+const DB =
+  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+if (DB && !process.env.KMS_MASTER_KEY)
+  process.env.KMS_MASTER_KEY = "ab".repeat(32);
+const envIt = DB ? it : it.skip;
+const TEST_TIMEOUT = 60_000;
+
+let app: INestApplicationContext;
+let context: TenantContext;
+let menus: StudioMenusService;
+let dashboards: StudioDashboardsService;
+let themes: StudioThemesService;
+let definitions: StudioDefinitionsService;
+let engine: StudioEngineService;
+let repo: StudioRepository;
+let documents: DocumentService;
+let employeeRepo: EmployeeRepository;
+const tenantIds: string[] = [];
+const freshTenant = () => {
+  const id = randomUUID();
+  tenantIds.push(id);
+  return id;
+};
+
+async function boot() {
+  const [{ SharedModule }, { StudioModule }, { HrmModule }] = await Promise.all(
+    [
+      import("./shared/shared.module.js"),
+      import("./studio/studio.module.js"),
+      import("./hrm/hrm.module.js"),
+    ],
+  );
+  @Global()
+  @Module({
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: () =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({
+    imports: [SharedModule, HrmModule, StudioModule, SpecCryptoModule],
+  })
+  class TestModule {}
+  const ctx = await NestFactory.createApplicationContext(TestModule, {
+    logger: false,
+    abortOnError: false,
+  });
+  await ctx.init();
+  return ctx;
+}
+function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+}
+function actor(tenantId: string, sysadmin = false): AuthPrincipal {
+  return {
+    userId: randomUUID() as UserId,
+    sessionId: randomUUID() as SessionId,
+    tenantId: tenantId as TenantId,
+    user: {
+      email: "p4t8@example.invalid",
+      displayName: "P4T8",
+      status: "active",
+      emailVerified: true,
+      mfaEnabled: false,
+      passwordChangeRequired: false,
+    },
+    permissions: new Set(["studio:read", "studio:write", "studio:publish"]),
+    roles: new Set(sysadmin ? [SEED_SYSADMIN_ROLE_KEY] : ["tenant-admin"]),
+    scope: { grants: [] },
+  };
+}
+const caller = (principal: AuthPrincipal): StudioCaller => ({
+  principal,
+  modules: {
+    leave: true,
+    notifications: true,
+    approvals: true,
+    attendance: true,
+  },
+});
+function code(error: unknown): string | undefined {
+  if (!(error instanceof HttpException)) return undefined;
+  const body = error.getResponse();
+  return typeof body === "object" && body !== null
+    ? ((body as Record<string, unknown>)["code"] as string | undefined)
+    : undefined;
+}
+function detailCodes(error: unknown): string[] {
+  if (!(error instanceof HttpException)) return [];
+  const details = (error.getResponse() as Record<string, unknown>)["details"];
+  return Array.isArray(details)
+    ? details.map((d) => (d as { code?: string }).code ?? "")
+    : [];
+}
+async function expectHttp(
+  promise: Promise<unknown>,
+  status: number,
+  expected?: string,
+) {
+  const err = await promise.catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(HttpException);
+  expect((err as HttpException).getStatus()).toBe(status);
+  if (expected !== undefined) expect(code(err)).toBe(expected);
+  return err as HttpException;
+}
+
+beforeAll(async () => {
+  if (!DB) return;
+  process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
+  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
+  app = await boot();
+  context = app.get(TenantContext);
+  menus = app.get(StudioMenusService);
+  dashboards = app.get(StudioDashboardsService);
+  themes = app.get(StudioThemesService);
+  definitions = app.get(StudioDefinitionsService);
+  engine = app.get(StudioEngineService);
+  repo = app.get(StudioRepository);
+  documents = app.get(DocumentService);
+  employeeRepo = app.get(EmployeeRepository);
+});
+afterAll(async () => {
+  if (!DB) return;
+  try {
+    for (const tenantId of tenantIds)
+      await run(tenantId, async () => {
+        await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
+        await repo.withTx((tx) => repo.purgeStudioData(tx));
+      });
+  } finally {
+    await app?.close();
+  }
+});
+
+describe("P4-T8 studio builders", () => {
+  envIt(
+    "menus round-trip lifecycle, replay creation, and prove the display-only merge",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const logoErr = await expectHttp(
+          themes.validateDraft(
+            {
+              key: "validation-theme",
+              scheme: "default",
+              modeDefault: "system",
+              tokens: { logoFileObjectId: randomUUID() },
+            },
+            a,
+          ),
+          422,
+          "VALIDATION_FAILED",
+        );
+        expect(detailCodes(logoErr)).toContain("bad-value-type");
+
+        const idem = randomUUID();
+        const created = await menus.create({ key: "main-nav" }, a, idem);
+        const replay = await menus.create({ key: "main-nav" }, a, idem);
+        expect(replay.id).toBe(created.id);
+        await menus.patch(
+          created.id,
+          {
+            items: [
+              {
+                key: "dashboard",
+                label: "Home base",
+                position: 4,
+                routeId: "dashboard",
+                icon: "LayoutDashboard",
+              },
+              {
+                key: "hr-shortcut",
+                label: "HR shortcut",
+                position: 1,
+                routeId: "leave",
+                requiredModule: "leave",
+              },
+            ],
+          },
+          a,
+        );
+        const published = await menus.publish(created.id, a);
+        expect(published.status).toBe("published");
+        const resolved = await engine.resolveMenu("main-nav", caller(a));
+        const workspace = resolved.groups.find((g) => g.key === "workspace");
+        const dashboard = workspace?.items.find((i) => i.key === "dashboard");
+        expect(dashboard?.label).toBe("Home base");
+        expect(dashboard?.routeId).toBe("dashboard");
+        expect(
+          resolved.groups
+            .find((g) => g.key === "configured")
+            ?.items.map((i) => i.key),
+        ).toContain("hr-shortcut");
+
+        const reviseIdem = randomUUID();
+        const revised = await menus.revise(created.id, a, reviseIdem);
+        const revisedReplay = await menus.revise(created.id, a, reviseIdem);
+        expect(revisedReplay.id).toBe(revised.id);
+        await menus.publish(revised.id, a);
+        const first = await menus.get(created.id, a);
+        expect(first.status).toBe("superseded");
+        await menus.unpublish(revised.id, a);
+        const fallback = await engine.resolveMenu("main-nav", caller(a));
+        expect(fallback.source).toBe("builtin");
+
+        const bad = await menus
+          .create({ key: "main-nav" }, actor(tenantId))
+          .catch((e: unknown) => e);
+        expect(code(bad)).toBe("STUDIO_DEF_STATE_INVALID");
+      });
+    },
+  );
+
+  envIt(
+    "menu write validation loudly rejects re-gating a key-matched code item",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ key: "main-nav" }, a);
+        const err = await expectHttp(
+          menus.patch(
+            created.id,
+            {
+              items: [
+                {
+                  key: "dashboard",
+                  label: "X",
+                  position: 1,
+                  routeId: "dashboard",
+                  requiredPermission: "employee:read",
+                },
+              ],
+            },
+            a,
+          ),
+          422,
+          "VALIDATION_FAILED",
+        );
+        expect(detailCodes(err)).toContain("bad-value-type");
+      });
+    },
+  );
+
+  envIt(
+    "menu display-only overrides may omit code-owned routes and gates",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        await repo.withTx(async (tx) => {
+          await insertPermission(tx, tenantId, { key: "employee:read" });
+          await insertPermission(tx, tenantId, { key: "team:read" });
+        });
+        const created = await menus.create({ key: "main-nav" }, a);
+        await menus.patch(
+          created.id,
+          {
+            items: [
+              { key: "employee", label: "People Directory", position: 1 },
+              { key: "team", label: "Team Directory", position: 2 },
+              { key: "payroll", label: "Payroll Center", position: 3 },
+            ],
+          },
+          a,
+        );
+        await menus.publish(created.id, a);
+        const menuReader = {
+          ...a,
+          permissions: new Set([
+            ...a.permissions,
+            "employee:read",
+            "team:read",
+          ]),
+        };
+        const resolved = await engine.resolveMenu(
+          "main-nav",
+          caller(menuReader),
+        );
+        const employee = resolved.groups
+          .find((group) => group.key === "people")
+          ?.items.find((item) => item.key === "employee");
+        expect(employee?.label).toBe("People Directory");
+        expect(employee?.routeId).toBeUndefined();
+        expect(employee?.requiredPermission).toBe("employee:read");
+        const team = resolved.groups
+          .find((group) => group.key === "time-leave")
+          ?.items.find((item) => item.key === "team");
+        expect(team?.label).toBe("Team Directory");
+        expect(team?.routeId).toBe("team");
+        expect(team?.requiredPermission).toBe("team:read");
+        expect(team?.requiredModule).toBe("leave");
+        const payroll = resolved.groups
+          .find((group) => group.key === "payroll")
+          ?.items.find((item) => item.key === "payroll");
+        expect(payroll?.label).toBe("Payroll Center");
+        expect(payroll?.routeId).toBeUndefined();
+      });
+    },
+  );
+
+  envIt(
+    "menu import normalizes builtin overrides so imported drafts can publish",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        await repo.withTx((tx) =>
+          insertPermission(tx, tenantId, { key: "employee:read" }),
+        );
+        const importMenu = (items: unknown[]) =>
+          definitions.import(
+            {
+              mode: "apply",
+              bundle: {
+                formatVersion: 1,
+                exportedAt: new Date().toISOString(),
+                tenantId: randomUUID(),
+                defs: [
+                  {
+                    kind: "menu",
+                    key: "main-nav",
+                    version: 1,
+                    schemaVersion: 1,
+                    content: { items },
+                  },
+                ],
+              },
+            },
+            a,
+            {
+              ip: "203.0.113.10",
+              userAgent: "studio-builders-spec/1.0",
+              requestId: randomUUID(),
+            },
+          );
+
+        const report = await importMenu([
+          { key: "employee", label: "Imported People", position: 1 },
+        ]);
+        expect(report.defs[0]?.errors).toEqual([]);
+        expect(report.defs[0]?.applied).toBe(true);
+        const versions = await repo.withTx((tx) =>
+          repo.listMenuDefinitionsByKey(tx, "main-nav", false),
+        );
+        const draft = versions.find((row) => row.status === "draft");
+        if (draft === undefined)
+          throw new Error("import did not create a draft");
+        const rows = await repo.withTx((tx) =>
+          repo.listMenuItems(tx, draft.id),
+        );
+        const employee = rows.find((item) => item.key === "employee");
+        expect(employee?.routeId).toBeNull();
+        expect(employee?.requiredPermission).toBe("employee:read");
+        const published = await menus.publish(draft.id, a);
+        expect(published.status).toBe("published");
+
+        const conflict = await importMenu([
+          {
+            key: "employee",
+            label: "Imported People",
+            position: 1,
+            requiredPermission: null,
+          },
+        ]);
+        expect(conflict.defs[0]?.applied).toBe(false);
+        expect(
+          conflict.defs[0]?.errors.some(
+            (item) =>
+              item.path.endsWith(".requiredPermission") &&
+              item.code === "bad-value-type",
+          ),
+        ).toBe(true);
+      });
+    },
+  );
+
+  envIt(
+    "dashboards round-trip lifecycle and enforce registry, propSchema, and grid bounds",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const createIdem = randomUUID();
+        const created = await dashboards.create({ key: "home" }, a, createIdem);
+        const createReplay = await dashboards.create(
+          { key: "home" },
+          a,
+          createIdem,
+        );
+        expect(createReplay.id).toBe(created.id);
+        await dashboards.patch(
+          created.id,
+          {
+            widgets: [
+              {
+                key: "stats",
+                componentId: "employee-stats",
+                position: { x: 0, y: 0, w: 4, h: 2 },
+                dataConfig: {},
+              },
+            ],
+          },
+          a,
+        );
+        await dashboards.publish(created.id, a);
+        const revised = await dashboards.revise(created.id, a, randomUUID());
+        await dashboards.publish(revised.id, a);
+        await dashboards.unpublish(revised.id, a);
+        expect((await engine.resolveDashboard("home", caller(a))).source).toBe(
+          "builtin",
+        );
+
+        for (const [widget, expected] of [
+          [
+            {
+              key: "bad",
+              componentId: "not-a-widget",
+              position: { x: 0, y: 0, w: 1, h: 1 },
+            },
+            "unknown-component",
+          ],
+          [
+            {
+              key: "bad",
+              componentId: "employee-stats",
+              position: { x: 11, y: 0, w: 2, h: 1 },
+            },
+            "bad-value-type",
+          ],
+          [
+            {
+              key: "bad",
+              componentId: "employee-stats",
+              position: { x: 0, y: 0, w: 1, h: 1 },
+              dataConfig: { sql: "select 1" },
+            },
+            "bad-value-type",
+          ],
+        ] as const) {
+          const err = await expectHttp(
+            dashboards.validateDraft({ key: "home", widgets: [widget] }, a),
+            422,
+            "VALIDATION_FAILED",
+          );
+          expect(detailCodes(err)).toContain(expected);
+        }
+      });
+    },
+  );
+
+  envIt(
+    "themes coexist as a named library, supersede only the same key, and apply the active selection",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const first = await themes.create(
+          {
+            key: "brand-a",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { radius: "10px" },
+          },
+          a,
+          randomUUID(),
+        );
+        const second = await themes.create(
+          { key: "brand-b", scheme: "teal", modeDefault: "light", tokens: {} },
+          a,
+          randomUUID(),
+        );
+        await themes.publish(first.id, a);
+        await themes.publish(second.id, a);
+        expect((await themes.get(first.id, a)).status).toBe("published");
+        expect((await themes.get(second.id, a)).status).toBe("published");
+
+        const reviseIdem = randomUUID();
+        const revision = await themes.revise(first.id, a, reviseIdem);
+        const revisionReplay = await themes.revise(first.id, a, reviseIdem);
+        expect(revisionReplay.id).toBe(revision.id);
+        const revisionConflict = await themes
+          .revise(second.id, a, reviseIdem)
+          .catch((e: unknown) => e);
+        expect(code(revisionConflict)).toBe("STUDIO_IDEMPOTENCY_CONFLICT");
+        await themes.publish(revision.id, a);
+        expect((await themes.get(first.id, a)).status).toBe("superseded");
+        expect((await themes.get(second.id, a)).status).toBe("published");
+
+        const draft = await themes.create(
+          {
+            key: "draft-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: {},
+          },
+          a,
+        );
+        await expectHttp(
+          themes.apply(draft.id, a),
+          422,
+          "STUDIO_THEME_NOT_PUBLISHED",
+        );
+        const applied = await themes.apply(revision.id, a);
+        expect(applied.activeTheme).toBe("brand-a");
+        const resolved = await engine.resolveTheme(caller(a));
+        expect(resolved.source).toBe("definition");
+        expect(resolved.key).toBe("brand-a");
+        expect(resolved.tokens["radius"]).toBe("10px");
+
+        await repo.withTx((tx) =>
+          repo.upsertTenantSetting(tx, "studio.activeTheme", "missing-theme"),
+        );
+        engine.invalidateSetting(tenantId, "studio.activeTheme");
+        const dangling = await engine.resolveTheme(caller(a));
+        expect(dangling.source).toBe("builtin");
+        expect(dangling.unresolved).toBe(true);
+        expect(dangling.reason).toBe("dangling-setting");
+      });
+    },
+  );
+
+  envIt(
+    "theme validation distinguishes unknown and non-permitted tokens; idempotency conflicts on changed mints",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        for (const [token, expected] of [
+          ["primary", "token-not-permitted"],
+          ["accent-foreground", "token-not-permitted"],
+          ["not-a-token", "token-unknown"],
+        ] as const) {
+          const err = await expectHttp(
+            themes.validateDraft(
+              {
+                key: "validation-theme",
+                scheme: "default",
+                modeDefault: "system",
+                tokens: { [token]: "1px" },
+              },
+              a,
+            ),
+            422,
+            "VALIDATION_FAILED",
+          );
+          expect(detailCodes(err)).toContain(expected);
+        }
+        const logoFile = await repo.withTx((tx) =>
+          insertFileObject(tx, tenantId, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "logo.png",
+            mimeDeclared: "image/png",
+            mimeDetected: "image/png",
+            sizeBytes: 128,
+            status: "clean",
+            uploadedBy: a.userId,
+          }),
+        );
+        await expect(
+          themes.validateDraft(
+            {
+              key: "validation-theme",
+              scheme: "default",
+              modeDefault: "system",
+              tokens: { logoFileObjectId: logoFile.id },
+            },
+            a,
+          ),
+        ).resolves.toEqual({ valid: true });
+        for (const file of [
+          await repo.withTx((tx) =>
+            insertFileObject(tx, tenantId, {
+              storageKey: randomUUID(),
+              bucket: "spec",
+              originalName: "foreign.png",
+              mimeDeclared: "image/png",
+              mimeDetected: "image/png",
+              sizeBytes: 128,
+              status: "clean",
+              uploadedBy: randomUUID(),
+            }),
+          ),
+          await repo.withTx((tx) =>
+            insertFileObject(tx, tenantId, {
+              storageKey: randomUUID(),
+              bucket: "spec",
+              originalName: "logo.pdf",
+              mimeDeclared: "application/pdf",
+              mimeDetected: "application/pdf",
+              sizeBytes: 128,
+              status: "clean",
+              uploadedBy: a.userId,
+            }),
+          ),
+        ]) {
+          const err = await expectHttp(
+            themes.validateDraft(
+              {
+                key: "validation-theme",
+                scheme: "default",
+                modeDefault: "system",
+                tokens: { logoFileObjectId: file.id },
+              },
+              a,
+            ),
+            422,
+            "VALIDATION_FAILED",
+          );
+          expect(detailCodes(err)).toContain("bad-value-type");
+        }
+        const missingLogo = await expectHttp(
+          themes.validateDraft(
+            {
+              key: "validation-theme",
+              scheme: "default",
+              modeDefault: "system",
+              tokens: { logoFileObjectId: randomUUID() },
+            },
+            a,
+          ),
+          422,
+          "VALIDATION_FAILED",
+        );
+        expect(detailCodes(missingLogo)).toContain("bad-value-type");
+
+        const idem = randomUUID();
+        await themes.create(
+          {
+            key: "idem-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: {},
+          },
+          a,
+          idem,
+        );
+        const replay = await themes.create(
+          {
+            key: "idem-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: {},
+          },
+          a,
+          idem,
+        );
+        expect(replay.key).toBe("idem-theme");
+        const conflict = await themes
+          .create(
+            {
+              key: "idem-theme",
+              scheme: "teal",
+              modeDefault: "system",
+              tokens: {},
+            },
+            a,
+            idem,
+          )
+          .catch((e: unknown) => e);
+        expect(code(conflict)).toBe("STUDIO_IDEMPOTENCY_CONFLICT");
+      });
+    },
+  );
+  envIt(
+    "theme logo handoff revalidates existence without requiring publisher ownership",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const alice = actor(tenantId);
+        const bob = actor(tenantId);
+        const logo = await repo.withTx((tx) =>
+          insertFileObject(tx, tenantId, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "logo.png",
+            mimeDeclared: "image/png",
+            mimeDetected: "image/png",
+            sizeBytes: 128,
+            status: "clean",
+            uploadedBy: alice.userId,
+          }),
+        );
+        const created = await themes.create(
+          {
+            key: "handoff-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id },
+          },
+          alice,
+        );
+        await themes.patch(
+          created.id,
+          {
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id },
+          },
+          bob,
+        );
+        const published = await themes.publish(created.id, bob);
+        expect(published.status).toBe("published");
+        const logoReferences = await repo.withTx((tx) =>
+          countPublishedThemeLogoReferences(tx, logo.id),
+        );
+        expect(logoReferences).toBe(1);
+      });
+    },
+  );
+
+  envIt(
+    "document hard delete refuses a file still used as a published theme logo",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const uploader = actor(tenantId);
+        const employee = await repo.withTx((tx) =>
+          insertEmployee(tx, tenantId, {
+            employeeNumber: `EMP-${randomUUID().slice(0, 8)}`,
+            firstName: "Theme",
+            lastName: "Logo",
+            status: "active",
+            createdBy: uploader.userId,
+          }),
+        );
+        const logo = await repo.withTx((tx) =>
+          insertFileObject(tx, tenantId, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "logo.png",
+            mimeDeclared: "image/png",
+            mimeDetected: "image/png",
+            sizeBytes: 128,
+            status: "clean",
+            uploadedBy: uploader.userId,
+          }),
+        );
+        const document = await repo.withTx((tx) =>
+          insertEmployeeDocument(tx, tenantId, {
+            employeeId: employee.id,
+            fileObjectId: logo.id,
+            documentType: "other",
+            createdBy: uploader.userId,
+          }),
+        );
+        const created = await themes.create(
+          {
+            key: "document-logo-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id },
+          },
+          uploader,
+        );
+        await themes.patch(
+          created.id,
+          {
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id.toUpperCase() },
+          },
+          uploader,
+        );
+        await themes.publish(created.id, uploader);
+        const uppercaseReferences = await repo.withTx((tx) =>
+          countPublishedThemeLogoReferences(tx, logo.id),
+        );
+        expect(uppercaseReferences).toBe(1);
+
+        const documentAdmin = {
+          ...uploader,
+          permissions: new Set([
+            ...uploader.permissions,
+            "employee:read",
+            "documents:read",
+            "documents:write",
+            "documents:archive",
+            "documents:restore",
+            "documents:purge",
+            "documents:hard-delete",
+          ]),
+        };
+        await expectHttp(
+          documents.hardDelete(document.id, documentAdmin, {
+            ip: "203.0.113.10",
+            userAgent: "studio-builders-spec/1.0",
+            requestId: randomUUID(),
+          }),
+          409,
+          DOCUMENT_ERROR_CODES.DOCUMENT_REFERENCED,
+        );
+        const fileStillThere = await repo.withTx(
+          async (tx) => (await findFileObjectById(tx, logo.id)) !== undefined,
+        );
+        expect(fileStillThere).toBe(true);
+      });
+    },
+  );
+
+  envIt(
+    "theme publication and document hard deletion serialize on the logo file row",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const uploader = actor(tenantId);
+        const employee = await repo.withTx((tx) =>
+          insertEmployee(tx, tenantId, {
+            employeeNumber: `EMP-${randomUUID().slice(0, 8)}`,
+            firstName: "Race",
+            lastName: "Logo",
+            status: "active",
+            createdBy: uploader.userId,
+          }),
+        );
+        const logo = await repo.withTx((tx) =>
+          insertFileObject(tx, tenantId, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "logo.png",
+            mimeDeclared: "image/png",
+            mimeDetected: "image/png",
+            sizeBytes: 128,
+            status: "clean",
+            uploadedBy: uploader.userId,
+          }),
+        );
+        const document = await repo.withTx((tx) =>
+          insertEmployeeDocument(tx, tenantId, {
+            employeeId: employee.id,
+            fileObjectId: logo.id,
+            documentType: "other",
+            createdBy: uploader.userId,
+          }),
+        );
+        const created = await themes.create(
+          {
+            key: "race-logo-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id },
+          },
+          uploader,
+        );
+        const documentAdmin = {
+          ...uploader,
+          permissions: new Set([
+            ...uploader.permissions,
+            "employee:read",
+            "documents:read",
+            "documents:write",
+            "documents:archive",
+            "documents:restore",
+            "documents:purge",
+            "documents:hard-delete",
+          ]),
+        };
+        const meta = {
+          ip: "203.0.113.10",
+          userAgent: "studio-builders-spec/1.0",
+          requestId: randomUUID(),
+        };
+        const originalFind = repo.findFileObjectById;
+        let signalLock = () => {};
+        let releaseLock = () => {};
+        const lockEntered = new Promise<void>((resolve) => {
+          signalLock = resolve;
+        });
+        const lockGate = new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        });
+        repo.findFileObjectById = (async (
+          tx: Parameters<StudioRepository["findFileObjectById"]>[0],
+          id: string,
+          forUpdate = false,
+        ) => {
+          const row = await originalFind.call(repo, tx, id, forUpdate);
+          if (forUpdate && id === logo.id) {
+            signalLock();
+            await lockGate;
+          }
+          return row;
+        }) as StudioRepository["findFileObjectById"];
+        try {
+          const publishPromise = themes.publish(created.id, uploader);
+          await lockEntered;
+          const deletePromise = documents.hardDelete(
+            document.id,
+            documentAdmin,
+            meta,
+          );
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          releaseLock();
+          const [publishResult, deleteResult] = await Promise.allSettled([
+            publishPromise,
+            deletePromise,
+          ]);
+          expect(publishResult.status).toBe("fulfilled");
+          expect(deleteResult.status).toBe("rejected");
+          expect(
+            deleteResult.status === "rejected"
+              ? code(deleteResult.reason)
+              : undefined,
+          ).toBe(DOCUMENT_ERROR_CODES.DOCUMENT_REFERENCED);
+          const fileStillThere = await repo.withTx(
+            async (tx) => (await findFileObjectById(tx, logo.id)) !== undefined,
+          );
+          expect(fileStillThere).toBe(true);
+        } finally {
+          repo.findFileObjectById = originalFind;
+          releaseLock();
+        }
+      });
+    },
+  );
+
+  envIt(
+    "composite lifecycle visibility freezes purged rows and follows archive→purge gates",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ key: "main-nav" }, a);
+        const earlyPurge = await menus
+          .purge(created.id, a, "too early")
+          .catch((e: unknown) => e);
+        expect(code(earlyPurge)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        await menus.archive(created.id, a);
+        const archivedPatch = await menus.patch(created.id, { items: [] }, a);
+        expect(archivedPatch.deletedAt).not.toBeNull();
+        const archivedPublish = await menus
+          .publish(created.id, a)
+          .catch((e: unknown) => e);
+        expect(code(archivedPublish)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        await menus.purge(created.id, a, "retention test");
+        const purgedPatch = await menus
+          .patch(created.id, { items: [] }, a)
+          .catch((e: unknown) => e);
+        expect(code(purgedPatch)).toBe("STUDIO_DEF_STATE_INVALID");
+        const adminAll = await menus.list({ view: "all", limit: 100 }, a);
+        expect(adminAll.items.some((row) => row.id === created.id)).toBe(false);
+        const sysadmin = actor(tenantId, true);
+        const sysadminAll = await menus.list(
+          { view: "all", limit: 100 },
+          sysadmin,
+        );
+        expect(sysadminAll.items.some((row) => row.id === created.id)).toBe(
+          true,
+        );
+        const deniedUnpurge = await menus
+          .unpurge(created.id, a)
+          .catch((e: unknown) => e);
+        expect((deniedUnpurge as HttpException).getStatus()).toBe(403);
+        await menus.unpurge(created.id, sysadmin);
+        const afterUnpurge = await menus.get(created.id, a);
+        expect(afterUnpurge.purgedAt).toBeNull();
+        expect(afterUnpurge.deletedAt).not.toBeNull();
+        const archivedDelete = await menus
+          .hardDelete(created.id, a)
+          .catch((e: unknown) => e);
+        expect(code(archivedDelete)).toBe("STUDIO_DEF_STATE_INVALID");
+      });
+    },
+  );
+});
+
+describe("P4-T8 builder permission metadata", () => {
+  it("every verb on all three controllers carries the required studio permission", () => {
+    const expected: Record<string, string[]> = {
+      list: ["studio:read"],
+      create: ["studio:write"],
+      validate: ["studio:write"],
+      get: ["studio:read"],
+      patch: ["studio:write"],
+      revise: ["studio:write"],
+      publish: ["studio:publish"],
+      unpublish: ["studio:publish"],
+      archive: ["studio:archive"],
+      restore: ["studio:restore"],
+      purge: ["studio:purge"],
+      unpurge: ["studio:purge"],
+      hardDelete: ["studio:hard-delete"],
+    };
+    for (const controller of [
+      StudioMenusController,
+      StudioDashboardsController,
+      StudioThemesController,
+    ]) {
+      const proto = controller.prototype as unknown as Record<string, object>;
+      for (const [method, keys] of Object.entries(expected)) {
+        expect(
+          Reflect.getMetadata(REQUIRED_PERMISSIONS_KEY, proto[method]!),
+          `${controller.name}.${method}`,
+        ).toEqual(keys);
+      }
+    }
+    const proto = StudioThemesController.prototype as unknown as Record<
+      string,
+      object
+    >;
+    expect(
+      Reflect.getMetadata(REQUIRED_PERMISSIONS_KEY, proto["apply"]!),
+    ).toEqual(["studio:publish"]);
+  });
+});

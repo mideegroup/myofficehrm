@@ -18,6 +18,7 @@ import { CanonExceptionFilter } from "./errors/canon-exception.filter.js";
 import { HealthController } from "./health.controller.js";
 import { avScannerBinding } from "./documents/av-scanner.js";
 import { DocumentRepository } from "./documents/document.repository.js";
+import { FileObjectReferenceRegistry } from "./documents/file-object-references.js";
 import { ConsistencyRepository } from "./consistency/consistency.repository.js";
 import { storageProviderBinding } from "./documents/storage-provider.js";
 import { ScopeGroupRepository } from "./access/scope-group.repository.js";
@@ -96,6 +97,7 @@ import { StudioRepository } from "./studio/studio.repository.js";
     ScopeGroupRepository,
     ScopeResolver,
     DocumentRepository,
+    FileObjectReferenceRegistry,
     storageProviderBinding,
     avScannerBinding,
     OutboxService,
@@ -131,6 +133,7 @@ import { StudioRepository } from "./studio/studio.repository.js";
     ScopeGroupRepository,
     ScopeResolver,
     DocumentRepository,
+    FileObjectReferenceRegistry,
     storageProviderBinding.provide,
     avScannerBinding.provide,
     OutboxService,

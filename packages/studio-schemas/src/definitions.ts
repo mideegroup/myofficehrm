@@ -199,10 +199,14 @@ export const menuItemSchema = z.strictObject({
   icon: z.enum(ICON_SET).optional(),
   position: z.number().int(),
   parentItemId: uuidSchema.nullable().optional(),
-  routeId: z.string().refine((routeId) => navRouteIds.has(routeId), {
-    message: "routeId must be a NAV_ROUTE_REGISTRY member",
-    params: { code: "unknown-registry-member" },
-  }),
+  routeId: z
+    .string()
+    .refine((routeId) => navRouteIds.has(routeId), {
+      message: "routeId must be a NAV_ROUTE_REGISTRY member",
+      params: { code: "unknown-registry-member" },
+    })
+    .nullable()
+    .optional(),
   badge: menuBadgeSchema.nullable().optional(),
   requiredPermission: permissionKeySchema.nullable().optional(),
   requiredModule: z.enum(ESS_MODULES).nullable().optional(),
