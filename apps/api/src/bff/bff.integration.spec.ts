@@ -798,6 +798,14 @@ describe("P2-T11 ESS surface", () => {
           },
         },
         {
+          key: "downstream_self",
+          type: "text",
+          config: selfAccess,
+          overrides: {
+            visibility: { op: "eq", field: "f-dependent-self", value: "x" },
+          },
+        },
+        {
           key: "inactive_admin",
           type: "text",
           active: false,
@@ -873,6 +881,9 @@ describe("P2-T11 ESS surface", () => {
         // Its visibility rule depends on admin-only input the ESS caller
         // cannot read, so the dependent field is fail-closed absent too.
         "dependent_self",
+        // The second rule hop cascades: a control depending on the pruned
+        // dependent is absent as well.
+        "downstream_self",
         // Deactivation must not widen the admin-only atom's audience.
         "inactive_admin",
       ]) {
@@ -1032,6 +1043,7 @@ describe("P2-T11 ESS surface", () => {
               >),
               grouped_self: "classified",
               admin_only: "x",
+              dependent_self: "x",
             },
           }),
         ),
@@ -1039,8 +1051,18 @@ describe("P2-T11 ESS surface", () => {
       // With the restricted dependency now satisfying the rule server-side,
       // the dependent self field still rejects because the ESS caller cannot
       // read that rule input — the write gate mirrors the born-filtered
-      // descriptor instead of accepting an invisible control.
+      // descriptor instead of accepting an invisible control. The second hop
+      // rejects through the same shared pruning closure and writes nothing.
       await expectFieldDenied("dependent_self", "hidden-field");
+      await expectFieldDenied("downstream_self", "hidden-field");
+      const afterCascadeDenial = await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, employee.id),
+        ),
+      );
+      expect(afterCascadeDenial?.customFields).not.toHaveProperty(
+        "downstream_self",
+      );
       const customReadsBefore = await run(tenantA, () =>
         orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
       ).then((rows) =>

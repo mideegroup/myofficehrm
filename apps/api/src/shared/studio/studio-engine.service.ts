@@ -449,6 +449,56 @@ function conditionUsesOmittedField(
   );
 }
 
+type RuleDependencyPruning = {
+  /** Seed unavailable inputs plus every control pruned through the cascade. */
+  unavailableFieldKeys: Set<string>;
+  /** Controls removed because their own/section rules cannot be evaluated. */
+  prunedFieldKeys: Map<string, "hidden-field" | "read-only-field">;
+  /** Sections whose visibility rule cannot be evaluated. */
+  prunedSectionKeys: Set<string>;
+};
+
+/** Compute the rule-dependency closure shared by filtered descriptors and
+ *  write validation. Seeds are inputs the caller cannot use (filtered away,
+ *  unresolved, or otherwise unreadable); the closure then cascades through
+ *  visibility/read-only rules because a pruned control is itself unavailable
+ *  as an input to downstream rules. */
+function pruneRuleDependents(
+  sections: readonly ResolvedFormSection[],
+  seedUnavailableFieldKeys: ReadonlySet<string>,
+): RuleDependencyPruning {
+  const unavailableFieldKeys = new Set(seedUnavailableFieldKeys);
+  const prunedFieldKeys = new Map<string, "hidden-field" | "read-only-field">();
+  const prunedSectionKeys = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const section of sections) {
+      const sectionHidden = conditionUsesOmittedField(
+        section.visibility,
+        unavailableFieldKeys,
+      );
+      if (sectionHidden) prunedSectionKeys.add(section.key);
+      for (const field of section.fields) {
+        if (unavailableFieldKeys.has(field.key)) continue;
+        const reason =
+          sectionHidden ||
+          conditionUsesOmittedField(field.visibility, unavailableFieldKeys)
+            ? "hidden-field"
+            : conditionUsesOmittedField(field.readOnly, unavailableFieldKeys)
+              ? "read-only-field"
+              : undefined;
+        if (reason !== undefined) {
+          unavailableFieldKeys.add(field.key);
+          prunedFieldKeys.set(field.key, reason);
+          changed = true;
+        }
+      }
+    }
+  }
+  return { unavailableFieldKeys, prunedFieldKeys, prunedSectionKeys };
+}
+
 function accessFromConfig(config: unknown): FieldAccess | undefined {
   const access = objectOrEmpty(config)["access"];
   return typeof access === "object" && access !== null
@@ -1022,47 +1072,23 @@ export class StudioEngineService {
     /* A filtered descriptor must never carry a rule whose input fields were
      * themselves filtered away: the client cannot evaluate such a rule,
      * while the write gate evaluates it against the full server-side record.
-     * Drop dependent fields/sections fail-closed, cascading within the
-     * section because a dropped dependent may itself be another rule's
-     * sibling input. */
+     * Drop dependent fields/sections fail-closed through the same pruning
+     * closure the write gate consumes. */
     if (args.applyAxisFilter && omittedFieldKeys.size > 0) {
+      const pruning = pruneRuleDependents(sectionOrder, omittedFieldKeys);
       for (
         let sectionIndex = sectionOrder.length - 1;
         sectionIndex >= 0;
         sectionIndex--
       ) {
         const section = sectionOrder[sectionIndex]!;
-        let removeSection = false;
-        let changed = true;
-        while (changed) {
-          changed = false;
-          if (conditionUsesOmittedField(section.visibility, omittedFieldKeys)) {
-            removeSection = true;
-            break;
-          }
-          for (
-            let fieldIndex = section.fields.length - 1;
-            fieldIndex >= 0;
-            fieldIndex--
-          ) {
-            const resolvedField = section.fields[fieldIndex]!;
-            if (
-              conditionUsesOmittedField(
-                resolvedField.visibility,
-                omittedFieldKeys,
-              ) ||
-              conditionUsesOmittedField(
-                resolvedField.readOnly,
-                omittedFieldKeys,
-              )
-            ) {
-              omittedFieldKeys.add(resolvedField.key);
-              section.fields.splice(fieldIndex, 1);
-              changed = true;
-            }
-          }
+        if (pruning.prunedSectionKeys.has(section.key)) {
+          sectionOrder.splice(sectionIndex, 1);
+          continue;
         }
-        if (removeSection) sectionOrder.splice(sectionIndex, 1);
+        section.fields = section.fields.filter(
+          (field) => !pruning.prunedFieldKeys.has(field.key),
+        );
       }
     }
 
@@ -1907,16 +1933,8 @@ export class StudioEngineService {
       )
         byValueKey.set(pair.field.bindingRef, pair);
     }
-    const fieldByKey = new Map(
-      allFields.map(({ field }) => [field.key, field] as const),
-    );
-    const dependencyReadable = (key: string): boolean => {
-      const dependency = fieldByKey.get(key);
-      if (
-        dependency === undefined ||
-        dependency.type === undefined ||
-        dependency.unresolved === true
-      )
+    const ruleInputAvailable = (dependency: ResolvedFormField): boolean => {
+      if (dependency.type === undefined || dependency.unresolved === true)
         return false;
       if (
         dependency.bindingKind === "custom" &&
@@ -1950,12 +1968,15 @@ export class StudioEngineService {
         return false;
       return true;
     };
-    const ruleHasUnreadableDependency = (
-      rule: ConditionOrLiteralBoolean | undefined,
-    ): boolean =>
-      typeof rule === "object" &&
-      rule !== null &&
-      collectConditionFields(rule).some((key) => !dependencyReadable(key));
+    const unavailableRuleInputKeys = new Set(
+      allFields
+        .filter(({ field }) => !ruleInputAvailable(field))
+        .map(({ field }) => field.key),
+    );
+    const rulePruning = pruneRuleDependents(
+      descriptor.sections,
+      unavailableRuleInputKeys,
+    );
 
     const issues: StudioValidationIssue[] = [];
     const references: Record<string, ResolvedReference> = {};
@@ -2014,28 +2035,21 @@ export class StudioEngineService {
         });
         continue;
       }
-      /* Mirror the filtered descriptor's fail-closed posture on the write
-       * gate: when a rule input is outside the caller's read audience, the
-       * dependent field is not a renderable self-service control even though
-       * the server can evaluate the rule against the full record. */
-      if (
-        ruleHasUnreadableDependency(field.visibility) ||
-        ruleHasUnreadableDependency(section.visibility)
-      ) {
+      /* Mirror the filtered descriptor's pruning closure on the write gate:
+       * a control omitted because its rule input chain is unavailable is not
+       * writable merely because the server can evaluate that chain against
+       * the full record. */
+      const prunedReason = rulePruning.prunedSectionKeys.has(section.key)
+        ? "hidden-field"
+        : rulePruning.prunedFieldKeys.get(field.key);
+      if (prunedReason !== undefined) {
         issues.push({
           path: `customFields.${valueKey}`,
-          code: "hidden-field",
+          code: prunedReason,
           message:
-            "the visibility rule depends on a field the caller cannot read",
-        });
-        continue;
-      }
-      if (ruleHasUnreadableDependency(field.readOnly)) {
-        issues.push({
-          path: `customFields.${valueKey}`,
-          code: "read-only-field",
-          message:
-            "the read-only rule depends on a field the caller cannot read",
+            prunedReason === "hidden-field"
+              ? "the visibility rule depends on a field the caller cannot read"
+              : "the read-only rule depends on a field the caller cannot read",
         });
         continue;
       }

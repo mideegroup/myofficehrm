@@ -142,13 +142,13 @@ export class EssController {
   ) {
     const formTarget = FORM_TARGETS.find((candidate) => candidate === target);
     if (formTarget === undefined) throw studioHostNotFound("Form target");
-    const employee = await this.employees.selfProfile(principal);
-    if (employee === null) throw employeeNotLinked();
+    const employeeId = await this.employees.selfEmployeeId(principal);
+    if (employeeId === undefined) throw employeeNotLinked();
     return this.envelope(
       request,
       await this.studio.resolveForm(formTarget, "self", {
         principal,
-        subjectEmployeeId: employee.id,
+        subjectEmployeeId: employeeId,
       }),
     );
   }
