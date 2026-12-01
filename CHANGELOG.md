@@ -28,7 +28,7 @@ versioning follows SemVer once tagged releases begin.
   display-only overrides of route-less builtin items can be represented.
   Review hardening inherits omitted code-owned menu gates/routes for
   key-matched display overrides, orders publish chain locks consistently,
-  freezes archived/purged rows, hides purged rows from non-sysadmin
+  freezes purged rows, hides purged rows from non-sysadmin
   `view=all`, reserves theme apply for `studio:publish`, permits unchanged
   stored logo references across publisher handoff, and counts published
   theme logos as document hard-delete references. DB-gated

@@ -931,33 +931,55 @@ describe("P4-T8 studio builders", () => {
           userAgent: "studio-builders-spec/1.0",
           requestId: randomUUID(),
         };
-        const [publishResult, deleteResult] = await Promise.allSettled([
-          themes.publish(created.id, uploader),
-          documents.hardDelete(document.id, documentAdmin, meta),
-        ]);
-        const publishSucceeded = publishResult.status === "fulfilled";
-        const deleteSucceeded = deleteResult.status === "fulfilled";
-        expect(publishSucceeded).not.toBe(deleteSucceeded);
-        const fileStillThere = await repo.withTx(
-          async (tx) => (await findFileObjectById(tx, logo.id)) !== undefined,
-        );
-        if (publishSucceeded) {
+        const originalFind = repo.findFileObjectById;
+        let signalLock = () => {};
+        let releaseLock = () => {};
+        const lockEntered = new Promise<void>((resolve) => {
+          signalLock = resolve;
+        });
+        const lockGate = new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        });
+        repo.findFileObjectById = (async (
+          tx: Parameters<StudioRepository["findFileObjectById"]>[0],
+          id: string,
+          forUpdate = false,
+        ) => {
+          const row = await originalFind.call(repo, tx, id, forUpdate);
+          if (forUpdate && id === logo.id) {
+            signalLock();
+            await lockGate;
+          }
+          return row;
+        }) as StudioRepository["findFileObjectById"];
+        try {
+          const publishPromise = themes.publish(created.id, uploader);
+          await lockEntered;
+          const deletePromise = documents.hardDelete(
+            document.id,
+            documentAdmin,
+            meta,
+          );
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          releaseLock();
+          const [publishResult, deleteResult] = await Promise.allSettled([
+            publishPromise,
+            deletePromise,
+          ]);
+          expect(publishResult.status).toBe("fulfilled");
           expect(deleteResult.status).toBe("rejected");
           expect(
             deleteResult.status === "rejected"
               ? code(deleteResult.reason)
               : undefined,
           ).toBe(DOCUMENT_ERROR_CODES.DOCUMENT_REFERENCED);
+          const fileStillThere = await repo.withTx(
+            async (tx) => (await findFileObjectById(tx, logo.id)) !== undefined,
+          );
           expect(fileStillThere).toBe(true);
-        } else {
-          expect(publishResult.status).toBe("rejected");
-          expect(
-            publishResult.status === "rejected"
-              ? code(publishResult.reason)
-              : undefined,
-          ).toBe("VALIDATION_FAILED");
-          expect(deleteSucceeded).toBe(true);
-          expect(fileStillThere).toBe(false);
+        } finally {
+          repo.findFileObjectById = originalFind;
+          releaseLock();
         }
       });
     },
@@ -977,10 +999,8 @@ describe("P4-T8 studio builders", () => {
         expect(code(earlyPurge)).toBe("STUDIO_DEF_STATE_INVALID");
 
         await menus.archive(created.id, a);
-        const archivedPatch = await menus
-          .patch(created.id, { items: [] }, a)
-          .catch((e: unknown) => e);
-        expect(code(archivedPatch)).toBe("STUDIO_DEF_STATE_INVALID");
+        const archivedPatch = await menus.patch(created.id, { items: [] }, a);
+        expect(archivedPatch.deletedAt).not.toBeNull();
         const archivedPublish = await menus
           .publish(created.id, a)
           .catch((e: unknown) => e);
