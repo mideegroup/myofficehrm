@@ -16,6 +16,7 @@ import {
   evaluateFieldRules,
   decoderFloor,
   evaluateCondition,
+  StudioEvaluationError,
   type ConditionOrLiteralBoolean,
   type CustomFieldDefinition,
   type FieldAccess,
@@ -2070,10 +2071,29 @@ export class StudioEngineService {
       }
       let sectionVisible = true;
       if (section.visibility !== undefined) {
-        sectionVisible =
-          typeof section.visibility === "boolean"
-            ? section.visibility
-            : evaluateCondition(section.visibility, record, { fieldTypes });
+        /* The candidate record merges proposed values BEFORE their per-key
+         * type validation (§4.2's ordering), so a type-poisoned submission
+         * can make an ordered section comparison throw. That is an expected
+         * evaluation failure, not a server fault: convert it to a per-field
+         * denial so the rest of the patch still reports its own issues
+         * instead of the whole write crashing to a 500. The rejection is
+         * fail-closed (visibility was never proven) and oracle-free (the
+         * error is about the candidate record's type consistency, never
+         * about protected values). */
+        try {
+          sectionVisible =
+            typeof section.visibility === "boolean"
+              ? section.visibility
+              : evaluateCondition(section.visibility, record, { fieldTypes });
+        } catch (error) {
+          if (!(error instanceof StudioEvaluationError)) throw error;
+          issues.push({
+            path: `customFields.${valueKey}`,
+            code: error.code,
+            message: error.message,
+          });
+          continue;
+        }
       }
       const visible =
         (evaluated.visibility[field.key] ?? true) && sectionVisible;
