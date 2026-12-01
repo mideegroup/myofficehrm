@@ -36,6 +36,7 @@ import {
 import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
 import { studioHostNotFound } from "../shared/studio/studio.errors.js";
 import { DocumentService } from "../hrm/documents/document.service.js";
+import { employeeNotLinked } from "../hrm/employee/employee.errors.js";
 import { EmployeeService } from "../hrm/employee/employee.service.js";
 import {
   essDocumentQuery,
@@ -128,8 +129,10 @@ export class EssController {
     return this.envelope(request, data);
   }
 
-  /** config-engine §11 — the self-axis resolved descriptor. The engine's
-   *  own resolution binds the subject from the caller's linked employee;
+  /** config-engine §11 — the self-axis resolved descriptor. The subject is
+   *  resolved fresh from the caller's CURRENT linked employee before the
+   *  engine cache key is formed; an unlinked account 404s and a relinked
+   *  account can never reuse reference state cached under the former row.
    *  `{target}` is the closed FORM_TARGETS registry, never a free string. */
   @Get("forms/:target")
   async form(
@@ -139,9 +142,14 @@ export class EssController {
   ) {
     const formTarget = FORM_TARGETS.find((candidate) => candidate === target);
     if (formTarget === undefined) throw studioHostNotFound("Form target");
+    const employee = await this.employees.selfProfile(principal);
+    if (employee === null) throw employeeNotLinked();
     return this.envelope(
       request,
-      await this.studio.resolveForm(formTarget, "self", { principal }),
+      await this.studio.resolveForm(formTarget, "self", {
+        principal,
+        subjectEmployeeId: employee.id,
+      }),
     );
   }
 

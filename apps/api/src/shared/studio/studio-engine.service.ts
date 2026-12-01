@@ -10,6 +10,7 @@ import {
   NAV_ROUTE_REGISTRY,
   SCHEMA_VERSIONS,
   WIDGET_REGISTRY,
+  collectConditionFields,
   decodeDef,
   evaluateConstraints,
   evaluateFieldRules,
@@ -435,6 +436,19 @@ function objectOrEmpty(value: unknown): Record<string, unknown> {
     : {};
 }
 
+/** Does a visibility/read-only rule depend on any field key the filtered
+ *  descriptor omitted? Literal booleans carry no dependency. */
+function conditionUsesOmittedField(
+  rule: ConditionOrLiteralBoolean | undefined,
+  omittedFieldKeys: ReadonlySet<string>,
+): boolean {
+  return (
+    typeof rule === "object" &&
+    rule !== null &&
+    collectConditionFields(rule).some((field) => omittedFieldKeys.has(field))
+  );
+}
+
 function accessFromConfig(config: unknown): FieldAccess | undefined {
   const access = objectOrEmpty(config)["access"];
   return typeof access === "object" && access !== null
@@ -824,6 +838,7 @@ export class StudioEngineService {
       }
     }
 
+    const omittedFieldKeys = new Set<string>();
     for (const field of allFields) {
       const sectionKey =
         field.sectionKey ??
@@ -857,13 +872,19 @@ export class StudioEngineService {
           writable = binding.writable;
         }
       } else {
-        if (args.missingCustom.has(field.bindingRef) || custom === undefined) {
+        if (custom === undefined) {
           unresolvedReason = "unknown-field";
         } else {
+          /* Even a dangling custom binding keeps using the atom's metadata
+           * for audience filtering when the row still exists (notably a
+           * deactivated atom): deactivation makes the binding unresolved,
+           * never more visible. */
           type = custom.type;
           group = custom.fieldGroup ?? undefined;
           config = custom.config;
           access = accessFromConfig(custom.config) ?? DEFAULT_FIELD_ACCESS;
+          if (args.missingCustom.has(field.bindingRef))
+            unresolvedReason = "unknown-field";
         }
       }
       /* §9.2 — axes are the field's INTRINSIC audience: arrangement may
@@ -897,6 +918,11 @@ export class StudioEngineService {
 
       const visibleToCaller = (() => {
         if (!args.applyAxisFilter) return true;
+        // A custom atom that cannot be decoded at all carries no access
+        // rules to enforce; a filtered descriptor fails closed rather
+        // than trusting arrangement overrides or exposing the binding.
+        if (field.bindingKind === "custom" && custom === undefined)
+          return false;
         if (
           access !== undefined &&
           !this.axisHolds(
@@ -920,7 +946,10 @@ export class StudioEngineService {
           return false;
         return true;
       })();
-      if (!visibleToCaller) continue;
+      if (!visibleToCaller) {
+        omittedFieldKeys.add(field.key);
+        continue;
+      }
 
       const required = overrides["required"] === true;
       const validation = { ...objectOrEmpty(overrides["validation"]) };
@@ -978,12 +1007,65 @@ export class StudioEngineService {
             }
           : {}),
       };
-      if (unresolvedReason !== undefined)
+      if (unresolvedReason !== undefined) {
         Object.assign(out, mark(unresolvedReason));
+        // Renderers skip unresolved bindings and reads omit their values, so
+        // they are unavailable as rule inputs even when the mark itself is
+        // visible to this caller.
+        omittedFieldKeys.add(field.key);
+      }
       section.fields.push(out);
     }
     for (const section of sectionOrder)
       section.fields.sort((a, b) => a.position - b.position);
+
+    /* A filtered descriptor must never carry a rule whose input fields were
+     * themselves filtered away: the client cannot evaluate such a rule,
+     * while the write gate evaluates it against the full server-side record.
+     * Drop dependent fields/sections fail-closed, cascading within the
+     * section because a dropped dependent may itself be another rule's
+     * sibling input. */
+    if (args.applyAxisFilter && omittedFieldKeys.size > 0) {
+      for (
+        let sectionIndex = sectionOrder.length - 1;
+        sectionIndex >= 0;
+        sectionIndex--
+      ) {
+        const section = sectionOrder[sectionIndex]!;
+        let removeSection = false;
+        let changed = true;
+        while (changed) {
+          changed = false;
+          if (conditionUsesOmittedField(section.visibility, omittedFieldKeys)) {
+            removeSection = true;
+            break;
+          }
+          for (
+            let fieldIndex = section.fields.length - 1;
+            fieldIndex >= 0;
+            fieldIndex--
+          ) {
+            const resolvedField = section.fields[fieldIndex]!;
+            if (
+              conditionUsesOmittedField(
+                resolvedField.visibility,
+                omittedFieldKeys,
+              ) ||
+              conditionUsesOmittedField(
+                resolvedField.readOnly,
+                omittedFieldKeys,
+              )
+            ) {
+              omittedFieldKeys.add(resolvedField.key);
+              section.fields.splice(fieldIndex, 1);
+              changed = true;
+            }
+          }
+        }
+        if (removeSection) sectionOrder.splice(sectionIndex, 1);
+      }
+    }
+
     return {
       kind: "form",
       target: args.target,
@@ -1086,14 +1168,15 @@ export class StudioEngineService {
     for (const atom of customRows) {
       // §7.2/§6.3 — a deactivated/archived/purged atom is a dangling ref at
       // resolve: the binding stays on the form and marks unresolved, values
-      // already stored degrade per §4.2's persistence posture.
-      if (
+      // already stored degrade per §4.2's persistence posture. The atom is
+      // still decoded when its row exists so its access/group metadata keeps
+      // filtering the dangling binding — deactivation must never widen the
+      // audience that can see the binding's key, label, or overrides.
+      const dangling =
         atom.active !== true ||
         atom.deletedAt !== null ||
-        atom.purgedAt !== null
-      )
-        continue;
-      missingCustom.delete(atom.key);
+        atom.purgedAt !== null;
+      if (!dangling) missingCustom.delete(atom.key);
       const versioned = {
         tenantId: atom.tenantId,
         id: atom.id,
@@ -1824,6 +1907,55 @@ export class StudioEngineService {
       )
         byValueKey.set(pair.field.bindingRef, pair);
     }
+    const fieldByKey = new Map(
+      allFields.map(({ field }) => [field.key, field] as const),
+    );
+    const dependencyReadable = (key: string): boolean => {
+      const dependency = fieldByKey.get(key);
+      if (
+        dependency === undefined ||
+        dependency.type === undefined ||
+        dependency.unresolved === true
+      )
+        return false;
+      if (
+        dependency.bindingKind === "custom" &&
+        dependency.access === undefined
+      )
+        return false;
+      if (
+        dependency.access !== undefined &&
+        !this.axisHolds(
+          dependency.access.read,
+          input.caller,
+          loaded.scope,
+          input.employeeId,
+        )
+      )
+        return false;
+      if (
+        dependency.group !== undefined &&
+        !(dependency.bindingKind === "custom"
+          ? this.customGroupReadHolds(
+              dependency.group,
+              loaded.scope,
+              input.employeeId,
+            )
+          : this.groupReadHolds(
+              dependency.group,
+              loaded.scope,
+              input.employeeId,
+            ))
+      )
+        return false;
+      return true;
+    };
+    const ruleHasUnreadableDependency = (
+      rule: ConditionOrLiteralBoolean | undefined,
+    ): boolean =>
+      typeof rule === "object" &&
+      rule !== null &&
+      collectConditionFields(rule).some((key) => !dependencyReadable(key));
 
     const issues: StudioValidationIssue[] = [];
     const references: Record<string, ResolvedReference> = {};
@@ -1848,14 +1980,21 @@ export class StudioEngineService {
       }
       const subjectEmployeeId = input.employeeId;
       const access = field.access ?? DEFAULT_FIELD_ACCESS;
-      if (
-        !this.axisHolds(
-          access.write,
-          input.caller,
-          loaded.scope,
-          subjectEmployeeId,
-        )
-      ) {
+      /* The self surface is deliberately narrower than the caller's raw
+       * privilege set: config-engine §11 admits `self`-writable UNGROUPED
+       * fields only. Admin roles or scoped group grants held by the same
+       * principal must not turn the ESS route into an approval-less admin/
+       * grouped write path. */
+      const writeAxisDenied =
+        input.surfaceAxis === "self"
+          ? access.write !== "self"
+          : !this.axisHolds(
+              access.write,
+              input.caller,
+              loaded.scope,
+              subjectEmployeeId,
+            );
+      if (writeAxisDenied) {
         issues.push({
           path: `customFields.${valueKey}`,
           code: "group-denied",
@@ -1863,14 +2002,40 @@ export class StudioEngineService {
         });
         continue;
       }
-      if (
+      const groupWriteDenied =
         field.group !== undefined &&
-        !this.groupWriteHolds(field.group, loaded.scope, subjectEmployeeId)
-      ) {
+        (input.surfaceAxis === "self" ||
+          !this.groupWriteHolds(field.group, loaded.scope, subjectEmployeeId));
+      if (groupWriteDenied) {
         issues.push({
           path: `customFields.${valueKey}`,
           code: "group-denied",
           message: `missing ${field.group}:write`,
+        });
+        continue;
+      }
+      /* Mirror the filtered descriptor's fail-closed posture on the write
+       * gate: when a rule input is outside the caller's read audience, the
+       * dependent field is not a renderable self-service control even though
+       * the server can evaluate the rule against the full record. */
+      if (
+        ruleHasUnreadableDependency(field.visibility) ||
+        ruleHasUnreadableDependency(section.visibility)
+      ) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "hidden-field",
+          message:
+            "the visibility rule depends on a field the caller cannot read",
+        });
+        continue;
+      }
+      if (ruleHasUnreadableDependency(field.readOnly)) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "read-only-field",
+          message:
+            "the read-only rule depends on a field the caller cannot read",
         });
         continue;
       }

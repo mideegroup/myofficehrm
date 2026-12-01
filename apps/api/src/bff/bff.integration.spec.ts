@@ -474,6 +474,7 @@ interface EssFieldSeed {
   fieldGroup?: string;
   config?: unknown;
   overrides?: unknown;
+  active?: boolean;
 }
 
 /** Direct def-tree fixture — the consumer spec needs a published form,
@@ -509,7 +510,7 @@ async function seedPublishedEssForm(
             ? {}
             : { fieldGroup: field.fieldGroup }),
           config: field.config ?? {},
-          active: true,
+          active: field.active ?? true,
           schemaVersion: 1,
         });
         await studioRepo.insertFormField(tx, {
@@ -789,6 +790,25 @@ describe("P2-T11 ESS surface", () => {
           config: { access: { read: "admin", write: "admin" } },
         },
         {
+          key: "dependent_self",
+          type: "text",
+          config: selfAccess,
+          overrides: {
+            visibility: { op: "eq", field: "f-admin-only", value: "x" },
+          },
+        },
+        {
+          key: "inactive_admin",
+          type: "text",
+          active: false,
+          config: { access: { read: "admin", write: "admin" } },
+        },
+        {
+          key: "buddy_ref",
+          type: "employee-ref",
+          config: selfAccess,
+        },
+        {
           key: "manager_only",
           type: "text",
           config: { access: { read: "manager", write: "manager" } },
@@ -825,10 +845,13 @@ describe("P2-T11 ESS surface", () => {
       expect(descriptor.data.target).toBe("employee");
       expect(descriptor.data.surfaceAxis).toBe("self");
       expect(descriptor.data.source).toBe("definition");
-      const customKeys = descriptor.data.sections
-        .flatMap((section) => section.fields)
+      const descriptorFields = descriptor.data.sections.flatMap(
+        (section) => section.fields,
+      );
+      const customKeys = descriptorFields
         .filter((field) => field.bindingKind === "custom")
         .map((field) => field.bindingRef);
+
       expect(customKeys).toEqual(
         expect.arrayContaining([
           "self_text",
@@ -839,6 +862,7 @@ describe("P2-T11 ESS surface", () => {
           "toggle",
           "hidden_self",
           "readonly_self",
+          "buddy_ref",
         ]),
       );
       for (const key of [
@@ -846,6 +870,11 @@ describe("P2-T11 ESS surface", () => {
         "manager_only",
         "permission_only",
         "grouped_self",
+        // Its visibility rule depends on admin-only input the ESS caller
+        // cannot read, so the dependent field is fail-closed absent too.
+        "dependent_self",
+        // Deactivation must not widen the admin-only atom's audience.
+        "inactive_admin",
       ]) {
         expect(customKeys).not.toContain(key);
       }
@@ -913,10 +942,14 @@ describe("P2-T11 ESS surface", () => {
         "b",
       );
 
-      const expectFieldDenied = async (key: string, code: string) => {
+      const expectFieldDenied = async (
+        key: string,
+        code: string,
+        caller: AuthPrincipal = self,
+      ) => {
         const err = await run(tenantA, () =>
           essMe
-            .updateProfile(self, { customFields: { [key]: "x" } }, req())
+            .updateProfile(caller, { customFields: { [key]: "x" } }, req())
             .catch((e: unknown) => e),
         );
         expect(err).toBeInstanceOf(HttpException);
@@ -931,6 +964,15 @@ describe("P2-T11 ESS surface", () => {
       await expectFieldDenied("manager_only", "group-denied");
       await expectFieldDenied("permission_only", "group-denied");
       await expectFieldDenied("grouped_self", "group-denied");
+      // Even a linked caller holding tenant-admin plus an unbounded
+      // identity:write grant cannot use the self-service route as an
+      // approval-less admin/grouped write path.
+      const privilegedSelf = actor(tenantA, {
+        userId: user.id,
+        roles: ["tenant-admin"],
+      });
+      await expectFieldDenied("admin_only", "group-denied", privilegedSelf);
+      await expectFieldDenied("grouped_self", "group-denied", privilegedSelf);
       await expectFieldDenied("hidden_self", "hidden-field");
       await expectFieldDenied("readonly_self", "read-only-field");
       await expectFieldDenied("ghost_key", "unbound-field");
@@ -989,11 +1031,16 @@ describe("P2-T11 ESS surface", () => {
                 unknown
               >),
               grouped_self: "classified",
-              admin_only: "server-only",
+              admin_only: "x",
             },
           }),
         ),
       );
+      // With the restricted dependency now satisfying the rule server-side,
+      // the dependent self field still rejects because the ESS caller cannot
+      // read that rule input — the write gate mirrors the born-filtered
+      // descriptor instead of accepting an invisible control.
+      await expectFieldDenied("dependent_self", "hidden-field");
       const customReadsBefore = await run(tenantA, () =>
         orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
       ).then((rows) =>
@@ -1018,6 +1065,60 @@ describe("P2-T11 ESS surface", () => {
         rows.filter((row) => row.action === "employee.customfield.read"),
       );
       expect(customReadsAfter).toHaveLength(customReadsBefore.length);
+
+      // The descriptor cache is keyed by the CURRENT linked subject. Relinking
+      // the same user must not reuse reference resolution state cached while
+      // the account pointed at the former employee row.
+      const currentBeforeRelink = await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, employee.id),
+        ),
+      );
+      await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.updateEmployee(tx, employee.id, {
+            customFields: {
+              ...((currentBeforeRelink?.customFields ?? {}) as Record<
+                string,
+                unknown
+              >),
+              buddy_ref: foreign.id,
+            },
+          }),
+        ),
+      );
+      const buddyReferenceId = async () => {
+        const resolved = await run(tenantA, () =>
+          ess.form(self, "employee", req()),
+        );
+        return resolved.data.sections
+          .flatMap((section) => section.fields)
+          .find((field) => field.bindingRef === "buddy_ref")?.reference?.id;
+      };
+      expect(await buddyReferenceId()).toBe(foreign.id);
+
+      const relinked = (await hire(tenantA, {})).employee;
+      const foreignB = (await hire(tenantA, {})).employee;
+      await run(tenantA, () =>
+        employeeRepo.withTx(async (tx) => {
+          await employeeRepo.updateEmployee(tx, employee.id, { userId: null });
+          await employeeRepo.updateEmployee(tx, relinked.id, {
+            userId: user.id,
+            customFields: { buddy_ref: foreignB.id },
+          });
+        }),
+      );
+      expect(await buddyReferenceId()).toBe(foreignB.id);
+
+      await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.updateEmployee(tx, relinked.id, { userId: null }),
+        ),
+      );
+      await expectHttpError(
+        run(tenantA, () => ess.form(self, "employee", req())),
+        404,
+      );
     },
     TEST_TIMEOUT,
   );
