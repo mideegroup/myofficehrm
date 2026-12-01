@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.7
+version: 0.8
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§6 phase
@@ -135,6 +135,13 @@ that first needs it (the P2-T12 → P3-T1 precedent):
   exercises services directly; controller query parsing/envelope wiring
   accepted as a gap in round 3 (extends the P4-T5 smoke-pass debt to
   the definitions surface).
+
+- **P4-T8 theme supersession ruling** — the card text's "named kinds
+  never supersede" is read with §7.1's sibling language as: a theme publish
+  supersedes prior published versions of the SAME logical key (there is one
+  current version of that named theme) and never touches differently keyed
+  sibling themes, whose coexistence is the tenant library. The schema still
+  carries no one-published partial unique because multiple keys coexist.
 
 ---
 
@@ -723,7 +730,21 @@ non-propSchema content; theme tokens reject non-allowlisted tokens +
 unpaired colour keys; dangling `studio.activeTheme` falls back +
 flags.
 
-**Evidence (on completion):** route list + spec counts.
+**Evidence (prepared on `feature/p4-builders`, uncommitted pending owner
+review):** routes — full §10 verb sets under `/studio/menus`,
+`/studio/dashboards`, and `/studio/themes` (create/list/get/patch-tree/
+revise/publish/unpublish/validate/archive/restore/purge/unpurge/hard
+DELETE) plus `POST /studio/themes/:id/apply`; migration `0089` applied
+locally. DB-gated `studio-builders.integration.spec.ts` 7/7 — menu
+create→patch→publish→revise→publish→unpublish with builtin fallback,
+display-only merge proof + re-gate 422; dashboard lifecycle plus
+registry/grid/propSchema accepts and rejects; theme validation taxonomy,
+two published sibling keys coexisting, same-key supersession, unpublished
+apply `STUDIO_THEME_NOT_PUBLISHED`, apply→`studio.activeTheme`→resolved
+tokens, dangling-setting fallback mark, §4.3 logo provenance/MIME
+accepts and rejects, archive→purge/unpurge visibility lifecycle,
+create/revise idempotent replay/conflict; all-verb permission metadata on the three controllers. Migration coverage and
+drift PASS.
 
 **Non-goals:** the builder UIs + runtime consumption (P4-T9), external
 URLs / freeform colour / multi-dashboard (§18 deferrals).

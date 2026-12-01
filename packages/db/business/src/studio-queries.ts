@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, ne, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import {
@@ -240,6 +240,8 @@ export interface InsertCompositeDefinitionInput {
   publishedAt?: Date | null | undefined;
   publishedBy?: string | null | undefined;
   createdBy?: string | null | undefined;
+  idempotencyKey?: string | null | undefined;
+  idempotencyFingerprint?: string | null | undefined;
 }
 
 async function insertReturning<T>(rows: T[], table: string): Promise<T> {
@@ -614,6 +616,7 @@ export async function findPublishedDashboardDefinition(
 }
 
 export interface InsertDashboardWidgetInput {
+  id?: string | undefined;
   dashboardDefinitionId: string;
   key: string;
   componentId: string;
@@ -688,6 +691,7 @@ export async function findPublishedThemeDefinitionByKey(
 }
 
 export interface InsertThemeTokenInput {
+  id?: string | undefined;
   themeDefinitionId: string;
   token: string;
   value: string;
@@ -870,22 +874,42 @@ export async function updateMenuDefinition(
   tx: BusinessTx,
   id: string,
   patch: UpdateCompositeDefinitionPatch,
-): Promise<void> {
-  await tx
+  expectedStatus?: "draft" | "published" | "superseded" | undefined,
+): Promise<MenuDefinitionRow | undefined> {
+  const rows = await tx
     .update(menuDefinitions)
     .set({ ...patch, updatedAt: new Date() })
-    .where(eq(menuDefinitions.id, id));
+    .where(
+      and(
+        eq(menuDefinitions.id, id),
+        ...(expectedStatus === undefined
+          ? []
+          : [eq(menuDefinitions.status, expectedStatus)]),
+      ),
+    )
+    .returning();
+  return rows[0];
 }
 
 export async function updateDashboardDefinition(
   tx: BusinessTx,
   id: string,
   patch: UpdateCompositeDefinitionPatch,
-): Promise<void> {
-  await tx
+  expectedStatus?: "draft" | "published" | "superseded" | undefined,
+): Promise<DashboardDefinitionRow | undefined> {
+  const rows = await tx
     .update(dashboardDefinitions)
     .set({ ...patch, updatedAt: new Date() })
-    .where(eq(dashboardDefinitions.id, id));
+    .where(
+      and(
+        eq(dashboardDefinitions.id, id),
+        ...(expectedStatus === undefined
+          ? []
+          : [eq(dashboardDefinitions.status, expectedStatus)]),
+      ),
+    )
+    .returning();
+  return rows[0];
 }
 
 export async function updateThemeDefinition(
@@ -895,11 +919,21 @@ export async function updateThemeDefinition(
     scheme?: string | undefined;
     modeDefault?: string | undefined;
   },
-): Promise<void> {
-  await tx
+  expectedStatus?: "draft" | "published" | "superseded" | undefined,
+): Promise<ThemeDefinitionRow | undefined> {
+  const rows = await tx
     .update(themeDefinitions)
     .set({ ...patch, updatedAt: new Date() })
-    .where(eq(themeDefinitions.id, id));
+    .where(
+      and(
+        eq(themeDefinitions.id, id),
+        ...(expectedStatus === undefined
+          ? []
+          : [eq(themeDefinitions.status, expectedStatus)]),
+      ),
+    )
+    .returning();
+  return rows[0];
 }
 
 /** Transaction-scoped advisory locks for the import replacement/mint paths.
@@ -950,8 +984,6 @@ export async function insertStudioImportOperation(
   );
 }
 
-/** Fixture/retention teardown — children first; custom-field RESTRICT refs
- *  must disappear before the atom rows. */
 /** Test-fixture teardown. `studio_import_operations` is deliberately NOT
  *  purged here: import idempotency receipts are append-only by grant posture
  *  (SELECT,INSERT — `app_runtime` holds no DELETE, mirroring the audit
@@ -959,6 +991,206 @@ export async function insertStudioImportOperation(
  *  invariant it exercises. Tenant-scoped deletion of receipts is the
  *  erasure engine's job (registered in the erasure manifest), and specs
  *  avoid cross-run interference by randomizing idempotency keys. */
+
+export async function findMenuDefinitionById(
+  tx: BusinessTx,
+  id: string,
+  forUpdate = false,
+): Promise<MenuDefinitionRow | undefined> {
+  const q = tx
+    .select()
+    .from(menuDefinitions)
+    .where(eq(menuDefinitions.id, id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+export async function findMenuDefinitionByIdempotencyKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<MenuDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(menuDefinitions)
+    .where(eq(menuDefinitions.idempotencyKey, key))
+    .limit(1);
+  return rows[0];
+}
+
+export async function findDraftMenuDefinition(
+  tx: BusinessTx,
+  key: string,
+): Promise<MenuDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(menuDefinitions)
+    .where(
+      and(eq(menuDefinitions.key, key), eq(menuDefinitions.status, "draft")),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export async function listMenuDefinitions(
+  tx: BusinessTx,
+): Promise<MenuDefinitionRow[]> {
+  return tx
+    .select()
+    .from(menuDefinitions)
+    .orderBy(asc(menuDefinitions.key), asc(menuDefinitions.version));
+}
+
+export async function supersedePublishedMenuDefinitions(
+  tx: BusinessTx,
+  key: string,
+  exceptId: string,
+): Promise<MenuDefinitionRow[]> {
+  return tx
+    .update(menuDefinitions)
+    .set({
+      status: "superseded",
+      publishedAt: null,
+      publishedBy: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(menuDefinitions.key, key),
+        eq(menuDefinitions.status, "published"),
+        ne(menuDefinitions.id, exceptId),
+      ),
+    )
+    .returning();
+}
+
+export async function findDashboardDefinitionById(
+  tx: BusinessTx,
+  id: string,
+  forUpdate = false,
+): Promise<DashboardDefinitionRow | undefined> {
+  const q = tx
+    .select()
+    .from(dashboardDefinitions)
+    .where(eq(dashboardDefinitions.id, id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+export async function findDashboardDefinitionByIdempotencyKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<DashboardDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(dashboardDefinitions)
+    .where(eq(dashboardDefinitions.idempotencyKey, key))
+    .limit(1);
+  return rows[0];
+}
+
+export async function findDraftDashboardDefinition(
+  tx: BusinessTx,
+  key: string,
+): Promise<DashboardDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(dashboardDefinitions)
+    .where(
+      and(
+        eq(dashboardDefinitions.key, key),
+        eq(dashboardDefinitions.status, "draft"),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export async function listDashboardDefinitions(
+  tx: BusinessTx,
+): Promise<DashboardDefinitionRow[]> {
+  return tx
+    .select()
+    .from(dashboardDefinitions)
+    .orderBy(asc(dashboardDefinitions.key), asc(dashboardDefinitions.version));
+}
+
+export async function supersedePublishedDashboardDefinitions(
+  tx: BusinessTx,
+  key: string,
+  exceptId: string,
+): Promise<DashboardDefinitionRow[]> {
+  return tx
+    .update(dashboardDefinitions)
+    .set({
+      status: "superseded",
+      publishedAt: null,
+      publishedBy: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(dashboardDefinitions.key, key),
+        eq(dashboardDefinitions.status, "published"),
+        ne(dashboardDefinitions.id, exceptId),
+      ),
+    )
+    .returning();
+}
+
+export async function findThemeDefinitionById(
+  tx: BusinessTx,
+  id: string,
+  forUpdate = false,
+): Promise<ThemeDefinitionRow | undefined> {
+  const q = tx
+    .select()
+    .from(themeDefinitions)
+    .where(eq(themeDefinitions.id, id))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+export async function findThemeDefinitionByIdempotencyKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<ThemeDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(themeDefinitions)
+    .where(eq(themeDefinitions.idempotencyKey, key))
+    .limit(1);
+  return rows[0];
+}
+
+export async function findDraftThemeDefinition(
+  tx: BusinessTx,
+  key: string,
+): Promise<ThemeDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(themeDefinitions)
+    .where(
+      and(eq(themeDefinitions.key, key), eq(themeDefinitions.status, "draft")),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export async function listThemeDefinitions(
+  tx: BusinessTx,
+): Promise<ThemeDefinitionRow[]> {
+  return tx
+    .select()
+    .from(themeDefinitions)
+    .orderBy(asc(themeDefinitions.key), asc(themeDefinitions.version));
+}
+
 export async function purgeStudioData(tx: BusinessTx): Promise<void> {
   await tx.delete(formFields);
   await tx.delete(formSections);
@@ -970,4 +1202,50 @@ export async function purgeStudioData(tx: BusinessTx): Promise<void> {
   await tx.delete(dashboardDefinitions);
   await tx.delete(themeDefinitions);
   await tx.delete(customFieldDefinitions);
+}
+
+/** P4-T8 composite-builder persistence primitives. The advisory lock is
+ * kind-namespaced per endpoint family; the partial idempotency unique on
+ * each table remains the race backstop. */
+export async function lockCompositeDefinitionCreate(
+  tx: BusinessTx,
+  tenantId: string,
+  kind: "menu" | "dashboard" | "theme",
+  key: string,
+  idempotencyKey: string | undefined,
+): Promise<void> {
+  const names = [
+    `${kind}:${key}`,
+    ...(idempotencyKey === undefined ? [] : [`${kind}:idem:${idempotencyKey}`]),
+  ].sort();
+  for (const name of names) {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId + "|" + name}, 0))`,
+    );
+  }
+}
+
+/** Theme publish supersedes only earlier published rows of the SAME logical
+ * key; differently named themes are the tenant library and are untouched. */
+export async function supersedePublishedThemeDefinitions(
+  tx: BusinessTx,
+  key: string,
+  exceptId: string,
+): Promise<ThemeDefinitionRow[]> {
+  return tx
+    .update(themeDefinitions)
+    .set({
+      status: "superseded",
+      publishedAt: null,
+      publishedBy: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(themeDefinitions.key, key),
+        eq(themeDefinitions.status, "published"),
+        ne(themeDefinitions.id, exceptId),
+      ),
+    )
+    .returning();
 }

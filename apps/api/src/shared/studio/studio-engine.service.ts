@@ -258,7 +258,7 @@ interface BuiltinNavItem {
 
 /** The api-side mirror of `apps/web/src/config/nav.ts` (api can never import
  *  web). Keys are stable slugs; only `to`-bearing entries carry route ids. */
-const BUILTIN_NAV: readonly {
+export const BUILTIN_NAV: readonly {
   key: string;
   title: string;
   items: readonly BuiltinNavItem[];
