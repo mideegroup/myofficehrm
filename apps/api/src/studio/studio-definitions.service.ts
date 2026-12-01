@@ -32,7 +32,6 @@ import {
 } from "../shared/audit/audit-writer.js";
 import type { AuthPrincipal } from "../shared/auth/principal.js";
 import type { BusinessTx } from "../shared/db/tenant-executor.js";
-import { BUILTIN_NAV } from "../shared/studio/studio-engine.service.js";
 import { StudioRepository } from "../shared/studio/studio.repository.js";
 import { type StudioValidationIssue } from "../shared/studio/studio.errors.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
@@ -42,6 +41,10 @@ import {
   zodIssuesToStudio,
   type PatchFormBody,
 } from "./studio-forms.dto.js";
+import {
+  normalizeMenuMergeItems,
+  routelessBuiltinMenuKeys,
+} from "./studio-menu-merge.js";
 import { StudioFormsService } from "./studio-forms.service.js";
 
 export type StudioRequestMeta = {
@@ -73,20 +76,7 @@ export type ImportReport = {
   defs: ImportDefReport[];
 };
 
-const ROUTELESS_BUILTIN_MENU_KEYS = (() => {
-  const keys = new Set<string>();
-  const collect = (
-    items: readonly (typeof BUILTIN_NAV)[number]["items"][number][],
-  ): void => {
-    for (const item of items) {
-      if (item.routeId === undefined) keys.add(item.key);
-      collect(item.children ?? []);
-    }
-  };
-  for (const group of BUILTIN_NAV) collect(group.items);
-  return keys;
-})();
-
+const ROUTELESS_BUILTIN_MENU_KEYS = routelessBuiltinMenuKeys();
 const KINDS = Object.keys(SCHEMA_VERSIONS) as DefKind[];
 const DRY_RUN_ROLLBACK = Symbol("studio-import-dry-run");
 
@@ -1209,6 +1199,42 @@ export class StudioDefinitionsService {
         keyIds.set(rawItem["key"], randomUUID());
       }
     }
+    /* Import must apply the same display-only merge normalization as the
+     * builder write path. In particular, an omitted route/gate on a builtin
+     * override means "inherit the code-owned value", so the persisted rows
+     * are canonical for both surfaces; an explicit conflicting value is a
+     * per-item validation error instead of a publish-time surprise. Only
+     * key-grammar-valid object rows participate — malformed rows are reported
+     * by the canonical grammar below without duplicate merge noise. */
+    const mergeCandidates: Array<{
+      index: number;
+      item: Record<string, unknown> & { key: string };
+    }> = [];
+    for (const [index, rawItem] of rawItems.entries()) {
+      if (
+        isObject(rawItem) &&
+        typeof rawItem["key"] === "string" &&
+        /^[a-z][a-z0-9-]{0,63}$/.test(rawItem["key"])
+      ) {
+        mergeCandidates.push({
+          index,
+          item: { ...rawItem, key: rawItem["key"] },
+        });
+      }
+    }
+    const normalizedMerge = normalizeMenuMergeItems(
+      mergeCandidates.map((candidate) => candidate.item),
+      (normalizedIndex) =>
+        `${base}.items.${mergeCandidates[normalizedIndex]?.index ?? normalizedIndex}`,
+    );
+    errors.push(...normalizedMerge.issues);
+    const normalizedByIndex = new Map<number, unknown>();
+    for (const [normalizedIndex, candidate] of mergeCandidates.entries()) {
+      normalizedByIndex.set(
+        candidate.index,
+        normalizedMerge.items[normalizedIndex],
+      );
+    }
     const items: MenuItem[] = [];
     const flaggedPaths = new Set<string>();
     for (const [index, rawItem] of rawItems.entries()) {
@@ -1231,7 +1257,10 @@ export class StudioDefinitionsService {
           ),
         );
       }
-      const rest = { ...rawItem };
+      const normalizedItem = normalizedByIndex.get(index);
+      const rest = {
+        ...(isObject(normalizedItem) ? normalizedItem : rawItem),
+      };
       delete rest["parentKey"];
       /* icon is the one portable field whose row column is nullable while
        * the canonical grammar is optional-not-nullable — null and absent

@@ -15,15 +15,11 @@ import {
   migrateDef,
   SCHEMA_VERSIONS,
   validateMenuDefinition,
-  NAV_ROUTE_REGISTRY,
   type MenuItem,
 } from "@myofficehrm/studio-schemas";
 
 import { AuditWriter } from "../shared/audit/audit-writer.js";
-import {
-  BUILTIN_NAV,
-  StudioEngineService,
-} from "../shared/studio/studio-engine.service.js";
+import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
 import {
   studioValidationFailed,
   studioSchemaVersionUnsupported,
@@ -34,11 +30,11 @@ import { TenantContext } from "../shared/tenancy/tenant-context.js";
 import type { Actor } from "./studio-forms.service.js";
 import type { CreateMenuBody, PatchMenuBody } from "./studio-builders.dto.js";
 import {
-  builderIssue,
   mapValidatorIssue,
   parseCanonical,
   type BuilderIssue,
 } from "./studio-builder-validation.js";
+import { normalizeMenuMergeItems } from "./studio-menu-merge.js";
 import {
   StudioCompositeDefinitionService,
   type InsertCompositeRowInput,
@@ -126,148 +122,8 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
     return this.repo.supersedePublishedMenuDefinitions(tx, key, exceptId);
   }
 
-  private builtinCodeItems(): Map<
-    string,
-    {
-      routeId?: string | undefined;
-      requiredPermission: string | null;
-      requiredModule: string | null;
-    }
-  > {
-    const codeItems = new Map<
-      string,
-      {
-        routeId?: string | undefined;
-        requiredPermission: string | null;
-        requiredModule: string | null;
-      }
-    >();
-    const collect = (
-      items: readonly (typeof BUILTIN_NAV)[number]["items"][number][],
-    ): void => {
-      for (const item of items) {
-        const route =
-          item.routeId === undefined
-            ? undefined
-            : NAV_ROUTE_REGISTRY.find((r) => r.routeId === item.routeId);
-        codeItems.set(item.key, {
-          routeId: item.routeId,
-          requiredPermission:
-            item.permission !== undefined
-              ? item.permission
-              : route && "permission" in route
-                ? (route.permission ?? null)
-                : null,
-          requiredModule:
-            item.module !== undefined
-              ? item.module
-              : route && "module" in route
-                ? (route.module ?? null)
-                : null,
-        });
-        collect(item.children ?? []);
-      }
-    };
-    for (const group of BUILTIN_NAV) collect(group.items);
-    return codeItems;
-  }
-
-  /** Normalize a display-only override before canonical validation. Omitted
-   * route/gate fields on a key-matched builtin mean "inherit the code-owned
-   * value" — the merge ignores stored values on those rows, so requiring the
-   * caller to repeat them would make simple renames impossible. An explicitly
-   * conflicting value remains a loud re-route/re-gate failure. New tenant
-   * links still require a registry route. */
-  private normalizeMergeInput(input: PatchMenuBody): {
-    items: PatchMenuBody["items"];
-    issues: BuilderIssue[];
-  } {
-    const issues: BuilderIssue[] = [];
-    const groupKeys = new Set(BUILTIN_NAV.map((group) => group.key));
-    const codeItems = this.builtinCodeItems();
-    const items = input.items.map((item, index) => {
-      const path = `items[${index}]`;
-      if (groupKeys.has(item.key)) {
-        issues.push(
-          builderIssue(
-            `${path}.key`,
-            "bad-value-type",
-            "Menu group keys are code-owned; tenant items cannot create, rename, or reparent a builtin group",
-          ),
-        );
-      }
-      const code = codeItems.get(item.key);
-      if (code === undefined) {
-        if (item.routeId === undefined || item.routeId === null) {
-          issues.push(
-            builderIssue(
-              `${path}.routeId`,
-              "bad-value-type",
-              "A new tenant menu item requires a NAV_ROUTE_REGISTRY routeId",
-            ),
-          );
-        }
-        return {
-          ...item,
-          routeId: item.routeId ?? null,
-          requiredPermission: item.requiredPermission ?? null,
-          requiredModule: item.requiredModule ?? null,
-        };
-      }
-      if (item.parentKey !== undefined && item.parentKey !== null) {
-        issues.push(
-          builderIssue(
-            `${path}.parentKey`,
-            "bad-value-type",
-            "A key-matched builtin menu item override cannot be reparented; the merge only applies display properties in place",
-          ),
-        );
-      }
-      const expectedRoute = code.routeId ?? null;
-      if (item.routeId !== undefined && item.routeId !== expectedRoute) {
-        issues.push(
-          builderIssue(
-            `${path}.routeId`,
-            "bad-value-type",
-            "routeId is code-owned for a key-matched builtin menu item and cannot be overridden",
-            { expected: expectedRoute },
-          ),
-        );
-      }
-      if (
-        item.requiredPermission !== undefined &&
-        item.requiredPermission !== code.requiredPermission
-      ) {
-        issues.push(
-          builderIssue(
-            `${path}.requiredPermission`,
-            "bad-value-type",
-            "requiredPermission is code-owned for a key-matched builtin menu item and cannot be re-gated",
-            { expected: code.requiredPermission },
-          ),
-        );
-      }
-      if (
-        item.requiredModule !== undefined &&
-        item.requiredModule !== code.requiredModule
-      ) {
-        issues.push(
-          builderIssue(
-            `${path}.requiredModule`,
-            "bad-value-type",
-            "requiredModule is code-owned for a key-matched builtin menu item and cannot be re-gated",
-            { expected: code.requiredModule },
-          ),
-        );
-      }
-      return {
-        ...item,
-        routeId: expectedRoute,
-        requiredPermission: code.requiredPermission,
-        requiredModule: code.requiredModule,
-      };
-    });
-    return { items, issues };
+  private normalizeMergeInput(input: PatchMenuBody) {
+    return normalizeMenuMergeItems(input.items, (index) => `items[${index}]`);
   }
 
   protected async validateContent(

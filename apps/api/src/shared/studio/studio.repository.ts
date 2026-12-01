@@ -4,6 +4,7 @@ import {
   findActiveEmployment,
   countEmployeesWithCustomFieldKey,
   countFormFieldBindingsForCustomField,
+  countPublishedThemeLogoReferences,
   deleteCustomFieldDefinition,
   deleteFormDefinition,
   deleteDashboardWidgetsForDefinition,
@@ -196,6 +197,9 @@ export class StudioRepository {
   listThemeTokens(tx: BusinessTx, themeDefinitionId: string) {
     return listThemeTokens(tx, themeDefinitionId);
   }
+  countPublishedThemeLogoReferences(tx: BusinessTx, fileObjectId: string) {
+    return countPublishedThemeLogoReferences(tx, fileObjectId);
+  }
   getTenantSetting(tx: BusinessTx, key: string) {
     return getTenantSetting(tx, key);
   }
@@ -218,8 +222,8 @@ export class StudioRepository {
   findLocationById(tx: BusinessTx, id: string) {
     return findLocationById(tx, id);
   }
-  findFileObjectById(tx: BusinessTx, id: string) {
-    return findFileObjectById(tx, id);
+  findFileObjectById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findFileObjectById(tx, id, forUpdate);
   }
 
   insertCustomFieldDefinition(

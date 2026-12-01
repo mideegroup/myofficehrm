@@ -1270,7 +1270,10 @@ export async function countPublishedThemeLogoReferences(
     .where(
       and(
         eq(themeTokens.token, "logoFileObjectId"),
-        eq(themeTokens.value, fileObjectId),
+        eq(
+          sql<string>`lower(${themeTokens.value})`,
+          fileObjectId.toLowerCase(),
+        ),
         eq(themeDefinitions.status, "published"),
       ),
     );

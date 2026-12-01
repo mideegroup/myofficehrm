@@ -7,6 +7,7 @@ import {
   StudioThemesController,
 } from "./studio-builders.controller.js";
 import { StudioDashboardsService } from "./studio-dashboards.service.js";
+import { StudioFileObjectReferences } from "./studio-file-object-references.js";
 import { StudioMenusService } from "./studio-menus.service.js";
 import { StudioThemesService } from "./studio-themes.service.js";
 import { StudioDefinitionsController } from "./studio-definitions.controller.js";
@@ -37,6 +38,7 @@ import { StudioSurfaceController } from "./studio-surface.controller.js";
     StudioFormsService,
     StudioMenusService,
     StudioDashboardsService,
+    StudioFileObjectReferences,
     StudioThemesService,
     StudioLayoutService,
     StudioDefinitionsService,

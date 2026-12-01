@@ -32,6 +32,7 @@ import {
   type EmployeeDocumentRow,
   type FileObjectRow,
 } from "../../shared/documents/document.repository.js";
+import { FileObjectReferenceRegistry } from "../../shared/documents/file-object-references.js";
 import {
   detectMime,
   evaluateUploadGate,
@@ -211,6 +212,8 @@ export class DocumentService {
 
   constructor(
     @Inject(DocumentRepository) private readonly repo: DocumentRepository,
+    @Inject(FileObjectReferenceRegistry)
+    private readonly fileReferences: FileObjectReferenceRegistry,
     @Inject(EmployeeRepository)
     private readonly employeeRepo: EmployeeRepository,
     /** P3-T5 §11 — the `/files/:id/content` token's second back-
@@ -1136,6 +1139,11 @@ export class DocumentService {
         const doc = await this.repo.findEmployeeDocumentById(tx, id);
         if (doc === undefined) return [];
         const references: { entity: string; count: number }[] = [];
+        /* Serialize the hard-delete gate with theme publication on the
+         * FileObject row itself. Theme publish validates its logo under the
+         * same FOR UPDATE read, so one side always observes the other's
+         * committed outcome instead of racing an unlocked validation read. */
+        await this.repo.findFileObjectById(tx, doc.fileObjectId, true);
         const qualifications =
           await this.repo.countEmployeeQualificationsByFileObject(
             tx,
@@ -1147,13 +1155,9 @@ export class DocumentService {
             count: qualifications,
           });
         }
-        const themeLogos = await this.repo.countPublishedThemeLogoReferences(
-          tx,
-          doc.fileObjectId,
+        references.push(
+          ...(await this.fileReferences.references(tx, doc.fileObjectId)),
         );
-        if (themeLogos > 0) {
-          references.push({ entity: "themeToken", count: themeLogos });
-        }
         return references;
       },
       toDto: (r) => docDto(r),

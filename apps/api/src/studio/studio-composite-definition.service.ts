@@ -362,8 +362,7 @@ export abstract class StudioCompositeDefinitionService<
     await this.repo.withTx(async (tx) => {
       const row = await this.findById(tx, id, true);
       if (row === undefined) throw studioDefNotFound();
-      if (row.purgedAt !== null)
-        throw studioDefStateInvalid("edit content", "purged");
+      this.assertLive(row, "edit content");
       if (row.status !== "draft")
         throw studioDefStateInvalid("edit content", row.status);
       const prepared = await this.validateContent(tx, row, input, actor);

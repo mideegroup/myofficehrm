@@ -45,6 +45,7 @@ import {
   StudioThemesController,
 } from "./studio/studio-builders.controller.js";
 import { StudioDashboardsService } from "./studio/studio-dashboards.service.js";
+import { StudioDefinitionsService } from "./studio/studio-definitions.service.js";
 import { StudioMenusService } from "./studio/studio-menus.service.js";
 import { StudioThemesService } from "./studio/studio-themes.service.js";
 
@@ -60,6 +61,7 @@ let context: TenantContext;
 let menus: StudioMenusService;
 let dashboards: StudioDashboardsService;
 let themes: StudioThemesService;
+let definitions: StudioDefinitionsService;
 let engine: StudioEngineService;
 let repo: StudioRepository;
 let documents: DocumentService;
@@ -170,6 +172,7 @@ beforeAll(async () => {
   menus = app.get(StudioMenusService);
   dashboards = app.get(StudioDashboardsService);
   themes = app.get(StudioThemesService);
+  definitions = app.get(StudioDefinitionsService);
   engine = app.get(StudioEngineService);
   repo = app.get(StudioRepository);
   documents = app.get(DocumentService);
@@ -319,6 +322,7 @@ describe("P4-T8 studio builders", () => {
             items: [
               { key: "employee", label: "People Directory", position: 1 },
               { key: "team", label: "Team Directory", position: 2 },
+              { key: "payroll", label: "Payroll Center", position: 3 },
             ],
           },
           a,
@@ -349,6 +353,88 @@ describe("P4-T8 studio builders", () => {
         expect(team?.routeId).toBe("team");
         expect(team?.requiredPermission).toBe("team:read");
         expect(team?.requiredModule).toBe("leave");
+        const payroll = resolved.groups
+          .find((group) => group.key === "payroll")
+          ?.items.find((item) => item.key === "payroll");
+        expect(payroll?.label).toBe("Payroll Center");
+        expect(payroll?.routeId).toBeUndefined();
+      });
+    },
+  );
+
+  envIt(
+    "menu import normalizes builtin overrides so imported drafts can publish",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        await repo.withTx((tx) =>
+          insertPermission(tx, tenantId, { key: "employee:read" }),
+        );
+        const importMenu = (items: unknown[]) =>
+          definitions.import(
+            {
+              mode: "apply",
+              bundle: {
+                formatVersion: 1,
+                exportedAt: new Date().toISOString(),
+                tenantId: randomUUID(),
+                defs: [
+                  {
+                    kind: "menu",
+                    key: "main-nav",
+                    version: 1,
+                    schemaVersion: 1,
+                    content: { items },
+                  },
+                ],
+              },
+            },
+            a,
+            {
+              ip: "203.0.113.10",
+              userAgent: "studio-builders-spec/1.0",
+              requestId: randomUUID(),
+            },
+          );
+
+        const report = await importMenu([
+          { key: "employee", label: "Imported People", position: 1 },
+        ]);
+        expect(report.defs[0]?.errors).toEqual([]);
+        expect(report.defs[0]?.applied).toBe(true);
+        const versions = await repo.withTx((tx) =>
+          repo.listMenuDefinitionsByKey(tx, "main-nav", false),
+        );
+        const draft = versions.find((row) => row.status === "draft");
+        if (draft === undefined)
+          throw new Error("import did not create a draft");
+        const rows = await repo.withTx((tx) =>
+          repo.listMenuItems(tx, draft.id),
+        );
+        const employee = rows.find((item) => item.key === "employee");
+        expect(employee?.routeId).toBeNull();
+        expect(employee?.requiredPermission).toBe("employee:read");
+        const published = await menus.publish(draft.id, a);
+        expect(published.status).toBe("published");
+
+        const conflict = await importMenu([
+          {
+            key: "employee",
+            label: "Imported People",
+            position: 1,
+            requiredPermission: null,
+          },
+        ]);
+        expect(conflict.defs[0]?.applied).toBe(false);
+        expect(
+          conflict.defs[0]?.errors.some(
+            (item) =>
+              item.path.endsWith(".requiredPermission") &&
+              item.code === "bad-value-type",
+          ),
+        ).toBe(true);
       });
     },
   );
@@ -737,7 +823,20 @@ describe("P4-T8 studio builders", () => {
           },
           uploader,
         );
+        await themes.patch(
+          created.id,
+          {
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id.toUpperCase() },
+          },
+          uploader,
+        );
         await themes.publish(created.id, uploader);
+        const uppercaseReferences = await repo.withTx((tx) =>
+          countPublishedThemeLogoReferences(tx, logo.id),
+        );
+        expect(uppercaseReferences).toBe(1);
 
         const documentAdmin = {
           ...uploader,
@@ -770,6 +869,101 @@ describe("P4-T8 studio builders", () => {
   );
 
   envIt(
+    "theme publication and document hard deletion serialize on the logo file row",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const uploader = actor(tenantId);
+        const employee = await repo.withTx((tx) =>
+          insertEmployee(tx, tenantId, {
+            employeeNumber: `EMP-${randomUUID().slice(0, 8)}`,
+            firstName: "Race",
+            lastName: "Logo",
+            status: "active",
+            createdBy: uploader.userId,
+          }),
+        );
+        const logo = await repo.withTx((tx) =>
+          insertFileObject(tx, tenantId, {
+            storageKey: randomUUID(),
+            bucket: "spec",
+            originalName: "logo.png",
+            mimeDeclared: "image/png",
+            mimeDetected: "image/png",
+            sizeBytes: 128,
+            status: "clean",
+            uploadedBy: uploader.userId,
+          }),
+        );
+        const document = await repo.withTx((tx) =>
+          insertEmployeeDocument(tx, tenantId, {
+            employeeId: employee.id,
+            fileObjectId: logo.id,
+            documentType: "other",
+            createdBy: uploader.userId,
+          }),
+        );
+        const created = await themes.create(
+          {
+            key: "race-logo-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: { logoFileObjectId: logo.id },
+          },
+          uploader,
+        );
+        const documentAdmin = {
+          ...uploader,
+          permissions: new Set([
+            ...uploader.permissions,
+            "employee:read",
+            "documents:read",
+            "documents:write",
+            "documents:archive",
+            "documents:restore",
+            "documents:purge",
+            "documents:hard-delete",
+          ]),
+        };
+        const meta = {
+          ip: "203.0.113.10",
+          userAgent: "studio-builders-spec/1.0",
+          requestId: randomUUID(),
+        };
+        const [publishResult, deleteResult] = await Promise.allSettled([
+          themes.publish(created.id, uploader),
+          documents.hardDelete(document.id, documentAdmin, meta),
+        ]);
+        const publishSucceeded = publishResult.status === "fulfilled";
+        const deleteSucceeded = deleteResult.status === "fulfilled";
+        expect(publishSucceeded).not.toBe(deleteSucceeded);
+        const fileStillThere = await repo.withTx(
+          async (tx) => (await findFileObjectById(tx, logo.id)) !== undefined,
+        );
+        if (publishSucceeded) {
+          expect(deleteResult.status).toBe("rejected");
+          expect(
+            deleteResult.status === "rejected"
+              ? code(deleteResult.reason)
+              : undefined,
+          ).toBe(DOCUMENT_ERROR_CODES.DOCUMENT_REFERENCED);
+          expect(fileStillThere).toBe(true);
+        } else {
+          expect(publishResult.status).toBe("rejected");
+          expect(
+            publishResult.status === "rejected"
+              ? code(publishResult.reason)
+              : undefined,
+          ).toBe("VALIDATION_FAILED");
+          expect(deleteSucceeded).toBe(true);
+          expect(fileStillThere).toBe(false);
+        }
+      });
+    },
+  );
+
+  envIt(
     "composite lifecycle visibility freezes purged rows and follows archive→purge gates",
     { timeout: TEST_TIMEOUT },
     async () => {
@@ -783,7 +977,10 @@ describe("P4-T8 studio builders", () => {
         expect(code(earlyPurge)).toBe("STUDIO_DEF_STATE_INVALID");
 
         await menus.archive(created.id, a);
-        await menus.patch(created.id, { items: [] }, a);
+        const archivedPatch = await menus
+          .patch(created.id, { items: [] }, a)
+          .catch((e: unknown) => e);
+        expect(code(archivedPatch)).toBe("STUDIO_DEF_STATE_INVALID");
         const archivedPublish = await menus
           .publish(created.id, a)
           .catch((e: unknown) => e);

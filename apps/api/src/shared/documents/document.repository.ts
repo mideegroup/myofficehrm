@@ -3,7 +3,6 @@ import { Inject, Injectable } from "@nestjs/common";
 import {
   countEmployeeDocumentsByEmployee,
   countEmployeeQualificationsByFileObject,
-  countPublishedThemeLogoReferences,
   deleteEmployeeDocument,
   deleteFileObject,
   findEmployeeDocumentByFile,
@@ -156,9 +155,6 @@ export class DocumentRepository {
     fileObjectId: string,
   ) {
     return countEmployeeQualificationsByFileObject(tx, fileObjectId);
-  }
-  countPublishedThemeLogoReferences(tx: BusinessTx, fileObjectId: string) {
-    return countPublishedThemeLogoReferences(tx, fileObjectId);
   }
 
   // ── Fixture seams (specs only — never wired to a route) ──────────

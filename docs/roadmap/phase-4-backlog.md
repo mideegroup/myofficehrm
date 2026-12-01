@@ -742,7 +742,7 @@ review):** routes — full §10 verb sets under `/studio/menus`,
 `/studio/dashboards`, and `/studio/themes` (create/list/get/patch-tree/
 revise/publish/unpublish/validate/archive/restore/purge/unpurge/hard
 DELETE) plus `POST /studio/themes/:id/apply`; migrations `0089`/`0090`
-applied locally. DB-gated `studio-builders.integration.spec.ts` 10/10 — menu
+applied locally. DB-gated `studio-builders.integration.spec.ts` 11/11 — menu
 create→patch→publish→revise→publish→unpublish with builtin fallback,
 display-only merge proof + re-gate 422; dashboard lifecycle plus
 registry/grid/propSchema accepts and rejects; theme validation taxonomy,
@@ -753,8 +753,10 @@ accepts and rejects, omitted display-override gates inherited from code,
 route-less builtin display overrides, publisher handoff of unchanged logos,
 archive→purge/unpurge visibility lifecycle, purged-view sysadmin gating,
 create/revise idempotent replay/conflict; all-verb permission metadata on
-the three controllers. A cross-module leg proves published theme-logo
-references block employee-document file hard deletion. Migration coverage
+the three controllers. Cross-module legs prove published theme-logo references
+block employee-document file hard deletion (including uppercase UUID spellings),
+publication/deletion serialization on the logo FileObject row, and import
+normalization of route-less builtin menu overrides through publish. Migration coverage
 and drift PASS.
 
 **Non-goals:** the builder UIs + runtime consumption (P4-T9), external

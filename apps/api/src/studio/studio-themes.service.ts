@@ -219,7 +219,7 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
       if (parsed.value !== undefined) {
         parsedTokens.push(parsed.value);
         if (token === "logoFileObjectId") {
-          const file = await this.repo.findFileObjectById(tx, value);
+          const file = await this.repo.findFileObjectById(tx, value, true);
           const mime = file?.mimeDetected ?? file?.mimeDeclared ?? null;
           /* Uploader provenance is a write-time property of an introduced or
            * replaced reference. An unchanged stored reference was authorized
