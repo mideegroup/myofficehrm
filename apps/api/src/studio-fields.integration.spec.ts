@@ -502,6 +502,19 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
             visibility: { op: "eq", field: "f-protected-input", value: "x" },
           },
         },
+        {
+          // Literally hidden (no rule inputs) with a read-only rule on the
+          // protected sibling: §4.2 checks visibility before read-only, so
+          // the denial must be hidden-field even though the read-only
+          // dependency is also unevaluable for this editor.
+          key: "write_only_hidden",
+          type: "text",
+          fieldGroup: "identity",
+          overrides: {
+            visibility: false,
+            readOnly: { op: "eq", field: "f-protected-input", value: "x" },
+          },
+        },
       ]);
       const employee = await seedEmployee(tenantId);
       const patch = (body: unknown, principal: AuthPrincipal) =>
@@ -525,12 +538,25 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
         "VALIDATION_FAILED",
       );
       expect(detailCodes(err)).toContain("hidden-field");
+
+      // The literally-hidden field's read-only rule references the protected
+      // sibling — which the stored record SATISFIES — yet visibility wins
+      // per §4.2: the denial is hidden-field, never read-only-field.
+      const hiddenErr = await expectHttpError(
+        patch({ customFields: { write_only_hidden: "x" } }, writeOnlyEditor),
+        422,
+        "VALIDATION_FAILED",
+      );
+      expect(detailCodes(hiddenErr)).toContain("hidden-field");
+      expect(detailCodes(hiddenErr)).not.toContain("read-only-field");
+
       const row = await run(tenantId, () =>
         employeeRepo.withTx((tx) =>
           employeeRepo.findEmployeeById(tx, employee.id),
         ),
       );
       expect(row?.customFields).not.toHaveProperty("write_only_target");
+      expect(row?.customFields).not.toHaveProperty("write_only_hidden");
     },
   );
 

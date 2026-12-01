@@ -2043,34 +2043,28 @@ export class StudioEngineService {
         });
         continue;
       }
-      /* Mirror the filtered descriptor's pruning closure on the write gate:
-       * a control whose rule input chain is unavailable is not writable
-       * merely because the server can evaluate that chain against the full
-       * record. The write target is classified directly against the
-       * fixpoint — visibility before read-only per §4.2's evaluation order,
-       * independent of form ordering — and the check applies even when the
-       * target is itself an unavailable input (a write-only field): its own
-       * rules still fail closed rather than being evaluated against
-       * protected values. */
+      /* Mirror the filtered descriptor's pruning closure on the write gate,
+       * interleaved with §4.2's evaluation order: visibility first in all
+       * forms — the fail-closed dependency check, then the server-side
+       * evaluation — before any read-only rejection. The write target is
+       * classified directly against the fixpoint, independent of form
+       * ordering, and the checks apply even when the target is itself an
+       * unavailable input (a write-only field): its own rules still fail
+       * closed rather than being evaluated against protected values.
+       * Evaluating visibility here is oracle-free because reaching the
+       * evaluation means every visibility input is caller-readable. */
       const prunedHidden =
         rulePruning.prunedSectionKeys.has(section.key) ||
         conditionUsesOmittedField(
           field.visibility,
           rulePruning.unavailableFieldKeys,
         );
-      const prunedReadOnly =
-        !prunedHidden &&
-        conditionUsesOmittedField(
-          field.readOnly,
-          rulePruning.unavailableFieldKeys,
-        );
-      if (prunedHidden || prunedReadOnly) {
+      if (prunedHidden) {
         issues.push({
           path: `customFields.${valueKey}`,
-          code: prunedHidden ? "hidden-field" : "read-only-field",
-          message: prunedHidden
-            ? "the visibility rule depends on a field the caller cannot read"
-            : "the read-only rule depends on a field the caller cannot read",
+          code: "hidden-field",
+          message:
+            "the visibility rule depends on a field the caller cannot read",
         });
         continue;
       }
@@ -2089,6 +2083,20 @@ export class StudioEngineService {
           code: "hidden-field",
           message:
             "the field is hidden by the server-side condition evaluation",
+        });
+        continue;
+      }
+      if (
+        conditionUsesOmittedField(
+          field.readOnly,
+          rulePruning.unavailableFieldKeys,
+        )
+      ) {
+        issues.push({
+          path: `customFields.${valueKey}`,
+          code: "read-only-field",
+          message:
+            "the read-only rule depends on a field the caller cannot read",
         });
         continue;
       }
