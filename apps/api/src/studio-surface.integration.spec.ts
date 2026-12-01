@@ -562,7 +562,7 @@ describe("P4-T7 studio admin surface", () => {
                     requiredModule: null,
                   },
                   {
-                    key: "leave",
+                    key: "leave-shortcut",
                     label: "Leave",
                     icon: null,
                     position: 2,
@@ -644,7 +644,7 @@ describe("P4-T7 studio admin surface", () => {
           menuDraftId = menuDraft!.id;
           const items = await studioRepo.listMenuItems(tx, menuDraftId);
           const home = items.find((item) => item.key === "home")!;
-          const leave = items.find((item) => item.key === "leave")!;
+          const leave = items.find((item) => item.key === "leave-shortcut")!;
           /* The self-referencing FK proof: the child's parentItemId is the
            * parent's actual row id, not a dangling minted uuid. */
           expect(leave.parentItemId).toBe(home.id);
