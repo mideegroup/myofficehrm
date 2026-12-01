@@ -33,6 +33,7 @@ import {
 import { STORAGE_PROVIDER } from "../shared/documents/storage-provider.js";
 import { EmployeeRepository } from "../shared/employee/employee.repository.js";
 import { OrgRepository } from "../shared/org/org.repository.js";
+import { StudioRepository } from "../shared/studio/studio.repository.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
 import type { RequestWithId } from "../shared/request-id/request-id.interceptor.js";
 import type { Request } from "express";
@@ -100,6 +101,7 @@ let sensitive: SensitiveService;
 let org: OrgService;
 let orgRepo: OrgRepository;
 let employeeRepo: EmployeeRepository;
+let studioRepo: StudioRepository;
 let authRepo: AuthRepository;
 let storage: StorageProvider;
 let engine: StorageProviderMulterEngine;
@@ -267,6 +269,13 @@ function errorDetails(error: unknown): unknown {
   return typeof body === "object" && body !== null
     ? (body as Record<string, unknown>)["details"]
     : undefined;
+}
+
+function errorDetailList(error: unknown): { path?: unknown; code?: unknown }[] {
+  const details = errorDetails(error);
+  return Array.isArray(details)
+    ? (details as { path?: unknown; code?: unknown }[])
+    : [];
 }
 
 async function expectHttpError(
@@ -459,6 +468,65 @@ async function hire(tenantId: string, extra: Record<string, unknown> = {}) {
   return { employee: hired.item, refs };
 }
 
+interface EssFieldSeed {
+  key: string;
+  type: string;
+  fieldGroup?: string;
+  config?: unknown;
+  overrides?: unknown;
+}
+
+/** Direct def-tree fixture — the consumer spec needs a published form,
+ *  not the studio write surface (P4-T5 already owns that proof). */
+async function seedPublishedEssForm(
+  tenantId: string,
+  fields: readonly EssFieldSeed[],
+) {
+  return run(tenantId, () =>
+    studioRepo.withTx(async (tx) => {
+      const form = await studioRepo.insertFormDefinition(tx, {
+        key: "employee",
+        version: 1,
+        status: "published",
+        schemaVersion: 1,
+        publishedAt: new Date(),
+      });
+      const section = await studioRepo.insertFormSection(tx, {
+        formDefinitionId: form.id,
+        key: "custom",
+        title: "Custom",
+        position: 1,
+        schemaVersion: 1,
+      });
+      let position = 1;
+      for (const field of fields) {
+        const atom = await studioRepo.insertCustomFieldDefinition(tx, {
+          key: field.key,
+          target: "employee",
+          type: field.type,
+          label: `Label ${field.key}`,
+          ...(field.fieldGroup === undefined
+            ? {}
+            : { fieldGroup: field.fieldGroup }),
+          config: field.config ?? {},
+          active: true,
+          schemaVersion: 1,
+        });
+        await studioRepo.insertFormField(tx, {
+          formSectionId: section.id,
+          key: `f-${field.key.replace(/_/g, "-")}`,
+          position: position++,
+          bindingKind: "custom",
+          bindingRef: field.key,
+          customFieldDefinitionId: atom.id,
+          overrides: field.overrides ?? {},
+          schemaVersion: 1,
+        });
+      }
+    }),
+  );
+}
+
 async function storeUpload(
   bytes: Buffer,
   opts: { originalname?: string; mimetype?: string } = {},
@@ -520,6 +588,7 @@ beforeAll(async () => {
   org = app.get(OrgService);
   orgRepo = app.get(OrgRepository);
   employeeRepo = app.get(EmployeeRepository);
+  studioRepo = app.get(StudioRepository);
   authRepo = app.get(AuthRepository);
   storage = app.get<StorageProvider>(STORAGE_PROVIDER);
   engine = new StorageProviderMulterEngine(storage);
@@ -529,6 +598,7 @@ afterAll(async () => {
   if (!DB) return;
   try {
     await run(tenantA, async () => {
+      await studioRepo.withTx((tx) => studioRepo.purgeStudioData(tx));
       await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
       for (const { tenantId: t, userId } of seededUserIds) {
         if (t === tenantA) await authRepo.deleteUser(userId);
@@ -682,6 +752,272 @@ describe("P2-T11 ESS surface", () => {
       // …and the denied patch wrote NOTHING.
       const after = await run(tenantA, () => employees.selfProfile(self));
       expect(after?.preferredName).toBe("New Pref");
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "ESS forms are born-filtered and me/profile customFields enforce the self-axis write matrix",
+    async () => {
+      const selfAccess = {
+        access: { read: "self" as const, write: "self" as const },
+      };
+      await seedPublishedEssForm(tenantA, [
+        { key: "self_text", type: "text", config: selfAccess },
+        { key: "second_self", type: "text", config: selfAccess },
+        { key: "merge_a", type: "text", config: selfAccess },
+        { key: "merge_b", type: "text", config: selfAccess },
+        { key: "self_number", type: "number", config: selfAccess },
+        { key: "toggle", type: "boolean", config: selfAccess },
+        {
+          key: "hidden_self",
+          type: "text",
+          config: selfAccess,
+          overrides: {
+            visibility: { op: "eq", field: "f-toggle", value: true },
+          },
+        },
+        {
+          key: "readonly_self",
+          type: "text",
+          config: selfAccess,
+          overrides: { readOnly: true },
+        },
+        {
+          key: "admin_only",
+          type: "text",
+          config: { access: { read: "admin", write: "admin" } },
+        },
+        {
+          key: "manager_only",
+          type: "text",
+          config: { access: { read: "manager", write: "manager" } },
+        },
+        {
+          key: "permission_only",
+          type: "text",
+          config: {
+            access: {
+              read: "permission:employee:read",
+              write: "permission:employee:read",
+            },
+          },
+        },
+        {
+          key: "grouped_self",
+          type: "text",
+          fieldGroup: "identity",
+          config: selfAccess,
+        },
+      ]);
+      const user = await seedUser(tenantA);
+      const { employee } = await hire(tenantA, { userId: user.id });
+      const foreign = (await hire(tenantA, {})).employee;
+      const self = actor(tenantA, {
+        userId: user.id,
+        permissions: [],
+        grants: [],
+      });
+
+      const descriptor = await run(tenantA, () =>
+        ess.form(self, "employee", req()),
+      );
+      expect(descriptor.data.target).toBe("employee");
+      expect(descriptor.data.surfaceAxis).toBe("self");
+      expect(descriptor.data.source).toBe("definition");
+      const customKeys = descriptor.data.sections
+        .flatMap((section) => section.fields)
+        .filter((field) => field.bindingKind === "custom")
+        .map((field) => field.bindingRef);
+      expect(customKeys).toEqual(
+        expect.arrayContaining([
+          "self_text",
+          "second_self",
+          "merge_a",
+          "merge_b",
+          "self_number",
+          "toggle",
+          "hidden_self",
+          "readonly_self",
+        ]),
+      );
+      for (const key of [
+        "admin_only",
+        "manager_only",
+        "permission_only",
+        "grouped_self",
+      ]) {
+        expect(customKeys).not.toContain(key);
+      }
+      await expectHttpError(
+        run(tenantA, () => ess.form(self, "not-a-target", req())),
+        404,
+      );
+
+      const patched = await run(tenantA, () =>
+        essMe.updateProfile(
+          self,
+          { customFields: { self_text: "alpha" } },
+          req(),
+        ),
+      );
+      expect(patched.data.item.customFields).toEqual({ self_text: "alpha" });
+      const writeAudits = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      );
+      const customWrite = writeAudits.find(
+        (row) =>
+          row.action === "employee.updated" &&
+          row.entityId === employee.id &&
+          ((row.changedFields as string[] | null) ?? []).includes(
+            "customFields.self_text",
+          ),
+      );
+      expect(customWrite).toBeDefined();
+
+      const merged = await run(tenantA, () =>
+        essMe.updateProfile(
+          self,
+          { customFields: { second_self: "second" } },
+          req(),
+        ),
+      );
+      expect(merged.data.item.customFields).toEqual({
+        self_text: "alpha",
+        second_self: "second",
+      });
+      const cleared = await run(tenantA, () =>
+        essMe.updateProfile(self, { customFields: { self_text: null } }, req()),
+      );
+      expect(cleared.data.item.customFields).toEqual({
+        second_self: "second",
+      });
+
+      await Promise.all([
+        run(tenantA, () =>
+          essMe.updateProfile(self, { customFields: { merge_a: "a" } }, req()),
+        ),
+        run(tenantA, () =>
+          essMe.updateProfile(self, { customFields: { merge_b: "b" } }, req()),
+        ),
+      ]);
+      const mergedRow = await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, employee.id),
+        ),
+      );
+      expect((mergedRow?.customFields as Record<string, unknown>).merge_a).toBe(
+        "a",
+      );
+      expect((mergedRow?.customFields as Record<string, unknown>).merge_b).toBe(
+        "b",
+      );
+
+      const expectFieldDenied = async (key: string, code: string) => {
+        const err = await run(tenantA, () =>
+          essMe
+            .updateProfile(self, { customFields: { [key]: "x" } }, req())
+            .catch((e: unknown) => e),
+        );
+        expect(err).toBeInstanceOf(HttpException);
+        expect((err as HttpException).getStatus()).toBe(422);
+        const detail = errorDetailList(err).find(
+          (entry) => entry.path === `customFields.${key}`,
+        );
+        expect(detail).toBeDefined();
+        expect(detail?.code).toBe(code);
+      };
+      await expectFieldDenied("admin_only", "group-denied");
+      await expectFieldDenied("manager_only", "group-denied");
+      await expectFieldDenied("permission_only", "group-denied");
+      await expectFieldDenied("grouped_self", "group-denied");
+      await expectFieldDenied("hidden_self", "hidden-field");
+      await expectFieldDenied("readonly_self", "read-only-field");
+      await expectFieldDenied("ghost_key", "unbound-field");
+      const typeErr = await run(tenantA, () =>
+        essMe
+          .updateProfile(
+            self,
+            { customFields: { self_number: "not-a-number" } },
+            req(),
+          )
+          .catch((e: unknown) => e),
+      );
+      expect(
+        errorDetailList(typeErr).find(
+          (entry) => entry.path === "customFields.self_number",
+        )?.code,
+      ).toBe("bad-value-type");
+
+      const beforeForeign = (mergedRow?.customFields ?? {}) as Record<
+        string,
+        unknown
+      >;
+      const foreignErr = await run(tenantA, () =>
+        essMe
+          .updateProfile(
+            self,
+            {
+              employeeId: foreign.id,
+              subjectEmployeeId: foreign.id,
+              customFields: { self_text: "steered" },
+            },
+            req(),
+          )
+          .catch((e: unknown) => e),
+      );
+      expect((foreignErr as HttpException).getStatus()).toBe(422);
+      const foreignPaths = errorDetailList(foreignErr).map(
+        (entry) => entry.path,
+      );
+      expect(foreignPaths).toEqual(
+        expect.arrayContaining(["employeeId", "subjectEmployeeId"]),
+      );
+      const afterForeign = await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.findEmployeeById(tx, employee.id),
+        ),
+      );
+      expect(afterForeign?.customFields).toEqual(beforeForeign);
+
+      await run(tenantA, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.updateEmployee(tx, employee.id, {
+            customFields: {
+              ...((afterForeign?.customFields ?? {}) as Record<
+                string,
+                unknown
+              >),
+              grouped_self: "classified",
+              admin_only: "server-only",
+            },
+          }),
+        ),
+      );
+      const customReadsBefore = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      ).then((rows) =>
+        rows.filter((row) => row.action === "employee.customfield.read"),
+      );
+      const profile = await run(tenantA, () => essMe.profile(self, req()));
+      expect(profile.data.employee.customFields).toBeDefined();
+      expect(profile.data.employee.customFields).not.toHaveProperty(
+        "grouped_self",
+      );
+      expect(profile.data.employee.customFields).not.toHaveProperty(
+        "admin_only",
+      );
+      expect(profile.data.employee.customFields).toMatchObject({
+        second_self: "second",
+        merge_a: "a",
+        merge_b: "b",
+      });
+      const customReadsAfter = await run(tenantA, () =>
+        orgRepo.withTx((tx) => orgRepo.listAuditLogs(tx)),
+      ).then((rows) =>
+        rows.filter((row) => row.action === "employee.customfield.read"),
+      );
+      expect(customReadsAfter).toHaveLength(customReadsBefore.length);
     },
     TEST_TIMEOUT,
   );

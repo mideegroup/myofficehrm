@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -1146,7 +1146,7 @@ leave §6.4/P3-T6 posture).
 | F-CONFIG-2 | `03` §7's provisional `CustomFieldValue` polymorphic shape retires — §4.1 resolves the eval to JSONB-on-host (`employees.custom_fields`); the provisional paragraph + entity name are stale. | `03` §7 amendment: replace the provisional `CustomFieldValue` paragraph with the §4.1 posture; the uniqueness rule stands satisfied semantically (key↔id 1:1, keys unique per object). |
 | F-CONFIG-3 | `employees` carries no `custom_fields` column — the host needs it for values to exist. | `03` §5 amendment: `employees.custom_fields jsonb NOT NULL DEFAULT '{}'` — additive expand-contract; lands with the first Phase-4 migration. |
 | F-CONFIG-4 | `03` §7 names no layout entity — §2.7 rules layout is a `TenantSetting` selection (`studio.layout`), which `04` §4's "selects — never injects" supports; canon lists entities, not this posture. | `03` §7 SHOULD mirror the selection posture at next edit (or a `LayoutDefinition` entity is a `00` §9 raise — recorded, not preferred). |
-| F-CONFIG-5 | `13` §1 carries no studio rows — §11's descriptor + `customFields` payload/patch rows need canon rows to be contract-true (additive under `13` §2). | `13` §1 amendment lands with the ESS consumer card — the leave.md precedent (`13` v0.6/v0.7): spec text stands under the amendment assumption. |
+| F-CONFIG-5 | `13` §1 carries no studio rows — §11's descriptor + `customFields` payload/patch rows need canon rows to be contract-true (additive under `13` §2). | Landed with P4-T6 — `13` v0.9 §1 carries the §11 rows verbatim, additive under `13` §2. |
 | F-CONFIG-6 | `03` §9's group table describes typed-column coverage — §3.3 rules custom values take the group's permission+audit half only (no `dek1.` sealing inside JSONB). | `03` §9 mirror note at next edit: dynamic values carry scoped-permission + audit gating, never the sealed-column shape. |
 
 Any of these being rejected at review downgrades to its recorded

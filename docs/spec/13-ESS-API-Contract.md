@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.8
+version: 0.9
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
 depends-on: 00 (F5, F7, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes)
-last-updated: 2026-11-30
+last-updated: 2026-12-01
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -31,6 +31,9 @@ Written as a public spec:
 | `GET /bff/v1/capabilities` | Contract version, enabled modules, feature flags, limits — §3's whole mechanism |
 | `GET /bff/v1/me` | Identity + linked employee + tenant info |
 | `GET/PATCH /bff/v1/me/profile` | ESS self-edit (PATCH fields may be approval-gated server-side) |
+| `GET /bff/v1/forms/{target}` | The axis-filtered resolved descriptor — §7.4's shape verbatim; `{target}` = `FORM_TARGETS` member. The ESS profile renders its `self`-readable fields from this — never a full descriptor to filter client-side. |
+| `me/profile` payload gains `customFields` | The subject's values the caller's axes + groups permit — keyed by field `key`, §3.1 shapes; grouped keys need the group read grant (omitted silently otherwise — §4.4's omit posture). |
+| `PATCH me/profile` gains `customFields` | Per-key merge under §4.2's write discipline — `self`-writable ungrouped fields only; a grouped or non-self field rejects per-field `422`. |
 | `GET/POST /bff/v1/me/emergency-contacts` · `PATCH/DELETE …/{id}` | Own emergency contacts (POST honors `Idempotency-Key` — §5) |
 | `GET/POST /bff/v1/me/dependants` · `PATCH/DELETE …/{id}` | Own dependants (POST honors `Idempotency-Key` — §5) |
 | `GET /bff/v1/leave/balances` | Balances per type/period |

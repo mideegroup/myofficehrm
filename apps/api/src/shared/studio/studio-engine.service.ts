@@ -647,6 +647,21 @@ export class StudioEngineService {
     return this.unboundedGrant(scope, key);
   }
 
+  /** config-engine §4.4's custom-value hard gate: the employee-core
+   *  self column does not substitute for a custom field's `<group>:read`
+   *  grant — the own-read exemption covers audit noise, never access. */
+  private customGroupReadHolds(
+    group: string,
+    scope: EmployeeScope,
+    subjectEmployeeId: string | undefined,
+  ): boolean {
+    const key = `${group}:read`;
+    if (subjectEmployeeId !== undefined) {
+      return scopeCovers(scope, subjectEmployeeId, key);
+    }
+    return this.unboundedGrant(scope, key);
+  }
+
   private groupWriteHolds(
     group: string,
     scope: EmployeeScope,
@@ -894,7 +909,13 @@ export class StudioEngineService {
           return false;
         if (
           group !== undefined &&
-          !this.groupReadHolds(group, args.scope, args.subjectEmployeeId)
+          !(field.bindingKind === "custom"
+            ? this.customGroupReadHolds(
+                group,
+                args.scope,
+                args.subjectEmployeeId,
+              )
+            : this.groupReadHolds(group, args.scope, args.subjectEmployeeId))
         )
           return false;
         return true;

@@ -1765,12 +1765,20 @@ export class EmployeeService {
   /** §2.1's link chain materialized — the caller's own employee DTO
    *  projected through their resolved scope, `null` unlinked (the
    *  ESS `me` block; `/me/profile` wraps it + the sub-resources). */
-  async selfProfile(actor: AuthPrincipal): Promise<EmployeeDto | null> {
+  async selfProfile(
+    actor: AuthPrincipal,
+    opts: { includeCustomFields?: boolean } = {},
+  ): Promise<EmployeeDto | null> {
     return this.repo.withTx(async (tx) => {
       const scope = await this.scope.resolve(tx, actor);
       if (scope.ownEmployeeId === undefined) return null;
       const row = await this.repo.findEmployeeById(tx, scope.ownEmployeeId);
-      return row === undefined ? null : this.employeeDto(row, scope);
+      if (row === undefined) return null;
+      if (opts.includeCustomFields !== true) {
+        return this.employeeDto(row, scope);
+      }
+      const custom = await this.customFieldsForRead(tx, row, actor, "self");
+      return this.employeeDto(row, scope, custom.values);
     });
   }
 

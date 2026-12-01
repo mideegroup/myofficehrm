@@ -8,6 +8,27 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T6 — ESS custom-field descriptor + validated self-service values**
+  (2026-12-01, on `feature/p4-ess-custom-fields` — uncommitted pending
+  owner review): `GET /bff/v1/forms/{target}` serves the engine's
+  born-filtered `surfaceAxis:'self'` descriptor (closed `FORM_TARGETS`
+  registry; no full descriptor is ever client-filtered). `GET
+  /bff/v1/me/profile` now carries axis/group-filtered `customFields`;
+  `PATCH /bff/v1/me/profile` admits the `customFields` sub-object and
+  delegates to the same §4.2 `validateValues` gate as the admin employee
+  path, with the subject employee bound only from the auth-linked record.
+  ESS denials surface per-field as `group-denied`, `hidden-field`,
+  `read-only-field`, `unbound-field`, and `bad-value-type`; writes remain
+  per-key merges (`null` clears, concurrent different-key patches merge)
+  with `customFields.<key>` audit paths. Custom grouped values now apply
+  §4.4's strict `<group>:read` grant even on the owner's self read — the
+  own-read exemption suppresses audit noise, never access. F-CONFIG-5 is
+  disposed: `13` v0.9 §1 carries config-engine §11's three rows verbatim.
+  Real-stack evidence: `bff.integration.spec.ts` 13/13, including the
+  full ESS deny matrix, born-filtered descriptor absence assertions,
+  foreign-subject rejection, grouped-read omission, no-owner-read audit,
+  and concurrent per-key merge.
+
 - **P4-T5 — form definitions tree + lifecycle + resolved descriptors**
   (2026-12-01, on `feature/p4-form-defs` — uncommitted pending owner
   review): the first composite-definition write surface. `/studio/forms`

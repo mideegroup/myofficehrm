@@ -154,6 +154,14 @@ export type HistoricalEmploymentBody = z.infer<typeof historicalEmploymentBody>;
 //    fields + identity-group fields (identity:write-gated at the
 //    service). No status, no employment mirrors. ──────────────────────
 
+/** config-engine §4.1 — the custom-field value patch. Keys are the
+ *  definition keys; a key present with `null` clears its stored
+ *  value. Validation/gating is the studio engine's §4.2 write path. */
+const customFieldsPatch = z.record(
+  z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+  z.unknown(),
+);
+
 export const employeePatchBody = z.object({
   firstName: nameField.optional(),
   middleName: optionalName,
@@ -166,24 +174,21 @@ export const employeePatchBody = z.object({
   userId: nullableRef,
   workScheduleId: nullableRef,
   holidayCalendarId: nullableRef,
-  /** config-engine §4.1 — the custom-field value patch. Keys are the
-   *  definition keys; a key present with `null` clears its stored
-   *  value. Validation/gating is the studio engine's §4.2 write path. */
-  customFields: z
-    .record(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), z.unknown())
-    .optional(),
+  customFields: customFieldsPatch.optional(),
 });
 export type EmployeePatchBody = z.infer<typeof employeePatchBody>;
 
-/** §10's Phase-2 self-PATCH (P2-T11) — the ESS `me/profile` write
- *  vocabulary is these two non-grouped fields. `passthrough` keeps
- *  extra keys in the output so the BFF can name them in the per-field
- *  deny (grouped self-writes are Phase-3's approval-gated PATCH — a
- *  stripped-by-zod silent drop would be the defect this refuses). */
+/** §10's ESS self-PATCH (P2-T11 + P4-T6) — the two non-grouped base
+ *  fields plus the engine-gated `customFields` patch. `passthrough`
+ *  keeps extra keys in the output so the BFF can name them in the
+ *  per-field deny (grouped base-field self-writes are Phase-3's
+ *  approval-gated PATCH — a stripped-by-zod silent drop would be the
+ *  defect this refuses). */
 export const selfProfilePatchBody = z
   .object({
     preferredName: optionalName,
     phone: phoneField,
+    customFields: customFieldsPatch.optional(),
   })
   .passthrough();
 export type SelfProfilePatchBody = z.infer<typeof selfProfilePatchBody>;
