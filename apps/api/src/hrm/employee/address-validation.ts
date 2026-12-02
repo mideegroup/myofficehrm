@@ -44,9 +44,9 @@ export async function validateAddressWriteShape(
   if (issues.length > 0) throw validationFailed(issues);
 
   const country = address.country!.trim().toUpperCase();
-  const state = address.state!.trim().toUpperCase();
+  const stateInput = address.state!.trim();
+  let state = stateInput;
   address.country = country;
-  address.state = state;
   address.city = address.city!.trim();
   address.postalCode = address.postalCode!.trim();
 
@@ -57,6 +57,7 @@ export async function validateAddressWriteShape(
       message: "country must be an ISO-3166-1 alpha-2 code",
     });
   } else if (await repo.hasIsoSubdivisions(tx, country)) {
+    state = stateInput.toUpperCase();
     const subdivision = await repo.findIsoSubdivisionByCode(tx, country, state);
     if (subdivision === undefined) {
       issues.push({
@@ -65,5 +66,6 @@ export async function validateAddressWriteShape(
       });
     }
   }
+  address.state = state;
   if (issues.length > 0) throw validationFailed(issues);
 }

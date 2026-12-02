@@ -1323,6 +1323,7 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
         ),
       );
       expect(subdivisionless.item.type).toBe("work");
+      expect(subdivisionless.item).toMatchObject({ state: "Vatican City" });
 
       const saved = await run(tenantA, () =>
         employees.upsertAddress(
