@@ -720,6 +720,11 @@ describe("P2-T11 ESS surface", () => {
       expect(data.bankAccounts[0]!.accountNumber).toBe("••••9012");
       expect(data.contacts).toHaveLength(1);
       expect(data.compensation).toEqual([]);
+      // The active employment rides the composite — the profile page's
+      // rule evaluation needs it for employment-backed builtin inputs
+      // (jobTitle & friends), matching the server's host record.
+      expect(data.employments).toHaveLength(1);
+      expect(data.employments[0]!.status).toBe("active");
       // notes have NO self cell — no surface exists to omit; the
       // shape simply never carries them.
       expect("notes" in data).toBe(false);

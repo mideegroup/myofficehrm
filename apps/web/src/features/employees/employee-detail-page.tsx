@@ -16,6 +16,7 @@ import {
   hostValuesFor,
   isSavableBuiltin,
   splitChangedValues,
+  partialSaveOverrides,
   writeOwnership,
 } from "../../studio/host-values";
 import { ResolvedForm } from "../../studio/resolved-form";
@@ -195,12 +196,7 @@ export function EmployeeDetailPage() {
               setErrors(
                 Object.assign({}, ...failures.map((failure) => failure.errors)),
               );
-              const overrides: Record<string, unknown> = {};
-              for (const failure of failures) {
-                for (const key of failure.keys) {
-                  if (key in changed) overrides[key] = changed[key];
-                }
-              }
+              const overrides = partialSaveOverrides(changed, failures);
               setDraftOverrides(
                 Object.keys(overrides).length > 0 ? overrides : null,
               );

@@ -79,6 +79,17 @@ versioning follows SemVer once tagged releases begin.
   e2e leg runs on the empty beta tenant with seeded items, mutating a
   label/title before save so the PATCH round-trip is proven positive.
 
+- **P4-T9 review round 3 — ESS rule-input parity + retry-invariant
+  coverage** (2026-12-02, same branch): the ESS profile composite now
+  carries `employments`, and the profile page projects builtin rule
+  inputs from the same rows the server reads (home address + active
+  employment) — a visibility rule referencing addressCity or jobTitle
+  no longer mis-evaluates client-side. The partial-save retry
+  reconciliation is extracted into pure `seedFormDraft` /
+  `partialSaveOverrides` helpers with the full retry cycle pinned
+  under test; the e2e lint break that failed the round-2 gate is fixed.
+
+
 - **P4-T8 — studio builders for menus, dashboards, and themes** (2026-12-01,
   on `feature/p4-builders` — uncommitted pending owner review): the three
   remaining composite write surfaces land on the shared P4-T5 lifecycle

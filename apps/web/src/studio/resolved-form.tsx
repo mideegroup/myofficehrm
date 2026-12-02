@@ -10,6 +10,7 @@ import { useMemo, useState } from "react";
 
 import { t } from "../i18n";
 import type { FormDescriptor, FormFieldDescriptor } from "../types/studio";
+import { seedFormDraft } from "./host-values";
 
 export type StudioDraftValues = Record<string, unknown>;
 
@@ -350,23 +351,10 @@ function ResolvedFormInner({
     () => descriptor.sections.flatMap((section) => section.fields),
     [descriptor],
   );
-  const baseline = () => {
-    const base: StudioDraftValues = { ...extraValues };
-    for (const field of fields) {
-      base[field.key] = initialValues[field.key] ?? field.default ?? null;
-    }
-    return base;
-  };
-  const [values, setValues] = useState<StudioDraftValues>(() => {
-    const draft = baseline();
-    if (draftOverrides !== undefined) {
-      for (const field of fields) {
-        if (field.key in draftOverrides)
-          draft[field.key] = draftOverrides[field.key];
-      }
-    }
-    return draft;
-  });
+  const seeded = () =>
+    seedFormDraft(fields, initialValues, extraValues, draftOverrides);
+  const baseline = () => seeded().baseline;
+  const [values, setValues] = useState<StudioDraftValues>(() => seeded().draft);
   const [initial] = useState(baseline);
   const fieldTypes = useMemo(
     // extraFieldTypes types the evaluation-only values (extraValues): a

@@ -39,6 +39,7 @@ export interface EmployeeDto {
 export interface EmploymentDto {
   id: string;
   employeeId: string;
+  status: string;
   jobTitle: string | null;
   departmentId: string | null;
   locationId: string | null;

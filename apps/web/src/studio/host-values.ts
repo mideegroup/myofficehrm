@@ -192,3 +192,85 @@ export function splitChangedValues(
   }
   return { hostPatch, customFields, addresses };
 }
+
+/** The ESS profile page's evaluation-only builtin inputs (spec 13 §8.3
+ *  composite). The server's rule evaluation reads builtin inputs from the
+ *  employee row PLUS the home address and active employment rows — the
+ *  browser must evaluate the same rules against the same values or a
+ *  condition referencing e.g. addressCity or jobTitle mis-evaluates
+ *  client-side (a populated city read as null fails `notEmpty` and hides
+ *  a field the server would show). The composite response carries all
+ *  three sources; this projection selects the rows the server selects
+ *  (home address, status-active employment) and reuses the admin host
+ *  projection so builtin keys never drift between surfaces. */
+export function profileBuiltinInputs(
+  descriptor: FormDescriptor,
+  profile: {
+    employee?: EmployeeDto | undefined;
+    employments?: EmploymentDto[] | undefined;
+    addresses?: AddressDto[] | undefined;
+  },
+): Record<string, unknown> {
+  if (profile.employee === undefined) return {};
+  const employment = (profile.employments ?? []).find(
+    (row) => row.status === "active",
+  );
+  const projected = hostValuesFor(
+    descriptor,
+    profile.employee,
+    employment,
+    profile.addresses ?? [],
+  );
+  const values: Record<string, unknown> = {};
+  for (const section of descriptor.sections) {
+    for (const field of section.fields) {
+      if (field.bindingKind === "builtin")
+        values[field.key] = projected[field.key] ?? null;
+    }
+  }
+  return values;
+}
+
+/** Draft seeding for a (re)mounted form: the baseline is the server's
+ *  reconciled state — draft overrides (rejected edits re-seeded after a
+ *  partial save) apply ONLY to the draft. This split is the retry
+ *  invariant: a successful write's value IS the baseline, so it never
+ *  resubmits; a rejected edit sits in the draft only, so it still diffs
+ *  as changed and rides the next submission. */
+export function seedFormDraft(
+  fields: readonly { key: string; default?: unknown }[],
+  initialValues: Record<string, unknown>,
+  extraValues: Record<string, unknown>,
+  draftOverrides?: Record<string, unknown> | undefined,
+): { draft: Record<string, unknown>; baseline: Record<string, unknown> } {
+  const baseline: Record<string, unknown> = { ...extraValues };
+  for (const field of fields) {
+    baseline[field.key] = initialValues[field.key] ?? field.default ?? null;
+  }
+  const draft = { ...baseline };
+  if (draftOverrides !== undefined) {
+    for (const field of fields) {
+      if (field.key in draftOverrides)
+        draft[field.key] = draftOverrides[field.key];
+    }
+  }
+  return { draft, baseline };
+}
+
+/** The keys a partial save must re-seed as draft overrides: exactly the
+ *  changed keys carried by the FAILED writes. Successful writes reconcile
+ *  through the reload's server state — re-seeding them too would resend
+ *  already-saved edits on the retry (and mask genuine concurrent
+ *  conflicts). */
+export function partialSaveOverrides(
+  changed: Record<string, unknown>,
+  failures: readonly { keys: readonly string[] }[],
+): Record<string, unknown> {
+  const overrides: Record<string, unknown> = {};
+  for (const failure of failures) {
+    for (const key of failure.keys) {
+      if (key in changed) overrides[key] = changed[key];
+    }
+  }
+  return overrides;
+}

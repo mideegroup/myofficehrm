@@ -113,7 +113,7 @@ export class EssMeController {
     // self cell reads (if a row ever flips to self-`never`, the
     // section leaves the composite — the whole response must never
     // 403 over a section a self can't see).
-    const [addresses, contacts, dependants, compensation, bank, tax] =
+    const [addresses, contacts, dependants, compensation, bank, tax, jobs] =
       await Promise.all([
         this.employees.listAddresses(employee.id, principal, m),
         this.rowset.listContacts(employee.id, principal),
@@ -121,10 +121,12 @@ export class EssMeController {
         this.sensitive.listCompensation(employee.id, principal, m),
         this.sensitive.listBankAccounts(employee.id, principal, m),
         this.sensitive.listTaxIdentifiers(employee.id, principal, m),
+        this.employees.listEmployments(employee.id, principal),
       ]);
     return this.envelope(request, {
       employee,
       addresses: addresses.items,
+      employments: jobs.items,
       contacts: contacts.items,
       dependants: dependants.items,
       compensation: compensation.items,

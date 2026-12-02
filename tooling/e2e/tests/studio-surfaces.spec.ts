@@ -698,7 +698,6 @@ test("menu/dashboard create buttons create empty drafts; detail round-trip saves
     beta.adminEmail,
     beta.adminPassword,
   );
-  const suffix = Date.now().toString(36);
   try {
     // Converge re-runs: HARD-DELETE any chain a previous execution
     // left. Purge is wrong here — it keeps the row (restorable trash;

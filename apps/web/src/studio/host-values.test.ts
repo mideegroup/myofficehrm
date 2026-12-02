@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import type { FormDescriptor } from "../types/studio";
-import { splitChangedValues, writeOwnership } from "./host-values";
+import {
+  partialSaveOverrides,
+  profileBuiltinInputs,
+  seedFormDraft,
+  splitChangedValues,
+  writeOwnership,
+} from "./host-values";
 
 function descriptor(): FormDescriptor {
   return {
@@ -145,5 +151,161 @@ describe("writeOwnership", () => {
       [],
     );
     expect(edit.addresses[0]?.body?.["line1"]).toBe("21 First Ave");
+  });
+});
+
+describe("profileBuiltinInputs", () => {
+  // Regression (PR #86 r3): the server's rule evaluation reads builtin
+  // inputs from the home address and active employment rows in addition
+  // to the employee object — the ESS profile evaluation must use the
+  // same values or a notEmpty rule on e.g. home city mis-hides a field.
+  const employee = {
+    id: "e1",
+    firstName: "Nimal",
+    customFields: {},
+  };
+  const home = {
+    id: "a1",
+    type: "home",
+    line1: "12 Lake Rd",
+    city: "Kandy",
+    state: null,
+    postalCode: null,
+    country: "LK",
+  };
+  const activeJob = {
+    id: "j1",
+    employeeId: "e1",
+    status: "active",
+    jobTitle: "Engineer",
+    startDate: "2024-01-01",
+  };
+  const endedJob = {
+    id: "j0",
+    employeeId: "e1",
+    status: "terminated",
+    jobTitle: "Intern",
+    startDate: "2023-01-01",
+  };
+
+  it("projects address-backed builtins from the home row", () => {
+    const values = profileBuiltinInputs(descriptor(), {
+      employee: employee as never,
+      addresses: [home as never],
+      employments: [],
+    });
+    expect(values["home-city"]).toBe("Kandy");
+  });
+
+  it("projects employment-backed builtins from the ACTIVE employment only", () => {
+    const desc = {
+      ...descriptor(),
+      sections: [
+        {
+          key: "s",
+          title: "S",
+          position: 1,
+          collapsible: false,
+          fields: [
+            {
+              key: "job",
+              label: "Job",
+              position: 1,
+              bindingKind: "builtin",
+              bindingRef: "jobTitle",
+            },
+          ],
+        },
+      ],
+    } as unknown as FormDescriptor;
+    const values = profileBuiltinInputs(desc, {
+      employee: employee as never,
+      addresses: [],
+      employments: [endedJob as never, activeJob as never],
+    });
+    expect(values["job"]).toBe("Engineer");
+  });
+
+  it("reads null — not a stale row — when no home address or active job exists", () => {
+    const values = profileBuiltinInputs(descriptor(), {
+      employee: employee as never,
+      addresses: [],
+      employments: [endedJob as never],
+    });
+    expect(values["home-city"]).toBeNull();
+  });
+
+  it("never projects custom-keyed fields as builtin inputs", () => {
+    const values = profileBuiltinInputs(descriptor(), {
+      employee: { ...employee, customFields: { fav_colour: "teal" } } as never,
+      addresses: [home as never],
+      employments: [],
+    });
+    expect("custom-fav" in values).toBe(false);
+  });
+});
+
+describe("partial-save retry reconciliation", () => {
+  // Regression (PR #86 r3): after one write succeeds and another fails,
+  // the remount must keep the rejected edits diffable while the saved
+  // edits become the baseline — a rejected edit disappearing, or a saved
+  // edit resubmitting on retry, are both pinned impossible here.
+  const fields = [
+    { key: "first-name" },
+    { key: "home-city" },
+    { key: "custom-fav" },
+  ];
+
+  it("seeds failed keys into the draft but never the baseline", () => {
+    const changed = { "first-name": "Nimal", "home-city": "Kandy" };
+    // Employee write (first-name) succeeded; the address write carrying
+    // home-city failed. Ownership drives the failure key lists.
+    const ownership = writeOwnership(descriptor(), Object.keys(changed));
+    expect(ownership.employee).toEqual(["first-name"]);
+    expect(ownership.home).toEqual(["home-city"]);
+    const overrides = partialSaveOverrides(changed, [{ keys: ownership.home }]);
+    expect(overrides).toEqual({ "home-city": "Kandy" });
+    // The reload reconciled the successful write — baseline carries the
+    // server values; overrides re-seed only the rejected edit.
+    const reconciled = { "first-name": "Nimal", "home-city": null };
+    const { draft, baseline } = seedFormDraft(
+      fields,
+      reconciled,
+      {},
+      overrides,
+    );
+    expect(baseline["first-name"]).toBe("Nimal");
+    expect(draft["home-city"]).toBe("Kandy");
+    expect(baseline["home-city"]).toBeNull();
+    // Retry diff: the failed key still submits, the saved key does not.
+    const retryChanged: Record<string, unknown> = {};
+    for (const field of fields) {
+      if (draft[field.key] !== baseline[field.key])
+        retryChanged[field.key] = draft[field.key];
+    }
+    expect(Object.keys(retryChanged)).toEqual(["home-city"]);
+  });
+
+  it("a fully successful save produces no overrides and a clean retry diff", () => {
+    const overrides = partialSaveOverrides({ "first-name": "Nimal" }, []);
+    expect(overrides).toEqual({});
+    const { draft, baseline } = seedFormDraft(
+      fields,
+      { "first-name": "Nimal" },
+      {},
+      undefined,
+    );
+    expect(draft).toEqual(baseline);
+  });
+
+  it("overrides never apply to keys outside the descriptor fields", () => {
+    const { draft } = seedFormDraft(
+      fields,
+      {},
+      {},
+      { "not-a-field": "x", "home-city": "Kandy" },
+    );
+    expect("not-a-field" in draft).toBe(false);
+    expect(draft["home-city"]).toBe("Kandy");
   });
 });

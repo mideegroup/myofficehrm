@@ -5,6 +5,7 @@ import { t } from "../../i18n";
 import { ApiError } from "../../services/api";
 import { essApi, type EssProfileData } from "../../services/ess";
 import { studioFieldErrors } from "../../studio/error-map";
+import { profileBuiltinInputs } from "../../studio/host-values";
 import { ResolvedForm } from "../../studio/resolved-form";
 import type { FieldType } from "@myofficehrm/studio-schemas";
 
@@ -77,13 +78,20 @@ export function ProfilePage() {
   // (e.g. preferredName) — stripping the builtin rows from the render
   // descriptor must not strip them from the evaluator's record, or the
   // condition evaluates against a missing value.
-  const builtinValues: Record<string, unknown> = {};
+  // Mirror the server's evaluation inputs: the engine reads builtin
+  // values from the employee row PLUS the home address and the active
+  // employment — a flat employee-object lookup leaves those null and a
+  // notEmpty rule on e.g. addressCity or jobTitle hides a field the
+  // server shows. profileBuiltinInputs selects the same rows.
+  const builtinValues = profileBuiltinInputs(descriptor, {
+    employee: profile.employee as never,
+    employments: profile.employments as never,
+    addresses: profile.addresses as never,
+  });
   const builtinTypes: Record<string, FieldType> = {};
   for (const section of descriptor.sections) {
     for (const field of section.fields) {
       if (field.bindingKind !== "builtin") continue;
-      builtinValues[field.key] =
-        (profile.employee?.[field.bindingRef] as unknown) ?? null;
       // The evaluator rejects a typeless reference before reading the
       // value — stripping builtin rows from the render descriptor must
       // not strip their types, or preferredName conditions still fail.
