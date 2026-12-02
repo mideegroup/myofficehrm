@@ -25,6 +25,7 @@ import {
 } from "../shared/request-id/request-id.interceptor.js";
 import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
 import { studioValidationFailed } from "../shared/studio/studio.errors.js";
+import { zodIssuesToStudio } from "./studio-forms.dto.js";
 import {
   StudioLayoutService,
   type StudioRequestMeta,
@@ -101,6 +102,24 @@ function surfaceAxis(value: unknown): string {
   invalid("surface", "axis-unknown", "surface must be an access axis");
 }
 
+function localeKey(value: unknown): string {
+  if (value === undefined) return "en";
+  if (
+    typeof value !== "string" ||
+    value.length > 35 ||
+    !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(value)
+  ) {
+    invalid("locale", "bad-value-type", "locale must be a BCP-47-like key");
+  }
+  return value;
+}
+
+const labelOverridesSchema = z.record(
+  z.string().min(1).max(35),
+  z.record(z.string().min(1).max(160), z.string().trim().min(1).max(160)),
+);
+const putLabelsSchema = z.object({ overrides: labelOverridesSchema }).strict();
+
 @Controller("studio")
 export class StudioSurfaceController {
   constructor(
@@ -134,8 +153,9 @@ export class StudioSurfaceController {
       "bad-value-type",
     );
     const surface = surfaceAxis(query["surface"]);
+    const locale = localeKey(query["locale"]);
     return this.engine
-      .resolveForm(target as never, surface, { principal })
+      .resolveForm(target as never, surface, { principal, locale })
       .then((data) => envelope(request, data));
   }
 
@@ -217,6 +237,36 @@ export class StudioSurfaceController {
       request,
       await this.layout.put(
         value as (typeof LAYOUTS)[number],
+        principal,
+        meta(request),
+      ),
+    );
+  }
+
+  @RequiresPermissions("studio:read")
+  @Get("labels")
+  async getLabels(@Req() request: RequestWithId) {
+    return envelope(request, await this.layout.getLabels());
+  }
+
+  /* The override surface for the `02` §8 label seam. The value is one
+   * TenantSetting JSON document keyed by locale, then label key — never
+   * per-label columns or executable config. */
+  @RequiresPermissions("studio:write")
+  @Put("labels")
+  async putLabels(
+    @CurrentUser() principal: AuthPrincipal,
+    @Body() body: unknown,
+    @Req() request: RequestWithId,
+  ) {
+    const parsed = putLabelsSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw studioValidationFailed(zodIssuesToStudio(parsed.error.issues));
+    }
+    return envelope(
+      request,
+      await this.layout.putLabels(
+        parsed.data.overrides,
         principal,
         meta(request),
       ),

@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import { config } from "./config.js";
-import { connect } from "./db.js";
+import { connect, tx } from "./db.js";
+import { dropTenantFixtures, seedTenantFixture } from "./fixtures.js";
 import { coverage } from "./coverage.js";
 import { drift } from "./drift.js";
 import { isolation } from "./isolation.js";
@@ -26,6 +29,122 @@ const DB =
   !!process.env.BUSINESS_DATABASE_URL &&
   !!process.env.MIGRATION_ADMIN_URL;
 const envIt = DB ? it : it.skip;
+
+describe("P4-T11 address expand-contract shape", () => {
+  envIt(
+    "a planted legacy NULL row survives the NOT VALID expansion while new incomplete writes reject",
+    async () => {
+      const slug = `chk-address-${randomUUID().slice(0, 8)}`;
+      const runtime = await connect(config.runtimeUrl);
+      const migration = await connect(config.migrationUrl);
+      const admin = await connect(config.adminUrl);
+      try {
+        const fixture = await seedTenantFixture(runtime, slug, "Address Check");
+        const planted = await tx(runtime, async () => {
+          await runtime.query(
+            "SELECT set_config('app.current_tenant_id', $1::text, true)",
+            [fixture.id],
+          );
+          const employee = await runtime.query<{ id: string }>(
+            `INSERT INTO business.employees (tenant_id, first_name, last_name)
+             VALUES ($1, 'Legacy', 'Fixture') RETURNING id`,
+            [fixture.id],
+          );
+          const address = await runtime.query<{
+            id: string;
+            city: string | null;
+            state: string | null;
+            postal_code: string | null;
+            country: string | null;
+          }>(
+            `INSERT INTO business.addresses
+               (tenant_id, employee_id, type, line1)
+             VALUES ($1, $2, 'home', '1 Legacy Lane')
+             RETURNING id, city, state, postal_code, country`,
+            [fixture.id, employee.rows[0]!.id],
+          );
+          return {
+            address: address.rows[0]!,
+            employeeId: employee.rows[0]!.id,
+          };
+        });
+        expect(planted.address.city).toBeNull();
+        expect(planted.address.state).toBeNull();
+        expect(planted.address.postal_code).toBeNull();
+        expect(planted.address.country).toBeNull();
+
+        const constraint = await migration.query<{
+          convalidated: boolean;
+        }>(
+          `SELECT convalidated FROM pg_constraint
+            WHERE conname = 'addresses_required_fields_check'
+              AND conrelid = 'business.addresses'::regclass`,
+        );
+        expect(constraint.rows[0]?.convalidated).toBe(false);
+
+        const reread = await tx(runtime, async () => {
+          await runtime.query(
+            "SELECT set_config('app.current_tenant_id', $1::text, true)",
+            [fixture.id],
+          );
+          const row = await runtime.query<{ city: string | null }>(
+            `SELECT city FROM business.addresses
+              WHERE tenant_id = $1 AND id = $2`,
+            [fixture.id, planted.address.id],
+          );
+          return row.rows[0];
+        });
+        expect(reread?.city).toBeNull();
+
+        await expect(
+          tx(runtime, async () => {
+            await runtime.query(
+              "SELECT set_config('app.current_tenant_id', $1::text, true)",
+              [fixture.id],
+            );
+            await runtime.query(
+              `INSERT INTO business.addresses
+                 (tenant_id, employee_id, type, line1, shape_version)
+               VALUES ($1, $2, 'mailing', '2 Incomplete Lane', 2)`,
+              [fixture.id, planted.employeeId],
+            );
+          }),
+        ).rejects.toThrow(/addresses_required_fields_check/);
+      } finally {
+        await dropTenantFixtures(admin, [slug]).catch(() => {});
+        await runtime.end().catch(() => {});
+        await migration.end().catch(() => {});
+        await admin.end().catch(() => {});
+      }
+    },
+  );
+
+  envIt(
+    "ISO-3166 catalogs are populated as business-schema value references",
+    async () => {
+      const migration = await connect(config.migrationUrl);
+      try {
+        const counts = await migration.query<{
+          countries: string;
+          subdivisions: string;
+        }>(
+          `SELECT
+           (SELECT count(*) FROM business.iso_countries)::text AS countries,
+           (SELECT count(*) FROM business.iso_subdivisions)::text AS subdivisions`,
+        );
+        expect(Number(counts.rows[0]?.countries)).toBeGreaterThanOrEqual(249);
+        expect(Number(counts.rows[0]?.subdivisions)).toBeGreaterThan(4000);
+        const sample = await migration.query(
+          `SELECT code FROM business.iso_subdivisions
+          WHERE country_alpha2 = 'LK' AND code = 'LK-11'`,
+        );
+        expect(sample.rows.length).toBe(1);
+      } finally {
+        await migration.end().catch(() => {});
+      }
+    },
+  );
+});
 
 describe("schema-policy coverage (adr/0007 cond 4)", () => {
   envIt(

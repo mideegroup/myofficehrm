@@ -41,6 +41,13 @@ import {
   scopeGroupWrite,
 } from "../auth/scope-resolver.js";
 import type { BusinessTx } from "../db/tenant-executor.js";
+import {
+  labelKeyForBinding,
+  parseTenantLabelOverrides,
+  resolveLabel,
+  STUDIO_LABELS_SETTING_KEY,
+  type TenantLabelOverrides,
+} from "../i18n/labels.js";
 import { StudioRepository } from "./studio.repository.js";
 import {
   studioHostNotFound,
@@ -57,6 +64,8 @@ export interface StudioCaller {
   principal: AuthPrincipal;
   subjectEmployeeId?: string | undefined;
   modules?: Readonly<Record<string, boolean>> | undefined;
+  /** Exact locale key for server-resolved labels; defaults to `en`. */
+  locale?: string | undefined;
 }
 
 export type StudioSurfaceAxis = "admin" | "self" | (string & {});
@@ -587,6 +596,7 @@ function canonicalAxisHash(caller: StudioCaller): string {
         grants,
         subjectEmployeeId: caller.subjectEmployeeId ?? null,
         modules: caller.modules ?? null,
+        locale: caller.locale ?? "en",
       }),
     )
     .digest("hex");
@@ -669,11 +679,20 @@ export class StudioEngineService {
     this.invalidateDefinition(tenantId, "form", target);
   }
 
-  /** Setting writes evict the theme/layout descriptor families. */
+  /** Setting writes evict the affected descriptor families. Label overrides
+   *  are embedded in form skeletons, so they conservatively evict every
+   *  tenant form descriptor; theme/layout keep their narrower families. */
   invalidateSetting(
     tenantId: string,
-    settingKey: "studio.activeTheme" | "studio.layout",
+    settingKey: "studio.activeTheme" | "studio.layout" | "studio.labels",
   ): void {
+    if (settingKey === "studio.labels") {
+      const prefix = this.cacheKey(tenantId, ["form"]);
+      for (const keyOfCache of [...this.cache.keys()]) {
+        if (keyOfCache.startsWith(prefix)) this.cache.delete(keyOfCache);
+      }
+      return;
+    }
     this.invalidateDefinition(
       tenantId,
       settingKey === "studio.activeTheme" ? "theme" : "layout",
@@ -892,7 +911,12 @@ export class StudioEngineService {
       bindingRef: string;
       overrides?: unknown;
       schemaVersion?: number | undefined;
+      /** Internal marker distinguishing the canonical builtin fallback label
+       *  from a tenant-authored arrangement label override. */
+      canonicalDefault?: boolean | undefined;
     }[];
+    labelResolver?:
+      ((bindingRef: string, fallback: string) => string) | undefined;
     custom: ReadonlyMap<string, CustomFieldDefinition>;
     missingCustom: ReadonlySet<string>;
     caller: StudioCaller;
@@ -949,6 +973,7 @@ export class StudioEngineService {
           bindingKind: "builtin",
           bindingRef: field.bindingRef,
           overrides: { label: field.label },
+          canonicalDefault: true,
         });
       }
       if (!bySection.has(section.key)) {
@@ -1091,7 +1116,10 @@ export class StudioEngineService {
         ...(type === undefined ? {} : { type }),
         label:
           typeof overrides["label"] === "string"
-            ? overrides["label"]
+            ? field.canonicalDefault === true &&
+              args.labelResolver !== undefined
+              ? args.labelResolver(field.bindingRef, overrides["label"])
+              : overrides["label"]
             : (custom?.label ?? field.bindingRef),
         ...(typeof overrides["helpText"] === "string" ||
         custom?.helpText != null
@@ -1200,6 +1228,21 @@ export class StudioEngineService {
   }> {
     const scope = await this.scopeResolver.resolve(tx, caller.principal);
     const subjectEmployeeId = this.subjectFor(surfaceAxis, caller, scope);
+    const labelsSetting = await this.repo.getTenantSetting(
+      tx,
+      STUDIO_LABELS_SETTING_KEY,
+    );
+    const tenantLabels: TenantLabelOverrides = parseTenantLabelOverrides(
+      labelsSetting?.value,
+    );
+    const locale = caller.locale ?? "en";
+    const labelResolver = (bindingRef: string, fallback: string): string => {
+      const key = labelKeyForBinding(bindingRef);
+      return (
+        resolveLabel(key, { locale, tenantOverrides: tenantLabels })?.value ??
+        fallback
+      );
+    };
     const row = await this.repo.findPublishedFormDefinition(tx, target);
     if (row === undefined) {
       const descriptor = this.compileFormRows({
@@ -1219,10 +1262,12 @@ export class StudioEngineService {
             bindingKind: "builtin" as const,
             bindingRef: f.bindingRef,
             overrides: { label: f.label },
+            canonicalDefault: true,
           })),
         ),
         custom: new Map(),
         missingCustom: new Set(),
+        labelResolver,
         caller,
         scope,
         subjectEmployeeId,
@@ -1348,6 +1393,7 @@ export class StudioEngineService {
       })),
       custom,
       missingCustom,
+      labelResolver,
       caller,
       scope,
       subjectEmployeeId,

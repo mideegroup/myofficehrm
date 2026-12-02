@@ -409,6 +409,18 @@ export const ERASURE_MANIFEST = {
       subject: [{ scope: "user", mode: "delete", via: { kind: "self" } }],
     },
     { table: "tenant_settings", tenant: "delete" },
+    {
+      table: "iso_countries",
+      tenant: "exempt",
+      reason:
+        "P4-T11 ISO-3166-1 reference data is platform-global lookup content replicated into the business schema — it carries no tenant or subject data and survives tenant/subject erasure",
+    },
+    {
+      table: "iso_subdivisions",
+      tenant: "exempt",
+      reason:
+        "P4-T11 ISO-3166-2 reference data is platform-global lookup content replicated into the business schema — it carries no tenant or subject data and survives tenant/subject erasure",
+    },
     { table: "password_policies", tenant: "delete" },
     {
       table: "consistency_findings",

@@ -380,6 +380,43 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
   );
 
   envIt(
+    "tenant label overrides reach canonical address labels through studio.labels",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      const caller: StudioCaller = {
+        principal: actor(tenantId, {
+          roles: ["tenant-admin"],
+          permissions: ["identity:read"],
+        }),
+      };
+      const initial = await run(tenantId, () =>
+        engine.resolveForm("employee", "admin", caller),
+      );
+      const cityBefore = initial.sections
+        .flatMap((s) => s.fields)
+        .find((f) => f.bindingRef === "addressCity");
+      expect(cityBefore?.label).toBe("City");
+
+      await run(tenantId, () =>
+        studioRepo.withTx((tx) =>
+          studioRepo.upsertTenantSetting(tx, "studio.labels", {
+            en: { "employee.address.city": "Suburb" },
+          }),
+        ),
+      );
+      engine.invalidateSetting(tenantId, "studio.labels");
+      const overridden = await run(tenantId, () =>
+        engine.resolveForm("employee", "admin", caller),
+      );
+      const cityAfter = overridden.sections
+        .flatMap((s) => s.fields)
+        .find((f) => f.bindingRef === "addressCity");
+      expect(cityAfter?.label).toBe("Suburb");
+    },
+  );
+
+  envIt(
     "published def in-lines custom atoms + canonical fallback fills unbound builtins",
     { timeout: TEST_TIMEOUT },
     async () => {

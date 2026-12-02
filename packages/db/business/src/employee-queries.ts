@@ -33,6 +33,8 @@ import {
   employments,
   fileObjects,
   importJobs,
+  isoCountries,
+  isoSubdivisions,
   leaveRequests,
   legalEntities,
   lifecycleEvents,
@@ -61,6 +63,8 @@ import {
  */
 export type EmployeeRow = typeof employees.$inferSelect;
 export type AddressRow = typeof addresses.$inferSelect;
+export type IsoCountryRow = typeof isoCountries.$inferSelect;
+export type IsoSubdivisionRow = typeof isoSubdivisions.$inferSelect;
 export type EmploymentRow = typeof employments.$inferSelect;
 export type LifecycleEventRow = typeof lifecycleEvents.$inferSelect;
 export type TerminationRow = typeof terminations.$inferSelect;
@@ -895,6 +899,61 @@ export async function findTerminationByEmployment(
 
 // ── Addresses ───────────────────────────────────────────────────────
 
+/** ISO-3166 value lookup (P4-T11/D-P3-5). The reference tables are
+ *  platform-global rows in the business schema, so they ride the same
+ *  tenant transaction without becoming tenant data or a cross-schema
+ *  dependency. Input is normalized to the ISO upper-case code shape. */
+export async function findIsoCountryByAlpha2(
+  tx: BusinessTx,
+  alpha2: string,
+): Promise<IsoCountryRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(isoCountries)
+    .where(eq(isoCountries.alpha2, alpha2.trim().toUpperCase()))
+    .limit(1);
+  return rows[0];
+}
+
+/** Whether the catalog has real ISO-3166-2 subdivisions for a country.
+ *  The source snapshot pads subdivision-less countries with a synthetic
+ *  `<CC>-<CC>` country row; those rows are not ISO subdivisions and must
+ *  not force callers to invent a code. */
+export async function hasIsoSubdivisions(
+  tx: BusinessTx,
+  countryAlpha2: string,
+): Promise<boolean> {
+  const rows = await tx
+    .select({ n: count() })
+    .from(isoSubdivisions)
+    .where(
+      and(
+        eq(isoSubdivisions.countryAlpha2, countryAlpha2.trim().toUpperCase()),
+        sql`${isoSubdivisions.code} <> ${isoSubdivisions.countryAlpha2} || '-' || ${isoSubdivisions.countryAlpha2}`,
+      ),
+    );
+  return Number(rows[0]?.n ?? 0) > 0;
+}
+
+/** ISO-3166-2 lookup constrained to the parent alpha-2 country. */
+export async function findIsoSubdivisionByCode(
+  tx: BusinessTx,
+  countryAlpha2: string,
+  code: string,
+): Promise<IsoSubdivisionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(isoSubdivisions)
+    .where(
+      and(
+        eq(isoSubdivisions.countryAlpha2, countryAlpha2.trim().toUpperCase()),
+        eq(isoSubdivisions.code, code.trim().toUpperCase()),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
 export async function listAddressesByEmployee(
   tx: BusinessTx,
   employeeId: string,
@@ -937,7 +996,7 @@ export async function upsertAddress(
   if (existing[0] !== undefined) {
     const rows = await tx
       .update(addresses)
-      .set({ ...body, updatedAt: new Date() })
+      .set({ ...body, shapeVersion: 2, updatedAt: new Date() })
       .where(eq(addresses.id, existing[0].id))
       .returning();
     return rows[0]!;
@@ -950,7 +1009,14 @@ export async function upsertAddress(
   }
   const rows = await tx
     .insert(addresses)
-    .values({ tenantId, employeeId, type, ...body, line1: body.line1 })
+    .values({
+      tenantId,
+      employeeId,
+      type,
+      ...body,
+      line1: body.line1,
+      shapeVersion: 2,
+    })
     .returning();
   return rows[0]!;
 }
