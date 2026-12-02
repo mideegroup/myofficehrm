@@ -9,9 +9,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@myofficehrm/ui";
-import { ChevronDown, LogOut } from "lucide-react";
+import { ChevronDown, LogOut, UserRound } from "lucide-react";
 
 import { useAuth } from "../../features/auth/auth-context";
+import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
+import { t } from "../../i18n";
 
 /** "Alpha Admin" → "AA" — avatar initials from the session name. */
 function initialsOf(displayName: string): string {
@@ -43,6 +45,9 @@ export function UserMenu({
   tenantName: string | undefined;
 }) {
   const { signOut } = useAuth();
+  // Guarded (P2-T3): a dirty screen's unsaved-changes dialog intercepts
+  // the leave instead of the menu silently discarding in-progress edits.
+  const guardedNav = useGuardedNavigate();
   const name = me.user.displayName;
 
   return (
@@ -75,6 +80,10 @@ export function UserMenu({
           )}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => guardedNav("/profile")}>
+          <UserRound size={14} aria-hidden="true" />
+          {t("userMenu.profile")}
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut size={14} aria-hidden="true" />
           Sign out

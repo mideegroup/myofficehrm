@@ -156,3 +156,24 @@
     scroll-behavior: auto;
   }
 }
+
+/* Tenant theme token consumers (config-engine §2.6) — the studio theme
+   writes these custom properties on documentElement at session paint
+   (theme-cache.ts). Without consumers the writes were dead: a published
+   theme claimed layout/typography movement nothing rendered.
+
+   baseSize scales the root font size — every rem-derived utility follows
+   proportionally, which IS the token's semantic. headingScale zooms page
+   headings in the content region (zoom re-lays out rather than raster-
+   scaling; shell chrome is deliberately excluded). sidebarWidth and
+   contentWidth are consumed by the shell's sidebar/main containers. */
+html {
+  font-size: var(--studio-base-size, 16px);
+}
+
+main h1,
+main h2,
+main h3,
+main h4 {
+  zoom: var(--studio-heading-scale, 1);
+}

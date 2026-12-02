@@ -5,6 +5,8 @@ import { z } from "zod";
 import {
   DASHBOARD_TARGETS,
   FIELD_BINDINGS,
+  FIELD_GROUPS,
+  FIELD_TYPES,
   FORM_TARGETS,
   ICON_SET,
   LAYOUTS,
@@ -72,6 +74,8 @@ function registryPalette() {
     schemeNames: SCHEME_NAMES,
     iconSet: ICON_SET,
     permittedThemeTokens: PERMITTED_THEME_TOKENS,
+    fieldTypes: FIELD_TYPES,
+    fieldGroups: FIELD_GROUPS,
   };
 }
 
@@ -110,7 +114,13 @@ export class StudioSurfaceController {
     return envelope(request, registryPalette());
   }
 
-  @RequiresPermissions("studio:read")
+  /* §10.2 + the §9.1 amendment: the resolve routes are authenticated-only,
+   * never `studio:read`-gated — every employee's chrome and host forms
+   * consume them at session paint. The protection is the engine's §7.4
+   * per-caller born-filtering (menu items/widgets/form fields the caller's
+   * permissions, modules, or access axes exclude are ABSENT from the
+   * descriptor), not the route gate: a gated route only decided whether
+   * ordinary staff saw tenant configuration at all. */
   @Get("resolve/form")
   resolveForm(
     @CurrentUser() principal: AuthPrincipal,
@@ -129,7 +139,6 @@ export class StudioSurfaceController {
       .then((data) => envelope(request, data));
   }
 
-  @RequiresPermissions("studio:read")
   @Get("resolve/menu")
   async resolveMenu(
     @CurrentUser() principal: AuthPrincipal,
@@ -141,7 +150,6 @@ export class StudioSurfaceController {
     );
   }
 
-  @RequiresPermissions("studio:read")
   @Get("resolve/dashboard")
   async resolveDashboard(
     @CurrentUser() principal: AuthPrincipal,
@@ -160,7 +168,6 @@ export class StudioSurfaceController {
     );
   }
 
-  @RequiresPermissions("studio:read")
   @Get("resolve/theme")
   async resolveTheme(
     @CurrentUser() principal: AuthPrincipal,
@@ -169,7 +176,6 @@ export class StudioSurfaceController {
     return envelope(request, await this.engine.resolveTheme({ principal }));
   }
 
-  @RequiresPermissions("studio:read")
   @Get("resolve/layout")
   async resolveLayout(
     @CurrentUser() principal: AuthPrincipal,

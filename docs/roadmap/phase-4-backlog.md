@@ -795,7 +795,54 @@ nav gains it (gated); theme def → apply → tokens move; dashboard
 widgets render or skip+warn per resolution; ESS descriptor + values
 round-trip.
 
-**Evidence (on completion):** e2e leg counts + screenshot set.
+**Evidence (completed 2026-12-02):** full Playwright lane 36/36; the six
+`studio-surfaces.spec.ts` legs prove the field → bind → publish → render →
+write/read arc, live visibility/read-only behavior + hidden-write 422, menu
+publication + permission-gated absence, theme apply token movement +
+dangling fallback, unresolved dashboard widget skip+warn, ESS self-axis
+custom-field round-trip, and JSON-builder inline validation details.
+Screenshot set in `docs/roadmap/evidence/p4-t9/`:
+`dashboard-menu-theme.png`, `employee-descriptor.png`, `ess-profile.png`,
+`studio-validation.png`, `theme-fallback.png`. Gates: turbo
+build/typecheck/lint 45/45, root test tasks 31/31, `pnpm format:check`
+PASS.
+
+**Evidence amendment (review round, 2026-12-02):** the PR-review round
+(21 comments) fixed the §9.1 posture break — `/studio/resolve/*` is
+authenticated-only and per-caller born-filtering is the protection
+(integration-test proven) — plus twenty consumer defects: nav children
+reachability across sidebar/palette/top-nav, strict create-body
+conformance, PATCH-shaped editor projection round-trips, read-only
+employment mirrors (their write path is §3.2 lifecycle events — a form
+lifecycle-event editor is recorded as a deferral), address upsert routing
+with partial-failure reporting, visibility-aware submission + form-level
+error summaries, builtin inputs to ESS evaluation, guarded navigation on
+the top-nav/user-menu, revise on superseded, access-axis/ungrouped/
+choice-option field creation, currency/datetime/number wire formats,
+server-side employee search + cursor load-more, separate user-vs-theme
+mode keys, and real shell consumers for the layout/typography theme
+tokens (logo rendering through the file pipeline is an open question —
+the meaningless CSS-variable write was dropped). Regression e2e legs:
+menu/dashboard create buttons, detail round-trip save, hidden-field
+submission behavior, strengthened member-resolution proof.
+
+**Evidence amendment (review round 2, 2026-12-02):** the second round
+(8 comments) hardened partial-save integrity and the cache posture.
+Rejected employee edits survive partial saves — failed writes re-seed as
+draft overrides over the reloaded baseline (the writeOwnership regression
+tests pin the key mapping). Address upserts are sparse end-to-end: the
+client sends only edited keys and the api requires line1 only on insert,
+so a stale form can no longer undo a concurrent administrator's save of
+untouched fields. Definition lists forward the pagination cursor; the
+ESS evaluator receives builtin field types next to values; the pre-paint
+script resolves the tenant modeDefault key; the studio descriptor cache
+is LRU-bounded at 512 entries (caller-axis-keyed growth was a memory-
+exhaustion surface); the member-resolution integration test activates
+its fixture theme and asserts axis-correct form contents; the
+menu/dashboard round-trip e2e leg moved to the empty beta tenant with
+seeded items, mutating content before save so the PATCH round-trip is
+proven positive; and the nav-pattern table/suite locators caught up
+with the flattened-children chrome.
 
 **Non-goals:** visual drag-drop workflow designer (`12` §3 premium),
 marketplace components, per-user themes.
@@ -1096,6 +1143,34 @@ must be addressed explicitly — it is a multi-instance window even on a
 **Non-goals:** changing the P4-T3 cache semantics; weakening the
 invalidation-on-write guarantee inside one process; importing a cache
 framework before the decision.
+
+---
+
+### D-P4-10 — Structured builder UX (row/grid/condition editors replacing the JSON surface)
+
+**Objective:** replace the Phase-4 functional JSON builders with structured
+row-, grid-, and condition-editing UX for form sections/fields, menu trees,
+dashboard grids, dataConfig objects, and theme tokens.
+
+**Context:** P4-T9 ships the accepted Phase-4 posture: builders edit the
+complete definition tree as JSON, write only through the §10.1 routes,
+submit the whole tree in one PATCH, and render server `VALIDATION_FAILED`
+`details[].{path,code,message}` inline. Because the api validates the
+candidate tree before anything lands, a malformed paste can never mutate a
+definition. The structured layer is therefore a UX upgrade, not a contract
+gap or a correctness fix. Drag-drop visual design remains the separately
+recorded premium non-goal; this card is only the bounded editing surface.
+
+**Acceptance (when its card lands):** pickers stay registry-driven;
+condition editing enforces the §5.1 depth/leaf/operator bounds as UX while
+the server remains truth; grid editing enforces widget bounds; every editor
+continues to write the whole tree through §10.1 and keeps the per-path
+validation display. JSON import/export remains available for power users.
+The Phase-4 purge-reason `window.prompt` is temporary; this card replaces
+it with an accessible confirmation dialog.
+
+**Non-goals:** visual drag-drop workflow design; freeform JavaScript or
+arbitrary component authoring; weakening server-side validation.
 
 ---
 

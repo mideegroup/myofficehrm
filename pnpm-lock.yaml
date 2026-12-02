@@ -390,6 +390,9 @@ importers:
       '@myofficehrm/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@myofficehrm/studio-schemas':
+        specifier: workspace:*
+        version: link:../../packages/studio-schemas
       '@myofficehrm/theme':
         specifier: workspace:*
         version: link:../../packages/theme

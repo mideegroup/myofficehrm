@@ -236,6 +236,10 @@ async function txInsertFixtures(
     schemaVersion: 1,
     createdBy: userId,
   });
+  /* Publishing alone never activates a theme — resolution reads the
+   * tenant setting, so fixtures that assert tenant tokens must write it
+   * (mirroring what studio.themes.apply does on the admin surface). */
+  await studioRepo.upsertTenantSetting(tx, "studio.activeTheme", "acme");
 }
 
 beforeAll(async () => {
@@ -272,21 +276,31 @@ describe("P4-T7 studio admin surface", () => {
       string,
       object
     >;
-    for (const method of [
-      "registry",
-      "resolveForm",
-      "resolveMenu",
-      "resolveDashboard",
-      "resolveTheme",
-      "resolveLayout",
-      "getLayout",
-    ]) {
+    for (const method of ["registry", "getLayout"]) {
       expect(
         Reflect.getMetadata(
           REQUIRED_PERMISSIONS_KEY,
           surface[method] as object,
         ),
       ).toEqual(["studio:read"]);
+    }
+    /* The five resolve routes are authenticated-only (the §9.1 amendment):
+     * every employee's chrome + host forms consume them, so they carry NO
+     * permission metadata — the global guard still requires a session, and
+     * the engine's per-caller born-filtering is the content protection. */
+    for (const method of [
+      "resolveForm",
+      "resolveMenu",
+      "resolveDashboard",
+      "resolveTheme",
+      "resolveLayout",
+    ]) {
+      expect(
+        Reflect.getMetadata(
+          REQUIRED_PERMISSIONS_KEY,
+          surface[method] as object,
+        ),
+      ).toBeUndefined();
     }
     expect(
       Reflect.getMetadata(
@@ -362,6 +376,116 @@ describe("P4-T7 studio admin surface", () => {
         expect((await engine.resolveLayout({ principal: admin })).layout).toBe(
           "compact-sidebar",
         );
+      });
+    },
+  );
+
+  envIt(
+    "resolve routes serve a permissionless member born-filtered descriptors (the ungated-route protection)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const admin = actor(tenantId);
+        await seedPublishedLibrary(tenantId, admin);
+        /* The §9.1 amendment's security posture: resolve routes are
+         * authenticated-only, so the ENGINE's per-caller filtering is the
+         * only protection. A member holding no permissions at all must
+         * still resolve — ungated content present, gated content absent. */
+        const member: AuthPrincipal = {
+          ...actor(tenantId),
+          permissions: new Set(),
+          roles: new Set(),
+        };
+        const menu = await surfaceController.resolveMenu(member, request);
+        const keys = (
+          menu as unknown as {
+            data: {
+              groups: {
+                items: { key: string; children: { key: string }[] }[];
+              }[];
+            };
+          }
+        ).data.groups.flatMap((group) => group.items.map((item) => item.key));
+        // The ungated tenant item resolves for the member…
+        expect(keys).toContain("home");
+        // …as do ungated builtin entries…
+        expect(keys).toContain("dashboard");
+        // …while every permission-gated builtin item is born-absent.
+        for (const gated of [
+          "employee",
+          "team",
+          "admin-leave",
+          "studio",
+          "organization",
+          "user-management",
+          "security",
+        ]) {
+          expect(keys).not.toContain(gated);
+        }
+        const adminMenu = await surfaceController.resolveMenu(admin, request);
+        const adminKeys = (
+          adminMenu as unknown as {
+            data: { groups: { items: { key: string }[] }[] };
+          }
+        ).data.groups.flatMap((group) => group.items.map((item) => item.key));
+        // Per-caller differentiation proof: the member lacks `studio`
+        // (asserted absent above) while the studio:read admin receives it.
+        expect(adminKeys).toContain("studio");
+
+        const dashboard = await surfaceController.resolveDashboard(
+          member,
+          {},
+          request,
+        );
+        expect(
+          (dashboard as unknown as { data: { widgets: unknown[] } }).data
+            .widgets.length,
+        ).toBeGreaterThan(0);
+        const theme = await surfaceController.resolveTheme(member, request);
+        expect(
+          (theme as unknown as { data: { tokens: Record<string, string> } })
+            .data.tokens["radius"],
+        ).toBe("8px");
+        const layoutRow = await surfaceController.resolveLayout(
+          member,
+          request,
+        );
+        expect(
+          (layoutRow as unknown as { data: { layout: string } }).data.layout,
+        ).toBe("left-sidebar");
+
+        // Form resolution filters by access axis, not by the route: the
+        // admin-axis custom field is absent for the member, present for
+        // the admin. Canonical placement (§2.3/§7.3) materializes unbound
+        // builtins for BOTH callers, so the member form is never empty —
+        // the per-caller differentiation is the custom field's presence.
+        const memberForm = (await surfaceController.resolveForm(
+          member,
+          { target: "employee", surface: "admin" },
+          request,
+        )) as unknown as {
+          data: { sections: { fields: { key: string }[] }[] };
+        };
+        const memberKeys = memberForm.data.sections
+          .flatMap((section) => section.fields)
+          .map((field) => field.key);
+        expect(memberKeys).not.toContain("custom-field");
+        const adminForm = (await surfaceController.resolveForm(
+          admin,
+          { target: "employee", surface: "admin" },
+          request,
+        )) as unknown as {
+          data: { sections: { fields: { key: string }[] }[] };
+        };
+        const adminFormKeys = adminForm.data.sections
+          .flatMap((section) => section.fields)
+          .map((field) => field.key);
+        expect(adminFormKeys).toContain("custom-field");
+        // The member's set is a strict subset of the admin's — axis
+        // filtering removes, never adds.
+        expect(adminFormKeys.length).toBeGreaterThan(memberKeys.length);
+        for (const key of memberKeys) expect(adminFormKeys).toContain(key);
       });
     },
   );

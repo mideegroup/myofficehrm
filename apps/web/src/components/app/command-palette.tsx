@@ -36,13 +36,24 @@ export function CommandPalette({ groups }: { groups: AppNavGroup[] }) {
   const commands = useMemo<Command[]>(
     () =>
       groups.flatMap((group) =>
-        group.items
-          .filter((item) => item.to !== undefined)
-          .map((item) => ({
-            label: item.label,
-            group: group.title,
-            to: item.to as string,
-          })),
+        group.items.flatMap((item) => {
+          // Children of a route-less parent (Studio, Organization) are
+          // pages in their own right — flatten them into the command set
+          // alongside their parent instead of dropping them.
+          const rows: Command[] = [];
+          if (item.to !== undefined) {
+            rows.push({ label: item.label, group: group.title, to: item.to });
+          }
+          for (const child of item.children ?? []) {
+            if (child.to === undefined) continue;
+            rows.push({
+              label: `${item.label} › ${child.label}`,
+              group: group.title,
+              to: child.to,
+            });
+          }
+          return rows;
+        }),
       ),
     [groups],
   );

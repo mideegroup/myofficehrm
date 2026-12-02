@@ -41,6 +41,8 @@ import { useShell } from "../../hooks/use-shell";
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
 import { guardedLeave } from "../../lib/navigation-guard";
 import { useDarkMode } from "../../theme/use-dark-mode";
+import { studioApi } from "../../services/studio";
+import { DashboardDefinitionView } from "./widgets";
 
 const PAGE_SIZE = 5;
 
@@ -71,7 +73,7 @@ interface NavRow {
  *   type in the field and `useUnsavedChangesGuard` registers the
  *   consult point every in-shell navigation now honours.
  */
-export function DashboardPage() {
+function BuiltinDashboardPage() {
   const session = useShell();
   const { isDark, setMode } = useDarkMode();
 
@@ -82,11 +84,24 @@ export function DashboardPage() {
   const rows = useMemo<NavRow[]>(
     () =>
       visibleNavGroups(session.nav).flatMap((group) =>
-        group.items.map((item) => ({
-          label: item.label,
-          group: group.title,
-          gate: item.permission ?? item.module ?? item.feature ?? "Ungated",
-        })),
+        // Children flatten exactly as the sidebar/palette render them —
+        // the table's row count must track the same nav model the chrome
+        // displays (prefixed labels keep parent/child rows distinct).
+        group.items.flatMap((item) => [
+          {
+            label: item.label,
+            group: group.title,
+            gate: item.permission ?? item.module ?? item.feature ?? "Ungated",
+          },
+          ...(item.children ?? []).map((child) => ({
+            label: `${item.label} › ${child.label}`,
+            group: group.title,
+            // Children carry no gate of their own — they ride the
+            // parent's (visibleNavGroups drops the whole subtree when
+            // the parent is gated out).
+            gate: item.permission ?? item.module ?? item.feature ?? "Ungated",
+          })),
+        ]),
       ),
     [session.nav],
   );
@@ -422,4 +437,33 @@ export function DashboardPage() {
       {guardDialog}
     </div>
   );
+}
+
+export function DashboardPage() {
+  const [descriptor, setDescriptor] = useState<
+    import("../../types/studio").DashboardDescriptor | false | null
+  >(null);
+  useEffect(() => {
+    let mounted = true;
+    studioApi.resolveDashboard("home").then(
+      (value) => {
+        if (mounted) setDescriptor(value);
+      },
+      () => {
+        if (mounted) setDescriptor(false);
+      },
+    );
+    return () => {
+      mounted = false;
+    };
+  }, []);
+  if (
+    descriptor !== null &&
+    descriptor !== false &&
+    descriptor.source === "definition"
+  ) {
+    return <DashboardDefinitionView descriptor={descriptor} />;
+  }
+  if (descriptor === null) return null;
+  return <BuiltinDashboardPage />;
 }

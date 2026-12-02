@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -33,7 +33,7 @@ depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             modules/leave (§6.4 assertion lane, §13 sweep posture),
             roadmap/development-roadmap (§3 authoring rule — the named
             resolutions), adr/0007
-last-updated: 2026-12-01
+last-updated: 2026-12-02
 -->
 
 Phase-4 build spec per `09` §6. `04` is the canon source — §1–§11 stand;
@@ -839,8 +839,13 @@ crash, never silent data loss (`04` §9, `00` §4's "safe").
 `studio:restore` · `studio:purge` · `studio:hard-delete` — the §10
 convention's verb set applied to the studio surface:
 
-- `studio:read` — the studio surfaces + resolved descriptors +
-  `GET /studio/registry`.
+- `studio:read` — the studio surfaces (builders, definitions, layout
+  selection) + `GET /studio/registry`. Resolved descriptors are NOT
+  behind this key: §10.2 has every employee's chrome and host forms
+  consuming `resolve/*` at session paint, so those reads are
+  authenticated-only and the §7.4 per-caller born-filtering is their
+  content protection (a route gate here only decided whether ordinary
+  staff received tenant configuration at all).
 - `studio:write` — def + field create/patch, `studio.layout` +
   `studio.activeTheme` settings, import.
 - `studio:publish` — publish/unpublish/apply — the live-flip act gets

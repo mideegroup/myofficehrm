@@ -7,8 +7,10 @@ import { initScheme } from "@myofficehrm/theme";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app/app";
+import { applyCachedTenantTheme } from "./studio/theme-cache";
 
 initScheme();
+applyCachedTenantTheme();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

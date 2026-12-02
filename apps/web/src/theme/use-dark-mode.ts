@@ -14,10 +14,24 @@ import { useCallback, useSyncExternalStore } from "react";
 export type Mode = "light" | "dark";
 
 const MODE_KEY = "mode";
+/* The theme-applied default is a SEPARATE key: writing it into the user-
+ * preference key made the first theme default stick forever (the user
+ * key never read null again, so later theme defaults never applied).
+ * Resolution: user-explicit toggle > theme default > system. */
+const THEME_MODE_KEY = "moh.theme.modeDefault";
 
 function persistedMode(): Mode | null {
   try {
     const v = localStorage.getItem(MODE_KEY);
+    return v === "light" || v === "dark" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistedThemeDefault(): Mode | null {
+  try {
+    const v = localStorage.getItem(THEME_MODE_KEY);
     return v === "light" || v === "dark" ? v : null;
   } catch {
     return null;
@@ -30,11 +44,15 @@ function systemMode(): Mode {
     : "light";
 }
 
+function resolveMode(): Mode {
+  return persistedMode() ?? persistedThemeDefault() ?? systemMode();
+}
+
 // Initial state mirrors the resolution the inline script already applied
 // pre-paint — then reconcile the class once: another tab can have
 // written `mode` in the window between paint and this module's eval,
 // leaving the class on the older value.
-let mode: Mode = persistedMode() ?? systemMode();
+let mode: Mode = resolveMode();
 const listeners = new Set<() => void>();
 
 // The `.dark` class renders `pinned ? light : mode`. While an auth /
@@ -70,8 +88,8 @@ export function pinLight(): () => void {
 // instead of leaving them on the value resolved at their boot.
 window.addEventListener("storage", (e) => {
   // key === null means clear() — re-resolve either way.
-  if (e.key !== null && e.key !== MODE_KEY) return;
-  const next = persistedMode() ?? systemMode();
+  if (e.key !== null && e.key !== MODE_KEY && e.key !== THEME_MODE_KEY) return;
+  const next = resolveMode();
   if (next === mode) return;
   mode = next;
   syncClass();
@@ -83,6 +101,29 @@ function subscribe(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+export function applyModePreference(next: Mode): void {
+  applyMode(next);
+}
+
+/** The active theme's modeDefault — a tenant-level input, not a user
+ *  choice: stored under its own key so an explicit user toggle (the
+ *  MODE_KEY write) wins once set, while a NEW theme's default still
+ *  applies to users who never toggled. `null` clears (theme follows
+ *  system). */
+export function applyThemeModeDefault(next: Mode | null): void {
+  try {
+    if (next === null) localStorage.removeItem(THEME_MODE_KEY);
+    else localStorage.setItem(THEME_MODE_KEY, next);
+  } catch {
+    /* storage unavailable */
+  }
+  const resolved = resolveMode();
+  if (resolved === mode) return;
+  mode = resolved;
+  syncClass();
+  listeners.forEach((l) => l());
 }
 
 function applyMode(next: Mode): void {

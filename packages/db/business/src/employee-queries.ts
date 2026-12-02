@@ -5,6 +5,7 @@ import {
   eq,
   gt,
   gte,
+  ilike,
   inArray,
   isNotNull,
   isNull,
@@ -92,6 +93,15 @@ export interface EmployeeListOptions {
   /** P2-T8 — the resolved row-scope bound: when set, only these ids
    *  satisfy (the caller unions its per-grant sets + the self axis). */
   ids?: readonly string[] | undefined;
+  /** Case-insensitive substring over the directory columns — name,
+   *  employee number, work email (the employees-page search box). */
+  q?: string | undefined;
+}
+
+/** ILIKE pattern for a user-typed substring — the wildcard characters
+ *  are data, not pattern syntax (backslash is ILIKE's default escape). */
+function containsPattern(raw: string): string {
+  return "%" + raw.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
 }
 
 function where(...clauses: (SQL | undefined)[]): SQL | undefined {
@@ -195,6 +205,15 @@ export async function listEmployees(
           ? undefined
           : eq(employees.departmentId, opts.departmentId),
         opts.ids === undefined ? undefined : inArray(employees.id, opts.ids),
+        opts.q === undefined || opts.q.trim() === ""
+          ? undefined
+          : or(
+              ilike(employees.firstName, containsPattern(opts.q.trim())),
+              ilike(employees.lastName, containsPattern(opts.q.trim())),
+              ilike(employees.preferredName, containsPattern(opts.q.trim())),
+              ilike(employees.employeeNumber, containsPattern(opts.q.trim())),
+              ilike(employees.workEmail, containsPattern(opts.q.trim())),
+            ),
         opts.cursor === undefined ? undefined : gt(employees.id, opts.cursor),
       ),
     )
@@ -888,7 +907,12 @@ export async function listAddressesByEmployee(
 }
 
 export interface AddressBody {
-  line1: string;
+  /** Optional so sparse updates write only supplied keys — a key absent
+   *  from the object never reaches the SET clause (drizzle skips
+   *  undefined), which is what keeps concurrent edits to unrelated
+   *  fields from clobbering each other. Insert validity (line1 present)
+   *  is the service layer's contract. */
+  line1?: string | undefined;
   line2?: string | null | undefined;
   city?: string | null | undefined;
   state?: string | null | undefined;
@@ -918,9 +942,15 @@ export async function upsertAddress(
       .returning();
     return rows[0]!;
   }
+  if (typeof body.line1 !== "string" || body.line1 === "") {
+    // Unreachable through the api — the service enforces line1 on the
+    // insert path — but the type system can't carry that guarantee, and
+    // a row without line1 is not a valid address.
+    throw new Error("upsertAddress insert requires line1");
+  }
   const rows = await tx
     .insert(addresses)
-    .values({ tenantId, employeeId, type, ...body })
+    .values({ tenantId, employeeId, type, ...body, line1: body.line1 })
     .returning();
   return rows[0]!;
 }

@@ -4,6 +4,18 @@ import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
 import { RequireAuth } from "../features/auth/require-auth";
 import { DashboardPage } from "../features/dashboard/dashboard-page";
+import { EmployeeDetailPage } from "../features/employees/employee-detail-page";
+import { EmployeesPage } from "../features/employees/employees-page";
+import { ProfilePage } from "../features/profile/profile-page";
+import {
+  StudioDashboardsPage,
+  StudioDefinitionsPage,
+  StudioFieldsPage,
+  StudioFormsPage,
+  StudioLayoutPage,
+  StudioMenusPage,
+  StudioThemesPage,
+} from "../features/studio/studio-pages";
 import { RequireGate } from "../components/app/require-gate";
 import { AdminLeavePage } from "../features/leave/admin-leave-page";
 import { ApprovalsPage } from "../features/leave/approvals-page";
@@ -110,10 +122,83 @@ export const router = createBrowserRouter([
             ),
           },
           {
+            path: "employees",
+            element: (
+              <RequireGate permission="employee:read">
+                <EmployeesPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "employees/:id",
+            element: (
+              <RequireGate permission="employee:read">
+                <EmployeeDetailPage />
+              </RequireGate>
+            ),
+          },
+          { path: "profile", element: <ProfilePage /> },
+          {
             path: "admin/leave",
             element: (
               <RequireGate module="leave" permission="leave:read">
                 <AdminLeavePage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "studio/fields",
+            element: (
+              <RequireGate permission="studio:read">
+                <StudioFieldsPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "studio/forms",
+            element: (
+              <RequireGate permission="studio:read">
+                <StudioFormsPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "studio/menus",
+            element: (
+              <RequireGate permission="studio:read">
+                <StudioMenusPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "studio/dashboards",
+            element: (
+              <RequireGate permission="studio:read">
+                <StudioDashboardsPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "studio/themes",
+            element: (
+              <RequireGate permission="studio:read">
+                <StudioThemesPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "studio/layout",
+            element: (
+              <RequireGate permission="studio:read">
+                <StudioLayoutPage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "studio/definitions",
+            element: (
+              <RequireGate permission="studio:read">
+                <StudioDefinitionsPage />
               </RequireGate>
             ),
           },

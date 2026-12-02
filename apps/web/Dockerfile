@@ -21,6 +21,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY apps/web/package.json apps/web/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/theme/package.json packages/theme/
+COPY packages/studio-schemas/package.json packages/studio-schemas/
 COPY packages/types/package.json packages/types/
 COPY packages/ui/package.json packages/ui/
 COPY tooling/tsconfig/package.json tooling/tsconfig/
@@ -31,6 +32,7 @@ RUN pnpm install --frozen-lockfile --filter @myofficehrm/web...
 COPY apps/web ./apps/web
 COPY packages/contracts ./packages/contracts
 COPY packages/theme ./packages/theme
+COPY packages/studio-schemas ./packages/studio-schemas
 COPY packages/types ./packages/types
 COPY packages/ui ./packages/ui
 COPY tooling/tsconfig ./tooling/tsconfig

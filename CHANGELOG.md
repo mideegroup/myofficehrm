@@ -8,6 +8,95 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T9 — web surfaces: studio UIs + consumers** (2026-12-02, on
+  `feature/p4-web-surfaces` — uncommitted pending owner review): `apps/web`
+  now renders tenant configuration from resolved descriptors only. Session
+  chrome resolves menu/theme/layout in parallel; published menu definitions
+  replace builtin navigation without re-owning gates, themes apply through
+  scheme selection plus CSS custom-property token writes with tenant-scoped
+  pre-paint cache restore, layout selection switches the shell, and
+  unresolved descriptor entries skip with console warnings. The employee
+  admin surface and ESS profile render resolved forms through the shared
+  `@myofficehrm/studio-schemas` evaluator, submit per-key `customFields`,
+  and map server validation details back to fields. Home dashboards mount
+  registry-keyed widget components and tolerate unresolved widgets. Studio
+  gains `studio:*`-gated field/form/menu/dashboard/theme/layout/definition
+  surfaces: functional whole-tree JSON builders write only through §10.1,
+  lifecycle verbs are exposed, theme logo upload rides the file-object
+  pipeline, theme apply is available, export/import is surfaced, and
+  `VALIDATION_FAILED details[].{path,code,message}` renders inline.
+  `/studio/registry` gained additive field type/group palette data. The
+  studio e2e spec proves the custom-field arc, live visibility/read-only
+  behavior and hidden-write 422, menu publication and permission absence,
+  theme token movement and dangling fallback, unresolved dashboard skip,
+  ESS self-axis round-trip, and inline builder validation. Evidence:
+  Playwright 36/36 (studio legs 6/6), turbo build/typecheck/lint 45/45,
+  root test tasks 31/31, Prettier PASS; screenshots in
+  `docs/roadmap/evidence/p4-t9/`.
+
+- **P4-T9 review round — descriptor visibility + consumer correctness**
+  (2026-12-02, same branch): the PR-review round fixes the posture break
+  and twenty consumer defects. `/studio/resolve/*` is now
+  authenticated-only rather than `studio:read`-gated — the §7.4
+  per-caller born-filtering is the content protection (spec §9.1 amended,
+  config-engine v0.4), proven by a per-caller filtering integration test
+  and a strengthened member-resolution e2e leg. Studio nav children
+  render in the sidebar/palette/top-nav; menu/dashboard create bodies
+  match the strict `{key}` schemas; builder editors load PATCH-shaped
+  projections so details round-trip; employment mirrors render read-only
+  (no silent drop — §3.2 lifecycle events are their write path) while
+  address edits route through the address upsert with partial-failure
+  reporting; hidden/read-only fields no longer submit (a form-level error
+  summary carries unmappable rejections); ESS evaluation keeps builtin
+  inputs; unsaved-changes guarding covers the top-nav strip + user menu;
+  revise offers on superseded definitions; field creation expresses
+  access axes + ungrouped fields + choice options; currency/datetime/number
+  wire formats validate; employee search filters server-side and lists
+  paginate; theme mode defaults ride their own storage key; and theme
+  layout/typography tokens (baseSize, headingScale, sidebarWidth,
+  contentWidth) gained real shell consumers.
+
+- **P4-T9 review round 2 — partial-save integrity + hardening**
+  (2026-12-02, same branch): the second PR-review round fixes the partial-
+  save defect the first round's address routing exposed plus seven
+  hardening items. A failed employee PATCH no longer discards the rejected
+  edits when a sibling address upsert lands — failed writes re-seed as
+  draft overrides over the reloaded baseline while successful writes
+  reconcile (regression-tested through the write-ownership map). Address
+  upserts are now sparse end-to-end: the client sends only edited keys,
+  the api's `line1` requirement moved to the insert path, and untouched
+  fields no longer overwrite a concurrent administrator's save. The four
+  definition-manager list callbacks forward their pagination cursor (load
+  more no longer re-appends page one); ESS rule evaluation receives
+  builtin field TYPES next to the values so preferredName-style conditions
+  actually evaluate; the pre-paint boot script resolves the tenant
+  modeDefault key so a tenant default stops flashing the wrong mode on
+  reload; the studio descriptor cache is LRU-bounded (512 entries — keys
+  embed caller-axis hashes, so unbounded growth was a memory-exhaustion
+  surface); the member-resolution integration test now activates its
+  fixture theme and asserts axis-correct form contents instead of
+  contradicting canonical placement; and the menu/dashboard round-trip
+  e2e leg runs on the empty beta tenant with seeded items, mutating a
+  label/title before save so the PATCH round-trip is proven positive.
+
+- **P4-T9 review round 3 — ESS rule-input parity + retry-invariant
+  coverage** (2026-12-02, same branch): the ESS profile composite now
+  carries `employments`, and the profile page projects builtin rule
+  inputs from the same rows the server reads (home address + active
+  employment) — a visibility rule referencing addressCity or jobTitle
+  no longer mis-evaluates client-side. The partial-save retry
+  reconciliation is extracted into pure `seedFormDraft` /
+  `partialSaveOverrides` helpers with the full retry cycle pinned
+  under test; the e2e lint break that failed the round-2 gate is fixed.
+
+- **P4-T9 review round 4 — assignment-binding projection**
+  (2026-12-02, same branch): `hostValuesFor` now projects
+  `legalEntityId`, `positionId`, and `holidayCalendarId` from the
+  employee row, closing the last gap between the browser host
+  projection and the server host record for rule evaluation.
+
+
+
 - **P4-T8 — studio builders for menus, dashboards, and themes** (2026-12-01,
   on `feature/p4-builders` — uncommitted pending owner review): the three
   remaining composite write surfaces land on the shared P4-T5 lifecycle
