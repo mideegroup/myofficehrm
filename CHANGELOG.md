@@ -89,6 +89,13 @@ versioning follows SemVer once tagged releases begin.
   `partialSaveOverrides` helpers with the full retry cycle pinned
   under test; the e2e lint break that failed the round-2 gate is fixed.
 
+- **P4-T9 review round 4 — assignment-binding projection**
+  (2026-12-02, same branch): `hostValuesFor` now projects
+  `legalEntityId`, `positionId`, and `holidayCalendarId` from the
+  employee row, closing the last gap between the browser host
+  projection and the server host record for rule evaluation.
+
+
 
 - **P4-T8 — studio builders for menus, dashboards, and themes** (2026-12-01,
   on `feature/p4-builders` — uncommitted pending owner review): the three

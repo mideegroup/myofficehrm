@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { FormDescriptor } from "../types/studio";
 import {
+  hostValuesFor,
   partialSaveOverrides,
   profileBuiltinInputs,
   seedFormDraft,
@@ -233,6 +234,51 @@ describe("profileBuiltinInputs", () => {
       employments: [endedJob as never],
     });
     expect(values["home-city"]).toBeNull();
+  });
+
+  it("projects assignment bindings — legalEntityId, positionId, holidayCalendarId — from the employee row", () => {
+    // Regression (PR #86 r4): these three are flat employee-row columns
+    // the server's host record reads — omitting them from the host
+    // projection evaluated a notEmpty rule against null even when the
+    // assignment was populated.
+    const assigned = {
+      ...employee,
+      legalEntityId: "le-1",
+      positionId: "pos-1",
+      holidayCalendarId: "hc-1",
+    };
+    for (const [bindingRef, expected] of [
+      ["legalEntityId", "le-1"],
+      ["positionId", "pos-1"],
+      ["holidayCalendarId", "hc-1"],
+    ] as const) {
+      const desc = {
+        ...descriptor(),
+        sections: [
+          {
+            key: "s",
+            title: "S",
+            position: 1,
+            collapsible: false,
+            fields: [
+              {
+                key: "target",
+                label: "T",
+                position: 1,
+                bindingKind: "builtin",
+                bindingRef,
+              },
+            ],
+          },
+        ],
+      } as unknown as FormDescriptor;
+      const values = profileBuiltinInputs(desc, {
+        employee: assigned as never,
+        addresses: [],
+        employments: [],
+      });
+      expect(values["target"]).toBe(expected);
+    }
   });
 
   it("never projects custom-keyed fields as builtin inputs", () => {
