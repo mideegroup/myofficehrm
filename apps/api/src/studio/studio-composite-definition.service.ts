@@ -10,6 +10,7 @@ import { AuditWriter } from "../shared/audit/audit-writer.js";
 import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
 import { StudioRepository } from "../shared/studio/studio.repository.js";
 
+import { studioSchemaVersionUnsupported } from "../shared/studio/studio.errors.js";
 import {
   studioDefNotFound,
   studioDefStateInvalid,
@@ -158,6 +159,12 @@ export abstract class StudioCompositeDefinitionService<
     actor: Actor,
   ): Promise<void>;
   protected abstract loadContent(tx: BusinessTx, row: Row): Promise<ChildRow>;
+  /** Publish normalizes every content row to the same current grammar
+   *  version the parent is stamped with (§8.1 — writes store current). */
+  protected abstract normalizeContentSchemaVersion(
+    tx: BusinessTx,
+    content: ChildRow,
+  ): Promise<void>;
   protected abstract copyContent(
     tx: BusinessTx,
     source: Row,
@@ -466,6 +473,9 @@ export abstract class StudioCompositeDefinitionService<
           source,
           insertInput,
         );
+        this.assertContentSchemaVersionsSupported(
+          await this.loadContent(tx, source),
+        );
         await this.copyContent(tx, source, draft, actor);
         await this.writeAudit(tx, actor, {
           entityType: this.entityType,
@@ -497,6 +507,18 @@ export abstract class StudioCompositeDefinitionService<
     return this.insertDefinition(tx, input);
   }
 
+  /* §8.1 write-side rejection for CONTENT rows: a newer-than-current child
+   * marker means a downgrade left rows this binary cannot migrate. Relabeling
+   * them current without migration would corrupt the version contract, so
+   * publish/revise reject instead — the same 422 posture as a newer parent. */
+  protected assertContentSchemaVersionsSupported(content: ChildRow): void {
+    for (const row of content as ReadonlyArray<{ schemaVersion: number }>) {
+      if (row.schemaVersion > this.currentSchemaVersion()) {
+        throw studioSchemaVersionUnsupported(this.kind, row.schemaVersion);
+      }
+    }
+  }
+
   async publish(id: string, actor: Actor): Promise<Detail> {
     let key = "";
     try {
@@ -522,12 +544,14 @@ export abstract class StudioCompositeDefinitionService<
         }
         this.assertLive(row, "publish");
         const stored = await this.loadContent(tx, row);
+        this.assertContentSchemaVersionsSupported(stored);
         await this.validateContent(
           tx,
           row,
           this.contentInputFromStored(row, stored),
           actor,
         );
+        await this.normalizeContentSchemaVersion(tx, stored);
 
         // The adapter owns the kind-conditional semantics: target-bound kinds
         // supersede their target incumbent; theme's adapter supersedes only

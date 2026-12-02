@@ -153,6 +153,12 @@ proves every denied edge fires and every allowed edge stays silent
 - **Bootstrap:** `pnpm install` → `pnpm turbo build typecheck lint` →
   `pnpm test` → `pnpm format:check` — the full gate every change must
   pass.
+- **DB-gated specs:** they skip without env vars, so root `pnpm test`
+  never exercises them — when touching code-owned registry/nav data
+  (`NAV_ROUTE_REGISTRY`, `BUILTIN_NAV`, widget/icon/scheme vocabularies),
+  grep the `*.integration.spec.ts` files for affected keys and run the
+  DB-gated suites explicitly (P4-T9's employee-route addition silently
+  staled two P4-T8 expectations; caught only in P4-T10 review).
 - **Runtime:** `cp .env.example .env` → `docker compose up --build` —
   api on `:3000` (`/health` returns the canon envelope), web on `:80`,
   postgres loopback-only on `127.0.0.1:5432`. The one-shot `migrate`

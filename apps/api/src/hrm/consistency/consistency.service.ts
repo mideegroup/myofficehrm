@@ -16,12 +16,14 @@ import {
 import { OrgRepository } from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type { ListFindingsQuery } from "./consistency.dto.js";
+import { collectStudioConsistencyFindings } from "./studio-consistency.assertions.js";
 
 /**
- * P3-T6 — the `consistency.check` domain assertions (leave.md §6.4's
- * seven classes + employee-core §11's S3 set) and the findings
- * surface the S3 requirement adds. The handler stays in
- * `JobConsumersService` (the P2-T9 consumer) and delegates here; the
+ * P3-T6/P4-T10 — the `consistency.check` domain assertions (leave.md
+ * §6.4's seven classes + employee-core §11's S3 set + config-engine
+ * §14's S1–S8) and the findings surface the S3 requirement adds. The
+ * handler stays in `JobConsumersService` (the P2-T9 consumer) and
+ * delegates here; the
  * SAME run writes the `consistency_findings` journal AND returns the
  * digest the job throws — findings are queryable/admin-visible
  * (S3's minimum) without weakening the `last_error` channel.
@@ -48,7 +50,7 @@ function fp(kind: string, ...parts: string[]): string {
 
 interface FindingSeed {
   kind: string;
-  severity: "drift" | "warning";
+  severity: "drift" | "warning" | "error";
   fingerprint: string;
   detail: Record<string, unknown>;
   /** The employee the finding is ABOUT (value ref, never an FK) —
@@ -171,13 +173,14 @@ export class ConsistencyService {
 
   // ── The scheduled scan (the job handler delegates here) ───────────
 
-  /** Runs every §6.4 + §11 assertion in ONE tx, journals the findings
-   *  (fingerprint-upsert + resolve-by-absence), and returns the
-   *  digest — drift findings are what the job throws into
+  /** Runs every §6.4 + §11 + config-engine §14 assertion in ONE tx,
+   *  journals the findings (fingerprint-upsert + resolve-by-absence),
+   *  and returns the digest — drift/error findings are what the job throws into
    *  `last_error`; warnings surface without throwing (§11's
    *  hoursPerWeek grade). */
   async runScan(): Promise<{
     drift: { kind: string; detail: Record<string, unknown> }[];
+    errors: { kind: string; detail: Record<string, unknown> }[];
     warnings: { kind: string; detail: Record<string, unknown> }[];
   }> {
     return this.repo.withTx(async (tx) => {
@@ -186,7 +189,7 @@ export class ConsistencyService {
         kind: string,
         fingerprintParts: string[],
         detail: Record<string, unknown>,
-        severity: "drift" | "warning" = "drift",
+        severity: "drift" | "warning" | "error" = "drift",
         subjectEmployeeId?: string,
       ) => {
         findings.push({
@@ -587,6 +590,11 @@ export class ConsistencyService {
         }
       }
 
+      // config-engine §14 S1–S8 — the studio assertions ride this same
+      // lane. The module owns evaluation only; the fingerprint/upsert/
+      // resolve-by-absence policy stays here with every other assertion.
+      await collectStudioConsistencyFindings(tx, this.repo, add);
+
       // The journal — upsert fresh findings, resolve everything the
       // run no longer reproduces. Same tx as the scans.
       for (const f of findings) {
@@ -606,6 +614,9 @@ export class ConsistencyService {
       return {
         drift: findings
           .filter((f) => f.severity === "drift")
+          .map((f) => ({ kind: f.kind, detail: f.detail })),
+        errors: findings
+          .filter((f) => f.severity === "error")
           .map((f) => ({ kind: f.kind, detail: f.detail })),
         warnings: findings
           .filter((f) => f.severity === "warning")

@@ -344,7 +344,7 @@ describe("P4-T8 studio builders", () => {
           .find((group) => group.key === "people")
           ?.items.find((item) => item.key === "employee");
         expect(employee?.label).toBe("People Directory");
-        expect(employee?.routeId).toBeUndefined();
+        expect(employee?.routeId).toBe("employees");
         expect(employee?.requiredPermission).toBe("employee:read");
         const team = resolved.groups
           .find((group) => group.key === "time-leave")
@@ -401,6 +401,7 @@ describe("P4-T8 studio builders", () => {
 
         const report = await importMenu([
           { key: "employee", label: "Imported People", position: 1 },
+          { key: "payroll", label: "Imported Payroll", position: 2 },
         ]);
         expect(report.defs[0]?.errors).toEqual([]);
         expect(report.defs[0]?.applied).toBe(true);
@@ -414,8 +415,10 @@ describe("P4-T8 studio builders", () => {
           repo.listMenuItems(tx, draft.id),
         );
         const employee = rows.find((item) => item.key === "employee");
-        expect(employee?.routeId).toBeNull();
+        expect(employee?.routeId).toBe("employees");
         expect(employee?.requiredPermission).toBe("employee:read");
+        const payroll = rows.find((item) => item.key === "payroll");
+        expect(payroll?.routeId).toBeNull();
         const published = await menus.publish(draft.id, a);
         expect(published.status).toBe("published");
 

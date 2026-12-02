@@ -8,6 +8,34 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T10 — lifecycle hardening: schemaVersion machinery + consistency
+  lane + export/import polish** (2026-12-02, on
+  `feature/p4-studio-hardening` — uncommitted pending owner review): the
+  existing P3-T6 `consistency.check` lane now evaluates config-engine §14
+  S1–S8 in the same transaction as the leave/employee assertions. Findings
+  keep fingerprint-upsert + resolve-by-absence semantics and never repair
+  stored drift; S1/S3/S7 journal as `error` and fail the job through
+  `last_error`, while S2/S4/S5/S6/S8 journal as `warning`. Migration
+  `0091` expands the severity CHECK only — the studio tables keep their
+  strict `schema_version > 0` guards and the spec plants synthetic v0
+  fixtures through database-wide constraint drop/restore hygiene (the S3
+  unique-index pattern), so production invariants never relax for test
+  machinery. Publish/write paths now validate and persist the
+  migrated definition/content shape, normalize composite parent+child rows
+  to the current schema version, and emit the §13
+  `studio.def.schema-upgraded` audit row; export/import proves
+  migrate-on-import and per-member `SCHEMA_VERSION_UNSUPPORTED` through
+  the real route. The DB-gated P4-T10 suite proves every planted assertion
+  class, exact severities/fingerprints/detail payloads, double-run
+  resolution, synthetic v0 form/menu publication at v1, newer-version
+  resolve/write/publish behavior, and the §8.4 degradation matrix (6/6).
+  Review round: the two `studio-builders` menu failures were proven
+  pre-existing on the `development` tip (run in isolation with zero card
+  code) — stale expectations from when the builtin `employee` nav item
+  was route-less (P4-T9 gave it route `employees`); the spec now asserts
+  the inherited code-owned route and keeps the route-less null proof on
+  payroll through both write and import paths (12/12).
+
 - **P4-T9 — web surfaces: studio UIs + consumers** (2026-12-02, on
   `feature/p4-web-surfaces` — uncommitted pending owner review): `apps/web`
   now renders tenant configuration from resolved descriptors only. Session

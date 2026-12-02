@@ -15,6 +15,7 @@ import {
   migrateDef,
   SCHEMA_VERSIONS,
   validateMenuDefinition,
+  type MenuDefinition,
   type MenuItem,
 } from "@myofficehrm/studio-schemas";
 
@@ -148,7 +149,7 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
         key: row.key,
         version: row.version,
         status: row.status,
-        schemaVersion: row.schemaVersion,
+        schemaVersion: SCHEMA_VERSIONS.menu,
         publishedAt: row.publishedAt?.toISOString() ?? null,
         publishedBy: row.publishedBy,
         createdAt: row.createdAt.toISOString(),
@@ -184,7 +185,7 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
           badge: item.badge ?? null,
           requiredPermission: item.requiredPermission ?? null,
           requiredModule: item.requiredModule ?? null,
-          schemaVersion: row.schemaVersion,
+          schemaVersion: SCHEMA_VERSIONS.menu,
           createdAt: now.toISOString(),
           updatedAt: now.toISOString(),
           createdBy: actor.userId,
@@ -200,11 +201,11 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
         "menu",
         { definition: definitionResult.value, items: parsedItems },
         row.schemaVersion,
-      ) as { items: MenuItem[] };
+      ) as { definition: MenuDefinition; items: MenuItem[] };
       const knownPermissions = await this.repo.listPermissionKeys(tx);
       issues.push(
         ...validateMenuDefinition({
-          definition: definitionResult.value,
+          definition: migrated.definition,
           items: migrated.items,
           knownPermissions,
         }).map(mapValidatorIssue),
@@ -252,6 +253,19 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
     return this.repo.listMenuItems(tx, row.id);
   }
 
+  protected async normalizeContentSchemaVersion(
+    tx: BusinessTx,
+    content: MenuItemRow[],
+  ): Promise<void> {
+    for (const row of content) {
+      await this.repo.updateMenuItemSchemaVersion(
+        tx,
+        row.id,
+        SCHEMA_VERSIONS.menu,
+      );
+    }
+  }
+
   protected async copyContent(
     tx: BusinessTx,
     source: MenuDefinitionRow,
@@ -280,7 +294,7 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
         badge: item.badge,
         requiredPermission: item.requiredPermission,
         requiredModule: item.requiredModule,
-        schemaVersion: item.schemaVersion,
+        schemaVersion: SCHEMA_VERSIONS.menu,
         createdBy: actor.userId,
       });
     }

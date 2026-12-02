@@ -2578,7 +2578,7 @@ export const notificationTemplates = business.table(
   ],
 );
 
-// ── Consistency findings (leave.md §6.4 + employee-core §11 — P3-T6) ─
+// ── Consistency findings (leave.md §6.4 + employee-core §11 P3-T6; config-engine §14 P4-T10) ─
 
 /** §6.4/§11 ConsistencyFinding — the `consistency.check` consumer's
  *  queryable findings surface (P3-T6's recorded S3 shape). Each failed
@@ -2589,8 +2589,10 @@ export const notificationTemplates = business.table(
  *  longer reproduces ("fixed" is derived, never asserted — the
  *  sweeps-fix/checker-reports split: this table is the checker's
  *  journal). `severity` partitions §11's warning-grade
- *  (`hoursPerWeek ≈ Σ weeklyPattern`) from drift-grade — warnings
- *  surface here without throwing the job. No `deleted_at`: an open
+ *  (`hoursPerWeek ≈ Σ weeklyPattern`) from drift-grade and config-engine
+ *  §14's error-grade integrity classes (S1/S3/S7) — warnings surface here
+ *  without throwing the job; drift/error rows fail the consumer. No
+ *  `deleted_at`: an open
  *  `resolved_at IS NULL` IS the live set; resolved rows stay for the
  *  audit trail. `fingerprint` carries the dedupe contract — writers
  *  MUST keep it deterministic across runs. */
@@ -2638,7 +2640,7 @@ export const consistencyFindings = business.table(
     ),
     check(
       "consistency_findings_severity_check",
-      sql`${t.severity} IN ('drift', 'warning')`,
+      sql`${t.severity} IN ('drift', 'warning', 'error')`,
     ),
   ],
 );

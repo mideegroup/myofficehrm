@@ -25,11 +25,17 @@ import type { WorkflowInstanceRow } from "./workflow-queries.js";
 import {
   bankAccounts,
   consistencyFindings,
+  customFieldDefinitions,
+  dashboardDefinitions,
+  dashboardWidgets,
   departments,
   emergencyContacts,
   employees,
   employments,
   fileObjects,
+  formDefinitions,
+  formFields,
+  formSections,
   holidayCalendars,
   leaveAdjustments,
   leaveBalances,
@@ -39,7 +45,12 @@ import {
   leaveTypes,
   legalEntities,
   locations,
+  menuDefinitions,
+  menuItems,
+  themeTokens,
   positions,
+  tenantSettings,
+  themeDefinitions,
   workSchedules,
   workflowInstances,
 } from "./schema.js";
@@ -59,7 +70,7 @@ import {
 // ── Row types ────────────────────────────────────────────────────────
 
 export type ConsistencyFindingRow = typeof consistencyFindings.$inferSelect;
-export type ConsistencySeverity = "drift" | "warning";
+export type ConsistencySeverity = "drift" | "warning" | "error";
 
 // ── The findings surface (S3) ───────────────────────────────────────
 
@@ -770,4 +781,198 @@ export async function listLiveWorkSchedules(
     .from(workSchedules)
     .where(and(isNull(workSchedules.deletedAt), isNull(workSchedules.purgedAt)))
     .orderBy(asc(workSchedules.id));
+}
+
+// ── config-engine §14 scans (P4-T10 — S1–S8) ───────────────────────
+
+/** Every studio parent-definition row, including archived/purged rows.
+ *  §14's integrity classes are about the STORED payload, not the live
+ *  resolution set, so these scans deliberately do not lifecycle-filter. */
+export async function listStudioDefinitionsForConsistency(tx: BusinessTx) {
+  return {
+    fields: await tx
+      .select()
+      .from(customFieldDefinitions)
+      .orderBy(asc(customFieldDefinitions.id)),
+    forms: await tx
+      .select()
+      .from(formDefinitions)
+      .orderBy(asc(formDefinitions.id)),
+    menus: await tx
+      .select()
+      .from(menuDefinitions)
+      .orderBy(asc(menuDefinitions.id)),
+    dashboards: await tx
+      .select()
+      .from(dashboardDefinitions)
+      .orderBy(asc(dashboardDefinitions.id)),
+    themes: await tx
+      .select()
+      .from(themeDefinitions)
+      .orderBy(asc(themeDefinitions.id)),
+  };
+}
+
+/** Published form trees. Sections survive with a NULL field side when a
+ *  planted tree is section-only; evaluation owns the grammar semantics. */
+export async function listPublishedFormTreesForConsistency(tx: BusinessTx) {
+  return tx
+    .select({
+      definition: formDefinitions,
+      section: formSections,
+      field: formFields,
+    })
+    .from(formDefinitions)
+    .innerJoin(
+      formSections,
+      and(
+        eq(formSections.tenantId, formDefinitions.tenantId),
+        eq(formSections.formDefinitionId, formDefinitions.id),
+      ),
+    )
+    .leftJoin(
+      formFields,
+      and(
+        eq(formFields.tenantId, formSections.tenantId),
+        eq(formFields.formSectionId, formSections.id),
+      ),
+    )
+    .where(eq(formDefinitions.status, "published"))
+    .orderBy(
+      asc(formDefinitions.id),
+      asc(formSections.position),
+      asc(formFields.position),
+    );
+}
+
+export async function listPublishedMenuTreesForConsistency(tx: BusinessTx) {
+  return tx
+    .select({ definition: menuDefinitions, item: menuItems })
+    .from(menuDefinitions)
+    .innerJoin(
+      menuItems,
+      and(
+        eq(menuItems.tenantId, menuDefinitions.tenantId),
+        eq(menuItems.menuDefinitionId, menuDefinitions.id),
+      ),
+    )
+    .where(eq(menuDefinitions.status, "published"))
+    .orderBy(asc(menuDefinitions.id), asc(menuItems.position));
+}
+
+export async function listPublishedDashboardTreesForConsistency(
+  tx: BusinessTx,
+) {
+  return tx
+    .select({ definition: dashboardDefinitions, widget: dashboardWidgets })
+    .from(dashboardDefinitions)
+    .innerJoin(
+      dashboardWidgets,
+      and(
+        eq(dashboardWidgets.tenantId, dashboardDefinitions.tenantId),
+        eq(dashboardWidgets.dashboardDefinitionId, dashboardDefinitions.id),
+      ),
+    )
+    .where(eq(dashboardDefinitions.status, "published"))
+    .orderBy(asc(dashboardDefinitions.id), asc(dashboardWidgets.position));
+}
+
+export interface StudioPublishedDuplicateRow extends Record<string, unknown> {
+  kind: "form" | "menu" | "dashboard";
+  key: string;
+  publishedCount: number;
+  definitionIds: string[];
+}
+
+/** §14 S3 — the belt under the target-bound partial unique indexes. The
+ *  scan groups exactly the index predicate (`status = 'published'`); a
+ *  planted duplicate therefore names the same stored set the unique was
+ *  meant to make impossible. */
+export async function listDuplicatePublishedStudioDefinitions(
+  tx: BusinessTx,
+): Promise<StudioPublishedDuplicateRow[]> {
+  const res = await tx.execute<StudioPublishedDuplicateRow>(sql`
+    SELECT 'form' AS kind, key, count(*)::int AS "publishedCount",
+           array_agg(id::text ORDER BY version) AS "definitionIds"
+    FROM ${formDefinitions}
+    WHERE status = 'published'
+    GROUP BY key HAVING count(*) > 1
+    UNION ALL
+    SELECT 'menu' AS kind, key, count(*)::int AS "publishedCount",
+           array_agg(id::text ORDER BY version) AS "definitionIds"
+    FROM ${menuDefinitions}
+    WHERE status = 'published'
+    GROUP BY key HAVING count(*) > 1
+    UNION ALL
+    SELECT 'dashboard' AS kind, key, count(*)::int AS "publishedCount",
+           array_agg(id::text ORDER BY version) AS "definitionIds"
+    FROM ${dashboardDefinitions}
+    WHERE status = 'published'
+    GROUP BY key HAVING count(*) > 1
+    ORDER BY kind, key
+  `);
+  return res.rows;
+}
+
+export interface StudioCustomFieldValueRow extends Record<string, unknown> {
+  employeeId: string;
+  key: string;
+  value: unknown;
+}
+
+/** The value host flattened one row per custom-field key. Purged employee
+ *  rows are gone for consistency purposes; archived employees still carry
+ *  reportable stored state. */
+export async function listStudioCustomFieldValues(
+  tx: BusinessTx,
+): Promise<StudioCustomFieldValueRow[]> {
+  const res = await tx.execute<StudioCustomFieldValueRow>(sql`
+    SELECT e.id::text AS "employeeId", kv.key, kv.value
+    FROM ${employees} e
+    CROSS JOIN LATERAL jsonb_each(e.custom_fields) kv
+    WHERE e.purged_at IS NULL
+    ORDER BY e.id, kv.key
+  `);
+  return res.rows;
+}
+
+export async function listStudioFileObjectStates(tx: BusinessTx) {
+  return tx
+    .select({
+      id: fileObjects.id,
+      status: fileObjects.status,
+      sizeBytes: fileObjects.sizeBytes,
+      mimeDetected: fileObjects.mimeDetected,
+      mimeDeclared: fileObjects.mimeDeclared,
+    })
+    .from(fileObjects)
+    .orderBy(asc(fileObjects.id));
+}
+
+/** Every studio CONTENT row (sections/fields/items/widgets/tokens) across
+ *  all lifecycle states. §15 versions these rows independently of their
+ *  parents, so §14's S1/S7 inventory must decode and floor-check them
+ *  individually. */
+export async function listStudioContentRowsForConsistency(tx: BusinessTx) {
+  return {
+    sections: await tx
+      .select()
+      .from(formSections)
+      .orderBy(asc(formSections.id)),
+    fields: await tx.select().from(formFields).orderBy(asc(formFields.id)),
+    items: await tx.select().from(menuItems).orderBy(asc(menuItems.id)),
+    widgets: await tx
+      .select()
+      .from(dashboardWidgets)
+      .orderBy(asc(dashboardWidgets.id)),
+    tokens: await tx.select().from(themeTokens).orderBy(asc(themeTokens.id)),
+  };
+}
+
+export async function listStudioSettingsForConsistency(tx: BusinessTx) {
+  return tx
+    .select({ key: tenantSettings.key, value: tenantSettings.value })
+    .from(tenantSettings)
+    .where(inArray(tenantSettings.key, ["studio.layout", "studio.activeTheme"]))
+    .orderBy(asc(tenantSettings.key));
 }

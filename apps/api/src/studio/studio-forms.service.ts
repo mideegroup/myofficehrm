@@ -286,6 +286,44 @@ export class StudioFormsService {
     return { sections, fields };
   }
 
+  /** §8.1 — publish normalizes the whole stored tree to current, not just
+   *  the parent version marker. Ordinary current rows no-op in the query. */
+  /* §8.1 write-side rejection for CONTENT rows: sections/fields carry their
+   * own version markers, and stamping a newer-than-current row with the
+   * current version would relabel content this binary never migrated. */
+  private assertTreeSchemaVersionsSupported(
+    sections: FormSectionRow[],
+    fields: FormFieldRow[],
+  ): void {
+    for (const row of [...sections, ...fields]) {
+      if (row.schemaVersion > SCHEMA_VERSIONS.form) {
+        throw studioSchemaVersionUnsupported("form", row.schemaVersion);
+      }
+    }
+  }
+
+  private async normalizeTreeSchemaVersion(
+    tx: RepoTx,
+    sections: FormSectionRow[],
+    fields: FormFieldRow[],
+  ): Promise<void> {
+    this.assertTreeSchemaVersionsSupported(sections, fields);
+    for (const section of sections) {
+      await this.repo.updateFormSectionSchemaVersion(
+        tx,
+        section.id,
+        SCHEMA_VERSIONS.form,
+      );
+    }
+    for (const field of fields) {
+      await this.repo.updateFormFieldSchemaVersion(
+        tx,
+        field.id,
+        SCHEMA_VERSIONS.form,
+      );
+    }
+  }
+
   private candidateTreeFromRows(
     sections: FormSectionRow[],
     fields: FormFieldRow[],
@@ -591,10 +629,23 @@ export class StudioFormsService {
     if (shapeIssues.length > 0) throw studioValidationFailed(shapeIssues);
 
     /* §7.2 step 1: invoke the migration chain before validating the publish
-     * candidate. v1 is the current floor/version today, so this is identity;
-     * future chains receive the same version-row + child-tree payload. */
+     * candidate. The v0 fixture exercises the first real step; future chains
+     * receive the same version-row + child-tree payload. */
+    let migrated: {
+      definition: FormDefinition;
+      sections: FormSection[];
+      fields: FormField[];
+    };
     try {
-      migrateDef("form", { definition, sections, fields }, row.schemaVersion);
+      migrated = migrateDef(
+        "form",
+        { definition, sections, fields },
+        row.schemaVersion,
+      ) as {
+        definition: FormDefinition;
+        sections: FormSection[];
+        fields: FormField[];
+      };
     } catch (error) {
       const code =
         typeof error === "object" && error !== null && "code" in error
@@ -608,15 +659,15 @@ export class StudioFormsService {
 
     const issues = [
       ...validateFormDefinition({
-        definition,
-        sections,
-        fields,
+        definition: migrated.definition,
+        sections: migrated.sections,
+        fields: migrated.fields,
         customFieldDefinitions: customDefinitions,
       }).map(mapValidatorIssue),
       ...this.tightenOnlyIssues(tree, customByKey),
     ];
     if (issues.length > 0) throw studioValidationFailed(issues);
-    return { sections, fields };
+    return { sections: migrated.sections, fields: migrated.fields };
   }
 
   private assertMutable(row: FormRow, attempted: string): void {
@@ -947,6 +998,7 @@ export class StudioFormsService {
             idempotencyKey === undefined ? null : fingerprint,
         });
         const { sections, fields } = await this.loadTree(tx, source.id);
+        this.assertTreeSchemaVersionsSupported(sections, fields);
         const sectionIdMap = new Map<string, string>();
         for (const section of sections) {
           const copyId = randomUUID();
@@ -1030,10 +1082,15 @@ export class StudioFormsService {
         this.assertMutable(row, "publish");
         key = row.key;
         const { sections, fields } = await this.loadTree(tx, row.id);
+        /* Newer-than-current content rejects before validation — a v-newer
+         * payload that also fails the current grammar must still surface
+         * SCHEMA_VERSION_UNSUPPORTED, never VALIDATION_FAILED. */
+        this.assertTreeSchemaVersionsSupported(sections, fields);
         const candidate = this.candidateTreeFromRows(sections, fields);
         await this.prepareTree(tx, row, candidate, {
           lockCustomBindings: true,
         });
+        await this.normalizeTreeSchemaVersion(tx, sections, fields);
         const incumbents = await this.repo.supersedePublishedFormDefinitions(
           tx,
           row.key,
