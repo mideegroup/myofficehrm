@@ -71,11 +71,11 @@
     },
     "business.workflow_instances": {
       "privileges": ["SELECT", "INSERT", "UPDATE"],
-      "reason": "status-derivation transitions only (P3-T1, leave.md §7.1/§14): pending→approved|rejected|cancelled + completed_at are UPDATEs; DELETE never — instances die with their subject or tenant, owner-tier"
+      "reason": "status-derivation transitions only (P3-T1, leave.md §7.1/§14): pending→approved|rejected|completed|cancelled + completed_at are UPDATEs; DELETE never — instances die with their subject or tenant, owner-tier"
     },
     "business.workflow_tasks": {
       "privileges": ["SELECT", "INSERT", "UPDATE"],
-      "reason": "decision/status transitions only (P3-T1, leave.md §7.1/§14): pending→approved|rejected|skipped|cancelled + decided_*/comment are UPDATEs; DELETE never — tasks die with their instance (CASCADE, owner-tier)"
+      "reason": "decision/status transitions only (P3-T1, leave.md §7.1/§14): pending→approved|rejected|completed|skipped|cancelled + decided_*/comment/completed_* are UPDATEs; DELETE never — tasks die with their instance (CASCADE, owner-tier)"
     },
     "business.notifications": {
       "privileges": ["SELECT", "INSERT", "UPDATE"],

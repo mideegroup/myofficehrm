@@ -278,7 +278,7 @@ export const ERASURE_MANIFEST = {
     {
       table: "workflow_tasks",
       tenant: "delete",
-      note: "no subject rule — subject-scope rows die via the instance CASCADE (the leave_request_subject rule on workflow_instances); export emits them WITH the subject's collected instances (the decidedBy/decidedAt/comment decision record is part of the subject's bundle); a MANAGER's erasure parks their assigned tasks instead — subjectRelease NULLs assignee_employee_id to the §7.3 parked state (the requester's approval history is never the assignee's data — their assigned tasks on others' requests neither export nor delete)",
+      note: "no subject rule — subject-scope rows die via the instance CASCADE (the leave_request_subject rule on workflow_instances); export emits them WITH the subject's collected instances (the decidedBy/decidedAt/comment decision record is part of the subject's bundle); a MANAGER's erasure parks their assigned/escalated tasks instead — subjectRelease NULLs assignee_employee_id and escalated_to_employee_id to the §7.3/§8.4 parked-or-unresolved state (the requester's approval history is never the assignee's data — their assigned tasks on others' requests neither export nor delete)",
     },
     {
       table: "leave_requests",
@@ -302,6 +302,17 @@ export const ERASURE_MANIFEST = {
         },
       ],
     },
+    // ── Workflow definition configuration (workflow-reporting §19 —
+    //    P5-T1). Scope `tenant` for all four: definitions/versions/graphs
+    //    are tenant configuration, not subject data. Runtime rows precede
+    //    them above so the future RESTRICT convergence posture can never
+    //    block teardown; graph children precede their owning version/
+    //    definition, and transitions precede the endpoint nodes they
+    //    RESTRICT-reference.
+    { table: "workflow_transitions", tenant: "delete" },
+    { table: "workflow_nodes", tenant: "delete" },
+    { table: "workflow_versions", tenant: "delete" },
+    { table: "workflow_definitions", tenant: "delete" },
     {
       table: "leave_adjustments",
       tenant: "delete",
@@ -565,6 +576,16 @@ export const ERASURE_MANIFEST = {
       scope: "employee",
       table: "workflow_tasks",
       column: "assignee_employee_id",
+    },
+    // workflow-reporting §8.4 — escalation records the secondary
+    // employee authority by the same inbound value-ref posture. Erasing
+    // that employee releases the pointer too; the unresolved escalation
+    // then falls back to the override-permission pool exactly as a
+    // never-resolved escalation does.
+    {
+      scope: "employee",
+      table: "workflow_tasks",
+      column: "escalated_to_employee_id",
     },
   ] as const satisfies readonly ErasureSubjectRelease[],
 

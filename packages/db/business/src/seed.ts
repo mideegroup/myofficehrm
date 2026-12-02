@@ -191,6 +191,19 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "studio:restore",
   "studio:purge",
   "studio:hard-delete",
+  // P5-T1 — workflow definition administration (workflow-reporting
+  // §9.1): the studio lifecycle convention applied to workflow graphs.
+  // Both administrator roles hold every key; `manager` holds none —
+  // assignment, not a permission key, is approver authority. Existing
+  // tenants converge through `seed refresh`; no workflow definition rows
+  // are seeded by this card (the built-in mint is P5-T3).
+  "workflow:read",
+  "workflow:write",
+  "workflow:publish",
+  "workflow:archive",
+  "workflow:restore",
+  "workflow:purge",
+  "workflow:hard-delete",
 ];
 
 /**

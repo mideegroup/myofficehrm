@@ -111,6 +111,20 @@ describe("erasure manifest (adr/0007 cond 12)", () => {
     }
   });
 
+  it("releases every inbound employee authority pointer on workflow tasks", () => {
+    const released = ERASURE_MANIFEST.subjectRelease
+      .filter(
+        (rel) => rel.scope === "employee" && rel.table === "workflow_tasks",
+      )
+      .map((rel) => rel.column);
+    expect(released).toEqual(
+      expect.arrayContaining([
+        "assignee_employee_id",
+        "escalated_to_employee_id",
+      ]),
+    );
+  });
+
   it("encryptedColumns name the EncryptedField union's business set", () => {
     for (const qualified of Object.keys(ERASURE_MANIFEST.encryptedColumns)) {
       const [table, column] = qualified.split(".");
@@ -161,6 +175,11 @@ describe("erasure manifest (adr/0007 cond 12)", () => {
       // workflow_instances they RESTRICT AND the file_objects their
       // attachments RESTRICT.
       ["workflow_tasks", "workflow_instances"],
+      ["workflow_transitions", "workflow_nodes"],
+      ["workflow_transitions", "workflow_versions"],
+      ["workflow_nodes", "workflow_versions"],
+      ["workflow_versions", "workflow_definitions"],
+      ["workflow_instances", "workflow_definitions"],
       ["leave_requests", "workflow_instances"],
       ["leave_requests", "leave_types"],
       ["leave_requests", "employees"],
