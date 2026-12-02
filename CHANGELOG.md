@@ -19,6 +19,30 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P5-T2 — workflow grammar + schemaVersion machinery** (2026-12-03, on
+  `feature/p5-workflow-grammar` — uncommitted pending owner review):
+  `packages/studio-schemas` registers the `workflow` kind at grammar v1 in
+  the shared `SCHEMA_VERSIONS`/`DECODERS`/`migrateDef` machinery, with the
+  v1 floor, an honestly empty initial migration chain, and row decoders
+  that keep `WorkflowVersion.version` distinct from grammar
+  `schemaVersion` while rejecting runtime-shaped rows. The package gains
+  the closed node/transition vocabulary, strict per-node config grammars,
+  a portable key-based publish/import graph payload, the bounded workflow
+  predicate algebra (depth 3 / 12 leaves / registry-projected facts only),
+  the initial code-owned `leave.request` validation registry projection,
+  and a pure fail-closed publish validator. Graph diagnostics are
+  path-mapped named codes and cover trigger/terminal cardinality,
+  reachability, terminal paths, main-graph cycles, rejoin-vs-fan-out
+  single-active-path structure, bounded SLA branches, approval-required
+  subjects, terminal outcome semantics, update-target literal types, and
+  unresolved event/subject/permission/template/update/employee/source
+  references. `STUDIO_DEFINITION_KINDS` keeps the existing Phase-4 studio
+  export/import surface explicit so the not-yet-implemented workflow admin
+  lifecycle is not accidentally exposed merely because the shared kind
+  registry grew. Package coverage is 161/161 green, including adversarial
+  malformed-graph fixtures, migration/floor/newer-version proofs, runtime
+  row rejection, and the purity boundary scan. No DB, runtime, or workflow
+  lifecycle services are added.
 - **P5-T1 — workflow definition schema foundation** (2026-12-03, on
   `feature/p5-workflow-schema` — uncommitted pending owner review):
   migrations `0095`–`0099` land the four workflow definition tables,
