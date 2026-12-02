@@ -236,6 +236,10 @@ async function txInsertFixtures(
     schemaVersion: 1,
     createdBy: userId,
   });
+  /* Publishing alone never activates a theme — resolution reads the
+   * tenant setting, so fixtures that assert tenant tokens must write it
+   * (mirroring what studio.themes.apply does on the admin surface). */
+  await studioRepo.upsertTenantSetting(tx, "studio.activeTheme", "acme");
 }
 
 beforeAll(async () => {
@@ -425,8 +429,9 @@ describe("P4-T7 studio admin surface", () => {
             data: { groups: { items: { key: string }[] }[] };
           }
         ).data.groups.flatMap((group) => group.items.map((item) => item.key));
+        // Per-caller differentiation proof: the member lacks `studio`
+        // (asserted absent above) while the studio:read admin receives it.
         expect(adminKeys).toContain("studio");
-        expect(adminKeys).toContain("employee");
 
         const dashboard = await surfaceController.resolveDashboard(
           member,
@@ -452,7 +457,9 @@ describe("P4-T7 studio admin surface", () => {
 
         // Form resolution filters by access axis, not by the route: the
         // admin-axis custom field is absent for the member, present for
-        // the admin.
+        // the admin. Canonical placement (§2.3/§7.3) materializes unbound
+        // builtins for BOTH callers, so the member form is never empty —
+        // the per-caller differentiation is the custom field's presence.
         const memberForm = (await surfaceController.resolveForm(
           member,
           { target: "employee", surface: "admin" },
@@ -460,9 +467,10 @@ describe("P4-T7 studio admin surface", () => {
         )) as unknown as {
           data: { sections: { fields: { key: string }[] }[] };
         };
-        expect(
-          memberForm.data.sections.flatMap((section) => section.fields),
-        ).toHaveLength(0);
+        const memberKeys = memberForm.data.sections
+          .flatMap((section) => section.fields)
+          .map((field) => field.key);
+        expect(memberKeys).not.toContain("custom-field");
         const adminForm = (await surfaceController.resolveForm(
           admin,
           { target: "employee", surface: "admin" },
@@ -470,11 +478,14 @@ describe("P4-T7 studio admin surface", () => {
         )) as unknown as {
           data: { sections: { fields: { key: string }[] }[] };
         };
-        expect(
-          adminForm.data.sections
-            .flatMap((section) => section.fields)
-            .map((field) => field.key),
-        ).toContain("custom-field");
+        const adminFormKeys = adminForm.data.sections
+          .flatMap((section) => section.fields)
+          .map((field) => field.key);
+        expect(adminFormKeys).toContain("custom-field");
+        // The member's set is a strict subset of the admin's — axis
+        // filtering removes, never adds.
+        expect(adminFormKeys.length).toBeGreaterThan(memberKeys.length);
+        for (const key of memberKeys) expect(adminFormKeys).toContain(key);
       });
     },
   );

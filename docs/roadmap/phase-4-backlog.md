@@ -826,6 +826,24 @@ the meaningless CSS-variable write was dropped). Regression e2e legs:
 menu/dashboard create buttons, detail round-trip save, hidden-field
 submission behavior, strengthened member-resolution proof.
 
+**Evidence amendment (review round 2, 2026-12-02):** the second round
+(8 comments) hardened partial-save integrity and the cache posture.
+Rejected employee edits survive partial saves — failed writes re-seed as
+draft overrides over the reloaded baseline (the writeOwnership regression
+tests pin the key mapping). Address upserts are sparse end-to-end: the
+client sends only edited keys and the api requires line1 only on insert,
+so a stale form can no longer undo a concurrent administrator's save of
+untouched fields. Definition lists forward the pagination cursor; the
+ESS evaluator receives builtin field types next to values; the pre-paint
+script resolves the tenant modeDefault key; the studio descriptor cache
+is LRU-bounded at 512 entries (caller-axis-keyed growth was a memory-
+exhaustion surface); the member-resolution integration test activates
+its fixture theme and asserts axis-correct form contents; the
+menu/dashboard round-trip e2e leg moved to the empty beta tenant with
+seeded items, mutating content before save so the PATCH round-trip is
+proven positive; and the nav-pattern table/suite locators caught up
+with the flattened-children chrome.
+
 **Non-goals:** visual drag-drop workflow designer (`12` §3 premium),
 marketplace components, per-user themes.
 

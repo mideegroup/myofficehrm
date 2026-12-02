@@ -59,10 +59,12 @@ test("alpha admin: shell chrome renders, gated nav is present, palette runs, sig
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog");
   await expect(palette).toBeVisible();
+  // Exact match — the flattened child rows label themselves
+  // "Studio › Dashboards", which a /Dashboard/ regex also matches.
   await expect(
-    palette.getByRole("option", { name: /Dashboard/ }),
+    palette.getByRole("option", { name: "Dashboard", exact: true }),
   ).toBeVisible();
-  await palette.getByRole("option", { name: /Dashboard/ }).click();
+  await palette.getByRole("option", { name: "Dashboard", exact: true }).click();
   await expect(palette).not.toBeVisible();
   expect(page.url()).toBe(`${alpha.origin}/`);
 

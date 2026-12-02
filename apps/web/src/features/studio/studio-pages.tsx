@@ -478,11 +478,12 @@ export function StudioFormsPage() {
       contentKey="sections"
       createBody={{ key: "employee" }}
       activeView="live"
-      list={(view) =>
+      list={(view, cursor) =>
         studioApi.listForms({
           key: "employee",
           limit: 50,
           view,
+          cursor,
         }) as unknown as Promise<{ items: Row[] }>
       }
       get={(id) => studioApi.getForm(id) as unknown as Promise<Row>}
@@ -501,8 +502,8 @@ export function StudioMenusPage() {
       contentKey="items"
       createBody={{ key: "main-nav" }}
       activeView="active"
-      list={(view) =>
-        studioApi.listMenus({ limit: 50, view }) as unknown as Promise<{
+      list={(view, cursor) =>
+        studioApi.listMenus({ limit: 50, view, cursor }) as unknown as Promise<{
           items: Row[];
         }>
       }
@@ -522,8 +523,12 @@ export function StudioDashboardsPage() {
       contentKey="widgets"
       createBody={{ key: "home" }}
       activeView="active"
-      list={(view) =>
-        studioApi.listDashboards({ limit: 50, view }) as unknown as Promise<{
+      list={(view, cursor) =>
+        studioApi.listDashboards({
+          limit: 50,
+          view,
+          cursor,
+        }) as unknown as Promise<{
           items: Row[];
         }>
       }
@@ -553,8 +558,12 @@ export function StudioThemesPage() {
         }}
         editableKey
         activeView="active"
-        list={(view) =>
-          studioApi.listThemes({ limit: 50, view }) as unknown as Promise<{
+        list={(view, cursor) =>
+          studioApi.listThemes({
+            limit: 50,
+            view,
+            cursor,
+          }) as unknown as Promise<{
             items: Row[];
           }>
         }

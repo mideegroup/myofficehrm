@@ -913,6 +913,19 @@ export class EmployeeService {
       if (employee.purgedAt !== null) {
         throw employeeInvalidTransition("Employee", "update", "purged");
       }
+      if (body.line1 === undefined) {
+        // A sparse update may omit line1 only when the row already
+        // exists — an insert without it has no valid address at all.
+        const existing = await this.repo.listAddressesByEmployee(
+          tx,
+          employeeId,
+        );
+        if (!existing.some((row) => row.type === type)) {
+          throw validationFailed([
+            { path: "line1", message: "line1 is required" },
+          ]);
+        }
+      }
       const row = await this.repo.upsertAddress(tx, employeeId, type, body);
       await this.audit.append(
         tx,

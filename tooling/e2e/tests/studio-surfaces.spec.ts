@@ -14,6 +14,7 @@ import { loadFixtures } from "../src/fixtures.js";
  */
 
 const alpha = TENANTS.alpha;
+const beta = TENANTS.beta;
 const ADMIN = {
   email: alpha.adminEmail,
   password: alpha.adminPassword,
@@ -683,65 +684,261 @@ test("dangling active theme falls back to default with a console warning", async
 test("menu/dashboard create buttons create empty drafts; detail round-trip saves", async ({
   browser,
 }) => {
+  test.slow();
   // Regression (P4-T9 review): create bodies are strict {key} — the UI
-  // must not send items/widgets, and the editor loads a PATCH-shaped
-  // projection so a loaded detail saves back without a 422.
-  const suffix = Date.now().toString(36);
-  for (const [path, key] of [
-    ["menus", "main-nav"],
-    ["dashboards", "home"],
-  ] as const) {
-    // Ensure no live draft blocks the create — archive it first.
-    const drafts = await authed(
-      admin,
-      "GET",
-      `/api/studio/${path}?key=${key}&status=draft&limit=20`,
-    );
-    for (const row of items<{ id: string }>(drafts.body)) {
-      await authed(admin, "POST", `/api/studio/${path}/${row.id}/archive`, {
-        reason: `e2e-create-${suffix}`,
-      });
-    }
-  }
-  const { page, close } = await pageAs(browser, ADMIN, "/studio/menus");
-  try {
-    await page.getByRole("button", { name: /create draft/i }).click();
-    // The created draft lands in the list — a 422 would surface in the
-    // error details instead.
-    await expect(page.locator("tr", { hasText: "draft" }).first()).toBeVisible({
-      timeout: 20_000,
-    });
-    await expect(page.getByText("unexpected-key")).toHaveCount(0);
-    // Round-trip: open the draft, save the loaded content unchanged —
-    // the projected editor JSON must satisfy its own PATCH schema.
-    await page
-      .locator("tr", { hasText: "draft" })
-      .first()
-      .getByRole("button", { name: "Edit" })
-      .click();
-    await page.getByRole("button", { name: "Save" }).click();
-    await expect(page.getByText("strict-shape")).toHaveCount(0);
-    await page.waitForTimeout(1000);
-    await page.screenshot({
-      path: `${SHOTS}/studio-menu-roundtrip.png`,
-      fullPage: true,
-    });
-  } finally {
-    await close();
-  }
-  const { page: dash, close: closeDash } = await pageAs(
-    browser,
-    ADMIN,
-    "/studio/dashboards",
+  // must not send items/widgets — and the editor loads a PATCH-shaped
+  // projection so a loaded detail saves back without a 422. The leg runs
+  // against BETA: create-draft requires an empty key chain, and alpha's
+  // seeded main-nav/home chains are live fixtures other legs depend on.
+  // The seeded items make the round-trip real — an empty draft never
+  // exercises the parentItemId→parentKey / id-stripping projection.
+  const betaTarget = { origin: beta.browserOrigin };
+  const betaAdmin = await login(
+    betaTarget,
+    beta.adminEmail,
+    beta.adminPassword,
   );
+  const suffix = Date.now().toString(36);
   try {
-    await dash.getByRole("button", { name: /create draft/i }).click();
-    await expect(dash.locator("tr", { hasText: "draft" }).first()).toBeVisible({
-      timeout: 20_000,
+    // Converge re-runs: HARD-DELETE any chain a previous execution
+    // left. Purge is wrong here — it keeps the row (restorable trash;
+    // unpurge is sysadmin-only) and a purged chain still blocks key
+    // reuse. Hard-delete is the live-draft teardown; archived rows
+    // restore first (hard-delete requires live).
+    for (const [path, key] of [
+      ["menus", "main-nav"],
+      ["dashboards", "home"],
+    ] as const) {
+      const rows = await authed(
+        betaAdmin,
+        "GET",
+        `/api/studio/${path}?key=${key}&view=all&limit=50`,
+      );
+      for (const row of items<{ id: string; status?: string }>(rows.body)) {
+        const gone = await authed(
+          betaAdmin,
+          "DELETE",
+          `/api/studio/${path}/${row.id}`,
+        );
+        if (gone.status >= 400) {
+          await authed(
+            betaAdmin,
+            "POST",
+            `/api/studio/${path}/${row.id}/restore`,
+            {},
+          );
+          const retry = await authed(
+            betaAdmin,
+            "DELETE",
+            `/api/studio/${path}/${row.id}`,
+          );
+          expect(
+            retry.status < 400,
+            `convergence delete of ${path}/${row.id}: ${JSON.stringify(retry.body)}`,
+          ).toBe(true);
+        }
+      }
+    }
+
+    // ── Menu leg: create, seed a parent+child tree, round-trip it. ──
+    const context = await browser.newContext({
+      storageState: await betaAdmin.request.storageState(),
     });
-    await expect(dash.getByText("unexpected-key")).toHaveCount(0);
+    const page = await context.newPage();
+    try {
+      await page.goto(`${beta.browserOrigin}/studio/menus`);
+      await page.getByRole("button", { name: /create draft/i }).click();
+      // The created draft lands in the list — a 422 surfaces in the
+      // error details instead.
+      await expect(
+        page.locator("tr", { hasText: "draft" }).first(),
+      ).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByText("unexpected-key")).toHaveCount(0);
+
+      const drafts = await authed(
+        betaAdmin,
+        "GET",
+        "/api/studio/menus?key=main-nav&status=draft&limit=5",
+      );
+      const draftId = items<{ id: string }>(drafts.body)[0]?.id;
+      expect(draftId, "a draft menu exists after create").toBeTruthy();
+      // Seed a parent + child tree through the §10.1 PATCH route — the
+      // projection under test must convert the child's parentItemId back
+      // to parentKey and strip the server ids on load.
+      const seeded = await authed(
+        betaAdmin,
+        "PATCH",
+        `/api/studio/menus/${draftId}`,
+        {
+          items: [
+            {
+              key: "e2e-parent",
+              label: "E2E Parent",
+              icon: "LayoutDashboard",
+              position: 1,
+              parentKey: null,
+              routeId: "dashboard",
+            },
+            {
+              key: "e2e-child",
+              label: "E2E Child",
+              position: 2,
+              parentKey: "e2e-parent",
+              routeId: "employees",
+            },
+          ],
+        },
+      );
+      expect(seeded.status, JSON.stringify(seeded.body)).toBe(200);
+
+      await page.reload();
+      await page
+        .locator("tr", { hasText: "draft" })
+        .first()
+        .getByRole("button", { name: "Edit" })
+        .click();
+      // The editor must show the PROJECTED shape — parentKey, no ids —
+      // proof projectContentForPatch ran on real items.
+      const editor = page.locator("textarea").first();
+      await expect(editor).toHaveValue(/e2e-child/, { timeout: 20_000 });
+      const loaded = await editor.inputValue();
+      expect(loaded).toContain('"parentKey"');
+      expect(loaded).not.toContain("parentItemId");
+      expect(loaded).not.toContain('"id"');
+
+      // Save a one-label edit — an unchanged save proves nothing (the
+      // seeded tree is already in place); the renamed label landing in
+      // the detail is the positive proof the PATCH round-tripped.
+      await editor.fill(loaded.replace("E2E Child", "E2E Child Renamed"));
+      await page.getByRole("button", { name: "Save" }).click();
+      await expect(page.getByText("strict-shape")).toHaveCount(0);
+      await expect(page.getByText(/STUDIO_/)).toHaveCount(0);
+      await expect
+        .poll(
+          async () => {
+            const detail = await authed(
+              betaAdmin,
+              "GET",
+              `/api/studio/menus/${draftId}`,
+            );
+            const rows = (data<{ items?: Record<string, unknown>[] }>(
+              detail.body,
+            )?.items ?? []) as {
+              key: string;
+              label?: string;
+            }[];
+            return rows.find((row) => row.key === "e2e-child")?.label;
+          },
+          { timeout: 10_000 },
+        )
+        .toBe("E2E Child Renamed");
+      const detail = await authed(
+        betaAdmin,
+        "GET",
+        `/api/studio/menus/${draftId}`,
+      );
+      const rows = (data<{ items?: unknown[] }>(detail.body)?.items ?? []) as {
+        key: string;
+        id: string;
+        parentItemId: string | null;
+        icon?: string | null;
+      }[];
+      const parent = rows.find((row) => row.key === "e2e-parent");
+      const child = rows.find((row) => row.key === "e2e-child") as
+        { label?: string; parentItemId: string | null } | undefined;
+      expect(parent, "parent item survives the round-trip").toBeTruthy();
+      expect(child, "child item survives the round-trip").toBeTruthy();
+      expect(child?.parentItemId).toBe(parent?.id);
+      expect(parent?.icon).toBe("LayoutDashboard");
+      // The positive proof: the label edit made in the editor landed.
+      expect(child?.label).toBe("E2E Child Renamed");
+      await page.screenshot({
+        path: `${SHOTS}/studio-menu-roundtrip.png`,
+        fullPage: true,
+      });
+    } finally {
+      await context.close();
+    }
+
+    // ── Dashboard leg: create, seed a widget, round-trip it. ──
+    // A fresh login per context — the first context's activity rotates
+    // the session cookies, so reusing its storage snapshot lands the
+    // second context on the login screen.
+    const betaAdminDash = await login(
+      betaTarget,
+      beta.adminEmail,
+      beta.adminPassword,
+    );
+    const dashContext = await browser.newContext({
+      storageState: await betaAdminDash.request.storageState(),
+    });
+    const dash = await dashContext.newPage();
+    try {
+      await dash.goto(`${beta.browserOrigin}/studio/dashboards`);
+      await dash.getByRole("button", { name: /create draft/i }).click();
+      await expect(
+        dash.locator("tr", { hasText: "draft" }).first(),
+      ).toBeVisible({ timeout: 20_000 });
+      await expect(dash.getByText("unexpected-key")).toHaveCount(0);
+
+      const drafts = await authed(
+        betaAdmin,
+        "GET",
+        "/api/studio/dashboards?key=home&status=draft&limit=5",
+      );
+      const draftId = items<{ id: string }>(drafts.body)[0]?.id;
+      expect(draftId, "a draft dashboard exists after create").toBeTruthy();
+      const seeded = await authed(
+        betaAdmin,
+        "PATCH",
+        `/api/studio/dashboards/${draftId}`,
+        {
+          widgets: [
+            {
+              key: "e2e-stats",
+              componentId: "employee-stats",
+              position: { x: 0, y: 0, w: 4, h: 2 },
+              title: "E2E Stats",
+            },
+          ],
+        },
+      );
+      expect(seeded.status, JSON.stringify(seeded.body)).toBe(200);
+
+      await dash.reload();
+      await dash
+        .locator("tr", { hasText: "draft" })
+        .first()
+        .getByRole("button", { name: "Edit" })
+        .click();
+      const editor = dash.locator("textarea").first();
+      await expect(editor).toHaveValue(/e2e-stats/, { timeout: 20_000 });
+      const loadedDash = await editor.inputValue();
+      expect(loadedDash).not.toContain('"id"');
+      await editor.fill(loadedDash.replace("E2E Stats", "E2E Stats Renamed"));
+      await dash.getByRole("button", { name: "Save" }).click();
+      await expect(dash.getByText(/STUDIO_/)).toHaveCount(0);
+      await expect
+        .poll(
+          async () => {
+            const detail = await authed(
+              betaAdmin,
+              "GET",
+              `/api/studio/dashboards/${draftId}`,
+            );
+            const widgets = (data<{ widgets?: unknown[] }>(detail.body)
+              ?.widgets ?? []) as { key: string; title?: string | null }[];
+            return widgets.find((widget) => widget.key === "e2e-stats")?.title;
+          },
+          { timeout: 10_000 },
+        )
+        .toBe("E2E Stats Renamed");
+    } finally {
+      await dashContext.close();
+      await betaAdminDash.request.dispose().catch(() => {});
+    }
   } finally {
-    await closeDash();
+    await betaAdmin.request.dispose().catch(() => {});
   }
 });
 

@@ -907,7 +907,12 @@ export async function listAddressesByEmployee(
 }
 
 export interface AddressBody {
-  line1: string;
+  /** Optional so sparse updates write only supplied keys — a key absent
+   *  from the object never reaches the SET clause (drizzle skips
+   *  undefined), which is what keeps concurrent edits to unrelated
+   *  fields from clobbering each other. Insert validity (line1 present)
+   *  is the service layer's contract. */
+  line1?: string | undefined;
   line2?: string | null | undefined;
   city?: string | null | undefined;
   state?: string | null | undefined;
@@ -937,9 +942,15 @@ export async function upsertAddress(
       .returning();
     return rows[0]!;
   }
+  if (typeof body.line1 !== "string" || body.line1 === "") {
+    // Unreachable through the api — the service enforces line1 on the
+    // insert path — but the type system can't carry that guarantee, and
+    // a row without line1 is not a valid address.
+    throw new Error("upsertAddress insert requires line1");
+  }
   const rows = await tx
     .insert(addresses)
-    .values({ tenantId, employeeId, type, ...body })
+    .values({ tenantId, employeeId, type, ...body, line1: body.line1 })
     .returning();
   return rows[0]!;
 }

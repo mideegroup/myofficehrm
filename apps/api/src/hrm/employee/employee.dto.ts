@@ -306,8 +306,14 @@ export type LifecycleEventTypeInput = LifecycleEventBody["type"];
 export const addressTypeParam = z.enum(["home", "mailing", "work"]);
 export type AddressTypeParam = z.infer<typeof addressTypeParam>;
 
+/* line1 is optional on the wire so an update can omit every field
+ * the user did NOT touch — the merge semantics are what make concurrent
+ * edits to unrelated fields survive (drizzle writes only supplied keys;
+ * a stale whole-row body would silently undo a parallel admin's save).
+ * The insert path still requires it — enforced in the service, which is
+ * the layer that knows whether the row exists. */
 export const addressBody = z.object({
-  line1: z.string().trim().min(1).max(200),
+  line1: z.string().trim().min(1).max(200).optional(),
   line2: z.string().trim().max(200).nullable().optional(),
   city: z.string().trim().max(120).nullable().optional(),
   state: z.string().trim().max(120).nullable().optional(),

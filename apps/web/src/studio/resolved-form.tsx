@@ -319,6 +319,8 @@ function ResolvedFormInner({
   descriptor,
   initialValues,
   extraValues = {},
+  extraFieldTypes = {},
+  draftOverrides,
   errors = {},
   submitting = false,
   onSubmit,
@@ -330,6 +332,16 @@ function ResolvedFormInner({
    *  descriptor fields). ESS surfaces use this for builtin values a
    *  visibility/read-only condition may reference. */
   extraValues?: StudioDraftValues;
+  /** Rejected edits re-seeded after a partial save: applied to the
+   *  DRAFT at mount but never to the baseline, so they still diff as
+   *  changed and resubmit. Without this the keyed remount after a
+   *  partial-success reload would silently discard the user's rejected
+   *  edits along with the failure errors. */
+  /** Field types keyed by form key for the evaluation-only extraValues
+   *  — same keying as extraValues. Merged UNDER the descriptor's own
+   *  types so a rendered field's type always wins. */
+  extraFieldTypes?: Record<string, FieldType>;
+  draftOverrides?: StudioDraftValues | undefined;
   errors?: Record<string, string>;
   submitting?: boolean;
   onSubmit(changed: StudioDraftValues): void;
@@ -338,15 +350,32 @@ function ResolvedFormInner({
     () => descriptor.sections.flatMap((section) => section.fields),
     [descriptor],
   );
-  const [values, setValues] = useState<StudioDraftValues>(() => {
-    const draft: StudioDraftValues = { ...extraValues };
+  const baseline = () => {
+    const base: StudioDraftValues = { ...extraValues };
     for (const field of fields) {
-      draft[field.key] = initialValues[field.key] ?? field.default ?? null;
+      base[field.key] = initialValues[field.key] ?? field.default ?? null;
+    }
+    return base;
+  };
+  const [values, setValues] = useState<StudioDraftValues>(() => {
+    const draft = baseline();
+    if (draftOverrides !== undefined) {
+      for (const field of fields) {
+        if (field.key in draftOverrides)
+          draft[field.key] = draftOverrides[field.key];
+      }
     }
     return draft;
   });
-  const [initial] = useState(values);
-  const fieldTypes = useMemo(() => fieldTypesOf(fields), [fields]);
+  const [initial] = useState(baseline);
+  const fieldTypes = useMemo(
+    // extraFieldTypes types the evaluation-only values (extraValues): a
+    // condition referencing a builtin input whose row was stripped from
+    // the render descriptor still needs the field's TYPE — the evaluator
+    // rejects typeless references before it ever reads the value.
+    () => ({ ...extraFieldTypes, ...fieldTypesOf(fields) }),
+    [fields, extraFieldTypes],
+  );
 
   const evaluation = useMemo(() => {
     try {
@@ -530,6 +559,8 @@ export function ResolvedForm(props: {
   descriptor: FormDescriptor;
   initialValues: StudioDraftValues;
   extraValues?: StudioDraftValues;
+  extraFieldTypes?: Record<string, FieldType>;
+  draftOverrides?: StudioDraftValues | undefined;
   errors?: Record<string, string>;
   submitting?: boolean;
   onSubmit(changed: StudioDraftValues): void;

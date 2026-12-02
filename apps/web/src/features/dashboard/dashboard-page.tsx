@@ -84,11 +84,24 @@ function BuiltinDashboardPage() {
   const rows = useMemo<NavRow[]>(
     () =>
       visibleNavGroups(session.nav).flatMap((group) =>
-        group.items.map((item) => ({
-          label: item.label,
-          group: group.title,
-          gate: item.permission ?? item.module ?? item.feature ?? "Ungated",
-        })),
+        // Children flatten exactly as the sidebar/palette render them —
+        // the table's row count must track the same nav model the chrome
+        // displays (prefixed labels keep parent/child rows distinct).
+        group.items.flatMap((item) => [
+          {
+            label: item.label,
+            group: group.title,
+            gate: item.permission ?? item.module ?? item.feature ?? "Ungated",
+          },
+          ...(item.children ?? []).map((child) => ({
+            label: `${item.label} › ${child.label}`,
+            group: group.title,
+            // Children carry no gate of their own — they ride the
+            // parent's (visibleNavGroups drops the whole subtree when
+            // the parent is gated out).
+            gate: item.permission ?? item.module ?? item.feature ?? "Ungated",
+          })),
+        ]),
       ),
     [session.nav],
   );

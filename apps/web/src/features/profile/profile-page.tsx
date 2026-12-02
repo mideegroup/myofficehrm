@@ -6,6 +6,8 @@ import { ApiError } from "../../services/api";
 import { essApi, type EssProfileData } from "../../services/ess";
 import { studioFieldErrors } from "../../studio/error-map";
 import { ResolvedForm } from "../../studio/resolved-form";
+import type { FieldType } from "@myofficehrm/studio-schemas";
+
 import type { FormDescriptor } from "../../types/studio";
 
 export function ProfilePage() {
@@ -76,11 +78,16 @@ export function ProfilePage() {
   // descriptor must not strip them from the evaluator's record, or the
   // condition evaluates against a missing value.
   const builtinValues: Record<string, unknown> = {};
+  const builtinTypes: Record<string, FieldType> = {};
   for (const section of descriptor.sections) {
     for (const field of section.fields) {
       if (field.bindingKind !== "builtin") continue;
       builtinValues[field.key] =
         (profile.employee?.[field.bindingRef] as unknown) ?? null;
+      // The evaluator rejects a typeless reference before reading the
+      // value — stripping builtin rows from the render descriptor must
+      // not strip their types, or preferredName conditions still fail.
+      if (field.type !== undefined) builtinTypes[field.key] = field.type;
     }
   }
 
@@ -106,6 +113,7 @@ export function ProfilePage() {
           descriptor={customOnly}
           initialValues={initialValues}
           extraValues={builtinValues}
+          extraFieldTypes={builtinTypes}
           errors={errors}
           submitting={submitting}
           onSubmit={(changed) => {

@@ -1,5 +1,5 @@
 import { Skeleton } from "@myofficehrm/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
 
 import { t } from "../../i18n";
@@ -16,6 +16,7 @@ import {
   hostValuesFor,
   isSavableBuiltin,
   splitChangedValues,
+  writeOwnership,
 } from "../../studio/host-values";
 import { ResolvedForm } from "../../studio/resolved-form";
 import type { FormDescriptor } from "../../types/studio";
@@ -49,12 +50,22 @@ export function EmployeeDetailPage() {
   const [addresses, setAddresses] = useState<AddressDto[]>([]);
   const [failed, setFailed] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [draftOverrides, setDraftOverrides] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [saved, setSaved] = useState(false);
   const [reload, setReload] = useState(0);
 
+  const lastIdRef = useRef(id);
   useEffect(() => {
     let mounted = true;
+    if (lastIdRef.current !== id) {
+      lastIdRef.current = id;
+      setErrors({});
+      setDraftOverrides(null);
+    }
     Promise.all([
       studioApi.resolveForm("employee", "admin"),
       employeesApi.get(id),
@@ -70,7 +81,6 @@ export function EmployeeDetailPage() {
             employments.items[0],
         );
         setAddresses(addressRows.items);
-        setErrors({});
         setFailed(null);
       },
       (error) => {
@@ -129,9 +139,11 @@ export function EmployeeDetailPage() {
         )}
         errors={errors}
         submitting={submitting}
+        draftOverrides={draftOverrides ?? undefined}
         onSubmit={(changed) => {
           setSaved(false);
           const split = splitChangedValues(descriptor, changed, addresses);
+          const ownership = writeOwnership(descriptor, Object.keys(changed));
           const body: Record<string, unknown> = { ...split.hostPatch };
           if (Object.keys(split.customFields).length > 0)
             body["customFields"] = split.customFields;
@@ -140,13 +152,23 @@ export function EmployeeDetailPage() {
           // Partial-failure reporting: the employee patch and each
           // address upsert are independent writes — every failure is
           // collected and surfaced; success is only reported when every
-          // write the edit implied actually landed.
+          // write the edit implied actually landed. On a partial save the
+          // reload reconciles successful writes into the form baseline,
+          // while the FAILED writes' keys are re-seeded as draft
+          // overrides — the keyed remount must never discard the edits
+          // the server rejected.
+          const failures: {
+            keys: string[];
+            errors: Record<string, string>;
+          }[] = [];
           const writes: Promise<unknown>[] = [];
-          const failures: Record<string, string>[] = [];
           if (Object.keys(body).length > 0) {
             writes.push(
               employeesApi.patch(id, body).then(undefined, (error: unknown) => {
-                failures.push(studioFieldErrors(error, descriptor));
+                failures.push({
+                  keys: ownership.employee,
+                  errors: studioFieldErrors(error, descriptor),
+                });
               }),
             );
           }
@@ -155,23 +177,37 @@ export function EmployeeDetailPage() {
               employeesApi
                 .upsertAddress(id, address.type, address.body)
                 .then(undefined, (error: unknown) => {
-                  failures.push(
-                    error instanceof ApiError
-                      ? {
-                          __form: `${address.type} address: ${error.message}`,
-                        }
-                      : { __form: `${address.type} address: save failed` },
-                  );
+                  failures.push({
+                    keys: ownership[address.type],
+                    errors:
+                      error instanceof ApiError
+                        ? {
+                            __form: `${address.type} address: ${error.message}`,
+                          }
+                        : { __form: `${address.type} address: save failed` },
+                  });
                 }),
             );
           }
           Promise.all(writes).then(() => {
             setSubmitting(false);
             if (failures.length > 0) {
-              setErrors(Object.assign({}, ...failures));
+              setErrors(
+                Object.assign({}, ...failures.map((failure) => failure.errors)),
+              );
+              const overrides: Record<string, unknown> = {};
+              for (const failure of failures) {
+                for (const key of failure.keys) {
+                  if (key in changed) overrides[key] = changed[key];
+                }
+              }
+              setDraftOverrides(
+                Object.keys(overrides).length > 0 ? overrides : null,
+              );
               setReload((n) => n + 1);
               return;
             }
+            setDraftOverrides(null);
             setSaved(true);
             setReload((n) => n + 1);
           });

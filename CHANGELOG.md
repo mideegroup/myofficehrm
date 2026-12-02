@@ -56,6 +56,29 @@ versioning follows SemVer once tagged releases begin.
   layout/typography tokens (baseSize, headingScale, sidebarWidth,
   contentWidth) gained real shell consumers.
 
+- **P4-T9 review round 2 — partial-save integrity + hardening**
+  (2026-12-02, same branch): the second PR-review round fixes the partial-
+  save defect the first round's address routing exposed plus seven
+  hardening items. A failed employee PATCH no longer discards the rejected
+  edits when a sibling address upsert lands — failed writes re-seed as
+  draft overrides over the reloaded baseline while successful writes
+  reconcile (regression-tested through the write-ownership map). Address
+  upserts are now sparse end-to-end: the client sends only edited keys,
+  the api's `line1` requirement moved to the insert path, and untouched
+  fields no longer overwrite a concurrent administrator's save. The four
+  definition-manager list callbacks forward their pagination cursor (load
+  more no longer re-appends page one); ESS rule evaluation receives
+  builtin field TYPES next to the values so preferredName-style conditions
+  actually evaluate; the pre-paint boot script resolves the tenant
+  modeDefault key so a tenant default stops flashing the wrong mode on
+  reload; the studio descriptor cache is LRU-bounded (512 entries — keys
+  embed caller-axis hashes, so unbounded growth was a memory-exhaustion
+  surface); the member-resolution integration test now activates its
+  fixture theme and asserts axis-correct form contents instead of
+  contradicting canonical placement; and the menu/dashboard round-trip
+  e2e leg runs on the empty beta tenant with seeded items, mutating a
+  label/title before save so the PATCH round-trip is proven positive.
+
 - **P4-T8 — studio builders for menus, dashboards, and themes** (2026-12-01,
   on `feature/p4-builders` — uncommitted pending owner review): the three
   remaining composite write surfaces land on the shared P4-T5 lifecycle

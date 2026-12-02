@@ -14,13 +14,18 @@
       // value matches no generated CSS block and harmlessly falls back to
       // :root, then initScheme() sanitizes it post-hydration.
       // localStorage["mode"] = "light" | "dark" (absent →
-      // prefers-color-scheme) → .dark class. Keep in sync with those files.
+      // moh.theme.modeDefault → prefers-color-scheme) → .dark class.
+      // Keep in sync with those files.
       (function () {
         try {
           var scheme = localStorage.getItem("scheme");
           if (scheme)
             document.documentElement.setAttribute("data-scheme", scheme);
           var mode = localStorage.getItem("mode");
+          // Resolution order mirrors use-dark-mode.ts: user toggle >
+          // theme-applied default (moh.theme.modeDefault) > system.
+          if (mode !== "light" && mode !== "dark")
+            mode = localStorage.getItem("moh.theme.modeDefault");
           var dark =
             mode === "dark" ||
             (mode !== "light" &&

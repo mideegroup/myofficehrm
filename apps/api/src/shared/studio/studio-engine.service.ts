@@ -610,6 +610,37 @@ export class StudioEngineService {
 
   private readonly cache = new Map<string, unknown>();
 
+  /* Bound on cached descriptor skeletons. The cache key embeds the
+   * caller-axis hash (canonicalAxisHash covers userId/roles/permissions/
+   * grants), so an unbounded map grows with users × forms × tenants —
+   * a memory-exhaustion surface any authenticated member can inflate by
+   * resolving forms. LRU eviction bounds memory at the cost of hit rate
+   * only: correctness never depends on an entry surviving (read-through
+   * produce + the write-path invalidation hooks are the coherence
+   * contract either way). */
+  private static readonly CACHE_MAX_ENTRIES = 512;
+
+  private cacheGet(key: string): unknown {
+    const value = this.cache.get(key);
+    if (value !== undefined) {
+      // Refresh recency — Map iteration is insertion-ordered, so the
+      // eviction victim is always the first key.
+      this.cache.delete(key);
+      this.cache.set(key, value);
+    }
+    return value;
+  }
+
+  private cacheSet(key: string, value: unknown): void {
+    this.cache.delete(key);
+    this.cache.set(key, value);
+    while (this.cache.size > StudioEngineService.CACHE_MAX_ENTRIES) {
+      const oldest = this.cache.keys().next();
+      if (oldest.done === true) break;
+      this.cache.delete(oldest.value);
+    }
+  }
+
   withTx<T>(fn: (tx: BusinessTx) => Promise<T>): Promise<T> {
     return this.repo.withTx(fn);
   }
@@ -682,7 +713,7 @@ export class StudioEngineService {
     const key = this.cacheKey(tenantId, parts);
     let produced: S | undefined;
     const run = async (trx: BusinessTx): Promise<R> => {
-      let skeleton = this.cache.get(key) as S | undefined;
+      let skeleton = this.cacheGet(key) as S | undefined;
       if (skeleton === undefined) {
         skeleton = await produce(trx);
         produced = skeleton;
@@ -693,7 +724,7 @@ export class StudioEngineService {
     };
     if (tx !== undefined) return run(tx);
     const out = await this.repo.withTx(run);
-    if (produced !== undefined) this.cache.set(key, produced);
+    if (produced !== undefined) this.cacheSet(key, produced);
     return out;
   }
 
