@@ -2107,6 +2107,246 @@ export const leavePolicies = business.table(
   ],
 );
 
+// ── Workflow definition schema (workflow-reporting §2 — P5-T1) ──────
+/** workflow-reporting §2.1 — the logical workflow. One definition per
+ *  workflow `type` is structural; `keyNormalized` is forever-reserved
+ *  across visibility states. `type`/`subjectType` are the exact
+ *  code-owned subject-registry pair (`leaveRequest`/`leave.request` in
+ *  the Phase-3 core), never tenant-invented text. Immutability of
+ *  `key`/`type`/`subjectType` is lifecycle-service enforced; this card
+ *  lands schema + typing only. The logical row carries no grammar
+ *  payload, so `schemaVersion` lives on the version/content rows. */
+export const workflowDefinitions = business.table(
+  "workflow_definitions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    key: text("key").notNull(),
+    keyNormalized: text("key_normalized").generatedAlwaysAs(
+      (): SQL => sql`lower(btrim(${workflowDefinitions.key}))`,
+    ),
+    name: text("name").notNull(),
+    description: text("description"),
+    type: text("type").notNull(),
+    subjectType: text("subject_type").notNull(),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("workflow_definitions_tenant_key_normalized_key").on(
+      t.tenantId,
+      t.keyNormalized,
+    ),
+    unique("workflow_definitions_tenant_type_key").on(t.tenantId, t.type),
+    check("workflow_definitions_key_check", sql`btrim(${t.key}) <> ''`),
+    check(
+      "workflow_definitions_type_subject_pair_check",
+      sql`${t.type} = 'leave.request' AND ${t.subjectType} = 'leaveRequest'`,
+    ),
+  ],
+);
+
+/** workflow-reporting §2.2 — one immutable graph-version chain per
+ *  logical definition. The partial uniques are the lifecycle machine's
+ *  race resolution: at most one draft and at most one published version
+ *  per definition (and therefore per key/type). */
+export const workflowVersions = business.table(
+  "workflow_versions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    workflowDefinitionId: uuid("workflow_definition_id").notNull(),
+    version: integer("version").notNull(),
+    schemaVersion: integer("schema_version").notNull(),
+    status: text("status").notNull().default("draft"),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedBy: uuid("published_by"),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("workflow_versions_tenant_definition_version_key").on(
+      t.tenantId,
+      t.workflowDefinitionId,
+      t.version,
+    ),
+    index("workflow_versions_tenant_definition_idx").on(
+      t.tenantId,
+      t.workflowDefinitionId,
+    ),
+    uniqueIndex("workflow_versions_one_draft_per_definition")
+      .on(t.tenantId, t.workflowDefinitionId)
+      .where(sql`${t.status} = 'draft'`),
+    uniqueIndex("workflow_versions_one_published_per_definition")
+      .on(t.tenantId, t.workflowDefinitionId)
+      .where(sql`${t.status} = 'published'`),
+    check("workflow_versions_version_check", sql`${t.version} > 0`),
+    check(
+      "workflow_versions_schema_version_check",
+      sql`${t.schemaVersion} > 0`,
+    ),
+    check(
+      "workflow_versions_status_check",
+      sql`${t.status} IN ('draft', 'published', 'superseded')`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.workflowDefinitionId],
+      foreignColumns: [workflowDefinitions.tenantId, workflowDefinitions.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** workflow-reporting §2.3/§4.1 — one node content row of exactly one
+ *  workflow version. `key` is unique inside the version; `type` is the
+ *  closed node vocabulary; `config` is declarative JSON only. The
+ *  secondary `(tenant, version, id)` unique is transitions' same-version
+ *  composite-FK target. */
+export const workflowNodes = business.table(
+  "workflow_nodes",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    workflowVersionId: uuid("workflow_version_id").notNull(),
+    key: text("key").notNull(),
+    type: text("type").notNull(),
+    config: jsonb("config").notNull().default({}),
+    schemaVersion: integer("schema_version").notNull(),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("workflow_nodes_tenant_version_key_key").on(
+      t.tenantId,
+      t.workflowVersionId,
+      t.key,
+    ),
+    unique("workflow_nodes_tenant_version_id_key").on(
+      t.tenantId,
+      t.workflowVersionId,
+      t.id,
+    ),
+    index("workflow_nodes_tenant_version_idx").on(
+      t.tenantId,
+      t.workflowVersionId,
+    ),
+    check("workflow_nodes_key_check", sql`btrim(${t.key}) <> ''`),
+    check(
+      "workflow_nodes_type_check",
+      sql`${t.type} IN ('trigger', 'condition', 'approval', 'notification',
+                        'update-field', 'create-task', 'reject', 'complete',
+                        'timeout', 'escalate')`,
+    ),
+    check("workflow_nodes_schema_version_check", sql`${t.schemaVersion} > 0`),
+    foreignKey({
+      columns: [t.tenantId, t.workflowVersionId],
+      foreignColumns: [workflowVersions.tenantId, workflowVersions.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** workflow-reporting §2.3/§4.2 — one outcome edge inside exactly one
+ *  workflow version. The `(fromNodeId,outcome)` unique blocks duplicate
+ *  outcome fan-out; composite endpoint FKs make cross-version edges
+ *  impossible. Endpoint FKs RESTRICT because transitions are owned by the
+ *  version, not by either node. */
+export const workflowTransitions = business.table(
+  "workflow_transitions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    workflowVersionId: uuid("workflow_version_id").notNull(),
+    fromNodeId: uuid("from_node_id").notNull(),
+    toNodeId: uuid("to_node_id").notNull(),
+    outcome: text("outcome").notNull(),
+    schemaVersion: integer("schema_version").notNull(),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("workflow_transitions_tenant_version_from_outcome_key").on(
+      t.tenantId,
+      t.workflowVersionId,
+      t.fromNodeId,
+      t.outcome,
+    ),
+    index("workflow_transitions_tenant_version_idx").on(
+      t.tenantId,
+      t.workflowVersionId,
+    ),
+    index("workflow_transitions_tenant_from_node_idx").on(
+      t.tenantId,
+      t.workflowVersionId,
+      t.fromNodeId,
+    ),
+    index("workflow_transitions_tenant_to_node_idx").on(
+      t.tenantId,
+      t.workflowVersionId,
+      t.toNodeId,
+    ),
+    check(
+      "workflow_transitions_outcome_check",
+      sql`${t.outcome} IN ('always', 'true', 'false', 'approved', 'rejected',
+                           'timeout')`,
+    ),
+    check(
+      "workflow_transitions_schema_version_check",
+      sql`${t.schemaVersion} > 0`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.workflowVersionId],
+      foreignColumns: [workflowVersions.tenantId, workflowVersions.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.tenantId, t.workflowVersionId, t.fromNodeId],
+      foreignColumns: [
+        workflowNodes.tenantId,
+        workflowNodes.workflowVersionId,
+        workflowNodes.id,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.workflowVersionId, t.toNodeId],
+      foreignColumns: [
+        workflowNodes.tenantId,
+        workflowNodes.workflowVersionId,
+        workflowNodes.id,
+      ],
+    }).onDelete("restrict"),
+  ],
+);
+
 /** leave.md §7.1 WorkflowInstance — the minimal approval core: one
  *  live approval process per subject (the partial unique `WHERE
  *  status='pending'` — §7.1's one-live-process rule). `type` is an
@@ -2117,23 +2357,25 @@ export const leavePolicies = business.table(
  *  (§14; the IdentityStub.userId precedent — `03` §12's exception
  *  class is for independently-owned history only). Same row shape
  *  later binds AttendanceCorrection/Termination/expenses.
- *  `workflowDefinitionId` stays NULL in Phase 3 — the built-in
- *  linear type; the Phase-5 `WorkflowDefinition` graph backfills it
- *  as a data migration, not a shape change (§7.2). `requestedBy` is a
- *  value ref → users (NULL = system). Status derives from the task
- *  set (§7.1): pending while any task pending; a rejected task →
- *  rejected; all approved → approved; cancel → cancelled. */
+ *  workflow-reporting §6.2 expands the row additively: pinned
+ *  definition/version/node value refs (FK tightening waits for the
+ *  convergence window) plus bounded execution context. `requestedBy`
+ *  is a value ref → users (NULL = system). Status derives from the
+ *  task set; `completed` is additive terminal vocabulary. */
 export const workflowInstances = business.table(
   "workflow_instances",
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     type: text("type").notNull(),
-    workflowDefinitionId: uuid("workflow_definition_id"), // NULL: built-in linear (Phase-5 graph backfills)
+    workflowDefinitionId: uuid("workflow_definition_id"), // value ref — FK tightening waits for convergence
+    workflowVersionId: uuid("workflow_version_id"), // additive value ref — pinned at mint
     subjectType: text("subject_type").notNull(),
     subjectId: uuid("subject_id").notNull(), // polymorphic value ref — NO FK
     requestedBy: uuid("requested_by"), // value ref → users; NULL = system
     status: text("status").notNull().default("pending"),
+    currentNodeId: uuid("current_node_id"), // additive value ref; NULL after terminal
+    context: jsonb("context").notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2152,16 +2394,25 @@ export const workflowInstances = business.table(
       t.subjectType,
       t.subjectId,
     ),
+    index("workflow_instances_tenant_version_idx").on(
+      t.tenantId,
+      t.workflowVersionId,
+    ),
     uniqueIndex("workflow_instances_one_pending_per_subject_key")
       .on(t.tenantId, t.subjectType, t.subjectId)
       .where(sql`${t.status} = 'pending'`),
     check(
       "workflow_instances_status_check",
-      sql`${t.status} IN ('pending', 'approved', 'rejected', 'cancelled')`,
+      sql`${t.status} IN ('pending', 'approved', 'rejected', 'completed',
+                          'cancelled')`,
     ),
     check(
       "workflow_instances_completed_check",
       sql`(${t.status} = 'pending') = (${t.completedAt} IS NULL)`,
+    ),
+    check(
+      "workflow_instances_context_size_check",
+      sql`octet_length(${t.context}::text) <= 32768`,
     ),
   ],
 );
@@ -2188,13 +2439,26 @@ export const workflowTasks = business.table(
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     workflowInstanceId: uuid("workflow_instance_id").notNull(),
+    workflowNodeId: uuid("workflow_node_id"), // additive value ref — pinned graph node
     sequence: integer("sequence").notNull(),
     kind: text("kind").notNull(),
+    title: text("title"), // create-task human work
+    instructions: text("instructions"),
     assigneeEmployeeId: uuid("assignee_employee_id"), // value ref → employees; NULL = parked (§7.3)
     status: text("status").notNull().default("pending"),
+    dueAt: timestamp("due_at", { withTimezone: true }),
+    reminderDueAt: timestamp("reminder_due_at", { withTimezone: true }),
+    timeoutDueAt: timestamp("timeout_due_at", { withTimezone: true }),
+    remindedAt: timestamp("reminded_at", { withTimezone: true }),
+    timedOutAt: timestamp("timed_out_at", { withTimezone: true }),
+    escalatedAt: timestamp("escalated_at", { withTimezone: true }),
+    escalationTarget: text("escalation_target"),
+    escalatedToEmployeeId: uuid("escalated_to_employee_id"), // value ref → employees
     decidedBy: uuid("decided_by"), // value ref → users — the real actor
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     comment: text("comment"),
+    completedBy: uuid("completed_by"), // value ref → users; NULL = system
+    completedAt: timestamp("completed_at", { withTimezone: true }),
     decisionIdempotencyKey: text("decision_idempotency_key"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -2216,6 +2480,13 @@ export const workflowTasks = business.table(
       t.tenantId,
       t.assigneeEmployeeId,
     ),
+    index("workflow_tasks_tenant_node_idx").on(t.tenantId, t.workflowNodeId),
+    index("workflow_tasks_tenant_reminder_due_idx")
+      .on(t.tenantId, t.reminderDueAt)
+      .where(sql`${t.status} = 'pending' AND ${t.reminderDueAt} IS NOT NULL`),
+    index("workflow_tasks_tenant_timeout_due_idx")
+      .on(t.tenantId, t.timeoutDueAt)
+      .where(sql`${t.status} = 'pending' AND ${t.timeoutDueAt} IS NOT NULL`),
     unique("workflow_tasks_tenant_instance_sequence_key").on(
       t.tenantId,
       t.workflowInstanceId,
@@ -2226,8 +2497,8 @@ export const workflowTasks = business.table(
       .where(isNotNull(t.decisionIdempotencyKey)),
     check(
       "workflow_tasks_status_check",
-      sql`${t.status} IN ('pending', 'approved', 'rejected', 'skipped',
-                          'cancelled')`,
+      sql`${t.status} IN ('pending', 'approved', 'rejected', 'completed',
+                          'skipped', 'cancelled')`,
     ),
     check("workflow_tasks_sequence_check", sql`${t.sequence} > 0`),
     check(
@@ -2237,6 +2508,14 @@ export const workflowTasks = business.table(
     check(
       "workflow_tasks_reject_comment_check",
       sql`${t.status} <> 'rejected' OR ${t.comment} IS NOT NULL`,
+    ),
+    check(
+      "workflow_tasks_completed_check",
+      sql`(${t.status} = 'completed') = (${t.completedAt} IS NOT NULL)`,
+    ),
+    check(
+      "workflow_tasks_escalation_target_check",
+      sql`${t.escalationTarget} IS NULL OR ${t.escalationTarget} IN ('next-approver', 'delegation')`,
     ),
     foreignKey({
       columns: [t.tenantId, t.workflowInstanceId],

@@ -6,8 +6,32 @@ versioning follows SemVer once tagged releases begin.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Notifications integration fixture — business-timezone-safe cancel date**
+  (2026-12-03, on `feature/p5-workflow-schema`): the approved self-cancel
+  fixture now prefers a weekday two days in the future inside the seeded
+  leave year instead of UTC today. `cancelRequestLeg` evaluates `endDate`
+  in the employee's business zone, so evening-UTC CI runs under
+  `Asia/Colombo` had already crossed into the next business day and
+  rejected the cancel as `approved past endDate`. Test-only; no production
+  behavior changes.
+
 ### Added
 
+- **P5-T1 — workflow definition schema foundation** (2026-12-03, on
+  `feature/p5-workflow-schema` — uncommitted pending owner review):
+  migrations `0095`–`0099` land the four workflow definition tables,
+  additive pinned-version/node/context/manual-task/SLA expansion of the
+  Phase-3 runtime tables, widened `completed` statuses, RLS/grants,
+  policy/erasure bookkeeping (including release of the escalation
+  authority pointer on subject erasure), N−1 workflow compatibility
+  coverage, and the seven `workflow:*` permission seeds on both
+  administrator roles.
+  Definition/type, forever-key, one-draft/one-published, node-key,
+  transition `(from,outcome)`, same-version endpoint, context-bound, and
+  terminal-state invariants are schema-enforced and DB-tested. Schema
+  only — no engine, lifecycle services, backfill, or runtime consumers.
 - **P4-T12 — workflow/reporting module spec authored; Phase-4 closeout
   prepared** (2026-12-03, on `feature/p4-workflow-reporting-spec` —
   uncommitted pending owner review): `docs/spec/modules/workflow-reporting.md`

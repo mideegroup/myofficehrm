@@ -137,8 +137,26 @@ enumerated in schema/tests; RLS/grants/erasure coverage green; seeded
 not break on the expanded shapes; `pnpm turbo build typecheck lint test`
 + format gate green.
 
-**Evidence:** _(on completion — commits + exact migration ids +
-assertion results)_
+**Evidence:** implemented uncommitted on `feature/p5-workflow-schema`
+(pending owner review; no commit authorization). Migration ids
+`0095_business_workflow_definitions` … `0099_business_workflow_runtime_expand`.
+Fresh Postgres 18 path: bootstrap/apply through `0099`, status converged,
+coverage PASS, isolation PASS, compat PASS (15/15 incl.
+`015-workflow-runtime.sql`), drift PASS. Populated path: scratch DB
+applied through `0094`, Phase-3 pending instance/task rows planted,
+`0095`–`0099` applied, and the rows remained pending/readable with
+`workflow_version_id/current_node_id` NULL, `context={}`, and all new
+task columns NULL. Live invariant probes rejected duplicate definition
+`type`, duplicate version, second draft, second published, duplicate node
+key, duplicate `(fromNode,outcome)`, and invalid outcome with the named
+constraints; owner-version delete cascaded nodes+transitions to zero
+rows. DB-gated `workflow-schema.test.ts` adds the same assertions under
+`app_runtime`; `seed.test.ts` pins the seven workflow keys on both admin
+roles and not manager; the erasure manifest releases both assignee and
+escalated-to employee authority pointers. Final local gates:
+`pnpm turbo build typecheck lint` 45/45 PASS, root `pnpm test` 31/31
+tasks PASS, and `pnpm format:check` PASS (DB-gated integration specs skip
+without local database env).
 
 **Non-goals:** workflow grammar evaluation, lifecycle services, runtime
 migration/backfill, report/webhook tables, UI surfaces.

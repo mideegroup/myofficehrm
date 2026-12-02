@@ -625,11 +625,13 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     );
     await q(
       `INSERT INTO business.workflow_tasks
-         (tenant_id, workflow_instance_id, sequence, kind, assignee_employee_id)
-       VALUES ($1, $2, 1, 'approval', $3),
-              ($1, $4, 1, 'approval', $5)`,
+         (tenant_id, workflow_instance_id, sequence, kind, assignee_employee_id,
+          escalated_to_employee_id)
+       VALUES ($1, $2, 1, 'approval', $3, NULL),
+              ($1, $4, 1, 'approval', $5, $5)`,
       // wi1's task (assigned to e2) dies via the instance cascade;
-      // wi2's task (assigned to e1) survives parked — NULL assignee.
+      // wi2's task (assigned + escalated to e1) survives parked — both
+      // inbound employee authority pointers NULL.
       [tenantId, wi1, e2, wi2, e1],
     );
     await q(
@@ -951,14 +953,19 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           [t, seed.workflowInstanceIds.bound],
         ),
       ).toBe(0);
-      const parked = await sel<{ assignee_employee_id: string | null }>(
+      const parked = await sel<{
+        assignee_employee_id: string | null;
+        escalated_to_employee_id: string | null;
+      }>(
         t,
-        `SELECT assignee_employee_id FROM business.workflow_tasks
+        `SELECT assignee_employee_id, escalated_to_employee_id
+           FROM business.workflow_tasks
           WHERE tenant_id=$1 AND workflow_instance_id=$2`,
         [t, seed.workflowInstanceIds.sibling],
       );
       expect(parked).toHaveLength(1);
       expect(parked[0]?.assignee_employee_id).toBeNull();
+      expect(parked[0]?.escalated_to_employee_id).toBeNull();
       // The linked user's notification rows die; the sibling's survive.
       expect(
         await count(

@@ -44,10 +44,10 @@ export type WorkflowInstanceRow = typeof workflowInstances.$inferSelect;
 export type WorkflowTaskRow = typeof workflowTasks.$inferSelect;
 
 export type WorkflowInstanceStatus =
-  "pending" | "approved" | "rejected" | "cancelled";
+  "pending" | "approved" | "rejected" | "completed" | "cancelled";
 
 export type WorkflowTaskStatus =
-  "pending" | "approved" | "rejected" | "skipped" | "cancelled";
+  "pending" | "approved" | "rejected" | "completed" | "skipped" | "cancelled";
 
 /** §7.3's decide vocabulary — the two terminal task writes. */
 export type WorkflowTaskDecision = "approved" | "rejected";

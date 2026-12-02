@@ -1,0 +1,59 @@
+-- 0096 · target: business · kind: DDL — expand + RLS posture
+-- business.workflow_versions — workflow-reporting §2.2: one immutable
+-- graph version chain per logical definition. `version` is the
+-- tenant-authored revision (monotonic per definition — service-enforced);
+-- `schema_version` is the payload grammar version (§3.3), and table-shape
+-- evolution remains product migration. The two partial uniques are the
+-- lifecycle machine's structural race resolution: at most one draft and
+-- at most one published version per definition. Superseded rows are
+-- immutable history by application invariant + audit, never by an
+-- append-only grant posture (§19's standard-DML rule).
+CREATE TABLE business.workflow_versions (
+  tenant_id               uuid NOT NULL,
+  id                      uuid NOT NULL DEFAULT gen_random_uuid(),
+  workflow_definition_id  uuid NOT NULL,
+  version                 integer NOT NULL,
+  schema_version          integer NOT NULL,
+  status                  text NOT NULL DEFAULT 'draft',
+  published_at            timestamptz,
+  published_by            uuid, -- value ref → users
+  created_by              uuid, -- value ref → users; NULL = system
+  created_at              timestamptz NOT NULL DEFAULT now(),
+  updated_at              timestamptz NOT NULL DEFAULT now(),
+  deleted_at              timestamptz,
+  purged_at               timestamptz,
+  PRIMARY KEY (tenant_id, id),
+  UNIQUE (tenant_id, workflow_definition_id, version),
+  CHECK (version > 0),
+  CHECK (schema_version > 0),
+  CHECK (status IN ('draft', 'published', 'superseded')),
+  FOREIGN KEY (tenant_id, workflow_definition_id)
+    REFERENCES business.workflow_definitions (tenant_id, id)
+    ON DELETE CASCADE
+);
+
+CREATE INDEX workflow_versions_tenant_definition_idx
+  ON business.workflow_versions (tenant_id, workflow_definition_id);
+
+-- §2.2: at most ONE open draft per logical definition.
+CREATE UNIQUE INDEX workflow_versions_one_draft_per_definition
+  ON business.workflow_versions (tenant_id, workflow_definition_id)
+  WHERE status = 'draft';
+
+-- §2.2: at most ONE published version per logical definition. Because the
+-- definition itself is unique per type/key, this is also the
+-- one-published-per-key guarantee — the studio-composite belt posture.
+CREATE UNIQUE INDEX workflow_versions_one_published_per_definition
+  ON business.workflow_versions (tenant_id, workflow_definition_id)
+  WHERE status = 'published';
+
+ALTER TABLE business.workflow_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE business.workflow_versions FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY workflow_versions_tenant_isolation
+  ON business.workflow_versions
+  FOR ALL TO PUBLIC
+  USING     (tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON business.workflow_versions TO app_runtime;
