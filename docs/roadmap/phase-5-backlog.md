@@ -464,8 +464,33 @@ rather than canon edits. Attendance corrections are a canonical workflow
 subject; the spec must bind them to the generalized engine instead of
 inventing parallel approval machinery.
 
+**Decided segment-contract rulings (owner, P4-T12 review — the spec must
+freeze these verbatim):**
+
+1. **Approval gates segmentation** — segmentation does not run on
+   unapproved timesheets. The spec must define the resulting semantics:
+   a pending/unsubmitted timesheet produces no segments (and what the
+   payroll-facing interface exposes in that window — nothing, or an
+   explicitly non-consumable draft state).
+2. **Segmentation produces the segment contract** — categorized segments
+   are exposed via the attendance module's public interface; the
+   contract object is the segment, not timesheets, raw clock events, or
+   attendance tables.
+3. **Payroll consumes only segments** — payroll never reads attendance
+   tables or timesheet rows directly (`05` §4's posture, made a named
+   contract the boundary lint/spec can enforce).
+
+The spec must also resolve the amendment side the rulings imply:
+post-approval corrections re-segment, and the spec defines the
+immutability window — whether a segment already consumed by a payroll
+run can still change (likely: corrections after consumption produce
+delta/amendment segments, never mutate published ones — the spec owns
+the decision, not this card's assumption).
+
 **Requirements:** attendance canon review; module boundaries; shift and
-time-entry entities; correction workflow subject binding; integration
+time-entry entities; correction workflow subject binding; the
+segment-contract section freezing the three rulings above + the
+amendment/immutability semantics they imply; integration
 with leave/payroll pipeline contracts; Phase-6 backlog seed; bookkeeping
 rows/evidence.
 
