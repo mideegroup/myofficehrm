@@ -244,23 +244,26 @@ const midYearMonday = (): string => {
   const dow = new Date(`${jun15}T00:00:00Z`).getUTCDay();
   return addDays(jun15, (8 - dow) % 7 || 7);
 };
-/** The first Mon–Fri on or after today inside the leave-year that is
- *  NOT already booked — the cancel-after-approve fixture needs
- *  `endDate >= today` (`cancelRequestLeg`'s 'approved past endDate'
- *  guard), a chargeable weekday, AND a collision-free day (§5.3's
- *  overlap guard rejects a same-day double-booking: a pre-June run
- *  could otherwise land on a mid-June fixture date). A late-December
- *  run gets a real Dec-weekday; only a weekend-Dec-31 leaves nothing
- *  bookable — the residual is documented, not fabricatable (the next
- *  leave-year's entitlement isn't seeded). */
+/** The first Mon–Fri inside the leave-year that is NOT already booked,
+ *  preferring a two-day future margin — the cancel-after-approve fixture
+ *  needs `endDate >= today` in the employee's business zone
+ *  (`cancelRequestLeg`'s 'approved past endDate' guard), not merely in
+ *  UTC. UTC+14 zones already read tomorrow while the UTC fixture clock
+ *  reads today, and the two-day margin also survives a test crossing
+ *  midnight. Late-December runs fall back through narrower margins rather
+ *  than leaving the seeded leave year; only a year-end with no bookable
+ *  weekday remains the documented residual (the next leave-year's
+ *  entitlement isn't seeded). */
 const upcomingInYearWeekday = (
   exclude: ReadonlySet<string> = new Set(),
 ): string => {
   const today = day(0);
   const dec31 = `${today.slice(0, 4)}-12-31`;
-  for (let d = today; d <= dec31; d = addDays(d, 1)) {
-    const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
-    if (dow >= 1 && dow <= 5 && !exclude.has(d)) return d;
+  for (const offset of [2, 1, 0]) {
+    for (let d = day(offset); d <= dec31; d = addDays(d, 1)) {
+      const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
+      if (dow >= 1 && dow <= 5 && !exclude.has(d)) return d;
+    }
   }
   return today;
 };

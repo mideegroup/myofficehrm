@@ -6,6 +6,17 @@ versioning follows SemVer once tagged releases begin.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Notifications integration fixture — business-timezone-safe cancel date**
+  (2026-12-03, on `feature/p5-workflow-schema`): the approved self-cancel
+  fixture now prefers a weekday two days in the future inside the seeded
+  leave year instead of UTC today. `cancelRequestLeg` evaluates `endDate`
+  in the employee's business zone, so evening-UTC CI runs under
+  `Asia/Colombo` had already crossed into the next business day and
+  rejected the cancel as `approved past endDate`. Test-only; no production
+  behavior changes.
+
 ### Added
 
 - **P5-T1 — workflow definition schema foundation** (2026-12-03, on
