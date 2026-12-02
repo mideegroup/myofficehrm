@@ -47,6 +47,7 @@ import {
   locations,
   menuDefinitions,
   menuItems,
+  themeTokens,
   positions,
   tenantSettings,
   themeDefinitions,
@@ -937,9 +938,35 @@ export async function listStudioCustomFieldValues(
 
 export async function listStudioFileObjectStates(tx: BusinessTx) {
   return tx
-    .select({ id: fileObjects.id, status: fileObjects.status })
+    .select({
+      id: fileObjects.id,
+      status: fileObjects.status,
+      sizeBytes: fileObjects.sizeBytes,
+      mimeDetected: fileObjects.mimeDetected,
+      mimeDeclared: fileObjects.mimeDeclared,
+    })
     .from(fileObjects)
     .orderBy(asc(fileObjects.id));
+}
+
+/** Every studio CONTENT row (sections/fields/items/widgets/tokens) across
+ *  all lifecycle states. §15 versions these rows independently of their
+ *  parents, so §14's S1/S7 inventory must decode and floor-check them
+ *  individually. */
+export async function listStudioContentRowsForConsistency(tx: BusinessTx) {
+  return {
+    sections: await tx
+      .select()
+      .from(formSections)
+      .orderBy(asc(formSections.id)),
+    fields: await tx.select().from(formFields).orderBy(asc(formFields.id)),
+    items: await tx.select().from(menuItems).orderBy(asc(menuItems.id)),
+    widgets: await tx
+      .select()
+      .from(dashboardWidgets)
+      .orderBy(asc(dashboardWidgets.id)),
+    tokens: await tx.select().from(themeTokens).orderBy(asc(themeTokens.id)),
+  };
 }
 
 export async function listStudioSettingsForConsistency(tx: BusinessTx) {

@@ -1161,3 +1161,296 @@ describe("P4-T10 consistency.check — config-engine §14 planted drift", () => 
     },
   );
 });
+
+describe("P4-T10 review round — child inventory + file posture", () => {
+  envIt(
+    "content rows journal S1/S7 with per-child fingerprints while registry drift stays S2",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await allowSchemaVersionZero(tenantId, ["form_fields"]);
+      await seedPublishedRegistryDrift(tenantId);
+      await run(tenantId, () =>
+        studioRepo.withTx(async (tx) => {
+          const menu = await studioRepo.insertMenuDefinition(tx, {
+            key: "main-nav",
+            version: 2,
+            status: "draft",
+            schemaVersion: 1,
+          });
+          // Grammar malformation unrelated to registry membership: empty label.
+          await studioRepo.insertMenuItem(tx, {
+            menuDefinitionId: menu.id,
+            key: "broken-label",
+            label: "",
+            icon: null,
+            position: 1,
+            parentItemId: null,
+            routeId: null,
+            requiredPermission: null,
+            requiredModule: null,
+            schemaVersion: 1,
+          });
+          const form = await studioRepo.insertFormDefinition(tx, {
+            key: "employee",
+            version: 9,
+            status: "draft",
+            schemaVersion: 1,
+          });
+          const section = await studioRepo.insertFormSection(tx, {
+            formDefinitionId: form.id,
+            key: "floor",
+            title: "Floor",
+            position: 1,
+            schemaVersion: 1,
+          });
+          // Below-floor CHILD marker: the parent is v1, the field is v0.
+          await studioRepo.insertFormField(tx, {
+            formSectionId: section.id,
+            key: "legacy-field",
+            position: 1,
+            bindingKind: "builtin",
+            bindingRef: "firstName",
+            customFieldDefinitionId: null,
+            overrides: {},
+            schemaVersion: 0,
+          });
+        }),
+      );
+
+      await scan(tenantId);
+      const open = await findings(tenantId);
+      const childS1 = open.filter(
+        (row) =>
+          row.kind === "studio.def.decode" &&
+          (row.detail as { childKind?: string }).childKind !== undefined,
+      );
+      expect(childS1).toHaveLength(1);
+      expect(childS1[0]!.detail).toMatchObject({
+        assertion: "S1",
+        defKind: "menu",
+        childKind: "item",
+        key: "broken-label",
+      });
+      expect(childS1[0]!.severity).toBe("error");
+      expect(childS1[0]!.fingerprint).toContain("studio.def.decode:menu:");
+
+      const childS7 = open.filter(
+        (row) =>
+          row.kind === "studio.def.below-floor" &&
+          (row.detail as { childKind?: string }).childKind === "field",
+      );
+      expect(childS7).toHaveLength(1);
+      expect(childS7[0]!.detail).toMatchObject({
+        assertion: "S7",
+        defKind: "form",
+        childKind: "field",
+        key: "legacy-field",
+        schemaVersion: 0,
+      });
+
+      // Registry drift planted by seedPublishedRegistryDrift (NoSuchIcon,
+      // no-such-route, no-such-component) must NOT produce child S1 rows —
+      // membership stays warning-grade S2.
+      const registryChildren = open.filter(
+        (row) =>
+          row.kind === "studio.def.decode" &&
+          ["drift-link", "drift-widget", "archived-binding"].includes(
+            (row.detail as { key?: string }).key ?? "",
+          ),
+      );
+      expect(registryChildren).toHaveLength(0);
+    },
+  );
+
+  envIt(
+    "tightened file config journals S5; uppercase references are not deletions; purge keeps S8 open",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      const principal = actor(tenantId);
+      const employee = await seedEmployee(tenantId);
+      await insertCustomField(tenantId, {
+        key: "sized_file",
+        type: "file",
+        config: { maxBytes: 100 },
+      });
+      await insertCustomField(tenantId, {
+        key: "upper_file",
+        type: "file",
+      });
+      const purgeDef = await insertCustomField(tenantId, {
+        key: "purge_file",
+        type: "file",
+      });
+      const insertFile = (
+        originalName: string,
+        sizeBytes: number,
+        status: "clean" | "quarantined",
+      ) =>
+        run(tenantId, () =>
+          documentRepo.withTx((tx) =>
+            documentRepo.insertFileObject(tx, {
+              storageKey: randomUUID(),
+              bucket: "spec",
+              originalName,
+              mimeDeclared: "application/pdf",
+              mimeDetected: "application/pdf",
+              sizeBytes,
+              status,
+              uploadedBy: principal.userId,
+            }),
+          ),
+        );
+      const oversized = await insertFile("big.pdf", 5000, "clean");
+      const uppercased = await insertFile("upper.pdf", 10, "clean");
+      const quarantined = await insertFile("quar.pdf", 10, "quarantined");
+      await run(tenantId, () =>
+        employeeRepo.withTx((tx) =>
+          employeeRepo.updateEmployee(tx, employee.id, {
+            customFields: {
+              sized_file: oversized.id,
+              upper_file: uppercased.id.toUpperCase(),
+              purge_file: quarantined.id,
+            },
+          }),
+        ),
+      );
+
+      await scan(tenantId);
+      const open = await findings(tenantId);
+      const s5 = open.find(
+        (row) =>
+          row.kind === "studio.custom-field.value-drift" &&
+          (row.detail as { key?: string }).key === "sized_file",
+      );
+      expect(s5).toBeDefined();
+      expect(
+        (s5!.detail as { violations?: Array<{ code: string }> }).violations,
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: "fileMaxBytes" }),
+        ]),
+      );
+      // Uppercase-spelled reference to a clean file is not a deletion.
+      const upperS8 = open.find(
+        (row) =>
+          row.kind === "studio.custom-field.file-reference" &&
+          (row.detail as { key?: string }).key === "upper_file",
+      );
+      expect(upperS8).toBeUndefined();
+
+      const purgeS8 = open.find(
+        (row) =>
+          row.kind === "studio.custom-field.file-reference" &&
+          (row.detail as { key?: string }).key === "purge_file",
+      );
+      expect(purgeS8).toBeDefined();
+
+      // Purging the definition retains the type evidence — the same S8
+      // fingerprint must stay open, not resolve by absence.
+      await run(tenantId, () =>
+        studioRepo.withTx((tx) =>
+          studioRepo.updateCustomFieldDefinition(tx, purgeDef.id, {
+            deletedAt: new Date(),
+            purgedAt: new Date(),
+            active: false,
+          }),
+        ),
+      );
+      await scan(tenantId);
+      const after = await findings(tenantId);
+      const stillOpen = after.find(
+        (row) =>
+          row.kind === "studio.custom-field.file-reference" &&
+          (row.detail as { key?: string }).key === "purge_file",
+      );
+      expect(stillOpen).toBeDefined();
+      expect(stillOpen!.fingerprint).toBe(purgeS8!.fingerprint);
+    },
+  );
+
+  envIt(
+    "newer-than-current content rows reject publish and revise with SCHEMA_VERSION_UNSUPPORTED",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      const principal = actor(tenantId);
+      const seeded = await run(tenantId, () =>
+        studioRepo.withTx(async (tx) => {
+          const menuDraft = await studioRepo.insertMenuDefinition(tx, {
+            key: "main-nav",
+            version: 1,
+            status: "draft",
+            schemaVersion: 1,
+          });
+          await studioRepo.insertMenuItem(tx, {
+            menuDefinitionId: menuDraft.id,
+            key: "future-item",
+            label: "Future",
+            icon: null,
+            position: 1,
+            parentItemId: null,
+            routeId: null,
+            requiredPermission: null,
+            requiredModule: null,
+            schemaVersion: 2,
+          });
+          const formDraft = await studioRepo.insertFormDefinition(tx, {
+            key: "employee",
+            version: 1,
+            status: "draft",
+            schemaVersion: 1,
+          });
+          const section = await studioRepo.insertFormSection(tx, {
+            formDefinitionId: formDraft.id,
+            key: "main",
+            title: "Main",
+            position: 1,
+            schemaVersion: 1,
+          });
+          await studioRepo.insertFormField(tx, {
+            formSectionId: section.id,
+            key: "future-field",
+            position: 1,
+            bindingKind: "builtin",
+            bindingRef: "firstName",
+            customFieldDefinitionId: null,
+            overrides: {},
+            schemaVersion: 2,
+          });
+          const publishedForm = await studioRepo.insertFormDefinition(tx, {
+            key: "employee",
+            version: 2,
+            status: "published",
+            schemaVersion: 1,
+            publishedAt: new Date(),
+          });
+          await studioRepo.insertFormSection(tx, {
+            formDefinitionId: publishedForm.id,
+            key: "main",
+            title: "Main",
+            position: 1,
+            schemaVersion: 2,
+          });
+          return { menuDraft, formDraft, publishedForm };
+        }),
+      );
+
+      const menuPublish = await menus
+        .publish(seeded.menuDraft.id, principal)
+        .catch((error: unknown) => error);
+      expect(errorCode(menuPublish)).toBe("SCHEMA_VERSION_UNSUPPORTED");
+
+      const formPublish = await forms
+        .publish(seeded.formDraft.id, principal, meta)
+        .catch((error: unknown) => error);
+      expect(errorCode(formPublish)).toBe("SCHEMA_VERSION_UNSUPPORTED");
+
+      const revise = await forms
+        .revise(seeded.publishedForm.id, principal, meta)
+        .catch((error: unknown) => error);
+      expect(errorCode(revise)).toBe("SCHEMA_VERSION_UNSUPPORTED");
+    },
+  );
+});

@@ -21,6 +21,7 @@ import {
   listSubmittedLeaveBindingDrift,
   listStudioCustomFieldValues,
   listStudioDefinitionsForConsistency,
+  listStudioContentRowsForConsistency,
   listStudioFileObjectStates,
   listStudioSettingsForConsistency,
   listDuplicatePublishedStudioDefinitions,
@@ -149,6 +150,9 @@ export class ConsistencyRepository {
   }
   listStudioFileObjectStates(tx: BusinessTx) {
     return listStudioFileObjectStates(tx);
+  }
+  listStudioContentRowsForConsistency(tx: BusinessTx) {
+    return listStudioContentRowsForConsistency(tx);
   }
   listStudioSettingsForConsistency(tx: BusinessTx) {
     return listStudioSettingsForConsistency(tx);

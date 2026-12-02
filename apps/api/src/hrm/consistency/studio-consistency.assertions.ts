@@ -1,6 +1,11 @@
 import {
   DECODERS,
+  dashboardWidgetSchema,
   decoderFloor,
+  formFieldSchema,
+  formSectionSchema,
+  menuItemSchema,
+  themeTokenSchema,
   evaluateConstraints,
   FIELD_BINDINGS,
   fieldValueSchemas,
@@ -25,6 +30,7 @@ type ScanRepository = Pick<
   | "listDuplicatePublishedStudioDefinitions"
   | "listStudioCustomFieldValues"
   | "listStudioFileObjectStates"
+  | "listStudioContentRowsForConsistency"
   | "listStudioSettingsForConsistency"
 >;
 
@@ -123,6 +129,158 @@ function definitionDecodeIssue(
     path: first === undefined ? "" : first.path.map(String).join("."),
     message: first?.message ?? "decode failed",
     issueCount: parsed.error.issues.length,
+  };
+}
+
+type ContentRowSets = Awaited<
+  ReturnType<ScanRepository["listStudioContentRowsForConsistency"]>
+>;
+
+/* Registry membership is §14 S2's class, not S1's. The v1 child grammars
+ * embed membership refinements (routeId/componentId) and the icon vocabulary
+ * enum, so decode must drop exactly those issues — a registry that shrank
+ * under a row journals the warning-grade S2 finding instead of a grammar
+ * error. Type-level malformation (invalid_type) still journals S1. */
+function isRegistryMembershipIssue(issue: {
+  code: string;
+  path: readonly (string | number)[];
+  params?: unknown;
+}): boolean {
+  const params = issue.params as { code?: string } | undefined;
+  if (params?.code === "unknown-registry-member") return true;
+  const singleIcon = issue.path.length === 1 && issue.path[0] === "icon";
+  return (
+    singleIcon &&
+    (issue.code === "invalid_enum_value" || issue.code === "invalid_value")
+  );
+}
+
+function childDecodeIssue(
+  schema: { safeParse: (input: unknown) => unknown },
+  payload: Record<string, unknown>,
+): { path: string; message: string; issueCount: number } | undefined {
+  const parsed = schema.safeParse(payload) as {
+    success: boolean;
+    error?: {
+      issues: Array<{
+        code: string;
+        path: (string | number)[];
+        message: string;
+        params?: unknown;
+      }>;
+    };
+  };
+  if (parsed.success) return undefined;
+  const issues = (parsed.error?.issues ?? []).filter(
+    (issue) => !isRegistryMembershipIssue(issue),
+  );
+  const first = issues[0];
+  if (first === undefined) return undefined;
+  return {
+    path: first.path.map(String).join("."),
+    message: first.message,
+    issueCount: issues.length,
+  };
+}
+
+function childAudit(row: {
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+}): Record<string, unknown> {
+  return {
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    createdBy: row.createdBy ?? undefined,
+  };
+}
+
+function sectionPayload(
+  row: ContentRowSets["sections"][number],
+): Record<string, unknown> {
+  return {
+    tenantId: row.tenantId,
+    id: row.id,
+    formDefinitionId: row.formDefinitionId,
+    key: row.key,
+    title: row.title,
+    position: row.position,
+    collapsible: row.collapsible,
+    visibility: row.visibility ?? undefined,
+    schemaVersion: row.schemaVersion,
+    ...childAudit(row),
+  };
+}
+
+function formFieldPayload(
+  row: ContentRowSets["fields"][number],
+): Record<string, unknown> {
+  return {
+    tenantId: row.tenantId,
+    id: row.id,
+    formSectionId: row.formSectionId,
+    key: row.key,
+    position: row.position,
+    bindingKind: row.bindingKind,
+    bindingRef: row.bindingRef,
+    customFieldDefinitionId: row.customFieldDefinitionId ?? undefined,
+    overrides: row.overrides,
+    schemaVersion: row.schemaVersion,
+    ...childAudit(row),
+  };
+}
+
+function menuItemPayload(
+  row: ContentRowSets["items"][number],
+): Record<string, unknown> {
+  return {
+    tenantId: row.tenantId,
+    id: row.id,
+    menuDefinitionId: row.menuDefinitionId,
+    key: row.key,
+    label: row.label,
+    ...(row.icon === null ? {} : { icon: row.icon }),
+    position: row.position,
+    parentItemId: row.parentItemId ?? undefined,
+    routeId: row.routeId ?? undefined,
+    badge: row.badge ?? undefined,
+    requiredPermission: row.requiredPermission ?? undefined,
+    requiredModule: row.requiredModule ?? undefined,
+    schemaVersion: row.schemaVersion,
+    ...childAudit(row),
+  };
+}
+
+function widgetPayload(
+  row: ContentRowSets["widgets"][number],
+): Record<string, unknown> {
+  return {
+    tenantId: row.tenantId,
+    id: row.id,
+    dashboardDefinitionId: row.dashboardDefinitionId,
+    key: row.key,
+    componentId: row.componentId,
+    position: row.position,
+    title: row.title ?? undefined,
+    dataConfig: row.dataConfig ?? undefined,
+    requiredPermission: row.requiredPermission ?? undefined,
+    requiredModule: row.requiredModule ?? undefined,
+    schemaVersion: row.schemaVersion,
+    ...childAudit(row),
+  };
+}
+
+function tokenPayload(
+  row: ContentRowSets["tokens"][number],
+): Record<string, unknown> {
+  return {
+    tenantId: row.tenantId,
+    id: row.id,
+    themeDefinitionId: row.themeDefinitionId,
+    token: row.token,
+    value: row.value,
+    schemaVersion: row.schemaVersion,
+    ...childAudit(row),
   };
 }
 
@@ -252,6 +410,112 @@ export async function collectStudioConsistencyFindings(
           definitionId: row.id,
           schemaVersion: row.schemaVersion,
           floor,
+        },
+        "error",
+      );
+    }
+  }
+
+  /* S1/S7 over CONTENT rows — §15 versions sections/fields/items/widgets/
+   * tokens independently of their parents, so the decode + floor inventory
+   * must cover them with a stable per-child fingerprint. Registry membership
+   * stays S2: decode drops membership-only issues. */
+  const content = await repo.listStudioContentRowsForConsistency(tx);
+  const childRows: Array<{
+    kind: DefKind;
+    childKind: "section" | "field" | "item" | "widget" | "token";
+    id: string;
+    key: string;
+    parentDefinitionId: string;
+    schemaVersion: number;
+    payload: Record<string, unknown>;
+    grammar: { safeParse: (input: unknown) => unknown };
+  }> = [
+    ...content.sections.map((row) => ({
+      kind: "form" as const,
+      childKind: "section" as const,
+      id: row.id,
+      key: row.key,
+      parentDefinitionId: row.formDefinitionId,
+      schemaVersion: row.schemaVersion,
+      payload: sectionPayload(row),
+      grammar: formSectionSchema,
+    })),
+    ...content.fields.map((row) => ({
+      kind: "form" as const,
+      childKind: "field" as const,
+      id: row.id,
+      key: row.key,
+      parentDefinitionId: row.formSectionId,
+      schemaVersion: row.schemaVersion,
+      payload: formFieldPayload(row),
+      grammar: formFieldSchema,
+    })),
+    ...content.items.map((row) => ({
+      kind: "menu" as const,
+      childKind: "item" as const,
+      id: row.id,
+      key: row.key,
+      parentDefinitionId: row.menuDefinitionId,
+      schemaVersion: row.schemaVersion,
+      payload: menuItemPayload(row),
+      grammar: menuItemSchema,
+    })),
+    ...content.widgets.map((row) => ({
+      kind: "dashboard" as const,
+      childKind: "widget" as const,
+      id: row.id,
+      key: row.key,
+      parentDefinitionId: row.dashboardDefinitionId,
+      schemaVersion: row.schemaVersion,
+      payload: widgetPayload(row),
+      grammar: dashboardWidgetSchema,
+    })),
+    ...content.tokens.map((row) => ({
+      kind: "theme" as const,
+      childKind: "token" as const,
+      id: row.id,
+      key: row.token,
+      parentDefinitionId: row.themeDefinitionId,
+      schemaVersion: row.schemaVersion,
+      payload: tokenPayload(row),
+      grammar: themeTokenSchema,
+    })),
+  ];
+  for (const row of childRows) {
+    if (row.schemaVersion >= decoderFloor(row.kind)) {
+      const issue = childDecodeIssue(row.grammar, row.payload);
+      if (issue !== undefined) {
+        add(
+          "studio.def.decode",
+          [row.kind, row.id],
+          {
+            assertion: "S1",
+            defKind: row.kind,
+            childKind: row.childKind,
+            key: row.key,
+            definitionId: row.parentDefinitionId,
+            childRowId: row.id,
+            schemaVersion: row.schemaVersion,
+            issue,
+          },
+          "error",
+        );
+      }
+    }
+    if (row.schemaVersion < decoderFloor(row.kind)) {
+      add(
+        "studio.def.below-floor",
+        [row.kind, row.id],
+        {
+          assertion: "S7",
+          defKind: row.kind,
+          childKind: row.childKind,
+          key: row.key,
+          definitionId: row.parentDefinitionId,
+          childRowId: row.id,
+          schemaVersion: row.schemaVersion,
+          floor: decoderFloor(row.kind),
         },
         "error",
       );
@@ -449,29 +713,58 @@ export async function collectStudioConsistencyFindings(
     );
   }
 
+  const fileRows = await repo.listStudioFileObjectStates(tx);
+  const files = new Map(fileRows.map((file) => [file.id, file] as const));
+
   // S5 — value-vs-live-definition conformance. Type grammar + CURRENT config
-  // options decide; form placement and visibility are irrelevant here.
+  // options decide; form placement and visibility are irrelevant here. File/
+  // image values additionally evaluate the live config's size/MIME posture
+  // against stored file metadata — a tightened restriction is drift even
+  // though the reference still passes §4.3's clean gate (that stays S8).
   const businessDate = new Date().toISOString().slice(0, 10);
   for (const value of values) {
     const def = liveDecoded.get(value.key);
     if (def === undefined) continue;
-    const violations =
-      def.type === "file" || def.type === "image"
-        ? fieldValueSchemas[def.type].safeParse(value.value).success
-          ? []
-          : [
-              {
-                code: "bad-value-type",
-                message: `value does not conform to ${def.type}`,
-              },
-            ]
-        : evaluateConstraints(
-            def.type,
-            value.value,
-            {},
-            { businessDate },
-            def.config,
-          );
+    let violations: Array<{ code: string; message: string }>;
+    if (def.type === "file" || def.type === "image") {
+      if (!fieldValueSchemas[def.type].safeParse(value.value).success) {
+        violations = [
+          {
+            code: "bad-value-type",
+            message: `value does not conform to ${def.type}`,
+          },
+        ];
+      } else {
+        const file =
+          typeof value.value === "string"
+            ? files.get(value.value.toLowerCase())
+            : undefined;
+        violations =
+          file === undefined
+            ? []
+            : evaluateConstraints(
+                def.type,
+                value.value,
+                {},
+                {
+                  businessDate,
+                  file: {
+                    sizeBytes: file.sizeBytes,
+                    mimeType: file.mimeDetected ?? file.mimeDeclared ?? "",
+                  },
+                },
+                def.config,
+              );
+      }
+    } else {
+      violations = evaluateConstraints(
+        def.type,
+        value.value,
+        {},
+        { businessDate },
+        def.config,
+      );
+    }
     if (violations.length > 0) {
       add(
         "studio.custom-field.value-drift",
@@ -491,15 +784,11 @@ export async function collectStudioConsistencyFindings(
   }
 
   // S8 — file/image values must pass the §4.3 clean-file serving gate.
-  const files = new Map(
-    (await repo.listStudioFileObjectStates(tx)).map((file) => [
-      file.id,
-      file.status,
-    ]),
-  );
+  // Purged definitions still type-identify their retained employee values:
+  // purge hides the definition, never the stored reference, so dropping them
+  // here would close live findings by absence without the drift changing.
   const fileTyped = new Map<string, CustomDefinitionRow>();
   for (const [key, row] of employeeCustom) {
-    if (row.purgedAt !== null) continue;
     if (row.type === "file" || row.type === "image") fileTyped.set(key, row);
   }
   for (const value of values) {
@@ -508,7 +797,10 @@ export async function collectStudioConsistencyFindings(
     if (typeof value.value !== "string" || !uuidShape.test(value.value)) {
       continue;
     }
-    const status = files.get(value.value);
+    // PostgreSQL serializes UUIDs lowercase while stored employee values
+    // preserve the writer's casing — compare case-insensitively or every
+    // uppercase reference reads as a deletion.
+    const status = files.get(value.value.toLowerCase())?.status;
     if (status !== "clean") {
       add(
         "studio.custom-field.file-reference",

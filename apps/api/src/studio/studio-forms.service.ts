@@ -288,11 +288,26 @@ export class StudioFormsService {
 
   /** §8.1 — publish normalizes the whole stored tree to current, not just
    *  the parent version marker. Ordinary current rows no-op in the query. */
+  /* §8.1 write-side rejection for CONTENT rows: sections/fields carry their
+   * own version markers, and stamping a newer-than-current row with the
+   * current version would relabel content this binary never migrated. */
+  private assertTreeSchemaVersionsSupported(
+    sections: FormSectionRow[],
+    fields: FormFieldRow[],
+  ): void {
+    for (const row of [...sections, ...fields]) {
+      if (row.schemaVersion > SCHEMA_VERSIONS.form) {
+        throw studioSchemaVersionUnsupported("form", row.schemaVersion);
+      }
+    }
+  }
+
   private async normalizeTreeSchemaVersion(
     tx: RepoTx,
     sections: FormSectionRow[],
     fields: FormFieldRow[],
   ): Promise<void> {
+    this.assertTreeSchemaVersionsSupported(sections, fields);
     for (const section of sections) {
       await this.repo.updateFormSectionSchemaVersion(
         tx,
@@ -983,6 +998,7 @@ export class StudioFormsService {
             idempotencyKey === undefined ? null : fingerprint,
         });
         const { sections, fields } = await this.loadTree(tx, source.id);
+        this.assertTreeSchemaVersionsSupported(sections, fields);
         const sectionIdMap = new Map<string, string>();
         for (const section of sections) {
           const copyId = randomUUID();

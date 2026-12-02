@@ -10,6 +10,7 @@ import { AuditWriter } from "../shared/audit/audit-writer.js";
 import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
 import { StudioRepository } from "../shared/studio/studio.repository.js";
 
+import { studioSchemaVersionUnsupported } from "../shared/studio/studio.errors.js";
 import {
   studioDefNotFound,
   studioDefStateInvalid,
@@ -472,6 +473,9 @@ export abstract class StudioCompositeDefinitionService<
           source,
           insertInput,
         );
+        this.assertContentSchemaVersionsSupported(
+          await this.loadContent(tx, source),
+        );
         await this.copyContent(tx, source, draft, actor);
         await this.writeAudit(tx, actor, {
           entityType: this.entityType,
@@ -503,6 +507,18 @@ export abstract class StudioCompositeDefinitionService<
     return this.insertDefinition(tx, input);
   }
 
+  /* §8.1 write-side rejection for CONTENT rows: a newer-than-current child
+   * marker means a downgrade left rows this binary cannot migrate. Relabeling
+   * them current without migration would corrupt the version contract, so
+   * publish/revise reject instead — the same 422 posture as a newer parent. */
+  protected assertContentSchemaVersionsSupported(content: ChildRow): void {
+    for (const row of content as ReadonlyArray<{ schemaVersion: number }>) {
+      if (row.schemaVersion > this.currentSchemaVersion()) {
+        throw studioSchemaVersionUnsupported(this.kind, row.schemaVersion);
+      }
+    }
+  }
+
   async publish(id: string, actor: Actor): Promise<Detail> {
     let key = "";
     try {
@@ -528,6 +544,7 @@ export abstract class StudioCompositeDefinitionService<
         }
         this.assertLive(row, "publish");
         const stored = await this.loadContent(tx, row);
+        this.assertContentSchemaVersionsSupported(stored);
         await this.validateContent(
           tx,
           row,
