@@ -8,6 +8,22 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T12 — workflow/reporting module spec authored; Phase-4 closeout
+  prepared** (2026-12-03, on `feature/p4-workflow-reporting-spec` —
+  uncommitted pending owner review): `docs/spec/modules/workflow-reporting.md`
+  lands as the normative Phase-5 contract. It details the deferred
+  `03` §7 workflow definition entities, immutable version lifecycle,
+  inherited `schemaVersion`/`migrateDef`/floor/degradation posture,
+  bounded workflow grammar and node semantics, version-pinned runtime
+  migration for all Phase-3 leave approvals, delegation/SLA/escalation
+  mechanics, and the explicit checklist/parallel-systems boundary. The
+  reporting half fixes `ReportDefinition`, table+CSV as the entire free
+  V1 output surface, live-OLTP/JSONB execution as the caller, field-group
+  column omission, and the load-bearing query governor; webhooks on
+  outbox events are specified with encrypted secrets, HMAC delivery,
+  retry, and SSRF posture. `docs/roadmap/phase-5-backlog.md` seeds the
+  implementation cards plus D-P5 deferrals, and the Phase-4 backlog
+  records the closeout/exit-criteria check. Docs-only — no implementation.
 - **P4-T11 — carried D-P3-5 items: address hardening + label seam**
   (2026-12-02, on `feature/p4-carried-items` — uncommitted pending owner
   review): migrations `0092`–`0094` land business-schema ISO-3166-1/-2

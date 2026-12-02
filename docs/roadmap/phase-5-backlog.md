@@ -1,0 +1,613 @@
+# myOfficeHRM — Phase 5 Backlog — Workflow + Reporting + Webhooks
+
+<!--
+status: normative planning artifact — cards reference canon; canon/specs win on conflict
+version: 0.1
+owner: product owner
+last-updated: 2026-12-03
+-->
+
+Phase 5 (`09` §7, verbatim): **"Workflow engine — internal engine (all
+approvals migrate onto it) · report definitions → table + CSV with query
+governor (`06` §3) · webhooks on outbox events."**
+
+The authored build spec is `docs/spec/modules/workflow-reporting.md`
+(P4-T12) — **the normative contract**. This backlog sequences its
+implementation; where this file and the module spec diverge, the module
+spec wins and the backlog is corrected. Phase-4's config-engine precedent
+applies: spec-carrying cards land AFTER the spec, deferred cards are
+implemented by their own cards, and no tenant-facing configuration ships
+without its full admin lifecycle (`00` §3).
+
+Assumed-module order check (`09` §7): leave + employee-core + config
+engine are the only modules the workflow migration and initial report
+data sources consume. Attendance is next phase (`09` §8), so its spec
+card is the closing gate card here; no attendance implementation enters
+Phase 5.
+
+## Inherited gate — carried from Phase 4
+
+Phase-5 cards must not silently decide these. Status per `00` §6 —
+provisional items follow the recorded default or stop and raise per
+`00` §9.
+
+### `adr/0007` deferred conditions
+
+| Cond | Gate | Where it bites in Phase 5 | Ordering constraint |
+|------|------|---------------------------|---------------------|
+| 11 | Jobs carry `tenant_id` + re-establish `withTenant()` context | `workflow.sla`, `report.export`, `report.artifact-purge`, and `webhook.deliver` ride the P2-T9 runner contract — heartbeat, retry/backoff, exhaustion, no raw SQL | every new job type lands through the existing runner, not a bespoke loop |
+| 12 | Scoped row export/delete + crypto-shred | every new tenant-scoped table registers `ERASURE_MANIFEST` scope/mode in the same change that migrates it; report artifacts ride FileObject storage/expiry | every schema card updates the manifest in the same change — coverage tests are structural |
+| 5 | Weekly `pg_policies` drift audit | all new tenant-scoped tables enter `policy-coverage.json` enumeration as they migrate | every card adding a tenant-scoped table updates the baseline in the same change |
+
+### Pending owner (`00` §6)
+
+| ID | Decision | Cards it touches | Blocking? |
+|----|----------|------------------|-----------|
+| D8 | Self-hosted push relay | workflow notifications remain in-app/provider-seam only; no push consumer | no — decide before the first push consumer |
+| D14 | Eventing — **decided** | workflow/report runtime events append transactionally through the outbox; webhooks consume them | no — P5-T9 implements the recorded posture |
+| D16 | Docs home | none — recorded decided | no |
+
+### Verification carried (owner action)
+
+- **Merge gating** (`08` §8 — six lanes must gate merges): the recorded
+  free-plan exception stands — enforcement is the local `pre-push` hook +
+  PR convention until the plan upgrades or the repo goes public.
+
+### Spec findings to dispose (`workflow-reporting.md` §23 — recorded, not edited)
+
+P4-T12 authored nine findings against `03`/`06`/`07`/`13` canon. They are mirror or
+amendment work, not permission to edit canon inside implementation
+cards; each owning card records what it disposes.
+
+| # | Finding | Disposition | Owning card |
+|---|---------|-------------|-------------|
+| F-WR-1 | `03` §7 names workflow/report definition entities without column detail — spec §§2/11 own it | `03` §7 mirror at next canon edit; informational only | D-P5-1 |
+| F-WR-2 | generalized non-approval completion needs additive `completed` instance/task statuses | expand CHECK vocabularies + mirror note | P5-T1/P5-T3 |
+| F-WR-3 | trigger subscription vs `leave.requested`'s same-transaction `taskId` needs bounded `transactional`/`outbox` delivery modes | implement the spec §5.1 distinction; canon mirror later | P5-T3 |
+| F-WR-4 | minimal workflow shapes lack version pinning/node linkage/context/SLA fields | additive expand-contract columns + backfill | P5-T1/P5-T3 |
+| F-WR-5 | `WebhookSubscription` lacks a delivery entity/exact retry/SSRF posture | `WebhookDelivery` + §16 implementation; canon mirror later | P5-T9 |
+| F-WR-6 | report definition `permissions` semantics undefined in `06` §3 | implement additional restrictive keys per spec §12.2; canon mirror later | P5-T7 |
+| F-WR-7 | bulk-report audit granularity, execution/artifact representation, retention, and multi-subject artifact erasure are undefined in canon | implement execution-level audit + FileObject expiry + broad artifact purge per spec §§13–14; narrower indexing is D-P5-8 | P5-T7 |
+| F-WR-8 | `create task` node lacks a canon actor-facing inbox/ESS boundary | implement assignment-authorized platform REST per spec §9; long-lived inbox boundary is D-P5-10 | P5-T5 |
+| F-WR-9 | `07` §11 cites `06` §4 for report definitions; reporting is `06` §3 | cross-reference correction at next `07` canon edit; informational only | D-P5-1 |
+
+### Phase-4 deferred cards carried (referenced, not re-litigated)
+
+- **D-P4-8** — `checklists.md` authorship as the prerequisite for any
+  later checklist build. Explicitly separate: workflow operational tasks
+  are not checklist items (`workflow-reporting.md` §10). Do not fold
+  either the spec or the build into Phase-5 workflow cards.
+- **D-P4-1** — form targets + custom-field hosts beyond `employee`.
+- **D-P4-2** — freeform colour-token overrides (`17` §8's MAY-door).
+- **D-P4-3** — external-URL + deep-link menu items.
+- **D-P4-4** — multiple dashboards / context surfaces.
+- **D-P4-5** — `NotificationTemplate` studio surface.
+- **D-P4-6** — custom fields on CSV import + directory exposure.
+- **D-P4-7** — per-type leave years.
+- **D-P4-9** — horizontal cache-invalidation policy (applies if workflow
+  or report definitions join the definition cache).
+- **D-P4-10** — structured builder UX (row/grid/condition editors
+  replacing JSON surfaces).
+- **D-P3-3** — approval-gated ESS profile PATCH consumer: the generalized
+  workflow engine supplies the approval machinery, but the employee-core
+  consumer remains its own domain card; P5 cards must not implement it as
+  workflow-demo scope.
+- **D-P3-1/D-P3-2/D-P3-4** — leave-domain deferrals; untouched here.
+
+### Implementation debt carried forward
+
+- P4-T5 concurrency-test harness; HTTP-level studio smoke pass;
+  `prepareTree` migrated-content persistence refactor.
+- P4-T7 export lifecycle-fidelity ruling; import/publish lock-order
+  inversion; export/import HTTP smoke.
+- P4-T8 theme supersession/display-override rulings already recorded —
+  implementation debt only if a Phase-5 surface touches the same seam.
+
+---
+
+## Task cards
+
+### P5-T1 — Workflow definition schema foundation (spec §§2, 3, 19)
+
+**Objective:** the workflow definition tables
+(`workflow_definitions`/`workflow_versions`/`workflow_nodes`/
+`workflow_transitions`) + additive runtime columns on
+`workflow_instances`/`workflow_tasks` + `workflow:*` permission seeds land
+— migrations + drizzle schema + `policy-coverage.json` +
+`ERASURE_MANIFEST` + seed-refresh path, expand-contract only (`14` §3).
+
+**Context:** spec §2 carries the table shapes/invariants: one logical
+definition per workflow `type`; one draft + one published per definition;
+node keys unique per version; one transition per `(fromNode,outcome)`;
+uniform `schemaVersion`; §10 visibility layer. Spec §6 carries additive
+runtime columns (`workflowVersionId`, pinned `currentNodeId`, bounded
+`context`, task node linkage/manual-task/SLA fields) and additive
+`completed` statuses (F-WR-2/F-WR-4). FK tightening waits for the
+convergence window — expansion stays nullable/compatible first.
+
+**Requirements:** migrations expand-contract only; the additive columns
+are nullable/defaulted so N−1 binaries keep running (`14` §3); every new
+table enumerated in `policy-coverage.json` + `ERASURE_MANIFEST` in the
+same change; seeds idempotent through `seed refresh`; no engine/runtime
+logic beyond what schema typing requires.
+
+**Acceptance:** fresh + populated migrations apply cleanly; invariants
+enumerated in schema/tests; RLS/grants/erasure coverage green; seeded
+`workflow:*` keys present; compatibility tests prove N−1 reads/writes do
+not break on the expanded shapes; `pnpm turbo build typecheck lint test`
++ format gate green.
+
+**Evidence:** _(on completion — commits + exact migration ids +
+assertion results)_
+
+**Non-goals:** workflow grammar evaluation, lifecycle services, runtime
+migration/backfill, report/webhook tables, UI surfaces.
+
+---
+
+### P5-T2 — Workflow grammar + schemaVersion machinery (spec §§3.3, 4)
+
+**Objective:** `packages/studio-schemas` gains the `workflow` definition
+kind: schema constants/floor, decoder registry, validators, migrate
+chains, export/import envelope support, and publish-time graph validation
+per spec §§3.3/4.
+
+**Context:** Phase-4 owns the machinery; this card extends it rather
+than inventing workflow-specific versioning. Grammar rules include the
+closed node/transition vocabulary, bounded predicate algebra, registry
+references, single-trigger/single-active-path validation, terminal-path
+validation, approval-required validation, and bounded SLA side branches.
+
+**Requirements:** writes store current; reads decode `[floor,current]`;
+publish/import runs `migrateDef`; newer-than-current rejects
+`SCHEMA_VERSION_UNSUPPORTED`; below-floor is unreadable-by-contract;
+validators produce path-mapped diagnostics; no executable content of any
+kind; adversarial fixtures cover cycles, fan-out, missing outcomes,
+unknown node types, unsafe predicates, unresolved registry keys, and
+invalid SLA branches.
+
+**Acceptance:** validator/decoder/migration unit + integration coverage
+green; malformed graphs cannot publish/import; old-version fixtures at
+the floor decode; newer fixtures reject honestly; package typecheck/tests
++ full turbo gate green.
+
+**Evidence:** _(on completion — commits + fixture/migration-chain proof)_
+
+**Non-goals:** runtime execution, database tables beyond what P5-T1
+already landed, admin UI, report grammar.
+
+---
+
+### P5-T3 — Generalized workflow runtime + leave-approval migration (spec §§5–7, 10)
+
+**Objective:** the Phase-3 approval core generalizes onto pinned workflow
+definitions; all existing leave approvals migrate; new leave submissions
+are minted through the published graph without a parallel approval path.
+
+**Context:** spec §5 defines node semantics; §6 the subject registry,
+instance/task state machines, fail-closed behavior, and transactional
+execution; §7 the exact migration sequence; §10 what is and is not a
+`WorkflowTask`. The leave write/decide spines preserve their invariants:
+submission remains atomic and `leave.requested` continues to carry the
+minted `taskId`; decision application/balance writes remain in the leave
+module behind registered update targets.
+
+**Requirements:** implement transactional/outbox trigger delivery modes
+(F-WR-3); expanded subject registry; pinned-graph execution; manual-task
+completion mechanics where reached; legacy backfill migration minting the
+built-in `leave.request` graph and populating existing instances/tasks;
+bounded legacy NULL compatibility plus the temporary five-minute
+`workflow.legacy-backfill` job only during the rolling window;
+exactly-once notification migration semantics with no duplicate sends;
+migration is idempotent and verifiable in batches.
+
+**Acceptance:** fresh tenants seed the built-in graph; populated fixtures
+backfill all legacy instances/tasks without replaying decisions or
+notifications; leave submit/decide/cancel regression matrix passes;
+in-flight pinned instances continue after a definition republish;
+approval-required fail-closed tests pass; no residual parallel approval
+writer exists; consistency assertions W2–W4 are clean on the migrated
+fixture; full turbo + integration gates green.
+
+**Evidence:** _(on completion — commits + migration counts/fixture proof
++ leave regression matrix + duplicate-notification proof)_
+
+**Non-goals:** SLA sweep execution detail beyond fields/runtime hooks it
+needs, visual designer, checklists, attendance/expense/profile-patch
+consumers, report implementation.
+
+---
+
+### P5-T4 — Workflow SLA, reminders & escalation jobs (spec §§8, 17–18)
+
+**Objective:** approval-node SLA reminders, timeout side branches, and
+escalation semantics execute through the tenant-scoped job runner with
+audit/events/notifications.
+
+**Context:** spec §8 fixes the semantics: reminder at T, timeout branch
+at 2T, one escalation per task, additive visibility/secondary authority
+for `next-approver`, delegation notification for `delegation`, parked
+fallback + consistency finding on unresolved targets. Jobs use the P2-T9
+runner (`adr/0007` cond 11): tenant context, heartbeat, retry/backoff,
+exhaustion.
+
+**Requirements:** `workflow.sla` sweep claims due rows in bounded batches;
+state recheck under instance lock makes late jobs no-ops; reminder and
+timeout are once-only; notifications dedupe per task/recipient; audit +
+outbox events land in the same transaction as state changes; no network
+or domain writes occur outside the module-owned seams.
+
+**Acceptance:** deterministic job fixtures prove reminder/timeout/escalate
+timing, delegation resolution, parked fallback, cancellation no-op, retry
+and exhaustion behavior; authority matrix tests cover assignee, escalated
+employee, delegates, and override paths; full turbo + integration gates
+green.
+
+**Evidence:** _(on completion — commits + job fixtures + authority matrix
++ consistency findings)_
+
+**Non-goals:** repeating escalation chains, quorum/voting, reassignment
+UX, in-flight graph migration, premium designer.
+
+---
+
+### P5-T5 — Workflow administration, inspection & ESS generalization (spec §9)
+
+**Objective:** platform REST + minimal admin surface for workflow
+definitions/validation/import-export, runtime instance inspection, and
+operational-task completion; `13` approvals contract generalizes across
+registered subject types without a breaking shape change.
+
+**Context:** workflow definitions are configuration-layer objects but the
+visual designer is premium (`12` §3). Phase-5 may ship a structured/JSON
+power-user surface if validation errors are path-mapped and WCAG-AA; it
+must never expose raw executable content. Runtime inspection preserves
+subject-registry read permissions; the approvals BFF remains thin.
+
+**Requirements:** implement spec §9 endpoints/conventions/idempotency;
+permission seeds and scope behavior; export/import uses the Phase-4
+envelope semantics; draft validation is editor-only; operational
+`kind='create-task'` work is never misrepresented as an approval; nav entries
+gate on `workflow:*`; API/contract tests cover disclosure and version
+pinning.
+
+**Acceptance:** admin lifecycle round-trip works end-to-end; approvals
+inbox rows render leave plus registry-provided test subjects through one
+abstraction; unauthorized instance reads remain 404; no reporting or
+workflow-admin capability leaks into the BFF contract; accessibility and
+full turbo gates green.
+
+**Evidence:** _(on completion — commits + endpoint matrix + screenshots
+or accessible-surface evidence + contract tests)_
+
+**Non-goals:** visual drag-drop designer, reporting UI, checklist UI,
+notification-template editor.
+
+---
+
+### P5-T6 — Report definition schema + grammar machinery (spec §§11–12, 19)
+
+**Objective:** `report_definitions` lands with schema/migration/seeding,
+and `packages/studio-schemas` gains the `report` kind: schema constants,
+decoder/migrate chain, validators, export/import envelope support, and
+initial data-source registry validation.
+
+**Context:** spec §11 fixes the versioned-row lifecycle and inherited
+`schemaVersion` posture; §12 fixes the initial registry (`employee`,
+`leave-request`, `leave-balance`), payload grammar, validation limits,
+and V1 output formats. This is declarative configuration only — no SQL
+or executable content.
+
+**Requirements:** migration expand-contract; `policy-coverage.json` +
+`ERASURE_MANIFEST` in the same change; one draft/published per key;
+`report:*` permission seeds; registry entries declare type/capability/
+field-group/access metadata; publish/import validation covers all grammar
+and mixed-currency rules; no executor/query builder yet beyond compile-only
+interfaces needed for validation tests.
+
+**Acceptance:** malformed definitions cannot publish/import; floor/newer
+posture proven; seeds idempotent; registry drift cases produce visible
+unresolved diagnostics; full turbo gates green.
+
+**Evidence:** _(on completion — commits + migration ids + validator
+fixtures + seed proof)_
+
+**Non-goals:** live query execution, CSV artifacts, report UI, additional
+data sources, premium outputs.
+
+---
+
+### P5-T7 — Report execution engine + query governor + permission enforcement (spec §§13–14)
+
+**Objective:** the server-side report compiler/executor and
+`ReportQueryGovernor` land, including row/scope filtering, field-group
+column omission, grouped-read audit, interactive execution, asynchronous
+CSV execution rows, FileObject artifact handling, and retention sweep.
+
+**Context:** the governor is load-bearing (`06` §3; spec §14): structural
+cost ceiling, 500-row interactive pages, 5-second interactive statement
+timeout, 50k-row/10MiB CSV caps, 10-second batch timeouts, one running
+CSV per tenant, read-only parameterized queries, honest governor errors,
+no silent truncation. Field-group permissions apply per report column;
+aggregates/counts never leak out-of-scope rows.
+
+**Requirements:** implement execution exactly as the caller through
+`withTenant()`/RLS; no elevated reporting role; compile identifiers only
+from the registry; CSV export jobs through `report.export`; artifacts in
+private FileObject storage with 7-day expiry and `report.artifact-purge`;
+employee subject erasure purges all unexpired artifacts per spec §14.1;
+grouped-field audit rows; cancellation/idempotency semantics; D18-safe
+money handling.
+
+**Acceptance:** adversarial permission matrix passes (base row denial,
+scope narrowing, each field group, zero-readable-columns, grouping or
+filter/sort/aggregate side-channel use of restricted columns); governor
+fixtures prove row/time/byte/concurrency
+caps and no partial CSV success; custom-field JSONB typed extraction is
+bounded; async job retries/heartbeat/exhaustion pass; erasure/retention
+coverage green; full turbo + integration gates green.
+
+**Evidence:** _(on completion — commits + governor matrix + permission
+matrix + artifact/retention proof)_
+
+**Non-goals:** REST/UI presentation beyond executor smoke wiring,
+runtime parameters, additional data sources, Excel/PDF/charts/schedules,
+planner-cost tuning productization.
+
+---
+
+### P5-T8 — Report administration + table/CSV surface (spec §15)
+
+**Objective:** platform REST + admin UI for report definitions,
+validation/import/export, published table execution, asynchronous CSV
+request/status/download, and honest effective-column rendering.
+
+**Context:** reporting is explicitly not ESS (`13` §7). Phase-5's free
+surface is table + CSV exactly. The UI renders returned effective
+columns, never re-derives permissions client-side, and surfaces governor
+errors/remedies accessibly.
+
+**Requirements:** implement spec §15 endpoints/conventions/idempotency;
+definition lifecycle + import/export round trip; query cursor contract;
+export `202` flow and signed artifact issuance; CSV contract tests
+(UTF-8/CRLF/RFC-4180/formula injection/canonical serialization); nav
+entries gate on `report:*`; WCAG-AA admin surface.
+
+**Acceptance:** end-to-end create→publish→query→export→download flow
+passes in integration; redacted columns match API and CSV exactly;
+unauthorized/scope cases return canon errors; no reporting surface in the
+BFF; full turbo + accessibility gates green.
+
+**Evidence:** _(on completion — commits + endpoint matrix + CSV fixtures
++ screenshots/accessible-surface evidence)_
+
+**Non-goals:** Excel/PDF/charts/scheduled/email delivery, dashboards fed
+by reports, runtime parameters/saved views, public sharing links.
+
+---
+
+### P5-T9 — Webhook subscriptions + delivery worker (spec §16)
+
+**Objective:** `webhook_subscriptions` + `webhook_deliveries` schema,
+administration, event fan-out, HMAC-signed delivery, retry/backoff, and
+SSRF protections land.
+
+**Context:** canon expects webhooks on outbox events in Phase 5 but names
+no delivery table (F-WR-5). Spec §16 defines the delivery row, exact
+envelope/signature, retry policy, public-HTTPS/private-range posture, and
+secret handling. Network transmission happens outside DB transactions;
+fan-out rows mint transactionally/idempotently.
+
+**Requirements:** migrations + RLS/grants/erasure in the same change;
+`webhook:*` permission seeds; encrypted tenant-DEK secret storage;
+exact-event subscriptions only; outbox fan-out dedupe; `webhook.deliver`
+job; no redirects; defensive DNS/connect-time checks; terminal failure
+visibility; secret shown once and never audited.
+
+**Acceptance:** a controlled receiver harness verifies envelope/signature;
+retry schedule/exhaustion fixtures pass; SSRF/private-address/redirect cases
+refuse; event fan-out survives outbox replay without duplicate delivery
+rows; secrets never appear in responses/logs/audit; full turbo +
+integration gates green.
+
+**Evidence:** _(on completion — commits + receiver proof + retry matrix +
+SSRF tests + secret-handling audit)_
+
+**Non-goals:** wildcard subscriptions, transformation DSLs, private-network
+operator allowlists (D-P5-2), inbound webhooks, provider-specific app
+integrations.
+
+---
+
+### P5-T10 — Workflow/reporting hardening, consistency & compatibility closeout (spec §§17–21)
+
+**Objective:** cross-cutting audit/events/notifications, consistency
+assertions, migration/concurrency evidence, and Phase-5 compatibility
+closeout land before the phase can exit.
+
+**Context:** spec §17 defines audit/event vocabularies and notification
+boundaries; §18 the consistency assertions; §§19–21 migration shaping,
+seeds, cache invalidation, metering neutrality, and accessibility. This
+card is the integrator — it closes seams the implementation cards could
+not prove in isolation.
+
+**Requirements:** consistency classes W1–W5/R1–R2/WH1 implemented and
+journaling; N−1 rolling compatibility matrix for schema expansion and
+cutover; publish/import concurrency tests (using the carried P4 harness
+or an explicit extension); exact-once migration/notification proof;
+cache invalidation posture decided per D-P4-9 where applicable; docs of
+operational failure/remedy paths; no metering schema drift.
+
+**Acceptance:** full consistency suite clean on seeded/migrated fixtures;
+compatibility evidence recorded; adversarial audit tests pass; no code
+path bypasses governor/RLS/outbox/audit; full bootstrap → build →
+typecheck → lint → test → format gate green.
+
+**Evidence:** _(on completion — commits + consistency output +
+compatibility matrix + audit/event proof + any residue carried forward)_
+
+**Non-goals:** new feature scope, premium outputs, attendance/payroll
+implementation, canon edits.
+
+---
+
+### P5-T11 — `docs/spec/modules/attendance.md` authored (Phase-6 gate)
+
+**Objective:** author the normative attendance module spec per roadmap
+§3's ahead-of-implementation rule, covering `09` §8's attendance scope
+and the workflow consumers that Phase 5 has now generalized.
+
+**Context:** same authoring precedent as P1-T13/P2-T12/P3-T10/P4-T12:
+mirror module-spec structure, consume canon + this workflow/reporting
+spec, seed the Phase-6 backlog, and record findings as deferred decisions
+rather than canon edits. Attendance corrections are a canonical workflow
+subject; the spec must bind them to the generalized engine instead of
+inventing parallel approval machinery.
+
+**Requirements:** attendance canon review; module boundaries; shift and
+time-entry entities; correction workflow subject binding; integration
+with leave/payroll pipeline contracts; Phase-6 backlog seed; bookkeeping
+rows/evidence.
+
+**Acceptance:** `attendance.md` normative and structurally parallel;
+`docs/spec/modules/README.md` row flips authored with `(P5-T11)`;
+Phase-6 backlog covers the full spec surface; docs-only verification
+green; no implementation diff.
+
+**Evidence:** _(on completion — commit pointer + docs diff + format/lint
+results)_
+
+**Non-goals:** attendance implementation, payroll integration, biometric
+or hardware-provider scope, checklist implementation.
+
+---
+
+## Spec-surface coverage matrix
+
+| Spec section | Owning card(s) |
+|---|---|
+| §1 canon relationship/boundaries | all cards; enforced by review + P5-T10 |
+| §2 workflow definition entities | P5-T1 |
+| §3 workflow lifecycle/schemaVersion | P5-T1/P5-T2 |
+| §4 workflow grammar | P5-T2 |
+| §5 node semantics | P5-T3/P5-T4 |
+| §6 runtime entities/state machines | P5-T1/P5-T3 |
+| §7 leave migration | P5-T3 |
+| §8 approvers/delegation/SLA/escalation | P5-T4 |
+| §9 workflow permissions/API/ESS | P5-T5 |
+| §10 parallel-systems boundary | P5-T3 + review on every consumer card |
+| §11 report entity/lifecycle | P5-T6 |
+| §12 report grammar | P5-T6 |
+| §13 report permissions/field groups | P5-T7 |
+| §14 report execution/query governor | P5-T7 |
+| §15 report API/CSV | P5-T8 |
+| §16 webhooks | P5-T9 |
+| §17 audit/events/notifications | P5-T4/P5-T9/P5-T10 |
+| §18 jobs/consistency | P5-T4/P5-T7/P5-T9/P5-T10 |
+| §19 migration shaping | P5-T1/P5-T3/P5-T6/P5-T9 |
+| §20 seeds | P5-T1/P5-T3/P5-T6/P5-T9 |
+| §21 cross-cutting rules | P5-T10 + review on every card |
+| §22 non-goals | backlog non-goals; violations are review blockers |
+| §23 findings | owning cards above + D-P5-1 |
+
+## Deferred decisions — D-P5 cards
+
+Implementation cards must not silently absorb these. Each returns with
+its own eval before build.
+
+### D-P5-1 — Canon mirror batch for F-WR-1…F-WR-9
+
+`workflow-reporting.md` §23 records the mirrors `03`/`06` should receive
+at their next edits. Canon edits are explicitly out of implementation
+cards; batch them only after the Phase-5 implementation evidence shows
+which authored resolutions proved correct.
+
+### D-P5-2 — Private/internal webhook endpoint support
+
+Phase 5 accepts public HTTPS endpoints and refuses private/loopback
+ranges. Self-hosted tenants commonly need internal receivers; designing
+the operator allowlist, DNS pinning/re-resolution policy, and audit
+posture is its own security card.
+
+### D-P5-3 — Governor calibration + operator-tunable limits
+
+The structural cost ceiling and fixed row/time/byte caps are normative
+for Phase 5. Whether planner-cost preflight, operator-tunable tenant
+limits, or a larger governed export tier is safe requires production
+telemetry and a dedicated eval; implementation cards must not loosen the
+caps ad hoc.
+
+### D-P5-4 — Repeating/multi-authority escalation semantics
+
+Phase 5 implements one escalation per task with additive visibility and
+a recorded secondary authority. Repeating escalation chains, co-assignment
+groups, quorum/voting, and reassignment UX require a separate workflow
+semantics eval.
+
+### D-P5-5 — Additional report data sources
+
+The initial registry is exactly `employee`, `leave-request`, and
+`leave-balance`. Workflow-runtime, attendance, payroll, document, org,
+and cross-module analytics sources each need a registry/pipeline-contract
+card when their domain exists; tenants cannot add sources by
+configuration.
+
+### D-P5-6 — Runtime report parameters + saved views
+
+Phase-5 execution uses the published definition as the complete query
+contract. Runtime filter parameters, saved user views, sharing, and
+subscriptions are a later UX/safety eval because they change governor
+and audit semantics.
+
+### D-P5-7 — Workflow-internal events as workflow triggers
+
+Workflow runtime events are emitted for integration but are not trigger
+types in Phase 5. Recursive automation, loop detection, and cross-workflow
+orchestration need a dedicated design before any workflow-internal event
+becomes triggerable.
+
+### D-P5-8 — Subject-indexed report artifacts
+
+Phase 5 treats generated CSVs as derived multi-subject artifacts: they
+expire quickly and every unexpired artifact is purged on employee subject
+erasure because selective redaction is impossible without a subject
+index. A precise artifact→subject index, narrower deletion scope, or
+alternative encrypted/ephemeral delivery design needs its own privacy
+eval.
+
+### D-P5-9 — Concurrent same-subject workflow fan-out
+
+The canon/Phase-3 invariant remains one pending process per subject, so
+Phase 5 permits one workflow type binding per subject type. Multiple
+independent concurrent workflows over the same subject require a
+canon-level invariant redesign plus fan-out/join semantics; implementation
+cards must not weaken the unique index locally.
+
+### D-P5-10 — Operational task inbox + ESS boundary
+
+Phase 5 keeps `create-task` work on assignment-authorized platform REST
+rather than silently widening `13`. Whether operational human tasks need
+an ESS/mobile inbox, how assignees without admin navigation discover
+them, and whether that is a `13` amendment or a platform-surface feature
+require a product/contract eval.
+
+## Phase-5 gate
+
+Before Phase 6 opens:
+
+1. All approvals execute through the generalized engine; the Phase-3
+   linear writer is gone and migration evidence proves no parallel approval
+   system remains.
+2. Workflow definitions publish immutably through the inherited
+   `schemaVersion` machinery; in-flight instances remain pinned.
+3. Reports execute only as the caller through the governor; table + CSV
+   are the entire free output surface; field-group omission and grouped
+   audit are proven.
+4. Webhooks fan out transactionally, sign deliveries, retry honestly, and
+   enforce the SSRF posture.
+5. `pnpm turbo build typecheck lint test` + `pnpm format:check` green;
+   bootstrap/migration/consistency evidence current.
+6. P5-T11 has authored the attendance module spec and seeded the Phase-6
+   backlog.
+7. D-P5 deferrals are listed here rather than silently implemented or
+   dropped.

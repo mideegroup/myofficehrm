@@ -2,15 +2,17 @@
 
 <!--
 status: normative
-version: 0.8
+version: 0.9
 owner: product owner
 class: process — execution-ready task list (spec 09 §11 task template)
 depends-on: 00 (decision log — pending-owner items), 09 (§6 phase
             definition, §11 task template),
             spec/modules/config-engine (the build spec — P3-T10),
+            spec/modules/workflow-reporting (the Phase-5 build spec —
+            P4-T12),
             roadmap/phase-3-backlog (carried deferred cards + card
             format), adr/0007 (deferred conditions)
-last-updated: 2026-12-01
+last-updated: 2026-12-03
 -->
 
 Spec `09` §6: "Custom fields/values · form definitions/sections/fields ·
@@ -1065,7 +1067,39 @@ sections; findings → deferred section, not canon edits.
 **Acceptance:** `workflow-reporting.md` normative; Phase-5 backlog
 covers its surface; this card closes Phase 4.
 
-**Evidence (on completion):** commit pointer + the index diff.
+**Evidence (2026-12-03 — prepared on `feature/p4-workflow-reporting-spec`,
+uncommitted pending owner review; the landed SHA fills at merge):**
+
+- **Commit pointer:** none by design — the card was prepared under an
+  explicit no-commit/no-push instruction. The branch was cut from the
+  current `origin/development` tip `4bea201` (PR #88) and the working tree
+  is left for owner review.
+- **Spec authored:** `docs/spec/modules/workflow-reporting.md` (normative
+  v0.1) — canon header + `depends-on`, 23 numbered sections covering the
+  workflow definition graph/lifecycle/`schemaVersion` inheritance,
+  bounded grammar/node semantics, version-pinned runtime, leave-approval
+  migration and compatibility retirement, delegation/SLA/escalation, the
+  checklist/parallel-systems boundary, report definitions/grammar,
+  field-group enforcement, the query governor, CSV/artifact posture,
+  webhook delivery/SSRF posture, audit/events/jobs/migration shaping,
+  seeds, non-goals, and findings F-WR-1…F-WR-9.
+- **Phase-5 backlog seeded:** `docs/roadmap/phase-5-backlog.md` — P5-T1…
+  P5-T11 implementation/closing-spec cards, a section-by-section coverage
+  matrix for spec §§1–23, D-P5-1…D-P5-10 deferred-decision cards, and the
+  Phase-5 exit gate. `attendance.md` authorship appears only because the
+  established spec-ahead rule makes it the Phase-5 tail card.
+- **Index diff:** `docs/spec/modules/README.md` flips
+  `workflow-reporting.md` from `scheduled` to `**authored** (P4-T12)`;
+  `docs/README.md` gains the 2026-12-03 changelog row; `CHANGELOG.md`
+  gains the P4-T12 unreleased entry.
+- **Phase-4 closeout:** the gate section below gains the closeout table:
+  carried D-P3-5 items disposed (addresses/labels/provider decision
+  landed; checklist scope correctly re-carried behind D-P4-8), the
+  Phase-4 spec machinery is marked proven through P4-T10, and D-P4-1…
+  D-P4-10 are listed by their actual backlog titles.
+- **Verification:** docs-only diff — no implementation/package/test files
+  touched. `pnpm format:check` passes; `pnpm turbo lint` passes (15/15
+  tasks). A code diff would have been a card defect; none exists.
 
 **Non-goals:** Phase-5 implementation; canon edits; `checklists.md`
 (its own card — P4-T11's gate).
@@ -1369,6 +1403,31 @@ inherited gates):
   `ERASURE_MANIFEST` as it migrated (the coverage test enforces).
 - **Decision-log state current** — no pending-owner item silently
   decided; merge-gating exception still accurate.
+
+### Phase-4 closeout — P4-T12 exit-criteria check (2026-12-03)
+
+Prepared on `feature/p4-workflow-reporting-spec`, **uncommitted pending
+owner review**. This is the closeout record the final Phase-4 card is
+required to write; formal closure happens when the owner accepts/merges
+the card, not before.
+
+| Exit criterion | Closeout disposition |
+|---|---|
+| Schema landed | **Satisfied by P4-T1** — the nine def tables + `employees.custom_fields` + seeds/coverage/manifest evidence are recorded on the card. |
+| Grammar package real | **Satisfied by P4-T2** — grammars, bounded algebra, registries, decoders, and schemaVersion machinery landed in `packages/studio-schemas`. |
+| Engine live | **Satisfied by P4-T3** — `shared/studio/` resolve/validate/descriptor + cache/builtin fallback evidence recorded. |
+| Custom fields + values live | **Satisfied by P4-T4** — def admin + employee JSONB value write/read + typed/group-gated behavior evidence recorded. |
+| Forms live | **Satisfied by P4-T5** — draft/publish/supersede machinery, resolved descriptors, publish concurrency evidence recorded. |
+| Consumers authoritative | **Satisfied by P4-T6** — employee PATCH + ESS form/profile rows consume server-resolved grammars. |
+| Studio REST complete | **Satisfied by P4-T7** — definitions/registries/resolve/export/import surfaces landed. |
+| Builders live | **Satisfied by P4-T8** — layout/menu/dashboard/theme definitions ride the shared machinery. |
+| Web surfaces real | **Satisfied by P4-T9** — studio admin and consumer mounts landed with the degradation posture visible. |
+| Lifecycle hardened | **Satisfied by P4-T10** — consistency assertions, migrate-chain coverage, and export/import hardening evidence recorded. |
+| Carried D-P3-5 items disposed | **Satisfied by P4-T11** — address hardening + localized labels landed; the lookup provider decision disposed as the honest `none` implementation pending owner ToS review; the checklist build was deliberately re-carried because `checklists.md` is absent. |
+| Spec machinery proven / spec ahead again | **Satisfied by P4-T12** — `workflow-reporting.md` is authored in the same one-phase-ahead machinery and the Phase-5 backlog is seeded. |
+| cond 12 stays discharged | **Satisfied in the schema cards** — new tables registered in `ERASURE_MANIFEST` as they migrated; no Phase-4 residue changes that posture. |
+| Decision-log state current | **No silent decision detected in the closeout review** — pending-owner/provisional items remain referenced, not re-decided; merge-gating exception wording remains accurate. |
+| D-P4 deferrals explicitly listed | **Recorded, not dropped** — D-P4-1 form targets/custom-field hosts beyond `employee`; D-P4-2 freeform colour-token overrides; D-P4-3 external-URL/deep-link menu items; D-P4-4 multiple dashboards/context surfaces; D-P4-5 `NotificationTemplate` surface; D-P4-6 custom-field import/directory exposure; D-P4-7 per-type leave years; D-P4-8 `checklists.md` authorship prerequisite; D-P4-9 horizontal cache invalidation; D-P4-10 structured builder UX. |
 
 ## Phase-5 lookahead (not Phase 4 — listed so sequencing is visible)
 
