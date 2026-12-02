@@ -12,8 +12,20 @@ export const SCHEMA_VERSIONS = {
   menu: 1,
   dashboard: 1,
   theme: 1,
+  workflow: 1,
 } as const;
 export type DefKind = keyof typeof SCHEMA_VERSIONS;
+
+/** The Phase-4 studio envelope surface. `SCHEMA_VERSIONS` is deliberately
+ *  broader than `/studio/definitions` once workflow/report kinds ride the
+ *  same machinery; their admin surfaces own their envelopes. */
+export const STUDIO_DEFINITION_KINDS = [
+  "field",
+  "form",
+  "menu",
+  "dashboard",
+  "theme",
+] as const satisfies readonly DefKind[];
 
 export const DECODERS: {
   readonly [K in DefKind]: Readonly<Record<number, z.ZodType<unknown>>>;
@@ -23,6 +35,7 @@ export const DECODERS: {
   menu: { 1: defGrammars.menu },
   dashboard: { 1: defGrammars.dashboard },
   theme: { 1: defGrammars.theme },
+  workflow: { 1: defGrammars.workflow },
 };
 
 export function decoderFloor(kind: DefKind): number {
@@ -68,6 +81,10 @@ export const MIGRATION_STEPS: {
   menu: { 0: migrateSnakeCaseMetadata },
   dashboard: { 0: migrateSnakeCaseMetadata },
   theme: { 0: migrateSnakeCaseMetadata },
+  // Workflow enters the machinery at v1. The kind is registered so the
+  // shared chain is total over DefKind; there is no historical v0 workflow
+  // grammar to migrate, and v0 therefore fails below-floor honestly.
+  workflow: {},
 };
 
 export function migrateDef(

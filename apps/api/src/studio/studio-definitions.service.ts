@@ -10,6 +10,7 @@ import {
   PERMITTED_THEME_TOKENS,
   SCHEMA_VERSIONS,
   SCHEME_NAMES,
+  STUDIO_DEFINITION_KINDS,
   customFieldDefinitionSchema,
   dashboardWidgetSchema,
   definitionKeySchema,
@@ -77,7 +78,7 @@ export type ImportReport = {
 };
 
 const ROUTELESS_BUILTIN_MENU_KEYS = routelessBuiltinMenuKeys();
-const KINDS = Object.keys(SCHEMA_VERSIONS) as DefKind[];
+const KINDS: readonly DefKind[] = STUDIO_DEFINITION_KINDS;
 const DRY_RUN_ROLLBACK = Symbol("studio-import-dry-run");
 
 type DryRunRollback = { marker: typeof DRY_RUN_ROLLBACK; report: ImportReport };

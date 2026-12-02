@@ -10,7 +10,10 @@ import {
   Req,
 } from "@nestjs/common";
 
-import { SCHEMA_VERSIONS, type DefKind } from "@myofficehrm/studio-schemas";
+import {
+  STUDIO_DEFINITION_KINDS,
+  type DefKind,
+} from "@myofficehrm/studio-schemas";
 
 import { CurrentUser, RequiresPermissions } from "../shared/auth/decorators.js";
 import type { AuthPrincipal } from "../shared/auth/principal.js";
@@ -52,7 +55,7 @@ export class StudioDefinitionsController {
     @Query("kinds") kinds: string | undefined,
     @Req() request: RequestWithId,
   ) {
-    const all = Object.keys(SCHEMA_VERSIONS);
+    const all: readonly string[] = STUDIO_DEFINITION_KINDS;
     const selected =
       kinds === undefined || kinds.trim() === ""
         ? all

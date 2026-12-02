@@ -5,8 +5,10 @@ import {
   decoderFloor,
   DECODERS,
   migrateDef,
+  MIGRATION_STEPS,
   SCHEMA_VERSION_UNSUPPORTED,
   SCHEMA_VERSIONS,
+  STUDIO_DEFINITION_KINDS,
 } from "./versions.js";
 
 const tenantId = "123e4567-e89b-42d3-a456-426614174001";
@@ -29,13 +31,14 @@ const fieldV1 = {
 };
 
 describe("§8 schema-version machinery", () => {
-  it("pins every Phase-4 grammar at v1", () => {
+  it("pins every registered definition grammar at v1", () => {
     expect(SCHEMA_VERSIONS).toEqual({
       field: 1,
       form: 1,
       menu: 1,
       dashboard: 1,
       theme: 1,
+      workflow: 1,
     });
     for (const kind of Object.keys(
       SCHEMA_VERSIONS,
@@ -43,6 +46,18 @@ describe("§8 schema-version machinery", () => {
       expect(Object.keys(DECODERS[kind])).toEqual(["1"]);
       expect(decoderFloor(kind)).toBe(1);
     }
+  });
+
+  it("keeps the legacy studio envelope surface explicit while workflow rides the shared machinery", () => {
+    expect(STUDIO_DEFINITION_KINDS).toEqual([
+      "field",
+      "form",
+      "menu",
+      "dashboard",
+      "theme",
+    ]);
+    expect(SCHEMA_VERSIONS).toHaveProperty("workflow");
+    expect(MIGRATION_STEPS.workflow).toEqual({});
   });
 
   it("decodes readable v1 definitions under their own grammar", () => {

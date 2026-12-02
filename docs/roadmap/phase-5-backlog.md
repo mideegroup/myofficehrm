@@ -189,7 +189,44 @@ green; malformed graphs cannot publish/import; old-version fixtures at
 the floor decode; newer fixtures reject honestly; package typecheck/tests
 + full turbo gate green.
 
-**Evidence:** _(on completion — commits + fixture/migration-chain proof)_
+**Evidence:** implemented uncommitted on `feature/p5-workflow-grammar`
+(pending owner review; no commit authorization). `workflow` is registered
+beside the Phase-4 kinds at `SCHEMA_VERSIONS.workflow=1` with decoder
+floor 1 and a deliberately empty v1 migration chain — there is no
+historical workflow v0 grammar to invent. Fixture proof covers v1 row
+decode, identity `migrateDef` at current, v0 `SCHEMA_VERSION_BELOW_FLOOR`,
+v2 `SCHEMA_VERSION_UNSUPPORTED`, strict runtime-shaped row rejection, and
+an export/import-shaped entry keeping tenant-authored `version=7` distinct
+from grammar `schemaVersion=1` with no tenant ids/database node ids in the
+portable graph. The valid fixture proves a linear approval path, a
+rejoining conditional diamond, and a bounded three-node SLA branch whose
+notification is non-terminal because §4.2 requires its `always` edge.
+Adversarial fixtures prove cycles, duplicate-outcome fan-out/parallel
+paths, missing/unexpected/terminal outcomes, duplicate/dangling nodes,
+unreachable/dead-end paths, trigger/terminal cardinality, unknown node and
+outcome vocabularies, depth-4/13-leaf/mistyped/out-of-projection
+predicates, unresolved event/subject/permission/template/update/employee
+and recipient-source references, unpermitted delivery, missing mandatory
+approval paths, invalid approved terminals, wrong/oversized/cyclic/
+rejoining/outside/main-path SLA branches, and multiple timeout/escalate
+nodes. `packages/studio-schemas` is 6/6 files + 161/161 tests green
+(including the purity boundary scan), package typecheck/lint green;
+`pnpm turbo build typecheck lint` 45/45 PASS, root `pnpm test` 31/31
+tasks PASS, and `pnpm format:check` PASS (DB-gated integration specs skip
+without local database env).
+
+**Decision recorded (deviation from card text, endorsed at review):** the
+card said the workflow kind "joins the §8.3 bundle contract"; the
+implementation instead pins `/studio/definitions` export/import to the five
+Phase-4 kinds via `STUDIO_DEFINITION_KINDS`. Rationale: the §8.3 bundle
+*posture* (portable key-based content, envelope `schemaVersion`,
+migrate-on-import, per-def unsupported-version isolation) is implemented
+and fixture-proven at package level, but exposing workflow defs through the
+studio bundle now would let tenants import graphs with no runtime to
+execute them and no publish path — and a re-imported `leave.request` def
+could collide with P5-T3's built-in mint. The pin is a one-line allowlist
+widened when the lifecycle lands (P5-T3+); workflow joining the live bundle
+surface is therefore deferred there, not implemented here.
 
 **Non-goals:** runtime execution, database tables beyond what P5-T1
 already landed, admin UI, report grammar.
