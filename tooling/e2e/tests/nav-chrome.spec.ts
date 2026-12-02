@@ -59,12 +59,14 @@ test("alpha admin: shell chrome renders, gated nav is present, palette runs, sig
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog");
   await expect(palette).toBeVisible();
-  // Exact match — the flattened child rows label themselves
-  // "Studio › Dashboards", which a /Dashboard/ regex also matches.
+  // Anchored — the flattened child rows label themselves
+  // "Studio › Dashboards" (a bare /Dashboard/ matches them too), and the
+  // accessible name concatenates the group ("DashboardWORKSPACE"), so
+  // exact-match never hits.
   await expect(
-    palette.getByRole("option", { name: "Dashboard", exact: true }),
+    palette.getByRole("option", { name: /^Dashboard/ }),
   ).toBeVisible();
-  await palette.getByRole("option", { name: "Dashboard", exact: true }).click();
+  await palette.getByRole("option", { name: /^Dashboard/ }).click();
   await expect(palette).not.toBeVisible();
   expect(page.url()).toBe(`${alpha.origin}/`);
 
