@@ -483,7 +483,12 @@ export async function collectStudioConsistencyFindings(
     })),
   ];
   for (const row of childRows) {
-    if (row.schemaVersion >= decoderFloor(row.kind)) {
+    /* Decode only when the recorded version has a decoder — the parent
+     * scan's exact posture. A newer-than-current child is valid for its
+     * own version, not corruption; below-floor is S7's class. When a v2
+     * ships, child grammars need version dispatch the way DECODERS does
+     * for parents — today v1 is the only grammar. */
+    if (DECODERS[row.kind][row.schemaVersion] !== undefined) {
       const issue = childDecodeIssue(row.grammar, row.payload);
       if (issue !== undefined) {
         add(

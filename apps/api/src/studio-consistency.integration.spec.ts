@@ -1409,6 +1409,10 @@ describe("P4-T10 review round — child inventory + file posture", () => {
             position: 1,
             schemaVersion: 1,
           });
+          // Grammar-invalid even for v1 (the strict overrides object rejects
+          // unknown keys — plantable because the DB stores jsonb unchecked)
+          // while the key itself stays db-valid: publish must still answer
+          // SCHEMA_VERSION_UNSUPPORTED, never VALIDATION_FAILED.
           await studioRepo.insertFormField(tx, {
             formSectionId: section.id,
             key: "future-field",
@@ -1416,7 +1420,7 @@ describe("P4-T10 review round — child inventory + file posture", () => {
             bindingKind: "builtin",
             bindingRef: "firstName",
             customFieldDefinitionId: null,
-            overrides: {},
+            overrides: { unknownOverride: true },
             schemaVersion: 2,
           });
           const publishedForm = await studioRepo.insertFormDefinition(tx, {
@@ -1437,20 +1441,56 @@ describe("P4-T10 review round — child inventory + file posture", () => {
         }),
       );
 
-      const menuPublish = await menus
-        .publish(seeded.menuDraft.id, principal)
-        .catch((error: unknown) => error);
+      const menuPublish = await run(tenantId, () =>
+        menus
+          .publish(seeded.menuDraft.id, principal)
+          .catch((error: unknown) => error),
+      );
       expect(errorCode(menuPublish)).toBe("SCHEMA_VERSION_UNSUPPORTED");
 
-      const formPublish = await forms
-        .publish(seeded.formDraft.id, principal, meta)
-        .catch((error: unknown) => error);
+      const formPublish = await run(tenantId, () =>
+        forms
+          .publish(seeded.formDraft.id, principal, meta)
+          .catch((error: unknown) => error),
+      );
       expect(errorCode(formPublish)).toBe("SCHEMA_VERSION_UNSUPPORTED");
 
-      const revise = await forms
-        .revise(seeded.publishedForm.id, principal, meta)
-        .catch((error: unknown) => error);
+      // Revise needs a chain without a live draft — a separate tenant.
+      const reviseTenant = freshTenant();
+      const revisePrincipal = actor(reviseTenant);
+      const reviseSource = await run(reviseTenant, () =>
+        studioRepo.withTx(async (tx) => {
+          const published = await studioRepo.insertFormDefinition(tx, {
+            key: "employee",
+            version: 1,
+            status: "published",
+            schemaVersion: 1,
+            publishedAt: new Date(),
+          });
+          await studioRepo.insertFormSection(tx, {
+            formDefinitionId: published.id,
+            key: "main",
+            title: "Main",
+            position: 1,
+            schemaVersion: 2,
+          });
+          return published;
+        }),
+      );
+      const revise = await run(reviseTenant, () =>
+        forms
+          .revise(reviseSource.id, revisePrincipal, meta)
+          .catch((error: unknown) => error),
+      );
       expect(errorCode(revise)).toBe("SCHEMA_VERSION_UNSUPPORTED");
+
+      // Newer children are valid for their own recorded version, never
+      // corruption: the scan journals no S1 for version-gated rows.
+      await scan(tenantId);
+      const open = await findings(tenantId);
+      expect(open.filter((row) => row.kind === "studio.def.decode")).toEqual(
+        [],
+      );
     },
   );
 });

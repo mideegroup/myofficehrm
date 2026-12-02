@@ -1082,6 +1082,10 @@ export class StudioFormsService {
         this.assertMutable(row, "publish");
         key = row.key;
         const { sections, fields } = await this.loadTree(tx, row.id);
+        /* Newer-than-current content rejects before validation — a v-newer
+         * payload that also fails the current grammar must still surface
+         * SCHEMA_VERSION_UNSUPPORTED, never VALIDATION_FAILED. */
+        this.assertTreeSchemaVersionsSupported(sections, fields);
         const candidate = this.candidateTreeFromRows(sections, fields);
         await this.prepareTree(tx, row, candidate, {
           lockCustomBindings: true,
