@@ -451,6 +451,25 @@ export async function insertFormSection(
   );
 }
 
+/** Publish normalization — §8.1 writes store the CURRENT grammar version.
+ *  The mismatch predicate keeps ordinary publishes write-quiet; only a
+ *  down-versioned stored child is rewritten. */
+export async function updateFormSectionSchemaVersion(
+  tx: BusinessTx,
+  id: string,
+  schemaVersion: number,
+): Promise<void> {
+  await tx
+    .update(formSections)
+    .set({ schemaVersion, updatedAt: new Date() })
+    .where(
+      and(
+        eq(formSections.id, id),
+        ne(formSections.schemaVersion, schemaVersion),
+      ),
+    );
+}
+
 export async function listFormSections(
   tx: BusinessTx,
   formDefinitionId: string,
@@ -498,6 +517,19 @@ export async function insertFormField(
       .returning(),
     "form_fields",
   );
+}
+
+export async function updateFormFieldSchemaVersion(
+  tx: BusinessTx,
+  id: string,
+  schemaVersion: number,
+): Promise<void> {
+  await tx
+    .update(formFields)
+    .set({ schemaVersion, updatedAt: new Date() })
+    .where(
+      and(eq(formFields.id, id), ne(formFields.schemaVersion, schemaVersion)),
+    );
 }
 
 export async function listFormFieldsBySectionIds(
@@ -573,6 +605,19 @@ export async function insertMenuItem(
   );
 }
 
+export async function updateMenuItemSchemaVersion(
+  tx: BusinessTx,
+  id: string,
+  schemaVersion: number,
+): Promise<void> {
+  await tx
+    .update(menuItems)
+    .set({ schemaVersion, updatedAt: new Date() })
+    .where(
+      and(eq(menuItems.id, id), ne(menuItems.schemaVersion, schemaVersion)),
+    );
+}
+
 export async function listMenuItems(
   tx: BusinessTx,
   menuDefinitionId: string,
@@ -643,6 +688,22 @@ export async function insertDashboardWidget(
   );
 }
 
+export async function updateDashboardWidgetSchemaVersion(
+  tx: BusinessTx,
+  id: string,
+  schemaVersion: number,
+): Promise<void> {
+  await tx
+    .update(dashboardWidgets)
+    .set({ schemaVersion, updatedAt: new Date() })
+    .where(
+      and(
+        eq(dashboardWidgets.id, id),
+        ne(dashboardWidgets.schemaVersion, schemaVersion),
+      ),
+    );
+}
+
 export async function listDashboardWidgets(
   tx: BusinessTx,
   dashboardDefinitionId: string,
@@ -711,6 +772,19 @@ export async function insertThemeToken(
       .returning(),
     "theme_tokens",
   );
+}
+
+export async function updateThemeTokenSchemaVersion(
+  tx: BusinessTx,
+  id: string,
+  schemaVersion: number,
+): Promise<void> {
+  await tx
+    .update(themeTokens)
+    .set({ schemaVersion, updatedAt: new Date() })
+    .where(
+      and(eq(themeTokens.id, id), ne(themeTokens.schemaVersion, schemaVersion)),
+    );
 }
 
 export async function listThemeTokens(

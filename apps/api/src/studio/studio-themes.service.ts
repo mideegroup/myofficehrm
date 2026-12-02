@@ -17,6 +17,7 @@ import {
   THEME_TOKEN_TAXONOMY,
   themeDefinitionSchema,
   themeTokenSchema,
+  type ThemeDefinition,
   type ThemeToken,
 } from "@myofficehrm/studio-schemas";
 
@@ -164,7 +165,7 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
         key: row.key,
         version: row.version,
         status: row.status,
-        schemaVersion: row.schemaVersion,
+        schemaVersion: SCHEMA_VERSIONS.theme,
         scheme: input.scheme,
         modeDefault: input.modeDefault,
         publishedAt: row.publishedAt?.toISOString() ?? null,
@@ -208,7 +209,7 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
           themeDefinitionId: row.id,
           token,
           value,
-          schemaVersion: row.schemaVersion,
+          schemaVersion: SCHEMA_VERSIONS.theme,
           createdAt: now,
           updatedAt: now,
           createdBy: actor.userId,
@@ -254,10 +255,10 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
         tokens: parsedTokens,
       },
       row.schemaVersion,
-    ) as { tokens: ThemeToken[] };
+    ) as { definition: ThemeDefinition; tokens: ThemeToken[] };
     return {
-      scheme: definitionResult.value.scheme,
-      modeDefault: definitionResult.value.modeDefault,
+      scheme: migrated.definition.scheme,
+      modeDefault: migrated.definition.modeDefault,
       tokens: migrated.tokens,
     };
   }
@@ -287,6 +288,19 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
     return this.repo.listThemeTokens(tx, row.id);
   }
 
+  protected async normalizeContentSchemaVersion(
+    tx: BusinessTx,
+    content: ThemeTokenRow[],
+  ): Promise<void> {
+    for (const row of content) {
+      await this.repo.updateThemeTokenSchemaVersion(
+        tx,
+        row.id,
+        SCHEMA_VERSIONS.theme,
+      );
+    }
+  }
+
   protected async copyContent(
     tx: BusinessTx,
     source: ThemeDefinitionRow,
@@ -298,7 +312,7 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
         themeDefinitionId: target.id,
         token: token.token,
         value: token.value,
-        schemaVersion: token.schemaVersion,
+        schemaVersion: SCHEMA_VERSIONS.theme,
         createdBy: actor.userId,
       });
     }

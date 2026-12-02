@@ -158,6 +158,12 @@ export abstract class StudioCompositeDefinitionService<
     actor: Actor,
   ): Promise<void>;
   protected abstract loadContent(tx: BusinessTx, row: Row): Promise<ChildRow>;
+  /** Publish normalizes every content row to the same current grammar
+   *  version the parent is stamped with (§8.1 — writes store current). */
+  protected abstract normalizeContentSchemaVersion(
+    tx: BusinessTx,
+    content: ChildRow,
+  ): Promise<void>;
   protected abstract copyContent(
     tx: BusinessTx,
     source: Row,
@@ -528,6 +534,7 @@ export abstract class StudioCompositeDefinitionService<
           this.contentInputFromStored(row, stored),
           actor,
         );
+        await this.normalizeContentSchemaVersion(tx, stored);
 
         // The adapter owns the kind-conditional semantics: target-bound kinds
         // supersede their target incumbent; theme's adapter supersedes only

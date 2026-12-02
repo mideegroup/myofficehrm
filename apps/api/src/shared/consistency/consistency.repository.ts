@@ -19,6 +19,14 @@ import {
   listRequestsWithDanglingType,
   listSeparatedWithActiveEmployment,
   listSubmittedLeaveBindingDrift,
+  listStudioCustomFieldValues,
+  listStudioDefinitionsForConsistency,
+  listStudioFileObjectStates,
+  listStudioSettingsForConsistency,
+  listDuplicatePublishedStudioDefinitions,
+  listPublishedDashboardTreesForConsistency,
+  listPublishedFormTreesForConsistency,
+  listPublishedMenuTreesForConsistency,
   resolveConsistencyFindingsNotIn,
   upsertConsistencyFinding,
   type BusinessTx,
@@ -117,6 +125,33 @@ export class ConsistencyRepository {
   }
   listSubmittedLeaveBindingDrift(tx: BusinessTx) {
     return listSubmittedLeaveBindingDrift(tx);
+  }
+
+  // ── config-engine §14 scans (P4-T10) ─────────────────────────────
+
+  listStudioDefinitionsForConsistency(tx: BusinessTx) {
+    return listStudioDefinitionsForConsistency(tx);
+  }
+  listPublishedFormTreesForConsistency(tx: BusinessTx) {
+    return listPublishedFormTreesForConsistency(tx);
+  }
+  listPublishedMenuTreesForConsistency(tx: BusinessTx) {
+    return listPublishedMenuTreesForConsistency(tx);
+  }
+  listPublishedDashboardTreesForConsistency(tx: BusinessTx) {
+    return listPublishedDashboardTreesForConsistency(tx);
+  }
+  listDuplicatePublishedStudioDefinitions(tx: BusinessTx) {
+    return listDuplicatePublishedStudioDefinitions(tx);
+  }
+  listStudioCustomFieldValues(tx: BusinessTx) {
+    return listStudioCustomFieldValues(tx);
+  }
+  listStudioFileObjectStates(tx: BusinessTx) {
+    return listStudioFileObjectStates(tx);
+  }
+  listStudioSettingsForConsistency(tx: BusinessTx) {
+    return listStudioSettingsForConsistency(tx);
   }
 
   // ── §11 scans ─────────────────────────────────────────────────────

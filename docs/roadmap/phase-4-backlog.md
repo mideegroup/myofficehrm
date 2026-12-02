@@ -872,8 +872,82 @@ stored @v0 publishes @v1, `schema-upgraded` audited);
 double-run resolves; the degraded-render paths are e2e-visible where
 the surface exists.
 
-**Evidence (on completion):** spec counts + the findings journal
-transcript.
+**Evidence (prepared on `feature/p4-studio-hardening`, uncommitted pending
+owner review):** migration `0091` applied locally — the
+`consistency_findings.severity` CHECK now admits `error` and nothing else
+relaxes: the studio tables keep their strict `schema_version > 0` guards, and
+the spec plants synthetic v0 fixtures through database-wide constraint
+drop/restore (the S3 unique-index pattern — drop before planting, afterEach
+deletes remaining v0 rows child-first and conditionally re-adds, verified
+strict in the live DB after the run). Production invariants never relax for
+test machinery. Migration coverage/status/drift PASS. `apps/api/src/studio-consistency.integration.spec.ts` is 6/6 on
+the real loopback tenant DB: (1) planted S1–S8 drift produces 18 open rows
+(S1×2, S2×6, S3×1, S4×3, S5×1, S6×2, S7×1, S8×2), exact kinds/severities/
+fingerprints/details, then repair + rerun resolves the fixed rows by absence;
+(2) a synthetic v0 form publishes at v1, parent+section+field rows normalize
+to schemaVersion 1, `migrateDef` is invoked, and
+`studio.def.schema-upgraded` audits `{fromSchemaVersion:0,toSchemaVersion:1}`;
+(3) a synthetic v0 menu proves the same composite normalization for item rows;
+(4) a newer-than-current definition marks tolerant at resolve and rejects
+write/publish with `SCHEMA_VERSION_UNSUPPORTED`; (5) §8.4 proves below-floor
+"upgrade-required", dangling builtin/custom bindings, unknown dashboard
+components, dangling `studio.layout`/`studio.activeTheme` fallbacks, and
+removed-option raw-key tolerance without crashes; (6) shrunken selects keep
+the authoritative current option vocabulary. The real
+`StudioDefinitionsController.import` route spec proves a schemaVersion-0
+bundle member migrates/applies/persists at v1 while a schemaVersion-99 member
+fails per-def with `SCHEMA_VERSION_UNSUPPORTED` without rejecting the bundle.
+No eager-upgrade/backfill sweep was added.
+
+Review-round dispositions: (1) the two `studio-builders` menu failures the
+first verification sweep surfaced were proven pre-existing on the
+`development` tip — rerun in isolation with zero card code, same failures —
+not a T10 regression. Forensic root cause: the expectations were written in
+P4-T8 review hardening when the builtin `employee` nav item was route-less;
+P4-T9 (`d6405d7`) gave it route `employees`, so the merge ruling (routes
+stay code-owned) now correctly resolves/stores the inherited route. The stale
+spec was corrected to the current nav reality — resolved/stored
+`employee.routeId = "employees"` — and the route-less null proof moved onto
+payroll through both write and import paths; `studio-builders` is 12/12.
+(2) the schema-version CHECK relaxation was reverted per review: test
+convenience never ships as a production-invariant relaxation.
+
+Findings-journal transcript (one captured row per assertion class; ids are
+scratch-tenant fixture ids):
+
+```text
+S1 error   studio.def.decode
+           fingerprint=studio.def.decode:theme:2a505b6f-daae-4ae8-bcf9-c9688a079d65
+           detail={"key":"drift-theme","issue":{"path":"scheme","message":"scheme must be a theme colourmap member","issueCount":1},"defKind":"theme","assertion":"S1","schemaVersion":1}
+S2 warning studio.def.registry-reference
+           fingerprint=studio.def.registry-reference:menu:main-nav:route_id:no-such-route:drift-link
+           detail={"key":"main-nav","reason":"unknown-registry-member","defKind":"menu","itemKey":"drift-link","assertion":"S2","reference":"no-such-route","referenceKind":"route_id"}
+S3 error   studio.def.single-published
+           fingerprint=studio.def.single-published:form:employee
+           detail={"key":"employee","defKind":"form","assertion":"S3","publishedCount":2,"definitionIds":["781fc25f-ab98-419b-875f-4107c23e7b7d","4f35c174-c52a-44e3-888c-30fec0078201"]}
+S4 warning studio.custom-field.orphaned-value
+           fingerprint=studio.custom-field.orphaned-value:ebf0b670-2175-48b2-863e-36825fff7bab:purged_value
+           detail={"key":"purged_value","assertion":"S4","orphanClass":"purged-definition","definitionState":"purged"}
+S5 warning studio.custom-field.value-drift
+           fingerprint=studio.custom-field.value-drift:ebf0b670-2175-48b2-863e-36825fff7bab:select_value
+           detail={"key":"select_value","type":"select","assertion":"S5","violations":[{"code":"option-unknown","message":"value names an option outside the field config"}]}
+S6 warning studio.setting.dangling
+           fingerprint=studio.setting.dangling:studio.layout
+           detail={"value":"no-such-layout","expected":"LAYOUTS member","assertion":"S6","settingKey":"studio.layout"}
+S7 error   studio.def.below-floor
+           fingerprint=studio.def.below-floor:field:95fa609e-0b02-4e61-b551-758dce825796
+           detail={"key":"below_floor","floor":1,"defKind":"field","assertion":"S7","schemaVersion":0}
+S8 warning studio.custom-field.file-reference
+           fingerprint=studio.custom-field.file-reference:ebf0b670-2175-48b2-863e-36825fff7bab:deleted_file_value
+           detail={"key":"deleted_file_value","assertion":"S8","fileState":"deleted","fileStatus":null}
+```
+
+S4's implementation distinguishes `archived-definition`,
+`purged-definition`, and `hard-deleted-definition`; the purged class is a
+strict refinement of the card's archived-vs-hard-deleted repair semantics, not
+a new assertion class. S8 coverage includes both `quarantined` (non-clean)
+and absent/deleted FileObject references. The v0 rows are explicitly synthetic
+machinery fixtures, matching P4-T2's posture.
 
 **Non-goals:** new sweep job types, canon edits, backfill machinery
 beyond the migrate chain.

@@ -83,6 +83,11 @@ import {
   purgeStudioData,
   supersedePublishedFormDefinitions,
   updateCustomFieldDefinition,
+  updateDashboardWidgetSchemaVersion,
+  updateFormFieldSchemaVersion,
+  updateFormSectionSchemaVersion,
+  updateMenuItemSchemaVersion,
+  updateThemeTokenSchemaVersion,
   updateDashboardDefinition,
   updateMenuDefinition,
   updateThemeDefinition,
@@ -288,14 +293,35 @@ export class StudioRepository {
   insertFormSection(tx: BusinessTx, input: InsertFormSectionInput) {
     return insertFormSection(tx, this.tenantId(), input);
   }
+  updateFormSectionSchemaVersion(
+    tx: BusinessTx,
+    id: string,
+    schemaVersion: number,
+  ) {
+    return updateFormSectionSchemaVersion(tx, id, schemaVersion);
+  }
   insertFormField(tx: BusinessTx, input: InsertFormFieldInput) {
     return insertFormField(tx, this.tenantId(), input);
+  }
+  updateFormFieldSchemaVersion(
+    tx: BusinessTx,
+    id: string,
+    schemaVersion: number,
+  ) {
+    return updateFormFieldSchemaVersion(tx, id, schemaVersion);
   }
   insertMenuDefinition(tx: BusinessTx, input: InsertCompositeDefinitionInput) {
     return insertMenuDefinition(tx, this.tenantId(), input);
   }
   insertMenuItem(tx: BusinessTx, input: InsertMenuItemInput) {
     return insertMenuItem(tx, this.tenantId(), input);
+  }
+  updateMenuItemSchemaVersion(
+    tx: BusinessTx,
+    id: string,
+    schemaVersion: number,
+  ) {
+    return updateMenuItemSchemaVersion(tx, id, schemaVersion);
   }
   insertDashboardDefinition(
     tx: BusinessTx,
@@ -306,11 +332,25 @@ export class StudioRepository {
   insertDashboardWidget(tx: BusinessTx, input: InsertDashboardWidgetInput) {
     return insertDashboardWidget(tx, this.tenantId(), input);
   }
+  updateDashboardWidgetSchemaVersion(
+    tx: BusinessTx,
+    id: string,
+    schemaVersion: number,
+  ) {
+    return updateDashboardWidgetSchemaVersion(tx, id, schemaVersion);
+  }
   insertThemeDefinition(tx: BusinessTx, input: InsertThemeDefinitionInput) {
     return insertThemeDefinition(tx, this.tenantId(), input);
   }
   insertThemeToken(tx: BusinessTx, input: InsertThemeTokenInput) {
     return insertThemeToken(tx, this.tenantId(), input);
+  }
+  updateThemeTokenSchemaVersion(
+    tx: BusinessTx,
+    id: string,
+    schemaVersion: number,
+  ) {
+    return updateThemeTokenSchemaVersion(tx, id, schemaVersion);
   }
   upsertTenantSetting(tx: BusinessTx, key: string, value: unknown) {
     return upsertTenantSetting(tx, this.tenantId(), key, value);

@@ -305,6 +305,14 @@ export class JobConsumersService implements OnModuleInit {
             .join("; "),
       );
     }
+    if (scan.errors.length > 0) {
+      errors.push(
+        `domain: ${scan.errors.length} error finding(s) — ` +
+          scan.errors
+            .map((f) => `${f.kind} ${JSON.stringify(f.detail)}`)
+            .join("; "),
+      );
+    }
     if (errors.length > 0) {
       throw new Error(`consistency.check: ${errors.join("; ").slice(0, 3000)}`);
     }

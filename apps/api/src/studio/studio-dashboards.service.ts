@@ -15,6 +15,7 @@ import {
   migrateDef,
   SCHEMA_VERSIONS,
   validateDashboardDefinition,
+  type DashboardDefinition,
   type DashboardWidget,
 } from "@myofficehrm/studio-schemas";
 
@@ -142,7 +143,7 @@ export class StudioDashboardsService extends StudioCompositeDefinitionService<
         key: row.key,
         version: row.version,
         status: row.status,
-        schemaVersion: row.schemaVersion,
+        schemaVersion: SCHEMA_VERSIONS.dashboard,
         publishedAt: row.publishedAt?.toISOString() ?? null,
         publishedBy: row.publishedBy,
         createdAt: row.createdAt.toISOString(),
@@ -169,7 +170,7 @@ export class StudioDashboardsService extends StudioCompositeDefinitionService<
           dataConfig: widget.dataConfig ?? null,
           requiredPermission: widget.requiredPermission ?? null,
           requiredModule: widget.requiredModule ?? null,
-          schemaVersion: row.schemaVersion,
+          schemaVersion: SCHEMA_VERSIONS.dashboard,
           createdAt: now,
           updatedAt: now,
           createdBy: actor.userId,
@@ -184,10 +185,10 @@ export class StudioDashboardsService extends StudioCompositeDefinitionService<
         "dashboard",
         { definition: definitionResult.value, widgets: parsedWidgets },
         row.schemaVersion,
-      ) as { widgets: DashboardWidget[] };
+      ) as { definition: DashboardDefinition; widgets: DashboardWidget[] };
       issues.push(
         ...validateDashboardDefinition({
-          definition: definitionResult.value,
+          definition: migrated.definition,
           widgets: migrated.widgets,
           knownPermissions: await this.repo.listPermissionKeys(tx),
         }).map(mapValidatorIssue),
@@ -229,6 +230,19 @@ export class StudioDashboardsService extends StudioCompositeDefinitionService<
     return this.repo.listDashboardWidgets(tx, row.id);
   }
 
+  protected async normalizeContentSchemaVersion(
+    tx: BusinessTx,
+    content: DashboardWidgetRow[],
+  ): Promise<void> {
+    for (const row of content) {
+      await this.repo.updateDashboardWidgetSchemaVersion(
+        tx,
+        row.id,
+        SCHEMA_VERSIONS.dashboard,
+      );
+    }
+  }
+
   protected async copyContent(
     tx: BusinessTx,
     source: DashboardDefinitionRow,
@@ -245,7 +259,7 @@ export class StudioDashboardsService extends StudioCompositeDefinitionService<
         dataConfig: widget.dataConfig,
         requiredPermission: widget.requiredPermission,
         requiredModule: widget.requiredModule,
-        schemaVersion: widget.schemaVersion,
+        schemaVersion: SCHEMA_VERSIONS.dashboard,
         createdBy: actor.userId,
       });
     }

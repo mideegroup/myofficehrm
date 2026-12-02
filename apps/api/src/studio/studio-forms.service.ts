@@ -286,6 +286,29 @@ export class StudioFormsService {
     return { sections, fields };
   }
 
+  /** §8.1 — publish normalizes the whole stored tree to current, not just
+   *  the parent version marker. Ordinary current rows no-op in the query. */
+  private async normalizeTreeSchemaVersion(
+    tx: RepoTx,
+    sections: FormSectionRow[],
+    fields: FormFieldRow[],
+  ): Promise<void> {
+    for (const section of sections) {
+      await this.repo.updateFormSectionSchemaVersion(
+        tx,
+        section.id,
+        SCHEMA_VERSIONS.form,
+      );
+    }
+    for (const field of fields) {
+      await this.repo.updateFormFieldSchemaVersion(
+        tx,
+        field.id,
+        SCHEMA_VERSIONS.form,
+      );
+    }
+  }
+
   private candidateTreeFromRows(
     sections: FormSectionRow[],
     fields: FormFieldRow[],
@@ -591,10 +614,23 @@ export class StudioFormsService {
     if (shapeIssues.length > 0) throw studioValidationFailed(shapeIssues);
 
     /* §7.2 step 1: invoke the migration chain before validating the publish
-     * candidate. v1 is the current floor/version today, so this is identity;
-     * future chains receive the same version-row + child-tree payload. */
+     * candidate. The v0 fixture exercises the first real step; future chains
+     * receive the same version-row + child-tree payload. */
+    let migrated: {
+      definition: FormDefinition;
+      sections: FormSection[];
+      fields: FormField[];
+    };
     try {
-      migrateDef("form", { definition, sections, fields }, row.schemaVersion);
+      migrated = migrateDef(
+        "form",
+        { definition, sections, fields },
+        row.schemaVersion,
+      ) as {
+        definition: FormDefinition;
+        sections: FormSection[];
+        fields: FormField[];
+      };
     } catch (error) {
       const code =
         typeof error === "object" && error !== null && "code" in error
@@ -608,15 +644,15 @@ export class StudioFormsService {
 
     const issues = [
       ...validateFormDefinition({
-        definition,
-        sections,
-        fields,
+        definition: migrated.definition,
+        sections: migrated.sections,
+        fields: migrated.fields,
         customFieldDefinitions: customDefinitions,
       }).map(mapValidatorIssue),
       ...this.tightenOnlyIssues(tree, customByKey),
     ];
     if (issues.length > 0) throw studioValidationFailed(issues);
-    return { sections, fields };
+    return { sections: migrated.sections, fields: migrated.fields };
   }
 
   private assertMutable(row: FormRow, attempted: string): void {
@@ -1034,6 +1070,7 @@ export class StudioFormsService {
         await this.prepareTree(tx, row, candidate, {
           lockCustomBindings: true,
         });
+        await this.normalizeTreeSchemaVersion(tx, sections, fields);
         const incumbents = await this.repo.supersedePublishedFormDefinitions(
           tx,
           row.key,

@@ -45,6 +45,7 @@ let layout: StudioLayoutService;
 let engine: StudioEngineService;
 let studioRepo: StudioRepository;
 let surfaceController: StudioSurfaceController;
+let definitionsController: StudioDefinitionsController;
 const tenantIds: string[] = [];
 
 function freshTenant(): string {
@@ -255,6 +256,7 @@ beforeAll(async () => {
   engine = app.get(StudioEngineService);
   studioRepo = app.get(StudioRepository);
   surfaceController = app.get(StudioSurfaceController);
+  definitionsController = app.get(StudioDefinitionsController);
 });
 
 afterAll(async () => {
@@ -1103,7 +1105,8 @@ describe("P4-T7 studio admin surface", () => {
           .catch((error: unknown) => error);
         expect(errorCode(malformed)).toBe("STUDIO_IMPORT_INVALID");
 
-        const report = await definitions.import(
+        const envelope = (await definitionsController.import(
+          admin,
           {
             bundle: {
               formatVersion: 1,
@@ -1130,16 +1133,23 @@ describe("P4-T7 studio admin surface", () => {
                 },
               ],
             },
-            mode: "dry-run",
+            mode: "apply",
           },
-          admin,
-          meta,
-        );
+          undefined,
+          request,
+        )) as { data: Awaited<ReturnType<typeof definitions.import>> };
+        const report = envelope.data;
         expect(report.defs[0]?.errors).toEqual([]);
         expect(report.defs[0]?.migrated).toBe(true);
+        expect(report.defs[0]?.applied).toBe(true);
+        expect(report.defs[1]?.applied).toBe(false);
         expect(report.defs[1]?.errors[0]?.code).toBe(
           "SCHEMA_VERSION_UNSUPPORTED",
         );
+        const storedTheme = await studioRepo.withTx((tx) =>
+          studioRepo.findDraftThemeDefinition(tx, "valid-theme"),
+        );
+        expect(storedTheme?.schemaVersion).toBe(1);
       });
     },
   );
