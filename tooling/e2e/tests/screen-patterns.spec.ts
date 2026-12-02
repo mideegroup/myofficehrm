@@ -212,7 +212,7 @@ test("the ported screen patterns mount in place on the real shell", async ({
   // closes silently, no dialog, and the draft survives untouched.
   await page.keyboard.press("Control+k");
   await expect(palette).toBeVisible();
-  await palette.getByRole("option", { name: /Dashboard/ }).click();
+  await palette.getByRole("option", { name: /^Dashboard/ }).click();
   await expect(palette).toHaveCount(0);
   await expect(guardDialog).toHaveCount(0);
   await expect(guardNote).toHaveValue("unsaved draft");
