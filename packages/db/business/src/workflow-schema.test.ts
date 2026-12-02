@@ -205,7 +205,7 @@ describe("P5-T1 workflow definition schema", () => {
           `DELETE FROM business.workflow_nodes
             WHERE tenant_id = $1 AND id = $2`,
           [tenantId, base.trigger],
-          "23503",
+          "23001",
         );
 
         // The owning-version delete cascades the whole dependent graph even
