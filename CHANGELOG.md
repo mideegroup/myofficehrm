@@ -8,6 +8,29 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P4-T11 — carried D-P3-5 items: address hardening + label seam**
+  (2026-12-02, on `feature/p4-carried-items` — uncommitted pending owner
+  review): migrations `0092`–`0094` land business-schema ISO-3166-1/-2
+  reference catalogs (platform-global, SELECT-only, value-ref'd — no
+  cross-domain FKs) and the rolling-safe address expand shape. `city`,
+  `state`, `postal_code`, and `country` are now required on effective
+  address writes and validate against the catalogs by value, while
+  legacy NULL rows survive through the deliberate `NOT VALID` +
+  `shape_version` interim window; reads keep the nullable shape, old
+  writers keep their rolling-deploy surface, and no data is fabricated.
+  Direct upsert,
+  hire, and CSV import paths share the validation, with sparse updates
+  merging onto stored complete rows. The sdk gains the honest
+  `AddressLookupProvider` seam plus a manual-entry `none`
+  implementation and the `hrm.addressLookupProvider` settings key;
+  Nominatim/Places remain deferred behind owner prerequisites. Studio
+  labels now resolve tenant `studio.labels` overrides → locale
+  resources → the default bundle, with `/studio/labels` as the audited
+  TenantSetting override surface and `/studio/resolve/form?locale=` as
+  the resolver entry point. The checklist scope is explicitly split
+  back to the backlog because `docs/spec/modules/checklists.md` is not
+  authored (D-P4-8 gate recorded in the card evidence).
+
 - **P4-T10 — lifecycle hardening: schemaVersion machinery + consistency
   lane + export/import polish** (2026-12-02, on
   `feature/p4-studio-hardening` — uncommitted pending owner review): the

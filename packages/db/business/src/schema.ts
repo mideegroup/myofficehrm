@@ -973,6 +973,67 @@ export const employees = business.table(
   ],
 );
 
+/**
+ * ISO-3166 reference catalogs (P4-T11/D-P3-5) — platform-global lookup
+ * rows replicated into the business schema per `03` §1. They carry no
+ * `tenant_id` and no RLS by the reviewed `policy-coverage.json`
+ * exemption; runtime holds SELECT only. Address columns remain text
+ * value refs — validation is application-side, never an FK.
+ */
+export const isoCountries = business.table(
+  "iso_countries",
+  {
+    alpha2: text("alpha2").primaryKey(),
+    alpha3: text("alpha3").notNull(),
+    numeric: text("numeric").notNull(),
+    name: text("name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    unique("iso_countries_alpha3_key").on(t.alpha3),
+    unique("iso_countries_numeric_key").on(t.numeric),
+    check("iso_countries_alpha2_check", sql`${t.alpha2} ~ '^[A-Z]{2}$'`),
+    check("iso_countries_alpha3_check", sql`${t.alpha3} ~ '^[A-Z]{3}$'`),
+    check("iso_countries_numeric_check", sql`${t.numeric} ~ '^[0-9]{3}$'`),
+  ],
+);
+
+export const isoSubdivisions = business.table(
+  "iso_subdivisions",
+  {
+    code: text("code").primaryKey(),
+    countryAlpha2: text("country_alpha2").notNull(),
+    name: text("name").notNull(),
+    type: text("type"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check(
+      "iso_subdivisions_code_check",
+      sql`${t.code} ~ '^[A-Z]{2}-[A-Z0-9]{1,3}$'`,
+    ),
+    check(
+      "iso_subdivisions_country_alpha2_check",
+      sql`${t.countryAlpha2} ~ '^[A-Z]{2}$'`,
+    ),
+    check(
+      "iso_subdivisions_country_prefix_check",
+      sql`left(${t.code}, 2) = ${t.countryAlpha2}`,
+    ),
+    index("iso_subdivisions_country_idx").on(t.countryAlpha2, t.code),
+  ],
+);
+
 export const addresses = business.table(
   "addresses",
   {
@@ -986,6 +1047,9 @@ export const addresses = business.table(
     state: text("state"),
     postalCode: text("postal_code"),
     country: text("country"),
+    /** P4-T11 expand-contract shape marker: 1 = legacy writer shape
+     *  (default for N−1 binaries), 2 = hardened required-fields shape. */
+    shapeVersion: integer("shape_version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1005,6 +1069,16 @@ export const addresses = business.table(
     check(
       "addresses_type_check",
       sql`${t.type} IN ('home', 'mailing', 'work')`,
+    ),
+    check("addresses_shape_version_check", sql`${t.shapeVersion} IN (1, 2)`),
+    check(
+      "addresses_required_fields_check",
+      sql`${t.shapeVersion} = 1 OR (
+        ${t.city} IS NOT NULL AND btrim(${t.city}) <> ''
+        AND ${t.state} IS NOT NULL AND btrim(${t.state}) <> ''
+        AND ${t.postalCode} IS NOT NULL AND btrim(${t.postalCode}) <> ''
+        AND ${t.country} IS NOT NULL AND btrim(${t.country}) <> ''
+      )`,
     ),
     foreignKey({
       columns: [t.tenantId, t.employeeId],

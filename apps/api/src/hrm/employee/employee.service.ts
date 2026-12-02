@@ -11,6 +11,7 @@ import {
   validationFailed,
 } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import { validateAddressWriteShape } from "./address-validation.js";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 import {
   ScopeResolver,
@@ -913,20 +914,64 @@ export class EmployeeService {
       if (employee.purgedAt !== null) {
         throw employeeInvalidTransition("Employee", "update", "purged");
       }
-      if (body.line1 === undefined) {
+      const existing = (
+        await this.repo.listAddressesByEmployee(tx, employeeId)
+      ).find((row) => row.type === type);
+      if (body.line1 === undefined && existing === undefined) {
         // A sparse update may omit line1 only when the row already
         // exists — an insert without it has no valid address at all.
-        const existing = await this.repo.listAddressesByEmployee(
-          tx,
-          employeeId,
-        );
-        if (!existing.some((row) => row.type === type)) {
-          throw validationFailed([
-            { path: "line1", message: "line1 is required" },
-          ]);
-        }
+        throw validationFailed([
+          { path: "line1", message: "line1 is required" },
+        ]);
       }
-      const row = await this.repo.upsertAddress(tx, employeeId, type, body);
+      // P4-T11: the write contract applies to the EFFECTIVE row, so a
+      // legitimate sparse update of an already-complete row does not
+      // have to repeat untouched fields — while an explicit null/absent
+      // value that would leave a required field empty rejects here.
+      const effective = {
+        line1: body.line1 ?? existing?.line1 ?? "",
+        line2:
+          body.line2 === undefined ? (existing?.line2 ?? null) : body.line2,
+        city: body.city === undefined ? (existing?.city ?? null) : body.city,
+        state:
+          body.state === undefined ? (existing?.state ?? null) : body.state,
+        postalCode:
+          body.postalCode === undefined
+            ? (existing?.postalCode ?? null)
+            : body.postalCode,
+        country:
+          body.country === undefined
+            ? (existing?.country ?? null)
+            : body.country,
+      };
+      await validateAddressWriteShape(this.repo, tx, effective);
+      // Validate the effective row, but persist only keys the caller
+      // actually supplied on an update. Writing the merged snapshot would
+      // reintroduce lost-update behavior the sparse wire contract exists
+      // to avoid; an insert of course needs the complete effective row.
+      const writeBody: AddressBody =
+        existing === undefined
+          ? effective
+          : (Object.fromEntries(
+              (
+                [
+                  "line1",
+                  "line2",
+                  "city",
+                  "state",
+                  "postalCode",
+                  "country",
+                ] as const
+              )
+                .filter((key) => body[key] !== undefined)
+                .map((key) => [key, effective[key]]),
+            ) as AddressBody);
+      const row = await this.repo.upsertAddress(
+        tx,
+        employeeId,
+        type,
+        writeBody,
+      );
       await this.audit.append(
         tx,
         tenantId,
@@ -1453,14 +1498,16 @@ export class EmployeeService {
       // §7.2's address.* columns land as the 'home' row INSIDE the
       // hire's tx — the imported row is one atomic unit.
       if (opts.homeAddress !== undefined) {
-        await this.repo.upsertAddress(tx, employee.id, "home", {
+        const homeAddress = {
           line1: opts.homeAddress.line1,
           line2: opts.homeAddress.line2 ?? null,
           city: opts.homeAddress.city ?? null,
           state: opts.homeAddress.state ?? null,
           postalCode: opts.homeAddress.postalCode ?? null,
           country: opts.homeAddress.country ?? null,
-        });
+        };
+        await validateAddressWriteShape(this.repo, tx, homeAddress, "address");
+        await this.repo.upsertAddress(tx, employee.id, "home", homeAddress);
       }
       const employment = await this.repo.insertEmployment(tx, {
         employeeId: employee.id,
@@ -4023,6 +4070,7 @@ export class EmployeeService {
           merged.postalCode !== home.postalCode ||
           merged.country !== home.country;
         if (differs) {
+          await validateAddressWriteShape(this.repo, tx, merged, "address");
           await this.repo.upsertAddress(tx, employeeId, "home", merged);
           changed["address"] = {
             from:

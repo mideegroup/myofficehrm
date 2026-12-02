@@ -13,7 +13,16 @@
     "platform_settings",
     "tenant_deks"
   ],
-  "businessRlsExemptions": [],
+  "businessRlsExemptions": [
+    {
+      "table": "iso_countries",
+      "reason": "P4-T11 ISO-3166-1 reference data — platform-global immutable lookup rows replicated into the business schema per 03 §1; no tenant ownership or row-level isolation applies"
+    },
+    {
+      "table": "iso_subdivisions",
+      "reason": "P4-T11 ISO-3166-2 reference data — platform-global immutable lookup rows replicated into the business schema per 03 §1; no tenant ownership or row-level isolation applies"
+    }
+  ],
   "grantExceptions": {
     "business.audit_logs": {
       "privileges": ["SELECT", "INSERT"],
@@ -25,12 +34,16 @@
     },
     "business.lifecycle_events": {
       "privileges": ["SELECT", "INSERT"],
-      "columns": { "applied_at": ["UPDATE"] },
+      "columns": {
+        "applied_at": ["UPDATE"]
+      },
       "reason": "append-only transition log (P2-T6, employee-core §3.1 — the AuditLog stance): a correction is a new event naming the superseded row (payload.correctsEventId), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: 0055's recorded seam — app_runtime holds column-level UPDATE (applied_at) so the pending-event sweep marks application without a table-level UPDATE grant"
     },
     "business.compensation_records": {
       "privileges": ["SELECT", "INSERT"],
-      "columns": { "effective_to": ["UPDATE"] },
+      "columns": {
+        "effective_to": ["UPDATE"]
+      },
       "reason": "append-only compensation log (P2-T10, employee-core §2.3 — the AuditLog stance): a correction is a new row naming the superseded one (supersedes_id), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: 0056's recorded seam — app_runtime holds column-level UPDATE (effective_to) so a succession write closes the open-ended predecessor's window in the same tx"
     },
     "business.leave_entitlements": {
@@ -43,7 +56,9 @@
     },
     "business.leave_policies": {
       "privileges": ["SELECT", "INSERT"],
-      "columns": { "effective_to": ["UPDATE"] },
+      "columns": {
+        "effective_to": ["UPDATE"]
+      },
       "reason": "effective-dated policy versioning (P3-T1, leave.md §3.1/§14 — the compensation_records stance): criteria/rate fields on a live window are immutable — a change is a new version; the narrow UPDATE(effective_to) column grant is the succession write's window-close seam (0062)"
     },
     "business.leave_requests": {
@@ -73,6 +88,14 @@
     "business.studio_import_operations": {
       "privileges": ["SELECT", "INSERT"],
       "reason": "import idempotency receipts (P4-T7, config-engine §8.3) are append-only replay contracts — UPDATE/DELETE would rewrite the first apply's transcript or drop the foreign-reuse proof"
+    },
+    "business.iso_countries": {
+      "privileges": ["SELECT"],
+      "reason": "ISO-3166 reference catalog (P4-T11) is lookup-only at runtime — writes are migration-owned reference-data refreshes, never tenant/application mutations"
+    },
+    "business.iso_subdivisions": {
+      "privileges": ["SELECT"],
+      "reason": "ISO-3166 reference catalog (P4-T11) is lookup-only at runtime — writes are migration-owned reference-data refreshes, never tenant/application mutations"
     }
   }
 }

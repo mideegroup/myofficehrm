@@ -1255,11 +1255,86 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
         "PERMISSION_DENIED",
       );
 
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.upsertAddress(
+            employee.id,
+            "home",
+            { line1: "1 Spec Way", city: "Colombo", country: "LK" },
+            full,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.upsertAddress(
+            employee.id,
+            "home",
+            {
+              line1: "1 Spec Way",
+              city: "Colombo",
+              state: "LK-11",
+              postalCode: "00100",
+              country: "XX",
+            },
+            full,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      await expectHttpError(
+        run(tenantA, () =>
+          employees.upsertAddress(
+            employee.id,
+            "home",
+            {
+              line1: "1 Spec Way",
+              city: "Colombo",
+              state: "US-CA",
+              postalCode: "00100",
+              country: "LK",
+            },
+            full,
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+
+      const subdivisionless = await run(tenantA, () =>
+        employees.upsertAddress(
+          employee.id,
+          "work",
+          {
+            line1: "1 Vatican Road",
+            city: "Vatican City",
+            state: "Vatican City",
+            postalCode: "00120",
+            country: "VA",
+          },
+          full,
+          META,
+        ),
+      );
+      expect(subdivisionless.item.type).toBe("work");
+
       const saved = await run(tenantA, () =>
         employees.upsertAddress(
           employee.id,
           "home",
-          { line1: "1 Spec Way", city: "Colombo", country: "LK" },
+          {
+            line1: "1 Spec Way",
+            city: "Colombo",
+            state: "LK-11",
+            postalCode: "00100",
+            country: "LK",
+          },
           full,
           META,
         ),
@@ -1283,6 +1358,15 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
         employees.listAddresses(employee.id, full, META),
       );
       expect(relisted.items.filter((x) => x.type === "home").length).toBe(1);
+      const overwritten = relisted.items.find((x) => x.type === "home");
+      expect(overwritten?.line1).toBe("2 Spec Way");
+      expect(overwritten?.city).toBe("Colombo");
+      expect(overwritten?.state).toBe("LK-11");
+      expect(overwritten?.postalCode).toBe("00100");
+      expect(overwritten?.country).toBe("LK");
+      await run(tenantA, () =>
+        employees.deleteAddress(employee.id, "work", full, META),
+      );
       await run(tenantA, () =>
         employees.deleteAddress(employee.id, "home", full, META),
       );
@@ -2881,7 +2965,13 @@ describe("review regressions — boundary + validation", () => {
         employees.upsertAddress(
           employee.id,
           "home",
-          { line1: "1 Secret Way", city: "Hidden" },
+          {
+            line1: "1 Secret Way",
+            city: "Hidden",
+            state: "LK-11",
+            postalCode: "00100",
+            country: "LK",
+          },
           writeOnly,
           META,
         ),
@@ -2955,7 +3045,13 @@ describe("review regressions — boundary + validation", () => {
         employees.upsertAddress(
           employee.id,
           "home",
-          { line1: "2 Audit Lane" },
+          {
+            line1: "2 Audit Lane",
+            city: "Colombo",
+            state: "LK-11",
+            postalCode: "00100",
+            country: "LK",
+          },
           a,
           META,
         ),

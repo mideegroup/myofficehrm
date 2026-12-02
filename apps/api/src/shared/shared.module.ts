@@ -23,6 +23,11 @@ import { ConsistencyRepository } from "./consistency/consistency.repository.js";
 import { storageProviderBinding } from "./documents/storage-provider.js";
 import { ScopeGroupRepository } from "./access/scope-group.repository.js";
 import { CatalogRepository } from "./catalog/catalog.repository.js";
+import {
+  ADDRESS_LOOKUP_PROVIDER_REGISTRY,
+  AddressLookupProviderRegistry,
+  AddressLookupProviderService,
+} from "./employee/address-lookup-provider.js";
 import { EmployeeRepository } from "./employee/employee.repository.js";
 import { EmployeeRowsetRepository } from "./employee/rowset.repository.js";
 import { SensitiveRepository } from "./employee/sensitive.repository.js";
@@ -91,6 +96,11 @@ import { StudioRepository } from "./studio/studio.repository.js";
     AuditWriter,
     OrgRepository,
     EmployeeRepository,
+    {
+      provide: ADDRESS_LOOKUP_PROVIDER_REGISTRY,
+      useFactory: () => new AddressLookupProviderRegistry(),
+    },
+    AddressLookupProviderService,
     EmployeeRowsetRepository,
     SensitiveRepository,
     CatalogRepository,
@@ -127,6 +137,8 @@ import { StudioRepository } from "./studio/studio.repository.js";
     AuditWriter,
     OrgRepository,
     EmployeeRepository,
+    ADDRESS_LOOKUP_PROVIDER_REGISTRY,
+    AddressLookupProviderService,
     EmployeeRowsetRepository,
     SensitiveRepository,
     CatalogRepository,

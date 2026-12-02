@@ -370,32 +370,36 @@ describe("employee import — §7 end-to-end", () => {
           "jobTitle",
           "address.line1",
           "address.line2",
+          "address.city",
+          "address.state",
+          "address.postalCode",
+          "address.country",
           "bogusCol",
         ].join(","),
         // r2 — matched update (number+email agree on alice) with a
         //      real field change AND an empty cell that must NOT clear.
-        `EMP-A,alice@import.spec,Alice,Ayer,SPEC-ENT,,,"New Title",,,x`,
+        `EMP-A,alice@import.spec,Alice,Ayer,SPEC-ENT,,,"New Title",,,,,,,x`,
         // r3 — both anchors resolve to DIFFERENT employees.
-        `EMP-A,bob@import.spec,Conflict,Keys,SPEC-ENT,,,,,,x`,
+        `EMP-A,bob@import.spec,Conflict,Keys,SPEC-ENT,,,,,,,,,,x`,
         // r4/r5 — in-file anchor collision: r5 loses.
-        `EMP-D,dup@import.spec,Dup,One,SPEC-ENT,SPEC-DEPT,2024-01-15,,,,x`,
-        `EMP-D,dup2@import.spec,Dup,Two,SPEC-ENT,,,,,,x`,
+        `EMP-D,dup@import.spec,Dup,One,SPEC-ENT,SPEC-DEPT,2024-01-15,,,,,,,,x`,
+        `EMP-D,dup2@import.spec,Dup,Two,SPEC-ENT,,,,,,,,,,x`,
         // r6 — a real hire (address.* upsert rides the identity gate).
-        `EMP-N,new@import.spec,New,Hire,SPEC-ENT,Spec Dept,2024-02-01,Analyst,42 Lane,,x`,
+        `EMP-N,new@import.spec,New,Hire,SPEC-ENT,Spec Dept,2024-02-01,Analyst,42 Lane,,Colombo,LK-11,00100,LK,x`,
         // r7 — no anchor at all.
-        `,,No,Anchor,SPEC-ENT,,,,,,x`,
+        `,,No,Anchor,SPEC-ENT,,,,,,,,,,x`,
         // r8 — org ref resolves nowhere (never auto-created).
-        `EMP-X,x@import.spec,X,Ref,NOPE-ENT,,,,,,x`,
+        `EMP-X,x@import.spec,X,Ref,NOPE-ENT,,,,,,,,,,x`,
         // r9 — required column empty.
-        `EMP-E,e@import.spec,,Missing,SPEC-ENT,,,,,,x`,
+        `EMP-E,e@import.spec,,Missing,SPEC-ENT,,,,,,,,,,x`,
         // r10 — matched update on carol carrying ONLY same-value/
         //       empty cells → previews 'update'; the from===to diff
         //       at execute makes it a no-write skip (empty cell
         //       never clears).
-        `EMP-C,carol@import.spec,Carol,Care,,,,,,,x`,
+        `EMP-C,carol@import.spec,Carol,Care,,,,,,,,,,,x`,
         // r11 — address.line2 WITHOUT line1 → required-empty (a
         //       line2-only row must never drop silently).
-        `EMP-L,l2@import.spec,L,Two,SPEC-ENT,,,,,Suite 5,x`,
+        `EMP-L,l2@import.spec,L,Two,SPEC-ENT,,,,,Suite 5,,,,,x`,
       ].join("\r\n");
 
       // ── Stage: single-active asserts BEFORE the file lands. ──

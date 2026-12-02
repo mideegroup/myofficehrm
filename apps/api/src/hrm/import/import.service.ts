@@ -1192,16 +1192,66 @@ export class ImportService {
         }
         // line1 binds only on CREATE — an update row patching other
         // address fields onto an existing 'home' row doesn't need it.
-        if (hasAddress && addressParts.line1 === undefined) {
+        // P4-T11 validates the EFFECTIVE merged row: absent cells keep
+        // the stored complete values; a patch that would leave any of
+        // the four hardened fields empty, or carry a non-ISO country/
+        // subdivision code, rejects in the dry run.
+        if (hasAddress) {
           const home = (
             await this.employeeRepo.listAddressesByEmployee(tx, matched)
           ).find((a) => a.type === "home");
-          if (home === undefined) {
+          if (addressParts.line1 === undefined && home === undefined) {
             err(
               "required-empty",
               "address.line1 is required when any address.* column carries a value",
               "address.line1",
             );
+          }
+          const effective = {
+            city: addressParts.city ?? home?.city ?? null,
+            state: addressParts.state ?? home?.state ?? null,
+            postalCode: addressParts.postalCode ?? home?.postalCode ?? null,
+            country: addressParts.country ?? home?.country ?? null,
+          };
+          const missing = (
+            ["city", "state", "postalCode", "country"] as const
+          ).filter((field) => {
+            const value = effective[field];
+            return typeof value !== "string" || value.trim().length === 0;
+          });
+          for (const field of missing) {
+            err(
+              "required-empty",
+              `address.${field} is required on the effective address row`,
+              `address.${field}`,
+            );
+          }
+          if (missing.length === 0) {
+            const country = effective.country!.trim().toUpperCase();
+            const state = effective.state!.trim().toUpperCase();
+            if (
+              (await this.employeeRepo.findIsoCountryByAlpha2(tx, country)) ===
+              undefined
+            ) {
+              err(
+                "invalid-catalog-value",
+                "address.country must be an ISO-3166-1 alpha-2 code",
+                "address.country",
+              );
+            } else if (
+              (await this.employeeRepo.hasIsoSubdivisions(tx, country)) &&
+              (await this.employeeRepo.findIsoSubdivisionByCode(
+                tx,
+                country,
+                state,
+              )) === undefined
+            ) {
+              err(
+                "invalid-catalog-value",
+                "address.state must be an ISO-3166-2 code for the selected country",
+                "address.state",
+              );
+            }
           }
         }
         if (plan.errors.length > 0) {
@@ -1269,12 +1319,61 @@ export class ImportService {
           "employeeNumber",
         );
       }
-      if (hasAddress && addressParts.line1 === undefined) {
-        err(
-          "required-empty",
-          "address.line1 is required when any address.* column carries a value",
-          "address.line1",
-        );
+      if (hasAddress) {
+        if (addressParts.line1 === undefined) {
+          err(
+            "required-empty",
+            "address.line1 is required when any address.* column carries a value",
+            "address.line1",
+          );
+        }
+        for (const field of [
+          "city",
+          "state",
+          "postalCode",
+          "country",
+        ] as const) {
+          const value = addressParts[field];
+          if (typeof value !== "string" || value.trim().length === 0) {
+            err(
+              "required-empty",
+              `address.${field} is required on insert rows carrying address.* values`,
+              `address.${field}`,
+            );
+          }
+        }
+        if (
+          typeof addressParts.country === "string" &&
+          addressParts.country.trim().length > 0 &&
+          typeof addressParts.state === "string" &&
+          addressParts.state.trim().length > 0
+        ) {
+          const country = addressParts.country.trim().toUpperCase();
+          const state = addressParts.state.trim().toUpperCase();
+          if (
+            (await this.employeeRepo.findIsoCountryByAlpha2(tx, country)) ===
+            undefined
+          ) {
+            err(
+              "invalid-catalog-value",
+              "address.country must be an ISO-3166-1 alpha-2 code",
+              "address.country",
+            );
+          } else if (
+            (await this.employeeRepo.hasIsoSubdivisions(tx, country)) &&
+            (await this.employeeRepo.findIsoSubdivisionByCode(
+              tx,
+              country,
+              state,
+            )) === undefined
+          ) {
+            err(
+              "invalid-catalog-value",
+              "address.state must be an ISO-3166-2 code for the selected country",
+              "address.state",
+            );
+          }
+        }
       }
       if (plan.errors.length > 0) continue;
       plan.action = "insert";

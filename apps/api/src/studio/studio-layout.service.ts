@@ -2,6 +2,11 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import type { Layout } from "@myofficehrm/studio-schemas";
 import {
+  parseTenantLabelOverrides,
+  STUDIO_LABELS_SETTING_KEY,
+  type TenantLabelOverrides,
+} from "../shared/i18n/labels.js";
+import {
   AuditWriter,
   type AuditEntryInput,
 } from "../shared/audit/audit-writer.js";
@@ -69,5 +74,43 @@ export class StudioLayoutService {
     });
     this.engine.invalidateSetting(this.tenantId(), "studio.layout");
     return this.engine.resolveLayout({ principal: actor });
+  }
+
+  /** Tenant label overrides ride TenantSetting, never bespoke schema. The
+   *  response is the parsed override map exactly as the resolver consumes it. */
+  async getLabels() {
+    return this.repo.withTx(async (tx) => {
+      const row = await this.repo.getTenantSetting(
+        tx,
+        STUDIO_LABELS_SETTING_KEY,
+      );
+      return { overrides: parseTenantLabelOverrides(row?.value) };
+    });
+  }
+
+  async putLabels(
+    overrides: TenantLabelOverrides,
+    actor: AuthPrincipal,
+    meta: StudioRequestMeta,
+  ) {
+    const clean = parseTenantLabelOverrides(overrides);
+    await this.repo.withTx(async (tx) => {
+      const previous = await this.repo.getTenantSetting(
+        tx,
+        STUDIO_LABELS_SETTING_KEY,
+      );
+      await this.repo.upsertTenantSetting(tx, STUDIO_LABELS_SETTING_KEY, clean);
+      await this.audit(tx, actor, meta, {
+        action: "studio.labels.changed",
+        entityType: "tenantSetting",
+        changedFields: [STUDIO_LABELS_SETTING_KEY],
+        previousValues: {
+          labels: parseTenantLabelOverrides(previous?.value),
+        },
+        newValues: { labels: clean },
+      });
+    });
+    this.engine.invalidateSetting(this.tenantId(), STUDIO_LABELS_SETTING_KEY);
+    return { overrides: clean };
   }
 }

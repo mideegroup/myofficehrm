@@ -982,8 +982,65 @@ parallel-systems rule).
 (backfill + interim nullable window); the provider seam ships `none`
 only pending ToS; checklists land per their spec when authored.
 
-**Evidence (on completion):** migration ids + per-item disposition
-notes.
+**Evidence (prepared on `feature/p4-carried-items`, uncommitted pending
+owner review):** migrations `0092_business_iso3166_reference`,
+`0093_business_addresses_required_expand`, and
+`0094_business_addresses_required_shape`. Item (a) disposition —
+**landed with the `03` §1 replication interpretation**: ISO-3166-1/-2
+rows are platform-global reference catalogs replicated into the
+business schema (`business.iso_countries`, `business.iso_subdivisions`),
+not catalog-schema runtime dependencies; address columns remain text
+value refs and no FK rows exist. `app_runtime` receives SELECT only and
+the tables carry reviewed RLS exemptions + erasure exemptions because
+they are immutable shared reference data. Migration `0093` first
+normalizes only rows already carrying all four values (trim + ISO
+upper-case; nothing is fabricated), then adds the first `NOT VALID`
+required-fields predicate. Migration `0094` makes that predicate
+rolling-deploy-safe instead of merely new-writer-correct: `shape_version`
+defaults to `1` so an N−1 binary keeps its exact sparse INSERT surface,
+while current writers stamp `2` and the `NOT VALID` predicate requires
+non-empty `city`/`state`/`postal_code`/`country` on that hardened shape.
+Legacy NULL rows therefore survive reads and the migration, old writers
+do not break during rollout, new application writes cannot regress a
+shape-2 row, and the columns deliberately remain nullable until a later
+contraction can prove convergence. Service/hire/import write paths
+validate the effective merged row and value-check `country` as
+ISO-3166-1 alpha-2 plus `state` as an ISO-3166-2 code under that
+country. Countries without real ISO-3166-2 subdivisions do not dead-end:
+the subdivision check engages only when non-synthetic catalog rows exist
+for the country, otherwise the required `state` remains non-empty
+free-text. Sparse updates to an already-complete row may omit untouched
+fields. The DB-gated migration check plants a legacy-shape NULL row,
+proves it remains readable and `convalidated=false`, and proves a new
+shape-2 incomplete insert rejects; the N/N−1 compat replay stays green.
+Item (b) disposition —
+**landed as seam + machinery**: server label resources resolve
+tenant override (`studio.labels`) → exact locale resource → default
+bundle; only the English resource ships. `/studio/labels` GET/PUT is
+the TenantSetting-backed override surface, `studio.labels.changed` is
+audited, form-skeleton cache entries invalidate on override writes, and
+`/studio/resolve/form` accepts the additive `locale` query. The pure
+chain spec asserts all three levels; the DB-gated studio spec proves a
+tenant override reaches the canonical `addressCity` label. Provider
+disposition — **landed as `none` only**: the sdk
+`AddressLookupProvider` interface ships, the built-in `none`
+implementation returns an honest manual-entry result rather than
+throwing, and `hrm.addressLookupProvider` is the TenantSetting selector
+key with absent/dangling values resolving to manual entry. Places ToS
+review remains the owner prerequisite; Nominatim remains the deferred
+self-hostable implementation. Verification evidence: migration `apply`
+converged through `0094`; `status` reports no pending migrations;
+`coverage` and `drift` PASS. The DB-gated migration suite passed 15/15
+(including the legacy NULL/shape-2 proof and the N/N−1 compat replay);
+employee integration passed 60/60, studio integration 35/35, import
+integration 2/2, the pure label-chain spec 5/5, and the provider-seam
+unit spec 2/2. Repository gates:
+`pnpm turbo build typecheck lint` PASS (45/45 tasks), root `pnpm test`
+PASS (31/31 tasks; DB-gated suites skip there without exported env as
+designed), and `pnpm format:check` PASS. Checklist disposition —
+**split back to backlog**: `docs/spec/modules/checklists.md` was
+evaluated at card start and is absent, so item (c) is not in this
+change and remains gated on D-P4-8 rather than being silently omitted.
 
 **Non-goals:** the ToS review itself (owner action — prerequisite,
 not deliverable); bespoke label config; F&F/payroll wiring.

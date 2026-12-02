@@ -17,6 +17,9 @@ import {
   findEmployeeByIdForNoKeyUpdate,
   findEmployeeTimezone,
   findEmployeeByUserId,
+  findIsoCountryByAlpha2,
+  findIsoSubdivisionByCode,
+  hasIsoSubdivisions,
   listEmployeesByWorkEmail,
   findTerminationByEmployment,
   findUserById,
@@ -64,6 +67,8 @@ import {
   type InsertEmploymentInput,
   type InsertLifecycleEventInput,
   type InsertTerminationInput,
+  type IsoCountryRow,
+  type IsoSubdivisionRow,
   type LifecycleEventRow,
   type LifecycleEventType,
   type TerminationRow,
@@ -270,6 +275,27 @@ export class EmployeeRepository {
   }
   findTerminationByEmployment(tx: BusinessTx, employmentId: string) {
     return findTerminationByEmployment(tx, employmentId);
+  }
+
+  // ── ISO-3166 reference lookups (value refs — never FKs) ───────────
+
+  findIsoCountryByAlpha2(
+    tx: BusinessTx,
+    alpha2: string,
+  ): Promise<IsoCountryRow | undefined> {
+    return findIsoCountryByAlpha2(tx, alpha2);
+  }
+
+  findIsoSubdivisionByCode(
+    tx: BusinessTx,
+    countryAlpha2: string,
+    code: string,
+  ): Promise<IsoSubdivisionRow | undefined> {
+    return findIsoSubdivisionByCode(tx, countryAlpha2, code);
+  }
+
+  hasIsoSubdivisions(tx: BusinessTx, countryAlpha2: string): Promise<boolean> {
+    return hasIsoSubdivisions(tx, countryAlpha2);
   }
 
   // ── Addresses (identity field group — §9) ────────────────────────
