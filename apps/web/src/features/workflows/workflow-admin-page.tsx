@@ -115,6 +115,13 @@ export function WorkflowAdminPage() {
   const selectedDraft = selected?.versions.find(
     (version) => version.status === "draft",
   );
+  const selectedSource =
+    selectedDraft ??
+    (selected === undefined || selected === null
+      ? undefined
+      : selected.versions[selected.versions.length - 1]);
+  const editorDirty =
+    selected !== null && editor !== pretty(selectedSource?.content ?? {});
   const saveDisabled = !can("workflow:write") || selectedDraft === undefined;
 
   return (
@@ -477,6 +484,15 @@ export function WorkflowAdminPage() {
                       variant={mode === "dry-run" ? "secondary" : "primary"}
                       disabled={!can("workflow:write")}
                       onClick={() => {
+                        if (
+                          mode === "apply" &&
+                          editorDirty &&
+                          !window.confirm(
+                            "Applying this import will reload the selected draft and discard unsaved editor changes. Continue?",
+                          )
+                        ) {
+                          return;
+                        }
                         try {
                           workflowApi
                             .importDefinitions({
@@ -485,7 +501,12 @@ export function WorkflowAdminPage() {
                             })
                             .then((result) => {
                               setImportResult(result);
-                              if (mode === "apply") refresh();
+                              if (mode === "apply") {
+                                refresh();
+                                if (selected !== null) {
+                                  load(selected.definition.id);
+                                }
+                              }
                             }, setError);
                         } catch (parseError) {
                           setError(parseError);

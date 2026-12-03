@@ -12,6 +12,7 @@ import {
 
 import {
   STUDIO_DEFINITION_KINDS,
+  STUDIO_EXPORT_DEFAULT_KINDS,
   type DefKind,
 } from "@myofficehrm/studio-schemas";
 
@@ -58,7 +59,7 @@ export class StudioDefinitionsController {
     const all: readonly string[] = STUDIO_DEFINITION_KINDS;
     const selected =
       kinds === undefined || kinds.trim() === ""
-        ? all
+        ? STUDIO_EXPORT_DEFAULT_KINDS
         : kinds.split(",").map((kind) => kind.trim());
     const invalid = selected.find((kind) => !all.includes(kind));
     if (invalid !== undefined) {

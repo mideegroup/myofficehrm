@@ -448,10 +448,7 @@ export class WorkflowsController {
       limit: parsed.limit,
     });
     return envelope(request, {
-      items: result.items.map((row) => ({
-        ...toWorkflowTaskDto(row.task),
-        instance: toWorkflowInstanceDto(row.instance),
-      })),
+      items: result.items.map((row) => toWorkflowTaskDto(row.task)),
       nextCursor: result.nextCursor,
     });
   }

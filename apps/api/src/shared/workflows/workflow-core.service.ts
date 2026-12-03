@@ -4,6 +4,7 @@ import type { z } from "zod";
 import {
   validateWorkflowDefinitionContent,
   validateWorkflowGraph,
+  workflowDefinitionContentSchema,
   WORKFLOW_SUBJECT_REGISTRY,
   type WorkflowCondition,
   type WorkflowDeliveryMode,
@@ -101,6 +102,11 @@ export interface WorkflowUpdateTargetExecution {
   task?: WorkflowTaskRow | undefined;
   decision?: WorkflowTaskDecision | undefined;
   actor?: AuthPrincipal | undefined;
+  /** Provenance of the approval decision that put the graph on this path.
+   *  `task`/`actor` remain the current cause (for example an operational
+   *  task completer); these fields always name the approval actor/task. */
+  decisionTask?: WorkflowTaskRow | undefined;
+  decisionActorId?: AuthPrincipal["userId"] | undefined;
   meta?: WorkflowRequestMeta | undefined;
   context: Record<string, unknown>;
 }
@@ -111,6 +117,8 @@ export interface WorkflowPostTerminalExecution {
   task?: WorkflowTaskRow | undefined;
   decision?: WorkflowTaskDecision | undefined;
   actor?: AuthPrincipal | undefined;
+  decisionTask?: WorkflowTaskRow | undefined;
+  decisionActorId?: AuthPrincipal["userId"] | undefined;
   meta?: WorkflowRequestMeta | undefined;
   context: Record<string, unknown>;
 }
@@ -459,6 +467,23 @@ export class WorkflowCoreService {
         `no published version exists for ${input.type}`,
       );
     }
+    // Serialize pin acquisition with zero-reference hard delete. Holding the
+    // definition row until the caller commits makes the delete-side reference
+    // count observe this in-flight trigger instead of racing past it.
+    const lockedDefinition = await this.repo.findWorkflowDefinitionById(
+      tx,
+      published.definition.id,
+      true,
+    );
+    if (
+      lockedDefinition === undefined ||
+      lockedDefinition.deletedAt !== null ||
+      lockedDefinition.purgedAt !== null
+    ) {
+      throw workflowDefinitionUnavailable(
+        `no published version exists for ${input.type}`,
+      );
+    }
     const rows = await this.repo.loadWorkflowGraphByVersionId(
       tx,
       published.version.id,
@@ -620,10 +645,40 @@ export class WorkflowCoreService {
     remainingInstances: number;
     remainingTasks: number;
   }> {
-    const ensured = await this.repo.ensureBuiltInWorkflowGraph(tx);
+    const binding = this.subjects.get("leaveRequest");
+    if (binding === undefined) {
+      throw new Error("leaveRequest workflow binding is not registered");
+    }
+    let instancesPinned = 0;
+    let tasksPinned = 0;
+    const legacyInstances = await this.repo.listLegacyWorkflowInstances(tx, {
+      limit,
+    });
+    const legacyTasks = await this.repo.listLegacyWorkflowTasks(tx, { limit });
+    const remaining = async () => ({
+      instancesPinned,
+      tasksPinned,
+      remainingInstances: (
+        await this.repo.listLegacyWorkflowInstances(tx, { limit: 1 })
+      ).length,
+      remainingTasks: (
+        await this.repo.listLegacyWorkflowTasks(tx, { limit: 1 })
+      ).filter((task) => task.kind === "approval").length,
+    });
+    if (legacyInstances.length === 0 && legacyTasks.length === 0) {
+      return remaining();
+    }
+    // The converger is read-only with respect to definitions. Provisioning and
+    // migrations own the published built-in; a hard-deleted graph must never
+    // reappear just because the recurring backfill ran.
+    const published = await this.repo.findPublishedWorkflowByType(
+      tx,
+      binding.type,
+    );
+    if (published === undefined) return remaining();
     const rows = await this.repo.loadWorkflowGraphByVersionId(
       tx,
-      ensured.version.id,
+      published.version.id,
     );
     if (rows === undefined) {
       throw workflowDefinitionUnavailable("the built-in graph is unreadable");
@@ -636,15 +691,6 @@ export class WorkflowCoreService {
         "the built-in graph has no manager-approval node",
       );
     }
-    const binding = this.subjects.get("leaveRequest");
-    if (binding === undefined) {
-      throw new Error("leaveRequest workflow binding is not registered");
-    }
-    let instancesPinned = 0;
-    let tasksPinned = 0;
-    const legacyInstances = await this.repo.listLegacyWorkflowInstances(tx, {
-      limit,
-    });
     for (const instance of legacyInstances) {
       const existing = asRecord(instance.context);
       const facts = asRecord(existing["facts"]);
@@ -682,15 +728,14 @@ export class WorkflowCoreService {
         tx,
         instance.id,
         {
-          workflowDefinitionId: ensured.definition.id,
-          workflowVersionId: ensured.version.id,
+          workflowDefinitionId: published.definition.id,
+          workflowVersionId: published.version.id,
           currentNodeId: instance.status === "pending" ? approvalNode.id : null,
           context,
         },
       );
       if (pinned !== undefined) instancesPinned += 1;
     }
-    const legacyTasks = await this.repo.listLegacyWorkflowTasks(tx, { limit });
     for (const task of legacyTasks) {
       const joined = await this.repo.findWorkflowTaskWithInstance(tx, task.id);
       if (
@@ -707,18 +752,7 @@ export class WorkflowCoreService {
         if (pinned !== undefined) tasksPinned += 1;
       }
     }
-    const remainingInstances = await this.repo.listLegacyWorkflowInstances(tx, {
-      limit: 1,
-    });
-    const remainingTasks = (
-      await this.repo.listLegacyWorkflowTasks(tx, { limit: 1 })
-    ).filter((task) => task.kind === "approval");
-    return {
-      instancesPinned,
-      tasksPinned,
-      remainingInstances: remainingInstances.length,
-      remainingTasks: remainingTasks.length,
-    };
+    return remaining();
   }
 
   /** Build the live validation registry the publish/import/editor gates
@@ -794,22 +828,17 @@ export class WorkflowCoreService {
     tx: BusinessTx,
     content: unknown,
   ): Promise<ReturnType<typeof validateWorkflowDefinitionContent>> {
-    const rawNodes =
-      typeof content === "object" && content !== null
-        ? ((content as Record<string, unknown>)["nodes"] as unknown)
-        : undefined;
-    const nodes = Array.isArray(rawNodes)
-      ? rawNodes
-          .filter(
-            (node): node is { config: unknown } =>
-              typeof node === "object" && node !== null,
-          )
-          .map((node) => ({
-            config: (node as Record<string, unknown>)["config"],
-          }))
-      : [];
-    const registry = await this.buildValidationRegistry(tx, nodes);
-    return validateWorkflowDefinitionContent(content, registry);
+    const parsed = workflowDefinitionContentSchema.safeParse(content);
+    if (!parsed.success) {
+      return validateWorkflowDefinitionContent(content, {
+        subjects: [],
+        permissionKeys: [],
+        notificationTemplateKeys: [],
+        liveEmployeeIds: [],
+      });
+    }
+    const registry = await this.buildValidationRegistry(tx, parsed.data.nodes);
+    return validateWorkflowDefinitionContent(parsed.data, registry);
   }
 
   /** Runtime revalidation of the pinned graph against the live code
@@ -894,6 +923,48 @@ export class WorkflowCoreService {
     return live;
   }
 
+  /** Approval provenance survives intervening human waits in instance context.
+   *  A later operational completer resumes the graph, but domain writes still
+   *  name the approval task/actor that selected this branch. */
+  private async decisionCauseFromContext(
+    tx: BusinessTx,
+    instanceId: string,
+    context: Record<string, unknown>,
+  ): Promise<
+    | {
+        task: WorkflowTaskRow;
+        decision: WorkflowTaskDecision;
+        actorId: AuthPrincipal["userId"];
+      }
+    | undefined
+  > {
+    const stored = asRecord(context["decision"]);
+    const taskId = stored["taskId"];
+    const decision = stored["outcome"];
+    const actorId = stored["actorId"];
+    if (
+      typeof taskId !== "string" ||
+      (decision !== "approved" && decision !== "rejected") ||
+      typeof actorId !== "string"
+    ) {
+      return undefined;
+    }
+    const task = await this.repo.findWorkflowTaskById(tx, taskId);
+    if (
+      task === undefined ||
+      task.workflowInstanceId !== instanceId ||
+      task.kind !== "approval" ||
+      task.status !== decision
+    ) {
+      return undefined;
+    }
+    return {
+      task,
+      decision,
+      actorId: actorId as AuthPrincipal["userId"],
+    };
+  }
+
   /** Execute automated nodes synchronously until a human wait/terminal.
    *  Every write rides the caller's transaction; failure rolls the whole
    *  trigger/decision transition back (§6.4). */
@@ -907,12 +978,29 @@ export class WorkflowCoreService {
       task?: WorkflowTaskRow | undefined;
       decision?: WorkflowTaskDecision | undefined;
       actor?: AuthPrincipal | undefined;
+      decisionTask?: WorkflowTaskRow | undefined;
+      decisionActorId?: AuthPrincipal["userId"] | undefined;
       meta?: WorkflowRequestMeta | undefined;
     },
   ): Promise<WorkflowTriggerOutcome> {
     let node = startNode;
     const current = instance;
     let context = asRecord(instance.context);
+    const storedDecision = await this.decisionCauseFromContext(
+      tx,
+      instance.id,
+      context,
+    );
+    const decisionCause =
+      cause.decisionTask !== undefined &&
+      cause.decision !== undefined &&
+      cause.decisionActorId !== undefined
+        ? {
+            task: cause.decisionTask,
+            decision: cause.decision,
+            actorId: cause.decisionActorId,
+          }
+        : storedDecision;
     let sequence = await this.repo.latestWorkflowTaskSequence(tx, instance.id);
     for (let steps = 0; steps <= graph.rows.nodes.length + 2; steps += 1) {
       const follow = (outcome: string) => {
@@ -982,6 +1070,17 @@ export class WorkflowCoreService {
           createdAt: now,
         });
         sequence += 1;
+        if (decisionCause !== undefined) {
+          context = {
+            ...context,
+            decision: {
+              taskId: decisionCause.task.id,
+              outcome: decisionCause.decision,
+              actorId: decisionCause.actorId,
+              decidedAt: decisionCause.task.decidedAt?.toISOString() ?? null,
+            },
+          };
+        }
         assertContextBounded(context);
         const updated = await this.repo.updateWorkflowInstanceRuntime(
           tx,
@@ -1016,6 +1115,8 @@ export class WorkflowCoreService {
           task: cause.task,
           decision: cause.decision,
           actor: cause.actor,
+          decisionTask: decisionCause?.task,
+          decisionActorId: decisionCause?.actorId,
           meta: cause.meta,
           context,
         });
@@ -1074,9 +1175,9 @@ export class WorkflowCoreService {
             employeeId: asRecord(context["facts"])["subjectEmployeeId"],
             facts: asRecord(context["facts"]),
             trigger: asRecord(context["trigger"]),
-            decisionTaskId: cause.task?.id ?? null,
-            decision: cause.decision ?? null,
-            decidedBy: cause.actor?.userId ?? null,
+            decisionTaskId: decisionCause?.task.id ?? null,
+            decision: decisionCause?.decision ?? null,
+            decidedBy: decisionCause?.actorId ?? null,
           },
         });
         await this.repo.completeWorkflowTask(tx, record.id, {
@@ -1135,6 +1236,8 @@ export class WorkflowCoreService {
           task: cause.task,
           decision: cause.decision,
           actor: cause.actor,
+          decisionTask: decisionCause?.task,
+          decisionActorId: decisionCause?.actorId,
           meta: cause.meta,
           context,
         });
@@ -2021,7 +2124,14 @@ export class WorkflowCoreService {
       graph,
       instance,
       continuation,
-      { task: decided, decision, actor, meta: input.meta },
+      {
+        task: decided,
+        decision,
+        actor,
+        decisionTask: decided,
+        decisionActorId: actor.userId,
+        meta: input.meta,
+      },
     );
     const derivedInstance = continued.instance;
     const derived = derivedInstance.status;
@@ -2150,6 +2260,11 @@ export class WorkflowCoreService {
         "create-task has no executable always edge",
       );
     }
+    const decisionCause = await this.decisionCauseFromContext(
+      tx,
+      locked.id,
+      asRecord(locked.context),
+    );
     const continued = await this.executeGraphFrom(
       tx,
       entry,
@@ -2159,8 +2274,32 @@ export class WorkflowCoreService {
       {
         task: completed,
         actor: input.actor,
+        decision: decisionCause?.decision,
+        decisionTask: decisionCause?.task,
+        decisionActorId: decisionCause?.actorId,
         meta: input.meta,
       },
+    );
+    await this.audit.append(
+      tx,
+      this.tenantId(),
+      this.auditEntry(
+        "workflow.task.completed",
+        "workflowTask",
+        task.id,
+        input.actor,
+        input.meta,
+        {
+          newValues: {
+            workflowInstanceId: locked.id,
+            subjectType: locked.subjectType,
+            subjectId: locked.subjectId,
+            completedBy: input.actor.userId,
+            completedAt: completedAt.toISOString(),
+            instanceStatus: continued.instance.status,
+          },
+        },
+      ),
     );
     return { task: completed, instance: continued.instance };
   }
@@ -2446,59 +2585,66 @@ export class WorkflowCoreService {
   }> {
     return this.repo.withTx(async (tx) => {
       const limit = query.limit ?? 50;
-      const rows = await this.repo.listWorkflowTasksPage(tx, {
-        status: query.status,
-        assigneeEmployeeId: query.assigneeEmployeeId,
-        cursor: query.cursor,
-        limit: limit + 1,
-      });
-      const hasMore = rows.length > limit;
-      const page = rows.slice(0, limit);
       const scope = await this.scope.resolve(tx, actor);
       const ownEmployeeId = scope.ownEmployeeId;
       const items: WorkflowTaskWithInstance[] = [];
-      for (const row of page) {
-        const entry = this.subjects.get(row.instance.subjectType);
-        if (entry === undefined) continue;
-        let authorized =
-          ownEmployeeId !== undefined &&
-          ((row.task.assigneeEmployeeId !== null &&
-            ownEmployeeId === row.task.assigneeEmployeeId) ||
-            (row.task.escalatedToEmployeeId !== null &&
-              ownEmployeeId === row.task.escalatedToEmployeeId));
-        if (!authorized && ownEmployeeId !== undefined) {
-          for (const delegator of [
-            row.task.assigneeEmployeeId,
-            row.task.escalatedToEmployeeId,
-          ]) {
-            if (delegator === null) continue;
-            const coverage = await this.rowset.resolveDelegationCoverage(
-              tx,
-              delegator,
-              entry.delegationScope,
-              businessToday(),
-            );
-            if (coverage.includes(ownEmployeeId)) {
-              authorized = true;
-              break;
+      let cursor = query.cursor;
+      let nextCursor: string | null = null;
+      while (items.length < limit) {
+        const rows = await this.repo.listWorkflowTasksPage(tx, {
+          status: query.status,
+          assigneeEmployeeId: query.assigneeEmployeeId,
+          cursor,
+          limit: limit + 1,
+        });
+        if (rows.length === 0) break;
+        const hasMore = rows.length > limit;
+        const page = rows.slice(0, limit);
+        for (const row of page) {
+          const entry = this.subjects.get(row.instance.subjectType);
+          if (entry === undefined) continue;
+          let authorized =
+            ownEmployeeId !== undefined &&
+            ((row.task.assigneeEmployeeId !== null &&
+              ownEmployeeId === row.task.assigneeEmployeeId) ||
+              (row.task.escalatedToEmployeeId !== null &&
+                ownEmployeeId === row.task.escalatedToEmployeeId));
+          if (!authorized && ownEmployeeId !== undefined) {
+            for (const delegator of [
+              row.task.assigneeEmployeeId,
+              row.task.escalatedToEmployeeId,
+            ]) {
+              if (delegator === null) continue;
+              const coverage = await this.rowset.resolveDelegationCoverage(
+                tx,
+                delegator,
+                entry.delegationScope,
+                businessToday(),
+              );
+              if (coverage.includes(ownEmployeeId)) {
+                authorized = true;
+                break;
+              }
             }
           }
+          if (!authorized) {
+            const subjectEmployeeId = await entry.resolveSubjectEmployeeId(
+              tx,
+              row.instance.subjectId,
+            );
+            authorized =
+              subjectEmployeeId !== undefined &&
+              scopeCovers(scope, subjectEmployeeId, entry.overridePermission);
+          }
+          if (authorized && items.length < limit) {
+            items.push(row);
+            nextCursor = row.task.id;
+          }
         }
-        if (!authorized) {
-          const subjectEmployeeId = await entry.resolveSubjectEmployeeId(
-            tx,
-            row.instance.subjectId,
-          );
-          authorized =
-            subjectEmployeeId !== undefined &&
-            scopeCovers(scope, subjectEmployeeId, entry.overridePermission);
-        }
-        if (authorized) items.push(row);
+        if (items.length === limit || !hasMore) break;
+        cursor = page[page.length - 1]?.task.id;
       }
-      return {
-        items,
-        nextCursor: hasMore ? (page[page.length - 1]?.task.id ?? null) : null,
-      };
+      return { items, nextCursor: items.length === limit ? nextCursor : null };
     });
   }
 

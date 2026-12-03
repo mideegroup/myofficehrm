@@ -997,7 +997,15 @@ export class WorkflowAdminService {
       );
       if (definition === undefined)
         throw workflowNotFound("WorkflowDefinition");
-      const count = await this.repo.countWorkflowInstancesByDefinition(tx, id);
+      let count = await this.repo.countWorkflowInstancesByDefinition(tx, id);
+      if (
+        count === 0 &&
+        definition.type === "leave.request" &&
+        definition.subjectType === "leaveRequest"
+      ) {
+        count += (await this.repo.listLegacyWorkflowInstances(tx, { limit: 1 }))
+          .length;
+      }
       if (count > 0) throw workflowReferenced(count);
       const detail = await this.detailTx(tx, definition);
       await this.audit(tx, actor, meta, {

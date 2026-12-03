@@ -28,6 +28,13 @@ export const STUDIO_DEFINITION_KINDS = [
   "workflow",
 ] as const satisfies readonly DefKind[];
 
+/** The unfiltered Studio bundle keeps its Phase-4 membership. Workflow
+ *  definitions join only when the caller explicitly selects the kind because
+ *  workflow authority is disjoint from `studio:read`. */
+export const STUDIO_EXPORT_DEFAULT_KINDS = STUDIO_DEFINITION_KINDS.filter(
+  (kind) => kind !== "workflow",
+) as Exclude<DefKind, "workflow">[];
+
 export const DECODERS: {
   readonly [K in DefKind]: Readonly<Record<number, z.ZodType<unknown>>>;
 } = {

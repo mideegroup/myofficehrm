@@ -471,7 +471,7 @@ export class LeaveService implements OnModuleInit {
     action: string,
     entityType: string,
     entityId: string,
-    actor: AuthPrincipal,
+    actor: Pick<AuthPrincipal, "userId">,
     meta: LeaveRequestMeta,
     extra?: Partial<AuditEntryInput>,
   ): AuditEntryInput {
@@ -3135,21 +3135,31 @@ export class LeaveService implements OnModuleInit {
   /** The registered `leave.request.apply-approval` capability — the only
    *  write path behind the built-in update-field node. It owns the leave
    *  invariants, domain event, and subject audit inside the workflow tx. */
-  private async applyLeaveApprovalTarget(
+  private async applyLeaveApproval(
     tx: BusinessTx,
-    input: WorkflowUpdateTargetExecution,
+    input: WorkflowUpdateTargetExecution | WorkflowPostTerminalExecution,
   ): Promise<Record<string, unknown>> {
-    const actor = input.actor;
-    const task = input.task;
-    if (actor === undefined || task === undefined) {
+    const actorId = input.decisionActorId ?? input.actor?.userId;
+    const task = input.decisionTask ?? input.task;
+    if (
+      actorId === undefined ||
+      task === undefined ||
+      task.status !== "approved"
+    ) {
       throw new Error(
-        "leave.request.apply-approval requires a decision actor/task",
+        "leave.request.apply-approval requires the approval actor/task",
       );
     }
     const tenantId = this.tenantId();
     const id = input.instance.subjectId;
     const request = await this.repo.findLeaveRequestById(tx, id, true);
     if (request === undefined) throw leaveRequestNotFound();
+    if (request.status === "approved") {
+      return {
+        requestStatus: "approved",
+        appliedAt: request.decidedAt?.toISOString() ?? null,
+      };
+    }
     const yearStart = await this.leaveYearStart(tx);
     const period = leavePeriodStart(yearStart, request.startDate);
     const key = {
@@ -3164,7 +3174,7 @@ export class LeaveService implements OnModuleInit {
       );
     }
     const today = await this.businessTodayFor(tx, request.employeeId);
-    const balance = await this.repo.ensureLeaveBalance(tx, key, actor.userId);
+    const balance = await this.repo.ensureLeaveBalance(tx, key, actorId);
     const amountQuanta = amountToQuanta(type.unit, request.amount ?? "0");
     const available = await this.deriveAvailableQuanta(
       tx,
@@ -3181,7 +3191,7 @@ export class LeaveService implements OnModuleInit {
     const decidedAt = task.decidedAt ?? new Date();
     const updated = await this.repo.updateLeaveRequest(tx, id, {
       status: "approved",
-      decidedBy: actor.userId,
+      decidedBy: actorId,
       decidedAt,
     });
     if (updated === undefined) throw leaveRequestNotFound();
@@ -3194,8 +3204,8 @@ export class LeaveService implements OnModuleInit {
         ...this.requestPayload(updated, period),
         taskId: task.id,
         assigneeEmployeeId: task.assigneeEmployeeId,
-        actorId: actor.userId,
-        decidedBy: actor.userId,
+        actorId,
+        decidedBy: actorId,
         onLeaveApplied,
       },
     });
@@ -3206,7 +3216,7 @@ export class LeaveService implements OnModuleInit {
         "leave.request.approved",
         "leaveRequest",
         id,
-        actor,
+        { userId: actorId },
         input.meta ?? {},
         {
           newValues: {
@@ -3219,6 +3229,13 @@ export class LeaveService implements OnModuleInit {
     return { requestStatus: "approved", appliedAt: decidedAt.toISOString() };
   }
 
+  private async applyLeaveApprovalTarget(
+    tx: BusinessTx,
+    input: WorkflowUpdateTargetExecution,
+  ): Promise<Record<string, unknown>> {
+    return this.applyLeaveApproval(tx, input);
+  }
+
   /** Post-terminal domain hook. The built-in rejection branch carries no
    *  update-field node, so the registry hook applies the request rejection
    *  after the pinned `reject` node records terminal state — same tx. */
@@ -3226,12 +3243,20 @@ export class LeaveService implements OnModuleInit {
     tx: BusinessTx,
     input: WorkflowPostTerminalExecution,
   ): Promise<void> {
+    if (input.outcome === "approved") {
+      await this.applyLeaveApproval(tx, input);
+      return;
+    }
     if (input.outcome !== "rejected") return;
-    const actor = input.actor;
-    const task = input.task;
-    if (actor === undefined || task === undefined) {
+    const actorId = input.decisionActorId ?? input.actor?.userId;
+    const task = input.decisionTask ?? input.task;
+    if (
+      actorId === undefined ||
+      task === undefined ||
+      task.status !== "rejected"
+    ) {
       throw new Error(
-        "leave.request rejection hook requires a decision actor/task",
+        "leave.request rejection hook requires the approval actor/task",
       );
     }
     const tenantId = this.tenantId();
@@ -3248,7 +3273,7 @@ export class LeaveService implements OnModuleInit {
     const decidedAt = task.decidedAt ?? new Date();
     const updated = await this.repo.updateLeaveRequest(tx, id, {
       status: "rejected",
-      decidedBy: actor.userId,
+      decidedBy: actorId,
       decidedAt,
     });
     if (updated === undefined) throw leaveRequestNotFound();
@@ -3260,8 +3285,8 @@ export class LeaveService implements OnModuleInit {
         ...this.requestPayload(updated, period),
         taskId: task.id,
         assigneeEmployeeId: task.assigneeEmployeeId,
-        actorId: actor.userId,
-        decidedBy: actor.userId,
+        actorId,
+        decidedBy: actorId,
       },
     });
     await this.audit.append(
@@ -3271,7 +3296,7 @@ export class LeaveService implements OnModuleInit {
         "leave.request.rejected",
         "leaveRequest",
         id,
-        actor,
+        { userId: actorId },
         input.meta ?? {},
         { newValues: toLeaveRequestDto(updated, period) },
       ),
