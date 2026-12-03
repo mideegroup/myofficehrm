@@ -15,25 +15,30 @@ the written rules below are what keep contributions consistent.
 
 ## CLA — read this first
 
-Every external PR signs the Contributor License Agreement
-(bot-enforced once the repo is public). This is stated plainly because
+Every external PR signs the Contributor License Agreement (`CLA.md`,
+bot-enforced). This is stated plainly because
 surprise CLAs breed resentment: the CLA is what keeps the commercial
 dual-license model (open core + premium packages) viable. No signed CLA,
 no merge.
 
 ## Dev setup
 
-_TODO during Phase 0._ Target flow: `pnpm install` → Postgres (catalog +
-business schema sets — see `docs/spec/03` §11; **two** schema sets, one
-physical DB suffices — this is the part every new contributor trips on)
-→ seed fictional demo data → `pnpm dev`.
+`pnpm install` → `pnpm turbo build typecheck lint` → `pnpm test` →
+`pnpm format:check` — the full gate every change must pass.
+
+Runtime: `cp .env.example .env` → `docker compose up --build` — api on
+`:3000`, web on `:80`, postgres loopback-only on `127.0.0.1:5432`; the
+one-shot `migrate` service bootstraps + migrates the schema before the
+api starts. Postgres carries **two** schema sets (catalog + business —
+see `docs/spec/03` §11) in one physical DB; that's the part every new
+contributor trips on.
 
 ## Branching
 
 `main` is protected; `development` is the integration branch. Work lands
 on `feature/*`, `bugfix/*`, or `hotfix/*` branches → PR into `development`.
-Protected branches are never pushed directly (enforced locally by a
-pre-push hook).
+Protected branches are never pushed directly — enforced server-side by
+GitHub branch rulesets.
 
 ## Coding standards
 

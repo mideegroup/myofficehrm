@@ -1,4 +1,4 @@
-# myOfficeHRM & Payroll
+# myOfficeHRM & payroll <small><small><small><small><small><small>by MiDee</small></small></small></small></small></small>
 
 An open-source HR platform that can be configured to fit different
 organisations without changing the core source code.
@@ -85,12 +85,12 @@ The spec canon lives in `docs/` and versions with code:
 
 ## Contributing
 
-See `CONTRIBUTING.md`. Every external PR must sign the CLA (bot-enforced
-from publication) — the commercial dual-license model depends on it.
+See `CONTRIBUTING.md`. Every external PR must sign the CLA (`CLA.md`,
+bot-enforced) — the commercial dual-license model depends on it.
 
 ## License
 
-Core: **AGPL-3.0** (LICENSE file ships at public release — no temporary
-licenses, per `docs/spec/10` §5). Premium modules: commercial terms via the
-private `myofficehrm-premium` packages. The `myOfficeHRM` marks are covered
-by `TRADEMARK.md`.
+Core: **AGPL-3.0** — see `LICENSE` (per `docs/spec/10` §5) — plus the
+attribution-preservation term in `NOTICE` (AGPL §7(b)). Premium
+modules: commercial terms via the private `myofficehrm-premium` packages.
+The `myOfficeHRM` marks are covered by `TRADEMARK.md`.
