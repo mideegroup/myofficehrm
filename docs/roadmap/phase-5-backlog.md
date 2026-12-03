@@ -2,7 +2,7 @@
 
 <!--
 status: normative planning artifact — cards reference canon; canon/specs win on conflict
-version: 0.3
+version: 0.4
 owner: product owner
 last-updated: 2026-12-03
 -->
@@ -323,8 +323,65 @@ and exhaustion behavior; authority matrix tests cover assignee, escalated
 employee, delegates, and override paths; full turbo + integration gates
 green.
 
-**Evidence:** _(on completion — commits + job fixtures + authority matrix
-+ consistency findings)_
+**Evidence:** implemented on `feature/p5-workflow-sla` (uncommitted
+pending owner review; branch cut from `development` tip `76c027c`).
+
+- **Sweep + atomic facts:** `workflow.sla` is registered in the P2-T9
+  runner at the §18 15-minute cadence. Each consumer pass claims a
+  bounded tenant-scoped batch through the reminder/timeout partial-index
+  shape, heartbeats per task, isolates each task in its own transaction,
+  and aggregates task failures into the job failure path so retry/backoff
+  and terminal `last_error` are the runner's normal semantics. Reminder,
+  timeout, and escalation each stamp state first under the instance lock
+  and write the §17.1 audit row plus §17.2 outbox event in that same
+  transaction; notification rows derive only from the outbox.
+- **Job fixtures (`apps/api/src/workflow-sla.integration.spec.ts`):**
+  7/7 on a migrated local database. The deterministic clock fixture
+  proves no reminder before T, exactly one reminder at T with the
+  execution-time covering delegate included, retry no-op without a
+  duplicate event/notification, exactly one timeout branch at 2T, and the
+  main approval still pending after the bounded branch. A second fixture
+  proves claim → user decision → execution is a no-op and a cancelled
+  task is a no-op. The runner leg poisons a pinned graph after minting
+  and proves a failing sweep retries and exhausts with `workflow.sla` in
+  `last_error`, not silence.
+- **Authority matrix:** after `next-approver` escalation, the original
+  assignee can still win; the recorded escalated employee can win;
+  delegates of either authority can decide; override-permission holders
+  retain the fallback; first decision wins and the other authority's
+  later decision receives the immutable-state conflict. Inbox visibility
+  includes both direct authorities without rewriting assignee
+  accountability.
+- **Escalation resolution:** `next-approver` walks the pinned main path's
+  `approved` route through automated/routing nodes and records the next
+  approval assignee in `escalatedToEmployeeId`; `delegation` notifies
+  currently covering delegates without rewriting authority; unresolved
+  targets stamp one parked escalation and journal
+  `workflow.escalation.unresolved`; already-escalated tasks do not
+  re-escalate.
+- **Timeout edge posture:** a pinned approval node without a `timeout`
+  edge never auto-decides and launches no side branch; the timeout visit
+  is still stamped/audited once, matching §8.3's terminal visit sentence.
+- **Reminder/escalation ordering (review note):** a post-escalation
+  reminder is unreachable by construction — `reminderDueAt = createdAt +
+  T` is strictly earlier than `timeoutDueAt = createdAt + 2T`, both are
+  once-only, and `processSlaTask` evaluates the reminder block before the
+  timeout block in every pass. Escalation exists only inside the timeout
+  branch, so whenever an escalation exists the reminder is necessarily
+  already stamped. §8.3's "assignee and currently covering delegates"
+  therefore always means the original assignee at reminder time; the
+  escalated authority's notification is the separate
+  `workflow.task.escalated` event. Parked escalations stamp `escalatedAt`
+  like resolved ones (one escalation per task is verbatim); the operator
+  path for a later-resolvable target is the journal-only
+  `workflow.escalation.unresolved` finding plus the override-permission
+  fallback, not an automatic retry.
+- **Consistency lane:** planted W5 drift in the approval task SLA pair
+  journals `workflow.task.sla-drift` and resolves by absence after the
+  timestamp is restored. The carried registry-shrink proof plants a live
+  instance against a node removed from the pinned graph, journals
+  `workflow.registry-shrink`, and resolves by absence; findings remain
+  journal-only with no repair path.
 
 **Non-goals:** repeating escalation chains, quorum/voting, reassignment
 UX, in-flight graph migration, premium designer.

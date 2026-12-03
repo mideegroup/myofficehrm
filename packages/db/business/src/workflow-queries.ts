@@ -1,4 +1,16 @@
-import { and, asc, desc, eq, isNull, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  isNull,
+  lte,
+  notInArray,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import { SEED_LEAVE_REQUEST_WORKFLOW } from "./seed.js";
@@ -134,6 +146,9 @@ export interface InsertWorkflowTaskInput {
   timeoutDueAt?: Date | null | undefined;
   completedBy?: string | null | undefined;
   completedAt?: Date | null | undefined;
+  /** Optional explicit mint timestamp — the graph executor passes the same
+   *  instant it uses for SLA derivation so W5 can compare exact timestamps. */
+  createdAt?: Date | undefined;
 }
 
 export async function insertWorkflowTask(
@@ -159,6 +174,7 @@ export async function insertWorkflowTask(
       completedBy: input.completedBy ?? null,
       completedAt: input.completedAt ?? null,
       createdBy: input.createdBy ?? null,
+      ...(input.createdAt === undefined ? {} : { createdAt: input.createdAt }),
     })
     .returning();
   const row = rows[0];
@@ -326,6 +342,92 @@ export async function listPendingWorkflowTasksByAssignee(
     .orderBy(asc(workflowTasks.createdAt), asc(workflowTasks.id));
 }
 
+/** §8.4's additive escalation axis — pending tasks where the employee is
+ *  either the original accountable assignee OR the recorded secondary
+ *  authority. The original assignee is never rewritten away. */
+export async function listPendingWorkflowTasksByDirectAuthority(
+  tx: BusinessTx,
+  employeeId: string,
+): Promise<WorkflowTaskWithInstance[]> {
+  return tx
+    .select({ task: workflowTasks, instance: workflowInstances })
+    .from(workflowTasks)
+    .innerJoin(
+      workflowInstances,
+      and(
+        eq(workflowTasks.tenantId, workflowInstances.tenantId),
+        eq(workflowTasks.workflowInstanceId, workflowInstances.id),
+      ),
+    )
+    .where(
+      where(
+        or(
+          eq(workflowTasks.assigneeEmployeeId, employeeId),
+          eq(workflowTasks.escalatedToEmployeeId, employeeId),
+        ),
+        eq(workflowTasks.status, "pending"),
+        eq(workflowInstances.status, "pending"),
+      ),
+    )
+    .orderBy(asc(workflowTasks.createdAt), asc(workflowTasks.id));
+}
+
+/** §8.3's reminder claim shape — the partial
+ *  `workflow_tasks_tenant_reminder_due_idx` predicate verbatim, oldest due
+ *  first. The batch is a claim candidate set only: state is rechecked under
+ *  the instance lock before anything fires. */
+export async function listDueWorkflowReminderTasks(
+  tx: BusinessTx,
+  now: Date,
+  limit: number,
+  excludeIds: readonly string[] = [],
+): Promise<WorkflowTaskRow[]> {
+  return tx
+    .select()
+    .from(workflowTasks)
+    .where(
+      and(
+        eq(workflowTasks.kind, "approval"),
+        eq(workflowTasks.status, "pending"),
+        isNull(workflowTasks.remindedAt),
+        lte(workflowTasks.reminderDueAt, now),
+        excludeIds.length > 0
+          ? notInArray(workflowTasks.id, [...excludeIds])
+          : undefined,
+      ),
+    )
+    .orderBy(asc(workflowTasks.reminderDueAt), asc(workflowTasks.id))
+    .limit(limit);
+}
+
+/** §8.3's timeout claim shape — the partial
+ *  `workflow_tasks_tenant_timeout_due_idx` predicate verbatim, oldest due
+ *  first. The branch itself still requires the pinned approval node's
+ *  `timeout` edge under the instance lock. */
+export async function listDueWorkflowTimeoutTasks(
+  tx: BusinessTx,
+  now: Date,
+  limit: number,
+  excludeIds: readonly string[] = [],
+): Promise<WorkflowTaskRow[]> {
+  return tx
+    .select()
+    .from(workflowTasks)
+    .where(
+      and(
+        eq(workflowTasks.kind, "approval"),
+        eq(workflowTasks.status, "pending"),
+        isNull(workflowTasks.timedOutAt),
+        lte(workflowTasks.timeoutDueAt, now),
+        excludeIds.length > 0
+          ? notInArray(workflowTasks.id, [...excludeIds])
+          : undefined,
+      ),
+    )
+    .orderBy(asc(workflowTasks.timeoutDueAt), asc(workflowTasks.id))
+    .limit(limit);
+}
+
 /** §7.3's override-axis enumeration — EVERY pending task on a pending
  *  instance (assigned AND parked), UNBOUNDED at the row layer like
  *  the parked read: the core intersects each row's resolved subject
@@ -434,6 +536,116 @@ export async function updateWorkflowTaskDecision(
       updatedAt: new Date(),
     })
     .where(eq(workflowTasks.id, id))
+    .returning();
+  return rows[0];
+}
+
+/** §8.3 reminder stamp — conditional on the un-reminded state so a
+ *  retried/concurrent claim cannot overwrite the first visit. The instance
+ *  lock is still the race boundary; this predicate is the write-side proof. */
+export async function stampWorkflowTaskReminder(
+  tx: BusinessTx,
+  id: string,
+  remindedAt: Date,
+): Promise<WorkflowTaskRow | undefined> {
+  const rows = await tx
+    .update(workflowTasks)
+    .set({ remindedAt, updatedAt: new Date() })
+    .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.remindedAt)))
+    .returning();
+  return rows[0];
+}
+
+/** §8.3 timeout stamp — same once-only write posture as the reminder. */
+export async function stampWorkflowTaskTimeout(
+  tx: BusinessTx,
+  id: string,
+  timedOutAt: Date,
+): Promise<WorkflowTaskRow | undefined> {
+  const rows = await tx
+    .update(workflowTasks)
+    .set({ timedOutAt, updatedAt: new Date() })
+    .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.timedOutAt)))
+    .returning();
+  return rows[0];
+}
+
+/** §8.4 escalation stamp — one escalation per task. `escalatedToEmployeeId`
+ *  is nullable because an unresolved escalation is deliberately parked
+ *  rather than rewritten or silently dropped. */
+export async function stampWorkflowTaskEscalation(
+  tx: BusinessTx,
+  id: string,
+  patch: {
+    escalatedAt: Date;
+    escalationTarget: "next-approver" | "delegation";
+    escalatedToEmployeeId: string | null;
+  },
+): Promise<WorkflowTaskRow | undefined> {
+  const rows = await tx
+    .update(workflowTasks)
+    .set({
+      escalatedAt: patch.escalatedAt,
+      escalationTarget: patch.escalationTarget,
+      escalatedToEmployeeId: patch.escalatedToEmployeeId,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.escalatedAt)))
+    .returning();
+  return rows[0];
+}
+
+/** Low-level correction seam for the SLA schedule pair. Workflow-core owns
+ *  the invariant derivation; this primitive exists for migrations, tests,
+ *  and future operator repair flows that must update the pair atomically. */
+
+/** Test-only fixture seam — writes created_at at full microsecond
+ *  precision (the shape database-defaulted rows carry, per the
+ *  column's defaultNow) through a text cast; the JS driver's Date
+ *  serialization truncates to milliseconds and cannot plant it. */
+export async function updateWorkflowTaskCreatedAt(
+  tx: BusinessTx,
+  id: string,
+  isoWithMicros: string,
+): Promise<void> {
+  await tx
+    .update(workflowTasks)
+    .set({ createdAt: sql`${isoWithMicros}::timestamptz` })
+    .where(eq(workflowTasks.id, id));
+}
+
+export async function updateWorkflowTaskSlaSchedule(
+  tx: BusinessTx,
+  id: string,
+  patch: {
+    reminderDueAt?: Date | null;
+    timeoutDueAt?: Date | null;
+  },
+): Promise<WorkflowTaskRow | undefined> {
+  const set: Record<string, unknown> = { updatedAt: new Date() };
+  if ("reminderDueAt" in patch)
+    set["reminderDueAt"] = patch.reminderDueAt ?? null;
+  if ("timeoutDueAt" in patch) set["timeoutDueAt"] = patch.timeoutDueAt ?? null;
+  const rows = await tx
+    .update(workflowTasks)
+    .set(set)
+    .where(eq(workflowTasks.id, id))
+    .returning();
+  return rows[0];
+}
+
+/** Low-level node-config write. Lifecycle services decide whether the
+ *  owning version is mutable; the query layer deliberately stays a row
+ *  primitive (the same posture as the insert/transition primitives). */
+export async function updateWorkflowNodeConfig(
+  tx: BusinessTx,
+  id: string,
+  config: unknown,
+): Promise<WorkflowNodeRow | undefined> {
+  const rows = await tx
+    .update(workflowNodes)
+    .set({ config, updatedAt: new Date() })
+    .where(eq(workflowNodes.id, id))
     .returning();
   return rows[0];
 }
@@ -915,14 +1127,55 @@ export async function listWorkflowInstancesForScan(
     .limit(limit);
 }
 
-export async function listWorkflowTasksForScan(
+/** §18 W5's scan shape — the ELIGIBLE set filtered in SQL (pending approval
+ *  tasks on pending instances pinning a node), keyset-paged on
+ *  `(created_at, id)` so the scan covers the whole population before
+ *  resolve-by-absence runs. Filtering after truncation was the P5-T4
+ *  review defect: historical completed rows could permanently crowd
+ *  newer eligible approvals out of the oldest-first page. The join also
+ *  answers the instance + pinned node in one round-trip (no per-row
+ *  N+1 in the scan loop). */
+export async function listPendingApprovalSlaScanPage(
   tx: BusinessTx,
-  limit = 1000,
-): Promise<WorkflowTaskRow[]> {
+  cursor: string | undefined,
+  limit: number,
+): Promise<
+  {
+    task: WorkflowTaskRow;
+    instance: WorkflowInstanceRow;
+    node: WorkflowNodeRow;
+  }[]
+> {
   return tx
-    .select()
+    .select({
+      task: workflowTasks,
+      instance: workflowInstances,
+      node: workflowNodes,
+    })
     .from(workflowTasks)
-    .orderBy(asc(workflowTasks.createdAt), asc(workflowTasks.id))
+    .innerJoin(
+      workflowInstances,
+      and(
+        eq(workflowTasks.tenantId, workflowInstances.tenantId),
+        eq(workflowTasks.workflowInstanceId, workflowInstances.id),
+      ),
+    )
+    .innerJoin(
+      workflowNodes,
+      and(
+        eq(workflowTasks.tenantId, workflowNodes.tenantId),
+        eq(workflowTasks.workflowNodeId, workflowNodes.id),
+      ),
+    )
+    .where(
+      and(
+        eq(workflowTasks.kind, "approval"),
+        eq(workflowTasks.status, "pending"),
+        eq(workflowInstances.status, "pending"),
+        cursor === undefined ? undefined : gt(workflowTasks.id, cursor),
+      ),
+    )
+    .orderBy(asc(workflowTasks.id))
     .limit(limit);
 }
 

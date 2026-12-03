@@ -23,15 +23,21 @@ import {
   listPublishedWorkflowVersionsForScan,
   listWorkflowInstancesForScan,
   listWorkflowNodesByVersion,
-  listWorkflowTasksForScan,
+  listPendingApprovalSlaScanPage,
   listWorkflowTransitionsByVersion,
   loadWorkflowGraphByVersionId,
   listParkedWorkflowTasks,
   listPermissionKeys,
   listPendingWorkflowTasks,
   listPendingWorkflowTasksByAssignee,
+  listPendingWorkflowTasksByDirectAuthority,
+  listDueWorkflowReminderTasks,
+  listDueWorkflowTimeoutTasks,
   listWorkflowInstancesBySubject,
   listWorkflowTasksByInstance,
+  stampWorkflowTaskEscalation,
+  stampWorkflowTaskReminder,
+  stampWorkflowTaskTimeout,
   updateWorkflowInstanceRuntime,
   updateWorkflowInstanceStatus,
   updateWorkflowInstanceTerminal,
@@ -170,6 +176,36 @@ export class WorkflowRepository {
     return listPendingWorkflowTasks(tx);
   }
 
+  /** §8.4's additive direct-authority enumeration — original assignee OR
+   *  recorded escalated employee. */
+  listPendingWorkflowTasksByDirectAuthority(
+    tx: BusinessTx,
+    employeeId: string,
+  ) {
+    return listPendingWorkflowTasksByDirectAuthority(tx, employeeId);
+  }
+
+  /** §8.3 claim candidates — index-shaped, small-batch inputs only.
+   *  `excludeIds` lets one sweep pass scan past rows that already failed
+   *  in THIS run so head-of-line poison cannot starve healthy candidates. */
+  listDueWorkflowReminderTasks(
+    tx: BusinessTx,
+    now: Date,
+    limit: number,
+    excludeIds?: readonly string[],
+  ) {
+    return listDueWorkflowReminderTasks(tx, now, limit, excludeIds);
+  }
+
+  listDueWorkflowTimeoutTasks(
+    tx: BusinessTx,
+    now: Date,
+    limit: number,
+    excludeIds?: readonly string[],
+  ) {
+    return listDueWorkflowTimeoutTasks(tx, now, limit, excludeIds);
+  }
+
   /** F-LEAVE-3's store read — the decision key's recorded holder. */
   findWorkflowTaskByDecisionKey(
     tx: BusinessTx,
@@ -187,6 +223,28 @@ export class WorkflowRepository {
     patch: DecideWorkflowTaskPatch,
   ) {
     return updateWorkflowTaskDecision(tx, id, patch);
+  }
+
+  /** §8.3/8.4's once-only SLA stamps — conditional writes beneath the
+   *  instance lock, never timestamp-arithmetic dedupe. */
+  stampWorkflowTaskReminder(tx: BusinessTx, id: string, remindedAt: Date) {
+    return stampWorkflowTaskReminder(tx, id, remindedAt);
+  }
+
+  stampWorkflowTaskTimeout(tx: BusinessTx, id: string, timedOutAt: Date) {
+    return stampWorkflowTaskTimeout(tx, id, timedOutAt);
+  }
+
+  stampWorkflowTaskEscalation(
+    tx: BusinessTx,
+    id: string,
+    patch: {
+      escalatedAt: Date;
+      escalationTarget: "next-approver" | "delegation";
+      escalatedToEmployeeId: string | null;
+    },
+  ) {
+    return stampWorkflowTaskEscalation(tx, id, patch);
   }
 
   /** §7.1's derivation write — `status` + `completed_at` only. */
@@ -308,8 +366,15 @@ export class WorkflowRepository {
     return listWorkflowInstancesForScan(tx, limit);
   }
 
-  listWorkflowTasksForScan(tx: BusinessTx, limit?: number) {
-    return listWorkflowTasksForScan(tx, limit);
+  /** §18 W5's eligible-set page — pending approvals on pending instances
+   *  with their pinned node joined, keyset on the id alone (a total order
+   *  immune to timestamp-precision round-trips). */
+  listPendingApprovalSlaScanPage(
+    tx: BusinessTx,
+    cursor: string | undefined,
+    limit: number,
+  ) {
+    return listPendingApprovalSlaScanPage(tx, cursor, limit);
   }
 
   listPublishedWorkflowVersionsForScan(tx: BusinessTx) {

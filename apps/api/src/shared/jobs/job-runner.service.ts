@@ -106,6 +106,9 @@ export const SWEEP_DEFS: readonly { type: string; intervalSeconds: number }[] =
     // workflow-reporting §7 — temporary conversion-window converger.
     // Five-minute cadence; removable once W4 (zero legacy NULL pins) is clean.
     { type: "workflow.legacy-backfill", intervalSeconds: 300 },
+    // workflow-reporting §18 — the SLA reminder/timeout/escalation sweep;
+    // fifteen-minute cadence is the spec table's verbatim row.
+    { type: "workflow.sla", intervalSeconds: 900 },
     // The crash-recovery net the task names: rows committed between
     // commit-time drain and a crash ride the periodic catch-up.
     { type: "outbox.drain", intervalSeconds: 60 },

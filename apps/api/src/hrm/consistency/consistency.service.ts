@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 
 import type { BusinessTx } from "../../shared/db/tenant-executor.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
@@ -175,6 +176,7 @@ export class ConsistencyService {
     @Inject(WorkflowCoreService)
     private readonly workflowCore: WorkflowCoreService,
     @Inject(TenantContext) private readonly context: TenantContext,
+    @Inject(ConfigService) private readonly config: ConfigService,
   ) {}
 
   // ── The scheduled scan (the job handler delegates here) ───────────
@@ -568,6 +570,158 @@ export class ConsistencyService {
             "warning",
           );
         }
+      }
+
+      // workflow-reporting §18 W5 — the SLA drift detector: a LIVE
+      // approval task's minted reminder/timeout timestamps must remain
+      // exactly derivable from its pinned approval node's config snapshot.
+      // A graph edit under the instance cannot rewrite the pinned row, but
+      // a studio/runtime defect that mutates it (or a bad migration/write)
+      // surfaces here — journal-only, never repaired.
+      // The eligible set is filtered in SQL (pending approval tasks on
+      // pending instances) and keyset-paged to completion — resolve-by-absence
+      // is only honest when the scan covered EVERY eligible row. Filtering
+      // after an unfiltered oldest-first truncation was the P5-T4 review
+      // defect: historical rows could crowd newer eligible approvals out of
+      // the page permanently.
+      const scanPageSize = this.config.get<number>(
+        "CONSISTENCY_SCAN_PAGE",
+        500,
+      );
+      // Keyset on the task id alone: the scan pages to completion either
+      // way, and a (createdAt, id) tuple cursor round-trips createdAt
+      // through the JS driver's millisecond precision — legacy rows
+      // carrying database-minted microseconds would re-match the boundary
+      // row forever at a full-page collision. The id is the only
+      // precision-immune total order.
+      let slaCursor: string | undefined;
+      for (;;) {
+        const page = await this.workflowRepo.listPendingApprovalSlaScanPage(
+          tx,
+          slaCursor,
+          scanPageSize,
+        );
+        if (page.length === 0) break;
+        for (const { task, instance, node } of page) {
+          if (node.type !== "approval") {
+            continue;
+          }
+          const config =
+            typeof node.config === "object" && node.config !== null
+              ? (node.config as Record<string, unknown>)
+              : {};
+          const sla =
+            typeof config["sla"] === "object" && config["sla"] !== null
+              ? (config["sla"] as Record<string, unknown>)
+              : {};
+          const afterHours =
+            typeof sla["afterHours"] === "number" &&
+            Number.isFinite(sla["afterHours"]) &&
+            sla["afterHours"] > 0
+              ? sla["afterHours"]
+              : undefined;
+          const expectedReminderAt =
+            afterHours === undefined
+              ? null
+              : new Date(
+                  task.createdAt.getTime() + afterHours * 3_600_000,
+                ).getTime();
+          const expectedTimeoutAt =
+            afterHours === undefined
+              ? null
+              : new Date(
+                  task.createdAt.getTime() + afterHours * 2 * 3_600_000,
+                ).getTime();
+          const actualReminderAt = task.reminderDueAt?.getTime() ?? null;
+          const actualTimeoutAt = task.timeoutDueAt?.getTime() ?? null;
+          if (
+            expectedReminderAt !== actualReminderAt ||
+            expectedTimeoutAt !== actualTimeoutAt
+          ) {
+            const facts =
+              typeof instance.context === "object" && instance.context !== null
+                ? (instance.context as Record<string, unknown>)["facts"]
+                : undefined;
+            const subjectEmployeeId =
+              typeof facts === "object" && facts !== null
+                ? (facts as Record<string, unknown>)["subjectEmployeeId"]
+                : undefined;
+            add(
+              "workflow.task.sla-drift",
+              [task.id],
+              {
+                workflowTaskId: task.id,
+                workflowInstanceId: instance.id,
+                workflowNodeId: node.id,
+                nodeKey: node.key,
+                afterHours: afterHours ?? null,
+                expectedReminderDueAt:
+                  expectedReminderAt === null
+                    ? null
+                    : new Date(expectedReminderAt).toISOString(),
+                actualReminderDueAt: task.reminderDueAt?.toISOString() ?? null,
+                expectedTimeoutDueAt:
+                  expectedTimeoutAt === null
+                    ? null
+                    : new Date(expectedTimeoutAt).toISOString(),
+                actualTimeoutDueAt: task.timeoutDueAt?.toISOString() ?? null,
+              },
+              "warning",
+              typeof subjectEmployeeId === "string"
+                ? subjectEmployeeId
+                : undefined,
+            );
+          }
+        }
+        const lastRow = page[page.length - 1]!;
+        slaCursor = lastRow.task.id;
+        if (page.length < scanPageSize) break;
+      }
+
+      // workflow.escalation.unresolved is written once by the SLA sweep —
+      // never scan-reproduced — so resolve-by-absence would close it on
+      // sight while the approval is still pending and unrescued. Retention
+      // IS the scan's reproduction: re-journal every open finding whose
+      // task remains pending with no recorded secondary authority. A
+      // decided/cancelled task stops reproducing and the finding closes;
+      // the once-only escalation stamp itself is unchanged.
+      let escalationFindingAfter: string | undefined;
+      for (;;) {
+        const escalationFindings = await this.repo.listFindingsPage(tx, {
+          kind: "workflow.escalation.unresolved",
+          status: "open",
+          after: escalationFindingAfter,
+          limit: 100,
+        });
+        if (escalationFindings.length === 0) break;
+        for (const finding of escalationFindings) {
+          const detail =
+            typeof finding.detail === "object" && finding.detail !== null
+              ? (finding.detail as Record<string, unknown>)
+              : {};
+          const taskId =
+            typeof detail["workflowTaskId"] === "string"
+              ? detail["workflowTaskId"]
+              : undefined;
+          if (taskId === undefined) continue;
+          const task = await this.workflowRepo.findWorkflowTaskById(tx, taskId);
+          if (
+            task !== undefined &&
+            task.status === "pending" &&
+            task.escalatedToEmployeeId === null
+          ) {
+            add(
+              "workflow.escalation.unresolved",
+              [task.id],
+              detail,
+              "warning",
+              finding.subjectEmployeeId ?? undefined,
+            );
+          }
+        }
+        escalationFindingAfter =
+          escalationFindings[escalationFindings.length - 1]!.id;
+        if (escalationFindings.length < 100) break;
       }
 
       // §11 — Employee↔active-Employment mirror drift (one finding per
