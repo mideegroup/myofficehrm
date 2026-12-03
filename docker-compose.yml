@@ -203,6 +203,11 @@ services:
       - JOBS_STALE_SECONDS
       - JOBS_MAX_ATTEMPTS
       - JOBS_DOC_EXPIRING_LEAD_DAYS
+      # workflow.sla sweep claim batch + W5 scan page size (P5-T4) —
+      # same bare pass-through posture: operator overrides in .env must
+      # reach the container, the api schema's defaults apply when unset.
+      - WORKFLOW_SLA_BATCH
+      - CONSISTENCY_SCAN_PAGE
     volumes:
       # FileObject bytes live here (local-disk StorageProvider —
       # `<root>/<bucket>/<generated-key>`); survives api restarts +
