@@ -570,6 +570,102 @@ export class ConsistencyService {
         }
       }
 
+      // workflow-reporting §18 W5 — the SLA drift detector: a LIVE
+      // approval task's minted reminder/timeout timestamps must remain
+      // exactly derivable from its pinned approval node's config snapshot.
+      // A graph edit under the instance cannot rewrite the pinned row, but
+      // a studio/runtime defect that mutates it (or a bad migration/write)
+      // surfaces here — journal-only, never repaired.
+      for (const task of await this.workflowRepo.listWorkflowTasksForScan(
+        tx,
+        1000,
+      )) {
+        if (
+          task.kind !== "approval" ||
+          task.status !== "pending" ||
+          task.workflowNodeId === null
+        ) {
+          continue;
+        }
+        const instance = await this.workflowRepo.findWorkflowInstanceById(
+          tx,
+          task.workflowInstanceId,
+        );
+        const node = await this.workflowRepo.findWorkflowNodeById(
+          tx,
+          task.workflowNodeId,
+        );
+        if (instance?.status !== "pending" || node?.type !== "approval") {
+          continue;
+        }
+        const config =
+          typeof node.config === "object" && node.config !== null
+            ? (node.config as Record<string, unknown>)
+            : {};
+        const sla =
+          typeof config["sla"] === "object" && config["sla"] !== null
+            ? (config["sla"] as Record<string, unknown>)
+            : {};
+        const afterHours =
+          typeof sla["afterHours"] === "number" &&
+          Number.isFinite(sla["afterHours"]) &&
+          sla["afterHours"] > 0
+            ? sla["afterHours"]
+            : undefined;
+        const expectedReminderAt =
+          afterHours === undefined
+            ? null
+            : new Date(
+                task.createdAt.getTime() + afterHours * 3_600_000,
+              ).getTime();
+        const expectedTimeoutAt =
+          afterHours === undefined
+            ? null
+            : new Date(
+                task.createdAt.getTime() + afterHours * 2 * 3_600_000,
+              ).getTime();
+        const actualReminderAt = task.reminderDueAt?.getTime() ?? null;
+        const actualTimeoutAt = task.timeoutDueAt?.getTime() ?? null;
+        if (
+          expectedReminderAt !== actualReminderAt ||
+          expectedTimeoutAt !== actualTimeoutAt
+        ) {
+          const facts =
+            typeof instance.context === "object" && instance.context !== null
+              ? (instance.context as Record<string, unknown>)["facts"]
+              : undefined;
+          const subjectEmployeeId =
+            typeof facts === "object" && facts !== null
+              ? (facts as Record<string, unknown>)["subjectEmployeeId"]
+              : undefined;
+          add(
+            "workflow.task.sla-drift",
+            [task.id],
+            {
+              workflowTaskId: task.id,
+              workflowInstanceId: instance.id,
+              workflowNodeId: node.id,
+              nodeKey: node.key,
+              afterHours: afterHours ?? null,
+              expectedReminderDueAt:
+                expectedReminderAt === null
+                  ? null
+                  : new Date(expectedReminderAt).toISOString(),
+              actualReminderDueAt: task.reminderDueAt?.toISOString() ?? null,
+              expectedTimeoutDueAt:
+                expectedTimeoutAt === null
+                  ? null
+                  : new Date(expectedTimeoutAt).toISOString(),
+              actualTimeoutDueAt: task.timeoutDueAt?.toISOString() ?? null,
+            },
+            "warning",
+            typeof subjectEmployeeId === "string"
+              ? subjectEmployeeId
+              : undefined,
+          );
+        }
+      }
+
       // §11 — Employee↔active-Employment mirror drift (one finding per
       // employee listing the drifted columns).
       for (const {

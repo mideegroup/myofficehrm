@@ -4,6 +4,7 @@ import type { z } from "zod";
 import {
   validateWorkflowGraph,
   WORKFLOW_SUBJECT_REGISTRY,
+  type WorkflowCondition,
   type WorkflowDeliveryMode,
   type WorkflowGraphNode,
   type WorkflowTransitionOutcome,
@@ -12,6 +13,7 @@ import {
 
 import { type AuditEntryInput, AuditWriter } from "../audit/audit-writer.js";
 import { validationFailed } from "../auth/errors.js";
+import { ConsistencyRepository } from "../consistency/consistency.repository.js";
 import type { AuthPrincipal } from "../auth/principal.js";
 import { ScopeResolver, scopeCovers } from "../auth/scope-resolver.js";
 import { OutboxService } from "../outbox/outbox.service.js";
@@ -35,6 +37,7 @@ import {
   isUniqueViolation,
   WorkflowRepository,
   type WorkflowInstanceRow,
+  type WorkflowNodeRow,
   type WorkflowTaskDecision,
   type WorkflowTaskRow,
   type WorkflowTaskWithInstance,
@@ -305,6 +308,8 @@ export class WorkflowCoreService {
     private readonly rowset: EmployeeRowsetRepository,
     @Inject(ScopeResolver) private readonly scope: ScopeResolver,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(ConsistencyRepository)
+    private readonly consistency: ConsistencyRepository,
     @Inject(TenantContext) private readonly context: TenantContext,
     @Inject(OutboxService) private readonly outbox: OutboxService,
   ) {}
@@ -779,6 +784,9 @@ export class WorkflowCoreService {
         "leave.rejected",
         "leave.cancelled",
         "document.expiring",
+        "workflow.task.reminded",
+        "workflow.task.timed-out",
+        "workflow.task.escalated",
       ],
       liveEmployeeIds: await this.liveReferencedEmployeeIds(tx, rows.nodes),
     };
@@ -929,6 +937,7 @@ export class WorkflowCoreService {
               ? new Date(now.getTime() + afterHours * 2 * 3_600_000)
               : null,
           createdBy: current.createdBy,
+          createdAt: now,
         });
         sequence += 1;
         assertContextBounded(context);
@@ -979,6 +988,7 @@ export class WorkflowCoreService {
           completedAt: now,
           completedBy: null,
           createdBy: current.createdBy,
+          createdAt: now,
         });
         context = {
           ...context,
@@ -1001,6 +1011,7 @@ export class WorkflowCoreService {
           sequence,
           kind: "notification",
           createdBy: current.createdBy,
+          createdAt: now,
         });
         await this.outbox.append(tx, this.tenantId(), {
           type: "workflow.notification.requested",
@@ -1121,6 +1132,557 @@ export class WorkflowCoreService {
     return null;
   }
 
+  // ── workflow.sla — §8.3/§8.4's sweep + bounded side branch ───────
+
+  /** Claim due SLA candidates in the index-shaped small batch. The rows
+   *  are candidates only: `processSlaTask` rechecks every state predicate
+   *  under the instance lock before it stamps or emits anything. */
+  async listDueSlaTasks(
+    tx: BusinessTx,
+    now: Date,
+    limit = 25,
+  ): Promise<WorkflowTaskRow[]> {
+    const reminders = await this.repo.listDueWorkflowReminderTasks(
+      tx,
+      now,
+      limit,
+    );
+    const timeouts = await this.repo.listDueWorkflowTimeoutTasks(
+      tx,
+      now,
+      limit,
+    );
+    const merged = new Map<string, WorkflowTaskRow>();
+    for (const row of [...reminders, ...timeouts]) merged.set(row.id, row);
+    return [...merged.values()]
+      .sort((a, b) => {
+        const dueA = Math.min(
+          a.reminderDueAt?.getTime() ?? Number.MAX_SAFE_INTEGER,
+          a.timeoutDueAt?.getTime() ?? Number.MAX_SAFE_INTEGER,
+        );
+        const dueB = Math.min(
+          b.reminderDueAt?.getTime() ?? Number.MAX_SAFE_INTEGER,
+          b.timeoutDueAt?.getTime() ?? Number.MAX_SAFE_INTEGER,
+        );
+        return dueA - dueB || (a.id < b.id ? -1 : 1);
+      })
+      .slice(0, limit);
+  }
+
+  /** Process ONE claimed approval task. The instance row lock is the race
+   *  boundary: a decision/cancel that committed between claim and execution
+   *  makes this method a no-op. Once-only is state (`remindedAt` /
+   *  `timedOutAt` / `escalatedAt`), never schedule arithmetic. */
+  async processSlaTask(
+    tx: BusinessTx,
+    taskId: string,
+    now: Date,
+  ): Promise<{
+    noOp: boolean;
+    reminded: boolean;
+    timedOut: boolean;
+    timeoutBranchExecuted: boolean;
+    escalated: boolean;
+  }> {
+    const result = {
+      noOp: false,
+      reminded: false,
+      timedOut: false,
+      timeoutBranchExecuted: false,
+      escalated: false,
+    };
+    const joined = await this.repo.findWorkflowTaskWithInstance(tx, taskId);
+    if (joined === undefined) {
+      result.noOp = true;
+      return result;
+    }
+    const locked = await this.repo.findWorkflowInstanceByIdForUpdate(
+      tx,
+      joined.instance.id,
+    );
+    if (locked === undefined) {
+      result.noOp = true;
+      return result;
+    }
+    let task = await this.repo.findWorkflowTaskById(tx, taskId);
+    if (
+      task === undefined ||
+      task.workflowInstanceId !== locked.id ||
+      task.kind !== "approval" ||
+      task.status !== "pending" ||
+      locked.status !== "pending"
+    ) {
+      result.noOp = true;
+      return result;
+    }
+    const entry = this.subjectFor(locked.subjectType);
+
+    // Reminder at T — assignee + the delegates covering RIGHT NOW (the
+    // execution-time Phase-3 rule), stamped in the same transaction as
+    // its audit row and outbox event.
+    if (
+      task.reminderDueAt !== null &&
+      task.reminderDueAt.getTime() <= now.getTime() &&
+      task.remindedAt === null
+    ) {
+      const stamped = await this.repo.stampWorkflowTaskReminder(
+        tx,
+        task.id,
+        now,
+      );
+      if (stamped !== undefined) {
+        task = stamped;
+        const recipients = await this.resolveReminderRecipients(
+          tx,
+          task,
+          entry,
+        );
+        await this.appendSlaAuditAndEvent(tx, locked, task, {
+          action: "workflow.task.reminded",
+          occurredAt: now,
+          recipientEmployeeIds: recipients,
+          values: {
+            remindedAt: now.toISOString(),
+            reminderDueAt: task.reminderDueAt?.toISOString() ?? null,
+            assigneeEmployeeId: task.assigneeEmployeeId,
+            recipientEmployeeIds: recipients,
+          },
+        });
+        result.reminded = true;
+      }
+    }
+
+    // Timeout at 2T — timeout never auto-decides. Even when the pinned
+    // node has no `timeout` edge, the visit is stamped/audited so the
+    // due-row claim cannot hot-loop forever; only the side branch is
+    // conditional on the edge (§8.3's terminal sentence).
+    if (
+      task.timeoutDueAt !== null &&
+      task.timeoutDueAt.getTime() <= now.getTime() &&
+      task.timedOutAt === null
+    ) {
+      const stamped = await this.repo.stampWorkflowTaskTimeout(
+        tx,
+        task.id,
+        now,
+      );
+      if (stamped !== undefined) {
+        task = stamped;
+        result.timedOut = true;
+        let branchGraph: RuntimeGraph | undefined;
+        let branchStart: WorkflowNodeRow | undefined;
+        if (locked.workflowVersionId !== null && task.workflowNodeId !== null) {
+          const rows = await this.repo.loadWorkflowGraphByVersionId(
+            tx,
+            locked.workflowVersionId,
+          );
+          if (rows === undefined) {
+            throw workflowDefinitionUnavailable(
+              "the pinned SLA graph is unreadable",
+            );
+          }
+          const graph = await this.validateRuntimeGraph(tx, rows, entry);
+          const approvalNode = graph.nodesById.get(task.workflowNodeId);
+          if (approvalNode === undefined || approvalNode.type !== "approval") {
+            throw workflowDefinitionUnavailable(
+              "the SLA task does not pin a resolvable approval node",
+            );
+          }
+          const timeoutEdge = outcomeEdge(graph, approvalNode.id, "timeout");
+          branchGraph = graph;
+          branchStart =
+            timeoutEdge === undefined
+              ? undefined
+              : graph.nodesById.get(timeoutEdge.toNodeId);
+        }
+        const branchExecuted =
+          branchGraph !== undefined && branchStart !== undefined;
+        // The timeout fact is causal parent of the branch: audit/event order
+        // inside the transaction mirrors that causality before any escalation
+        // rows the branch may append.
+        await this.appendSlaAuditAndEvent(tx, locked, task, {
+          action: "workflow.task.timed-out",
+          occurredAt: now,
+          recipientEmployeeIds: [],
+          values: {
+            timedOutAt: now.toISOString(),
+            timeoutDueAt: task.timeoutDueAt?.toISOString() ?? null,
+            assigneeEmployeeId: task.assigneeEmployeeId,
+            branchExecuted,
+          },
+        });
+        if (branchGraph !== undefined && branchStart !== undefined) {
+          const branch = await this.executeSlaBranch(tx, {
+            binding: entry,
+            graph: branchGraph,
+            instance: locked,
+            approvalTask: task,
+            startNode: branchStart,
+            now,
+          });
+          result.escalated = branch.escalated;
+        }
+        result.timeoutBranchExecuted = branchExecuted;
+      }
+    }
+    return result;
+  }
+
+  private async resolveReminderRecipients(
+    tx: BusinessTx,
+    task: WorkflowTaskRow,
+    entry: WorkflowSubjectBinding,
+  ): Promise<string[]> {
+    if (task.assigneeEmployeeId === null) return [];
+    const delegates = await this.rowset.resolveDelegationCoverage(
+      tx,
+      task.assigneeEmployeeId,
+      entry.delegationScope,
+      businessToday(),
+    );
+    return [...new Set([task.assigneeEmployeeId, ...delegates])];
+  }
+
+  /** Same-transaction §8.5 write: one audit row + one outbox event for
+   *  one SLA state transition. Either both commit with the stamp or the
+   *  whole task transaction rolls back — never one without the other. */
+  private async appendSlaAuditAndEvent(
+    tx: BusinessTx,
+    instance: WorkflowInstanceRow,
+    task: WorkflowTaskRow,
+    input: {
+      action:
+        | "workflow.task.reminded"
+        | "workflow.task.timed-out"
+        | "workflow.task.escalated";
+      occurredAt: Date;
+      recipientEmployeeIds: string[];
+      values: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    const tenantId = this.tenantId();
+    const context = asRecord(instance.context);
+    const facts = asRecord(context["facts"]);
+    const subjectEmployeeId =
+      typeof facts["subjectEmployeeId"] === "string"
+        ? facts["subjectEmployeeId"]
+        : null;
+    await this.audit.append(tx, tenantId, {
+      action: input.action,
+      actorType: "system",
+      entityType: "workflowTask",
+      entityId: task.id,
+      newValues: input.values,
+    });
+    await this.outbox.append(tx, tenantId, {
+      type: input.action,
+      occurredAt: input.occurredAt,
+      payload: {
+        tenant_id: tenantId,
+        actorId: null,
+        workflowInstanceId: instance.id,
+        workflowVersionId: instance.workflowVersionId,
+        workflowNodeId: task.workflowNodeId,
+        workflowTaskId: task.id,
+        subjectType: instance.subjectType,
+        subjectId: instance.subjectId,
+        employeeId: subjectEmployeeId,
+        facts,
+        recipientEmployeeIds: input.recipientEmployeeIds,
+        assigneeEmployeeId: task.assigneeEmployeeId,
+        escalatedToEmployeeId: task.escalatedToEmployeeId,
+        escalationTarget: task.escalationTarget,
+        occurredAt: input.occurredAt.toISOString(),
+      },
+    });
+  }
+
+  /** Execute the bounded SLA side branch. Only `timeout`, `notification`,
+   *  and `escalate` are executable here — human work, update capabilities,
+   *  and terminal nodes remain main-path semantics. A missing outbound
+   *  `always` edge is the branch's successful end, not an error. */
+  private async executeSlaBranch(
+    tx: BusinessTx,
+    input: {
+      binding: WorkflowSubjectBinding;
+      graph: RuntimeGraph;
+      instance: WorkflowInstanceRow;
+      approvalTask: WorkflowTaskRow;
+      startNode: WorkflowNodeRow;
+      now: Date;
+    },
+  ): Promise<{ escalated: boolean }> {
+    const { binding, graph, instance, now } = input;
+    let task = input.approvalTask;
+    let node = input.startNode;
+    let context = asRecord(instance.context);
+    let sequence =
+      (await this.repo.latestWorkflowTaskSequence(tx, instance.id)) + 1;
+    let escalated = false;
+    const maxSteps = Math.max(4, graph.rows.nodes.length + 1);
+    for (let steps = 0; steps < maxSteps; steps += 1) {
+      if (node.type === "timeout") {
+        context = this.recordSlaNode(context, node.key, {
+          executedAt: now.toISOString(),
+        });
+      } else if (node.type === "notification") {
+        const config = asRecord(node.config);
+        const record = await this.repo.insertWorkflowTask(tx, {
+          workflowInstanceId: instance.id,
+          workflowNodeId: node.id,
+          sequence,
+          kind: "notification",
+          createdBy: instance.createdBy,
+          createdAt: now,
+        });
+        sequence += 1;
+        await this.outbox.append(tx, this.tenantId(), {
+          type: "workflow.notification.requested",
+          occurredAt: now,
+          payload: {
+            tenant_id: this.tenantId(),
+            workflowInstanceId: instance.id,
+            workflowVersionId: instance.workflowVersionId,
+            workflowNodeId: node.id,
+            executionTaskId: record.id,
+            templateKey: config["templateKey"],
+            recipientSources: config["recipients"],
+            subjectType: instance.subjectType,
+            subjectId: instance.subjectId,
+            employeeId: asRecord(context["facts"])["subjectEmployeeId"],
+            facts: asRecord(context["facts"]),
+            trigger: asRecord(context["trigger"]),
+            decisionTaskId: task.id,
+            decision: null,
+            decidedBy: null,
+            slaBranch: true,
+          },
+        });
+        await this.repo.completeWorkflowTask(tx, record.id, {
+          completedAt: now,
+          completedBy: null,
+        });
+        context = this.recordSlaNode(context, node.key, {
+          executedAt: now.toISOString(),
+          executionTaskId: record.id,
+        });
+      } else if (node.type === "escalate") {
+        if (task.escalatedAt === null) {
+          const escalation = await this.resolveEscalation(tx, {
+            binding,
+            graph,
+            instance,
+            approvalTask: task,
+            node,
+          });
+          const stamped = await this.repo.stampWorkflowTaskEscalation(
+            tx,
+            task.id,
+            {
+              escalatedAt: now,
+              escalationTarget: escalation.target,
+              escalatedToEmployeeId: escalation.escalatedToEmployeeId,
+            },
+          );
+          if (stamped !== undefined) {
+            task = stamped;
+            escalated = true;
+            await this.appendSlaAuditAndEvent(tx, instance, task, {
+              action: "workflow.task.escalated",
+              occurredAt: now,
+              recipientEmployeeIds: escalation.recipientEmployeeIds,
+              values: {
+                escalatedAt: now.toISOString(),
+                escalationTarget: escalation.target,
+                escalatedToEmployeeId: escalation.escalatedToEmployeeId,
+                resolution: escalation.resolution,
+                recipientEmployeeIds: escalation.recipientEmployeeIds,
+              },
+            });
+            if (escalation.resolution === "unresolved") {
+              const facts = asRecord(context["facts"]);
+              await this.consistency.upsertFinding(tx, {
+                kind: "workflow.escalation.unresolved",
+                severity: "warning",
+                fingerprint: `workflow.escalation.unresolved:${task.id}`,
+                detail: {
+                  workflowInstanceId: instance.id,
+                  workflowTaskId: task.id,
+                  workflowNodeId: node.id,
+                  escalationTarget: escalation.target,
+                  reason: escalation.reason ?? "unresolvable",
+                },
+                subjectEmployeeId:
+                  typeof facts["subjectEmployeeId"] === "string"
+                    ? facts["subjectEmployeeId"]
+                    : undefined,
+              });
+            }
+          }
+        }
+        context = this.recordSlaNode(context, node.key, {
+          executedAt: now.toISOString(),
+          escalationTarget: asRecord(node.config)["target"] ?? null,
+          alreadyEscalated: task.escalatedAt !== null && !escalated,
+        });
+      } else {
+        throw workflowDefinitionUnavailable(
+          `node ${node.key} (${node.type}) is not executable inside an SLA branch`,
+        );
+      }
+
+      const edge = outcomeEdge(graph, node.id, "always");
+      const next =
+        edge === undefined ? undefined : graph.nodesById.get(edge.toNodeId);
+      if (edge === undefined || next === undefined) {
+        assertContextBounded(context);
+        await this.repo.updateWorkflowInstanceRuntime(tx, instance.id, {
+          context,
+        });
+        return { escalated };
+      }
+      node = next;
+    }
+    throw workflowDefinitionUnavailable(
+      "SLA branch execution did not converge",
+    );
+  }
+
+  private recordSlaNode(
+    context: Record<string, unknown>,
+    nodeKey: string,
+    output: Record<string, unknown>,
+  ): Record<string, unknown> {
+    return {
+      ...context,
+      nodes: {
+        ...asRecord(context["nodes"]),
+        [nodeKey]: output,
+      },
+    };
+  }
+
+  private async resolveEscalation(
+    tx: BusinessTx,
+    input: {
+      binding: WorkflowSubjectBinding;
+      graph: RuntimeGraph;
+      instance: WorkflowInstanceRow;
+      approvalTask: WorkflowTaskRow;
+      node: WorkflowNodeRow;
+    },
+  ): Promise<{
+    target: "next-approver" | "delegation";
+    resolution: "resolved" | "unresolved";
+    escalatedToEmployeeId: string | null;
+    recipientEmployeeIds: string[];
+    reason?: string;
+  }> {
+    const config = asRecord(input.node.config);
+    const target =
+      config["target"] === "delegation" ? "delegation" : "next-approver";
+    if (target === "delegation") {
+      const delegates =
+        input.approvalTask.assigneeEmployeeId === null
+          ? []
+          : await this.rowset.resolveDelegationCoverage(
+              tx,
+              input.approvalTask.assigneeEmployeeId,
+              input.binding.delegationScope,
+              businessToday(),
+            );
+      return delegates.length > 0
+        ? {
+            target,
+            resolution: "resolved",
+            escalatedToEmployeeId: null,
+            recipientEmployeeIds: delegates,
+          }
+        : {
+            target,
+            resolution: "unresolved",
+            escalatedToEmployeeId: null,
+            recipientEmployeeIds: [],
+            reason: "no-covering-delegate",
+          };
+    }
+    const nextAssignee = await this.resolveNextApprovalAssignee(tx, input);
+    return nextAssignee === null
+      ? {
+          target,
+          resolution: "unresolved",
+          escalatedToEmployeeId: null,
+          recipientEmployeeIds: [],
+          reason: "next-approver-unresolvable",
+        }
+      : {
+          target,
+          resolution: "resolved",
+          escalatedToEmployeeId: nextAssignee,
+          recipientEmployeeIds: [nextAssignee],
+        };
+  }
+
+  /** §8.4 `next-approver`: walk the pinned MAIN path's `approved` outcome
+   *  from the timed-out approval node through automated/routing nodes until
+   *  the next approval node, then resolve exactly the assignee that node
+   *  would mint. No rewrite of the original assignee ever happens. */
+  private async resolveNextApprovalAssignee(
+    tx: BusinessTx,
+    input: {
+      binding: WorkflowSubjectBinding;
+      graph: RuntimeGraph;
+      instance: WorkflowInstanceRow;
+      approvalTask: WorkflowTaskRow;
+    },
+  ): Promise<string | null> {
+    if (input.approvalTask.workflowNodeId === null) return null;
+    let edge = outcomeEdge(
+      input.graph,
+      input.approvalTask.workflowNodeId,
+      "approved",
+    );
+    let node =
+      edge === undefined ? undefined : input.graph.nodesById.get(edge.toNodeId);
+    const context = asRecord(input.instance.context);
+    for (
+      let steps = 0;
+      node !== undefined && steps <= input.graph.rows.nodes.length;
+      steps += 1
+    ) {
+      if (node.type === "approval") {
+        return this.resolveNodeAssignee(
+          tx,
+          input.binding,
+          input.instance,
+          asRecord(asRecord(node.config)["assignee"]),
+        );
+      }
+      if (node.type === "condition") {
+        const outcome = evaluateWorkflowCondition(
+          asRecord(node.config) as unknown as WorkflowCondition,
+          context,
+        )
+          ? "true"
+          : "false";
+        edge = outcomeEdge(input.graph, node.id, outcome);
+      } else if (
+        node.type === "notification" ||
+        node.type === "update-field" ||
+        node.type === "create-task"
+      ) {
+        edge = outcomeEdge(input.graph, node.id, "always");
+      } else {
+        return null;
+      }
+      node =
+        edge === undefined
+          ? undefined
+          : input.graph.nodesById.get(edge.toNodeId);
+    }
+    return null;
+  }
+
   // ── decide — §7.3's three paths + F-LEAVE-3's store check ─────────
 
   /**
@@ -1226,6 +1788,7 @@ export class WorkflowCoreService {
     let via: "assignee" | "delegate" | "override" | undefined;
     let decidedAsDelegateOf: string | undefined;
     let subjectEmployeeId: string | undefined;
+    let escalatedAuthority = false;
     if (
       ownEmployeeId !== undefined &&
       task.assigneeEmployeeId !== null &&
@@ -1234,17 +1797,34 @@ export class WorkflowCoreService {
       via = "assignee";
     } else if (
       ownEmployeeId !== undefined &&
-      task.assigneeEmployeeId !== null
+      task.escalatedToEmployeeId !== null &&
+      ownEmployeeId === task.escalatedToEmployeeId
     ) {
-      const coverage = await this.rowset.resolveDelegationCoverage(
-        tx,
+      // §8.4 — escalation is ADDITIVE authority, never reassignment.
+      // The recorded escalated employee decides with the same force as
+      // the original assignee; the audit marks which authority axis won.
+      via = "assignee";
+      escalatedAuthority = true;
+    } else if (ownEmployeeId !== undefined) {
+      // Delegates of EITHER direct authority evaluate normally — coverage
+      // resolves live at decide time, exactly as the Phase-3 rule requires.
+      for (const delegator of [
         task.assigneeEmployeeId,
-        entry.delegationScope,
-        businessToday(),
-      );
-      if (coverage.includes(ownEmployeeId)) {
-        via = "delegate";
-        decidedAsDelegateOf = task.assigneeEmployeeId;
+        task.escalatedToEmployeeId,
+      ]) {
+        if (delegator === null) continue;
+        const coverage = await this.rowset.resolveDelegationCoverage(
+          tx,
+          delegator,
+          entry.delegationScope,
+          businessToday(),
+        );
+        if (coverage.includes(ownEmployeeId)) {
+          via = "delegate";
+          decidedAsDelegateOf = delegator;
+          escalatedAuthority = delegator === task.escalatedToEmployeeId;
+          break;
+        }
       }
     }
     if (via === undefined) {
@@ -1422,6 +2002,7 @@ export class WorkflowCoreService {
             ...(decidedAsDelegateOf !== undefined
               ? { decidedAsDelegateOf }
               : {}),
+            ...(escalatedAuthority ? { escalatedAuthority: true } : {}),
             ...(via === "override" ? { override: true } : {}),
           },
         },
@@ -1679,15 +2260,18 @@ export class WorkflowCoreService {
         }
       };
       if (scope.ownEmployeeId !== undefined) {
-        // Axis 1 — assignee.
+        // Axis 1 — direct authority: original assignee OR §8.4's recorded
+        // escalated employee (additive visibility; the assignee is never
+        // rewritten away).
         offer(
-          await this.repo.listPendingWorkflowTasksByAssignee(
+          await this.repo.listPendingWorkflowTasksByDirectAuthority(
             tx,
             scope.ownEmployeeId,
           ),
         );
         // Axis 2 — delegate coverage, one enumeration per registered
-        // delegation scope.
+        // delegation scope. A delegate of EITHER the original assignee or
+        // the escalated employee sees the task on the same axis.
         const delegationScopes = new Set(
           [...this.subjects.values()].map((b) => b.delegationScope),
         );
@@ -1699,10 +2283,11 @@ export class WorkflowCoreService {
             today,
           );
           for (const delegatorId of delegators) {
-            const rows = await this.repo.listPendingWorkflowTasksByAssignee(
-              tx,
-              delegatorId,
-            );
+            const rows =
+              await this.repo.listPendingWorkflowTasksByDirectAuthority(
+                tx,
+                delegatorId,
+              );
             offer(
               rows.filter(
                 (row) =>

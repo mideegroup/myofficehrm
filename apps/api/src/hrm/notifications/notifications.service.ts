@@ -269,6 +269,10 @@ export class NotificationsService implements OnModuleInit {
         return this.resolveLeaveCancelled(tx, data);
       case "document.expiring":
         return this.resolveDocumentExpiring(tx, data);
+      case "workflow.task.reminded":
+      case "workflow.task.timed-out":
+      case "workflow.task.escalated":
+        return this.resolveWorkflowSlaEvent(tx, data);
       default:
         return EMPTY_RESOLUTION;
     }
@@ -555,6 +559,49 @@ export class NotificationsService implements OnModuleInit {
     };
   }
 
+  /** workflow-reporting §8.5/§17.3 — reminder/timeout/escalation delivery
+   *  derives from the SLA outbox event, never from an inline Notification
+   *  write in the sweep. The sweep resolves the employee recipient set at
+   *  execution time (the §8.3 delegate-coverage rule) and carries it in the
+   *  event; derivation still resolves employee → user live and applies the
+   *  ordinary preference/dedupe guards. */
+  private async resolveWorkflowSlaEvent(
+    tx: BusinessTx,
+    data: Record<string, unknown>,
+  ): Promise<RecipientResolution> {
+    const facts =
+      typeof data["facts"] === "object" && data["facts"] !== null
+        ? (data["facts"] as Record<string, unknown>)
+        : {};
+    const recipientEmployeeIds = Array.isArray(data["recipientEmployeeIds"])
+      ? data["recipientEmployeeIds"].filter(
+          (id): id is string => typeof id === "string",
+        )
+      : [];
+    const recipients = new Set<string>();
+    for (const employeeId of new Set(recipientEmployeeIds)) {
+      const user = await this.employeeUserId(tx, employeeId);
+      if (user !== undefined) recipients.add(user);
+    }
+    const context = await this.leaveCopyContext(tx, {
+      ...facts,
+      employeeId: data["employeeId"] ?? facts["subjectEmployeeId"],
+    });
+    return {
+      recipients,
+      context,
+      refs: {
+        requestId: str(data["subjectId"]),
+        taskId: str(data["workflowTaskId"]),
+        employeeId: str(data["employeeId"]),
+        leaveTypeId: facts["leaveTypeId"],
+        assigneeEmployeeId: str(data["assigneeEmployeeId"]),
+        escalatedToEmployeeId: str(data["escalatedToEmployeeId"]),
+        escalationTarget: str(data["escalationTarget"]),
+      },
+    };
+  }
+
   // ── Shared resolution legs ────────────────────────────────────────
 
   /** employee → linked user; NULL = SKIP (never a failure — the row
@@ -675,6 +722,9 @@ const NOTIFICATION_CATEGORY_FOR_TYPE: Record<string, string> = {
   "leave.rejected": "leave",
   "leave.cancelled": "leave",
   "document.expiring": "documents",
+  "workflow.task.reminded": "approval",
+  "workflow.task.timed-out": "approval",
+  "workflow.task.escalated": "approval",
 } as const;
 
 /** `03` §8's app-enforced rule — `security` rows can never suppress.
@@ -692,6 +742,9 @@ const INAPP_TITLE_DEFAULTS: Record<string, string> = {
   "leave.rejected": "Leave request rejected",
   "leave.cancelled": "Leave request cancelled",
   "document.expiring": "Document expiring soon",
+  "workflow.task.reminded": "Approval reminder",
+  "workflow.task.timed-out": "Approval deadline passed",
+  "workflow.task.escalated": "Approval escalated",
 };
 
 interface RecipientResolution {

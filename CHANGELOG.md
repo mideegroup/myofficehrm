@@ -99,6 +99,36 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P5-T4 — workflow SLA, reminders & escalation jobs** (2026-12-03, on
+  `feature/p5-workflow-sla` — uncommitted pending owner review): the
+  `workflow.sla` consumer joins the tenant-scoped job-runner sweep
+  vocabulary at the spec's 15-minute cadence. Due approval tasks are
+  claimed through the reminder/timeout partial-index shape in bounded
+  batches, then every state predicate is rechecked under the workflow
+  instance lock. Reminder and timeout execution are once-only by state
+  stamps (`remindedAt`/`timedOutAt`/`escalatedAt`), never timestamp
+  arithmetic; reminder recipients resolve the assignee plus delegates
+  covering at execution time; timeout never auto-decides — the main
+  approval remains pending while the pinned `timeout` edge executes its
+  bounded side branch once, and a node without that edge still records
+  the terminal once-only visit. Escalation is additive rather than
+  reassignment: `next-approver` resolves and records
+  `escalatedToEmployeeId` as secondary decide authority, delegates of
+  either authority evaluate normally, the first decision wins under the
+  instance lock, and `delegation` notifies currently covering delegates
+  without rewriting accountability. Unresolved escalation parks with a
+  journal-only consistency finding; one escalation per task is enforced
+  by the stamp. Every reminder/timeout/escalation writes its audit row
+  and §17.2 outbox event in the same transaction as the state change,
+  and notifications derive only from those outbox events. The §18 lane
+  gains W5 SLA-config drift plus the carried registry-shrink finding
+  proof, both journal-only and resolving by absence.
+  `workflow-sla.integration.spec.ts` proves reminder-before/at-T timing,
+  once-only retry, decision/cancel race no-ops, the full post-escalation
+  authority matrix, delegation/unresolved escalation, no-timeout-edge
+  posture, runner retry/exhaustion `last_error`, W5 drift resolution, and
+  registry-shrink resolution — 7/7 on a migrated local database.
+
 - **P5-T3 — generalized workflow runtime + leave conversion** (2026-12-03,
   on `feature/p5-workflow-runtime` — uncommitted pending owner review):
   the approval core now executes pinned published graphs rather than a

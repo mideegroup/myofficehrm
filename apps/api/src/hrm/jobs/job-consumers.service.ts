@@ -106,6 +106,7 @@ export class JobConsumersService implements OnModuleInit {
     this.runner.registerHandler("workflow.legacy-backfill", (ctx) =>
       this.workflowLegacyBackfill(ctx),
     );
+    this.runner.registerHandler("workflow.sla", (ctx) => this.workflowSla(ctx));
     this.runner.registerHandler("outbox.drain", (ctx) => this.drainOutbox(ctx));
     this.runner.registerHandler(
       JOB_IMPORT_VALIDATE,
@@ -326,6 +327,49 @@ export class JobConsumersService implements OnModuleInit {
       `consistency.check: posture + domain assertions clean at ${report.checkedAt}`,
     );
     void ctx;
+  }
+
+  /** workflow-reporting §8.3 — the SLA sweep. Claims one small
+   *  tenant-scoped batch through the due+pending partial indexes, then
+   *  processes each task in its OWN transaction so one poisoned pinned
+   *  graph cannot roll back the reminders/timeouts that already
+   *  committed. Per-task failures aggregate into the job throw — the
+   *  runner's heartbeat/retry/exhaustion lane surfaces them in
+   *  `last_error`, never silently. */
+  private async workflowSla(ctx: JobRunContext): Promise<void> {
+    const claimedAt = new Date();
+    const claimed = await this.workflowCore.withTx((tx) =>
+      this.workflowCore.listDueSlaTasks(tx, claimedAt, 25),
+    );
+    const failures: string[] = [];
+    let fired = 0;
+    for (const candidate of claimed) {
+      try {
+        const result = await this.workflowCore.withTx((tx) =>
+          this.workflowCore.processSlaTask(tx, candidate.id, new Date()),
+        );
+        if (result.reminded || result.timedOut) fired += 1;
+      } catch (error) {
+        failures.push(
+          `${candidate.id.slice(0, 8)}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+      await ctx.heartbeat();
+    }
+    if (claimed.length > 0) {
+      this.log.log(
+        `workflow.sla: claimed ${claimed.length}, fired ${fired}, failed ${failures.length}`,
+      );
+    }
+    if (failures.length > 0) {
+      throw new Error(
+        `workflow.sla: ${failures.length} task(s) failed (${failures
+          .join("; ")
+          .slice(0, 2000)})`,
+      );
+    }
   }
 
   /** workflow-reporting §7/§18 — the bounded conversion-window job. It is

@@ -380,6 +380,27 @@ export const SEED_NOTIFICATION_TEMPLATES: readonly SeedNotificationTemplate[] =
       subject: null,
       body: "{{documentLabel}} expires on {{expiryDate}}.",
     },
+    {
+      key: "workflow.task.reminded",
+      channel: "inapp",
+      locale: "en",
+      subject: null,
+      body: "Approval for {{requesterName}}'s {{leaveTypeName}} request ({{startDate}} to {{endDate}}) is awaiting action.",
+    },
+    {
+      key: "workflow.task.timed-out",
+      channel: "inapp",
+      locale: "en",
+      subject: null,
+      body: "Approval for {{requesterName}}'s {{leaveTypeName}} request ({{startDate}} to {{endDate}}) passed its response deadline.",
+    },
+    {
+      key: "workflow.task.escalated",
+      channel: "inapp",
+      locale: "en",
+      subject: null,
+      body: "Approval for {{requesterName}}'s {{leaveTypeName}} request ({{startDate}} to {{endDate}}) was escalated to you.",
+    },
   ];
 
 // ── Demo org data (P2-T5, spec 08 §9) ────────────────────────────────

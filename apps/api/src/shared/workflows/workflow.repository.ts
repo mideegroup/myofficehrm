@@ -30,8 +30,14 @@ import {
   listPermissionKeys,
   listPendingWorkflowTasks,
   listPendingWorkflowTasksByAssignee,
+  listPendingWorkflowTasksByDirectAuthority,
+  listDueWorkflowReminderTasks,
+  listDueWorkflowTimeoutTasks,
   listWorkflowInstancesBySubject,
   listWorkflowTasksByInstance,
+  stampWorkflowTaskEscalation,
+  stampWorkflowTaskReminder,
+  stampWorkflowTaskTimeout,
   updateWorkflowInstanceRuntime,
   updateWorkflowInstanceStatus,
   updateWorkflowInstanceTerminal,
@@ -170,6 +176,24 @@ export class WorkflowRepository {
     return listPendingWorkflowTasks(tx);
   }
 
+  /** §8.4's additive direct-authority enumeration — original assignee OR
+   *  recorded escalated employee. */
+  listPendingWorkflowTasksByDirectAuthority(
+    tx: BusinessTx,
+    employeeId: string,
+  ) {
+    return listPendingWorkflowTasksByDirectAuthority(tx, employeeId);
+  }
+
+  /** §8.3 claim candidates — index-shaped, small-batch inputs only. */
+  listDueWorkflowReminderTasks(tx: BusinessTx, now: Date, limit: number) {
+    return listDueWorkflowReminderTasks(tx, now, limit);
+  }
+
+  listDueWorkflowTimeoutTasks(tx: BusinessTx, now: Date, limit: number) {
+    return listDueWorkflowTimeoutTasks(tx, now, limit);
+  }
+
   /** F-LEAVE-3's store read — the decision key's recorded holder. */
   findWorkflowTaskByDecisionKey(
     tx: BusinessTx,
@@ -187,6 +211,28 @@ export class WorkflowRepository {
     patch: DecideWorkflowTaskPatch,
   ) {
     return updateWorkflowTaskDecision(tx, id, patch);
+  }
+
+  /** §8.3/8.4's once-only SLA stamps — conditional writes beneath the
+   *  instance lock, never timestamp-arithmetic dedupe. */
+  stampWorkflowTaskReminder(tx: BusinessTx, id: string, remindedAt: Date) {
+    return stampWorkflowTaskReminder(tx, id, remindedAt);
+  }
+
+  stampWorkflowTaskTimeout(tx: BusinessTx, id: string, timedOutAt: Date) {
+    return stampWorkflowTaskTimeout(tx, id, timedOutAt);
+  }
+
+  stampWorkflowTaskEscalation(
+    tx: BusinessTx,
+    id: string,
+    patch: {
+      escalatedAt: Date;
+      escalationTarget: "next-approver" | "delegation";
+      escalatedToEmployeeId: string | null;
+    },
+  ) {
+    return stampWorkflowTaskEscalation(tx, id, patch);
   }
 
   /** §7.1's derivation write — `status` + `completed_at` only. */
