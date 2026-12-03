@@ -291,16 +291,43 @@ export class EssLeaveController {
     @Headers("idempotency-key") idempotencyKey: string | undefined,
     @Req() request: Request & RequestWithId,
   ) {
-    return this.envelope(
-      request,
-      await this.leave.decideApproval(
-        parseBody(uuidParam, id),
-        parseBody(essLeaveDecisionBody, body ?? {}),
-        principal,
-        requestMeta(request),
-        { ...(idempotencyKey === undefined ? {} : { idempotencyKey }) },
-      ),
-    );
+    const taskId = parseBody(uuidParam, id);
+    const input = parseBody(essLeaveDecisionBody, body ?? {});
+    const idem = {
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+    };
+    const joined = await this.core.findTaskWithInstance(taskId);
+    // Leave keeps its shipped subject projection verbatim (no v1 shape
+    // break); every other registry subject decides through the generic
+    // workflow core. The inbox itself stays projection-only and carries no
+    // subject-specific branching.
+    if (joined?.instance.subjectType === "leaveRequest") {
+      return this.envelope(
+        request,
+        await this.leave.decideApproval(
+          taskId,
+          input,
+          principal,
+          requestMeta(request),
+          idem,
+        ),
+      );
+    }
+    const outcome = await this.core.decideApprovalTaskForActor(taskId, {
+      decision: input.decision,
+      comment: input.comment ?? null,
+      actor: principal,
+      meta: requestMeta(request),
+      ...idem,
+    });
+    // Non-leave subjects are new contract surface, so their decision row
+    // projects through the generic task shape. The member name remains
+    // "item"; leave keeps its shipped request projection above unchanged.
+    return this.envelope(request, {
+      item: outcome.task,
+      instance: outcome.instance,
+      subjectType: joined!.instance.subjectType,
+    });
   }
 
   @Get("team/calendar")

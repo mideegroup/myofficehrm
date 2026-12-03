@@ -2,6 +2,7 @@ import { HttpException, Inject, Injectable } from "@nestjs/common";
 import type { z } from "zod";
 
 import {
+  validateWorkflowDefinitionContent,
   validateWorkflowGraph,
   WORKFLOW_SUBJECT_REGISTRY,
   type WorkflowCondition,
@@ -40,6 +41,7 @@ import {
   type WorkflowNodeRow,
   type WorkflowTaskDecision,
   type WorkflowTaskRow,
+  type WorkflowTaskStatus,
   type WorkflowTaskWithInstance,
 } from "./workflow.repository.js";
 import {
@@ -719,25 +721,16 @@ export class WorkflowCoreService {
     };
   }
 
-  /** Runtime revalidation of the pinned graph against the live code
-   *  registry. A registry shrink is fail-closed here — never a silent
-   *  node skip. The pure validator also proves the §4.3 graph invariants. */
-  private async validateRuntimeGraph(
+  /** Build the live validation registry the publish/import/editor gates
+   *  consume. Runtime bindings are the executable registry; the static
+   *  declarative entry supplies fact/source metadata. A registered runtime
+   *  subject missing its static half still appears with closed fallback
+   *  source vocabularies and is rejected by the validator's unresolved-pair
+   *  checks rather than silently widening the grammar. */
+  private async buildValidationRegistry(
     tx: BusinessTx,
-    rows: NonNullable<
-      Awaited<ReturnType<WorkflowRepository["loadWorkflowGraphByVersionId"]>>
-    >,
-    binding: WorkflowSubjectBinding,
-  ): Promise<RuntimeGraph> {
-    const graph = runtimeGraph(rows);
-    if (graph === undefined) {
-      throw workflowDefinitionUnavailable(
-        "a transition references a missing node",
-      );
-    }
-    const staticSubject = WORKFLOW_SUBJECT_REGISTRY.find(
-      (subject) => subject.subjectType === binding.subjectType,
-    );
+    nodes: readonly { config: unknown }[],
+  ): Promise<WorkflowValidationRegistry> {
     const subjects = [...this.subjects.values()].map((registered) => {
       const staticEntry = WORKFLOW_SUBJECT_REGISTRY.find(
         (subject) => subject.subjectType === registered.subjectType,
@@ -772,7 +765,7 @@ export class WorkflowCoreService {
         ],
       };
     });
-    const registry: WorkflowValidationRegistry = {
+    return {
       subjects,
       permissionKeys: await this.repo.listPermissionKeys(tx),
       // P5-T3 has no tenant-authored template surface; the seeded keys are
@@ -788,8 +781,57 @@ export class WorkflowCoreService {
         "workflow.task.timed-out",
         "workflow.task.escalated",
       ],
-      liveEmployeeIds: await this.liveReferencedEmployeeIds(tx, rows.nodes),
+      liveEmployeeIds: await this.liveReferencedEmployeeIds(tx, nodes),
     };
+  }
+
+  /** Editor/publish/import validation over portable content. This is the
+   *  same live registry runtime revalidation uses; there is no parallel
+   *  admin-only grammar. Shape errors stop at grammar decode, semantic and
+   *  registry issues keep the validator's exact path arrays for the API's
+   *  path-mapped diagnostics. */
+  async validateDefinitionContent(
+    tx: BusinessTx,
+    content: unknown,
+  ): Promise<ReturnType<typeof validateWorkflowDefinitionContent>> {
+    const rawNodes =
+      typeof content === "object" && content !== null
+        ? ((content as Record<string, unknown>)["nodes"] as unknown)
+        : undefined;
+    const nodes = Array.isArray(rawNodes)
+      ? rawNodes
+          .filter(
+            (node): node is { config: unknown } =>
+              typeof node === "object" && node !== null,
+          )
+          .map((node) => ({
+            config: (node as Record<string, unknown>)["config"],
+          }))
+      : [];
+    const registry = await this.buildValidationRegistry(tx, nodes);
+    return validateWorkflowDefinitionContent(content, registry);
+  }
+
+  /** Runtime revalidation of the pinned graph against the live code
+   *  registry. A registry shrink is fail-closed here — never a silent
+   *  node skip. The pure validator also proves the §4.3 graph invariants. */
+  private async validateRuntimeGraph(
+    tx: BusinessTx,
+    rows: NonNullable<
+      Awaited<ReturnType<WorkflowRepository["loadWorkflowGraphByVersionId"]>>
+    >,
+    binding: WorkflowSubjectBinding,
+  ): Promise<RuntimeGraph> {
+    const graph = runtimeGraph(rows);
+    if (graph === undefined) {
+      throw workflowDefinitionUnavailable(
+        "a transition references a missing node",
+      );
+    }
+    const staticSubject = WORKFLOW_SUBJECT_REGISTRY.find(
+      (subject) => subject.subjectType === binding.subjectType,
+    );
+    const registry = await this.buildValidationRegistry(tx, rows.nodes);
     const issues = validateWorkflowGraph({
       definition: {
         name: rows.definition.name,
@@ -2044,20 +2086,27 @@ export class WorkflowCoreService {
     const ownEmployeeId = scope.ownEmployeeId;
     let authorized =
       ownEmployeeId !== undefined &&
-      task.assigneeEmployeeId !== null &&
-      ownEmployeeId === task.assigneeEmployeeId;
-    if (
-      !authorized &&
-      ownEmployeeId !== undefined &&
-      task.assigneeEmployeeId !== null
-    ) {
-      const coverage = await this.rowset.resolveDelegationCoverage(
-        tx,
+      ((task.assigneeEmployeeId !== null &&
+        ownEmployeeId === task.assigneeEmployeeId) ||
+        (task.escalatedToEmployeeId !== null &&
+          ownEmployeeId === task.escalatedToEmployeeId));
+    if (!authorized && ownEmployeeId !== undefined) {
+      for (const delegator of [
         task.assigneeEmployeeId,
-        entry.delegationScope,
-        businessToday(),
-      );
-      authorized = coverage.includes(ownEmployeeId);
+        task.escalatedToEmployeeId,
+      ]) {
+        if (delegator === null) continue;
+        const coverage = await this.rowset.resolveDelegationCoverage(
+          tx,
+          delegator,
+          entry.delegationScope,
+          businessToday(),
+        );
+        if (coverage.includes(ownEmployeeId)) {
+          authorized = true;
+          break;
+        }
+      }
     }
     if (!authorized) {
       const subjectEmployeeId = await entry.resolveSubjectEmployeeId(
@@ -2114,6 +2163,44 @@ export class WorkflowCoreService {
       },
     );
     return { task: completed, instance: continued.instance };
+  }
+
+  /** Resolve the task's subject binding for the BFF decision surface. This
+   * is not an authorization answer — decide still performs the full §7.3
+   * authority evaluation in the same transaction as the write. */
+  async findTaskWithInstance(
+    taskId: string,
+  ): Promise<WorkflowTaskWithInstance | undefined> {
+    return this.repo.withTx((tx) =>
+      this.repo.findWorkflowTaskWithInstance(tx, taskId),
+    );
+  }
+
+  /** Generic approval decision entry point for subjects without a domain
+   * decision projection. Approval rows only; operational create-task work
+   * completes through the platform task surface instead. */
+  async decideApprovalTaskForActor(
+    taskId: string,
+    input: WorkflowDecideInput,
+  ): Promise<WorkflowDecideOutcome> {
+    return this.repo.withTx(async (tx) => {
+      const joined = await this.repo.findWorkflowTaskWithInstance(tx, taskId);
+      if (joined === undefined) throw workflowNotFound("WorkflowTask");
+      if (joined.task.kind !== "approval") {
+        throw approvalTaskState("not-pending");
+      }
+      return this.decide(tx, taskId, input);
+    });
+  }
+
+  /** Platform REST entry point for operational completion. Domain callers
+   * inside an existing write transaction continue to call completeTask with
+   * that tx; the HTTP surface owns one transaction here. */
+  async completeTaskForActor(
+    taskId: string,
+    input: { actor: AuthPrincipal; meta?: WorkflowRequestMeta | undefined },
+  ): Promise<{ task: WorkflowTaskRow; instance: WorkflowInstanceRow }> {
+    return this.repo.withTx((tx) => this.completeTask(tx, taskId, input));
   }
 
   // ── cancel — the generic instance cancel ───────────────────────────
@@ -2259,6 +2346,10 @@ export class WorkflowCoreService {
       const seen = new Map<string, WorkflowTaskWithInstance>();
       const offer = (rows: WorkflowTaskWithInstance[]) => {
         for (const row of rows) {
+          // §9.3/13 §1 — the inbox is approval authority only. Operational
+          // create-task work reaches its completers through the platform
+          // task surface; it is never advertised as an approval.
+          if (row.task.kind !== "approval") continue;
           if (!seen.has(row.task.id)) seen.set(row.task.id, row);
         }
       };
@@ -2332,6 +2423,82 @@ export class WorkflowCoreService {
         out.push({ task, instance, subject });
       }
       return out;
+    });
+  }
+
+  /** Assignment-authorized operational task list for the platform REST
+   * surface. The filter axes are caller-supplied, but every row is still
+   * intersected with the SAME authority decide/complete use: assignee,
+   * escalated direct authority, covering delegates of either, or the
+   * subject override bound. Definition-admin permission keys are
+   * deliberately meaningless here. */
+  async listAuthorizedTasks(
+    actor: AuthPrincipal,
+    query: {
+      status?: WorkflowTaskStatus | undefined;
+      assigneeEmployeeId?: string | undefined;
+      cursor?: string | undefined;
+      limit?: number | undefined;
+    },
+  ): Promise<{
+    items: WorkflowTaskWithInstance[];
+    nextCursor: string | null;
+  }> {
+    return this.repo.withTx(async (tx) => {
+      const limit = query.limit ?? 50;
+      const rows = await this.repo.listWorkflowTasksPage(tx, {
+        status: query.status,
+        assigneeEmployeeId: query.assigneeEmployeeId,
+        cursor: query.cursor,
+        limit: limit + 1,
+      });
+      const hasMore = rows.length > limit;
+      const page = rows.slice(0, limit);
+      const scope = await this.scope.resolve(tx, actor);
+      const ownEmployeeId = scope.ownEmployeeId;
+      const items: WorkflowTaskWithInstance[] = [];
+      for (const row of page) {
+        const entry = this.subjects.get(row.instance.subjectType);
+        if (entry === undefined) continue;
+        let authorized =
+          ownEmployeeId !== undefined &&
+          ((row.task.assigneeEmployeeId !== null &&
+            ownEmployeeId === row.task.assigneeEmployeeId) ||
+            (row.task.escalatedToEmployeeId !== null &&
+              ownEmployeeId === row.task.escalatedToEmployeeId));
+        if (!authorized && ownEmployeeId !== undefined) {
+          for (const delegator of [
+            row.task.assigneeEmployeeId,
+            row.task.escalatedToEmployeeId,
+          ]) {
+            if (delegator === null) continue;
+            const coverage = await this.rowset.resolveDelegationCoverage(
+              tx,
+              delegator,
+              entry.delegationScope,
+              businessToday(),
+            );
+            if (coverage.includes(ownEmployeeId)) {
+              authorized = true;
+              break;
+            }
+          }
+        }
+        if (!authorized) {
+          const subjectEmployeeId = await entry.resolveSubjectEmployeeId(
+            tx,
+            row.instance.subjectId,
+          );
+          authorized =
+            subjectEmployeeId !== undefined &&
+            scopeCovers(scope, subjectEmployeeId, entry.overridePermission);
+        }
+        if (authorized) items.push(row);
+      }
+      return {
+        items,
+        nextCursor: hasMore ? (page[page.length - 1]?.task.id ?? null) : null,
+      };
     });
   }
 

@@ -830,6 +830,7 @@ describe("registry inventories", () => {
       ["approvals", "/approvals"],
       ["team", "/team"],
       ["notifications", "/notifications"],
+      ["admin-workflows", "/admin/workflows"],
       ["admin-leave", "/admin/leave"],
     ]);
     expect(NAV_ROUTE_REGISTRY.some((route) => route.path.includes(":"))).toBe(

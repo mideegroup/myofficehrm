@@ -16,15 +16,16 @@ export const SCHEMA_VERSIONS = {
 } as const;
 export type DefKind = keyof typeof SCHEMA_VERSIONS;
 
-/** The Phase-4 studio envelope surface. `SCHEMA_VERSIONS` is deliberately
- *  broader than `/studio/definitions` once workflow/report kinds ride the
- *  same machinery; their admin surfaces own their envelopes. */
+/** The portable definition-bundle surface. Workflow joins the Phase-4
+ *  envelope in Phase 5 now that its lifecycle/import-export routes exist;
+ *  report kinds can join the same machinery when their admin surface lands. */
 export const STUDIO_DEFINITION_KINDS = [
   "field",
   "form",
   "menu",
   "dashboard",
   "theme",
+  "workflow",
 ] as const satisfies readonly DefKind[];
 
 export const DECODERS: {

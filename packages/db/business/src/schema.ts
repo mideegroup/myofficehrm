@@ -2148,8 +2148,8 @@ export const workflowDefinitions = business.table(
     unique("workflow_definitions_tenant_type_key").on(t.tenantId, t.type),
     check("workflow_definitions_key_check", sql`btrim(${t.key}) <> ''`),
     check(
-      "workflow_definitions_type_subject_pair_check",
-      sql`${t.type} = 'leave.request' AND ${t.subjectType} = 'leaveRequest'`,
+      "workflow_definitions_type_subject_shape_check",
+      sql`${t.type} ~ '^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$' AND ${t.subjectType} ~ '^[a-z][A-Za-z0-9]{0,63}$'`,
     ),
   ],
 );
@@ -2169,6 +2169,8 @@ export const workflowVersions = business.table(
     status: text("status").notNull().default("draft"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
     createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -2196,6 +2198,9 @@ export const workflowVersions = business.table(
     uniqueIndex("workflow_versions_one_published_per_definition")
       .on(t.tenantId, t.workflowDefinitionId)
       .where(sql`${t.status} = 'published'`),
+    uniqueIndex("workflow_versions_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
     check("workflow_versions_version_check", sql`${t.version} > 0`),
     check(
       "workflow_versions_schema_version_check",

@@ -3400,9 +3400,18 @@ export class LeaveService implements OnModuleInit {
         tx,
         request.workflowInstanceId,
       );
-      const task = taskList.find((t) => t.status === "pending");
+      const task =
+        boundTask === undefined
+          ? taskList.find((t) => t.status === "pending")
+          : taskList.find((t) => t.id === boundTask.task.id);
       if (task === undefined) {
         throw leaveRequestStateInvalid("decide", request.status);
+      }
+      // The ESS approvals decision route is approval-only. An operational
+      // create-task id must never be reinterpreted as the instance's first
+      // pending approval — completion is the separate platform verb.
+      if (task.kind !== "approval") {
+        throw approvalTaskState("not-pending");
       }
       const yearStart = await this.leaveYearStart(tx);
       const period = leavePeriodStart(yearStart, request.startDate);

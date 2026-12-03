@@ -157,6 +157,12 @@ export const appNavGroups: AppNavGroup[] = [
     title: "ADMINISTRATION",
     items: [
       {
+        label: "Workflows",
+        icon: Activity,
+        to: "/admin/workflows",
+        permission: "workflow:read",
+      },
+      {
         label: "Leave",
         icon: Settings2,
         to: "/admin/leave",

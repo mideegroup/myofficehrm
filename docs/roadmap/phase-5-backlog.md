@@ -414,8 +414,32 @@ abstraction; unauthorized instance reads remain 404; no reporting or
 workflow-admin capability leaks into the BFF contract; accessibility and
 full turbo gates green.
 
-**Evidence:** _(on completion — commits + endpoint matrix + screenshots
-or accessible-surface evidence + contract tests)_
+**Evidence (2026-12-04, `feature/p5-workflow-admin`, uncommitted pending
+owner review):**
+
+- Endpoint matrix: definition CRUD/revise/publish/unpublish/lifecycle/delete,
+  validate, export/import, instance inspection, task list/complete implemented
+  under `/workflow/*`; admin keys remain separate from assignment authority;
+  unauthorized instance reads use the subject 404 posture.
+- ESS: inbox rows pass through one registry-summary abstraction and exclude
+  operational create-task rows; leave keeps the shipped decision projection,
+  other subjects decide through the generic approval core.
+- Tests: `workflow-core.service.spec.ts` pins two registry subjects through
+  one inbox abstraction plus create-task exclusion; targeted workflow
+  controller + core specs pass 4/4; `studio-schemas` passes 161/161. Root
+  `pnpm test` passes (api unit surface 215 passed; DB-gated integration files
+  skip without local env).
+- UI: `/admin/workflows` is permission-gated, keyboard-operable, uses labelled
+  controls and inline path-mapped diagnostics, and exposes lifecycle,
+  import/export, and instance inspection.
+- Gates: `pnpm turbo build typecheck lint` green; root `pnpm test` green;
+  `pnpm format:check` green. DB-gated verification against migrated `p5t3_spec`:
+  `workflows.integration.spec.ts`, `bff.integration.spec.ts`,
+  `studio.integration.spec.ts`, `studio-builders.integration.spec.ts`, and
+  `studio-forms.integration.spec.ts` passed 87/87. The run exposed and fixed
+  migration `0102`'s pre-existing unnamed-CHECK spelling (`workflow_definitions_check`
+  vs the Drizzle-only name); both legacy spellings are dropped before the
+  canonical replacement is added.
 
 **Non-goals:** visual drag-drop designer, reporting UI, checklist UI,
 notification-template editor.

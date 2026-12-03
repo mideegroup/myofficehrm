@@ -31,11 +31,13 @@ import {
   AuditWriter,
   type AuditEntryInput,
 } from "../shared/audit/audit-writer.js";
+import { permissionDenied } from "../shared/auth/errors.js";
 import type { AuthPrincipal } from "../shared/auth/principal.js";
 import type { BusinessTx } from "../shared/db/tenant-executor.js";
 import { StudioRepository } from "../shared/studio/studio.repository.js";
 import { type StudioValidationIssue } from "../shared/studio/studio.errors.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
+import { WorkflowAdminService } from "../shared/workflows/workflow-admin.service.js";
 import { studioIdempotencyConflict } from "./studio.errors.js";
 import {
   patchFormBody,
@@ -239,6 +241,8 @@ export class StudioDefinitionsService {
     @Inject(StudioFormsService) private readonly forms: StudioFormsService,
     @Inject(AuditWriter) private readonly auditWriter: AuditWriter,
     @Inject(TenantContext) private readonly context: TenantContext,
+    @Inject(WorkflowAdminService)
+    private readonly workflows: WorkflowAdminService,
   ) {}
 
   private tenantId(): string {
@@ -274,6 +278,13 @@ export class StudioDefinitionsService {
     actor: AuthPrincipal,
     meta: StudioRequestMeta,
   ) {
+    // Workflow rows ride the shared portable envelope, but they do not
+    // inherit studio authority. The two §9 postures stay disjoint: exporting
+    // workflow configuration through this generic bundle endpoint requires
+    // the workflow read key in addition to the controller's studio:read.
+    if (kinds.includes("workflow") && !actor.permissions.has("workflow:read")) {
+      throw permissionDenied(["workflow:read"]);
+    }
     return this.repo.withTx(async (tx) => {
       const defs: JsonObject[] = [];
       const customRows = await this.repo.listCustomFieldDefinitions(tx);
@@ -441,6 +452,10 @@ export class StudioDefinitionsService {
         }
       }
 
+      if (kinds.includes("workflow")) {
+        defs.push(...(await this.workflows.exportEntries(tx)));
+      }
+
       const bundle = {
         formatVersion: 1,
         exportedAt: new Date().toISOString(),
@@ -533,6 +548,15 @@ export class StudioDefinitionsService {
     }
     if (shapeIssues.length > 0) importInvalid(shapeIssues);
     const defs = bundle["defs"] as unknown[];
+    // A bundle containing workflow entries is a workflow write even when it
+    // arrives through the studio bundle route. Validate the envelope shape
+    // first, then require the domain key before any mutation/receipt work.
+    if (
+      defs.some((entry) => isObject(entry) && entry["kind"] === "workflow") &&
+      !actor.permissions.has("workflow:write")
+    ) {
+      throw permissionDenied(["workflow:write"]);
+    }
 
     if (mode === "dry-run") {
       try {
@@ -888,6 +912,16 @@ export class StudioDefinitionsService {
         audit,
         migrated,
       );
+    }
+    if (entry.kind === "workflow") {
+      return (await this.workflows.importEntry(
+        tx,
+        entry,
+        base,
+        actor,
+        meta,
+        audit,
+      )) as ImportDefReport;
     }
     return this.applyTheme(
       tx,
