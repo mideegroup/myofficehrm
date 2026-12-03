@@ -98,14 +98,19 @@ export class NotificationsService implements OnModuleInit {
    *  NEVER a poll (the spec's verbatim posture). */
   onModuleInit(): void {
     for (const type of Object.keys(NOTIFICATION_CATEGORY_FOR_TYPE)) {
-      // leave.approved/rejected remain domain events, but their requester
-      // derivation moved onto workflow.notification.requested in P5-T3.
-      // Registering them here too would double-send the same recipient/event.
-      if (type === "leave.approved" || type === "leave.rejected") continue;
       this.outbox.registerHandler(type, (tx, event) =>
         this.deriveFromEvent(tx, event),
       );
     }
+    // P5-T3 review — leave.approved/rejected KEEP their derivation
+    // registration even though new decisions derive through the graph's
+    // workflow.notification.requested: a pre-cutover decision whose domain
+    // event is still queued when the last N−1 worker exits would otherwise
+    // never notify. Exactly-once across the two events of one decision is
+    // the decision-scoped dedupe in deriveFromEvent + the 0101 partial
+    // unique — payload.taskId is the delivery identity per decision and
+    // recipient on BOTH paths, so whichever worker version drains first
+    // wins and the loser no-ops.
     // P5-T3 — workflow notification nodes queue derivation through this
     // generalized event. The template key remains the stored notification
     // type, so consumers/ESS see the same leave.approved/leave.rejected
@@ -168,6 +173,28 @@ export class NotificationsService implements OnModuleInit {
         event.id,
       ),
     );
+    // Decision-scoped dedupe (P5-T3 review) — ONE decision emits two
+    // events post-conversion (the canonical domain event + the graph's
+    // workflow notification event), and a rolling-deploy overlap lets an
+    // N−1 worker derive from the first while an N worker derives from the
+    // second. payload.taskId is the shared delivery identity on both
+    // paths; recipients already notified FOR THIS DECISION are skipped
+    // whichever event arrives second, and the 0101 partial unique
+    // backstops the residual race inside the insert itself.
+    const decisionTaskId = resolution.refs["taskId"];
+    if (
+      (notificationType === "leave.approved" ||
+        notificationType === "leave.rejected") &&
+      typeof decisionTaskId === "string"
+    ) {
+      for (const userId of await this.repo.listNotificationRecipientIdsForDecision(
+        tx,
+        notificationType,
+        decisionTaskId,
+      )) {
+        notified.add(userId);
+      }
+    }
     const deliverable = candidates.filter((id) => !notified.has(id));
     if (deliverable.length === 0) return;
     const copy = await this.repo.findTemplateCopy(

@@ -6,6 +6,7 @@ import {
   insertNotificationPreference,
   insertNotifications,
   listNotificationPreferences,
+  listNotificationRecipientIdsForDecision,
   listNotificationRecipientIdsForEvent,
   listNotificationsPage,
   markNotificationRead,
@@ -73,6 +74,14 @@ export class NotificationRepository {
   }
 
   // ── Reads ─────────────────────────────────────────────────────────
+
+  listNotificationRecipientIdsForDecision(
+    tx: BusinessTx,
+    type: string,
+    taskId: string,
+  ) {
+    return listNotificationRecipientIdsForDecision(tx, type, taskId);
+  }
 
   listNotificationsPage(tx: BusinessTx, opts: NotificationListOptions) {
     return listNotificationsPage(tx, opts);

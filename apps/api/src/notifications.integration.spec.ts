@@ -847,6 +847,285 @@ describe("P3-T8 notification derivation (leave.md §12.2)", () => {
   );
 
   envIt(
+    "P5-T3 rolling window — decision-scoped exactly-once: legacy stranded events still derive, mixed-version drains never double-notify, erasure key present",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const mgrUser = await seedUser(tenantA);
+      const mgrEmp = await seedEmployee(tenantA, { userId: mgrUser.id });
+      const reqUser = await seedUser(tenantA);
+      const { emp, type } = await seedLeaveSubject(tenantA, {
+        requesterUserId: reqUser.id,
+        managerEmployeeId: mgrEmp.id,
+      });
+      const mgr = actor(tenantA, {
+        userId: mgrUser.id,
+        permissions: [],
+        grants: [],
+      });
+      const mon = midYearMonday();
+
+      /** The Phase-3-shaped domain event payload — identical pre- and
+       *  post-conversion (the emission shape never changed), so a
+       *  hand-appended row IS the stranded-legacy-event simulation. */
+      const domainPayload = (
+        req: { id: string; employeeId: string; leaveTypeId: string },
+        taskId: string,
+        decision: "approved" | "rejected",
+        startDate: string,
+      ) => ({
+        tenant_id: tenantA,
+        requestId: req.id,
+        employeeId: req.employeeId,
+        leaveTypeId: req.leaveTypeId,
+        period: null,
+        amount: 1,
+        unit: "day",
+        startDate,
+        endDate: startDate,
+        taskId,
+        assigneeEmployeeId: mgrEmp.id,
+        actorId: mgr.userId,
+        decidedBy: mgr.userId,
+        ...(decision === "rejected" ? {} : { onLeaveApplied: false }),
+      });
+
+      const decisionRows = (
+        rows: { type: string; payload: unknown }[],
+        requestId: string,
+        type: string,
+      ) =>
+        rows.filter(
+          (n) =>
+            n.type === type &&
+            (n.payload as Record<string, unknown>)["requestId"] === requestId,
+        );
+
+      // ── Leg 1: the stranded legacy event — a bare leave.approved
+      // row (NO workflow twin anywhere) still derives the requester
+      // notification in the new binary. This is the pre-cutover
+      // decision whose event outlived the last N−1 worker.
+      const legacyReq = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: mon,
+      });
+      const legacyTask = await taskOf(tenantA, legacyReq.workflowInstanceId!);
+      await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => {
+          await outbox.append(tx, tenantA, {
+            type: "leave.approved",
+            payload: domainPayload(legacyReq, legacyTask!.id, "approved", mon),
+          });
+        }),
+      );
+      const legacyEvents = await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.approved" }),
+        ),
+      );
+      const legacyEvent = legacyEvents.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["requestId"] === legacyReq.id,
+      )!;
+      expect(legacyEvent).toBeDefined();
+      await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          notifications.deriveFromEvent(tx, legacyEvent),
+        ),
+      );
+      let mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        legacyReq.id,
+        "leave.approved",
+      );
+      expect(mine, "stranded legacy event derives the requester").toHaveLength(
+        1,
+      );
+
+      // The workflow twin arriving AFTER (the mixed-window ordering
+      // where the N−1-shaped derivation lands first) mints nothing new —
+      // payload.taskId is the shared decision identity.
+      await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => {
+          await outbox.append(tx, tenantA, {
+            type: "workflow.notification.requested",
+            payload: {
+              tenant_id: tenantA,
+              workflowInstanceId: legacyReq.workflowInstanceId,
+              workflowNodeId: null,
+              executionTaskId: null,
+              templateKey: "leave.approved",
+              recipientSources: [{ type: "requester" }],
+              subjectType: "leaveRequest",
+              subjectId: legacyReq.id,
+              employeeId: emp.id,
+              facts: {
+                subjectEmployeeId: emp.id,
+                leaveTypeId: type.id,
+                startDate: mon,
+                endDate: mon,
+                amount: 1,
+                unit: "day",
+              },
+              decisionTaskId: legacyTask!.id,
+              decision: "approved",
+              decidedBy: mgr.userId,
+            },
+          });
+        }),
+      );
+      const twinEvents = await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "workflow.notification.requested" }),
+        ),
+      );
+      const legacyTwin = twinEvents.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["subjectId"] === legacyReq.id,
+      )!;
+      await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          notifications.deriveFromEvent(tx, legacyTwin),
+        ),
+      );
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        legacyReq.id,
+        "leave.approved",
+      );
+      expect(
+        mine,
+        "workflow twin after domain derivation mints no second row",
+      ).toHaveLength(1);
+
+      // ── Leg 2: the reverse ordering — the N-shaped workflow
+      // derivation lands first, the N−1-shaped domain derivation second.
+      const reverseReq = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 1),
+      });
+      const reverseTask = await taskOf(tenantA, reverseReq.workflowInstanceId!);
+      await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => {
+          await outbox.append(tx, tenantA, {
+            type: "workflow.notification.requested",
+            payload: {
+              tenant_id: tenantA,
+              workflowInstanceId: reverseReq.workflowInstanceId,
+              workflowNodeId: null,
+              executionTaskId: null,
+              templateKey: "leave.rejected",
+              recipientSources: [{ type: "requester" }],
+              subjectType: "leaveRequest",
+              subjectId: reverseReq.id,
+              employeeId: emp.id,
+              facts: {
+                subjectEmployeeId: emp.id,
+                leaveTypeId: type.id,
+                startDate: addDays(mon, 1),
+                endDate: addDays(mon, 1),
+                amount: 1,
+                unit: "day",
+              },
+              decisionTaskId: reverseTask!.id,
+              decision: "rejected",
+              decidedBy: mgr.userId,
+            },
+          });
+          await outbox.append(tx, tenantA, {
+            type: "leave.rejected",
+            payload: domainPayload(
+              reverseReq,
+              reverseTask!.id,
+              "rejected",
+              addDays(mon, 1),
+            ),
+          });
+        }),
+      );
+      const reverseEvents = await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => ({
+          workflow: await outbox.listEvents(tx, {
+            type: "workflow.notification.requested",
+          }),
+          domain: await outbox.listEvents(tx, { type: "leave.rejected" }),
+        })),
+      );
+      const reverseWorkflow = reverseEvents.workflow.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["subjectId"] === reverseReq.id,
+      )!;
+      const reverseDomain = reverseEvents.domain.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["requestId"] === reverseReq.id,
+      )!;
+      // Workflow first — writes the row…
+      await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          notifications.deriveFromEvent(tx, reverseWorkflow),
+        ),
+      );
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        reverseReq.id,
+        "leave.rejected",
+      );
+      expect(mine, "workflow-first derivation writes the row").toHaveLength(1);
+      // …domain second — the dedupe-hit, exactly-once preserved.
+      await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          notifications.deriveFromEvent(tx, reverseDomain),
+        ),
+      );
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        reverseReq.id,
+        "leave.rejected",
+      );
+      expect(
+        mine,
+        "domain twin after workflow derivation mints no second row",
+      ).toHaveLength(1);
+
+      // ── Leg 3: the REAL decide path end-to-end — exactly one row
+      // lands although both events emit + drain, and the workflow
+      // event carries the erasure lane's top-level employeeId.
+      const realReq = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 2),
+      });
+      const realTask = await taskOf(tenantA, realReq.workflowInstanceId!);
+      await run(tenantA, () =>
+        leave.decideApproval(realTask!.id, { decision: "approved" }, mgr, META),
+      );
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        realReq.id,
+        "leave.approved",
+      );
+      expect(mine, "real decide notifies exactly once").toHaveLength(1);
+      const realTwin = (
+        await run(tenantA, () =>
+          notificationRepo.withTx((tx) =>
+            outbox.listEvents(tx, {
+              type: "workflow.notification.requested",
+            }),
+          ),
+        )
+      ).find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["subjectId"] === realReq.id,
+      )!;
+      expect(
+        (realTwin.payload as Record<string, unknown>)["employeeId"],
+        "erasure lane's top-level employeeId present",
+      ).toBe(emp.id);
+    },
+  );
+
+  envIt(
     "document.expiring — the real sweep emits; owner notified; unlinked owner + sensitive doc mint nothing",
     { timeout: TEST_TIMEOUT },
     async () => {

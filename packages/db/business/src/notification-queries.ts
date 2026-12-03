@@ -48,7 +48,13 @@ export interface InsertNotificationInput {
   payload: unknown;
 }
 
-/** §12.2's per-recipient fan-out — one batched insert per event. */
+/** §12.2's per-recipient fan-out — one batched insert per event.
+ *  ON CONFLICT DO NOTHING is the structural half of exactly-once: the
+ *  decision-scoped partial unique (0101) backstops the derivation's
+ *  check→write race across mixed-version workers, and the loser of the
+ *  race no-ops INSIDE the statement instead of aborting the dispatch tx
+ *  into a noisy retry. Notification rows are value, never state — a
+ *  dedupe hit is the correct outcome, never an error. */
 export async function insertNotifications(
   tx: BusinessTx,
   tenantId: string,
@@ -58,6 +64,7 @@ export async function insertNotifications(
   const rows = await tx
     .insert(notifications)
     .values(inputs.map((input) => ({ tenantId, ...input })))
+    .onConflictDoNothing()
     .returning();
   return rows;
 }
@@ -160,6 +167,30 @@ export async function findNotificationByIdAndUser(
  *  outbox event (`payload.outboxEventId` is the carried key; at-least-
  *  once redelivery re-runs the handler inside a fresh tx, so the
  *  checked insert is the durable no-double-notify posture). */
+/** The decision-scoped half of the dedupe (P5-T3 review): one leave
+ *  decision emits two events (the canonical domain event + the graph's
+ *  workflow notification event), and a rolling-deploy overlap lets
+ *  different worker versions derive from either. Both rows carry the
+ *  same payload.taskId — the decision identity — so prior recipients
+ *  are found across BOTH events, and the 0101 partial unique backstops
+ *  the residual check→write race. */
+export async function listNotificationRecipientIdsForDecision(
+  tx: BusinessTx,
+  type: string,
+  taskId: string,
+): Promise<string[]> {
+  const rows = await tx
+    .select({ userId: notifications.userId })
+    .from(notifications)
+    .where(
+      and(
+        eq(notifications.type, type),
+        sql`${notifications.payload}->>'taskId' = ${taskId}`,
+      ),
+    );
+  return rows.map((r) => r.userId);
+}
+
 export async function listNotificationRecipientIdsForEvent(
   tx: BusinessTx,
   type: string,

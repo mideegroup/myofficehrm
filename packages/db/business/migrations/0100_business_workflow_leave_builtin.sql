@@ -18,7 +18,11 @@ DECLARE
   notify_rejected_node uuid;
   reject_node uuid;
 BEGIN
-  FOR tenant IN SELECT id FROM catalog.tenants LOOP
+  -- Tombstoned tenants (status='deleting' — the erasure terminal
+  -- marker) are excluded: their business rows were deleted by the
+  -- erasure walk and the conversion must never recreate rows there.
+  -- Suspended/provisioning tenants keep their data and convert normally.
+  FOR tenant IN SELECT id FROM catalog.tenants WHERE status <> 'deleting' LOOP
     PERFORM set_config('app.current_tenant_id', tenant::text, true);
 
     INSERT INTO business.workflow_definitions

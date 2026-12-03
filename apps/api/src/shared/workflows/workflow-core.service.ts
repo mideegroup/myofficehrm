@@ -1014,6 +1014,11 @@ export class WorkflowCoreService {
             recipientSources: config["recipients"],
             subjectType: current.subjectType,
             subjectId: current.subjectId,
+            // Top-level subject employee ref — the erasure lane's
+            // outbox rule matches payload->>'employeeId'; nesting it
+            // inside facts would strand personal data (the facts carry
+            // leave dates/amounts) past an erasure.
+            employeeId: asRecord(context["facts"])["subjectEmployeeId"],
             facts: asRecord(context["facts"]),
             trigger: asRecord(context["trigger"]),
             decisionTaskId: cause.task?.id ?? null,

@@ -8,6 +8,28 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **P5-T3 review round (PR #93)** (2026-12-03, same branch) — Devin
+  Review's 3 findings addressed: **exactly-once across the rolling window** —
+  leave decision notifications now dedupe per DECISION, not per event: the
+  converted workflow emits two events per decision (canonical
+  `leave.approved`/`leave.rejected` domain event + the graph's
+  `workflow.notification.requested`), and a mixed-version overlap could
+  double-notify while a pre-cutover queued event could strand un-derived.
+  The legacy handlers stay registered, `payload.taskId` is the shared
+  delivery identity on both derivation paths, migration `0101` adds the
+  partial unique `(tenant_id, user_id, type, payload->>'taskId')` scoped
+  to the two decision types, and `insertNotifications` rides
+  `ON CONFLICT DO NOTHING` so the race loser no-ops inside the statement
+  instead of aborting the dispatch tx. **Erasure visibility** — the
+  workflow notification event now carries the subject employee id at the
+  payload's top level where the erasure lane's `payload->>'employeeId'`
+  rule matches. **Tombstoned tenants** — migration `0100`'s tenant loop
+  excludes `status='deleting'` rows so conversion never recreates
+  business rows the erasure walk deleted. DB-gated proof:
+  `notifications.integration.spec.ts` 5/5 incl. the rolling-window legs
+  (stranded legacy event derives; both drain orderings mint exactly one
+  row; real decide end-to-end exactly-once + erasure key present).
+
 - **P5-T3 review disposition — carried proofs + W4 retirement named in P5-T10**
   (2026-12-03, on `feature/p5-workflow-runtime`): owner review approved the
   workflow-runtime conversion; the two caveat proofs (pinned-v1 completion
