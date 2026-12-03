@@ -8,6 +8,28 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **P5-T3 review round-3 (PR #93)** (2026-12-03, same branch) — Devin
+  Review's third-round finding addressed: the round-2 pairing keyed rows
+  correctly but left the CONCURRENT-drain race open — a request-time
+  drain (post-commit in `decideApproval`) and the periodic
+  crash-recovery drain overlap even in one process, each claiming one
+  of the decision's two events, both passing dedupe before either
+  inserts. `findDecisionDomainEventId` now takes the paired domain
+  event's row `FOR UPDATE`: the domain dispatcher already holds that
+  lock for its whole handler tx in EVERY runtime version (the outbox's
+  re-check-under-lock predates the conversion), so the echo derivation
+  serializes with the domain handler on the one row both must pass
+  through — whoever commits first is visible to the other's dedupe
+  read. Deadlock-free by asymmetry (only the echo side ever takes a
+  second lock, always echo-then-domain). This is the exact-strength
+  substitute for the deferred unique index DURING the window: not a
+  schema constraint the frozen binary could violate, just a lock it
+  already takes. Regression proof: a deterministic two-transaction
+  overlap test — the echo derivation blocks on the held domain row
+  lock, the lock-holder's committed rows then hit its dedupe — plus an
+  unchoreographed raced-drains leg, both committing exactly one
+  notification. `notifications.integration.spec.ts` 6/6.
+
 - **P5-T3 review round-2 (PR #93)** (2026-12-03, same branch) — Devin
   Review's second-round finding addressed: the round-1 partial unique
   `(tenant_id, user_id, type, payload->>'taskId')` on `notifications`

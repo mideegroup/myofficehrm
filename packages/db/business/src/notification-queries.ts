@@ -227,7 +227,18 @@ export async function listNotificationRecipientIdsForEvent(
  *  drain ordering: the domain event is the decision's notification
  *  identity, the workflow event merely carries it. At-most-one match
  *  by construction (one decide mints one domain event); the caller
- *  falls back to the drained event's own id when the pair is absent. */
+ *  falls back to the drained event's own id when the pair is absent.
+ *
+ *  FOR UPDATE is the concurrent-drain half of exactly-once (P5-T3
+ *  review round-3): the domain event's dispatcher ALREADY holds this
+ *  row lock for its whole handler tx in every runtime version (the
+ *  outbox's re-check-under-lock predates the conversion), so the echo
+ *  derivation taking the same lock SERIALIZES the two handlers —
+ *  whichever commits first is visible to the other's dedupe read, and
+ *  the overlapping request-time/scheduled drain pair can never both
+ *  pass dedupe and double-insert. Deadlock-free by asymmetry: only
+ *  the echo side ever takes a second lock and always in the
+ *  echo-then-domain order; the domain side never acquires more. */
 export async function findDecisionDomainEventId(
   tx: BusinessTx,
   type: string,
@@ -243,7 +254,8 @@ export async function findDecisionDomainEventId(
       ),
     )
     .orderBy(asc(outboxEvents.occurredAt), asc(outboxEvents.id))
-    .limit(1);
+    .limit(1)
+    .for("update");
   return rows[0]?.id;
 }
 

@@ -552,8 +552,12 @@ memory):
   conflict-tolerant (`ON CONFLICT DO NOTHING`) from P5-T3, so when the
   index lands every binary in the fleet already loses the race inside
   the statement. Until then exactly-once rides the domain-event-keyed
-  pairing dedupe, which covers every mixed-version drain ordering
-  deterministically.
+  pairing dedupe plus the pairing lookup's FOR UPDATE serialization
+  (round-3 — concurrent drains of a decision's two events serialize on
+  the domain row the dispatcher already locks in every runtime
+  version), which covers every mixed-version ordering and overlapping
+  drain deterministically; the index remains the backstop for the
+  degenerate pairing-fallback path.
 
 **Acceptance:** full consistency suite clean on seeded/migrated fixtures;
 compatibility evidence recorded; adversarial audit tests pass; no code

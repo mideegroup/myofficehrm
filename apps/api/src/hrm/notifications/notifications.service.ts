@@ -182,6 +182,12 @@ export class NotificationsService implements OnModuleInit {
     // at-most-one by construction (one decide mints one domain event)
     // and always visible (same commit); the fallback to the drained
     // event's own key covers a pair erased before a delayed drain.
+    // The lookup takes the domain row FOR UPDATE (round-3): the
+    // domain dispatcher already holds that lock for its handler tx in
+    // every runtime version, so concurrent request-time/scheduled
+    // drains of the two events SERIALIZE on it — the second handler's
+    // dedupe reads the first's committed rows instead of both passing
+    // dedupe independently and double-inserting.
     const refsTaskId = resolution.refs["taskId"];
     const decisionTaskId =
       typeof refsTaskId === "string" ? refsTaskId : undefined;
