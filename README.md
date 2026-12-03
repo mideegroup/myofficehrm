@@ -1,4 +1,4 @@
-# myOfficeHRM & payroll <small><small><small><small><small><small>by MiDee</small></small></small></small></small></small>
+# myOfficeHRM & payroll
 
 An open-source HR platform that can be configured to fit different
 organisations without changing the core source code.
