@@ -5,10 +5,11 @@ import {
   validateWorkflowDefinitionContent,
   validateWorkflowGraph,
   workflowDefinitionContentSchema,
+  workflowGraphNodeSchema,
+  workflowGraphTransitionSchema,
   WORKFLOW_SUBJECT_REGISTRY,
   type WorkflowCondition,
   type WorkflowDeliveryMode,
-  type WorkflowGraphNode,
   type WorkflowTransitionOutcome,
   type WorkflowValidationRegistry,
 } from "@myofficehrm/studio-schemas";
@@ -857,6 +858,34 @@ export class WorkflowCoreService {
         "a transition references a missing node",
       );
     }
+    // Pinned rows ride the same closed grammar as publish-time content — a
+    // config outside the strict schema is unreadable, never coerced.
+    const nodes = rows.nodes.map((node) => {
+      const parsed = workflowGraphNodeSchema.safeParse({
+        key: node.key,
+        type: node.type,
+        config: node.config,
+      });
+      if (!parsed.success) {
+        const first = parsed.error.issues[0];
+        throw workflowDefinitionUnavailable(
+          `pinned node ${node.key} fails the closed grammar (${first?.path.join(".") ?? "config"}: ${first?.message ?? "invalid"})`,
+        );
+      }
+      return parsed.data;
+    });
+    for (const edge of graph.transitions) {
+      const parsed = workflowGraphTransitionSchema.safeParse({
+        fromKey: edge.fromKey,
+        toKey: edge.toKey,
+        outcome: edge.outcome,
+      });
+      if (!parsed.success) {
+        throw workflowDefinitionUnavailable(
+          `pinned transition ${edge.fromKey} → ${edge.toKey} fails the closed grammar`,
+        );
+      }
+    }
     const staticSubject = WORKFLOW_SUBJECT_REGISTRY.find(
       (subject) => subject.subjectType === binding.subjectType,
     );
@@ -868,11 +897,7 @@ export class WorkflowCoreService {
         type: rows.definition.type,
         subjectType: rows.definition.subjectType,
       },
-      nodes: rows.nodes.map((node) => ({
-        key: node.key,
-        type: node.type,
-        config: node.config,
-      })) as WorkflowGraphNode[],
+      nodes,
       transitions: graph.transitions.map((edge) => ({
         fromKey: edge.fromKey,
         toKey: edge.toKey,
