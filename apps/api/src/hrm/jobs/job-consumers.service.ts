@@ -337,30 +337,55 @@ export class JobConsumersService implements OnModuleInit {
    *  runner's heartbeat/retry/exhaustion lane surfaces them in
    *  `last_error`, never silently. */
   private async workflowSla(ctx: JobRunContext): Promise<void> {
-    const claimedAt = new Date();
-    const claimed = await this.workflowCore.withTx((tx) =>
-      this.workflowCore.listDueSlaTasks(tx, claimedAt, 25),
-    );
+    const batchSize = this.config.get<number>("WORKFLOW_SLA_BATCH", 25);
+    // Head-of-line poison must not starve healthy work: rows that FAIL in
+    // this run are excluded from the next claim inside the same sweep, so
+    // the scan walks past them to reachable candidates. They are NOT
+    // stamped or suppressed — every sweep retries them (the never-silent
+    // posture) and the run still throws into last_error below. The scan
+    // itself is bounded: at most SCAN_BATCHES batches of batchSize
+    // candidate attempts per run, and the healthy-work budget stays the
+    // one small batch the spec's "small tenant-scoped batches" posture
+    // names — extra batches exist only to bypass failures, never to
+    // drain a healthy backlog faster.
+    const maxScanBatches = 10;
+    const failedIds = new Set<string>();
     const failures: string[] = [];
     let fired = 0;
-    for (const candidate of claimed) {
-      try {
-        const result = await this.workflowCore.withTx((tx) =>
-          this.workflowCore.processSlaTask(tx, candidate.id, new Date()),
-        );
-        if (result.reminded || result.timedOut) fired += 1;
-      } catch (error) {
-        failures.push(
-          `${candidate.id.slice(0, 8)}: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+    let scanned = 0;
+    let progress = 0;
+    for (let batch = 0; batch < maxScanBatches; batch += 1) {
+      const claimed = await this.workflowCore.withTx((tx) =>
+        this.workflowCore.listDueSlaTasks(tx, new Date(), batchSize, [
+          ...failedIds,
+        ]),
+      );
+      if (claimed.length === 0) break;
+      for (const candidate of claimed) {
+        scanned += 1;
+        try {
+          const result = await this.workflowCore.withTx((tx) =>
+            this.workflowCore.processSlaTask(tx, candidate.id, new Date()),
+          );
+          if (result.reminded || result.timedOut) fired += 1;
+          progress += 1;
+        } catch (error) {
+          failedIds.add(candidate.id);
+          failures.push(
+            `${candidate.id.slice(0, 8)}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       }
       await ctx.heartbeat();
+      // The healthy budget is consumed — later due work rides the next
+      // sweep; only failure-bypass scanning would justify continuing.
+      if (progress >= batchSize) break;
     }
-    if (claimed.length > 0) {
+    if (scanned > 0) {
       this.log.log(
-        `workflow.sla: claimed ${claimed.length}, fired ${fired}, failed ${failures.length}`,
+        `workflow.sla: scanned ${scanned}, fired ${fired}, failed ${failures.length}`,
       );
     }
     if (failures.length > 0) {

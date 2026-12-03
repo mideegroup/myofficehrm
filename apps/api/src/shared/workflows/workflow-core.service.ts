@@ -1141,16 +1141,19 @@ export class WorkflowCoreService {
     tx: BusinessTx,
     now: Date,
     limit = 25,
+    excludeIds: readonly string[] = [],
   ): Promise<WorkflowTaskRow[]> {
     const reminders = await this.repo.listDueWorkflowReminderTasks(
       tx,
       now,
       limit,
+      excludeIds,
     );
     const timeouts = await this.repo.listDueWorkflowTimeoutTasks(
       tx,
       now,
       limit,
+      excludeIds,
     );
     const merged = new Map<string, WorkflowTaskRow>();
     for (const row of [...reminders, ...timeouts]) merged.set(row.id, row);

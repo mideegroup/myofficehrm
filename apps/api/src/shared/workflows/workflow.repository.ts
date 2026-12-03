@@ -23,7 +23,7 @@ import {
   listPublishedWorkflowVersionsForScan,
   listWorkflowInstancesForScan,
   listWorkflowNodesByVersion,
-  listWorkflowTasksForScan,
+  listPendingApprovalSlaScanPage,
   listWorkflowTransitionsByVersion,
   loadWorkflowGraphByVersionId,
   listParkedWorkflowTasks,
@@ -185,13 +185,25 @@ export class WorkflowRepository {
     return listPendingWorkflowTasksByDirectAuthority(tx, employeeId);
   }
 
-  /** §8.3 claim candidates — index-shaped, small-batch inputs only. */
-  listDueWorkflowReminderTasks(tx: BusinessTx, now: Date, limit: number) {
-    return listDueWorkflowReminderTasks(tx, now, limit);
+  /** §8.3 claim candidates — index-shaped, small-batch inputs only.
+   *  `excludeIds` lets one sweep pass scan past rows that already failed
+   *  in THIS run so head-of-line poison cannot starve healthy candidates. */
+  listDueWorkflowReminderTasks(
+    tx: BusinessTx,
+    now: Date,
+    limit: number,
+    excludeIds?: readonly string[],
+  ) {
+    return listDueWorkflowReminderTasks(tx, now, limit, excludeIds);
   }
 
-  listDueWorkflowTimeoutTasks(tx: BusinessTx, now: Date, limit: number) {
-    return listDueWorkflowTimeoutTasks(tx, now, limit);
+  listDueWorkflowTimeoutTasks(
+    tx: BusinessTx,
+    now: Date,
+    limit: number,
+    excludeIds?: readonly string[],
+  ) {
+    return listDueWorkflowTimeoutTasks(tx, now, limit, excludeIds);
   }
 
   /** F-LEAVE-3's store read — the decision key's recorded holder. */
@@ -354,8 +366,14 @@ export class WorkflowRepository {
     return listWorkflowInstancesForScan(tx, limit);
   }
 
-  listWorkflowTasksForScan(tx: BusinessTx, limit?: number) {
-    return listWorkflowTasksForScan(tx, limit);
+  /** §18 W5's eligible-set page — pending approvals on pending instances
+   *  with their pinned node joined, keyset on (createdAt, id). */
+  listPendingApprovalSlaScanPage(
+    tx: BusinessTx,
+    cursor: { createdAt: Date; id: string } | undefined,
+    limit: number,
+  ) {
+    return listPendingApprovalSlaScanPage(tx, cursor, limit);
   }
 
   listPublishedWorkflowVersionsForScan(tx: BusinessTx) {

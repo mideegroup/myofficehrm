@@ -2020,9 +2020,10 @@ export class LeaveService implements OnModuleInit {
     );
   }
 
-  /** §11's "the approver" axis — §7.3's three decide paths evaluated
-   *  read-only against the request's bound PENDING task: the
-   *  assignee, a `leaveApprovals` delegate of that assignee, or a
+  /** §11's "the approver" axis — §7.3's decide paths evaluated
+   *  read-only against the request's bound PENDING task: either direct
+   *  authority (original assignee OR §8.4's recorded escalated
+   *  employee), a `leaveApprovals` delegate of either, or a
    *  `leave:approve` bound covering the subject employee. A draft
    *  (no instance) or a decided request (no pending task) has no
    *  approver left — the serve window rides the decision window. */
@@ -2039,15 +2040,30 @@ export class LeaveService implements OnModuleInit {
     const task = tasks.find((t) => t.status === "pending");
     if (task === undefined) return false;
     const own = scope.ownEmployeeId;
-    if (own !== undefined && task.assigneeEmployeeId !== null) {
-      if (own === task.assigneeEmployeeId) return true;
-      const coverage = await this.rowset.resolveDelegationCoverage(
-        tx,
-        task.assigneeEmployeeId,
-        "leaveApprovals",
-        businessToday(),
-      );
-      if (coverage.includes(own)) return true;
+    if (own !== undefined) {
+      // §8.4's additive authority — the pending task's decide set is the
+      // original assignee OR the recorded escalated employee, plus the
+      // covering delegates of EITHER (the same composition `decide`
+      // authorizes; a request-based decide/read must never be narrower
+      // than the task-bound route or the escalated approver 404s on the
+      // very request the inbox asks them to decide).
+      const authorities = [
+        ...new Set(
+          [task.assigneeEmployeeId, task.escalatedToEmployeeId].filter(
+            (id): id is string => id !== null,
+          ),
+        ),
+      ];
+      for (const authority of authorities) {
+        if (own === authority) return true;
+        const coverage = await this.rowset.resolveDelegationCoverage(
+          tx,
+          authority,
+          "leaveApprovals",
+          businessToday(),
+        );
+        if (coverage.includes(own)) return true;
+      }
     }
     return scopeCovers(scope, request.employeeId, "leave:approve");
   }

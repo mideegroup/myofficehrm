@@ -17,6 +17,7 @@ import {
 
 import {
   connectErasure,
+  insertDelegation,
   insertFileObject,
   listOutboxEvents,
   upsertTenantSetting,
@@ -4163,6 +4164,117 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       );
       expect(detail.item.status).toBe("approved");
       expect(detail.item.task?.status).toBe("approved");
+    },
+  );
+
+  envIt(
+    "the recorded escalated authority — and their covering delegate — reach the request detail (§8.4 additive authority in the read axes)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const mgrUser = await seedUser(tenantA);
+      const mgr = await seedEmployee(tenantA, { userId: mgrUser.id });
+      const f = await seedRequestReady(tenantA, {
+        managerId: mgr.id,
+        entitlement: 10,
+      });
+      const start = nextMonday();
+      const created = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: start,
+            endDate: start,
+            reason: "escalation read axis",
+            submit: true,
+          },
+          a,
+          META,
+        ),
+      );
+      const tasks = await run(tenantA, () =>
+        workflowRepo.withTx((tx) =>
+          workflowRepo.listWorkflowTasksByInstance(
+            tx,
+            created.item.workflowInstanceId!,
+          ),
+        ),
+      );
+      const task = tasks[0]!;
+
+      const escUser = await seedUser(tenantA);
+      const esc = await seedEmployee(tenantA, { userId: escUser.id });
+      const escActor = actor(tenantA, {
+        userId: escUser.id,
+        permissions: [],
+      });
+
+      // Before the escalation stamp the escalatee has no axis at all.
+      await expectHttpError(
+        run(tenantA, () => leave.getRequest(created.item.id, escActor)),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
+
+      // The sweep's §8.4 fact — recorded on the task in the same shape
+      // processSlaTask writes it (stamped directly: the guard consumes
+      // the state, and the sweep's own write path is proven in the SLA
+      // suite).
+      await run(tenantA, () =>
+        workflowRepo.withTx((tx) =>
+          workflowRepo.stampWorkflowTaskEscalation(tx, task.id, {
+            escalatedAt: new Date(),
+            escalationTarget: "next-approver",
+            escalatedToEmployeeId: esc.id,
+          }),
+        ),
+      );
+
+      // Direct escalated authority reads the detail it is asked to decide.
+      const detail = await run(tenantA, () =>
+        leave.getRequest(created.item.id, escActor),
+      );
+      expect(detail.item.id).toBe(created.item.id);
+
+      // A covering delegate OF THE ESCALATED AUTHORITY reads it too —
+      // delegates of either authority evaluate normally.
+      const delUser = await seedUser(tenantA);
+      const del = await seedEmployee(tenantA, { userId: delUser.id });
+      const today = new Date().toISOString().slice(0, 10);
+      await run(tenantA, () =>
+        workflowRepo.withTx((tx) =>
+          insertDelegation(tx, tenantA, {
+            delegatorId: esc.id,
+            delegateId: del.id,
+            scope: "leaveApprovals",
+            fromDate: today,
+            toDate: "2099-12-31",
+            actorId: escUser.id,
+          }),
+        ),
+      );
+      const delActor = actor(tenantA, {
+        userId: delUser.id,
+        permissions: [],
+      });
+      const delDetail = await run(tenantA, () =>
+        leave.getRequest(created.item.id, delActor),
+      );
+      expect(delDetail.item.id).toBe(created.item.id);
+
+      // A stranger with a linked employee but no axis still 404s.
+      const strangerUser = await seedUser(tenantA);
+      await seedEmployee(tenantA, { userId: strangerUser.id });
+      const strangerActor = actor(tenantA, {
+        userId: strangerUser.id,
+        permissions: [],
+      });
+      await expectHttpError(
+        run(tenantA, () => leave.getRequest(created.item.id, strangerActor)),
+        404,
+        LEAVE_ERROR_CODES.LEAVE_REQUEST_NOT_FOUND,
+      );
     },
   );
 

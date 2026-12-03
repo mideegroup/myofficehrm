@@ -1,4 +1,15 @@
-import { and, asc, desc, eq, isNull, lte, or, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  isNull,
+  lte,
+  notInArray,
+  or,
+  type SQL,
+} from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import { SEED_LEAVE_REQUEST_WORKFLOW } from "./seed.js";
@@ -368,6 +379,7 @@ export async function listDueWorkflowReminderTasks(
   tx: BusinessTx,
   now: Date,
   limit: number,
+  excludeIds: readonly string[] = [],
 ): Promise<WorkflowTaskRow[]> {
   return tx
     .select()
@@ -378,6 +390,9 @@ export async function listDueWorkflowReminderTasks(
         eq(workflowTasks.status, "pending"),
         isNull(workflowTasks.remindedAt),
         lte(workflowTasks.reminderDueAt, now),
+        excludeIds.length > 0
+          ? notInArray(workflowTasks.id, [...excludeIds])
+          : undefined,
       ),
     )
     .orderBy(asc(workflowTasks.reminderDueAt), asc(workflowTasks.id))
@@ -392,6 +407,7 @@ export async function listDueWorkflowTimeoutTasks(
   tx: BusinessTx,
   now: Date,
   limit: number,
+  excludeIds: readonly string[] = [],
 ): Promise<WorkflowTaskRow[]> {
   return tx
     .select()
@@ -402,6 +418,9 @@ export async function listDueWorkflowTimeoutTasks(
         eq(workflowTasks.status, "pending"),
         isNull(workflowTasks.timedOutAt),
         lte(workflowTasks.timeoutDueAt, now),
+        excludeIds.length > 0
+          ? notInArray(workflowTasks.id, [...excludeIds])
+          : undefined,
       ),
     )
     .orderBy(asc(workflowTasks.timeoutDueAt), asc(workflowTasks.id))
@@ -1091,13 +1110,62 @@ export async function listWorkflowInstancesForScan(
     .limit(limit);
 }
 
-export async function listWorkflowTasksForScan(
+/** §18 W5's scan shape — the ELIGIBLE set filtered in SQL (pending approval
+ *  tasks on pending instances pinning a node), keyset-paged on
+ *  `(created_at, id)` so the scan covers the whole population before
+ *  resolve-by-absence runs. Filtering after truncation was the P5-T4
+ *  review defect: historical completed rows could permanently crowd
+ *  newer eligible approvals out of the oldest-first page. The join also
+ *  answers the instance + pinned node in one round-trip (no per-row
+ *  N+1 in the scan loop). */
+export async function listPendingApprovalSlaScanPage(
   tx: BusinessTx,
-  limit = 1000,
-): Promise<WorkflowTaskRow[]> {
+  cursor: { createdAt: Date; id: string } | undefined,
+  limit: number,
+): Promise<
+  {
+    task: WorkflowTaskRow;
+    instance: WorkflowInstanceRow;
+    node: WorkflowNodeRow;
+  }[]
+> {
   return tx
-    .select()
+    .select({
+      task: workflowTasks,
+      instance: workflowInstances,
+      node: workflowNodes,
+    })
     .from(workflowTasks)
+    .innerJoin(
+      workflowInstances,
+      and(
+        eq(workflowTasks.tenantId, workflowInstances.tenantId),
+        eq(workflowTasks.workflowInstanceId, workflowInstances.id),
+      ),
+    )
+    .innerJoin(
+      workflowNodes,
+      and(
+        eq(workflowTasks.tenantId, workflowNodes.tenantId),
+        eq(workflowTasks.workflowNodeId, workflowNodes.id),
+      ),
+    )
+    .where(
+      and(
+        eq(workflowTasks.kind, "approval"),
+        eq(workflowTasks.status, "pending"),
+        eq(workflowInstances.status, "pending"),
+        cursor === undefined
+          ? undefined
+          : or(
+              gt(workflowTasks.createdAt, cursor.createdAt),
+              and(
+                eq(workflowTasks.createdAt, cursor.createdAt),
+                gt(workflowTasks.id, cursor.id),
+              ),
+            ),
+      ),
+    )
     .orderBy(asc(workflowTasks.createdAt), asc(workflowTasks.id))
     .limit(limit);
 }

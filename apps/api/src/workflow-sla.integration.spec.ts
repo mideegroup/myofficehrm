@@ -495,6 +495,8 @@ beforeAll(async () => {
   process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "cd".repeat(32);
   process.env.JOBS_MAX_ATTEMPTS = "2";
+  process.env.WORKFLOW_SLA_BATCH = "1";
+  process.env.CONSISTENCY_SCAN_PAGE = "1";
   app = await bootContext();
   context = app.get(TenantContext);
   core = app.get(WorkflowCoreService);
@@ -816,6 +818,47 @@ describe("workflow.sla — deterministic reminder/timeout/escalation sweep", () 
         workflowTaskId: unresolved.task.id,
         escalationTarget: "next-approver",
       });
+
+      // PR#94 retention — the sweep journals the finding once; the scan
+      // must NOT resolve it by absence while the approval is still
+      // pending and unrescued.
+      await run(unresolved.tenantId, () => consistency.runScan());
+      const retained = await run(unresolved.tenantId, () =>
+        consistencyRepo.withTx((tx) =>
+          consistencyRepo.listFindingsPage(tx, {
+            kind: "workflow.escalation.unresolved",
+            status: "open",
+            limit: 10,
+          }),
+        ),
+      );
+      expect(retained).toHaveLength(1);
+
+      // Once the first decision lands, the task leaves pending — the
+      // scan stops reproducing the fingerprint and the journal closes.
+      const deciding = actor(unresolved.tenantId, {
+        userId: unresolved.assigneeUser.id,
+        permissions: [],
+      });
+      await run(unresolved.tenantId, () =>
+        wfRepo.withTx((tx) =>
+          core.decide(tx, unresolved.task.id, {
+            decision: "approved",
+            actor: deciding,
+          }),
+        ),
+      );
+      await run(unresolved.tenantId, () => consistency.runScan());
+      const closed = await run(unresolved.tenantId, () =>
+        consistencyRepo.withTx((tx) =>
+          consistencyRepo.listFindingsPage(tx, {
+            kind: "workflow.escalation.unresolved",
+            status: "resolved",
+            limit: 10,
+          }),
+        ),
+      );
+      expect(closed).toHaveLength(1);
     },
   );
 
@@ -840,7 +883,7 @@ describe("workflow.sla — deterministic reminder/timeout/escalation sweep", () 
   );
 
   envIt(
-    "a failing workflow.sla sweep retries through the runner and exhausts into last_error, never silence",
+    "a failing workflow.sla sweep scans past head-of-line poison to healthy work, retries, and exhausts into last_error",
     { timeout: TEST_TIMEOUT },
     async () => {
       const f = await fixture({ tenantId: jobTenant });
@@ -881,9 +924,10 @@ describe("workflow.sla — deterministic reminder/timeout/escalation sweep", () 
           // Runtime-validation poison: the row shape remains present, but the
           // pinned escalate config no longer satisfies the closed grammar.
           await updateWorkflowNodeConfig(tx, escalate!.id, { target: "bogus" });
+          const overdue = new Date(Date.now() - 3_600_000);
           await updateWorkflowTaskSlaSchedule(tx, f.task.id, {
-            reminderDueAt: new Date(),
-            timeoutDueAt: new Date(),
+            reminderDueAt: overdue,
+            timeoutDueAt: overdue,
           });
         }),
       );
@@ -994,6 +1038,46 @@ describe("workflow consistency lane — W5 + registry shrink", () => {
         ),
       );
       expect(rows).toHaveLength(1);
+
+      // PR#94 W5 scan shape — the eligible set is filtered in SQL and
+      // keyset-paged (CONSISTENCY_SCAN_PAGE=1 in this suite). The DECIDED
+      // older first task must not crowd the newer eligible row out of the
+      // scan: decide it, then plant drift on the freshly minted second
+      // approval (no SLA on its pinned node — a non-null reminderDueAt is
+      // drift in the other direction).
+      const deciding = actor(f.tenantId, {
+        userId: f.assigneeUser.id,
+        permissions: [],
+      });
+      await run(f.tenantId, () =>
+        wfRepo.withTx((tx) =>
+          core.decide(tx, f.task.id, { decision: "approved", actor: deciding }),
+        ),
+      );
+      const instanceTasks = await run(f.tenantId, () =>
+        wfRepo.withTx((tx) =>
+          wfRepo.listWorkflowTasksByInstance(tx, f.instance.id),
+        ),
+      );
+      const secondApproval = instanceTasks.find(
+        (row) => row.status === "pending" && row.id !== f.task.id,
+      );
+      expect(secondApproval).toBeDefined();
+      await run(f.tenantId, () =>
+        wfRepo.withTx(async (tx) => {
+          await updateWorkflowTaskSlaSchedule(tx, secondApproval!.id, {
+            reminderDueAt: new Date(),
+          });
+        }),
+      );
+      scan = await run(f.tenantId, () => consistency.runScan());
+      expect(
+        scan.warnings.some(
+          (w) =>
+            w.kind === "workflow.task.sla-drift" &&
+            w.detail["workflowTaskId"] === secondApproval!.id,
+        ),
+      ).toBe(true);
 
       const originalTargets = SPEC_BINDING.updateTargets;
       try {
