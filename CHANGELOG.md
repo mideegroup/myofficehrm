@@ -8,6 +8,86 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **P5-T3 review round-3 (PR #93)** (2026-12-03, same branch) — Devin
+  Review's third-round finding addressed: the round-2 pairing keyed rows
+  correctly but left the CONCURRENT-drain race open — a request-time
+  drain (post-commit in `decideApproval`) and the periodic
+  crash-recovery drain overlap even in one process, each claiming one
+  of the decision's two events, both passing dedupe before either
+  inserts. `findDecisionDomainEventId` now takes the paired domain
+  event's row `FOR UPDATE`: the domain dispatcher already holds that
+  lock for its whole handler tx in EVERY runtime version (the outbox's
+  re-check-under-lock predates the conversion), so the echo derivation
+  serializes with the domain handler on the one row both must pass
+  through — whoever commits first is visible to the other's dedupe
+  read. Deadlock-free by asymmetry (only the echo side ever takes a
+  second lock, always echo-then-domain). This is the exact-strength
+  substitute for the deferred unique index DURING the window: not a
+  schema constraint the frozen binary could violate, just a lock it
+  already takes. Regression proof: a deterministic two-transaction
+  overlap test — the echo derivation blocks on the held domain row
+  lock, the lock-holder's committed rows then hit its dedupe — plus an
+  unchoreographed raced-drains leg, both committing exactly one
+  notification. `notifications.integration.spec.ts` 6/6.
+
+- **P5-T3 review round-2 (PR #93)** (2026-12-03, same branch) — Devin
+  Review's second-round finding addressed: the round-1 partial unique
+  `(tenant_id, user_id, type, payload->>'taskId')` on `notifications`
+  was itself a breaking schema change — a frozen N−1 binary draining
+  the decision's domain event after the workflow echo delivered would
+  violate it with its plain insert and wedge-loop the event forever
+  (no poison-pill cap; the oldest-first claim batch reclaims zombies
+  every cycle), violating the expand-contract migration contract
+  (`14` §3/`08` §3). The index is REMOVED and deferred to the
+  post-window retirement wave (named P5-T10 exit-gate item) — where it
+  becomes the permanent race backstop once every binary is
+  conflict-tolerant. Exactly-once across the rolling window now rides
+  **domain-event-keyed pairing**: rows derived from the graph's
+  workflow echo are keyed with the PAIRED domain event's id (both
+  events commit in the same transaction, so the pair is always
+  visible), making the prior runtime's UNMODIFIED per-event dedupe hit
+  in every mixed-version drain ordering — no schema constraint
+  involved. `insertNotifications` keeps `ON CONFLICT DO NOTHING` as
+  the forward-staged tolerance the deferred index requires.
+  DB-gated proof reworked per the reviewer's critique — the ordering
+  legs now exercise the prior runtime's ACTUAL dedupe+insert path
+  (per-event-only lookup, plain keyed insert) rather than two calls to
+  the new handler: workflow-first→prior-drain mints nothing and never
+  wedges; prior-first→workflow-echo mints nothing; real decide
+  end-to-end exactly-once keyed under the real domain event.
+  `notifications.integration.spec.ts` 5/5.
+
+- **P5-T3 review round (PR #93)** (2026-12-03, same branch) — Devin
+  Review's 3 findings addressed: **exactly-once across the rolling window** —
+  leave decision notifications now dedupe per DECISION, not per event: the
+  converted workflow emits two events per decision (canonical
+  `leave.approved`/`leave.rejected` domain event + the graph's
+  `workflow.notification.requested`), and a mixed-version overlap could
+  double-notify while a pre-cutover queued event could strand un-derived.
+  The legacy handlers stay registered, `payload.taskId` is the shared
+  delivery identity on both derivation paths, migration `0101` adds the
+  partial unique `(tenant_id, user_id, type, payload->>'taskId')` scoped
+  to the two decision types, and `insertNotifications` rides
+  `ON CONFLICT DO NOTHING` so the race loser no-ops inside the statement
+  instead of aborting the dispatch tx. **Erasure visibility** — the
+  workflow notification event now carries the subject employee id at the
+  payload's top level where the erasure lane's `payload->>'employeeId'`
+  rule matches. **Tombstoned tenants** — migration `0100`'s tenant loop
+  excludes `status='deleting'` rows so conversion never recreates
+  business rows the erasure walk deleted. DB-gated proof:
+  `notifications.integration.spec.ts` 5/5 incl. the rolling-window legs
+  (stranded legacy event derives; both drain orderings mint exactly one
+  row; real decide end-to-end exactly-once + erasure key present).
+
+- **P5-T3 review disposition — carried proofs + W4 retirement named in P5-T10**
+  (2026-12-03, on `feature/p5-workflow-runtime`): owner review approved the
+  workflow-runtime conversion; the two caveat proofs (pinned-v1 completion
+  after a v2 publish; planted registry-shrink → trigger rejection +
+  in-flight consistency finding) and the W4-clean deletion of the
+  `decide-legacy-reader` + `workflow.legacy-backfill` job are now named
+  P5-T10 acceptance items instead of review memory. Backlog docs-only —
+  `phase-5-backlog` → v0.2.
+
 - **Notifications integration fixture — business-timezone-safe cancel date**
   (2026-12-03, on `feature/p5-workflow-schema`): the approved self-cancel
   fixture now prefers a weekday two days in the future inside the seeded
@@ -18,6 +98,32 @@ versioning follows SemVer once tagged releases begin.
   behavior changes.
 
 ### Added
+
+- **P5-T3 — generalized workflow runtime + leave conversion** (2026-12-03,
+  on `feature/p5-workflow-runtime` — uncommitted pending owner review):
+  the approval core now executes pinned published graphs rather than a
+  hard-coded leave task shape. The subject registry carries trigger
+  bindings, delivery modes, condition-fact projection, registered update
+  targets, approval-required fail-closed posture, and terminal hooks;
+  transactional triggers mint inside the producer transaction with the
+  pending-subject unique plus trigger-event witness as dedupe. Graph
+  execution implements approval/create-task waits, strict conditions,
+  registered update-field execution records, notification outbox nodes,
+  reject/complete terminals, bounded contexts, SLA timestamp snapshots,
+  and manual create-task completion. Leave submission invokes the
+  published `leave.request` graph in the same write transaction and
+  preserves `leave.requested.taskId`; approval/rejection subject writes,
+  balance recomputation, domain events, and audit ride registered graph
+  hooks. Migration `0100_business_workflow_leave_builtin.sql` mints the
+  built-in graph per tenant and backfills existing runtime rows without
+  re-minting tasks, replaying decisions, or re-emitting notifications;
+  tenant seed refresh provisions the same graph. A bounded legacy NULL-pin
+  reader plus five-minute `workflow.legacy-backfill` job converges the
+  rolling-deploy window, while consistency assertions journal legacy pins
+  and registry shrinkage without repair. Notification derivation consumes
+  workflow notification nodes exactly once; direct `leave.approved` /
+  `leave.rejected` notification handlers are retired to avoid double
+  sends while the domain events remain canonical integration facts.
 
 - **P5-T2 — workflow grammar + schemaVersion machinery** (2026-12-03, on
   `feature/p5-workflow-grammar` — uncommitted pending owner review):

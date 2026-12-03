@@ -16,6 +16,7 @@ import {
 import { PostureAuditService } from "../../shared/jobs/posture-audit.service.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { WorkflowCoreService } from "../../shared/workflows/workflow-core.service.js";
 import { ConsistencyService } from "../consistency/consistency.service.js";
 import { EmployeeService } from "../employee/employee.service.js";
 import {
@@ -81,6 +82,8 @@ export class JobConsumersService implements OnModuleInit {
     @Inject(ConsistencyService)
     private readonly consistency: ConsistencyService,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(WorkflowCoreService)
+    private readonly workflowCore: WorkflowCoreService,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(TenantContext) private readonly context: TenantContext,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
@@ -99,6 +102,9 @@ export class JobConsumersService implements OnModuleInit {
     );
     this.runner.registerHandler("consistency.check", (ctx) =>
       this.consistencyCheck(ctx),
+    );
+    this.runner.registerHandler("workflow.legacy-backfill", (ctx) =>
+      this.workflowLegacyBackfill(ctx),
     );
     this.runner.registerHandler("outbox.drain", (ctx) => this.drainOutbox(ctx));
     this.runner.registerHandler(
@@ -319,6 +325,32 @@ export class JobConsumersService implements OnModuleInit {
     this.log.log(
       `consistency.check: posture + domain assertions clean at ${report.checkedAt}`,
     );
+    void ctx;
+  }
+
+  /** workflow-reporting §7/§18 — the bounded conversion-window job. It is
+   *  deliberately write-only on NULL pins: no task re-mint, no decision
+   *  replay, no notification emission. A clean run's zero-count log plus
+   *  the workflow consistency assertions are the W4 evidence; the job and
+   *  legacy reader are removable once that lane stays clean. */
+  private async workflowLegacyBackfill(ctx: JobRunContext): Promise<void> {
+    const result = await this.workflowCore.withTx((tx) =>
+      this.workflowCore.backfillLegacyRows(tx),
+    );
+    if (
+      result.instancesPinned > 0 ||
+      result.tasksPinned > 0 ||
+      result.remainingInstances > 0 ||
+      result.remainingTasks > 0
+    ) {
+      this.log.log(
+        `workflow.legacy-backfill: pinned ${result.instancesPinned} instance(s), ` +
+          `${result.tasksPinned} task(s); remaining instance/task batches: ` +
+          `${result.remainingInstances}/${result.remainingTasks}`,
+      );
+    } else {
+      this.log.log("workflow.legacy-backfill: W4 clean — no legacy NULL pins");
+    }
     void ctx;
   }
 

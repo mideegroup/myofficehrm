@@ -1,5 +1,6 @@
 import {
   and,
+  asc,
   desc,
   eq,
   getTableColumns,
@@ -13,6 +14,7 @@ import {
   notificationPreferences,
   notifications,
   notificationTemplates,
+  outboxEvents,
 } from "./schema.js";
 
 /**
@@ -48,7 +50,20 @@ export interface InsertNotificationInput {
   payload: unknown;
 }
 
-/** §12.2's per-recipient fan-out — one batched insert per event. */
+/** §12.2's per-recipient fan-out — one batched insert per event.
+ *  ON CONFLICT DO NOTHING is deliberately shipped WITHOUT the unique
+ *  index it pairs with: the decision-scoped partial unique is deferred
+ *  to the post-window retirement wave because a constraint the frozen
+ *  N−1 binary's plain insert can hit is a breaking schema change (spec
+ *  `14` §3 / `08` §3 — the prior runtime must keep working on the
+ *  expanded schema; a wedged retry-looping outbox event is the
+ *  violation shape, PR #93 round-2). Shipping the tolerance FIRST is
+ *  the expand-contract staging done right: today it no-ops harmlessly,
+ *  and when the index lands after the window closes every binary in
+ *  the fleet already loses the check→write race INSIDE the statement
+ *  as a silent no-op instead of aborting the dispatch tx into a noisy
+ *  retry. Notification rows are value, never state — a dedupe hit is
+ *  the correct outcome, never an error. */
 export async function insertNotifications(
   tx: BusinessTx,
   tenantId: string,
@@ -58,6 +73,7 @@ export async function insertNotifications(
   const rows = await tx
     .insert(notifications)
     .values(inputs.map((input) => ({ tenantId, ...input })))
+    .onConflictDoNothing()
     .returning();
   return rows;
 }
@@ -160,6 +176,30 @@ export async function findNotificationByIdAndUser(
  *  outbox event (`payload.outboxEventId` is the carried key; at-least-
  *  once redelivery re-runs the handler inside a fresh tx, so the
  *  checked insert is the durable no-double-notify posture). */
+/** The decision-scoped half of the dedupe (P5-T3 review): one leave
+ *  decision emits two events (the canonical domain event + the graph's
+ *  workflow notification event), and a rolling-deploy overlap lets
+ *  different worker versions derive from either. Both derivation
+ *  paths carry the same payload.taskId — the decision identity — so
+ *  prior recipients are found across BOTH events regardless of which
+ *  event key the prior rows were written under. */
+export async function listNotificationRecipientIdsForDecision(
+  tx: BusinessTx,
+  type: string,
+  taskId: string,
+): Promise<string[]> {
+  const rows = await tx
+    .select({ userId: notifications.userId })
+    .from(notifications)
+    .where(
+      and(
+        eq(notifications.type, type),
+        sql`${notifications.payload}->>'taskId' = ${taskId}`,
+      ),
+    );
+  return rows.map((r) => r.userId);
+}
+
 export async function listNotificationRecipientIdsForEvent(
   tx: BusinessTx,
   type: string,
@@ -175,6 +215,48 @@ export async function listNotificationRecipientIdsForEvent(
       ),
     );
   return rows.map((r) => r.userId);
+}
+
+/** The derivation's event-pairing seam (P5-T3 review round-2): one
+ *  decision's two events commit in the SAME transaction — the canonical
+ *  `leave.approved`/`leave.rejected` domain event and the graph's
+ *  workflow notification event — so the domain event is always visible
+ *  when the workflow event drains. Keying the written rows with the
+ *  DOMAIN event's id (never the workflow echo's) makes the prior
+ *  runtime's unmodified per-event dedupe hit in every mixed-version
+ *  drain ordering: the domain event is the decision's notification
+ *  identity, the workflow event merely carries it. At-most-one match
+ *  by construction (one decide mints one domain event); the caller
+ *  falls back to the drained event's own id when the pair is absent.
+ *
+ *  FOR UPDATE is the concurrent-drain half of exactly-once (P5-T3
+ *  review round-3): the domain event's dispatcher ALREADY holds this
+ *  row lock for its whole handler tx in every runtime version (the
+ *  outbox's re-check-under-lock predates the conversion), so the echo
+ *  derivation taking the same lock SERIALIZES the two handlers —
+ *  whichever commits first is visible to the other's dedupe read, and
+ *  the overlapping request-time/scheduled drain pair can never both
+ *  pass dedupe and double-insert. Deadlock-free by asymmetry: only
+ *  the echo side ever takes a second lock and always in the
+ *  echo-then-domain order; the domain side never acquires more. */
+export async function findDecisionDomainEventId(
+  tx: BusinessTx,
+  type: string,
+  taskId: string,
+): Promise<string | undefined> {
+  const rows = await tx
+    .select({ id: outboxEvents.id })
+    .from(outboxEvents)
+    .where(
+      and(
+        eq(outboxEvents.type, type),
+        sql`${outboxEvents.payload}->>'taskId' = ${taskId}`,
+      ),
+    )
+    .orderBy(asc(outboxEvents.occurredAt), asc(outboxEvents.id))
+    .limit(1)
+    .for("update");
+  return rows[0]?.id;
 }
 
 /** The suppression matrix's read side — every preference row these

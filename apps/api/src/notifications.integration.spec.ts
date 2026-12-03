@@ -8,7 +8,7 @@ import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
-import { connectErasure } from "@myofficehrm/db-business";
+import { connectErasure, findOutboxEventById } from "@myofficehrm/db-business";
 import type { DocumentType } from "@myofficehrm/db-business";
 
 import { LeaveService } from "./hrm/leave/leave.service.js";
@@ -493,6 +493,9 @@ beforeAll(async () => {
   authRepo = app.get(AuthRepository);
   runner = app.get(JobRunnerService);
   owner = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+  await run(tenantA, () =>
+    workflowRepo.withTx((tx) => workflowRepo.ensureBuiltInWorkflowGraph(tx)),
+  );
 }, TEST_TIMEOUT);
 
 afterAll(async () => {
@@ -840,6 +843,658 @@ describe("P3-T8 notification derivation (leave.md §12.2)", () => {
         reqDecided,
         "self-cancel never notifies the requester",
       ).toHaveLength(0);
+    },
+  );
+
+  envIt(
+    "P5-T3 rolling window — decision-scoped exactly-once: legacy stranded events still derive, mixed-version drains never double-notify, erasure key present",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const mgrUser = await seedUser(tenantA);
+      const mgrEmp = await seedEmployee(tenantA, { userId: mgrUser.id });
+      const reqUser = await seedUser(tenantA);
+      const { emp, type } = await seedLeaveSubject(tenantA, {
+        requesterUserId: reqUser.id,
+        managerEmployeeId: mgrEmp.id,
+      });
+      const mgr = actor(tenantA, {
+        userId: mgrUser.id,
+        permissions: [],
+        grants: [],
+      });
+      const mon = midYearMonday();
+
+      /** The Phase-3-shaped domain event payload — identical pre- and
+       *  post-conversion (the emission shape never changed), so a
+       *  hand-appended row IS the stranded-legacy-event simulation. */
+      const domainPayload = (
+        req: { id: string; employeeId: string; leaveTypeId: string },
+        taskId: string,
+        decision: "approved" | "rejected",
+        startDate: string,
+      ) => ({
+        tenant_id: tenantA,
+        requestId: req.id,
+        employeeId: req.employeeId,
+        leaveTypeId: req.leaveTypeId,
+        period: null,
+        amount: 1,
+        unit: "day",
+        startDate,
+        endDate: startDate,
+        taskId,
+        assigneeEmployeeId: mgrEmp.id,
+        actorId: mgr.userId,
+        decidedBy: mgr.userId,
+        ...(decision === "rejected" ? {} : { onLeaveApplied: false }),
+      });
+
+      const decisionRows = (
+        rows: { type: string; payload: unknown }[],
+        requestId: string,
+        type: string,
+      ) =>
+        rows.filter(
+          (n) =>
+            n.type === type &&
+            (n.payload as Record<string, unknown>)["requestId"] === requestId,
+        );
+
+      /** The PRIOR runtime's decision drain, verbatim semantics from
+       *  the development-branch deriveFromEvent: dedupe is the
+       *  per-event lookup ONLY (`payload.outboxEventId` = the drained
+       *  event's own id — no task-scoped union, no pairing), then a
+       *  plain per-recipient insert keyed under that same id. The
+       *  recipient-resolution/suppression chain is version-invariant,
+       *  so this dedupe+insert shape IS the honest mixed-version probe
+       *  (PR #93 round-2 — the ordering proofs must exercise the prior
+       *  runtime's actual paths, not two calls to the new handler). */
+      const priorRuntimeDrain = (
+        event: { id: string },
+        type: string,
+        refs: Record<string, unknown>,
+      ) =>
+        run(tenantA, () =>
+          notificationRepo.withTx(async (tx) => {
+            const notified =
+              await notificationRepo.listNotificationRecipientIdsForEvent(
+                tx,
+                type,
+                event.id,
+              );
+            if (notified.includes(reqUser.id)) return { wrote: false };
+            await notificationRepo.insertNotifications(tx, [
+              {
+                userId: reqUser.id,
+                type,
+                channel: "inapp" as const,
+                payload: {
+                  title: "prior-runtime copy",
+                  body: "prior-runtime copy",
+                  outboxEventId: event.id,
+                  ...refs,
+                },
+              },
+            ]);
+            return { wrote: true };
+          }),
+        );
+
+      // ── Leg 1: the stranded legacy event — a bare leave.approved
+      // row (NO workflow twin anywhere) still derives the requester
+      // notification in the new binary. This is the pre-cutover
+      // decision whose event outlived the last N−1 worker.
+      const legacyReq = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: mon,
+      });
+      const legacyTask = await taskOf(tenantA, legacyReq.workflowInstanceId!);
+      await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => {
+          await outbox.append(tx, tenantA, {
+            type: "leave.approved",
+            payload: domainPayload(legacyReq, legacyTask!.id, "approved", mon),
+          });
+        }),
+      );
+      const legacyEvents = await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "leave.approved" }),
+        ),
+      );
+      const legacyEvent = legacyEvents.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["requestId"] === legacyReq.id,
+      )!;
+      expect(legacyEvent).toBeDefined();
+      await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          notifications.deriveFromEvent(tx, legacyEvent),
+        ),
+      );
+      let mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        legacyReq.id,
+        "leave.approved",
+      );
+      expect(mine, "stranded legacy event derives the requester").toHaveLength(
+        1,
+      );
+
+      // The workflow twin arriving AFTER (the mixed-window ordering
+      // where the N−1-shaped derivation lands first) mints nothing new —
+      // payload.taskId is the shared decision identity.
+      await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => {
+          await outbox.append(tx, tenantA, {
+            type: "workflow.notification.requested",
+            payload: {
+              tenant_id: tenantA,
+              workflowInstanceId: legacyReq.workflowInstanceId,
+              workflowNodeId: null,
+              executionTaskId: null,
+              templateKey: "leave.approved",
+              recipientSources: [{ type: "requester" }],
+              subjectType: "leaveRequest",
+              subjectId: legacyReq.id,
+              employeeId: emp.id,
+              facts: {
+                subjectEmployeeId: emp.id,
+                leaveTypeId: type.id,
+                startDate: mon,
+                endDate: mon,
+                amount: 1,
+                unit: "day",
+              },
+              decisionTaskId: legacyTask!.id,
+              decision: "approved",
+              decidedBy: mgr.userId,
+            },
+          });
+        }),
+      );
+      const twinEvents = await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          outbox.listEvents(tx, { type: "workflow.notification.requested" }),
+        ),
+      );
+      const legacyTwin = twinEvents.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["subjectId"] === legacyReq.id,
+      )!;
+      await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          notifications.deriveFromEvent(tx, legacyTwin),
+        ),
+      );
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        legacyReq.id,
+        "leave.approved",
+      );
+      expect(
+        mine,
+        "workflow twin after domain derivation mints no second row",
+      ).toHaveLength(1);
+
+      // ── Leg 2: the critical mixed-version ordering — the N binary
+      // drains the WORKFLOW event first, then the PRIOR runtime drains
+      // the paired domain event. Exactly-once here is the pairing
+      // invariant: the workflow-derived rows carry the DOMAIN event's
+      // id, so the prior runtime's unmodified per-event dedupe hits —
+      // no second row, and no schema constraint its insert can violate.
+      const reverseReq = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 1),
+      });
+      const reverseTask = await taskOf(tenantA, reverseReq.workflowInstanceId!);
+      await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => {
+          await outbox.append(tx, tenantA, {
+            type: "workflow.notification.requested",
+            payload: {
+              tenant_id: tenantA,
+              workflowInstanceId: reverseReq.workflowInstanceId,
+              workflowNodeId: null,
+              executionTaskId: null,
+              templateKey: "leave.rejected",
+              recipientSources: [{ type: "requester" }],
+              subjectType: "leaveRequest",
+              subjectId: reverseReq.id,
+              employeeId: emp.id,
+              facts: {
+                subjectEmployeeId: emp.id,
+                leaveTypeId: type.id,
+                startDate: addDays(mon, 1),
+                endDate: addDays(mon, 1),
+                amount: 1,
+                unit: "day",
+              },
+              decisionTaskId: reverseTask!.id,
+              decision: "rejected",
+              decidedBy: mgr.userId,
+            },
+          });
+          await outbox.append(tx, tenantA, {
+            type: "leave.rejected",
+            payload: domainPayload(
+              reverseReq,
+              reverseTask!.id,
+              "rejected",
+              addDays(mon, 1),
+            ),
+          });
+        }),
+      );
+      const reverseEvents = await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => ({
+          workflow: await outbox.listEvents(tx, {
+            type: "workflow.notification.requested",
+          }),
+          domain: await outbox.listEvents(tx, { type: "leave.rejected" }),
+        })),
+      );
+      const reverseWorkflow = reverseEvents.workflow.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["subjectId"] === reverseReq.id,
+      )!;
+      const reverseDomain = reverseEvents.domain.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["requestId"] === reverseReq.id,
+      )!;
+      // Workflow first (NEW binary) — writes the row keyed under the
+      // PAIRED DOMAIN event's id, never the workflow echo's.
+      await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          notifications.deriveFromEvent(tx, reverseWorkflow),
+        ),
+      );
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        reverseReq.id,
+        "leave.rejected",
+      );
+      expect(mine, "workflow-first derivation writes the row").toHaveLength(1);
+      expect(
+        (mine[0]!.payload as Record<string, unknown>)["outboxEventId"],
+        "row keyed under the domain event — the decision's identity",
+      ).toBe(reverseDomain.id);
+      // …the PRIOR runtime drains the domain event second: its
+      // unmodified per-event dedupe hits the workflow-written row, so
+      // its plain insert writes nothing — exactly-once without any
+      // schema constraint the frozen binary could violate.
+      const priorSecond = await priorRuntimeDrain(
+        reverseDomain,
+        "leave.rejected",
+        { requestId: reverseReq.id, taskId: reverseTask!.id },
+      );
+      expect(
+        priorSecond.wrote,
+        "prior runtime's per-event dedupe hits — no insert attempted",
+      ).toBe(false);
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        reverseReq.id,
+        "leave.rejected",
+      );
+      expect(
+        mine,
+        "prior-runtime domain drain after workflow derivation mints no second row",
+      ).toHaveLength(1);
+
+      // ── Leg 3: the reverse mixed ordering — the PRIOR runtime
+      // drains the domain event FIRST (rows keyed by the domain event,
+      // carrying payload.taskId as the old pickRefs shape did), then
+      // the NEW binary drains the workflow echo: the pairing lookup
+      // finds the same domain event, both dedupe layers hit, nothing
+      // new mints.
+      const forwardReq = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 3),
+      });
+      const forwardTask = await taskOf(tenantA, forwardReq.workflowInstanceId!);
+      await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => {
+          await outbox.append(tx, tenantA, {
+            type: "workflow.notification.requested",
+            payload: {
+              tenant_id: tenantA,
+              workflowInstanceId: forwardReq.workflowInstanceId,
+              workflowNodeId: null,
+              executionTaskId: null,
+              templateKey: "leave.approved",
+              recipientSources: [{ type: "requester" }],
+              subjectType: "leaveRequest",
+              subjectId: forwardReq.id,
+              employeeId: emp.id,
+              facts: {
+                subjectEmployeeId: emp.id,
+                leaveTypeId: type.id,
+                startDate: addDays(mon, 3),
+                endDate: addDays(mon, 3),
+                amount: 1,
+                unit: "day",
+              },
+              decisionTaskId: forwardTask!.id,
+              decision: "approved",
+              decidedBy: mgr.userId,
+            },
+          });
+          await outbox.append(tx, tenantA, {
+            type: "leave.approved",
+            payload: domainPayload(
+              forwardReq,
+              forwardTask!.id,
+              "approved",
+              addDays(mon, 3),
+            ),
+          });
+        }),
+      );
+      const forwardEvents = await run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => ({
+          workflow: await outbox.listEvents(tx, {
+            type: "workflow.notification.requested",
+          }),
+          domain: await outbox.listEvents(tx, { type: "leave.approved" }),
+        })),
+      );
+      const forwardWorkflow = forwardEvents.workflow.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["subjectId"] === forwardReq.id,
+      )!;
+      const forwardDomain = forwardEvents.domain.find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["requestId"] === forwardReq.id,
+      )!;
+      const priorFirst = await priorRuntimeDrain(
+        forwardDomain,
+        "leave.approved",
+        { requestId: forwardReq.id, taskId: forwardTask!.id },
+      );
+      expect(
+        priorFirst.wrote,
+        "prior runtime mints the first derivation from zero state",
+      ).toBe(true);
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        forwardReq.id,
+        "leave.approved",
+      );
+      expect(
+        mine,
+        "prior-runtime-first derivation writes the row",
+      ).toHaveLength(1);
+      await run(tenantA, () =>
+        notificationRepo.withTx((tx) =>
+          notifications.deriveFromEvent(tx, forwardWorkflow),
+        ),
+      );
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        forwardReq.id,
+        "leave.approved",
+      );
+      expect(
+        mine,
+        "workflow echo after prior-runtime derivation mints no second row",
+      ).toHaveLength(1);
+
+      // ── Leg 4: the REAL decide path end-to-end — exactly one row
+      // lands although both events emit + drain, keyed under the real
+      // domain event, and the workflow event carries the erasure
+      // lane's top-level employeeId.
+      const realReq = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 2),
+      });
+      const realTask = await taskOf(tenantA, realReq.workflowInstanceId!);
+      await run(tenantA, () =>
+        leave.decideApproval(realTask!.id, { decision: "approved" }, mgr, META),
+      );
+      mine = decisionRows(
+        await feed(tenantA, reqUser.id),
+        realReq.id,
+        "leave.approved",
+      );
+      expect(mine, "real decide notifies exactly once").toHaveLength(1);
+      const realTwin = (
+        await run(tenantA, () =>
+          notificationRepo.withTx((tx) =>
+            outbox.listEvents(tx, {
+              type: "workflow.notification.requested",
+            }),
+          ),
+        )
+      ).find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["subjectId"] === realReq.id,
+      )!;
+      expect(
+        (realTwin.payload as Record<string, unknown>)["employeeId"],
+        "erasure lane's top-level employeeId present",
+      ).toBe(emp.id);
+      // The real pairing invariant — the delivered row is keyed under
+      // the canonical DOMAIN event, not the workflow echo that derived
+      // it, so any version's per-event dedupe converges on one identity.
+      const realDomain = (
+        await run(tenantA, () =>
+          notificationRepo.withTx((tx) =>
+            outbox.listEvents(tx, { type: "leave.approved" }),
+          ),
+        )
+      ).find(
+        (e) =>
+          (e.payload as Record<string, unknown>)["requestId"] === realReq.id,
+      )!;
+      expect(realDomain, "real domain event emitted").toBeDefined();
+      expect(
+        (mine[0]!.payload as Record<string, unknown>)["outboxEventId"],
+        "real decision row keyed under the domain event",
+      ).toBe(realDomain.id);
+    },
+  );
+
+  envIt(
+    "P5-T3 round-3 — concurrent echo+domain drains serialize on the domain row lock: overlapping drains commit exactly one notification",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const mgrUser = await seedUser(tenantA);
+      const mgrEmp = await seedEmployee(tenantA, { userId: mgrUser.id });
+      const reqUser = await seedUser(tenantA);
+      const { emp, type } = await seedLeaveSubject(tenantA, {
+        requesterUserId: reqUser.id,
+        managerEmployeeId: mgrEmp.id,
+      });
+      const mgr = actor(tenantA, {
+        userId: mgrUser.id,
+        permissions: [],
+        grants: [],
+      });
+      const mon = midYearMonday();
+
+      /** Emit one decision's real pair — the graph echo + the canonical
+       *  domain event in ONE tx, the production emission shape. */
+      const emitPair = async (
+        req: { id: string; workflowInstanceId: string | null },
+        taskId: string,
+        startDate: string,
+      ) => {
+        await run(tenantA, () =>
+          notificationRepo.withTx(async (tx) => {
+            await outbox.append(tx, tenantA, {
+              type: "workflow.notification.requested",
+              payload: {
+                tenant_id: tenantA,
+                workflowInstanceId: req.workflowInstanceId,
+                workflowNodeId: null,
+                executionTaskId: null,
+                templateKey: "leave.rejected",
+                recipientSources: [{ type: "requester" }],
+                subjectType: "leaveRequest",
+                subjectId: req.id,
+                employeeId: emp.id,
+                facts: {
+                  subjectEmployeeId: emp.id,
+                  leaveTypeId: type.id,
+                  startDate,
+                  endDate: startDate,
+                  amount: 1,
+                  unit: "day",
+                },
+                decisionTaskId: taskId,
+                decision: "rejected",
+                decidedBy: mgr.userId,
+              },
+            });
+            await outbox.append(tx, tenantA, {
+              type: "leave.rejected",
+              payload: {
+                tenant_id: tenantA,
+                requestId: req.id,
+                employeeId: emp.id,
+                leaveTypeId: type.id,
+                period: null,
+                amount: 1,
+                unit: "day",
+                startDate,
+                endDate: startDate,
+                taskId,
+                assigneeEmployeeId: mgrEmp.id,
+                actorId: mgr.userId,
+                decidedBy: mgr.userId,
+              },
+            });
+          }),
+        );
+        const events = await run(tenantA, () =>
+          notificationRepo.withTx(async (tx) => ({
+            echo: await outbox.listEvents(tx, {
+              type: "workflow.notification.requested",
+            }),
+            domain: await outbox.listEvents(tx, { type: "leave.rejected" }),
+          })),
+        );
+        return {
+          echo: events.echo.find(
+            (e) =>
+              (e.payload as Record<string, unknown>)["subjectId"] === req.id,
+          )!,
+          domain: events.domain.find(
+            (e) =>
+              (e.payload as Record<string, unknown>)["requestId"] === req.id,
+          )!,
+        };
+      };
+      const rejectedRows = async (requestId: string) =>
+        (await feed(tenantA, reqUser.id)).filter(
+          (n) =>
+            n.type === "leave.rejected" &&
+            (n.payload as Record<string, unknown>)["requestId"] === requestId,
+        );
+
+      // ── Leg A — the deterministic two-transaction overlap (the PR
+      // #93 round-3 regression): one tx holds the domain event's row
+      // lock exactly as the dispatcher does (the FOR UPDATE re-check)
+      // while the echo derivation races it in a second tx. The echo
+      // MUST block in the pairing lookup until the holder commits; the
+      // holder's committed rows then hit the echo's dedupe — no insert.
+      const reqA = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: mon,
+      });
+      const taskA = await taskOf(tenantA, reqA.workflowInstanceId!);
+      const pairA = await emitPair(reqA, taskA!.id, mon);
+      let releaseHolder!: () => void;
+      const holderGate = new Promise<void>((resolve) => {
+        releaseHolder = resolve;
+      });
+      const holderDone = run(tenantA, () =>
+        notificationRepo.withTx(async (tx) => {
+          // The dispatcher's own posture verbatim — row lock held for
+          // the handler's whole tx.
+          const locked = await findOutboxEventById(tx, pairA.domain.id, true);
+          expect(locked?.id).toBe(pairA.domain.id);
+          await holderGate;
+          // …the domain handler's write inside the same locked tx.
+          await notificationRepo.insertNotifications(tx, [
+            {
+              userId: reqUser.id,
+              type: "leave.rejected",
+              channel: "inapp" as const,
+              payload: {
+                title: "domain-first copy",
+                body: "domain-first copy",
+                outboxEventId: pairA.domain.id,
+                requestId: reqA.id,
+                taskId: taskA!.id,
+              },
+            },
+          ]);
+        }),
+      );
+      let echoSettled = false;
+      const echoDone = (async () => {
+        try {
+          await run(tenantA, () =>
+            notificationRepo.withTx((tx) =>
+              notifications.deriveFromEvent(tx, pairA.echo),
+            ),
+          );
+        } finally {
+          echoSettled = true;
+        }
+      })();
+      // Ample time for the echo's resolution legs — with the pairing
+      // lock it CANNOT settle before the release whatever the timing.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const echoBlocked = !echoSettled;
+      releaseHolder();
+      await Promise.all([holderDone, echoDone]);
+      expect(
+        echoBlocked,
+        "echo derivation blocks on the domain event row lock",
+      ).toBe(true);
+      expect(
+        await rejectedRows(reqA.id),
+        "overlapping drains commit exactly one notification",
+      ).toHaveLength(1);
+
+      // ── Leg B — the unchoreographed overlap: both derivations race
+      // in the dispatcher's real posture (each tx locks its own event
+      // row first, drainPending verbatim). Serialization on the domain
+      // row makes exactly-once hold in EVERY interleaving, so the
+      // outcome is deterministic even though the ordering is not.
+      const reqB = await submitRequest(tenantA, {
+        employeeId: emp.id,
+        leaveTypeId: type.id,
+        startDate: addDays(mon, 1),
+      });
+      const taskB = await taskOf(tenantA, reqB.workflowInstanceId!);
+      const pairB = await emitPair(reqB, taskB!.id, addDays(mon, 1));
+      await Promise.all([
+        run(tenantA, () =>
+          notificationRepo.withTx(async (tx) => {
+            await findOutboxEventById(tx, pairB.echo.id, true);
+            await notifications.deriveFromEvent(tx, pairB.echo);
+          }),
+        ),
+        run(tenantA, () =>
+          notificationRepo.withTx(async (tx) => {
+            await findOutboxEventById(tx, pairB.domain.id, true);
+            await notifications.deriveFromEvent(tx, pairB.domain);
+          }),
+        ),
+      ]);
+      expect(
+        await rejectedRows(reqB.id),
+        "raced drains commit exactly one notification",
+      ).toHaveLength(1);
     },
   );
 

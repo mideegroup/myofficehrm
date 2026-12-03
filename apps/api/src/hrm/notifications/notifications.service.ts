@@ -102,6 +102,26 @@ export class NotificationsService implements OnModuleInit {
         this.deriveFromEvent(tx, event),
       );
     }
+    // P5-T3 review — leave.approved/rejected KEEP their derivation
+    // registration even though new decisions derive through the graph's
+    // workflow.notification.requested: a pre-cutover decision whose domain
+    // event is still queued when the last N−1 worker exits would otherwise
+    // never notify. Exactly-once across the two events of one decision is
+    // the domain-event-keyed dedupe in deriveFromEvent — the paired domain
+    // event is the decision's notification identity on BOTH paths, so the
+    // prior runtime's unmodified per-event dedupe hits whichever worker
+    // version drains second, with no schema constraint an N−1 insert
+    // could violate (PR #93 round-2 — a unique index the frozen binary
+    // can hit is a breaking schema change; the partial unique is deferred
+    // to the post-window retirement wave, P5-T10 exit gate).
+    // P5-T3 — workflow notification nodes queue derivation through this
+    // generalized event. The template key remains the stored notification
+    // type, so consumers/ESS see the same leave.approved/leave.rejected
+    // rows Phase 3 produced while derivation moves onto the graph event.
+    this.outbox.registerHandler(
+      "workflow.notification.requested",
+      (tx, event) => this.deriveFromEvent(tx, event),
+    );
   }
 
   /**
@@ -113,10 +133,17 @@ export class NotificationsService implements OnModuleInit {
    * state — a thrown handler would wedge the event on retry).
    */
   async deriveFromEvent(tx: BusinessTx, event: OutboxEvent): Promise<void> {
-    const category = NOTIFICATION_CATEGORY_FOR_TYPE[event.type];
-    if (category === undefined) return;
     const data = (event.payload ?? {}) as Record<string, unknown>;
-    const resolution = await this.resolveRecipients(tx, event.type, data);
+    const workflowRequested = event.type === "workflow.notification.requested";
+    const notificationType = workflowRequested
+      ? str(data["templateKey"])
+      : event.type;
+    if (notificationType === undefined) return;
+    const category = NOTIFICATION_CATEGORY_FOR_TYPE[notificationType];
+    if (category === undefined) return;
+    const resolution = workflowRequested
+      ? await this.resolveWorkflowRecipients(tx, data)
+      : await this.resolveRecipients(tx, notificationType, data);
     if (resolution.recipients.size === 0) return;
     // Preference suppression — a `(user, category, 'inapp')` row with
     // `enabled=false` writes NO row. `security` prefs are read but
@@ -142,33 +169,83 @@ export class NotificationsService implements OnModuleInit {
     if (candidates.length === 0) return;
     // Dedupe — at-least-once redelivery re-runs this handler inside a
     // fresh tx; the checked insert is the durable no-double posture.
+    //
+    // Decision pairing (P5-T3 review round-2) — ONE decision emits two
+    // events post-conversion, committed in the SAME transaction: the
+    // canonical domain event (leave.approved/rejected) and the graph's
+    // workflow notification echo. The DOMAIN event is the decision's
+    // notification identity: rows derived from the echo are keyed with
+    // the paired domain event's id, so an N−1 worker draining the
+    // domain event afterwards hits its UNMODIFIED per-event dedupe —
+    // exactly-once across every mixed-version drain ordering with no
+    // schema constraint the frozen binary could violate. The pair is
+    // at-most-one by construction (one decide mints one domain event)
+    // and always visible (same commit); the fallback to the drained
+    // event's own key covers a pair erased before a delayed drain.
+    // The lookup takes the domain row FOR UPDATE (round-3): the
+    // domain dispatcher already holds that lock for its handler tx in
+    // every runtime version, so concurrent request-time/scheduled
+    // drains of the two events SERIALIZE on it — the second handler's
+    // dedupe reads the first's committed rows instead of both passing
+    // dedupe independently and double-inserting.
+    const refsTaskId = resolution.refs["taskId"];
+    const decisionTaskId =
+      typeof refsTaskId === "string" ? refsTaskId : undefined;
+    const decisionScoped =
+      (notificationType === "leave.approved" ||
+        notificationType === "leave.rejected") &&
+      decisionTaskId !== undefined;
+    const deliveryEventId =
+      workflowRequested && decisionScoped
+        ? ((await this.repo.findDecisionDomainEventId(
+            tx,
+            notificationType,
+            decisionTaskId,
+          )) ?? event.id)
+        : event.id;
     const notified = new Set(
       await this.repo.listNotificationRecipientIdsForEvent(
         tx,
-        event.type,
-        event.id,
+        notificationType,
+        deliveryEventId,
       ),
     );
+    // Task-scoped union — belt over the pairing: rows keyed under ANY
+    // event of this decision (a fallback-keyed echo drain, a pre-pairing
+    // row) still suppress re-delivery.
+    if (decisionScoped && decisionTaskId !== undefined) {
+      for (const userId of await this.repo.listNotificationRecipientIdsForDecision(
+        tx,
+        notificationType,
+        decisionTaskId,
+      )) {
+        notified.add(userId);
+      }
+    }
     const deliverable = candidates.filter((id) => !notified.has(id));
     if (deliverable.length === 0) return;
-    const copy = await this.repo.findTemplateCopy(tx, event.type, "inapp");
+    const copy = await this.repo.findTemplateCopy(
+      tx,
+      notificationType,
+      "inapp",
+    );
     const payload = {
       // `subject` is `03` §8's EMAIL-channel column — inapp seeds
       // hold NULL, so the headline falls back to the per-type
       // default (template edits still override when a row sets it).
       title: renderTemplate(
-        copy?.subject ?? INAPP_TITLE_DEFAULTS[event.type] ?? "",
+        copy?.subject ?? INAPP_TITLE_DEFAULTS[notificationType] ?? "",
         resolution.context,
       ),
       body: renderTemplate(copy?.body ?? "", resolution.context),
-      outboxEventId: event.id,
+      outboxEventId: deliveryEventId,
       ...resolution.refs,
     };
     await this.repo.insertNotifications(
       tx,
       deliverable.map((userId) => ({
         userId,
-        type: event.type,
+        type: notificationType,
         channel: "inapp" as const,
         payload,
       })),
@@ -195,6 +272,92 @@ export class NotificationsService implements OnModuleInit {
       default:
         return EMPTY_RESOLUTION;
     }
+  }
+
+  /** workflow-reporting §5.4's live recipient-source resolution. The
+   *  built-in leave graph uses only `requester`; the other closed sources
+   *  are resolved conservatively from the execution refs the node queued. */
+  private async resolveWorkflowRecipients(
+    tx: BusinessTx,
+    data: Record<string, unknown>,
+  ): Promise<RecipientResolution> {
+    const facts =
+      typeof data["facts"] === "object" && data["facts"] !== null
+        ? (data["facts"] as Record<string, unknown>)
+        : {};
+    const sources = Array.isArray(data["recipientSources"])
+      ? (data["recipientSources"] as Record<string, unknown>[])
+      : [];
+    const recipients = new Set<string>();
+    const subjectEmployeeId = str(facts["subjectEmployeeId"]);
+    const decisionTaskId = str(data["decisionTaskId"]);
+    const decisionTask =
+      decisionTaskId === undefined
+        ? undefined
+        : await this.workflowRepo.findWorkflowTaskById(tx, decisionTaskId);
+    for (const source of sources) {
+      const type = str(source["type"]);
+      if (type === "requester" && subjectEmployeeId !== undefined) {
+        const user = await this.employeeUserId(tx, subjectEmployeeId);
+        if (user !== undefined) recipients.add(user);
+      } else if (
+        type === "assignee" &&
+        decisionTask?.assigneeEmployeeId != null
+      ) {
+        const user = await this.employeeUserId(
+          tx,
+          decisionTask.assigneeEmployeeId,
+        );
+        if (user !== undefined) recipients.add(user);
+      } else if (
+        type === "employee" &&
+        typeof source["employeeId"] === "string"
+      ) {
+        const user = await this.employeeUserId(tx, source["employeeId"]);
+        if (user !== undefined) recipients.add(user);
+      } else if (
+        type === "delegates" &&
+        decisionTask?.assigneeEmployeeId != null
+      ) {
+        for (const employeeId of await this.rowset.resolveDelegationCoverage(
+          tx,
+          decisionTask.assigneeEmployeeId,
+          "leaveApprovals",
+          businessToday(),
+        )) {
+          const user = await this.employeeUserId(tx, employeeId);
+          if (user !== undefined) recipients.add(user);
+        }
+      }
+      // permission recipients are intentionally not broadened into an
+      // unbounded user enumeration here; no P5-T3 built-in graph uses the
+      // source. Validation still bounds the vocabulary for future surfaces.
+    }
+    const copyInput = {
+      employeeId: subjectEmployeeId,
+      leaveTypeId: facts["leaveTypeId"],
+      startDate: facts["startDate"],
+      endDate: facts["endDate"],
+      amount: facts["amount"],
+      unit: facts["unit"],
+    };
+    const context = await this.leaveCopyContext(tx, copyInput);
+    const decidedBy = str(data["decidedBy"]);
+    if (decidedBy !== undefined) {
+      context["deciderName"] =
+        (await this.userDisplayName(tx, decidedBy)) ?? "";
+    }
+    return {
+      recipients,
+      context,
+      refs: {
+        requestId: str(data["subjectId"]),
+        taskId: decisionTaskId,
+        employeeId: subjectEmployeeId,
+        leaveTypeId: facts["leaveTypeId"],
+        decidedBy,
+      },
+    };
   }
 
   /** `leave.requested` — assignee's user + each covering delegate's

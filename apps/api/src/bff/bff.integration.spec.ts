@@ -35,6 +35,7 @@ import { EmployeeRepository } from "../shared/employee/employee.repository.js";
 import { OrgRepository } from "../shared/org/org.repository.js";
 import { StudioRepository } from "../shared/studio/studio.repository.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
+import { WorkflowRepository } from "../shared/workflows/workflow.repository.js";
 import type { RequestWithId } from "../shared/request-id/request-id.interceptor.js";
 import type { Request } from "express";
 import { EMPLOYEE_ERROR_CODES } from "../hrm/employee/employee.errors.js";
@@ -103,6 +104,7 @@ let orgRepo: OrgRepository;
 let employeeRepo: EmployeeRepository;
 let studioRepo: StudioRepository;
 let authRepo: AuthRepository;
+let workflowRepo: WorkflowRepository;
 let storage: StorageProvider;
 let engine: StorageProviderMulterEngine;
 let storageRoot: string;
@@ -591,6 +593,10 @@ beforeAll(async () => {
   employeeRepo = app.get(EmployeeRepository);
   studioRepo = app.get(StudioRepository);
   authRepo = app.get(AuthRepository);
+  workflowRepo = app.get(WorkflowRepository);
+  await run(tenantA, () =>
+    workflowRepo.withTx((tx) => workflowRepo.ensureBuiltInWorkflowGraph(tx)),
+  );
   storage = app.get<StorageProvider>(STORAGE_PROVIDER);
   engine = new StorageProviderMulterEngine(storage);
 }, TEST_TIMEOUT);

@@ -1,7 +1,15 @@
-import { and, asc, eq, isNull, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, type SQL } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
-import { workflowInstances, workflowTasks } from "./schema.js";
+import { SEED_LEAVE_REQUEST_WORKFLOW } from "./seed.js";
+import {
+  workflowDefinitions,
+  workflowInstances,
+  workflowNodes,
+  workflowTasks,
+  workflowTransitions,
+  workflowVersions,
+} from "./schema.js";
 
 /**
  * leave.md §7 — the minimal approval core (`WorkflowInstance`/
@@ -68,6 +76,12 @@ export interface InsertWorkflowInstanceInput {
   /** Value ref → users; NULL = system-minted. */
   requestedBy?: string | null | undefined;
   createdBy?: string | null | undefined;
+  /** P5 pinned graph identity — required on every N-binary mint; legacy
+   * rows may still carry NULL during the §7 convergence window. */
+  workflowDefinitionId?: string | null | undefined;
+  workflowVersionId?: string | null | undefined;
+  currentNodeId?: string | null | undefined;
+  context?: unknown;
 }
 
 /**
@@ -89,6 +103,10 @@ export async function insertWorkflowInstance(
       subjectId: input.subjectId,
       requestedBy: input.requestedBy ?? null,
       createdBy: input.createdBy ?? null,
+      workflowDefinitionId: input.workflowDefinitionId ?? null,
+      workflowVersionId: input.workflowVersionId ?? null,
+      currentNodeId: input.currentNodeId ?? null,
+      context: input.context ?? {},
     })
     .returning();
   const row = rows[0];
@@ -107,6 +125,15 @@ export interface InsertWorkflowTaskInput {
   /** §7.3 — the accountable approver; NULL = parked. */
   assigneeEmployeeId?: string | null | undefined;
   createdBy?: string | null | undefined;
+  workflowNodeId?: string | null | undefined;
+  title?: string | null | undefined;
+  instructions?: string | null | undefined;
+  status?: WorkflowTaskStatus | undefined;
+  dueAt?: Date | null | undefined;
+  reminderDueAt?: Date | null | undefined;
+  timeoutDueAt?: Date | null | undefined;
+  completedBy?: string | null | undefined;
+  completedAt?: Date | null | undefined;
 }
 
 export async function insertWorkflowTask(
@@ -122,6 +149,15 @@ export async function insertWorkflowTask(
       sequence: input.sequence,
       kind: input.kind,
       assigneeEmployeeId: input.assigneeEmployeeId ?? null,
+      workflowNodeId: input.workflowNodeId ?? null,
+      title: input.title ?? null,
+      instructions: input.instructions ?? null,
+      status: input.status ?? "pending",
+      dueAt: input.dueAt ?? null,
+      reminderDueAt: input.reminderDueAt ?? null,
+      timeoutDueAt: input.timeoutDueAt ?? null,
+      completedBy: input.completedBy ?? null,
+      completedAt: input.completedAt ?? null,
       createdBy: input.createdBy ?? null,
     })
     .returning();
@@ -437,9 +473,572 @@ export async function updateWorkflowInstanceStatus(
     .set({
       status: patch.status,
       completedAt: patch.completedAt,
+      currentNodeId: null,
       updatedAt: new Date(),
     })
     .where(eq(workflowInstances.id, id))
     .returning();
   return rows[0];
+}
+
+// ── Definition/version/graph rows — P5's pinned control plane ───────
+
+export type WorkflowDefinitionRow = typeof workflowDefinitions.$inferSelect;
+export type WorkflowVersionRow = typeof workflowVersions.$inferSelect;
+export type WorkflowNodeRow = typeof workflowNodes.$inferSelect;
+export type WorkflowTransitionRow = typeof workflowTransitions.$inferSelect;
+
+export interface InsertWorkflowDefinitionInput {
+  key: string;
+  name: string;
+  description?: string | null | undefined;
+  type: string;
+  subjectType: string;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertWorkflowDefinition(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertWorkflowDefinitionInput,
+): Promise<WorkflowDefinitionRow> {
+  const rows = await tx
+    .insert(workflowDefinitions)
+    .values({
+      tenantId,
+      key: input.key,
+      name: input.name,
+      description: input.description ?? null,
+      type: input.type,
+      subjectType: input.subjectType,
+      createdBy: input.createdBy ?? null,
+    })
+    .returning();
+  return rows[0]!;
+}
+
+export async function findWorkflowDefinitionById(
+  tx: BusinessTx,
+  id: string,
+): Promise<WorkflowDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(workflowDefinitions)
+    .where(eq(workflowDefinitions.id, id))
+    .limit(1);
+  return rows[0];
+}
+
+export async function findWorkflowDefinitionByType(
+  tx: BusinessTx,
+  type: string,
+): Promise<WorkflowDefinitionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(workflowDefinitions)
+    .where(
+      and(
+        eq(workflowDefinitions.type, type),
+        isNull(workflowDefinitions.deletedAt),
+        isNull(workflowDefinitions.purgedAt),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export interface InsertWorkflowVersionInput {
+  workflowDefinitionId: string;
+  version: number;
+  schemaVersion?: number | undefined;
+  status?: "draft" | "published" | "superseded" | undefined;
+  publishedAt?: Date | null | undefined;
+  publishedBy?: string | null | undefined;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertWorkflowVersion(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertWorkflowVersionInput,
+): Promise<WorkflowVersionRow> {
+  const rows = await tx
+    .insert(workflowVersions)
+    .values({
+      tenantId,
+      workflowDefinitionId: input.workflowDefinitionId,
+      version: input.version,
+      schemaVersion: input.schemaVersion ?? 1,
+      status: input.status ?? "draft",
+      publishedAt: input.publishedAt ?? null,
+      publishedBy: input.publishedBy ?? null,
+      createdBy: input.createdBy ?? null,
+    })
+    .returning();
+  return rows[0]!;
+}
+
+export async function findWorkflowVersionById(
+  tx: BusinessTx,
+  id: string,
+): Promise<WorkflowVersionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(workflowVersions)
+    .where(eq(workflowVersions.id, id))
+    .limit(1);
+  return rows[0];
+}
+
+/** The current executable version for a workflow type — the unique
+ *  published row joined through the type-unique logical definition. */
+export async function findPublishedWorkflowByType(
+  tx: BusinessTx,
+  type: string,
+): Promise<
+  { definition: WorkflowDefinitionRow; version: WorkflowVersionRow } | undefined
+> {
+  const rows = await tx
+    .select({ definition: workflowDefinitions, version: workflowVersions })
+    .from(workflowDefinitions)
+    .innerJoin(
+      workflowVersions,
+      and(
+        eq(workflowVersions.tenantId, workflowDefinitions.tenantId),
+        eq(workflowVersions.workflowDefinitionId, workflowDefinitions.id),
+      ),
+    )
+    .where(
+      and(
+        eq(workflowDefinitions.type, type),
+        eq(workflowVersions.status, "published"),
+        isNull(workflowDefinitions.deletedAt),
+        isNull(workflowDefinitions.purgedAt),
+        isNull(workflowVersions.deletedAt),
+        isNull(workflowVersions.purgedAt),
+      ),
+    )
+    .limit(1);
+  return rows[0];
+}
+
+export interface InsertWorkflowNodeInput {
+  workflowVersionId: string;
+  key: string;
+  type: string;
+  config?: unknown;
+  schemaVersion?: number | undefined;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertWorkflowNode(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertWorkflowNodeInput,
+): Promise<WorkflowNodeRow> {
+  const rows = await tx
+    .insert(workflowNodes)
+    .values({
+      tenantId,
+      workflowVersionId: input.workflowVersionId,
+      key: input.key,
+      type: input.type,
+      config: input.config ?? {},
+      schemaVersion: input.schemaVersion ?? 1,
+      createdBy: input.createdBy ?? null,
+    })
+    .returning();
+  return rows[0]!;
+}
+
+export interface InsertWorkflowTransitionInput {
+  workflowVersionId: string;
+  fromNodeId: string;
+  toNodeId: string;
+  outcome: string;
+  schemaVersion?: number | undefined;
+  createdBy?: string | null | undefined;
+}
+
+export async function insertWorkflowTransition(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertWorkflowTransitionInput,
+): Promise<WorkflowTransitionRow> {
+  const rows = await tx
+    .insert(workflowTransitions)
+    .values({
+      tenantId,
+      workflowVersionId: input.workflowVersionId,
+      fromNodeId: input.fromNodeId,
+      toNodeId: input.toNodeId,
+      outcome: input.outcome,
+      schemaVersion: input.schemaVersion ?? 1,
+      createdBy: input.createdBy ?? null,
+    })
+    .returning();
+  return rows[0]!;
+}
+
+export async function listWorkflowNodesByVersion(
+  tx: BusinessTx,
+  workflowVersionId: string,
+): Promise<WorkflowNodeRow[]> {
+  return tx
+    .select()
+    .from(workflowNodes)
+    .where(eq(workflowNodes.workflowVersionId, workflowVersionId))
+    .orderBy(asc(workflowNodes.key));
+}
+
+export async function listWorkflowTransitionsByVersion(
+  tx: BusinessTx,
+  workflowVersionId: string,
+): Promise<WorkflowTransitionRow[]> {
+  return tx
+    .select()
+    .from(workflowTransitions)
+    .where(eq(workflowTransitions.workflowVersionId, workflowVersionId))
+    .orderBy(asc(workflowTransitions.id));
+}
+
+export async function findWorkflowNodeById(
+  tx: BusinessTx,
+  id: string,
+): Promise<WorkflowNodeRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(workflowNodes)
+    .where(eq(workflowNodes.id, id))
+    .limit(1);
+  return rows[0];
+}
+
+export interface WorkflowGraphRows {
+  definition: WorkflowDefinitionRow;
+  version: WorkflowVersionRow;
+  nodes: WorkflowNodeRow[];
+  transitions: WorkflowTransitionRow[];
+}
+
+export async function loadWorkflowGraphByVersionId(
+  tx: BusinessTx,
+  workflowVersionId: string,
+): Promise<WorkflowGraphRows | undefined> {
+  const version = await findWorkflowVersionById(tx, workflowVersionId);
+  if (version === undefined) return undefined;
+  const definition = await findWorkflowDefinitionById(
+    tx,
+    version.workflowDefinitionId,
+  );
+  if (definition === undefined) return undefined;
+  const [nodes, transitions] = await Promise.all([
+    listWorkflowNodesByVersion(tx, workflowVersionId),
+    listWorkflowTransitionsByVersion(tx, workflowVersionId),
+  ]);
+  return { definition, version, nodes, transitions };
+}
+
+// ── Runtime execution/backfill writes ────────────────────────────────
+
+/** Move the in-flight execution pointer/context without touching the
+ *  terminal-state pair. `currentNodeId=null` is how automated chains
+ *  clear the wait position before minting the next one. */
+export async function updateWorkflowInstanceRuntime(
+  tx: BusinessTx,
+  id: string,
+  patch: {
+    currentNodeId?: string | null | undefined;
+    context?: unknown;
+  },
+): Promise<WorkflowInstanceRow | undefined> {
+  const set: Record<string, unknown> = { updatedAt: new Date() };
+  if ("currentNodeId" in patch) {
+    set["currentNodeId"] = patch.currentNodeId ?? null;
+  }
+  if ("context" in patch) set["context"] = patch.context ?? {};
+  const rows = await tx
+    .update(workflowInstances)
+    .set(set)
+    .where(eq(workflowInstances.id, id))
+    .returning();
+  return rows[0];
+}
+
+/** Generalized terminal write — the graph terminal nodes own status,
+ *  completedAt, and the cleared current node in one row mutation. */
+export async function updateWorkflowInstanceTerminal(
+  tx: BusinessTx,
+  id: string,
+  patch: {
+    status: Exclude<WorkflowInstanceStatus, "pending">;
+    completedAt: Date;
+    context?: unknown;
+  },
+): Promise<WorkflowInstanceRow | undefined> {
+  const rows = await tx
+    .update(workflowInstances)
+    .set({
+      status: patch.status,
+      completedAt: patch.completedAt,
+      currentNodeId: null,
+      ...(patch.context !== undefined ? { context: patch.context } : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(workflowInstances.id, id))
+    .returning();
+  return rows[0];
+}
+
+/** The latest sequence number minted on an instance — graph execution
+ *  increments it inside the instance lock. */
+export async function latestWorkflowTaskSequence(
+  tx: BusinessTx,
+  workflowInstanceId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ sequence: workflowTasks.sequence })
+    .from(workflowTasks)
+    .where(eq(workflowTasks.workflowInstanceId, workflowInstanceId))
+    .orderBy(desc(workflowTasks.sequence))
+    .limit(1);
+  return rows[0]?.sequence ?? 0;
+}
+
+/** Automated execution records complete in the same transaction; this
+ *  narrow write is also the future create-task completion seam. */
+export async function completeWorkflowTask(
+  tx: BusinessTx,
+  id: string,
+  patch: { completedBy?: string | null | undefined; completedAt: Date },
+): Promise<WorkflowTaskRow | undefined> {
+  const rows = await tx
+    .update(workflowTasks)
+    .set({
+      status: "completed",
+      completedBy: patch.completedBy ?? null,
+      completedAt: patch.completedAt,
+      updatedAt: new Date(),
+    })
+    .where(eq(workflowTasks.id, id))
+    .returning();
+  return rows[0];
+}
+
+// ── §7 migration-window scans/writes — temporary, W4-clean removable ─
+
+/** Legacy instance rows still missing pinned definition/version/node
+ *  linkage. The query is deliberately broad enough for the temporary
+ *  backfill job and the W4 assertion; N binaries never write these. */
+export async function listLegacyWorkflowInstances(
+  tx: BusinessTx,
+  opts?: { limit?: number | undefined },
+): Promise<WorkflowInstanceRow[]> {
+  return tx
+    .select()
+    .from(workflowInstances)
+    .where(
+      and(
+        eq(workflowInstances.type, "leave.request"),
+        eq(workflowInstances.subjectType, "leaveRequest"),
+        isNull(workflowInstances.workflowDefinitionId),
+      ),
+    )
+    .orderBy(asc(workflowInstances.createdAt), asc(workflowInstances.id))
+    .limit(opts?.limit ?? 500);
+}
+
+export async function listLegacyWorkflowTasks(
+  tx: BusinessTx,
+  opts?: { limit?: number | undefined },
+): Promise<WorkflowTaskRow[]> {
+  return tx
+    .select()
+    .from(workflowTasks)
+    .where(isNull(workflowTasks.workflowNodeId))
+    .orderBy(asc(workflowTasks.createdAt), asc(workflowTasks.id))
+    .limit(opts?.limit ?? 500);
+}
+
+export async function backfillWorkflowInstancePins(
+  tx: BusinessTx,
+  id: string,
+  patch: {
+    workflowDefinitionId: string;
+    workflowVersionId: string;
+    currentNodeId: string | null;
+    context: unknown;
+  },
+): Promise<WorkflowInstanceRow | undefined> {
+  const rows = await tx
+    .update(workflowInstances)
+    .set({
+      workflowDefinitionId: patch.workflowDefinitionId,
+      workflowVersionId: patch.workflowVersionId,
+      currentNodeId: patch.currentNodeId,
+      context: patch.context,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(workflowInstances.id, id),
+        isNull(workflowInstances.workflowDefinitionId),
+      ),
+    )
+    .returning();
+  return rows[0];
+}
+
+export async function backfillWorkflowTaskNode(
+  tx: BusinessTx,
+  id: string,
+  workflowNodeId: string,
+): Promise<WorkflowTaskRow | undefined> {
+  const rows = await tx
+    .update(workflowTasks)
+    .set({ workflowNodeId, updatedAt: new Date() })
+    .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.workflowNodeId)))
+    .returning();
+  return rows[0];
+}
+
+/** Consistency-scan row sets — bounded per scan batch, tenant-scoped by
+ *  RLS like every other helper. */
+export async function listWorkflowInstancesForScan(
+  tx: BusinessTx,
+  limit = 1000,
+): Promise<WorkflowInstanceRow[]> {
+  return tx
+    .select()
+    .from(workflowInstances)
+    .orderBy(asc(workflowInstances.createdAt), asc(workflowInstances.id))
+    .limit(limit);
+}
+
+export async function listWorkflowTasksForScan(
+  tx: BusinessTx,
+  limit = 1000,
+): Promise<WorkflowTaskRow[]> {
+  return tx
+    .select()
+    .from(workflowTasks)
+    .orderBy(asc(workflowTasks.createdAt), asc(workflowTasks.id))
+    .limit(limit);
+}
+
+export async function listPublishedWorkflowVersionsForScan(
+  tx: BusinessTx,
+): Promise<WorkflowVersionRow[]> {
+  return tx
+    .select()
+    .from(workflowVersions)
+    .where(eq(workflowVersions.status, "published"))
+    .orderBy(asc(workflowVersions.createdAt), asc(workflowVersions.id));
+}
+
+// ── Built-in graph provisioning — seed refresh's idempotent ensure ───
+
+export type BuiltInWorkflowGraph = typeof SEED_LEAVE_REQUEST_WORKFLOW;
+
+/**
+ * Idempotently provision one built-in definition + immutable v1 graph.
+ * The ensure is existence-based and never rewrites tenant-visible metadata
+ * or graph rows: seed refresh converges a fresh/partially claimed seed
+ * without resurrecting tenant edits. It returns the pinned row ids the
+ * runtime migration/backfill job uses for legacy convergence.
+ */
+export async function ensureBuiltInWorkflowGraph(
+  tx: BusinessTx,
+  tenantId: string,
+  graph: BuiltInWorkflowGraph = SEED_LEAVE_REQUEST_WORKFLOW,
+): Promise<{
+  definition: WorkflowDefinitionRow;
+  version: WorkflowVersionRow;
+  nodes: WorkflowNodeRow[];
+}> {
+  let definition = await findWorkflowDefinitionByType(
+    tx,
+    graph.definition.type,
+  );
+  definition ??= await insertWorkflowDefinition(tx, tenantId, {
+    ...graph.definition,
+    createdBy: null,
+  });
+
+  const existingVersions = await tx
+    .select()
+    .from(workflowVersions)
+    .where(
+      and(
+        eq(workflowVersions.workflowDefinitionId, definition.id),
+        eq(workflowVersions.version, graph.version),
+      ),
+    )
+    .limit(1);
+  let version = existingVersions[0];
+  version ??= await insertWorkflowVersion(tx, tenantId, {
+    workflowDefinitionId: definition.id,
+    version: graph.version,
+    schemaVersion: 1,
+    status: "published",
+    publishedAt: new Date(),
+    publishedBy: null,
+    createdBy: null,
+  });
+
+  const nodeIds = new Map<string, WorkflowNodeRow>();
+  for (const node of graph.nodes) {
+    const existing = await tx
+      .select()
+      .from(workflowNodes)
+      .where(
+        and(
+          eq(workflowNodes.workflowVersionId, version.id),
+          eq(workflowNodes.key, node.key),
+        ),
+      )
+      .limit(1);
+    const row =
+      existing[0] ??
+      (await insertWorkflowNode(tx, tenantId, {
+        workflowVersionId: version.id,
+        key: node.key,
+        type: node.type,
+        config: node.config,
+        schemaVersion: 1,
+        createdBy: null,
+      }));
+    nodeIds.set(node.key, row);
+  }
+  for (const edge of graph.transitions) {
+    const from = nodeIds.get(edge.fromKey);
+    const to = nodeIds.get(edge.toKey);
+    if (from === undefined || to === undefined) {
+      throw new Error(
+        `built-in workflow graph references missing node ${edge.fromKey}->${edge.toKey}`,
+      );
+    }
+    const existing = await tx
+      .select()
+      .from(workflowTransitions)
+      .where(
+        and(
+          eq(workflowTransitions.workflowVersionId, version.id),
+          eq(workflowTransitions.fromNodeId, from.id),
+          eq(workflowTransitions.outcome, edge.outcome),
+        ),
+      )
+      .limit(1);
+    if (existing[0] === undefined) {
+      await insertWorkflowTransition(tx, tenantId, {
+        workflowVersionId: version.id,
+        fromNodeId: from.id,
+        toNodeId: to.id,
+        outcome: edge.outcome,
+        schemaVersion: 1,
+        createdBy: null,
+      });
+    }
+  }
+  return { definition, version, nodes: [...nodeIds.values()] };
 }
