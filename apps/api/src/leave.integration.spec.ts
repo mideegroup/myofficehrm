@@ -874,6 +874,15 @@ beforeAll(async () => {
   tokens = app.get(AuthTokenService);
   guard = app.get(AuthGuard);
   owner = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+  // P5-T3 fixture provisioning — random spec tenants do not pass through the
+  // tenant seed path, so they explicitly receive the same built-in published
+  // graph a provisioned tenant owns. Runtime submission itself stays
+  // fail-closed when this provisioning is absent.
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () =>
+      workflowRepo.withTx((tx) => workflowRepo.ensureBuiltInWorkflowGraph(tx)),
+    );
+  }
 });
 
 afterAll(async () => {

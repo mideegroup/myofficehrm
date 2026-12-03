@@ -2,7 +2,7 @@
 
 <!--
 status: normative planning artifact — cards reference canon; canon/specs win on conflict
-version: 0.1
+version: 0.2
 owner: product owner
 last-updated: 2026-12-03
 -->
@@ -264,8 +264,33 @@ approval-required fail-closed tests pass; no residual parallel approval
 writer exists; consistency assertions W2–W4 are clean on the migrated
 fixture; full turbo + integration gates green.
 
-**Evidence:** _(on completion — commits + migration counts/fixture proof
-+ leave regression matrix + duplicate-notification proof)_
+**Evidence:**
+- Branch `feature/p5-workflow-runtime`; all changes intentionally left
+  uncommitted for owner review. Migration id:
+  `0100_business_workflow_leave_builtin.sql`.
+- Conversion transcript on a populated local PG scratch database migrated
+  through `0099`: before — 3 legacy instances (pending/approved/rejected)
+  and 3 tasks with NULL pins, 0 definitions; after — 3/3 instances pinned to
+  definition/version, only the pending instance pinned `currentNodeId`,
+  3/3 tasks pinned, exactly 1 definition + 1 published version + 7 nodes +
+  6 transitions, 0 notifications and 0 outbox rows emitted. Immediate re-run
+  inserted no duplicates and changed no pinned rows.
+- DB-gated suites against the migrated local database:
+  `leave.integration.spec.ts` 59/59 PASS,
+  `notifications.integration.spec.ts` 4/4 PASS,
+  `platform/workflows/workflows.integration.spec.ts` 12/12 PASS.
+- Behavior preservation: leave submission mints through the transactional
+  trigger in the request transaction and `leave.requested` still carries
+  `taskId`; approve/reject executes notification + terminal graph nodes
+  while requester notification derivation remains exactly-once. Replayed
+  triggers/decisions do not re-execute downstream nodes; legacy backfill is
+  pin-only. The legacy reader/job are marked W4-clean retirement candidates.
+- Owner review 2026-12-03: **approved**. The two caveat proofs
+  (pinned-v1 completion after v2 publish; planted registry-shrink →
+  trigger rejection + in-flight consistency finding) and the W4-clean
+  retirement of the legacy reader/backfill job are carried as named
+  P5-T10 acceptance items.
+
 
 **Non-goals:** SLA sweep execution detail beyond fields/runtime hooks it
 needs, visual designer, checklists, attendance/expense/profile-patch
@@ -493,9 +518,34 @@ or an explicit extension); exact-once migration/notification proof;
 cache invalidation posture decided per D-P4-9 where applicable; docs of
 operational failure/remedy paths; no metering schema drift.
 
+Carried P5-T3 review items (owner review, 2026-12-03 — approved with
+these two proofs dispositioned here rather than relying on review
+memory):
+
+- **Pinned-version completion proof** — a dedicated fixture publishes a
+  v2 of `leave.request` after submission and proves the in-flight
+  instance completes on pinned v1 (structural enforcement exists in the
+  P5-T3 engine; the e2e proof is owed here).
+- **Registry-shrink fail-closed proof** — a planted registry shrink
+  (e.g. update target removed) proves the new trigger rejects with
+  `WORKFLOW_DEFINITION_UNAVAILABLE` AND the in-flight instance
+  surfaces a `workflow.registry-shrink` consistency finding — never a
+  silently skipped node.
+- **W4-clean retirement task** — once the `workflow.legacy-backfill`
+  job's clean-run evidence (zero legacy NULL pins) holds across the
+  conversion window, DELETE the temporary `decide-legacy-reader` path
+  in `WorkflowCoreService.decide`, the `workflow.legacy-backfill`
+  job handler + sweep registration, and the legacy-scan repository
+  seams. They are removable code, not permanent compatibility: this
+  removal is a named P5-T10 exit-gate item, and the phase does not
+  close with the shim still wired.
+
 **Acceptance:** full consistency suite clean on seeded/migrated fixtures;
 compatibility evidence recorded; adversarial audit tests pass; no code
-path bypasses governor/RLS/outbox/audit; full bootstrap → build →
+path bypasses governor/RLS/outbox/audit; the pinned-version completion
+proof and registry-shrink fail-closed proof named above pass as
+dedicated fixtures; the legacy reader + `workflow.legacy-backfill`
+job are deleted with W4-clean evidence cited; full bootstrap → build →
 typecheck → lint → test → format gate green.
 
 **Evidence:** _(on completion — commits + consistency output +

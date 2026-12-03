@@ -1036,6 +1036,9 @@ export async function deleteAddress(
 // ── Outbox (D14 — spec 03 §8 OutboxEvent) ───────────────────────────
 
 export interface InsertOutboxEventInput {
+  /** Optional caller-minted id — transactional workflow triggers need the
+   * event id inside the same write tx before the outbox row exists. */
+  id?: string | undefined;
   type: string;
   payload: unknown;
   occurredAt?: Date | undefined;
@@ -1050,6 +1053,7 @@ export async function insertOutboxEvent(
     .insert(outboxEvents)
     .values({
       tenantId,
+      ...(input.id === undefined ? {} : { id: input.id }),
       type: input.type,
       payload: input.payload,
       occurredAt: input.occurredAt ?? new Date(),

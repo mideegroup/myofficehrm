@@ -493,6 +493,9 @@ beforeAll(async () => {
   authRepo = app.get(AuthRepository);
   runner = app.get(JobRunnerService);
   owner = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+  await run(tenantA, () =>
+    workflowRepo.withTx((tx) => workflowRepo.ensureBuiltInWorkflowGraph(tx)),
+  );
 }, TEST_TIMEOUT);
 
 afterAll(async () => {

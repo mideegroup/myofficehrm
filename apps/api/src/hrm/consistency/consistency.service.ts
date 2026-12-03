@@ -15,6 +15,8 @@ import {
 } from "../../shared/leave/leave.repository.js";
 import { OrgRepository } from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { WorkflowCoreService } from "../../shared/workflows/workflow-core.service.js";
+import { WorkflowRepository } from "../../shared/workflows/workflow.repository.js";
 import type { ListFindingsQuery } from "./consistency.dto.js";
 import { collectStudioConsistencyFindings } from "./studio-consistency.assertions.js";
 
@@ -168,6 +170,10 @@ export class ConsistencyService {
     @Inject(LeaveRepository) private readonly leaveRepo: LeaveRepository,
     @Inject(EmployeeRepository) private readonly employees: EmployeeRepository,
     @Inject(OrgRepository) private readonly org: OrgRepository,
+    @Inject(WorkflowRepository)
+    private readonly workflowRepo: WorkflowRepository,
+    @Inject(WorkflowCoreService)
+    private readonly workflowCore: WorkflowCoreService,
     @Inject(TenantContext) private readonly context: TenantContext,
   ) {}
 
@@ -483,6 +489,85 @@ export class ConsistencyService {
           "drift",
           d.request.employeeId,
         );
+      }
+
+      // workflow-reporting §7/§3.3 — conversion-window and registry-drift
+      // assertions. These are findings only: the scan never repairs pins and
+      // never skips an approval/update node. Legacy NULL pins are warning-grade
+      // while the bounded workflow.legacy-backfill job converges the window;
+      // registry shrinkage under an in-flight pinned version is warning-class
+      // (repairable), never decode-error-class.
+      for (const instance of await this.workflowRepo.listLegacyWorkflowInstances(
+        tx,
+        {
+          limit: 1000,
+        },
+      )) {
+        add(
+          "workflow.runtime.legacy-unpinned-instance",
+          [instance.id],
+          {
+            workflowInstanceId: instance.id,
+            subjectType: instance.subjectType,
+            subjectId: instance.subjectId,
+            status: instance.status,
+          },
+          "warning",
+        );
+      }
+      for (const task of await this.workflowRepo.listLegacyWorkflowTasks(tx, {
+        limit: 1000,
+      })) {
+        add(
+          "workflow.runtime.legacy-unpinned-task",
+          [task.id],
+          {
+            workflowTaskId: task.id,
+            workflowInstanceId: task.workflowInstanceId,
+            kind: task.kind,
+            status: task.status,
+          },
+          "warning",
+        );
+      }
+      const workflowInstances =
+        await this.workflowRepo.listWorkflowInstancesForScan(tx, 1000);
+      const versionInspections = new Map<
+        string,
+        Awaited<ReturnType<WorkflowCoreService["inspectWorkflowVersion"]>>
+      >();
+      for (const instance of workflowInstances) {
+        if (
+          instance.status !== "pending" ||
+          instance.workflowVersionId === null
+        ) {
+          continue;
+        }
+        let inspection = versionInspections.get(instance.workflowVersionId);
+        if (inspection === undefined) {
+          inspection = await this.workflowCore.inspectWorkflowVersion(
+            tx,
+            instance.workflowVersionId,
+          );
+          versionInspections.set(instance.workflowVersionId, inspection);
+        }
+        if (!inspection.valid) {
+          add(
+            "workflow.registry-shrink",
+            [instance.id],
+            {
+              workflowInstanceId: instance.id,
+              workflowVersionId: instance.workflowVersionId,
+              workflowDefinitionId:
+                "definitionId" in inspection ? inspection.definitionId : null,
+              type: "type" in inspection ? inspection.type : null,
+              subjectType: instance.subjectType,
+              subjectId: instance.subjectId,
+              reason: inspection.reason,
+            },
+            "warning",
+          );
+        }
       }
 
       // §11 — Employee↔active-Employment mirror drift (one finding per

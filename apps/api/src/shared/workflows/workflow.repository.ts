@@ -1,8 +1,15 @@
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
+  backfillWorkflowInstancePins,
+  backfillWorkflowTaskNode,
   cancelPendingWorkflowTasks,
+  completeWorkflowTask,
+  ensureBuiltInWorkflowGraph,
   findPendingWorkflowInstanceBySubject,
+  findPublishedWorkflowByType,
+  findWorkflowNodeById,
+  findWorkflowVersionById,
   findWorkflowInstanceById,
   findWorkflowInstanceByIdForUpdate,
   findWorkflowTaskByDecisionKey,
@@ -10,12 +17,24 @@ import {
   findWorkflowTaskWithInstance,
   insertWorkflowInstance,
   insertWorkflowTask,
+  latestWorkflowTaskSequence,
+  listLegacyWorkflowInstances,
+  listLegacyWorkflowTasks,
+  listPublishedWorkflowVersionsForScan,
+  listWorkflowInstancesForScan,
+  listWorkflowNodesByVersion,
+  listWorkflowTasksForScan,
+  listWorkflowTransitionsByVersion,
+  loadWorkflowGraphByVersionId,
   listParkedWorkflowTasks,
+  listPermissionKeys,
   listPendingWorkflowTasks,
   listPendingWorkflowTasksByAssignee,
   listWorkflowInstancesBySubject,
   listWorkflowTasksByInstance,
+  updateWorkflowInstanceRuntime,
   updateWorkflowInstanceStatus,
+  updateWorkflowInstanceTerminal,
   updateWorkflowTaskDecision,
   type BusinessTx,
   type DecideWorkflowTaskPatch,
@@ -27,6 +46,11 @@ import {
   type WorkflowTaskRow,
   type WorkflowTaskStatus,
   type WorkflowTaskWithInstance,
+  type WorkflowDefinitionRow,
+  type WorkflowVersionRow,
+  type WorkflowNodeRow,
+  type WorkflowTransitionRow,
+  type WorkflowGraphRows,
 } from "@myofficehrm/db-business";
 
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
@@ -178,6 +202,119 @@ export class WorkflowRepository {
   cancelPendingWorkflowTasks(tx: BusinessTx, workflowInstanceId: string) {
     return cancelPendingWorkflowTasks(tx, workflowInstanceId);
   }
+
+  ensureBuiltInWorkflowGraph(tx: BusinessTx) {
+    return ensureBuiltInWorkflowGraph(tx, this.tenantId());
+  }
+
+  listPermissionKeys(tx: BusinessTx) {
+    return listPermissionKeys(tx);
+  }
+
+  // ── P5 graph/control-plane reads ─────────────────────────────────
+
+  findPublishedWorkflowByType(tx: BusinessTx, type: string) {
+    return findPublishedWorkflowByType(tx, type);
+  }
+
+  loadWorkflowGraphByVersionId(tx: BusinessTx, workflowVersionId: string) {
+    return loadWorkflowGraphByVersionId(tx, workflowVersionId);
+  }
+
+  findWorkflowVersionById(tx: BusinessTx, id: string) {
+    return findWorkflowVersionById(tx, id);
+  }
+
+  findWorkflowNodeById(tx: BusinessTx, id: string) {
+    return findWorkflowNodeById(tx, id);
+  }
+
+  listWorkflowNodesByVersion(tx: BusinessTx, workflowVersionId: string) {
+    return listWorkflowNodesByVersion(tx, workflowVersionId);
+  }
+
+  listWorkflowTransitionsByVersion(tx: BusinessTx, workflowVersionId: string) {
+    return listWorkflowTransitionsByVersion(tx, workflowVersionId);
+  }
+
+  // ── P5 runtime execution writes ──────────────────────────────────
+
+  updateWorkflowInstanceRuntime(
+    tx: BusinessTx,
+    id: string,
+    patch: { currentNodeId?: string | null | undefined; context?: unknown },
+  ) {
+    return updateWorkflowInstanceRuntime(tx, id, patch);
+  }
+
+  updateWorkflowInstanceTerminal(
+    tx: BusinessTx,
+    id: string,
+    patch: {
+      status: Exclude<WorkflowInstanceStatus, "pending">;
+      completedAt: Date;
+      context?: unknown;
+    },
+  ) {
+    return updateWorkflowInstanceTerminal(tx, id, patch);
+  }
+
+  latestWorkflowTaskSequence(tx: BusinessTx, workflowInstanceId: string) {
+    return latestWorkflowTaskSequence(tx, workflowInstanceId);
+  }
+
+  completeWorkflowTask(
+    tx: BusinessTx,
+    id: string,
+    patch: { completedBy?: string | null | undefined; completedAt: Date },
+  ) {
+    return completeWorkflowTask(tx, id, patch);
+  }
+
+  // ── §7 migration-window scans/writes — temporary, W4-clean removable ─
+
+  listLegacyWorkflowInstances(
+    tx: BusinessTx,
+    opts?: { limit?: number | undefined },
+  ) {
+    return listLegacyWorkflowInstances(tx, opts);
+  }
+
+  listLegacyWorkflowTasks(
+    tx: BusinessTx,
+    opts?: { limit?: number | undefined },
+  ) {
+    return listLegacyWorkflowTasks(tx, opts);
+  }
+
+  backfillWorkflowInstancePins(
+    tx: BusinessTx,
+    id: string,
+    patch: {
+      workflowDefinitionId: string;
+      workflowVersionId: string;
+      currentNodeId: string | null;
+      context: unknown;
+    },
+  ) {
+    return backfillWorkflowInstancePins(tx, id, patch);
+  }
+
+  backfillWorkflowTaskNode(tx: BusinessTx, id: string, workflowNodeId: string) {
+    return backfillWorkflowTaskNode(tx, id, workflowNodeId);
+  }
+
+  listWorkflowInstancesForScan(tx: BusinessTx, limit?: number) {
+    return listWorkflowInstancesForScan(tx, limit);
+  }
+
+  listWorkflowTasksForScan(tx: BusinessTx, limit?: number) {
+    return listWorkflowTasksForScan(tx, limit);
+  }
+
+  listPublishedWorkflowVersionsForScan(tx: BusinessTx) {
+    return listPublishedWorkflowVersionsForScan(tx);
+  }
 }
 
 /**
@@ -199,4 +336,9 @@ export type {
   WorkflowTaskRow,
   WorkflowTaskStatus,
   WorkflowTaskWithInstance,
+  WorkflowDefinitionRow,
+  WorkflowVersionRow,
+  WorkflowNodeRow,
+  WorkflowTransitionRow,
+  WorkflowGraphRows,
 };

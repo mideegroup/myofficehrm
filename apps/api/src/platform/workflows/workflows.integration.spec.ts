@@ -6,6 +6,7 @@ import type { INestApplicationContext } from "@nestjs/common";
 import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
@@ -94,8 +95,8 @@ const seededPermissionIds: string[] = [];
 /** THE stub binding — the generic shape proven: a non-leave subject
  *  whose resolvers answer from spec-controlled maps (the same
  *  contract T5's leave binding fulfils against `leave_requests`). */
-const SUBJECT_TYPE = "specRequest";
-const WORKFLOW_TYPE = "spec.request";
+const SUBJECT_TYPE = "leaveRequest";
+const WORKFLOW_TYPE = "leave.request";
 const OVERRIDE_KEY = "spec:approve";
 const READ_KEY = "spec:read";
 const DELEGATION_SCOPE = "leaveApprovals";
@@ -114,6 +115,28 @@ const SPEC_BINDING: WorkflowSubjectBinding = {
   overridePermission: OVERRIDE_KEY,
   delegationScope: DELEGATION_SCOPE,
   readPermission: READ_KEY,
+  approvalRequired: true,
+  deliveries: ["transactional"],
+  events: [
+    {
+      eventType: "leave.requested",
+      extractSubjectId: (payload) =>
+        typeof payload["requestId"] === "string"
+          ? payload["requestId"]
+          : undefined,
+    },
+  ],
+  projectConditionFacts: (_tx, subjectId) =>
+    Promise.resolve({
+      subjectEmployeeId:
+        stubEmployees.get(subjectId)?.subjectEmployeeId ?? null,
+    }),
+  updateTargets: {
+    "leave.request.apply-approval": {
+      valueSchema: z.null(),
+      execute: () => Promise.resolve({ specNoop: true }),
+    },
+  },
   resolveSubjectEmployeeId: (_tx, subjectId) =>
     Promise.resolve(stubEmployees.get(subjectId)?.subjectEmployeeId),
   resolveAssigneeEmployeeId: (_tx, subjectId) =>
@@ -324,15 +347,23 @@ async function mint(
   createdBy?: string,
 ) {
   const out = await run(tenantId, () =>
-    wfRepo.withTx((tx) =>
-      core.mint(tx, {
+    wfRepo.withTx(async (tx) => {
+      await wfRepo.ensureBuiltInWorkflowGraph(tx);
+      const triggered = await core.trigger(tx, {
+        eventType: "leave.requested",
+        delivery: "transactional",
+        eventId: randomUUID(),
+        payload: { requestId: subjectId },
         type: WORKFLOW_TYPE,
         subjectType: SUBJECT_TYPE,
-        subjectId,
         requestedBy: requestedBy ?? null,
         createdBy: createdBy ?? null,
-      }),
-    ),
+      });
+      if (triggered.waitTask === undefined) {
+        throw new Error("spec workflow minted no approval wait task");
+      }
+      return { instance: triggered.instance, task: triggered.waitTask };
+    }),
   );
   minted.push({ tenantId, instanceId: out.instance.id });
   return out;

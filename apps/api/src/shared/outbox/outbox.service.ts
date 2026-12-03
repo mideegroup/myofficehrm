@@ -69,7 +69,7 @@ export class OutboxService {
   async append(
     tx: BusinessTx,
     tenantId: string,
-    input: { type: string; payload: unknown; occurredAt?: Date },
+    input: { id?: string; type: string; payload: unknown; occurredAt?: Date },
   ): Promise<OutboxEventRow> {
     return insertOutboxEvent(tx, tenantId, input);
   }

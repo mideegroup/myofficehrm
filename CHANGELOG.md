@@ -8,6 +8,15 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **P5-T3 review disposition — carried proofs + W4 retirement named in P5-T10**
+  (2026-12-03, on `feature/p5-workflow-runtime`): owner review approved the
+  workflow-runtime conversion; the two caveat proofs (pinned-v1 completion
+  after a v2 publish; planted registry-shrink → trigger rejection +
+  in-flight consistency finding) and the W4-clean deletion of the
+  `decide-legacy-reader` + `workflow.legacy-backfill` job are now named
+  P5-T10 acceptance items instead of review memory. Backlog docs-only —
+  `phase-5-backlog` → v0.2.
+
 - **Notifications integration fixture — business-timezone-safe cancel date**
   (2026-12-03, on `feature/p5-workflow-schema`): the approved self-cancel
   fixture now prefers a weekday two days in the future inside the seeded
@@ -18,6 +27,32 @@ versioning follows SemVer once tagged releases begin.
   behavior changes.
 
 ### Added
+
+- **P5-T3 — generalized workflow runtime + leave conversion** (2026-12-03,
+  on `feature/p5-workflow-runtime` — uncommitted pending owner review):
+  the approval core now executes pinned published graphs rather than a
+  hard-coded leave task shape. The subject registry carries trigger
+  bindings, delivery modes, condition-fact projection, registered update
+  targets, approval-required fail-closed posture, and terminal hooks;
+  transactional triggers mint inside the producer transaction with the
+  pending-subject unique plus trigger-event witness as dedupe. Graph
+  execution implements approval/create-task waits, strict conditions,
+  registered update-field execution records, notification outbox nodes,
+  reject/complete terminals, bounded contexts, SLA timestamp snapshots,
+  and manual create-task completion. Leave submission invokes the
+  published `leave.request` graph in the same write transaction and
+  preserves `leave.requested.taskId`; approval/rejection subject writes,
+  balance recomputation, domain events, and audit ride registered graph
+  hooks. Migration `0100_business_workflow_leave_builtin.sql` mints the
+  built-in graph per tenant and backfills existing runtime rows without
+  re-minting tasks, replaying decisions, or re-emitting notifications;
+  tenant seed refresh provisions the same graph. A bounded legacy NULL-pin
+  reader plus five-minute `workflow.legacy-backfill` job converges the
+  rolling-deploy window, while consistency assertions journal legacy pins
+  and registry shrinkage without repair. Notification derivation consumes
+  workflow notification nodes exactly once; direct `leave.approved` /
+  `leave.rejected` notification handlers are retired to avoid double
+  sends while the domain events remain canonical integration facts.
 
 - **P5-T2 — workflow grammar + schemaVersion machinery** (2026-12-03, on
   `feature/p5-workflow-grammar` — uncommitted pending owner review):

@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 import {
   deleteLeaveTypes,
+  ensureBuiltInWorkflowGraph,
   deleteNotificationTemplates,
   deleteQualificationTypes,
   ensureLeaveType,
@@ -237,6 +238,12 @@ export class TenantSeedRepository {
           createdBy: null,
         });
       }
+
+      // 2e. P5-T3 — the built-in leave approval definition + published
+      //     v1 graph (workflow-reporting §7 step 2). Idempotent like the
+      //     rest of seed refresh; existing tenants converge without a
+      //     parallel code-native approval path.
+      await ensureBuiltInWorkflowGraph(tx, tenantId);
 
       // 3. The initial admin — T4 invite model: `invited` user + bound
       //    invite token; the admin sets the real password through

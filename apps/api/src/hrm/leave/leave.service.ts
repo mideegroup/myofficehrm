@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
+
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { z } from "zod";
 import {
   isTimeZone,
   todayIn,
@@ -68,7 +71,11 @@ import {
   WORKFLOW_TYPE_LEAVE_REQUEST,
 } from "../../shared/leave/leave.repository.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
-import { WorkflowCoreService } from "../../shared/workflows/workflow-core.service.js";
+import {
+  WorkflowCoreService,
+  type WorkflowPostTerminalExecution,
+  type WorkflowUpdateTargetExecution,
+} from "../../shared/workflows/workflow-core.service.js";
 import { WorkflowRepository } from "../../shared/workflows/workflow.repository.js";
 import { approvalTaskState } from "../../shared/workflows/workflow.errors.js";
 import type { WorkflowTaskWithInstance } from "../../shared/workflows/workflow.repository.js";
@@ -331,6 +338,26 @@ export class LeaveService implements OnModuleInit {
       overridePermission: "leave:approve",
       delegationScope: "leaveApprovals",
       readPermission: "leave:read",
+      approvalRequired: true,
+      deliveries: ["transactional"],
+      events: [
+        {
+          eventType: "leave.requested",
+          extractSubjectId: (payload) =>
+            typeof payload["requestId"] === "string"
+              ? payload["requestId"]
+              : undefined,
+        },
+      ],
+      projectConditionFacts: (tx, subjectId) =>
+        this.leaveRequestConditionFacts(tx, subjectId),
+      updateTargets: {
+        "leave.request.apply-approval": {
+          valueSchema: z.null(),
+          execute: (tx, input) => this.applyLeaveApprovalTarget(tx, input),
+        },
+      },
+      postTerminal: (tx, input) => this.applyLeaveTerminalHook(tx, input),
       resolveSubjectEmployeeId: async (tx, subjectId) =>
         (await this.repo.findLeaveRequestById(tx, subjectId))?.employeeId,
       resolveAssigneeEmployeeId: async (tx, subjectId) => {
@@ -400,6 +427,39 @@ export class LeaveService implements OnModuleInit {
       amount: request.amount === null ? null : Number(request.amount),
       reason: request.reason,
       attachmentStatus,
+    };
+  }
+
+  /** workflow-reporting §4.4's exact leave.request projection — typed,
+   *  mint-time snapshot facts only; the sensitive free-text reason is
+   *  deliberately absent. */
+  private async leaveRequestConditionFacts(
+    tx: BusinessTx,
+    subjectId: string,
+  ): Promise<Record<string, unknown>> {
+    const request = await this.repo.findLeaveRequestById(tx, subjectId);
+    if (request === undefined) return {};
+    const [employee, type, employment] = await Promise.all([
+      this.employees.findEmployeeById(tx, request.employeeId),
+      this.repo.findLeaveTypeById(tx, request.leaveTypeId),
+      this.employees.findActiveEmployment(tx, request.employeeId),
+    ]);
+    return {
+      subjectEmployeeId: request.employeeId,
+      requesterUserId: employee?.userId ?? null,
+      leaveTypeId: request.leaveTypeId,
+      leaveTypeCode: type?.code ?? "",
+      leaveTypeUnit: type?.unit ?? request.unit,
+      unit: request.unit,
+      amount: request.amount === null ? null : Number(request.amount),
+      hours: request.hours === null ? null : Number(request.hours),
+      startDate: request.startDate,
+      endDate: request.endDate,
+      startHalf: request.startHalf,
+      endHalf: request.endHalf,
+      requiresAttachment: type?.requiresAttachment ?? false,
+      hasAttachment: request.attachmentFileObjectId !== null,
+      managerEmployeeId: employment?.managerId ?? null,
     };
   }
 
@@ -607,8 +667,8 @@ export class LeaveService implements OnModuleInit {
     actor: AuthPrincipal,
     meta: LeaveRequestMeta,
   ): Promise<LeaveResult<LeaveTypeDto>> {
-    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
+      const tenantId = this.tenantId();
       const holder = await this.repo.findLeaveTypeByCodeNormalized(
         tx,
         this.repo.normalizeLeaveTypeCode(input.code),
@@ -2333,25 +2393,45 @@ export class LeaveService implements OnModuleInit {
       tx,
       request.employeeId,
     );
-    const { instance, task } = await this.core.mint(tx, {
-      type: WORKFLOW_TYPE_LEAVE_REQUEST,
+    // P5-T3 — invoke the published pinned graph through the transactional
+    // trigger. The outbox event id is pre-minted so the instance context can
+    // honestly name the trigger event before the event row itself exists;
+    // both writes commit or roll back together.
+    const eventId = randomUUID();
+    const basePayload = {
+      tenant_id: tenantId,
+      ...this.requestPayload(updated, period),
+      actorId: actor.userId,
+    };
+    const triggered = await this.core.trigger(tx, {
+      eventType: "leave.requested",
+      delivery: "transactional",
+      eventId,
+      occurredAt: new Date(),
+      payload: basePayload,
       subjectType: SUBJECT_TYPE_LEAVE_REQUEST,
-      subjectId: request.id,
+      type: WORKFLOW_TYPE_LEAVE_REQUEST,
       requestedBy: employee?.userId ?? null,
       createdBy: actor.userId,
     });
+    const instance = triggered.instance;
+    const task = triggered.waitTask;
+    if (task === undefined) {
+      throw new Error(
+        "leave.request published graph minted no approval wait task — approvalRequired fail-closed validation is broken",
+      );
+    }
     updated = await this.repo.updateLeaveRequest(tx, request.id, {
       workflowInstanceId: instance.id,
     });
     if (updated === undefined) throw leaveRequestNotFound();
     await this.outbox.append(tx, tenantId, {
+      id: eventId,
       type: "leave.requested",
       payload: {
-        tenant_id: tenantId,
-        ...this.requestPayload(updated, period),
+        ...basePayload,
         taskId: task.id,
         assigneeEmployeeId: task.assigneeEmployeeId,
-        actorId: actor.userId,
       },
     });
     await this.audit.append(
@@ -3036,6 +3116,152 @@ export class LeaveService implements OnModuleInit {
    *  the request-state check so a decided task answers
    *  `APPROVAL_TASK_STATE` verbatim (the request-level gate would
    *  mislabel it `LEAVE_REQUEST_STATE_INVALID`). */
+  /** The registered `leave.request.apply-approval` capability — the only
+   *  write path behind the built-in update-field node. It owns the leave
+   *  invariants, domain event, and subject audit inside the workflow tx. */
+  private async applyLeaveApprovalTarget(
+    tx: BusinessTx,
+    input: WorkflowUpdateTargetExecution,
+  ): Promise<Record<string, unknown>> {
+    const actor = input.actor;
+    const task = input.task;
+    if (actor === undefined || task === undefined) {
+      throw new Error(
+        "leave.request.apply-approval requires a decision actor/task",
+      );
+    }
+    const tenantId = this.tenantId();
+    const id = input.instance.subjectId;
+    const request = await this.repo.findLeaveRequestById(tx, id, true);
+    if (request === undefined) throw leaveRequestNotFound();
+    const yearStart = await this.leaveYearStart(tx);
+    const period = leavePeriodStart(yearStart, request.startDate);
+    const key = {
+      employeeId: request.employeeId,
+      leaveTypeId: request.leaveTypeId,
+      period,
+    };
+    const type = await this.repo.findLeaveTypeById(tx, request.leaveTypeId);
+    if (type === undefined) {
+      throw new Error(
+        `leave_requests row ${request.id} references missing type ${request.leaveTypeId}`,
+      );
+    }
+    const today = await this.businessTodayFor(tx, request.employeeId);
+    const balance = await this.repo.ensureLeaveBalance(tx, key, actor.userId);
+    const amountQuanta = amountToQuanta(type.unit, request.amount ?? "0");
+    const available = await this.deriveAvailableQuanta(
+      tx,
+      balance,
+      type.unit,
+      today,
+    );
+    this.assertSpendable(
+      type.unit,
+      type,
+      available + amountQuanta,
+      amountQuanta,
+    );
+    const decidedAt = task.decidedAt ?? new Date();
+    const updated = await this.repo.updateLeaveRequest(tx, id, {
+      status: "approved",
+      decidedBy: actor.userId,
+      decidedAt,
+    });
+    if (updated === undefined) throw leaveRequestNotFound();
+    await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+    const onLeaveApplied = await this.applyOnLeaveEdge(tx, updated, today);
+    await this.outbox.append(tx, tenantId, {
+      type: "leave.approved",
+      payload: {
+        tenant_id: tenantId,
+        ...this.requestPayload(updated, period),
+        taskId: task.id,
+        assigneeEmployeeId: task.assigneeEmployeeId,
+        actorId: actor.userId,
+        decidedBy: actor.userId,
+        onLeaveApplied,
+      },
+    });
+    await this.audit.append(
+      tx,
+      tenantId,
+      this.auditEntry(
+        "leave.request.approved",
+        "leaveRequest",
+        id,
+        actor,
+        input.meta ?? {},
+        {
+          newValues: {
+            ...toLeaveRequestDto(updated, period),
+            onLeaveApplied,
+          },
+        },
+      ),
+    );
+    return { requestStatus: "approved", appliedAt: decidedAt.toISOString() };
+  }
+
+  /** Post-terminal domain hook. The built-in rejection branch carries no
+   *  update-field node, so the registry hook applies the request rejection
+   *  after the pinned `reject` node records terminal state — same tx. */
+  private async applyLeaveTerminalHook(
+    tx: BusinessTx,
+    input: WorkflowPostTerminalExecution,
+  ): Promise<void> {
+    if (input.outcome !== "rejected") return;
+    const actor = input.actor;
+    const task = input.task;
+    if (actor === undefined || task === undefined) {
+      throw new Error(
+        "leave.request rejection hook requires a decision actor/task",
+      );
+    }
+    const tenantId = this.tenantId();
+    const id = input.instance.subjectId;
+    const request = await this.repo.findLeaveRequestById(tx, id, true);
+    if (request === undefined) throw leaveRequestNotFound();
+    const yearStart = await this.leaveYearStart(tx);
+    const period = leavePeriodStart(yearStart, request.startDate);
+    const key = {
+      employeeId: request.employeeId,
+      leaveTypeId: request.leaveTypeId,
+      period,
+    };
+    const decidedAt = task.decidedAt ?? new Date();
+    const updated = await this.repo.updateLeaveRequest(tx, id, {
+      status: "rejected",
+      decidedBy: actor.userId,
+      decidedAt,
+    });
+    if (updated === undefined) throw leaveRequestNotFound();
+    await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+    await this.outbox.append(tx, tenantId, {
+      type: "leave.rejected",
+      payload: {
+        tenant_id: tenantId,
+        ...this.requestPayload(updated, period),
+        taskId: task.id,
+        assigneeEmployeeId: task.assigneeEmployeeId,
+        actorId: actor.userId,
+        decidedBy: actor.userId,
+      },
+    });
+    await this.audit.append(
+      tx,
+      tenantId,
+      this.auditEntry(
+        "leave.request.rejected",
+        "leaveRequest",
+        id,
+        actor,
+        input.meta ?? {},
+        { newValues: toLeaveRequestDto(updated, period) },
+      ),
+    );
+  }
+
   private async decideLeg(
     tx: BusinessTx,
     args: {
@@ -3048,7 +3274,6 @@ export class LeaveService implements OnModuleInit {
     },
   ): Promise<LeaveResult<LeaveRequestDto>> {
     const { requestId: id, input, actor, meta, boundTask } = args;
-    const tenantId = this.tenantId();
     const opts = { idempotencyKey: args.idempotencyKey };
     {
       // Canonical write-spine lock order — employee → request →
@@ -3175,120 +3400,25 @@ export class LeaveService implements OnModuleInit {
       // core.decide's instance/audit locks (cancelLeg takes them in
       // the same order; an inverted pair on a shared balance is a
       // deadlock the tx pays for).
-      const balance = await this.repo.ensureLeaveBalance(tx, key, actor.userId);
-      const outcome = await this.core.decide(tx, task.id, {
+      await this.repo.ensureLeaveBalance(tx, key, actor.userId);
+      await this.core.decide(tx, task.id, {
         decision: input.decision,
         comment: input.comment ?? null,
         idempotencyKey: opts.idempotencyKey,
         actor,
         meta,
       });
-      if (outcome.replayed) {
-        const fresh = await this.repo.findLeaveRequestById(tx, id);
-        if (fresh === undefined) throw leaveRequestNotFound();
-        const replayPeriod =
-          fresh.amount === null
-            ? null
-            : leavePeriodStart(await this.leaveYearStart(tx), fresh.startDate);
-        return { item: toLeaveRequestDto(fresh, replayPeriod) };
-      }
-      const today = await this.businessTodayFor(tx, request.employeeId);
-      const decidedAt = new Date();
-      if (input.decision === "approved") {
-        // §8.1 — the balance re-check lives INSIDE the decide tx: the
-        // request's pending is already in `available`'s −pending term
-        // and the pending→taken move is available-neutral, so the
-        // post-approval assertion is `available ≥ 0` — written as the
-        // same assertSpendable with the reservation added back.
-        const type = await this.repo.findLeaveTypeById(tx, request.leaveTypeId);
-        if (type === undefined) {
-          throw new Error(
-            `leave_requests row ${request.id} references missing type ${request.leaveTypeId}`,
-          );
-        }
-        const amountQuanta = amountToQuanta(type.unit, request.amount ?? "0");
-        const available = await this.deriveAvailableQuanta(
-          tx,
-          balance,
-          type.unit,
-          today,
-        );
-        this.assertSpendable(
-          type.unit,
-          type,
-          available + amountQuanta,
-          amountQuanta,
-        );
-        const updated = await this.repo.updateLeaveRequest(tx, id, {
-          status: "approved",
-          decidedBy: actor.userId,
-          decidedAt,
-        });
-        if (updated === undefined) throw leaveRequestNotFound();
-        await this.repo.recomputeLeaveBalance(tx, key, yearStart);
-        const onLeaveApplied = await this.applyOnLeaveEdge(tx, updated, today);
-        await this.outbox.append(tx, tenantId, {
-          type: "leave.approved",
-          payload: {
-            tenant_id: tenantId,
-            ...this.requestPayload(updated, period),
-            taskId: outcome.task.id,
-            assigneeEmployeeId: outcome.task.assigneeEmployeeId,
-            actorId: actor.userId,
-            decidedBy: actor.userId,
-            onLeaveApplied,
-          },
-        });
-        await this.audit.append(
-          tx,
-          tenantId,
-          this.auditEntry(
-            "leave.request.approved",
-            "leaveRequest",
-            id,
-            actor,
-            meta,
-            {
-              newValues: {
-                ...toLeaveRequestDto(updated, period),
-                onLeaveApplied,
-              },
-            },
-          ),
-        );
-        return { item: toLeaveRequestDto(updated, period) };
-      }
-      const updated = await this.repo.updateLeaveRequest(tx, id, {
-        status: "rejected",
-        decidedBy: actor.userId,
-        decidedAt,
-      });
-      if (updated === undefined) throw leaveRequestNotFound();
-      await this.repo.recomputeLeaveBalance(tx, key, yearStart);
-      await this.outbox.append(tx, tenantId, {
-        type: "leave.rejected",
-        payload: {
-          tenant_id: tenantId,
-          ...this.requestPayload(updated, period),
-          taskId: outcome.task.id,
-          assigneeEmployeeId: outcome.task.assigneeEmployeeId,
-          actorId: actor.userId,
-          decidedBy: actor.userId,
-        },
-      });
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "leave.request.rejected",
-          "leaveRequest",
-          id,
-          actor,
-          meta,
-          { newValues: toLeaveRequestDto(updated, period) },
-        ),
-      );
-      return { item: toLeaveRequestDto(updated, period) };
+      // The pinned graph's update-field/post-terminal hooks have already
+      // applied the subject write, domain event, and audit inside this tx.
+      // Replays and fresh decisions both answer the current row — the core's
+      // replay flag only suppresses re-execution, never truth about state.
+      const fresh = await this.repo.findLeaveRequestById(tx, id);
+      if (fresh === undefined) throw leaveRequestNotFound();
+      const freshPeriod =
+        fresh.amount === null
+          ? null
+          : leavePeriodStart(await this.leaveYearStart(tx), fresh.startDate);
+      return { item: toLeaveRequestDto(fresh, freshPeriod) };
     }
   }
 

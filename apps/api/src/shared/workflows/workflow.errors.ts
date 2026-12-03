@@ -20,6 +20,7 @@ export const WORKFLOW_ERROR_CODES = {
   WORKFLOW_INSTANCE_STATE: "WORKFLOW_INSTANCE_STATE",
   APPROVAL_NOT_ASSIGNED: "APPROVAL_NOT_ASSIGNED",
   APPROVAL_TASK_STATE: "APPROVAL_TASK_STATE",
+  WORKFLOW_DEFINITION_UNAVAILABLE: "WORKFLOW_DEFINITION_UNAVAILABLE",
 } as const;
 
 /** Cross-tenant ids are RLS-invisible; unauthorized inspection also
@@ -88,6 +89,20 @@ export function approvalTaskState(
         reason === "idempotency-key-foreign"
           ? "this decision idempotency key is already claimed by a different task or decision — a replay must carry the identical shape"
           : "the task is no longer pending — a decided task is immutable history",
+      details: { reason },
+    },
+    HttpStatus.CONFLICT,
+  );
+}
+
+/** workflow-reporting §6.4 — approval-required subjects fail closed when
+ *  no valid published graph can execute. Never auto-approve, bypass, or
+ *  silently skip an approval/update node. */
+export function workflowDefinitionUnavailable(reason: string): HttpException {
+  return new HttpException(
+    {
+      code: WORKFLOW_ERROR_CODES.WORKFLOW_DEFINITION_UNAVAILABLE,
+      message: `the pinned workflow definition cannot execute safely — ${reason}`,
       details: { reason },
     },
     HttpStatus.CONFLICT,

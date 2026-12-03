@@ -637,3 +637,79 @@ export const SEED_DEMO_LIFECYCLE_EVENTS: readonly DemoLifecycleEvent[] = [
     reason: "Promoted to Chief Engineer",
   },
 ] as const;
+
+// ── Workflow built-ins (P5-T3, workflow-reporting §7 step 2) ─────────
+
+/** The built-in leave approval graph — the Phase-3 behavior expressed
+ *  as declarative pinned nodes. Node keys are stable seed/migration
+ *  identity inside v1; runtime rows pin database ids, never these keys. */
+export const SEED_LEAVE_REQUEST_WORKFLOW = {
+  definition: {
+    key: "leave-request",
+    name: "Leave request approval",
+    description:
+      "Built-in Phase-3 leave approval flow converted to a pinned workflow graph.",
+    type: "leave.request",
+    subjectType: "leaveRequest",
+  },
+  version: 1,
+  nodes: [
+    {
+      key: "leave-requested",
+      type: "trigger",
+      config: { eventType: "leave.requested", delivery: "transactional" },
+    },
+    {
+      key: "manager-approval",
+      type: "approval",
+      config: { assignee: { type: "subject-manager" } },
+    },
+    {
+      key: "apply-approval",
+      type: "update-field",
+      config: { target: "leave.request.apply-approval", value: null },
+    },
+    {
+      key: "notify-approved",
+      type: "notification",
+      config: {
+        templateKey: "leave.approved",
+        recipients: [{ type: "requester" }],
+      },
+    },
+    { key: "approved", type: "complete", config: { outcome: "approved" } },
+    {
+      key: "notify-rejected",
+      type: "notification",
+      config: {
+        templateKey: "leave.rejected",
+        recipients: [{ type: "requester" }],
+      },
+    },
+    {
+      key: "rejected",
+      type: "reject",
+      config: { reason: "Leave request rejected" },
+    },
+  ],
+  transitions: [
+    {
+      fromKey: "leave-requested",
+      toKey: "manager-approval",
+      outcome: "always",
+    },
+    {
+      fromKey: "manager-approval",
+      toKey: "apply-approval",
+      outcome: "approved",
+    },
+    { fromKey: "apply-approval", toKey: "notify-approved", outcome: "always" },
+    { fromKey: "notify-approved", toKey: "approved", outcome: "always" },
+    {
+      fromKey: "manager-approval",
+      toKey: "notify-rejected",
+      outcome: "rejected",
+    },
+    { fromKey: "notify-rejected", toKey: "rejected", outcome: "always" },
+  ],
+} as const;

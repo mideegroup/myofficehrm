@@ -1,9 +1,20 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { HttpException, Inject, Injectable } from "@nestjs/common";
+import type { z } from "zod";
+
+import {
+  validateWorkflowGraph,
+  WORKFLOW_SUBJECT_REGISTRY,
+  type WorkflowDeliveryMode,
+  type WorkflowGraphNode,
+  type WorkflowTransitionOutcome,
+  type WorkflowValidationRegistry,
+} from "@myofficehrm/studio-schemas";
 
 import { type AuditEntryInput, AuditWriter } from "../audit/audit-writer.js";
 import { validationFailed } from "../auth/errors.js";
 import type { AuthPrincipal } from "../auth/principal.js";
 import { ScopeResolver, scopeCovers } from "../auth/scope-resolver.js";
+import { OutboxService } from "../outbox/outbox.service.js";
 import type { BusinessTx } from "../db/tenant-executor.js";
 import { EmployeeRepository } from "../employee/employee.repository.js";
 import {
@@ -17,6 +28,7 @@ import {
   approvalTaskState,
   workflowInstancePending,
   workflowInstanceState,
+  workflowDefinitionUnavailable,
   workflowNotFound,
 } from "./workflow.errors.js";
 import {
@@ -27,6 +39,14 @@ import {
   type WorkflowTaskRow,
   type WorkflowTaskWithInstance,
 } from "./workflow.repository.js";
+import {
+  asRecord,
+  assertContextBounded,
+  evaluateWorkflowCondition,
+  outcomeEdge,
+  runtimeGraph,
+  type RuntimeGraph,
+} from "./workflow-runtime.js";
 
 /**
  * The subject registry — §7.1's "generic binding" made concrete, and
@@ -62,6 +82,34 @@ import {
  * `clearHandlers` shape). NOTHING in this file or the registry
  * imports a subject domain — `06` §1's test is grep-level.
  */
+export interface WorkflowSubjectTriggerBinding {
+  eventType: string;
+  /** Extract the subject id from the canonical trigger payload. The
+   *  registry owns this mapping; the engine never knows payload shape. */
+  extractSubjectId(payload: Record<string, unknown>): string | undefined;
+}
+
+export interface WorkflowUpdateTargetExecution {
+  instance: WorkflowInstanceRow;
+  node: { id: string; key: string; type: string; config: unknown };
+  value: unknown;
+  task?: WorkflowTaskRow | undefined;
+  decision?: WorkflowTaskDecision | undefined;
+  actor?: AuthPrincipal | undefined;
+  meta?: WorkflowRequestMeta | undefined;
+  context: Record<string, unknown>;
+}
+
+export interface WorkflowPostTerminalExecution {
+  instance: WorkflowInstanceRow;
+  outcome: "approved" | "rejected" | "completed";
+  task?: WorkflowTaskRow | undefined;
+  decision?: WorkflowTaskDecision | undefined;
+  actor?: AuthPrincipal | undefined;
+  meta?: WorkflowRequestMeta | undefined;
+  context: Record<string, unknown>;
+}
+
 export interface WorkflowSubjectBinding {
   /** `workflow_instances.subject_type` — camelCase registry key. */
   subjectType: string;
@@ -75,6 +123,36 @@ export interface WorkflowSubjectBinding {
   /** The inspection route's read axis — scope-covering this key on
    *  the subject employee may read the instance (+ tasks). */
   readPermission: string;
+  /** Approval-required subjects fail closed without a valid published
+   *  approval path (workflow-reporting §6.4). */
+  approvalRequired: boolean;
+  deliveries: readonly WorkflowDeliveryMode[];
+  events: readonly WorkflowSubjectTriggerBinding[];
+  /** Mint-time minimum-necessary fact projection (§4.4). Sensitive
+   *  free text is the owning module's responsibility to exclude. */
+  projectConditionFacts(
+    tx: BusinessTx,
+    subjectId: string,
+    triggerPayload: Record<string, unknown>,
+  ): Promise<Record<string, unknown>>;
+  /** Registered update capabilities — never raw column writes. */
+  updateTargets: Readonly<
+    Record<
+      string,
+      {
+        valueSchema: z.ZodType<unknown>;
+        execute(
+          tx: BusinessTx,
+          input: WorkflowUpdateTargetExecution,
+        ): Promise<Record<string, unknown> | void>;
+      }
+    >
+  >;
+  /** Domain hook for terminal outcomes that have no update-field node
+   *  (the built-in rejection path). Runs in the same transaction. */
+  postTerminal?:
+    | ((tx: BusinessTx, input: WorkflowPostTerminalExecution) => Promise<void>)
+    | undefined;
   resolveSubjectEmployeeId(
     tx: BusinessTx,
     subjectId: string,
@@ -115,6 +193,29 @@ export interface WorkflowMintInput {
    *  admin-filed mint (T5's `leave:write` filing path) passes the
    *  acting admin here so "who wrote the row" stays true. */
   createdBy?: string | null | undefined;
+}
+
+export interface WorkflowTriggerInput {
+  eventType: string;
+  delivery: WorkflowDeliveryMode;
+  /** Durable trigger event id. Transactional producers pre-mint the id
+   *  they then write onto the outbox row in the same transaction. */
+  eventId: string;
+  occurredAt?: Date | undefined;
+  payload: Record<string, unknown>;
+  subjectType: string;
+  type: string;
+  requestedBy?: string | null | undefined;
+  createdBy?: string | null | undefined;
+}
+
+export interface WorkflowTriggerOutcome {
+  instance: WorkflowInstanceRow;
+  /** The first human wait row minted by the pinned graph (the approval
+   *  task leave.requested must publish). Undefined only for a graph that
+   *  reaches terminal/automation without human work. */
+  waitTask?: WorkflowTaskRow | undefined;
+  replayed: boolean;
 }
 
 export interface WorkflowDecideInput {
@@ -205,9 +306,11 @@ export class WorkflowCoreService {
     @Inject(ScopeResolver) private readonly scope: ScopeResolver,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(TenantContext) private readonly context: TenantContext,
+    @Inject(OutboxService) private readonly outbox: OutboxService,
   ) {}
 
   private readonly subjects = new Map<string, WorkflowSubjectBinding>();
+  private readonly outboxTriggerSubscriptions = new Set<string>();
 
   private tenantId(): string {
     return this.context.require().tenantId;
@@ -227,6 +330,21 @@ export class WorkflowCoreService {
    *  mint so a drifted binding can't write a mismatched instance. */
   registerSubject(binding: WorkflowSubjectBinding): void {
     this.subjects.set(binding.subjectType, binding);
+    if (!binding.deliveries.includes("outbox")) return;
+    for (const trigger of binding.events) {
+      const key = `${binding.subjectType}:${trigger.eventType}`;
+      if (this.outboxTriggerSubscriptions.has(key)) continue;
+      this.outboxTriggerSubscriptions.add(key);
+      this.outbox.registerHandler(trigger.eventType, (tx, event) =>
+        this.handleOutboxTrigger(
+          tx,
+          event.type,
+          event.id,
+          event.occurredAt,
+          asRecord(event.payload),
+        ),
+      );
+    }
   }
 
   /** Spec seam — `OutboxService.clearHandlers`' shape: clear every
@@ -270,67 +388,732 @@ export class WorkflowCoreService {
     };
   }
 
-  // ── mint — §7.1's one-live-process + §7.2's one-task linear shape ──
+  // ── pinned-graph trigger execution — workflow-reporting §§5–6 ─────
 
-  /**
-   * Mint a pending instance + exactly ONE task. The assignee
-   * resolution is §7.3 verbatim: the registry's accountable-approver
-   * candidate → a LIVE employee (`deletedAt IS NULL`,
-   * `status ≠ 'separated'`) keeps the assignment; anything else
-   * (no candidate, dead/separated/dangling ref) parks the task —
-   * `assigneeEmployeeId NULL`, a valid pending state.
-   *
-   * The pending-subject race surfaces as `WORKFLOW_INSTANCE_PENDING`
-   * (409) via the partial unique — the strict insert never converges.
-   * Delegation resolves at DECIDE-time, never here: a delegation
-   * created after this mint still covers the assignee.
-   */
-  async mint(
+  /** Outbox-delivery entry point. The handler runs inside the outbox
+   *  dispatch transaction; the partial unique remains the hard dedupe. */
+  async handleOutboxTrigger(
     tx: BusinessTx,
-    input: WorkflowMintInput,
-  ): Promise<{ instance: WorkflowInstanceRow; task: WorkflowTaskRow }> {
-    const entry = this.subjectFor(input.subjectType);
-    if (entry.type !== input.type) {
-      throw new Error(
-        `workflow subject '${input.subjectType}' binds type '${entry.type}', ` +
-          `not '${input.type}' — the binding's pair is authoritative`,
+    eventType: string,
+    eventId: string,
+    occurredAt: Date,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    for (const binding of this.subjects.values()) {
+      if (!binding.deliveries.includes("outbox")) continue;
+      if (!binding.events.some((event) => event.eventType === eventType)) {
+        continue;
+      }
+      await this.trigger(tx, {
+        eventType,
+        delivery: "outbox",
+        eventId,
+        occurredAt,
+        payload,
+        subjectType: binding.subjectType,
+        type: binding.type,
+      });
+    }
+  }
+
+  /** Invoke one registered trigger against the currently published
+   *  graph. Transactional producers call this inside their write tx; the
+   *  instance pins definition/version before any node executes. */
+  async trigger(
+    tx: BusinessTx,
+    input: WorkflowTriggerInput,
+  ): Promise<WorkflowTriggerOutcome> {
+    const binding = this.subjectFor(input.subjectType);
+    if (binding.type !== input.type) {
+      throw workflowDefinitionUnavailable(
+        `subject ${input.subjectType} binds ${binding.type}, not ${input.type}`,
       );
     }
-    const candidate = await entry.resolveAssigneeEmployeeId(
-      tx,
-      input.subjectId,
+    if (!binding.deliveries.includes(input.delivery)) {
+      throw workflowDefinitionUnavailable(
+        `delivery ${input.delivery} is not permitted for ${input.type}`,
+      );
+    }
+    const triggerBinding = binding.events.find(
+      (event) => event.eventType === input.eventType,
     );
-    let assigneeEmployeeId: string | null = null;
-    if (candidate !== undefined) {
-      const employee = await this.employees.findEmployeeById(tx, candidate);
+    const subjectId = triggerBinding?.extractSubjectId(input.payload);
+    if (triggerBinding === undefined || subjectId === undefined) {
+      throw workflowDefinitionUnavailable(
+        `trigger ${input.eventType} cannot bind ${input.subjectType}`,
+      );
+    }
+    const published = await this.repo.findPublishedWorkflowByType(
+      tx,
+      input.type,
+    );
+    if (published === undefined) {
+      throw workflowDefinitionUnavailable(
+        `no published version exists for ${input.type}`,
+      );
+    }
+    const rows = await this.repo.loadWorkflowGraphByVersionId(
+      tx,
+      published.version.id,
+    );
+    if (rows === undefined) {
+      throw workflowDefinitionUnavailable(
+        `published version ${published.version.id} is unreadable`,
+      );
+    }
+    const graph = await this.validateRuntimeGraph(tx, rows, binding);
+    const triggerNode = rows.nodes.find((node) => node.type === "trigger");
+    if (triggerNode === undefined) {
+      throw workflowDefinitionUnavailable("the graph has no trigger node");
+    }
+    const facts = await binding.projectConditionFacts(
+      tx,
+      subjectId,
+      input.payload,
+    );
+    const occurredAt = input.occurredAt ?? new Date();
+    const context: Record<string, unknown> = {
+      trigger: {
+        eventId: input.eventId,
+        eventType: input.eventType,
+        delivery: input.delivery,
+        occurredAt: occurredAt.toISOString(),
+      },
+      subject: { type: input.subjectType, id: subjectId },
+      facts,
+      nodes: {},
+    };
+    assertContextBounded(context);
+    // Event-id replay is broader than the live-process unique: a redelivered
+    // trigger after terminal completion must still answer its original process,
+    // never mint a sibling. The subject history is bounded in practice and the
+    // context witness is the durable dedupe key the partial unique cannot carry
+    // once status leaves pending.
+    const history = await this.repo.listWorkflowInstancesBySubject(
+      tx,
+      input.subjectType,
+      subjectId,
+    );
+    const replay = history.find(
+      (row) =>
+        asRecord(asRecord(row.context)["trigger"])["eventId"] === input.eventId,
+    );
+    if (replay !== undefined) return { instance: replay, replayed: true };
+    if (history.some((row) => row.status === "pending")) {
+      throw workflowInstancePending();
+    }
+    let instance: WorkflowInstanceRow;
+    try {
+      // A nested tx is a SAVEPOINT here: the raced unique loser can roll back
+      // only its insert and still read/translate inside the caller's tx. Without
+      // the savepoint PostgreSQL aborts the whole write tx before the domain
+      // 409 can be formed.
+      instance = await tx.transaction(async (nested) =>
+        this.repo.insertWorkflowInstance(nested, {
+          type: input.type,
+          subjectType: input.subjectType,
+          subjectId,
+          requestedBy: input.requestedBy ?? null,
+          createdBy: input.createdBy ?? input.requestedBy ?? null,
+          workflowDefinitionId: published.definition.id,
+          workflowVersionId: published.version.id,
+          currentNodeId: null,
+          context,
+        }),
+      );
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      const existing = await this.repo.findPendingWorkflowInstanceBySubject(
+        tx,
+        input.subjectType,
+        subjectId,
+      );
+      const existingTrigger = asRecord(asRecord(existing?.context)["trigger"]);
       if (
-        employee !== undefined &&
-        employee.deletedAt === null &&
-        employee.status !== "separated"
+        existing !== undefined &&
+        existingTrigger["eventId"] === input.eventId
       ) {
-        assigneeEmployeeId = candidate;
+        return { instance: existing, replayed: true };
+      }
+      throw workflowInstancePending();
+    }
+    return this.executeGraphFrom(tx, binding, graph, instance, triggerNode, {});
+  }
+
+  /** Consistency-scan seam: validate ONE pinned version against the live
+   *  registry without executing or repairing anything. The scan owns the
+   *  finding journal; this method only answers validity plus the first
+   *  fail-closed reason. */
+  async inspectWorkflowVersion(
+    tx: BusinessTx,
+    workflowVersionId: string,
+  ): Promise<
+    | { valid: true; definitionId: string; type: string; subjectType: string }
+    | {
+        valid: false;
+        definitionId?: string;
+        type?: string;
+        subjectType?: string;
+        reason: string;
+      }
+  > {
+    const rows = await this.repo.loadWorkflowGraphByVersionId(
+      tx,
+      workflowVersionId,
+    );
+    if (rows === undefined) {
+      return { valid: false, reason: "pinned workflow version is unreadable" };
+    }
+    const binding = this.subjects.get(rows.definition.subjectType);
+    if (binding === undefined) {
+      return {
+        valid: false,
+        definitionId: rows.definition.id,
+        type: rows.definition.type,
+        subjectType: rows.definition.subjectType,
+        reason: "subject type is absent from the live runtime registry",
+      };
+    }
+    try {
+      await this.validateRuntimeGraph(tx, rows, binding);
+      return {
+        valid: true,
+        definitionId: rows.definition.id,
+        type: rows.definition.type,
+        subjectType: rows.definition.subjectType,
+      };
+    } catch (error) {
+      if (error instanceof HttpException) {
+        const response = error.getResponse() as { message?: unknown };
+        return {
+          valid: false,
+          definitionId: rows.definition.id,
+          type: rows.definition.type,
+          subjectType: rows.definition.subjectType,
+          reason:
+            typeof response["message"] === "string"
+              ? response["message"]
+              : error.message,
+        };
+      }
+      throw error;
+    }
+  }
+
+  /** workflow-reporting §7 step 5's bounded temporary converger. It only
+   *  fills NULL pins — never re-mints tasks, never replays decisions, never
+   *  emits notifications — so batch boundaries and re-runs are no-ops on
+   *  converged rows. W4-clean retirement candidate. */
+  async backfillLegacyRows(
+    tx: BusinessTx,
+    limit = 500,
+  ): Promise<{
+    instancesPinned: number;
+    tasksPinned: number;
+    remainingInstances: number;
+    remainingTasks: number;
+  }> {
+    const ensured = await this.repo.ensureBuiltInWorkflowGraph(tx);
+    const rows = await this.repo.loadWorkflowGraphByVersionId(
+      tx,
+      ensured.version.id,
+    );
+    if (rows === undefined) {
+      throw workflowDefinitionUnavailable("the built-in graph is unreadable");
+    }
+    const approvalNode = rows.nodes.find(
+      (node) => node.key === "manager-approval",
+    );
+    if (approvalNode === undefined) {
+      throw workflowDefinitionUnavailable(
+        "the built-in graph has no manager-approval node",
+      );
+    }
+    const binding = this.subjects.get("leaveRequest");
+    if (binding === undefined) {
+      throw new Error("leaveRequest workflow binding is not registered");
+    }
+    let instancesPinned = 0;
+    let tasksPinned = 0;
+    const legacyInstances = await this.repo.listLegacyWorkflowInstances(tx, {
+      limit,
+    });
+    for (const instance of legacyInstances) {
+      const existing = asRecord(instance.context);
+      const facts = asRecord(existing["facts"]);
+      const context =
+        facts["subjectEmployeeId"] === undefined
+          ? {
+              trigger: {
+                eventId: null,
+                eventType: "leave.requested",
+                delivery: "transactional",
+                occurredAt: instance.createdAt.toISOString(),
+              },
+              subject: { type: instance.subjectType, id: instance.subjectId },
+              facts: await binding.projectConditionFacts(
+                tx,
+                instance.subjectId,
+                {},
+              ),
+              nodes: {},
+              migration: {
+                legacyBackfill: true,
+                source: "workflow.legacy-backfill",
+              },
+            }
+          : {
+              ...existing,
+              migration: {
+                ...asRecord(existing["migration"]),
+                legacyBackfill: true,
+                source: "workflow.legacy-backfill",
+              },
+            };
+      assertContextBounded(context);
+      const pinned = await this.repo.backfillWorkflowInstancePins(
+        tx,
+        instance.id,
+        {
+          workflowDefinitionId: ensured.definition.id,
+          workflowVersionId: ensured.version.id,
+          currentNodeId: instance.status === "pending" ? approvalNode.id : null,
+          context,
+        },
+      );
+      if (pinned !== undefined) instancesPinned += 1;
+    }
+    const legacyTasks = await this.repo.listLegacyWorkflowTasks(tx, { limit });
+    for (const task of legacyTasks) {
+      const joined = await this.repo.findWorkflowTaskWithInstance(tx, task.id);
+      if (
+        joined !== undefined &&
+        joined.instance.type === "leave.request" &&
+        joined.instance.subjectType === "leaveRequest" &&
+        task.kind === "approval"
+      ) {
+        const pinned = await this.repo.backfillWorkflowTaskNode(
+          tx,
+          task.id,
+          approvalNode.id,
+        );
+        if (pinned !== undefined) tasksPinned += 1;
       }
     }
-    const instance = await this.repo
-      .insertWorkflowInstance(tx, {
-        type: input.type,
-        subjectType: input.subjectType,
-        subjectId: input.subjectId,
-        requestedBy: input.requestedBy ?? null,
-        createdBy: input.createdBy ?? input.requestedBy ?? null,
-      })
-      .catch((error: unknown) => {
-        if (isUniqueViolation(error)) throw workflowInstancePending();
-        throw error;
-      });
-    const task = await this.repo.insertWorkflowTask(tx, {
-      workflowInstanceId: instance.id,
-      sequence: 1,
-      kind: "approval",
-      assigneeEmployeeId,
-      createdBy: input.createdBy ?? input.requestedBy ?? null,
+    const remainingInstances = await this.repo.listLegacyWorkflowInstances(tx, {
+      limit: 1,
     });
-    return { instance, task };
+    const remainingTasks = (
+      await this.repo.listLegacyWorkflowTasks(tx, { limit: 1 })
+    ).filter((task) => task.kind === "approval");
+    return {
+      instancesPinned,
+      tasksPinned,
+      remainingInstances: remainingInstances.length,
+      remainingTasks: remainingTasks.length,
+    };
+  }
+
+  /** Runtime revalidation of the pinned graph against the live code
+   *  registry. A registry shrink is fail-closed here — never a silent
+   *  node skip. The pure validator also proves the §4.3 graph invariants. */
+  private async validateRuntimeGraph(
+    tx: BusinessTx,
+    rows: NonNullable<
+      Awaited<ReturnType<WorkflowRepository["loadWorkflowGraphByVersionId"]>>
+    >,
+    binding: WorkflowSubjectBinding,
+  ): Promise<RuntimeGraph> {
+    const graph = runtimeGraph(rows);
+    if (graph === undefined) {
+      throw workflowDefinitionUnavailable(
+        "a transition references a missing node",
+      );
+    }
+    const staticSubject = WORKFLOW_SUBJECT_REGISTRY.find(
+      (subject) => subject.subjectType === binding.subjectType,
+    );
+    const subjects = [...this.subjects.values()].map((registered) => {
+      const staticEntry = WORKFLOW_SUBJECT_REGISTRY.find(
+        (subject) => subject.subjectType === registered.subjectType,
+      );
+      return {
+        subjectType: registered.subjectType,
+        type: registered.type,
+        approvalRequired: registered.approvalRequired,
+        deliveries: registered.deliveries,
+        events: registered.events.map((event) => ({
+          eventType: event.eventType,
+          factProjection: {},
+        })),
+        factProjection: staticEntry?.factProjection ?? {},
+        updateTargets: Object.fromEntries(
+          Object.entries(registered.updateTargets).map(([key, target]) => [
+            key,
+            { valueSchema: target.valueSchema },
+          ]),
+        ),
+        assigneeSources: staticEntry?.assigneeSources ?? [
+          "subject-manager",
+          "employee",
+          "permission",
+        ],
+        recipientSources: staticEntry?.recipientSources ?? [
+          "requester",
+          "assignee",
+          "employee",
+          "permission",
+          "delegates",
+        ],
+      };
+    });
+    const registry: WorkflowValidationRegistry = {
+      subjects,
+      permissionKeys: await this.repo.listPermissionKeys(tx),
+      // P5-T3 has no tenant-authored template surface; the seeded keys are
+      // the code-owned fallback vocabulary the consumer renders even when a
+      // tenant deleted its editable copy row.
+      notificationTemplateKeys: [
+        "leave.requested",
+        "leave.approved",
+        "leave.rejected",
+        "leave.cancelled",
+        "document.expiring",
+      ],
+      liveEmployeeIds: await this.liveReferencedEmployeeIds(tx, rows.nodes),
+    };
+    const issues = validateWorkflowGraph({
+      definition: {
+        name: rows.definition.name,
+        description: rows.definition.description,
+        type: rows.definition.type,
+        subjectType: rows.definition.subjectType,
+      },
+      nodes: rows.nodes.map((node) => ({
+        key: node.key,
+        type: node.type,
+        config: node.config,
+      })) as WorkflowGraphNode[],
+      transitions: graph.transitions.map((edge) => ({
+        fromKey: edge.fromKey,
+        toKey: edge.toKey,
+        outcome: edge.outcome as WorkflowTransitionOutcome,
+      })),
+      registry,
+    });
+    if (staticSubject === undefined) {
+      throw workflowDefinitionUnavailable(
+        `subject ${binding.subjectType} is absent from the declarative registry`,
+      );
+    }
+    if (issues.length > 0) {
+      const first = issues[0]!;
+      throw workflowDefinitionUnavailable(`${first.code}: ${first.message}`);
+    }
+    return graph;
+  }
+
+  /** Employee literals referenced by assignee/recipient config. Runtime
+   *  validation proves the reference exists; separated employees are still
+   *  valid historical/pinned references because assignee resolution itself
+   *  live-checks and parks instead of executing a stale assignment. */
+  private async liveReferencedEmployeeIds(
+    tx: BusinessTx,
+    nodes: readonly { config: unknown }[],
+  ): Promise<string[]> {
+    const referenced = new Set<string>();
+    for (const node of nodes) {
+      const config = asRecord(node.config);
+      const assignee = asRecord(config["assignee"]);
+      if (typeof assignee["employeeId"] === "string") {
+        referenced.add(assignee["employeeId"]);
+      }
+      if (Array.isArray(config["recipients"])) {
+        for (const recipient of config["recipients"]) {
+          const employeeId = asRecord(recipient)["employeeId"];
+          if (typeof employeeId === "string") referenced.add(employeeId);
+        }
+      }
+    }
+    const live: string[] = [];
+    for (const employeeId of referenced) {
+      const employee = await this.employees.findEmployeeById(tx, employeeId);
+      if (employee !== undefined && employee.deletedAt === null)
+        live.push(employeeId);
+    }
+    return live;
+  }
+
+  /** Execute automated nodes synchronously until a human wait/terminal.
+   *  Every write rides the caller's transaction; failure rolls the whole
+   *  trigger/decision transition back (§6.4). */
+  private async executeGraphFrom(
+    tx: BusinessTx,
+    binding: WorkflowSubjectBinding,
+    graph: RuntimeGraph,
+    instance: WorkflowInstanceRow,
+    startNode: { id: string; key: string; type: string; config: unknown },
+    cause: {
+      task?: WorkflowTaskRow | undefined;
+      decision?: WorkflowTaskDecision | undefined;
+      actor?: AuthPrincipal | undefined;
+      meta?: WorkflowRequestMeta | undefined;
+    },
+  ): Promise<WorkflowTriggerOutcome> {
+    let node = startNode;
+    const current = instance;
+    let context = asRecord(instance.context);
+    let sequence = await this.repo.latestWorkflowTaskSequence(tx, instance.id);
+    for (let steps = 0; steps <= graph.rows.nodes.length + 2; steps += 1) {
+      const follow = (outcome: string) => {
+        const edge = outcomeEdge(graph, node.id, outcome);
+        const target =
+          edge === undefined ? undefined : graph.nodesById.get(edge.toNodeId);
+        if (edge === undefined || target === undefined) {
+          throw workflowDefinitionUnavailable(
+            `node ${node.key} has no executable ${outcome} edge`,
+          );
+        }
+        node = target;
+      };
+      if (node.type === "trigger") {
+        follow("always");
+        continue;
+      }
+      if (node.type === "condition") {
+        follow(
+          evaluateWorkflowCondition(node.config as never, context)
+            ? "true"
+            : "false",
+        );
+        continue;
+      }
+      if (node.type === "approval" || node.type === "create-task") {
+        const config = asRecord(node.config);
+        const assignee = asRecord(config["assignee"]);
+        const assigneeEmployeeId = await this.resolveNodeAssignee(
+          tx,
+          binding,
+          current,
+          assignee,
+        );
+        const now = new Date();
+        const sla = asRecord(config["sla"]);
+        const afterHours =
+          typeof sla["afterHours"] === "number" ? sla["afterHours"] : undefined;
+        const dueInHours =
+          typeof config["dueInHours"] === "number"
+            ? config["dueInHours"]
+            : undefined;
+        const waitTask = await this.repo.insertWorkflowTask(tx, {
+          workflowInstanceId: instance.id,
+          workflowNodeId: node.id,
+          sequence: sequence + 1,
+          kind: node.type,
+          title: typeof config["title"] === "string" ? config["title"] : null,
+          instructions:
+            typeof config["instructions"] === "string"
+              ? config["instructions"]
+              : null,
+          assigneeEmployeeId,
+          dueAt:
+            dueInHours === undefined
+              ? null
+              : new Date(now.getTime() + dueInHours * 3_600_000),
+          reminderDueAt:
+            node.type === "approval" && afterHours !== undefined
+              ? new Date(now.getTime() + afterHours * 3_600_000)
+              : null,
+          timeoutDueAt:
+            node.type === "approval" && afterHours !== undefined
+              ? new Date(now.getTime() + afterHours * 2 * 3_600_000)
+              : null,
+          createdBy: current.createdBy,
+        });
+        sequence += 1;
+        assertContextBounded(context);
+        const updated = await this.repo.updateWorkflowInstanceRuntime(
+          tx,
+          instance.id,
+          {
+            currentNodeId: node.id,
+            context,
+          },
+        );
+        if (updated === undefined) throw workflowNotFound("WorkflowInstance");
+        return { instance: updated, waitTask, replayed: false };
+      }
+      if (node.type === "update-field") {
+        const config = asRecord(node.config);
+        const targetKey =
+          typeof config["target"] === "string" ? config["target"] : "";
+        const target = binding.updateTargets[targetKey];
+        if (target === undefined) {
+          throw workflowDefinitionUnavailable(
+            `update target ${targetKey} is absent from the live registry`,
+          );
+        }
+        if (!target.valueSchema.safeParse(config["value"]).success) {
+          throw workflowDefinitionUnavailable(
+            `update target ${targetKey} literal no longer validates`,
+          );
+        }
+        const output = await target.execute(tx, {
+          instance: current,
+          node,
+          value: config["value"],
+          task: cause.task,
+          decision: cause.decision,
+          actor: cause.actor,
+          meta: cause.meta,
+          context,
+        });
+        sequence += 1;
+        const now = new Date();
+        await this.repo.insertWorkflowTask(tx, {
+          workflowInstanceId: instance.id,
+          workflowNodeId: node.id,
+          sequence,
+          kind: "update-field",
+          status: "completed",
+          completedAt: now,
+          completedBy: null,
+          createdBy: current.createdBy,
+        });
+        context = {
+          ...context,
+          nodes: {
+            ...asRecord(context["nodes"]),
+            [node.key]: { executedAt: now.toISOString(), ...(output ?? {}) },
+          },
+        };
+        assertContextBounded(context);
+        follow("always");
+        continue;
+      }
+      if (node.type === "notification") {
+        const config = asRecord(node.config);
+        sequence += 1;
+        const now = new Date();
+        const record = await this.repo.insertWorkflowTask(tx, {
+          workflowInstanceId: instance.id,
+          workflowNodeId: node.id,
+          sequence,
+          kind: "notification",
+          createdBy: current.createdBy,
+        });
+        await this.outbox.append(tx, this.tenantId(), {
+          type: "workflow.notification.requested",
+          payload: {
+            tenant_id: this.tenantId(),
+            workflowInstanceId: instance.id,
+            workflowVersionId: current.workflowVersionId,
+            workflowNodeId: node.id,
+            executionTaskId: record.id,
+            templateKey: config["templateKey"],
+            recipientSources: config["recipients"],
+            subjectType: current.subjectType,
+            subjectId: current.subjectId,
+            facts: asRecord(context["facts"]),
+            trigger: asRecord(context["trigger"]),
+            decisionTaskId: cause.task?.id ?? null,
+            decision: cause.decision ?? null,
+            decidedBy: cause.actor?.userId ?? null,
+          },
+        });
+        await this.repo.completeWorkflowTask(tx, record.id, {
+          completedAt: now,
+          completedBy: null,
+        });
+        context = {
+          ...context,
+          nodes: {
+            ...asRecord(context["nodes"]),
+            [node.key]: {
+              executedAt: now.toISOString(),
+              executionTaskId: record.id,
+            },
+          },
+        };
+        assertContextBounded(context);
+        follow("always");
+        continue;
+      }
+      if (node.type === "reject" || node.type === "complete") {
+        const config = asRecord(node.config);
+        const outcome =
+          node.type === "reject"
+            ? "rejected"
+            : config["outcome"] === "completed"
+              ? "completed"
+              : "approved";
+        const now = new Date();
+        context = {
+          ...context,
+          nodes: {
+            ...asRecord(context["nodes"]),
+            [node.key]: {
+              terminatedAt: now.toISOString(),
+              ...(node.type === "reject"
+                ? { reason: config["reason"] ?? null }
+                : {}),
+            },
+          },
+        };
+        assertContextBounded(context);
+        const terminal = await this.repo.updateWorkflowInstanceTerminal(
+          tx,
+          instance.id,
+          {
+            status: outcome,
+            completedAt: now,
+            context,
+          },
+        );
+        if (terminal === undefined) throw workflowNotFound("WorkflowInstance");
+        await binding.postTerminal?.(tx, {
+          instance: terminal,
+          outcome,
+          task: cause.task,
+          decision: cause.decision,
+          actor: cause.actor,
+          meta: cause.meta,
+          context,
+        });
+        return { instance: terminal, replayed: false };
+      }
+      throw workflowDefinitionUnavailable(
+        `node ${node.key} (${node.type}) is not executable on the main path in P5-T3`,
+      );
+    }
+    throw workflowDefinitionUnavailable("graph execution did not converge");
+  }
+
+  /** Closed assignee vocabulary (§5.3): subject-manager uses the binding;
+   *  employee is live-checked; permission intentionally parks at mint. */
+  private async resolveNodeAssignee(
+    tx: BusinessTx,
+    binding: WorkflowSubjectBinding,
+    instance: WorkflowInstanceRow,
+    assignee: Record<string, unknown>,
+  ): Promise<string | null> {
+    const candidate =
+      assignee["type"] === "subject-manager"
+        ? await binding.resolveAssigneeEmployeeId(tx, instance.subjectId)
+        : assignee["type"] === "employee" &&
+            typeof assignee["employeeId"] === "string"
+          ? assignee["employeeId"]
+          : undefined;
+    if (candidate === undefined) return null;
+    const employee = await this.employees.findEmployeeById(tx, candidate);
+    if (
+      employee !== undefined &&
+      employee.deletedAt === null &&
+      employee.status !== "separated"
+    ) {
+      return candidate;
+    }
+    return null;
   }
 
   // ── decide — §7.3's three paths + F-LEAVE-3's store check ─────────
@@ -388,7 +1171,7 @@ export class WorkflowCoreService {
     if (locked === undefined) throw workflowNotFound("WorkflowInstance");
     const task = await this.repo.findWorkflowTaskById(tx, taskId);
     if (task === undefined) throw workflowNotFound("WorkflowTask");
-    const instance = locked;
+    let instance = locked;
 
     // F-LEAVE-3 — the stored key answers first, before state and
     // before authority: same task + same decision → the recorded
@@ -503,27 +1286,115 @@ export class WorkflowCoreService {
       });
     if (decided === undefined) throw workflowNotFound("WorkflowTask");
 
-    // §7.1's derivation, verbatim — task `rejected` → instance
-    // `rejected` (terminal — linear approval has no rework path);
-    // ALL tasks `approved` → `approved`; terminal sets `completedAt`.
-    const tasks = await this.repo.listWorkflowTasksByInstance(tx, instance.id);
-    const derived =
-      decision === "rejected"
-        ? "rejected"
-        : tasks.every((t) => t.status === "approved")
-          ? "approved"
-          : "pending";
-    const derivedInstance =
-      derived === "pending"
-        ? instance
-        : await this.repo.updateWorkflowInstanceStatus(tx, instance.id, {
-            status: derived,
-            completedAt: decidedAt,
-          });
-    if (derivedInstance === undefined) {
-      throw workflowNotFound("WorkflowInstance");
+    // P5 pinned-graph continuation. The task decision is the outcome on
+    // its pinned approval node; the pinned graph alone determines what
+    // happens next. The legacy NULL reader below exists only for the §7
+    // rolling-deploy/backfill window (W4-clean retirement candidate).
+    let graphRows =
+      instance.workflowVersionId === null
+        ? undefined
+        : await this.repo.loadWorkflowGraphByVersionId(
+            tx,
+            instance.workflowVersionId,
+          );
+    if (graphRows === undefined) {
+      if (
+        instance.type !== entry.type ||
+        instance.subjectType !== entry.subjectType
+      ) {
+        throw workflowDefinitionUnavailable(
+          `instance ${instance.id} has no resolvable pinned graph`,
+        );
+      }
+      const published = await this.repo.findPublishedWorkflowByType(
+        tx,
+        entry.type,
+      );
+      if (published === undefined) {
+        throw workflowDefinitionUnavailable(
+          `legacy instance ${instance.id} cannot resolve the built-in graph`,
+        );
+      }
+      graphRows = await this.repo.loadWorkflowGraphByVersionId(
+        tx,
+        published.version.id,
+      );
+      if (graphRows === undefined) {
+        throw workflowDefinitionUnavailable("the built-in graph is unreadable");
+      }
+      // Converge the straggler without replaying any history. Context is
+      // projected now if the N−1 binary left the default empty object.
+      let context = asRecord(instance.context);
+      if (asRecord(context["facts"])["subjectEmployeeId"] === undefined) {
+        context = {
+          trigger: {
+            eventId: null,
+            eventType:
+              graphRows.nodes.find((node) => node.type === "trigger")
+                ?.config !== undefined &&
+              typeof asRecord(
+                graphRows.nodes.find((node) => node.type === "trigger")?.config,
+              )["eventType"] === "string"
+                ? asRecord(
+                    graphRows.nodes.find((node) => node.type === "trigger")
+                      ?.config,
+                  )["eventType"]
+                : "leave.requested",
+            delivery: "transactional",
+            occurredAt: instance.createdAt.toISOString(),
+          },
+          subject: { type: instance.subjectType, id: instance.subjectId },
+          facts: await entry.projectConditionFacts(tx, instance.subjectId, {}),
+          nodes: {},
+          migration: { legacyBackfill: true, source: "decide-legacy-reader" },
+        };
+      }
+      assertContextBounded(context);
+      const pinned = await this.repo.backfillWorkflowInstancePins(
+        tx,
+        instance.id,
+        {
+          workflowDefinitionId: published.definition.id,
+          workflowVersionId: published.version.id,
+          currentNodeId:
+            graphRows.nodes.find((node) => node.key === "manager-approval")
+              ?.id ?? null,
+          context,
+        },
+      );
+      if (pinned !== undefined) instance = pinned;
     }
-
+    const graph = await this.validateRuntimeGraph(tx, graphRows, entry);
+    const node =
+      task.workflowNodeId === null
+        ? (graph.nodesByKey.get("manager-approval") ?? null)
+        : (graph.nodesById.get(task.workflowNodeId) ?? null);
+    if (node === null || node.type !== "approval") {
+      throw workflowDefinitionUnavailable(
+        `task ${task.id} does not pin a resolvable approval node`,
+      );
+    }
+    if (task.workflowNodeId === null) {
+      await this.repo.backfillWorkflowTaskNode(tx, task.id, node.id);
+    }
+    const edge = outcomeEdge(graph, node.id, decision);
+    const continuation =
+      edge === undefined ? undefined : graph.nodesById.get(edge.toNodeId);
+    if (edge === undefined || continuation === undefined) {
+      throw workflowDefinitionUnavailable(
+        `approval node ${node.key} has no executable ${decision} edge`,
+      );
+    }
+    const continued = await this.executeGraphFrom(
+      tx,
+      entry,
+      graph,
+      instance,
+      continuation,
+      { task: decided, decision, actor, meta: input.meta },
+    );
+    const derivedInstance = continued.instance;
+    const derived = derivedInstance.status;
     await this.audit.append(
       tx,
       this.tenantId(),
@@ -557,6 +1428,103 @@ export class WorkflowCoreService {
       via,
       replayed: false,
     };
+  }
+
+  /** Complete an operational create-task and resume its pinned graph.
+   *  Authority intentionally mirrors approval authority minus the
+   *  approve/reject vocabulary (§5.6); first completion wins under the
+   *  instance lock. Automated downstream nodes execute in this same tx. */
+  async completeTask(
+    tx: BusinessTx,
+    taskId: string,
+    input: { actor: AuthPrincipal; meta?: WorkflowRequestMeta | undefined },
+  ): Promise<{ task: WorkflowTaskRow; instance: WorkflowInstanceRow }> {
+    const joined = await this.repo.findWorkflowTaskWithInstance(tx, taskId);
+    if (joined === undefined) throw workflowNotFound("WorkflowTask");
+    const locked = await this.repo.findWorkflowInstanceByIdForUpdate(
+      tx,
+      joined.instance.id,
+    );
+    if (locked === undefined) throw workflowNotFound("WorkflowInstance");
+    const task = await this.repo.findWorkflowTaskById(tx, taskId);
+    if (task === undefined) throw workflowNotFound("WorkflowTask");
+    if (task.kind !== "create-task") throw approvalTaskState("not-pending");
+    if (task.status !== "pending") throw approvalTaskState("not-pending");
+    const entry = this.subjectFor(locked.subjectType);
+    const scope = await this.scope.resolve(tx, input.actor);
+    const ownEmployeeId = scope.ownEmployeeId;
+    let authorized =
+      ownEmployeeId !== undefined &&
+      task.assigneeEmployeeId !== null &&
+      ownEmployeeId === task.assigneeEmployeeId;
+    if (
+      !authorized &&
+      ownEmployeeId !== undefined &&
+      task.assigneeEmployeeId !== null
+    ) {
+      const coverage = await this.rowset.resolveDelegationCoverage(
+        tx,
+        task.assigneeEmployeeId,
+        entry.delegationScope,
+        businessToday(),
+      );
+      authorized = coverage.includes(ownEmployeeId);
+    }
+    if (!authorized) {
+      const subjectEmployeeId = await entry.resolveSubjectEmployeeId(
+        tx,
+        locked.subjectId,
+      );
+      authorized =
+        subjectEmployeeId !== undefined &&
+        scopeCovers(scope, subjectEmployeeId, entry.overridePermission);
+    }
+    if (!authorized) throw approvalNotAssigned();
+    const completedAt = new Date();
+    const completed = await this.repo.completeWorkflowTask(tx, task.id, {
+      completedAt,
+      completedBy: input.actor.userId,
+    });
+    if (completed === undefined) throw workflowNotFound("WorkflowTask");
+    if (locked.workflowVersionId === null || task.workflowNodeId === null) {
+      throw workflowDefinitionUnavailable(
+        "create-task completion requires pinned runtime rows",
+      );
+    }
+    const rows = await this.repo.loadWorkflowGraphByVersionId(
+      tx,
+      locked.workflowVersionId,
+    );
+    if (rows === undefined)
+      throw workflowDefinitionUnavailable("the pinned graph is unreadable");
+    const graph = await this.validateRuntimeGraph(tx, rows, entry);
+    const node = graph.nodesById.get(task.workflowNodeId);
+    if (node === undefined || node.type !== "create-task") {
+      throw workflowDefinitionUnavailable(
+        "create-task does not pin a resolvable node",
+      );
+    }
+    const edge = outcomeEdge(graph, node.id, "always");
+    const continuation =
+      edge === undefined ? undefined : graph.nodesById.get(edge.toNodeId);
+    if (edge === undefined || continuation === undefined) {
+      throw workflowDefinitionUnavailable(
+        "create-task has no executable always edge",
+      );
+    }
+    const continued = await this.executeGraphFrom(
+      tx,
+      entry,
+      graph,
+      locked,
+      continuation,
+      {
+        task: completed,
+        actor: input.actor,
+        meta: input.meta,
+      },
+    );
+    return { task: completed, instance: continued.instance };
   }
 
   // ── cancel — the generic instance cancel ───────────────────────────
