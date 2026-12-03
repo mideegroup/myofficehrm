@@ -88,7 +88,7 @@ services:
     # ClamAvScanner speaks INSTREAM to. Digest-pinned like postgres
     # (spec 10 §9); the `1.4` line is the stable branch — dependabot's
     # docker-compose watcher carries bumps.
-    image: clamav/clamav:1.4@sha256:ac15046e610610347c459afabea6683a52cd041c7a10adf5f050ebb05525d62d
+    image: clamav/clamav:1.5@sha256:64e30c0bf976198024deb3dc6d5cfe2485fb969c0f73549ba0fdb364b9469614
     volumes:
       # The signature DB persists across restarts — without it every
       # boot re-downloads ~300 MB of daily.cvd/bytecode before clamd
