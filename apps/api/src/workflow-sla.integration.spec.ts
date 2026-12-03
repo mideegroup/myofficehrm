@@ -14,6 +14,7 @@ import {
   insertWorkflowTransition,
   insertWorkflowVersion,
   updateWorkflowNodeConfig,
+  updateWorkflowTaskCreatedAt,
   updateWorkflowTaskSlaSchedule,
 } from "@myofficehrm/db-business";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
@@ -1104,6 +1105,40 @@ describe("workflow consistency lane — W5 + registry shrink", () => {
         ),
       );
       expect(shrinkRows.length).toBeGreaterThan(0);
+    },
+  );
+
+  envIt(
+    "the W5 keyset cannot stall on sub-millisecond legacy timestamps — the id-only cursor is precision-immune",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const f = await fixture();
+      // The defect shape: rows whose created_at carries database-minted
+      // microseconds (the column's defaultNow). A (createdAt, id) cursor
+      // round-trips through the JS driver's millisecond precision, so the
+      // truncated cursor re-matched the boundary row on every page — at a
+      // full-page collision (CONSISTENCY_SCAN_PAGE=1 here) the scan looped
+      // forever and never journaled anything. The id-only keyset has no
+      // timestamp round-trip at all.
+      await run(f.tenantId, () =>
+        wfRepo.withTx(async (tx) => {
+          await updateWorkflowTaskCreatedAt(
+            tx,
+            f.task.id,
+            "2026-01-05 10:00:00.123456+00",
+          );
+        }),
+      );
+      // The created_at shift itself IS the drift plant: the minted
+      // reminderDueAt no longer matches createdAt + T.
+      const scan = await run(f.tenantId, () => consistency.runScan());
+      expect(
+        scan.warnings.some(
+          (w) =>
+            w.kind === "workflow.task.sla-drift" &&
+            w.detail["workflowTaskId"] === f.task.id,
+        ),
+      ).toBe(true);
     },
   );
 });

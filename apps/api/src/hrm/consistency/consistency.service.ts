@@ -588,7 +588,13 @@ export class ConsistencyService {
         "CONSISTENCY_SCAN_PAGE",
         500,
       );
-      let slaCursor: { createdAt: Date; id: string } | undefined;
+      // Keyset on the task id alone: the scan pages to completion either
+      // way, and a (createdAt, id) tuple cursor round-trips createdAt
+      // through the JS driver's millisecond precision — legacy rows
+      // carrying database-minted microseconds would re-match the boundary
+      // row forever at a full-page collision. The id is the only
+      // precision-immune total order.
+      let slaCursor: string | undefined;
       for (;;) {
         const page = await this.workflowRepo.listPendingApprovalSlaScanPage(
           tx,
@@ -668,10 +674,7 @@ export class ConsistencyService {
           }
         }
         const lastRow = page[page.length - 1]!;
-        slaCursor = {
-          createdAt: lastRow.task.createdAt,
-          id: lastRow.task.id,
-        };
+        slaCursor = lastRow.task.id;
         if (page.length < scanPageSize) break;
       }
 

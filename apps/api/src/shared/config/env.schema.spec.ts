@@ -132,6 +132,30 @@ describe("empty-string normalization (the injector trap)", () => {
   });
 });
 
+describe("job/scan sizing keys — numeric coercion at boot", () => {
+  it("WORKFLOW_SLA_BATCH + CONSISTENCY_SCAN_PAGE validate to NUMBERS — a raw string would strip drizzle's .limit()", () => {
+    const env = validateEnv({
+      ...REQUIRED,
+      WORKFLOW_SLA_BATCH: "1",
+      CONSISTENCY_SCAN_PAGE: "1",
+    });
+    expect(env.WORKFLOW_SLA_BATCH).toBe(1);
+    expect(env.CONSISTENCY_SCAN_PAGE).toBe(1);
+    const defaulted = validateEnv({ ...REQUIRED });
+    expect(defaulted.WORKFLOW_SLA_BATCH).toBe(25);
+    expect(defaulted.CONSISTENCY_SCAN_PAGE).toBe(500);
+  });
+
+  it("rejects out-of-range sizing at boot", () => {
+    expect(() =>
+      validateEnv({ ...REQUIRED, WORKFLOW_SLA_BATCH: "0" }),
+    ).toThrow();
+    expect(() =>
+      validateEnv({ ...REQUIRED, CONSISTENCY_SCAN_PAGE: "0" }),
+    ).toThrow();
+  });
+});
+
 describe("AUTH_COOKIE_DOMAIN", () => {
   it("accepts a valid domain-value", () => {
     const env = validateEnv({

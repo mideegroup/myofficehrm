@@ -367,10 +367,11 @@ export class WorkflowRepository {
   }
 
   /** §18 W5's eligible-set page — pending approvals on pending instances
-   *  with their pinned node joined, keyset on (createdAt, id). */
+   *  with their pinned node joined, keyset on the id alone (a total order
+   *  immune to timestamp-precision round-trips). */
   listPendingApprovalSlaScanPage(
     tx: BusinessTx,
-    cursor: { createdAt: Date; id: string } | undefined,
+    cursor: string | undefined,
     limit: number,
   ) {
     return listPendingApprovalSlaScanPage(tx, cursor, limit);

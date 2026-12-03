@@ -250,6 +250,15 @@ const envSchema = z.object({
   // Attempts cap — a job that keeps throwing lands `failed` with
   // last_error (the §11 finding channel), never loops forever.
   JOBS_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  // workflow.sla sweep claim batch (§8.3's small tenant-scoped batches).
+  // Must be schema-declared: an undeclared key reaches ConfigService as
+  // the raw env STRING, and drizzle drops .limit() outright on a
+  // non-number — the "bound" would silently read the whole due set.
+  WORKFLOW_SLA_BATCH: z.coerce.number().int().min(1).max(500).default(25),
+  // W5 SLA-drift scan page size — same coercion posture as the claim
+  // batch: the keyset loop pages to completion either way, but the
+  // per-page bound must actually reach SQL.
+  CONSISTENCY_SCAN_PAGE: z.coerce.number().int().min(1).max(1000).default(500),
   /** §5.2 — the `document.expiring` sweep's configured lead times
    *  (comma list of day counts; a document emits once per lead point
    *  its expiryDate crosses). */

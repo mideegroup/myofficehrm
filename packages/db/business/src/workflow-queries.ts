@@ -8,6 +8,7 @@ import {
   lte,
   notInArray,
   or,
+  sql,
   type SQL,
 } from "drizzle-orm";
 
@@ -597,6 +598,22 @@ export async function stampWorkflowTaskEscalation(
 /** Low-level correction seam for the SLA schedule pair. Workflow-core owns
  *  the invariant derivation; this primitive exists for migrations, tests,
  *  and future operator repair flows that must update the pair atomically. */
+
+/** Test-only fixture seam — writes created_at at full microsecond
+ *  precision (the shape database-defaulted rows carry, per the
+ *  column's defaultNow) through a text cast; the JS driver's Date
+ *  serialization truncates to milliseconds and cannot plant it. */
+export async function updateWorkflowTaskCreatedAt(
+  tx: BusinessTx,
+  id: string,
+  isoWithMicros: string,
+): Promise<void> {
+  await tx
+    .update(workflowTasks)
+    .set({ createdAt: sql`${isoWithMicros}::timestamptz` })
+    .where(eq(workflowTasks.id, id));
+}
+
 export async function updateWorkflowTaskSlaSchedule(
   tx: BusinessTx,
   id: string,
@@ -1120,7 +1137,7 @@ export async function listWorkflowInstancesForScan(
  *  N+1 in the scan loop). */
 export async function listPendingApprovalSlaScanPage(
   tx: BusinessTx,
-  cursor: { createdAt: Date; id: string } | undefined,
+  cursor: string | undefined,
   limit: number,
 ): Promise<
   {
@@ -1155,18 +1172,10 @@ export async function listPendingApprovalSlaScanPage(
         eq(workflowTasks.kind, "approval"),
         eq(workflowTasks.status, "pending"),
         eq(workflowInstances.status, "pending"),
-        cursor === undefined
-          ? undefined
-          : or(
-              gt(workflowTasks.createdAt, cursor.createdAt),
-              and(
-                eq(workflowTasks.createdAt, cursor.createdAt),
-                gt(workflowTasks.id, cursor.id),
-              ),
-            ),
+        cursor === undefined ? undefined : gt(workflowTasks.id, cursor),
       ),
     )
-    .orderBy(asc(workflowTasks.createdAt), asc(workflowTasks.id))
+    .orderBy(asc(workflowTasks.id))
     .limit(limit);
 }
 
