@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
+  findDecisionDomainEventId,
   findNotificationByIdAndUser,
   findNotificationTemplate,
   insertNotificationPreference,
@@ -97,6 +98,14 @@ export class NotificationRepository {
     outboxEventId: string,
   ) {
     return listNotificationRecipientIdsForEvent(tx, type, outboxEventId);
+  }
+
+  /** The derivation's event-pairing read — the canonical domain event
+   *  of one decision, so rows derived from the graph's workflow echo
+   *  are keyed under the identity the prior runtime's per-event dedupe
+   *  already matches (P5-T3 review round-2). */
+  findDecisionDomainEventId(tx: BusinessTx, type: string, taskId: string) {
+    return findDecisionDomainEventId(tx, type, taskId);
   }
 
   listNotificationPreferences(

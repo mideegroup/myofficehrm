@@ -2,7 +2,7 @@
 
 <!--
 status: normative planning artifact — cards reference canon; canon/specs win on conflict
-version: 0.2
+version: 0.3
 owner: product owner
 last-updated: 2026-12-03
 -->
@@ -539,14 +539,31 @@ memory):
   seams. They are removable code, not permanent compatibility: this
   removal is a named P5-T10 exit-gate item, and the phase does not
   close with the shim still wired.
+- **Deferred decision-dedupe unique index** (PR #93 review round-2,
+  2026-12-03) — land the partial unique
+  `(tenant_id, user_id, type, payload->>'taskId')` on `notifications`
+  scoped to `leave.approved`/`leave.rejected` IN THE SAME retirement
+  wave. The index is the permanent structural backstop for the
+  derivation's residual check→write race, but it cannot ship while any
+  N−1 binary can drain decision events: the frozen runtime's plain
+  insert would violate it, wedge-looping the outbox event — a breaking
+  schema change under `14` §3/`08` §3. The expand-contract staging is
+  already correct for the deferral: `insertNotifications` ships
+  conflict-tolerant (`ON CONFLICT DO NOTHING`) from P5-T3, so when the
+  index lands every binary in the fleet already loses the race inside
+  the statement. Until then exactly-once rides the domain-event-keyed
+  pairing dedupe, which covers every mixed-version drain ordering
+  deterministically.
 
 **Acceptance:** full consistency suite clean on seeded/migrated fixtures;
 compatibility evidence recorded; adversarial audit tests pass; no code
 path bypasses governor/RLS/outbox/audit; the pinned-version completion
 proof and registry-shrink fail-closed proof named above pass as
 dedicated fixtures; the legacy reader + `workflow.legacy-backfill`
-job are deleted with W4-clean evidence cited; full bootstrap → build →
-typecheck → lint → test → format gate green.
+job are deleted with W4-clean evidence cited, and the deferred
+decision-dedupe partial unique on `notifications` lands in the same
+wave with fleet-wide conflict-tolerance already in place; full
+bootstrap → build → typecheck → lint → test → format gate green.
 
 **Evidence:** _(on completion — commits + consistency output +
 compatibility matrix + audit/event proof + any residue carried forward)_

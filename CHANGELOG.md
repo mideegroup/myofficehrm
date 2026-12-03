@@ -8,6 +8,33 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **P5-T3 review round-2 (PR #93)** (2026-12-03, same branch) — Devin
+  Review's second-round finding addressed: the round-1 partial unique
+  `(tenant_id, user_id, type, payload->>'taskId')` on `notifications`
+  was itself a breaking schema change — a frozen N−1 binary draining
+  the decision's domain event after the workflow echo delivered would
+  violate it with its plain insert and wedge-loop the event forever
+  (no poison-pill cap; the oldest-first claim batch reclaims zombies
+  every cycle), violating the expand-contract migration contract
+  (`14` §3/`08` §3). The index is REMOVED and deferred to the
+  post-window retirement wave (named P5-T10 exit-gate item) — where it
+  becomes the permanent race backstop once every binary is
+  conflict-tolerant. Exactly-once across the rolling window now rides
+  **domain-event-keyed pairing**: rows derived from the graph's
+  workflow echo are keyed with the PAIRED domain event's id (both
+  events commit in the same transaction, so the pair is always
+  visible), making the prior runtime's UNMODIFIED per-event dedupe hit
+  in every mixed-version drain ordering — no schema constraint
+  involved. `insertNotifications` keeps `ON CONFLICT DO NOTHING` as
+  the forward-staged tolerance the deferred index requires.
+  DB-gated proof reworked per the reviewer's critique — the ordering
+  legs now exercise the prior runtime's ACTUAL dedupe+insert path
+  (per-event-only lookup, plain keyed insert) rather than two calls to
+  the new handler: workflow-first→prior-drain mints nothing and never
+  wedges; prior-first→workflow-echo mints nothing; real decide
+  end-to-end exactly-once keyed under the real domain event.
+  `notifications.integration.spec.ts` 5/5.
+
 - **P5-T3 review round (PR #93)** (2026-12-03, same branch) — Devin
   Review's 3 findings addressed: **exactly-once across the rolling window** —
   leave decision notifications now dedupe per DECISION, not per event: the

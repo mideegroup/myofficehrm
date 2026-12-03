@@ -107,10 +107,13 @@ export class NotificationsService implements OnModuleInit {
     // workflow.notification.requested: a pre-cutover decision whose domain
     // event is still queued when the last N−1 worker exits would otherwise
     // never notify. Exactly-once across the two events of one decision is
-    // the decision-scoped dedupe in deriveFromEvent + the 0101 partial
-    // unique — payload.taskId is the delivery identity per decision and
-    // recipient on BOTH paths, so whichever worker version drains first
-    // wins and the loser no-ops.
+    // the domain-event-keyed dedupe in deriveFromEvent — the paired domain
+    // event is the decision's notification identity on BOTH paths, so the
+    // prior runtime's unmodified per-event dedupe hits whichever worker
+    // version drains second, with no schema constraint an N−1 insert
+    // could violate (PR #93 round-2 — a unique index the frozen binary
+    // can hit is a breaking schema change; the partial unique is deferred
+    // to the post-window retirement wave, P5-T10 exit gate).
     // P5-T3 — workflow notification nodes queue derivation through this
     // generalized event. The template key remains the stored notification
     // type, so consumers/ESS see the same leave.approved/leave.rejected
@@ -166,27 +169,45 @@ export class NotificationsService implements OnModuleInit {
     if (candidates.length === 0) return;
     // Dedupe — at-least-once redelivery re-runs this handler inside a
     // fresh tx; the checked insert is the durable no-double posture.
+    //
+    // Decision pairing (P5-T3 review round-2) — ONE decision emits two
+    // events post-conversion, committed in the SAME transaction: the
+    // canonical domain event (leave.approved/rejected) and the graph's
+    // workflow notification echo. The DOMAIN event is the decision's
+    // notification identity: rows derived from the echo are keyed with
+    // the paired domain event's id, so an N−1 worker draining the
+    // domain event afterwards hits its UNMODIFIED per-event dedupe —
+    // exactly-once across every mixed-version drain ordering with no
+    // schema constraint the frozen binary could violate. The pair is
+    // at-most-one by construction (one decide mints one domain event)
+    // and always visible (same commit); the fallback to the drained
+    // event's own key covers a pair erased before a delayed drain.
+    const refsTaskId = resolution.refs["taskId"];
+    const decisionTaskId =
+      typeof refsTaskId === "string" ? refsTaskId : undefined;
+    const decisionScoped =
+      (notificationType === "leave.approved" ||
+        notificationType === "leave.rejected") &&
+      decisionTaskId !== undefined;
+    const deliveryEventId =
+      workflowRequested && decisionScoped
+        ? ((await this.repo.findDecisionDomainEventId(
+            tx,
+            notificationType,
+            decisionTaskId,
+          )) ?? event.id)
+        : event.id;
     const notified = new Set(
       await this.repo.listNotificationRecipientIdsForEvent(
         tx,
         notificationType,
-        event.id,
+        deliveryEventId,
       ),
     );
-    // Decision-scoped dedupe (P5-T3 review) — ONE decision emits two
-    // events post-conversion (the canonical domain event + the graph's
-    // workflow notification event), and a rolling-deploy overlap lets an
-    // N−1 worker derive from the first while an N worker derives from the
-    // second. payload.taskId is the shared delivery identity on both
-    // paths; recipients already notified FOR THIS DECISION are skipped
-    // whichever event arrives second, and the 0101 partial unique
-    // backstops the residual race inside the insert itself.
-    const decisionTaskId = resolution.refs["taskId"];
-    if (
-      (notificationType === "leave.approved" ||
-        notificationType === "leave.rejected") &&
-      typeof decisionTaskId === "string"
-    ) {
+    // Task-scoped union — belt over the pairing: rows keyed under ANY
+    // event of this decision (a fallback-keyed echo drain, a pre-pairing
+    // row) still suppress re-delivery.
+    if (decisionScoped && decisionTaskId !== undefined) {
       for (const userId of await this.repo.listNotificationRecipientIdsForDecision(
         tx,
         notificationType,
@@ -211,7 +232,7 @@ export class NotificationsService implements OnModuleInit {
         resolution.context,
       ),
       body: renderTemplate(copy?.body ?? "", resolution.context),
-      outboxEventId: event.id,
+      outboxEventId: deliveryEventId,
       ...resolution.refs,
     };
     await this.repo.insertNotifications(
