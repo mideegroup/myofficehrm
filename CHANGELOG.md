@@ -99,6 +99,22 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **Publication prep — LICENSE, NOTICE, CLA, GH templates** (2026-12-03,
+  on `feature/public-release-prep`): verbatim AGPL-3.0 `LICENSE` lands
+  (`00` §6 D1 / `10` §5 — publication-gated, no temporary license);
+  `NOTICE` adds the AGPL §7(b) attribution-preservation term for
+  "Powered by myOfficeHRM — © MiDee Group Pvt Ltd" (worded
+  surface-agnostic so the footer UI can land later); `CLA.md`
+  Harmony-style draft (legal review flagged before cla-assistant
+  wiring — `phase-5-backlog` D-P5-11); `.github/` gains the PR template,
+  bug/feature issue templates, and `config.yml` routing security
+  reports to `security@mideegroup.com`; `SECURITY.md` mailbox confirmed
+  (TODO dropped); `AGENTS.md`/`CONTRIBUTING.md` enforcement wording now
+  names server-side GitHub rulesets (the machine-local hook note is
+  removed); `CONTRIBUTING.md` Phase-0 dev-setup TODO replaced
+  with the real quickstart; README title gains the "by MiDee" byline
+  and the License section points at `LICENSE`/`NOTICE`.
+
 - **P5-T4 — workflow SLA, reminders & escalation jobs** (2026-12-03, on
   `feature/p5-workflow-sla` — uncommitted pending owner review): the
   `workflow.sla` consumer joins the tenant-scoped job-runner sweep

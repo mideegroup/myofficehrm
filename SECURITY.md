@@ -10,8 +10,7 @@ the first tagged release.
 
 **Do not open a public issue for security vulnerabilities.**
 
-- Email: **security@mideegroup.com** (TODO — confirm mailbox before
-  publication)
+- Email: **security@mideegroup.com**
 - GitHub private vulnerability reporting will be enabled at publication
   and is preferred once available.
 

@@ -183,10 +183,9 @@ proves every denied edge fires and every allowed edge stays silent
   `pnpm -F @myofficehrm/migration-spike spike <bootstrap|apply|provision|
   coverage|rls|compat>` / `pnpm -F @myofficehrm/orm-spike spike`.
 - **Git:** `feature/*`, `bugfix/*`, `hotfix/*` branches off `development`
-  only; `main` + `development` are PR-only — enforcement is the local
-  `pre-push` hook + PR convention; server-side protection requires a
-  plan upgrade (recorded exception). Never commit or push without
-  explicit instruction.
+  only; `main` + `development` are PR-only — enforced server-side by
+  GitHub branch rulesets. Never commit or push without explicit
+  instruction.
 - **Docs:** touched specs bump the header `version` + `last-updated`;
   every change gets a `CHANGELOG.md` row + a `docs/README.md` changelog
   row; backlog cards get an evidence block on completion.

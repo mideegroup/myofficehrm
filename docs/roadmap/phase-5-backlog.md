@@ -799,6 +799,17 @@ an ESS/mobile inbox, how assignees without admin navigation discover
 them, and whether that is a `13` amendment or a platform-surface feature
 require a product/contract eval.
 
+### D-P5-11 — CLA enforcement bot wiring (public launch)
+
+`CLA.md` ships with the publication branch and `CONTRIBUTING.md`/`README`
+already promise a bot-enforced signature on every external PR, but the
+enforcement machinery itself is not built: `cla-assistant` (or
+equivalent) + `.github/cla.yml` + a signature store must be wired when
+the repo flips public — the bot cannot be configured or exercised while
+the repo is private. Queued with the public-launch items (repo flip,
+branch rulesets, private vulnerability reporting) post-P5-T11 — not a
+Phase-6 gate.
+
 ## Phase-5 gate
 
 Before Phase 6 opens:
