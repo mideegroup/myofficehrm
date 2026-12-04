@@ -20,6 +20,19 @@ const WORKFLOW_PERMISSIONS = [
   "workflow:hard-delete",
 ] as const;
 
+/** P5-T6 — workflow-reporting §13.1's verbatim report key set. */
+const REPORT_PERMISSIONS = [
+  "report:read",
+  "report:write",
+  "report:publish",
+  "report:execute",
+  "report:export",
+  "report:archive",
+  "report:restore",
+  "report:purge",
+  "report:hard-delete",
+] as const;
+
 describe("workflow permission seeds", () => {
   it("seeds the verbatim workflow:* key set on both administrator roles and not manager", () => {
     for (const key of WORKFLOW_PERMISSIONS) {
@@ -31,5 +44,14 @@ describe("workflow permission seeds", () => {
     expect(SEED_ROLE_PERMISSIONS[SEED_MANAGER_ROLE_KEY]).toEqual(
       SEED_MANAGER_ROLE_PERMISSIONS,
     );
+  });
+
+  it("seeds the verbatim report:* key set on both administrator roles and not manager", () => {
+    for (const key of REPORT_PERMISSIONS) {
+      expect(SEED_PERMISSIONS).toContain(key);
+      expect(SEED_ROLE_PERMISSIONS[SEED_ADMIN_ROLE_KEY]).toContain(key);
+      expect(SEED_ROLE_PERMISSIONS[SEED_SYSADMIN_ROLE_KEY]).toContain(key);
+      expect(SEED_MANAGER_ROLE_PERMISSIONS).not.toContain(key);
+    }
   });
 });

@@ -39,6 +39,7 @@ describe("§8 schema-version machinery", () => {
       dashboard: 1,
       theme: 1,
       workflow: 1,
+      report: 1,
     });
     for (const kind of Object.keys(
       SCHEMA_VERSIONS,
@@ -59,10 +60,31 @@ describe("§8 schema-version machinery", () => {
     ]);
     expect(SCHEMA_VERSIONS).toHaveProperty("workflow");
     expect(MIGRATION_STEPS.workflow).toEqual({});
+    expect(MIGRATION_STEPS.report).toEqual({});
   });
 
   it("decodes readable v1 definitions under their own grammar", () => {
     expect(decodeDef("field", 1, fieldV1)).toEqual(fieldV1);
+    const reportV1 = {
+      tenantId,
+      id,
+      key: "headcount",
+      keyNormalized: "headcount",
+      version: 1,
+      schemaVersion: 1,
+      status: "published",
+      name: "Headcount",
+      dataSource: "employee",
+      definition: {
+        columns: [{ key: "employeeNumber", label: "Employee #" }],
+        outputFormats: ["table"],
+      },
+      publishedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    expect(decodeDef("report", 1, reportV1)).toEqual(reportV1);
+    expect(migrateDef("report", reportV1, 1)).toBe(reportV1);
     expect(() =>
       decodeDef("field", 1, { ...fieldV1, schemaVersion: 2 }),
     ).toThrow();
@@ -112,5 +134,9 @@ describe("§8 schema-version machinery", () => {
 
   it("keeps below-floor stored rows unreadable by contract", () => {
     expect(() => decodeDef("field", 0, {})).toThrow(/below the readable floor/);
+    expect(() => decodeDef("report", 0, {})).toThrow(
+      /below the readable floor/,
+    );
+    expect(() => decodeDef("report", 2, {})).toThrow(/newer than supported/);
   });
 });

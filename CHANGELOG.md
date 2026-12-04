@@ -99,6 +99,23 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P5-T6 — report definition schema + grammar machinery**
+  (2026-12-04, on `feature/p5-report-schema` — uncommitted pending owner
+  review): migration `0103` lands the parentless versioned
+  `business.report_definitions` row with indexed `data_source`, generated
+  key normalization, one-draft/one-published partial uniques, RLS+FORCE,
+  standard DML grants, and erasure coverage. `studio-schemas` registers
+  `report` at grammar v1 in the shared decoder/migration/envelope machinery
+  (outside default studio exports), adds the three code-owned data-source
+  registry entries, and implements path-mapped publish/import plus runtime
+  registry-shrink validation: bounded shared predicate algebra, typed
+  lossless money literals, mixed-currency aggregate rejection, narrowing-only
+  permission-key existence checks, V1 output formats, custom-field/column
+  limits, omittable unresolved-column markers, and non-executable unknown
+  sources. `report:*` permission seeds cover both administrator roles and
+  exclude manager. No executor, SQL compiler, CSV artifact, report UI, or
+  report admin REST lands.
+
 - **P5-T5 — workflow administration, inspection & ESS generalization**
   (2026-12-04, on `feature/p5-workflow-admin` — uncommitted pending owner
   review): the platform workflow REST surface lands definition list/detail,

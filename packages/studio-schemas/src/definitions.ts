@@ -31,6 +31,7 @@ import {
   WIDGET_REGISTRY,
   schemeNameSchema,
 } from "./registries.js";
+import { reportDefinitionSchema } from "./report-definitions.js";
 import { workflowVersionSchema } from "./workflow-definitions.js";
 
 const positiveInt = z.number().int().positive();
@@ -335,4 +336,5 @@ export const defGrammars = {
   dashboard: dashboardDefinitionSchema,
   theme: themeDefinitionSchema,
   workflow: workflowVersionSchema,
+  report: reportDefinitionSchema,
 } as const;

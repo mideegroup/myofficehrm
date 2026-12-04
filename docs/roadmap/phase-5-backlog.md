@@ -470,8 +470,23 @@ interfaces needed for validation tests.
 posture proven; seeds idempotent; registry drift cases produce visible
 unresolved diagnostics; full turbo gates green.
 
-**Evidence:** _(on completion — commits + migration ids + validator
-fixtures + seed proof)_
+**Evidence:** migration `0103_business_report_definitions.sql` applied
+locally after populated `0001`–`0102`; `migrate status` converged,
+`coverage` PASS (RLS+FORCE policy row), `drift` PASS. DB-gated
+`packages/db/business` suite: 40/40 including `report-schema.test.ts`
+(version uniqueness, one draft, one published, status/key CHECKs, indexed
+`data_source`, generated `key_normalized`). `studio-schemas` suite: 169/169
+including adversarial publish fixtures for unknown source/column/operator/
+permission, duplicates, depth/leaf/`in`/custom-field/column bounds,
+non-V1 outputs, disallowed capabilities, malformed lossless money literals,
+and unpinned mixed-currency aggregates; runtime shrink fixtures prove
+unresolved columns visible+omittable and unknown sources non-executable.
+`versions.test.ts` proves report v1 floor/newer posture and an empty v0
+migration chain. Seed unit proof covers all nine `report:*` keys on both
+administrator roles, none on manager, converging through the existing
+idempotent seed-refresh ensure path. `pnpm turbo build typecheck lint`, root
+`pnpm test` (api 215 passed; studio-schemas 169 passed; web 46 passed),
+and `pnpm format:check` are green.
 
 **Non-goals:** live query execution, CSV artifacts, report UI, additional
 data sources, premium outputs.
