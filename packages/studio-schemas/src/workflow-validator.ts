@@ -907,6 +907,53 @@ export function validateWorkflowGraph(
     }
   }
 
+  /* An update target whose registration declares a terminal outcome COMMITS
+   * subject side effects at execution (the leave approval application moves
+   * the request, balance, presence edge, and decision event). Any main path
+   * continuing past it must end at a `complete` terminal carrying that
+   * outcome — a routed `reject`, a divergent `complete`, or another human
+   * wait would let the graph contradict already-committed state inside the
+   * same transaction. */
+  if (subject !== undefined) {
+    const downstreamAdjacency = adjacency(mainEdges);
+    for (const node of input.nodes) {
+      if (node.type !== "update-field") continue;
+      const target = Object.hasOwn(subject.updateTargets, node.config.target)
+        ? subject.updateTargets[node.config.target]
+        : undefined;
+      if (target?.terminalOutcome === undefined) continue;
+      for (const key of reachable([node.key], downstreamAdjacency)) {
+        if (key === node.key) continue;
+        const downstream = nodesByKey.get(key);
+        if (downstream === undefined) continue;
+        if (
+          downstream.type === "approval" ||
+          downstream.type === "create-task"
+        ) {
+          issues.push(
+            issue(
+              "update-target-downstream-wait",
+              `update target ${node.config.target} commits terminal state — node ${downstream.key} waits on a human afterwards`,
+              nodePath(downstream.key),
+            ),
+          );
+        } else if (
+          downstream.type === "reject" ||
+          (downstream.type === "complete" &&
+            downstream.config.outcome !== target.terminalOutcome)
+        ) {
+          issues.push(
+            issue(
+              "update-target-terminal-outcome",
+              `update target ${node.config.target} commits terminal state — downstream ${downstream.type === "reject" ? "reject" : `complete outcome ${downstream.config.outcome}`} node ${downstream.key} must be a complete terminal with outcome ${target.terminalOutcome}`,
+              nodePath(downstream.key),
+            ),
+          );
+        }
+      }
+    }
+  }
+
   return issues;
 }
 

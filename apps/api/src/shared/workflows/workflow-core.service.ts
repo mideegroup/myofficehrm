@@ -160,6 +160,14 @@ export interface WorkflowSubjectBinding {
       string,
       {
         valueSchema: z.ZodType<unknown>;
+        /** Set when `execute` commits terminal subject state — the leave
+         *  approval application flips the request, deducts the balance, moves
+         *  the presence edge, and queues the decision event. Publish/runtime
+         *  validation then requires every main path from the update node to
+         *  end at a `complete` terminal carrying this outcome with no human
+         *  wait in between: a downstream `reject` would leave contradictory
+         *  committed effects on a rejected request. */
+        terminalOutcome?: "approved" | "completed";
         execute(
           tx: BusinessTx,
           input: WorkflowUpdateTargetExecution,
@@ -819,7 +827,12 @@ export class WorkflowCoreService {
         updateTargets: Object.fromEntries(
           Object.entries(registered.updateTargets).map(([key, target]) => [
             key,
-            { valueSchema: target.valueSchema },
+            {
+              valueSchema: target.valueSchema,
+              ...(target.terminalOutcome === undefined
+                ? {}
+                : { terminalOutcome: target.terminalOutcome }),
+            },
           ]),
         ),
         assigneeSources: staticEntry?.assigneeSources ?? [

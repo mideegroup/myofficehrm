@@ -32,6 +32,7 @@ import {
   type WorkflowSubjectBinding,
 } from "../../shared/workflows/workflow-core.service.js";
 import { WORKFLOW_ERROR_CODES } from "../../shared/workflows/workflow.errors.js";
+import { WorkflowAdminService } from "../../shared/workflows/workflow-admin.service.js";
 import { WorkflowRepository } from "../../shared/workflows/workflow.repository.js";
 
 /**
@@ -82,6 +83,7 @@ const tenantB = randomUUID();
 let app: INestApplicationContext;
 let context: TenantContext;
 let core: WorkflowCoreService;
+let admin: WorkflowAdminService;
 let wfRepo: WorkflowRepository;
 let repo: EmployeeRepository;
 let rowset: EmployeeRowsetRepository;
@@ -134,6 +136,10 @@ const SPEC_BINDING: WorkflowSubjectBinding = {
   updateTargets: {
     "leave.request.apply-approval": {
       valueSchema: z.null(),
+      // Same contract as the live leave binding — the target commits
+      // terminal approval state, so its node may only feed `approved`
+      // complete terminals.
+      terminalOutcome: "approved",
       execute: () => Promise.resolve({ specNoop: true }),
     },
   },
@@ -381,6 +387,7 @@ beforeAll(async () => {
   app = await bootContext();
   context = app.get(TenantContext);
   core = app.get(WorkflowCoreService);
+  admin = app.get(WorkflowAdminService);
   wfRepo = app.get(WorkflowRepository);
   repo = app.get(EmployeeRepository);
   rowset = app.get(EmployeeRowsetRepository);
@@ -1109,6 +1116,141 @@ describe("workflow core — cancel cascade + the §10.1 inspection gate", () => 
         404,
         WORKFLOW_ERROR_CODES.NOT_FOUND,
       );
+    },
+  );
+});
+
+// ── Publication gate — a terminal-committing update may only feed its own
+//    outcome (Devin review r3: update-field → reject stranded approval
+//    side-effects on a rejected request) ─────────────────────────────────
+
+describe("workflow administration — terminal-committing update targets", () => {
+  const graph = (applyToKey: string) => ({
+    definition: {
+      name: "Spec update-target gate",
+      type: "leave.request",
+      subjectType: "leaveRequest",
+    },
+    nodes: [
+      {
+        key: "requested",
+        type: "trigger",
+        config: { eventType: "leave.requested", delivery: "transactional" },
+      },
+      {
+        key: "manager-approval",
+        type: "approval",
+        config: { assignee: { type: "subject-manager" } },
+      },
+      {
+        key: "apply",
+        type: "update-field",
+        config: { target: "leave.request.apply-approval", value: null },
+      },
+      { key: "done", type: "complete", config: { outcome: "approved" } },
+      { key: "rejected", type: "reject", config: { reason: "spec" } },
+    ],
+    transitions: [
+      { fromKey: "requested", toKey: "manager-approval", outcome: "always" },
+      { fromKey: "manager-approval", toKey: "apply", outcome: "approved" },
+      { fromKey: "manager-approval", toKey: "rejected", outcome: "rejected" },
+      { fromKey: "apply", toKey: applyToKey, outcome: "always" },
+    ],
+  });
+
+  envIt(
+    "validate + create refuse a graph routing the approval application to a reject terminal or a later human wait",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      // The publication gate's own surface — `validate` names the issue.
+      const routedReject = await run(tenantA, () =>
+        admin.validate({ content: graph("rejected") }),
+      );
+      expect(routedReject.valid).toBe(false);
+      expect(routedReject.issues.map((entry) => entry.code)).toContain(
+        "update-target-terminal-outcome",
+      );
+
+      // A human wait after the commit is the same contradiction — the
+      // decision could still be contradicted downstream.
+      const waiting = await run(tenantA, () =>
+        admin.validate({
+          content: {
+            ...graph("done"),
+            nodes: [
+              ...graph("done").nodes,
+              {
+                key: "second-approval",
+                type: "approval",
+                config: { assignee: { type: "subject-manager" } },
+              },
+            ],
+            transitions: [
+              ...graph("done").transitions.filter(
+                (edge) => edge.fromKey !== "apply",
+              ),
+              { fromKey: "apply", toKey: "second-approval", outcome: "always" },
+              {
+                fromKey: "second-approval",
+                toKey: "done",
+                outcome: "approved",
+              },
+              {
+                fromKey: "second-approval",
+                toKey: "rejected",
+                outcome: "rejected",
+              },
+            ],
+          },
+        }),
+      );
+      expect(waiting.valid).toBe(false);
+      const waitCodes = waiting.issues.map((entry) => entry.code);
+      expect(waitCodes).toContain("update-target-downstream-wait");
+      expect(waitCodes).toContain("update-target-terminal-outcome");
+
+      // The create path throws the canon validation envelope.
+      await expectHttpError(
+        run(tenantA, () =>
+          admin.create(
+            {
+              key: `spec-${randomUUID().slice(0, 8)}`,
+              content: graph("rejected"),
+            },
+            actor(tenantA, { permissions: ["workflow:write"] }),
+            {},
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+
+      // Positive control — update → notification → approved terminal is the
+      // built-in's own shape and stays publishable.
+      const notification = {
+        key: "notice",
+        type: "notification",
+        config: {
+          templateKey: "leave.approved",
+          recipients: [{ type: "requester" }],
+        },
+      };
+      const valid = await run(tenantA, () =>
+        admin.validate({
+          content: {
+            ...graph("done"),
+            nodes: [...graph("done").nodes, notification],
+            transitions: [
+              ...graph("done").transitions.filter(
+                (edge) => edge.fromKey !== "apply",
+              ),
+              { fromKey: "apply", toKey: "notice", outcome: "always" },
+              { fromKey: "notice", toKey: "done", outcome: "always" },
+            ],
+          },
+        }),
+      );
+      expect(valid).toEqual({ valid: true, issues: [] });
     },
   );
 });

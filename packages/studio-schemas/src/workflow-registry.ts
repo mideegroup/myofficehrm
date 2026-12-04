@@ -24,6 +24,14 @@ export type WorkflowUpdateTargetRegistration = {
    *  zod-registry posture as dashboard widget props. `z.null()` is the honest
    *  shape for command-style capabilities that take no configured payload. */
   valueSchema: z.ZodType<unknown>;
+  /** Set when the target COMMITS terminal subject state — e.g. the leave
+   *  approval application flips the request, deducts the balance, moves the
+   *  employee's presence edge, and queues the decision event. A graph may
+   *  then only route this update's node to `complete` terminals carrying
+   *  this outcome, and may never reach another human wait afterwards: a
+   *  downstream `reject` would leave contradictory committed effects (the
+   *  employee stays on leave; both decision events fire). */
+  terminalOutcome?: "approved" | "completed";
 };
 
 /** Validation-facing subject binding. This is deliberately only declarative
@@ -82,7 +90,10 @@ export const LEAVE_REQUEST_WORKFLOW_SUBJECT = {
   events: [{ eventType: "leave.requested", factProjection: {} }],
   factProjection: LEAVE_REQUEST_CONDITION_FACTS,
   updateTargets: {
-    "leave.request.apply-approval": { valueSchema: z.null() },
+    "leave.request.apply-approval": {
+      valueSchema: z.null(),
+      terminalOutcome: "approved",
+    },
   },
   assigneeSources: ["subject-manager", "employee", "permission"],
   recipientSources: [

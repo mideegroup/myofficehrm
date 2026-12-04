@@ -354,6 +354,11 @@ export class LeaveService implements OnModuleInit {
       updateTargets: {
         "leave.request.apply-approval": {
           valueSchema: z.null(),
+          // The application COMMITS approval side effects — presence edge +
+          // queued decision event — so the graph may only continue to an
+          // `approved` complete terminal (publish/runtime validation
+          // enforces it; a routed `reject` would strand them).
+          terminalOutcome: "approved",
           execute: (tx, input) => this.applyLeaveApprovalTarget(tx, input),
         },
       },
