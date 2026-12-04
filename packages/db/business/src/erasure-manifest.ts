@@ -313,6 +313,10 @@ export const ERASURE_MANIFEST = {
     { table: "workflow_nodes", tenant: "delete" },
     { table: "workflow_versions", tenant: "delete" },
     { table: "workflow_definitions", tenant: "delete" },
+    // Report definitions are likewise tenant configuration
+    // (workflow-reporting §19 — P5-T6); no execution/artifact rows exist
+    // before P5-T7.
+    { table: "report_definitions", tenant: "delete" },
     {
       table: "leave_adjustments",
       tenant: "delete",

@@ -72,6 +72,59 @@ export const workflowFactPathSchema = z
     "expected a registry-projected context path",
   );
 
+export type WorkflowConditionOperandShapeIssue = {
+  readonly code: "bad-operator" | "bad-value-type";
+  readonly message: string;
+};
+
+/** The leaf operand-shape rules of the §4.4 predicate algebra, extracted so
+ *  sibling grammars bound to the same algebra family (workflow-reporting
+ *  §12.2's report filters) share ONE implementation instead of copying it.
+ *  `hasValue` distinguishes an absent `value` key from an explicit one —
+ *  `isNull`/`isNotNull` take no operand, every other operator requires one. */
+export function workflowConditionOperandShapeIssues(
+  op: WorkflowConditionOp,
+  value: unknown,
+  hasValue: boolean,
+): readonly WorkflowConditionOperandShapeIssue[] {
+  const issues: WorkflowConditionOperandShapeIssue[] = [];
+  if ((op === "isNull" || op === "isNotNull") && hasValue) {
+    issues.push({
+      code: "bad-operator",
+      message: `${op} does not take a value`,
+    });
+  }
+  if (op !== "isNull" && op !== "isNotNull" && value === undefined) {
+    issues.push({
+      code: "bad-operator",
+      message: `${op} requires a literal value`,
+    });
+  }
+  if ((op === "in" || op === "notIn") && !Array.isArray(value)) {
+    issues.push({
+      code: "bad-value-type",
+      message: `${op} requires a literal array`,
+    });
+  }
+  if (
+    (op === "lt" || op === "lte" || op === "gt" || op === "gte") &&
+    (Array.isArray(value) ||
+      (typeof value !== "number" && typeof value !== "string"))
+  ) {
+    issues.push({
+      code: "bad-value-type",
+      message: `${op} requires a number, date, or date-time literal`,
+    });
+  }
+  if ((op === "contains" || op === "startsWith") && typeof value !== "string") {
+    issues.push({
+      code: "bad-value-type",
+      message: `${op} requires a string literal`,
+    });
+  }
+  return issues;
+}
+
 export const workflowConditionLeafSchema = z
   .strictObject({
     path: workflowFactPathSchema,
@@ -79,61 +132,16 @@ export const workflowConditionLeafSchema = z
     value: workflowConditionLiteralSchema.optional(),
   })
   .superRefine((leaf, ctx) => {
-    if ((leaf.op === "isNull" || leaf.op === "isNotNull") && "value" in leaf) {
+    for (const shapeIssue of workflowConditionOperandShapeIssues(
+      leaf.op,
+      leaf.value,
+      "value" in leaf,
+    )) {
       ctx.addIssue({
         code: "custom",
-        message: `${leaf.op} does not take a value`,
+        message: shapeIssue.message,
         path: ["value"],
-        params: { code: "bad-operator" },
-      });
-    }
-    if (
-      leaf.op !== "isNull" &&
-      leaf.op !== "isNotNull" &&
-      leaf.value === undefined
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        message: `${leaf.op} requires a literal value`,
-        path: ["value"],
-        params: { code: "bad-operator" },
-      });
-    }
-    if (
-      (leaf.op === "in" || leaf.op === "notIn") &&
-      !Array.isArray(leaf.value)
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        message: `${leaf.op} requires a literal array`,
-        path: ["value"],
-        params: { code: "bad-value-type" },
-      });
-    }
-    if (
-      (leaf.op === "lt" ||
-        leaf.op === "lte" ||
-        leaf.op === "gt" ||
-        leaf.op === "gte") &&
-      (Array.isArray(leaf.value) ||
-        (typeof leaf.value !== "number" && typeof leaf.value !== "string"))
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        message: `${leaf.op} requires a number, date, or date-time literal`,
-        path: ["value"],
-        params: { code: "bad-value-type" },
-      });
-    }
-    if (
-      (leaf.op === "contains" || leaf.op === "startsWith") &&
-      typeof leaf.value !== "string"
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        message: `${leaf.op} requires a string literal`,
-        path: ["value"],
-        params: { code: "bad-value-type" },
+        params: { code: shapeIssue.code },
       });
     }
   });

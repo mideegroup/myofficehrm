@@ -13,4 +13,7 @@ export * from "./workflow-conditions.js";
 export * from "./workflow-definitions.js";
 export * from "./workflow-registry.js";
 export * from "./workflow-validator.js";
+export * from "./report-definitions.js";
+export * from "./report-registry.js";
+export * from "./report-validator.js";
 export * from "./versions.js";

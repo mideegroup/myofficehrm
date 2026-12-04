@@ -2352,6 +2352,77 @@ export const workflowTransitions = business.table(
   ],
 );
 
+/** workflow-reporting §11.1 — the versioned report definition row. Canon
+ *  names no logical parent entity, so `(tenant,keyNormalized,version)` is the
+ *  revision chain directly. `dataSource` is an indexed column outside the
+ *  declarative JSONB payload so registry-drift scans stay queryable; payload
+ *  membership in the code-owned registry is application validation. */
+export const reportDefinitions = business.table(
+  "report_definitions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    key: text("key").notNull(),
+    keyNormalized: text("key_normalized").generatedAlwaysAs(
+      (): SQL => sql`lower(btrim(${reportDefinitions.key}))`,
+    ),
+    version: integer("version").notNull(),
+    schemaVersion: integer("schema_version").notNull(),
+    status: text("status").notNull().default("draft"),
+    name: text("name").notNull(),
+    description: text("description"),
+    dataSource: text("data_source").notNull(),
+    definition: jsonb("definition").notNull(),
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    publishedBy: uuid("published_by"),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("report_definitions_tenant_key_normalized_version_key").on(
+      t.tenantId,
+      t.keyNormalized,
+      t.version,
+    ),
+    index("report_definitions_tenant_data_source_idx").on(
+      t.tenantId,
+      t.dataSource,
+    ),
+    uniqueIndex("report_definitions_one_draft_per_key")
+      .on(t.tenantId, t.key)
+      .where(sql`${t.status} = 'draft'`),
+    uniqueIndex("report_definitions_one_published_per_key")
+      .on(t.tenantId, t.key)
+      .where(sql`${t.status} = 'published'`),
+    check(
+      "report_definitions_key_check",
+      sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
+    ),
+    check("report_definitions_version_check", sql`${t.version} > 0`),
+    check(
+      "report_definitions_schema_version_check",
+      sql`${t.schemaVersion} > 0`,
+    ),
+    check(
+      "report_definitions_status_check",
+      sql`${t.status} IN ('draft', 'published', 'superseded')`,
+    ),
+    check(
+      "report_definitions_data_source_check",
+      sql`${t.dataSource} ~ '^[a-z][a-z0-9-]{0,63}$'`,
+    ),
+    check("report_definitions_name_check", sql`btrim(${t.name}) <> ''`),
+  ],
+);
+
 /** leave.md §7.1 WorkflowInstance — the minimal approval core: one
  *  live approval process per subject (the partial unique `WHERE
  *  status='pending'` — §7.1's one-live-process rule). `type` is an

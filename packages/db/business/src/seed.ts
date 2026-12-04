@@ -204,6 +204,20 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "workflow:restore",
   "workflow:purge",
   "workflow:hard-delete",
+  // P5-T6 — report definition administration/execution authority
+  // (workflow-reporting §13.1): both administrator roles hold the whole
+  // key set; `manager` receives neither execute nor export by default.
+  // Existing tenants converge through `seed refresh`; no report definition
+  // rows are seeded by this card.
+  "report:read",
+  "report:write",
+  "report:publish",
+  "report:execute",
+  "report:export",
+  "report:archive",
+  "report:restore",
+  "report:purge",
+  "report:hard-delete",
 ];
 
 /**
