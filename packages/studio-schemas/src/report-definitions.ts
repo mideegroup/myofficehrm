@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { isoDateTimeSchema, uuidSchema } from "./primitives.js";
 import { definitionKeySchema } from "./primitives.js";
-import { workflowConditionOpSchema } from "./workflow-conditions.js";
+import {
+  workflowConditionOperandShapeIssues,
+  workflowConditionOpSchema,
+} from "./workflow-conditions.js";
 
 export const reportColumnKeySchema = z
   .string()
@@ -19,11 +22,31 @@ export type ReportConditionNode =
   | { any: readonly ReportConditionNode[] }
   | { not: ReportConditionNode };
 
-export const reportConditionLeafSchema = z.strictObject({
-  field: reportColumnKeySchema,
-  op: workflowConditionOpSchema,
-  value: z.unknown(),
-});
+export const reportConditionLeafSchema = z
+  .strictObject({
+    field: reportColumnKeySchema,
+    op: workflowConditionOpSchema,
+    value: z.unknown(),
+  })
+  .superRefine((leaf, ctx) => {
+    // §12.2 reuses §4.4's operand shapes — the same helper the workflow leaf
+    // grammar refines with, so the two grammars cannot drift. Unlike the
+    // workflow leaf, the report leaf's `value` is deliberately untyped at
+    // grammar level: money columns filter on {amountMinor,currencyCode}
+    // objects, and per-column literal typing is the semantic layer's job.
+    for (const shapeIssue of workflowConditionOperandShapeIssues(
+      leaf.op,
+      leaf.value,
+      "value" in leaf,
+    )) {
+      ctx.addIssue({
+        code: "custom",
+        message: shapeIssue.message,
+        path: ["value"],
+        params: { code: shapeIssue.code },
+      });
+    }
+  });
 
 /** §12.2's filter algebra reuses §4.4's combinator family. The semantic
  *  literal/operator validation is deliberately delegated to the workflow

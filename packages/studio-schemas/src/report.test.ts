@@ -308,3 +308,164 @@ describe("registry-shrink runtime revalidation", () => {
     );
   });
 });
+
+describe("PR #99 review regressions", () => {
+  it("rejects scalar and missing membership operands through the shared shape grammar", () => {
+    expect(
+      codes(
+        content({
+          filters: { field: "status", op: "in", value: "active" },
+        }),
+      ),
+    ).toContain("bad-value-type");
+    expect(
+      codes(
+        content({
+          filters: { field: "status", op: "notIn", value: "active" },
+        }),
+      ),
+    ).toContain("bad-value-type");
+    expect(
+      codes(content({ filters: { field: "status", op: "in" } })).length,
+    ).toBeGreaterThan(0);
+    // Array operands remain the valid shape.
+    expect(
+      codes(
+        content({
+          filters: { field: "status", op: "in", value: ["active"] },
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("resolves keyed count columns and rejects unknown or row-dependent keys", () => {
+    expect(
+      codes(
+        content({
+          aggregations: [
+            { op: "count", key: "nonexistentColumn", as: "total" },
+          ],
+        }),
+      ),
+    ).toContain("unknown-column");
+    // count is exempt from per-type capability lists: firstName carries no
+    // aggregate entries yet a keyed count on it is valid.
+    expect(
+      codes(
+        content({
+          aggregations: [{ op: "count", key: "firstName", as: "total" }],
+        }),
+      ),
+    ).toEqual([]);
+    const rowDependentField = customField("private_note", "text", {
+      access: { read: "self", write: "self" },
+    });
+    expect(
+      codes(
+        content({
+          columns: [
+            { key: "customFields.private_note", label: "Private note" },
+          ],
+          aggregations: [
+            { op: "count", key: "customFields.private_note", as: "total" },
+          ],
+        }),
+        { ...registry, customFieldDefinitions: [rowDependentField] },
+      ),
+    ).toContain("aggregation-not-permitted");
+  });
+
+  it("never trusts the mutable currency setting as single-currency proof", () => {
+    const configuredSalary = customField("salary", "currency", {
+      currencyCode: "USD",
+    });
+    const configuredRegistry = {
+      ...registry,
+      customFieldDefinitions: [configuredSalary],
+    };
+    const report = content({
+      columns: [{ key: "customFields.salary", label: "Salary" }],
+      aggregations: [{ op: "sum", key: "customFields.salary", as: "payroll" }],
+      filters: undefined,
+    });
+    expect(codes(report, configuredRegistry)).toContain(
+      "mixed-currency-aggregate",
+    );
+  });
+
+  it("pins currencies through same-currency disjunctions and narrowing conjunctions", () => {
+    const moneyColumn = { key: "customFields.salary", label: "Salary" };
+    const aggregate = [
+      { op: "sum", key: "customFields.salary", as: "payroll" },
+    ];
+    const lkr = (amountMinor: string) => ({ amountMinor, currencyCode: "LKR" });
+    const usd = (amountMinor: string) => ({ amountMinor, currencyCode: "USD" });
+    const salaryEq = (value: unknown) => ({
+      field: "customFields.salary",
+      op: "eq",
+      value,
+    });
+
+    // any[eq LKR, eq LKR] — every branch constrained, union is one currency.
+    const sameCurrencyAny = content({
+      columns: [moneyColumn],
+      aggregations: aggregate,
+      filters: { any: [salaryEq(lkr("100000")), salaryEq(lkr("200000"))] },
+    });
+    expect(codes(sameCurrencyAny)).not.toContain("mixed-currency-aggregate");
+
+    // any[eq LKR, eq USD] — union spans two currencies, still a hard reject.
+    const mixedCurrencyAny = content({
+      columns: [moneyColumn],
+      aggregations: aggregate,
+      filters: { any: [salaryEq(lkr("100000")), salaryEq(usd("200000"))] },
+    });
+    expect(codes(mixedCurrencyAny)).toContain("mixed-currency-aggregate");
+
+    // any[eq LKR, status-eq] — a branch that constrains nothing about the
+    // money column voids the pin even though the other branch pins LKR.
+    const unconstrainedBranch = content({
+      columns: [moneyColumn],
+      aggregations: aggregate,
+      filters: {
+        any: [
+          salaryEq(lkr("100000")),
+          { field: "status", op: "eq", value: "active" },
+        ],
+      },
+    });
+    expect(codes(unconstrainedBranch)).toContain("mixed-currency-aggregate");
+
+    // all[in [LKR,USD], eq LKR] — the conjunction narrows the two-currency
+    // membership list to exactly one currency.
+    const narrowingAll = content({
+      columns: [moneyColumn],
+      aggregations: aggregate,
+      filters: {
+        all: [
+          {
+            field: "customFields.salary",
+            op: "in",
+            value: [lkr("100000"), usd("100000")],
+          },
+          salaryEq(lkr("50000")),
+        ],
+      },
+    });
+    expect(codes(narrowingAll)).not.toContain("mixed-currency-aggregate");
+  });
+
+  it("rejects range and substring operators on money columns", () => {
+    const moneyColumn = { key: "customFields.salary", label: "Salary" };
+    const rangeFilter = content({
+      columns: [moneyColumn],
+      aggregations: [{ op: "sum", key: "customFields.salary", as: "payroll" }],
+      filters: {
+        field: "customFields.salary",
+        op: "lt",
+        value: { amountMinor: "100000", currencyCode: "LKR" },
+      },
+    });
+    expect(codes(rangeFilter).length).toBeGreaterThan(0);
+  });
+});

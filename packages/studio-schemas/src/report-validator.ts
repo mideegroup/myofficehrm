@@ -60,6 +60,10 @@ const IN_LIST_LIMIT = 100;
 
 type Resolved = ReportColumnRegistration & {
   readonly customField?: CustomFieldDefinition;
+  /** Row-dependent custom fields (self/manager access axes) are display-only:
+   *  their values vary by viewer, so no filter/sort/group/aggregate — not even
+   *  a keyed `count` — may name them. */
+  readonly rowDependent?: boolean;
 };
 
 function issue(
@@ -157,17 +161,28 @@ function workflowFactType(
   if (type === "uuid") return "uuid";
   return undefined;
 }
-function validMoneyLiteral(op: string, value: unknown): boolean {
-  if (op === "isNull" || op === "isNotNull") return value === null;
+/** Money filter operators are equality/membership/null only. Range
+ *  comparisons across currencies are meaningless without conversion (D18 —
+ *  the same losslessness posture as mixed-currency aggregation), and the
+ *  shared operand-shape grammar only admits number/string range operands,
+ *  so money range filters are operator-rejected rather than shape-tolerated. */
+function moneyLiteralFailure(
+  op: string,
+  value: unknown,
+): "bad-operator" | "bad-value-type" | undefined {
+  if (!["eq", "ne", "in", "notIn", "isNull", "isNotNull"].includes(op))
+    return "bad-operator";
+  if (op === "isNull" || op === "isNotNull") return undefined;
   if (op === "in" || op === "notIn") {
-    return (
-      Array.isArray(value) &&
+    return Array.isArray(value) &&
       value.length <= IN_LIST_LIMIT &&
       value.every((entry) => currencyValueSchema.safeParse(entry).success)
-    );
+      ? undefined
+      : "bad-value-type";
   }
-  if (!["eq", "ne", "lt", "lte", "gt", "gte"].includes(op)) return false;
-  return currencyValueSchema.safeParse(value).success;
+  return currencyValueSchema.safeParse(value).success
+    ? undefined
+    : "bad-value-type";
 }
 function customColumn(definition: CustomFieldDefinition): Resolved {
   const config =
@@ -229,14 +244,14 @@ function customColumn(definition: CustomFieldDefinition): Resolved {
     ...(definition.fieldGroup !== null
       ? { fieldGroup: definition.fieldGroup }
       : {}),
-    ...(type === "money"
-      ? {
-          money:
-            typeof config.currencyCode === "string"
-              ? { currencyCode: config.currencyCode }
-              : {},
-        }
-      : {}),
+    // Custom currency fields are NEVER currency-pinned from `config.
+    // currencyCode`: the setting is mutable (studio field patching rewrites
+    // it without touching stored employee values), so historical rows can
+    // span currencies even when the current definition names one. Only a
+    // code-owned registry read contract may pin; tenant-defined money stays
+    // potentially-mixed and must be grouped/filtered to one currency (D18).
+    ...(type === "money" ? { money: {} } : {}),
+    ...(rowDependent ? { rowDependent: true } : {}),
     customField: definition,
   };
 }
@@ -262,29 +277,68 @@ function resolveColumns(
   }
   return columns;
 }
-function mandatoryCurrencies(
+type CurrencyConstraint = {
+  /** False means this subtree does not restrict the column's currency at all
+   *  (distinct from a restriction to the empty set, which is an unsatisfiable
+   *  conjunction). */
+  readonly constrained: boolean;
+  readonly currencies: ReadonlySet<string>;
+};
+const UNCONSTRAINED: CurrencyConstraint = {
+  constrained: false,
+  currencies: new Set<string>(),
+};
+
+/** Positive currency restriction a filter guarantees for one money column.
+ *  Only `eq`/`in` literals pin positively; `ne`/`notIn`/range operators
+ *  exclude rather than restrict. `all` INTERSECTS constrained children
+ *  (a row must satisfy every branch, so branches can narrow each other —
+ *  unconstrained branches restrict nothing); `any` UNIONS only when EVERY
+ *  branch is constrained (one unconstrained branch can carry any currency);
+ *  `not` stays conservative. */
+function currencyConstraint(
   node: ReportConditionNode | undefined,
   key: string,
-): Set<string> {
-  const out = new Set<string>();
-  if (!node) return out;
+): CurrencyConstraint {
+  if (!node) return UNCONSTRAINED;
   if ("field" in node) {
-    if (node.field === key && (node.op === "eq" || node.op === "in")) {
-      const values =
-        node.op === "in" && Array.isArray(node.value)
-          ? node.value
-          : [node.value];
-      for (const value of values) {
-        const parsed = currencyValueSchema.safeParse(value);
-        if (parsed.success) out.add(parsed.data.currencyCode);
+    if (node.field !== key || (node.op !== "eq" && node.op !== "in"))
+      return UNCONSTRAINED;
+    const values =
+      node.op === "in" && Array.isArray(node.value) ? node.value : [node.value];
+    const currencies = new Set<string>();
+    for (const value of values) {
+      const parsed = currencyValueSchema.safeParse(value);
+      if (parsed.success) currencies.add(parsed.data.currencyCode);
+    }
+    return currencies.size > 0
+      ? { constrained: true, currencies }
+      : UNCONSTRAINED;
+  }
+  if ("all" in node) {
+    const constrained = node.all
+      .map((child) => currencyConstraint(child, key))
+      .filter((part) => part.constrained);
+    if (constrained.length === 0) return UNCONSTRAINED;
+    const intersection = new Set(constrained[0]!.currencies);
+    for (const part of constrained.slice(1)) {
+      for (const currency of [...intersection]) {
+        if (!part.currencies.has(currency)) intersection.delete(currency);
       }
     }
-    return out;
+    return { constrained: true, currencies: intersection };
   }
-  if ("all" in node)
-    for (const child of node.all)
-      for (const currency of mandatoryCurrencies(child, key)) out.add(currency);
-  return out;
+  if ("any" in node) {
+    if (node.any.length === 0) return UNCONSTRAINED;
+    const parts = node.any.map((child) => currencyConstraint(child, key));
+    if (parts.some((part) => !part.constrained)) return UNCONSTRAINED;
+    const union = new Set<string>();
+    for (const part of parts) {
+      for (const currency of part.currencies) union.add(currency);
+    }
+    return { constrained: true, currencies: union };
+  }
+  return UNCONSTRAINED;
 }
 
 function validateInternal(
@@ -434,14 +488,18 @@ function validateInternal(
       }
       let failures: readonly { code: string; message: string }[] = [];
       if (column.type === "money") {
-        if (!validMoneyLiteral(leaf.node.op, leaf.node.value))
+        const failure = moneyLiteralFailure(leaf.node.op, leaf.node.value);
+        if (failure !== undefined) {
           failures = [
             {
-              code: "bad-value-type",
+              code: failure,
               message:
-                "money literals use lossless {amountMinor,currencyCode} values",
+                failure === "bad-operator"
+                  ? `operator ${leaf.node.op} is not valid for money`
+                  : "money literals use lossless {amountMinor,currencyCode} values",
             },
           ];
+        }
       } else {
         const factType = workflowFactType(column.type);
         if (factType) {
@@ -471,7 +529,10 @@ function validateInternal(
   );
 
   definition.aggregations?.forEach((aggregation, i) => {
-    if (aggregation.op === "count") return;
+    // Keyless `count` counts rows and needs no column. A KEYED count still
+    // names a column: it must resolve at publish and at runtime revalidation,
+    // but count stays exempt from per-type aggregate capability lists.
+    if (aggregation.op === "count" && aggregation.key === undefined) return;
     if (!aggregation.key) {
       issues.push(
         issue(
@@ -494,6 +555,17 @@ function validateInternal(
       );
       return;
     }
+    if (column.rowDependent === true) {
+      issues.push(
+        issue(
+          "aggregation-not-permitted",
+          `column '${aggregation.key}' is row-dependent and cannot be aggregated`,
+          ["definition", "aggregations", i, "key"],
+        ),
+      );
+      return;
+    }
+    if (aggregation.op === "count") return;
     if (
       !(column.capabilities.aggregates as readonly string[]).includes(
         aggregation.op,
@@ -513,11 +585,15 @@ function validateInternal(
       const grouped =
         definition.grouping?.some((group) => group.key === aggregation.key) ===
         true;
-      const currencies = mandatoryCurrencies(
+      const constraint = currencyConstraint(
         definition.filters,
         aggregation.key,
       );
-      if (!pinned && !grouped && currencies.size !== 1) {
+      if (
+        !pinned &&
+        !grouped &&
+        !(constraint.constrained && constraint.currencies.size === 1)
+      ) {
         issues.push(
           issue(
             "mixed-currency-aggregate",
