@@ -468,4 +468,37 @@ describe("PR #99 review regressions", () => {
     });
     expect(codes(rangeFilter).length).toBeGreaterThan(0);
   });
+
+  it("accepts null-check operators without a value key and rejects supplied operands", () => {
+    // §12.2 null checks carry no operand — the leaf grammar must neither
+    // require the `value` key nor reject its absence; both directions were
+    // unusable while the schema treated z.unknown() as a required key.
+    expect(
+      codes(
+        content({ filters: { field: "customFields.salary", op: "isNull" } }),
+      ),
+    ).toEqual([]);
+    expect(
+      codes(
+        content({
+          filters: { field: "customFields.salary", op: "isNotNull" },
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      codes(content({ filters: { field: "status", op: "isNull" } })),
+    ).toEqual([]);
+    // An explicitly supplied operand on a null check remains a hard reject.
+    expect(
+      codes(
+        content({
+          filters: { field: "customFields.salary", op: "isNull", value: null },
+        }),
+      ),
+    ).toContain("bad-operator");
+    // Non-null operators still require a literal — absence is not tolerated.
+    expect(
+      codes(content({ filters: { field: "status", op: "eq" } })).length,
+    ).toBeGreaterThan(0);
+  });
 });

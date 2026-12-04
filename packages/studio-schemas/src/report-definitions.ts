@@ -17,7 +17,7 @@ export const reportColumnSchema = z.strictObject({
 export type ReportColumn = z.infer<typeof reportColumnSchema>;
 
 export type ReportConditionNode =
-  | { field: string; op: string; value: unknown }
+  | { field: string; op: string; value?: unknown }
   | { all: readonly ReportConditionNode[] }
   | { any: readonly ReportConditionNode[] }
   | { not: ReportConditionNode };
@@ -26,7 +26,11 @@ export const reportConditionLeafSchema = z
   .strictObject({
     field: reportColumnKeySchema,
     op: workflowConditionOpSchema,
-    value: z.unknown(),
+    // Optional key, not merely an undefined-tolerant one: zod v4 treats
+    // z.unknown() as a required object property, which made isNull/isNotNull
+    // unusable — the absent operand failed the object parse while a supplied
+    // one failed the operand-shape refinement.
+    value: z.unknown().optional(),
   })
   .superRefine((leaf, ctx) => {
     // §12.2 reuses §4.4's operand shapes — the same helper the workflow leaf
