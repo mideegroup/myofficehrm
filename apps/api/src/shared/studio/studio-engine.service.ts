@@ -346,6 +346,13 @@ export const BUILTIN_NAV: readonly {
     title: "ADMINISTRATION",
     items: [
       {
+        key: "admin-workflows",
+        label: "Workflows",
+        icon: "Activity",
+        routeId: "admin-workflows",
+        permission: "workflow:read",
+      },
+      {
         key: "admin-leave",
         label: "Leave",
         icon: "Settings2",

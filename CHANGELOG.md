@@ -99,6 +99,25 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P5-T5 — workflow administration, inspection & ESS generalization**
+  (2026-12-04, on `feature/p5-workflow-admin` — uncommitted pending owner
+  review): the platform workflow REST surface lands definition list/detail,
+  draft create/patch/revise, publish/unpublish, archive/restore/purge/unpurge,
+  zero-reference hard-delete, editor-only validation, workflow bundle
+  export/import, instance inspection, assignment-authorized task listing, and
+  operational-task completion. Definition-admin keys and runtime task
+  authority stay disjoint; instance reads keep the subject 404 disclosure
+  posture. Workflow rows join the shared v1 definition envelope while the
+  built-in leave graph is import-protected through draft-only ingress.
+  Migration `0101` adds workflow-version idempotency receipts and `0102`
+  widens definition pair storage from the leave-only bootstrap CHECK to the
+  registry-gated shape contract. ESS approvals now list only approval tasks,
+  render subject summaries through registry projections (unit-pinned across
+  two subject types), and non-leave approval decisions use the generic core
+  while leave keeps its shipped response shape. The gated `/admin/workflows`
+  power-user UI ships JSON editing with path-mapped diagnostics, lifecycle
+  verbs, bundle import/export, and instance inspection.
+
 - **Publication prep — LICENSE, NOTICE, CLA, GH templates** (2026-12-03,
   on `feature/public-release-prep`): verbatim AGPL-3.0 `LICENSE` lands
   (`00` §6 D1 / `10` §5 — publication-gated, no temporary license);

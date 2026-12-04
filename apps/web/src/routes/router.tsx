@@ -18,6 +18,7 @@ import {
 } from "../features/studio/studio-pages";
 import { RequireGate } from "../components/app/require-gate";
 import { AdminLeavePage } from "../features/leave/admin-leave-page";
+import { WorkflowAdminPage } from "../features/workflows/workflow-admin-page";
 import { ApprovalsPage } from "../features/leave/approvals-page";
 import { LeavePage } from "../features/leave/leave-page";
 import { RequestDetailPage } from "../features/leave/request-detail-page";
@@ -143,6 +144,14 @@ export const router = createBrowserRouter([
             element: (
               <RequireGate module="leave" permission="leave:read">
                 <AdminLeavePage />
+              </RequireGate>
+            ),
+          },
+          {
+            path: "admin/workflows",
+            element: (
+              <RequireGate permission="workflow:read">
+                <WorkflowAdminPage />
               </RequireGate>
             ),
           },

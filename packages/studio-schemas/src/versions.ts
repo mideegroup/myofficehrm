@@ -16,16 +16,24 @@ export const SCHEMA_VERSIONS = {
 } as const;
 export type DefKind = keyof typeof SCHEMA_VERSIONS;
 
-/** The Phase-4 studio envelope surface. `SCHEMA_VERSIONS` is deliberately
- *  broader than `/studio/definitions` once workflow/report kinds ride the
- *  same machinery; their admin surfaces own their envelopes. */
+/** The portable definition-bundle surface. Workflow joins the Phase-4
+ *  envelope in Phase 5 now that its lifecycle/import-export routes exist;
+ *  report kinds can join the same machinery when their admin surface lands. */
 export const STUDIO_DEFINITION_KINDS = [
   "field",
   "form",
   "menu",
   "dashboard",
   "theme",
+  "workflow",
 ] as const satisfies readonly DefKind[];
+
+/** The unfiltered Studio bundle keeps its Phase-4 membership. Workflow
+ *  definitions join only when the caller explicitly selects the kind because
+ *  workflow authority is disjoint from `studio:read`. */
+export const STUDIO_EXPORT_DEFAULT_KINDS = STUDIO_DEFINITION_KINDS.filter(
+  (kind) => kind !== "workflow",
+) as Exclude<DefKind, "workflow">[];
 
 export const DECODERS: {
   readonly [K in DefKind]: Readonly<Record<number, z.ZodType<unknown>>>;

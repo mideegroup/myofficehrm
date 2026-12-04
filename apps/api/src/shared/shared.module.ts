@@ -42,6 +42,7 @@ import { RequestIdInterceptor } from "./request-id/request-id.interceptor.js";
 import { TenancyController } from "./tenancy/tenancy.controller.js";
 import { TenantContext } from "./tenancy/tenant-context.js";
 import { TenantProbeRepository } from "./tenancy/tenant-probe.repository.js";
+import { WorkflowAdminService } from "./workflows/workflow-admin.service.js";
 import { WorkflowCoreService } from "./workflows/workflow-core.service.js";
 import { WorkflowRepository } from "./workflows/workflow.repository.js";
 import { StudioEngineService } from "./studio/studio-engine.service.js";
@@ -120,6 +121,7 @@ import { StudioRepository } from "./studio/studio.repository.js";
     NotificationRepository,
     WorkflowRepository,
     WorkflowCoreService,
+    WorkflowAdminService,
     StudioRepository,
     StudioEngineService,
     ConsistencyRepository,
@@ -158,6 +160,7 @@ import { StudioRepository } from "./studio/studio.repository.js";
     NotificationRepository,
     WorkflowRepository,
     WorkflowCoreService,
+    WorkflowAdminService,
     StudioRepository,
     StudioEngineService,
     ConsistencyRepository,

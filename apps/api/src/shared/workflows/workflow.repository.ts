@@ -8,13 +8,28 @@ import {
   ensureBuiltInWorkflowGraph,
   findPendingWorkflowInstanceBySubject,
   findPublishedWorkflowByType,
+  findWorkflowDefinitionById,
   findWorkflowNodeById,
   findWorkflowVersionById,
+  countWorkflowInstancesByDefinition,
+  deleteWorkflowDefinition,
+  deleteWorkflowGraphForVersion,
+  findWorkflowDefinitionByKey,
+  findWorkflowVersionByIdempotencyKey,
+  listWorkflowDefinitions,
+  listWorkflowTasksPage,
+  listWorkflowVersionsByDefinition,
+  updateWorkflowDefinition,
+  updateWorkflowVersion,
   findWorkflowInstanceById,
   findWorkflowInstanceByIdForUpdate,
   findWorkflowTaskByDecisionKey,
   findWorkflowTaskById,
   findWorkflowTaskWithInstance,
+  insertWorkflowDefinition,
+  insertWorkflowNode,
+  insertWorkflowTransition,
+  insertWorkflowVersion,
   insertWorkflowInstance,
   insertWorkflowTask,
   latestWorkflowTaskSequence,
@@ -44,6 +59,10 @@ import {
   updateWorkflowTaskDecision,
   type BusinessTx,
   type DecideWorkflowTaskPatch,
+  type InsertWorkflowDefinitionInput,
+  type InsertWorkflowNodeInput,
+  type InsertWorkflowTransitionInput,
+  type InsertWorkflowVersionInput,
   type InsertWorkflowInstanceInput,
   type InsertWorkflowTaskInput,
   type WorkflowInstanceRow,
@@ -315,6 +334,102 @@ export class WorkflowRepository {
     },
   ) {
     return updateWorkflowInstanceTerminal(tx, id, patch);
+  }
+
+  // ── Definition administration rows (P5-T5) ────────────────────────
+
+  insertWorkflowDefinition(
+    tx: BusinessTx,
+    input: InsertWorkflowDefinitionInput,
+  ) {
+    return insertWorkflowDefinition(tx, this.tenantId(), input);
+  }
+
+  findWorkflowDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
+    return findWorkflowDefinitionById(tx, id, forUpdate);
+  }
+
+  findWorkflowDefinitionByKey(tx: BusinessTx, key: string, forUpdate = false) {
+    return findWorkflowDefinitionByKey(tx, key, forUpdate);
+  }
+
+  listWorkflowDefinitions(tx: BusinessTx) {
+    return listWorkflowDefinitions(tx);
+  }
+
+  updateWorkflowDefinition(
+    tx: BusinessTx,
+    id: string,
+    patch: Record<string, unknown>,
+  ) {
+    return updateWorkflowDefinition(tx, id, patch);
+  }
+
+  deleteWorkflowDefinition(tx: BusinessTx, id: string) {
+    return deleteWorkflowDefinition(tx, id);
+  }
+
+  insertWorkflowVersion(tx: BusinessTx, input: InsertWorkflowVersionInput) {
+    return insertWorkflowVersion(tx, this.tenantId(), input);
+  }
+
+  listWorkflowVersionsByDefinition(
+    tx: BusinessTx,
+    workflowDefinitionId: string,
+    forUpdate = false,
+  ) {
+    return listWorkflowVersionsByDefinition(
+      tx,
+      workflowDefinitionId,
+      forUpdate,
+    );
+  }
+
+  findWorkflowVersionByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findWorkflowVersionByIdempotencyKey(tx, key);
+  }
+
+  updateWorkflowVersion(
+    tx: BusinessTx,
+    id: string,
+    patch: Record<string, unknown>,
+    expectedStatus?: "draft" | "published" | "superseded",
+  ) {
+    return updateWorkflowVersion(tx, id, patch, expectedStatus);
+  }
+
+  insertWorkflowNode(tx: BusinessTx, input: InsertWorkflowNodeInput) {
+    return insertWorkflowNode(tx, this.tenantId(), input);
+  }
+
+  insertWorkflowTransition(
+    tx: BusinessTx,
+    input: InsertWorkflowTransitionInput,
+  ) {
+    return insertWorkflowTransition(tx, this.tenantId(), input);
+  }
+
+  deleteWorkflowGraphForVersion(tx: BusinessTx, workflowVersionId: string) {
+    return deleteWorkflowGraphForVersion(tx, workflowVersionId);
+  }
+
+  countWorkflowInstancesByDefinition(
+    tx: BusinessTx,
+    workflowDefinitionId: string,
+  ) {
+    return countWorkflowInstancesByDefinition(tx, workflowDefinitionId);
+  }
+
+  listWorkflowTasksPage(
+    tx: BusinessTx,
+    query: {
+      status?: WorkflowTaskStatus | undefined;
+      assigneeEmployeeId?: string | undefined;
+      cursor?: string | undefined;
+      limit: number;
+    },
+  ) {
+    return listWorkflowTasksPage(tx, query);
   }
 
   latestWorkflowTaskSequence(tx: BusinessTx, workflowInstanceId: string) {

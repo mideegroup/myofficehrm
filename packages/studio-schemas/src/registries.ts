@@ -165,6 +165,11 @@ export const NAV_ROUTE_REGISTRY = [
     module: "notifications",
   },
   {
+    routeId: "admin-workflows",
+    path: "/admin/workflows",
+    permission: "workflow:read",
+  },
+  {
     routeId: "admin-leave",
     path: "/admin/leave",
     permission: "leave:read",

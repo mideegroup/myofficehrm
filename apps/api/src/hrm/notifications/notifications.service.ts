@@ -295,10 +295,17 @@ export class NotificationsService implements OnModuleInit {
     const recipients = new Set<string>();
     const subjectEmployeeId = str(facts["subjectEmployeeId"]);
     const decisionTaskId = str(data["decisionTaskId"]);
-    const decisionTask =
-      decisionTaskId === undefined
+    // Task-relative recipients resolve through the approval task when a
+    // decision exists, else the CURRENT task — an operational create-task
+    // completed before any approval is still a legitimate assignee/
+    // delegates base. `decisionTaskId` itself stays pure provenance: it
+    // feeds the decision-scoped dedupe below and must never carry an
+    // operational id.
+    const recipientTaskId = decisionTaskId ?? str(data["taskId"]);
+    const recipientTask =
+      recipientTaskId === undefined
         ? undefined
-        : await this.workflowRepo.findWorkflowTaskById(tx, decisionTaskId);
+        : await this.workflowRepo.findWorkflowTaskById(tx, recipientTaskId);
     for (const source of sources) {
       const type = str(source["type"]);
       if (type === "requester" && subjectEmployeeId !== undefined) {
@@ -306,11 +313,11 @@ export class NotificationsService implements OnModuleInit {
         if (user !== undefined) recipients.add(user);
       } else if (
         type === "assignee" &&
-        decisionTask?.assigneeEmployeeId != null
+        recipientTask?.assigneeEmployeeId != null
       ) {
         const user = await this.employeeUserId(
           tx,
-          decisionTask.assigneeEmployeeId,
+          recipientTask.assigneeEmployeeId,
         );
         if (user !== undefined) recipients.add(user);
       } else if (
@@ -321,11 +328,11 @@ export class NotificationsService implements OnModuleInit {
         if (user !== undefined) recipients.add(user);
       } else if (
         type === "delegates" &&
-        decisionTask?.assigneeEmployeeId != null
+        recipientTask?.assigneeEmployeeId != null
       ) {
         for (const employeeId of await this.rowset.resolveDelegationCoverage(
           tx,
-          decisionTask.assigneeEmployeeId,
+          recipientTask.assigneeEmployeeId,
           "leaveApprovals",
           businessToday(),
         )) {

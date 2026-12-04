@@ -9,6 +9,7 @@ import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import type { RequestWithId } from "../../shared/request-id/request-id.interceptor.js";
+import type { WorkflowAdminService } from "../../shared/workflows/workflow-admin.service.js";
 import type { WorkflowCoreService } from "../../shared/workflows/workflow-core.service.js";
 
 import { WorkflowsController } from "./workflows.controller.js";
@@ -105,7 +106,10 @@ function request(id = "req-spec-fixed"): RequestWithId {
 function controller(
   getInstance: WorkflowCoreService["getInstance"],
 ): WorkflowsController {
-  return new WorkflowsController({ getInstance } as WorkflowCoreService);
+  return new WorkflowsController(
+    { getInstance } as WorkflowCoreService,
+    {} as WorkflowAdminService,
+  );
 }
 
 describe("workflows.controller — GET /workflow/instances/:id wire mapping", () => {

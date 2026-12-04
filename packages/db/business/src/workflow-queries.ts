@@ -732,13 +732,60 @@ export async function insertWorkflowDefinition(
 export async function findWorkflowDefinitionById(
   tx: BusinessTx,
   id: string,
+  forUpdate = false,
 ): Promise<WorkflowDefinitionRow | undefined> {
-  const rows = await tx
+  const q = tx
     .select()
     .from(workflowDefinitions)
     .where(eq(workflowDefinitions.id, id))
-    .limit(1);
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
   return rows[0];
+}
+
+export async function findWorkflowDefinitionByKey(
+  tx: BusinessTx,
+  key: string,
+  forUpdate = false,
+): Promise<WorkflowDefinitionRow | undefined> {
+  const q = tx
+    .select()
+    .from(workflowDefinitions)
+    .where(eq(workflowDefinitions.key, key))
+    .limit(1)
+    .$dynamic();
+  const rows = await (forUpdate ? q.for("update") : q);
+  return rows[0];
+}
+
+export async function listWorkflowDefinitions(
+  tx: BusinessTx,
+): Promise<WorkflowDefinitionRow[]> {
+  return tx
+    .select()
+    .from(workflowDefinitions)
+    .orderBy(asc(workflowDefinitions.key), asc(workflowDefinitions.id));
+}
+
+export async function updateWorkflowDefinition(
+  tx: BusinessTx,
+  id: string,
+  patch: Record<string, unknown>,
+): Promise<WorkflowDefinitionRow | undefined> {
+  const rows = await tx
+    .update(workflowDefinitions)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(eq(workflowDefinitions.id, id))
+    .returning();
+  return rows[0];
+}
+
+export async function deleteWorkflowDefinition(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx.delete(workflowDefinitions).where(eq(workflowDefinitions.id, id));
 }
 
 export async function findWorkflowDefinitionByType(
@@ -766,6 +813,8 @@ export interface InsertWorkflowVersionInput {
   status?: "draft" | "published" | "superseded" | undefined;
   publishedAt?: Date | null | undefined;
   publishedBy?: string | null | undefined;
+  idempotencyKey?: string | null | undefined;
+  idempotencyFingerprint?: string | null | undefined;
   createdBy?: string | null | undefined;
 }
 
@@ -784,6 +833,8 @@ export async function insertWorkflowVersion(
       status: input.status ?? "draft",
       publishedAt: input.publishedAt ?? null,
       publishedBy: input.publishedBy ?? null,
+      idempotencyKey: input.idempotencyKey ?? null,
+      idempotencyFingerprint: input.idempotencyFingerprint ?? null,
       createdBy: input.createdBy ?? null,
     })
     .returning();
@@ -800,6 +851,129 @@ export async function findWorkflowVersionById(
     .where(eq(workflowVersions.id, id))
     .limit(1);
   return rows[0];
+}
+
+export async function listWorkflowVersionsByDefinition(
+  tx: BusinessTx,
+  workflowDefinitionId: string,
+  forUpdate = false,
+): Promise<WorkflowVersionRow[]> {
+  const q = tx
+    .select()
+    .from(workflowVersions)
+    .where(eq(workflowVersions.workflowDefinitionId, workflowDefinitionId))
+    .orderBy(asc(workflowVersions.version), asc(workflowVersions.id))
+    .$dynamic();
+  return forUpdate ? q.for("update") : q;
+}
+
+export async function findWorkflowVersionByIdempotencyKey(
+  tx: BusinessTx,
+  idempotencyKey: string,
+): Promise<WorkflowVersionRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(workflowVersions)
+    .where(eq(workflowVersions.idempotencyKey, idempotencyKey))
+    .limit(1);
+  return rows[0];
+}
+
+export async function updateWorkflowVersion(
+  tx: BusinessTx,
+  id: string,
+  patch: Record<string, unknown>,
+  expectedStatus?: "draft" | "published" | "superseded",
+): Promise<WorkflowVersionRow | undefined> {
+  const rows = await tx
+    .update(workflowVersions)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(
+      and(
+        eq(workflowVersions.id, id),
+        expectedStatus === undefined
+          ? undefined
+          : eq(workflowVersions.status, expectedStatus),
+      ),
+    )
+    .returning();
+  return rows[0];
+}
+
+/** Replace a draft graph as one content tree. Transitions are removed first
+ * because their endpoint FKs are RESTRICT; version hard-delete still uses the
+ * owning definition cascade. */
+export async function deleteWorkflowGraphForVersion(
+  tx: BusinessTx,
+  workflowVersionId: string,
+): Promise<void> {
+  await tx
+    .delete(workflowTransitions)
+    .where(eq(workflowTransitions.workflowVersionId, workflowVersionId));
+  await tx
+    .delete(workflowNodes)
+    .where(eq(workflowNodes.workflowVersionId, workflowVersionId));
+}
+
+export async function countWorkflowInstancesByDefinition(
+  tx: BusinessTx,
+  workflowDefinitionId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(workflowInstances)
+    .where(eq(workflowInstances.workflowDefinitionId, workflowDefinitionId));
+  return rows[0]?.count ?? 0;
+}
+
+export async function countWorkflowInstancesByVersion(
+  tx: BusinessTx,
+  workflowVersionId: string,
+): Promise<number> {
+  const rows = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(workflowInstances)
+    .where(eq(workflowInstances.workflowVersionId, workflowVersionId));
+  return rows[0]?.count ?? 0;
+}
+
+/** Platform operational-task list. The row layer applies only caller-supplied
+ * filters; assignment authority is intersected in the workflow core so
+ * definition-admin keys never become task authority. */
+export async function listWorkflowTasksPage(
+  tx: BusinessTx,
+  query: {
+    status?: WorkflowTaskStatus | undefined;
+    assigneeEmployeeId?: string | undefined;
+    cursor?: string | undefined;
+    limit: number;
+  },
+): Promise<WorkflowTaskWithInstance[]> {
+  return tx
+    .select({ task: workflowTasks, instance: workflowInstances })
+    .from(workflowTasks)
+    .innerJoin(
+      workflowInstances,
+      and(
+        eq(workflowTasks.tenantId, workflowInstances.tenantId),
+        eq(workflowTasks.workflowInstanceId, workflowInstances.id),
+      ),
+    )
+    .where(
+      where(
+        query.status === undefined
+          ? undefined
+          : eq(workflowTasks.status, query.status),
+        query.assigneeEmployeeId === undefined
+          ? undefined
+          : eq(workflowTasks.assigneeEmployeeId, query.assigneeEmployeeId),
+        query.cursor === undefined
+          ? undefined
+          : gt(workflowTasks.id, query.cursor),
+      ),
+    )
+    .orderBy(asc(workflowTasks.id))
+    .limit(query.limit);
 }
 
 /** The current executable version for a workflow type — the unique

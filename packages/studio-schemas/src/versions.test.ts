@@ -48,13 +48,14 @@ describe("§8 schema-version machinery", () => {
     }
   });
 
-  it("keeps the legacy studio envelope surface explicit while workflow rides the shared machinery", () => {
+  it("widens the definition-bundle surface to workflow once its lifecycle exists", () => {
     expect(STUDIO_DEFINITION_KINDS).toEqual([
       "field",
       "form",
       "menu",
       "dashboard",
       "theme",
+      "workflow",
     ]);
     expect(SCHEMA_VERSIONS).toHaveProperty("workflow");
     expect(MIGRATION_STEPS.workflow).toEqual({});
