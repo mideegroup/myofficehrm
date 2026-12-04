@@ -2,6 +2,11 @@ import { HttpException, Inject, Injectable } from "@nestjs/common";
 import type { z } from "zod";
 
 import {
+  SEED_LEAVE_REQUEST_WORKFLOW,
+  type WorkflowGraphRows,
+} from "@myofficehrm/db-business";
+
+import {
   validateWorkflowDefinitionContent,
   validateWorkflowGraph,
   workflowDefinitionContentSchema,
@@ -167,6 +172,17 @@ export interface WorkflowSubjectBinding {
   postTerminal?:
     | ((tx: BusinessTx, input: WorkflowPostTerminalExecution) => Promise<void>)
     | undefined;
+  /** Canonical write-spine ordering seam — the SUBJECT row's locks
+   *  BEFORE the workflow-instance row lock. `decide`/`completeTask`/
+   *  `cancel` invoke it ahead of `FOR UPDATE` on the instance: domain
+   *  hooks (`postTerminal`, `updateTargets`) re-acquire the subject row
+   *  INSIDE graph execution, so an instance-first order would deadlock
+   *  against a domain leg holding the subject row while it waits on
+   *  the instance. The implementation follows the domain's own order —
+   *  for leave: employee → request. Bindings whose subject owns no
+   *  lockable row leave it unset. */
+  lockSubject?:
+    ((tx: BusinessTx, subjectId: string) => Promise<unknown>) | undefined;
   resolveSubjectEmployeeId(
     tx: BusinessTx,
     subjectId: string,
@@ -633,6 +649,34 @@ export class WorkflowCoreService {
     }
   }
 
+  /** §7 step 5's pin target — the seeded `leave.request` definition's
+   *  ORIGINAL version, published or superseded alike. Legacy rows
+   *  predate every revision, so resolving the CURRENTLY published graph
+   *  (`findPublishedWorkflowByType`) would re-route their history
+   *  through a newer publication; the seeded definition's key +
+   *  version 1 are the durable identity the migration stamped. */
+  private async loadBuiltInWorkflowGraph(
+    tx: BusinessTx,
+    binding: WorkflowSubjectBinding,
+  ): Promise<WorkflowGraphRows | undefined> {
+    const definition = await this.repo.findWorkflowDefinitionByKey(
+      tx,
+      SEED_LEAVE_REQUEST_WORKFLOW.definition.key,
+    );
+    if (
+      definition === undefined ||
+      definition.type !== binding.type ||
+      definition.subjectType !== binding.subjectType
+    ) {
+      return undefined;
+    }
+    const original = (
+      await this.repo.listWorkflowVersionsByDefinition(tx, definition.id)
+    ).find((row) => row.version === SEED_LEAVE_REQUEST_WORKFLOW.version);
+    if (original === undefined) return undefined;
+    return this.repo.loadWorkflowGraphByVersionId(tx, original.id);
+  }
+
   /** workflow-reporting §7 step 5's bounded temporary converger. It only
    *  fills NULL pins — never re-mints tasks, never replays decisions, never
    *  emits notifications — so batch boundaries and re-runs are no-ops on
@@ -671,19 +715,11 @@ export class WorkflowCoreService {
     }
     // The converger is read-only with respect to definitions. Provisioning and
     // migrations own the published built-in; a hard-deleted graph must never
-    // reappear just because the recurring backfill ran.
-    const published = await this.repo.findPublishedWorkflowByType(
-      tx,
-      binding.type,
-    );
-    if (published === undefined) return remaining();
-    const rows = await this.repo.loadWorkflowGraphByVersionId(
-      tx,
-      published.version.id,
-    );
-    if (rows === undefined) {
-      throw workflowDefinitionUnavailable("the built-in graph is unreadable");
-    }
+    // reappear just because the recurring backfill ran. And the pin targets
+    // the BUILT-IN version — legacy rows predate every revision, so the
+    // currently published one must never capture their history.
+    const rows = await this.loadBuiltInWorkflowGraph(tx, binding);
+    if (rows === undefined) return remaining();
     const approvalNode = rows.nodes.find(
       (node) => node.key === "manager-approval",
     );
@@ -729,8 +765,8 @@ export class WorkflowCoreService {
         tx,
         instance.id,
         {
-          workflowDefinitionId: published.definition.id,
-          workflowVersionId: published.version.id,
+          workflowDefinitionId: rows.definition.id,
+          workflowVersionId: rows.version.id,
           currentNodeId: instance.status === "pending" ? approvalNode.id : null,
           context,
         },
@@ -1200,6 +1236,12 @@ export class WorkflowCoreService {
             employeeId: asRecord(context["facts"])["subjectEmployeeId"],
             facts: asRecord(context["facts"]),
             trigger: asRecord(context["trigger"]),
+            // The CURRENT causing task (an operational create-task on the
+            // completion path) rides a separate field — `decisionTaskId`
+            // stays pure approval provenance for the worker's decision-
+            // scoped dedupe; task-relative recipient sources fall back to
+            // the current task when no approval exists yet.
+            taskId: cause.task?.id ?? null,
             decisionTaskId: decisionCause?.task.id ?? null,
             decision: decisionCause?.decision ?? null,
             decidedBy: decisionCause?.actorId ?? null,
@@ -1625,6 +1667,7 @@ export class WorkflowCoreService {
             employeeId: asRecord(context["facts"])["subjectEmployeeId"],
             facts: asRecord(context["facts"]),
             trigger: asRecord(context["trigger"]),
+            taskId: task.id,
             decisionTaskId: task.id,
             decision: null,
             decidedBy: null,
@@ -1901,6 +1944,14 @@ export class WorkflowCoreService {
 
     const joined = await this.repo.findWorkflowTaskWithInstance(tx, taskId);
     if (joined === undefined) throw workflowNotFound("WorkflowTask");
+    // Subject row BEFORE the instance row — the write spine's one lock
+    // order: the domain hooks re-acquire the subject inside graph
+    // execution, so taking the instance first would hold-and-wait
+    // against a domain leg already holding the subject row.
+    await this.subjectFor(joined.instance.subjectType).lockSubject?.(
+      tx,
+      joined.instance.subjectId,
+    );
     // THE serialization point — lock the instance BEFORE trusting the
     // task's read state (a queued decide/cancel sees only committed
     // state; the re-read under the lock is the truth).
@@ -2064,21 +2115,14 @@ export class WorkflowCoreService {
           `instance ${instance.id} has no resolvable pinned graph`,
         );
       }
-      const published = await this.repo.findPublishedWorkflowByType(
-        tx,
-        entry.type,
-      );
-      if (published === undefined) {
+      // Legacy pins resolve the BUILT-IN original version — the graph
+      // the row was minted under — never the currently published
+      // revision (the same posture as the recurring converger).
+      graphRows = await this.loadBuiltInWorkflowGraph(tx, entry);
+      if (graphRows === undefined) {
         throw workflowDefinitionUnavailable(
           `legacy instance ${instance.id} cannot resolve the built-in graph`,
         );
-      }
-      graphRows = await this.repo.loadWorkflowGraphByVersionId(
-        tx,
-        published.version.id,
-      );
-      if (graphRows === undefined) {
-        throw workflowDefinitionUnavailable("the built-in graph is unreadable");
       }
       // Converge the straggler without replaying any history. Context is
       // projected now if the N−1 binary left the default empty object.
@@ -2112,8 +2156,8 @@ export class WorkflowCoreService {
         tx,
         instance.id,
         {
-          workflowDefinitionId: published.definition.id,
-          workflowVersionId: published.version.id,
+          workflowDefinitionId: graphRows.definition.id,
+          workflowVersionId: graphRows.version.id,
           currentNodeId:
             graphRows.nodes.find((node) => node.key === "manager-approval")
               ?.id ?? null,
@@ -2207,6 +2251,13 @@ export class WorkflowCoreService {
   ): Promise<{ task: WorkflowTaskRow; instance: WorkflowInstanceRow }> {
     const joined = await this.repo.findWorkflowTaskWithInstance(tx, taskId);
     if (joined === undefined) throw workflowNotFound("WorkflowTask");
+    // Subject row BEFORE the instance row — the same canonical order
+    // decide/cancel follow (the post-terminal hook re-acquires the
+    // subject inside graph execution).
+    await this.subjectFor(joined.instance.subjectType).lockSubject?.(
+      tx,
+      joined.instance.subjectId,
+    );
     const locked = await this.repo.findWorkflowInstanceByIdForUpdate(
       tx,
       joined.instance.id,
@@ -2392,6 +2443,15 @@ export class WorkflowCoreService {
     instance: WorkflowInstanceRow;
     cancelledTasks: WorkflowTaskRow[];
   }> {
+    const peek = await this.repo.findWorkflowInstanceById(tx, instanceId);
+    if (peek === undefined) throw workflowNotFound("WorkflowInstance");
+    // Subject row BEFORE the instance row — the domain callers already
+    // hold it (cancelLeg's canonical order), so this is a re-acquire for
+    // them; a direct caller gets the same subject → workflow ordering.
+    // `.get` rather than subjectFor — cancel stays subject-agnostic.
+    await this.subjects
+      .get(peek.subjectType)
+      ?.lockSubject?.(tx, peek.subjectId);
     const instance = await this.repo.findWorkflowInstanceByIdForUpdate(
       tx,
       instanceId,

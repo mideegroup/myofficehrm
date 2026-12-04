@@ -358,6 +358,20 @@ export class LeaveService implements OnModuleInit {
         },
       },
       postTerminal: (tx, input) => this.applyLeaveTerminalHook(tx, input),
+      // The write spine's canonical order — employee → request →
+      // workflow: the core invokes this BEFORE its instance lock so a
+      // domain hook re-acquiring the request mid-execution can never
+      // hold-and-wait against a leg that already holds the row (the
+      // completion ↔ cancellation deadlock).
+      lockSubject: async (tx, subjectId) => {
+        const peek = await this.repo.findLeaveRequestById(tx, subjectId);
+        if (peek === undefined) return;
+        await this.employees.findEmployeeByIdForNoKeyUpdate(
+          tx,
+          peek.employeeId,
+        );
+        await this.repo.findLeaveRequestById(tx, subjectId, true);
+      },
       resolveSubjectEmployeeId: async (tx, subjectId) =>
         (await this.repo.findLeaveRequestById(tx, subjectId))?.employeeId,
       resolveAssigneeEmployeeId: async (tx, subjectId) => {
@@ -2381,13 +2395,6 @@ export class LeaveService implements OnModuleInit {
       period,
     };
     const balance = await this.repo.ensureLeaveBalance(tx, key, actor.userId);
-    // The deferred creation audit lands HERE — after the balance row
-    // locked, before the request's submit write — so the persisted
-    // order still reads created → submitted while no path holds the
-    // audit lock before the balance lock.
-    if (args.creationAuditEntry !== undefined) {
-      await this.audit.append(tx, tenantId, args.creationAuditEntry);
-    }
     const available = await this.deriveAvailableQuanta(
       tx,
       balance,
@@ -2450,6 +2457,16 @@ export class LeaveService implements OnModuleInit {
         assigneeEmployeeId: task.assigneeEmployeeId,
       },
     });
+    // The deferred creation audit lands HERE — after the trigger's
+    // definition pin, adjacent to the submission audit — so the
+    // persisted order still reads created → submitted while EVERY
+    // submit path takes the definition lock before the audit chain.
+    // Appending earlier would invert the draft-submit order
+    // (definition → audit) into a hold-and-wait deadlock against a
+    // concurrent submission.
+    if (args.creationAuditEntry !== undefined) {
+      await this.audit.append(tx, tenantId, args.creationAuditEntry);
+    }
     await this.audit.append(
       tx,
       tenantId,
@@ -3141,13 +3158,19 @@ export class LeaveService implements OnModuleInit {
   ): Promise<Record<string, unknown>> {
     const actorId = input.decisionActorId ?? input.actor?.userId;
     const task = input.decisionTask ?? input.task;
+    // The graph's own edges/outcome are the routing authority — the
+    // provenance only has to name a DECIDED approval task. A decided
+    // approve can legitimately terminate on a `reject` node (and a
+    // reject on an `approved` one) when a condition rewires the path;
+    // requiring the task's outcome to match would roll back a valid
+    // decision after it was already written.
     if (
       actorId === undefined ||
       task === undefined ||
-      task.status !== "approved"
+      (task.status !== "approved" && task.status !== "rejected")
     ) {
       throw new Error(
-        "leave.request.apply-approval requires the approval actor/task",
+        "leave.request.apply-approval requires a decided approval actor/task",
       );
     }
     const tenantId = this.tenantId();
@@ -3250,13 +3273,17 @@ export class LeaveService implements OnModuleInit {
     if (input.outcome !== "rejected") return;
     const actorId = input.decisionActorId ?? input.actor?.userId;
     const task = input.decisionTask ?? input.task;
+    // `input.outcome` is the rejection authority, not the task's own
+    // decision — an approved decision may route through a condition to
+    // a `reject` terminal. The provenance only has to name a DECIDED
+    // approval task.
     if (
       actorId === undefined ||
       task === undefined ||
-      task.status !== "rejected"
+      (task.status !== "approved" && task.status !== "rejected")
     ) {
       throw new Error(
-        "leave.request rejection hook requires the approval actor/task",
+        "leave.request rejection hook requires a decided approval actor/task",
       );
     }
     const tenantId = this.tenantId();

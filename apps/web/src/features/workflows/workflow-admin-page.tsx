@@ -17,6 +17,7 @@ import {
   workflowApi,
   type WorkflowDefinitionDetail,
   type WorkflowDefinitionSummary,
+  type WorkflowImportReport,
 } from "../../services/workflows";
 import { StudioErrorDetails } from "../studio/studio-error-details";
 
@@ -79,7 +80,9 @@ export function WorkflowAdminPage() {
   const [instanceId, setInstanceId] = useState("");
   const [instance, setInstance] = useState<unknown>(null);
   const [importText, setImportText] = useState("");
-  const [importResult, setImportResult] = useState<unknown>(null);
+  const [importResult, setImportResult] = useState<WorkflowImportReport | null>(
+    null,
+  );
 
   useEffect(() => {
     workflowApi.listDefinitions({ view }).then((page) => {
@@ -502,8 +505,23 @@ export function WorkflowAdminPage() {
                             .then((result) => {
                               setImportResult(result);
                               if (mode === "apply") {
-                                refresh();
-                                if (selected !== null) {
+                                // A fulfilled Apply is only a REPORT —
+                                // entries with errors land applied:
+                                // false. Reloading on those would
+                                // discard unsaved editor work for
+                                // nothing; refresh the list when ANY
+                                // entry wrote, and reload the editor
+                                // only when ITS definition did.
+                                const appliedKeys = new Set(
+                                  result.defs
+                                    .filter((def) => def.applied)
+                                    .map((def) => def.key),
+                                );
+                                if (appliedKeys.size > 0) refresh();
+                                if (
+                                  selected !== null &&
+                                  appliedKeys.has(selected.definition.key)
+                                ) {
                                   load(selected.definition.id);
                                 }
                               }

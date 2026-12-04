@@ -71,6 +71,7 @@ import {
 import { OrgRepository } from "./shared/org/org.repository.js";
 import { OutboxService } from "./shared/outbox/outbox.service.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { WorkflowCoreService } from "./shared/workflows/workflow-core.service.js";
 import { WorkflowRepository } from "./shared/workflows/workflow.repository.js";
 
 /**
@@ -165,6 +166,7 @@ let orgRepo: OrgRepository;
 let employeeRepo: EmployeeRepository;
 let outbox: OutboxService;
 let workflowRepo: WorkflowRepository;
+let workflowCore: WorkflowCoreService;
 let authRepo: AuthRepository;
 let tokens: AuthTokenService;
 let guard: AuthGuard;
@@ -871,6 +873,7 @@ beforeAll(async () => {
   employeeRepo = app.get(EmployeeRepository);
   outbox = app.get(OutboxService);
   workflowRepo = app.get(WorkflowRepository);
+  workflowCore = app.get(WorkflowCoreService);
   authRepo = app.get(AuthRepository);
   tokens = app.get(AuthTokenService);
   guard = app.get(AuthGuard);
@@ -6240,6 +6243,391 @@ describe("cross-tenant — RLS invisibility, never a leak (00 §3)", () => {
         404,
         LEAVE_ERROR_CODES.NOT_FOUND,
       );
+    },
+  );
+});
+
+describe("workflow write-spine — lock ordering + terminal outcome (P5 review)", () => {
+  /** Publish a tenant-authored revision ONTO the built-in `leave-request`
+   *  definition — the same write shape the admin surface produces, kept to
+   *  bare repo rows for the fixture. Returns the new version id. */
+  async function publishLeaveGraphRevision(
+    tenantId: string,
+    nodes: { key: string; type: string; config: unknown }[],
+    transitions: { from: string; to: string; outcome: string }[],
+  ) {
+    return run(tenantId, () =>
+      workflowRepo.withTx(async (tx) => {
+        const definition = await workflowRepo.findWorkflowDefinitionByKey(
+          tx,
+          "leave-request",
+        );
+        if (definition === undefined) throw new Error("built-in def absent");
+        const versions = await workflowRepo.listWorkflowVersionsByDefinition(
+          tx,
+          definition.id,
+        );
+        const published = versions.find((v) => v.status === "published");
+        const version = await workflowRepo.insertWorkflowVersion(tx, {
+          workflowDefinitionId: definition.id,
+          version: (versions[versions.length - 1]?.version ?? 0) + 1,
+        });
+        const nodeIds = new Map<string, string>();
+        for (const node of nodes) {
+          nodeIds.set(
+            node.key,
+            (
+              await workflowRepo.insertWorkflowNode(tx, {
+                workflowVersionId: version.id,
+                key: node.key,
+                type: node.type,
+                config: node.config,
+              })
+            ).id,
+          );
+        }
+        for (const edge of transitions) {
+          await workflowRepo.insertWorkflowTransition(tx, {
+            workflowVersionId: version.id,
+            fromNodeId: nodeIds.get(edge.from)!,
+            toNodeId: nodeIds.get(edge.to)!,
+            outcome: edge.outcome,
+          });
+        }
+        if (published !== undefined) {
+          await workflowRepo.updateWorkflowVersion(
+            tx,
+            published.id,
+            { status: "superseded" },
+            "published",
+          );
+        }
+        await workflowRepo.updateWorkflowVersion(
+          tx,
+          version.id,
+          { status: "published", publishedAt: new Date() },
+          "draft",
+        );
+        return version.id;
+      }),
+    );
+  }
+
+  /** Re-point the live publication at the built-in v1 after a spec revision —
+   *  every other case in the file submits under v1's shape. */
+  async function restoreBuiltInPublication(tenantId: string) {
+    await run(tenantId, () =>
+      workflowRepo.withTx(async (tx) => {
+        const definition = await workflowRepo.findWorkflowDefinitionByKey(
+          tx,
+          "leave-request",
+        );
+        if (definition === undefined) return;
+        const versions = await workflowRepo.listWorkflowVersionsByDefinition(
+          tx,
+          definition.id,
+        );
+        for (const v of versions) {
+          if (v.status === "published") {
+            await workflowRepo.updateWorkflowVersion(
+              tx,
+              v.id,
+              { status: "superseded" },
+              "published",
+            );
+          }
+        }
+        const v1 = versions.find((v) => v.version === 1);
+        if (v1 !== undefined && v1.status !== "published") {
+          await workflowRepo.updateWorkflowVersion(tx, v1.id, {
+            status: "published",
+            publishedAt: new Date(),
+          });
+        }
+      }),
+    );
+  }
+
+  envIt(
+    "an approved decision routing to a `reject` terminal still rejects the request — the terminal outcome is the authority, never the task's own decision",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      await publishLeaveGraphRevision(
+        tenantA,
+        [
+          {
+            key: "leave-requested",
+            type: "trigger",
+            config: {
+              eventType: "leave.requested",
+              delivery: "transactional",
+            },
+          },
+          {
+            key: "manager-approval",
+            type: "approval",
+            config: { assignee: { type: "subject-manager" } },
+          },
+          {
+            key: "rejected",
+            type: "reject",
+            config: { reason: "spec policy rejection" },
+          },
+        ],
+        [
+          {
+            from: "leave-requested",
+            to: "manager-approval",
+            outcome: "always",
+          },
+          { from: "manager-approval", to: "rejected", outcome: "approved" },
+          { from: "manager-approval", to: "rejected", outcome: "rejected" },
+        ],
+      );
+      try {
+        const req = await submitRequestFixture(tenantA, {
+          employeeId: f.emp.id,
+          leaveTypeId: f.type.id,
+          startDate: nextMonday(),
+          endDate: addDays(nextMonday(), 1),
+        });
+        const approver = actor(tenantA, { permissions: ["leave:approve"] });
+        const decided = await run(tenantA, () =>
+          leave.decideRequest(req.id, { decision: "approved" }, approver, META),
+        );
+        // The approve decision LANDS and the configured reject terminal is
+        // the authority over the request — a status-matching provenance
+        // check used to throw here and roll the decision back.
+        expect(decided.item.status).toBe("rejected");
+        const instance = await run(tenantA, () =>
+          workflowRepo.withTx((tx) =>
+            workflowRepo.findWorkflowInstanceById(tx, req.workflowInstanceId!),
+          ),
+        );
+        expect(instance!.status).toBe("rejected");
+        const logs = await auditLog(tenantA);
+        expect(
+          logs.some(
+            (r) =>
+              r.action === "leave.request.rejected" && r.entityId === req.id,
+          ),
+        ).toBe(true);
+      } finally {
+        await restoreBuiltInPublication(tenantA);
+      }
+    },
+  );
+
+  envIt(
+    "completion takes the request lock BEFORE the instance — a racing cancel serializes instead of deadlocking",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const empUser = await seedUser(tenantA);
+      const f = await seedRequestReady(tenantA, {
+        employeeUserId: empUser.id,
+        entitlement: 10,
+      });
+      await publishLeaveGraphRevision(
+        tenantA,
+        [
+          {
+            key: "leave-requested",
+            type: "trigger",
+            config: {
+              eventType: "leave.requested",
+              delivery: "transactional",
+            },
+          },
+          {
+            key: "manager-approval",
+            type: "approval",
+            config: { assignee: { type: "subject-manager" } },
+          },
+          {
+            key: "intake",
+            type: "create-task",
+            config: {
+              title: "File paperwork",
+              assignee: { type: "subject-manager" },
+            },
+          },
+          { key: "done", type: "complete", config: { outcome: "approved" } },
+          {
+            key: "rejected",
+            type: "reject",
+            config: { reason: "spec rejection" },
+          },
+        ],
+        [
+          {
+            from: "leave-requested",
+            to: "manager-approval",
+            outcome: "always",
+          },
+          { from: "manager-approval", to: "intake", outcome: "approved" },
+          { from: "manager-approval", to: "rejected", outcome: "rejected" },
+          { from: "intake", to: "done", outcome: "always" },
+        ],
+      );
+      try {
+        const req = await submitRequestFixture(tenantA, {
+          employeeId: f.emp.id,
+          leaveTypeId: f.type.id,
+          startDate: nextMonday(),
+          endDate: addDays(nextMonday(), 1),
+        });
+        const approver = actor(tenantA, { permissions: ["leave:approve"] });
+        await run(tenantA, () =>
+          leave.decideRequest(req.id, { decision: "approved" }, approver, META),
+        );
+        const tasks = await run(tenantA, () =>
+          workflowRepo.withTx((tx) =>
+            workflowRepo.listWorkflowTasksByInstance(
+              tx,
+              req.workflowInstanceId!,
+            ),
+          ),
+        );
+        const createTask = tasks.find((t) => t.kind === "create-task");
+        expect(
+          createTask,
+          "the approved edge minted the intake task",
+        ).toBeDefined();
+
+        // Tx A = the cancel: holds the request row when it parks inside
+        // core.cancel's seam. Tx B = the completion: its subject-first lock
+        // step must WAIT on A's request row WITHOUT holding the instance —
+        // the old order took the instance first and deadlocked 40P01 here.
+        const aHoldsRequest = deferred();
+        const releaseA = deferred();
+        const origCancel = workflowCore.cancel.bind(workflowCore);
+        const cancelSpy = vi
+          .spyOn(workflowCore, "cancel")
+          .mockImplementation(async (tx, instanceId, act, meta, opts) => {
+            aHoldsRequest.resolve();
+            await releaseA.promise;
+            return origCancel(tx, instanceId, act, meta, opts);
+          });
+        try {
+          const txA = run(tenantA, () =>
+            leave.cancelRequest(
+              req.id,
+              { reason: "spec" },
+              actor(tenantA),
+              META,
+            ),
+          );
+          await aHoldsRequest.promise;
+          const completer = actor(tenantA, {
+            permissions: ["leave:approve"],
+          });
+          const txB = run(tenantA, () =>
+            workflowCore.completeTaskForActor(createTask!.id, {
+              actor: completer,
+              meta: META,
+            }),
+          );
+          let bSettled = false;
+          void txB.then(
+            () => {
+              bSettled = true;
+            },
+            () => {
+              bSettled = true;
+            },
+          );
+          await new Promise((r) => setTimeout(r, 800));
+          expect(
+            bSettled,
+            "the completion must wait on the request row — holding the instance while waiting is the deadlock",
+          ).toBe(false);
+          releaseA.resolve();
+          const cancelled = await txA;
+          expect(cancelled.item.status).toBe("cancelled");
+          // The committed cancel wins — the completion's task is already
+          // cancelled, so it answers the decided-state code, never a
+          // deadlock victim.
+          await expectHttpError(txB, 409, "APPROVAL_TASK_STATE");
+        } finally {
+          cancelSpy.mockRestore();
+        }
+      } finally {
+        await restoreBuiltInPublication(tenantA);
+      }
+    },
+  );
+
+  envIt(
+    "the deferred creation audit lands after the definition pin — create+submit never holds the audit chain ahead of a racing draft-submit",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const f = await seedRequestReady(tenantA, { entitlement: 10 });
+      const f2 = await seedRequestReady(tenantA, { entitlement: 10 });
+      const mon = nextMonday();
+      const draft = await run(tenantA, () =>
+        leave.createRequest(
+          {
+            employeeId: f.emp.id,
+            leaveTypeId: f.type.id,
+            startDate: mon,
+            endDate: addDays(mon, 1),
+            submit: false,
+            reason: "spec",
+          },
+          a,
+          META,
+        ),
+      );
+
+      // Tx A = the draft submit: holds the definition pin inside trigger,
+      // gated BEFORE its submission audit append. Tx B = create+submit on a
+      // DIFFERENT employee (a different balance row): under the old order it
+      // would append the creation audit (taking the tenant chain lock) and
+      // THEN wait on A's definition pin — A's submission audit would wait on
+      // B's chain → 40P01. With the deferred append B holds no audit lock
+      // while it waits, so A commits and B follows.
+      const aDefHeld = deferred();
+      const releaseA = deferred();
+      const origTrigger = workflowCore.trigger.bind(workflowCore);
+      const triggerSpy = vi
+        .spyOn(workflowCore, "trigger")
+        .mockImplementation(async (tx, input) => {
+          const out = await origTrigger(tx, input);
+          if (input.payload["requestId"] === draft.item.id) {
+            aDefHeld.resolve();
+            await releaseA.promise;
+          }
+          return out;
+        });
+      try {
+        const txA = run(tenantA, () =>
+          leave.submitRequest(draft.item.id, a, META),
+        );
+        await aDefHeld.promise;
+        const txB = run(tenantA, () =>
+          leave.createRequest(
+            {
+              employeeId: f2.emp.id,
+              leaveTypeId: f2.type.id,
+              startDate: mon,
+              endDate: addDays(mon, 1),
+              submit: true,
+              reason: "spec",
+            },
+            actor(tenantA),
+            META,
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 800));
+        releaseA.resolve();
+        const [submittedDraft, created] = await Promise.all([txA, txB]);
+        expect(submittedDraft.item.status).toBe("submitted");
+        expect(created.item.status).toBe("submitted");
+      } finally {
+        triggerSpy.mockRestore();
+      }
     },
   );
 });

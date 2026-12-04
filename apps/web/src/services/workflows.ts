@@ -55,6 +55,18 @@ export type WorkflowValidationResult = {
   issues: Array<{ path: string; code: string; message: string }>;
 };
 
+export type WorkflowImportReport = {
+  mode: "dry-run" | "apply";
+  defs: Array<{
+    kind: string;
+    key: string;
+    action: string;
+    migrated: boolean;
+    applied: boolean;
+    errors: Array<{ path: string; code: string; message: string }>;
+  }>;
+};
+
 export const workflowApi = {
   listDefinitions: (params: Record<string, string | number | undefined> = {}) =>
     apiData<{
@@ -91,7 +103,7 @@ export const workflowApi = {
   exportDefinitions: () =>
     apiData<Record<string, unknown>>("/workflow/definitions/export"),
   importDefinitions: (body: Record<string, unknown>) =>
-    apiData<Record<string, unknown>>("/workflow/definitions/import", {
+    apiData<WorkflowImportReport>("/workflow/definitions/import", {
       method: "POST",
       body,
     }),
