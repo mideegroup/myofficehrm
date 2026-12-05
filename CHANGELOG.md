@@ -8,6 +8,73 @@ versioning follows SemVer once tagged releases begin.
 
 ### Deps / Tooling
 
+- **NestJS 12 framework line** (2026-12-06, on
+  `feature/nestjs-12-upgrade` — uncommitted pending owner review): the pnpm
+  catalog moves `@nestjs/common`/`core`/`platform-express` `^11.2.0` →
+  `^12.0.0` (lockfile 11.2.11 → 12.6.3) and `@nestjs/config` `^4.0.2` →
+  `^12.0.0` (lockfile 4.0.4 → 12.1.1). The platform adapter carries Express
+  5.2.1 → 5.3.0; `rxjs`/`reflect-metadata` peers were already satisfied.
+  The root Node floor tightens `>=22` → `>=22.12` because Nest 12's ESM-only
+  packages require Node 20.19+ or 22.12+ (the canonical runtime pin is
+  already Node 24).
+
+  Evidence against the official v11→v12 migration guide plus v12.1–v12.6
+  release notes:
+  - ESM-only packages needed no module rewrite: the api was already
+    `type: module`/NodeNext with `.js` specifiers, and tsx/vitest/tsc all
+    load the packages cleanly.
+  - Lifecycle ordering was reviewed as a high-risk surface because job,
+    outbox, workflow, notification, and file-reference handlers register in
+    `OnModuleInit` while the runner starts in `OnApplicationBootstrap`.
+    Composition smoke under Nest 12 resolves the real graph with all 16 job
+    handlers, 30 notification/workflow outbox types, and the studio file
+    reference probe registered; boot smoke starts the scheduler cleanly.
+  - The tsx/no-emitDecoratorMetadata posture remains explicit-DI safe. An
+    AST scan found one latent omission — `PostureAuditService`'s
+    `ConfigService` — now given explicit `@Inject`. Nest 12's new missing
+    metadata warning had exposed it by breaking the operator scripts'
+    documented parse-from-first-JSON stdout contract (the warning text
+    itself contained `{}`). `@Optional()` inheritance changes do not apply:
+    the sole optional injection is direct and no subclass constructor drops
+    the marker.
+  - `@nestjs/config` 12's Standard-Schema/Joi validation-schema migration
+    does not apply because the app uses a custom Zod `validate` callback;
+    the env-schema suite still passes, including empty-string deletion,
+    coercion, and `process.env` normalization. No `validationSchema` or
+    `validationOptions` exists.
+  - Middleware exclusion changes were assessed against the exact
+    `health`/`setup` exclusions (no global prefix/versioning); route
+    binding and `/health` remain correct in runtime smoke. Global enhancer
+    instantiation changes are satisfied by the singleton `APP_FILTER`,
+    `APP_INTERCEPTOR`, and ordered `CsrfGuard`→`AuthGuard` registrations.
+  - Canon body/error posture checked: the app does not customize body-parser
+    or CORS. Multipart canon already sets stricter explicit limits
+    (`fields:8`, `files:1`, `parts:12`, `fieldSize:8192`), so v12.2's new
+    multipart field nesting/index/parts ceilings do not weaken it. Runtime
+    smoke returns the canon envelope for `/health` (200), an unauthenticated
+    domain route (401 `UNAUTHENTICATED`), and malformed JSON
+    (400 `BAD_REQUEST`), with no CORS headers, no DI errors, and correct
+    `15000ms` scheduler configuration.
+  - Nest surfaces reviewed but absent/unused: GraphQL, NATS/microservices,
+    WebSockets, Terminus, Nest CLI/webpack, class-validator/class-transformer
+    `ValidationPipe`, custom pipes, keyed `@Body`, SSE, `FileTypeValidator`,
+    serializer decorators, and overriding `@Res()` controllers.
+    `StreamableFile` is used only for normal document serving, which the
+    document integration surface covers.
+  - Test hardening forced by runtime timing: `notifications.integration`
+    manually drives `tickTenant` but had left the interval runner enabled;
+    a background claim could race the due-marked document sweep. The spec
+    now disables `JOBS_RUNNER_ENABLED` before boot, matching the sweeps
+    spec's deterministic posture. This is test isolation only — no product
+    behavior change.
+
+  Verification: `pnpm turbo build typecheck lint` 45/45; root `pnpm test`
+  31/31 (turbo does not forward the ad-hoc DB env, so DB-gated files skip
+  there as designed); direct DB-backed api suite on a fresh isolated
+  scratch database 803/803 (68/68 files), including the operator-script
+  and notification arcs. Runtime boot smoke passes as above.
+  `pnpm format:check` PASS.
+
 - **TypeScript 6.0 compiler line** (2026-12-06, on
   `feature/ts-6-upgrade` — uncommitted pending owner review): the pnpm
   catalog moves `typescript` `^5.9.0` → `^6.0.3` (lockfile 5.9.3 →

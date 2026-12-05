@@ -472,6 +472,9 @@ async function suppress(tenantId: string, userId: string, category: string) {
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
+  // The spec drives `tickTenant` manually; leaving the interval runner
+  // enabled lets a background tick race the due-marked document sweep.
+  process.env.JOBS_RUNNER_ENABLED = "false";
   // The document-expiring fixtures assume the default lead windows
   // — pin the knob (set, not ??=) so an ambient override can't
   // shrink the sweep's selection out from under the emitted-event
