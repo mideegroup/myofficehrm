@@ -16,6 +16,7 @@ import {
 } from "../../shared/leave/leave.repository.js";
 import { OrgRepository } from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { parsePublicWebhookUrl } from "../../shared/webhooks/ssrf.js";
 import { WorkflowCoreService } from "../../shared/workflows/workflow-core.service.js";
 import { WorkflowRepository } from "../../shared/workflows/workflow.repository.js";
 import type { ListFindingsQuery } from "./consistency.dto.js";
@@ -823,6 +824,48 @@ export class ConsistencyService {
               workScheduleId: s.id,
               hoursPerWeek: s.hoursPerWeek,
               patternSum: sum,
+            },
+            "warning",
+          );
+        }
+      }
+
+      // workflow-reporting §18 WH1 — webhook rows are never repaired here.
+      // A pending row at/past the ten-attempt terminal posture, or thirty
+      // minutes beyond its due/lease timestamp, is stuck; a subscription whose
+      // static target is not public HTTPS is undeliverable by definition.
+      const webhookStuckBefore = new Date(Date.now() - 30 * 60_000);
+      for (const delivery of await this.repo.listStuckPendingWebhookDeliveries(
+        tx,
+        webhookStuckBefore,
+      )) {
+        add(
+          "webhook.delivery.stuck",
+          [delivery.id],
+          {
+            webhookDeliveryId: delivery.id,
+            webhookSubscriptionId: delivery.webhookSubscriptionId,
+            outboxEventId: delivery.outboxEventId,
+            attempts: delivery.attempts,
+            nextAttemptAt: delivery.nextAttemptAt?.toISOString() ?? null,
+            status: delivery.status,
+          },
+          "warning",
+        );
+      }
+      for (const subscription of await this.repo.listWebhookSubscriptionsForConsistency(
+        tx,
+      )) {
+        try {
+          parsePublicWebhookUrl(subscription.url);
+        } catch (error) {
+          add(
+            "webhook.subscription.invalid-url",
+            [subscription.id],
+            {
+              webhookSubscriptionId: subscription.id,
+              active: subscription.active,
+              reason: error instanceof Error ? error.message : String(error),
             },
             "warning",
           );

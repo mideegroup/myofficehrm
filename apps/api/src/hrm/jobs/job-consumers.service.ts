@@ -15,6 +15,7 @@ import {
 } from "../../shared/jobs/job-runner.service.js";
 import { PostureAuditService } from "../../shared/jobs/posture-audit.service.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
+import { WebhookService } from "../../shared/webhooks/webhook.service.js";
 import {
   ReportService,
   REPORT_EXPORT_JOB,
@@ -94,6 +95,7 @@ export class JobConsumersService implements OnModuleInit {
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     @Inject(ConfigService) private readonly config: ConfigService,
     @Inject(ReportService) private readonly reports: ReportService,
+    @Inject(WebhookService) private readonly webhooks: WebhookService,
   ) {}
 
   onModuleInit(): void {
@@ -114,6 +116,9 @@ export class JobConsumersService implements OnModuleInit {
     );
     this.runner.registerHandler("workflow.sla", (ctx) => this.workflowSla(ctx));
     this.runner.registerHandler("outbox.drain", (ctx) => this.drainOutbox(ctx));
+    this.runner.registerHandler("webhook.deliver", (ctx) =>
+      this.webhooks.deliverDue(ctx),
+    );
     this.runner.registerHandler(
       JOB_IMPORT_VALIDATE,
       (ctx) => this.imports.validateJob(ctx),

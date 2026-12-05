@@ -99,6 +99,34 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P5-T9 — webhook subscriptions + delivery worker**
+  (2026-12-09, on `feature/p5-webhooks` — uncommitted pending owner
+  review): migrations `0106`/`0107` land tenant-scoped webhook
+  subscriptions and deliveries with RLS+FORCE, standard DML grants,
+  erasure ordering, `webhook:*` seeds, and the hard fan-out idempotency
+  unique `(tenant_id, webhook_subscription_id, outbox_event_id)`.
+  Exact code-owned event subscriptions fan out inside the outbox dispatch
+  transaction with `ON CONFLICT DO NOTHING`; the one-minute
+  `webhook.deliver` sweep claims due rows under a lease, transmits only
+  after the database transaction commits, serializes the canonical envelope
+  once, and signs those exact bytes as `sha256=<HMAC(timestamp.raw-body)>`.
+  Delivery follows §16.2 verbatim: never-followed redirects, a hard 10s
+  total timeout, 2xx-only success, honest response/error state, 30s
+  doubling backoff capped at 30 minutes, and terminal exhaustion after 10
+  attempts. §16.3 is enforced at both layers: public `https:` only,
+  validation-time resolution refuses private/loopback/link-local/multicast/
+  reserved/mixed answers, and the transport re-resolves inside connect with
+  every candidate validated again (the DNS-rebind TOCTOU guard). Secrets are
+  tenant-DEK ciphertext at rest, plaintext exists only in create/rotate
+  responses, rotation is immediate for pending retries, and audit never
+  carries plaintext or ciphertext. The exact §16.4 subscription/delivery
+  REST lifecycle lands with zero-reference hard-delete and WH1 warning-only
+  consistency assertions. Proof: webhook unit/controller suites 40/40 with
+  SSRF/rebind/signature/tamper/backoff/rotation fixtures; on a fresh
+  bootstrapped+migrated Postgres fixture the DB-gated schema spec is 1/1,
+  the Nest/RLS/outbox/DEK composition spec is 5/5, and migration
+  coverage/isolation/compat/drift all pass.
+
 - **P5-T8 — report administration + table/CSV surface**
   (2026-12-07, on `feature/p5-report-surface` — uncommitted pending owner
   review): the platform REST consumer layer over T7's engine lands the

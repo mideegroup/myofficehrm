@@ -319,6 +319,16 @@ export const ERASURE_MANIFEST = {
     // erasure, while the erasure engine separately purges every unexpired
     // report artifact in the tenant because CSVs are multi-subject derived
     // data and are not row-addressable by employee (the §14.1 [DECIDED]).
+    {
+      table: "webhook_deliveries",
+      tenant: "delete",
+      note: "delivery runtime history — no direct subject key; payloads stay inside the linked outbox event row, whose own subject rule handles employee-named transport history",
+    },
+    {
+      table: "webhook_subscriptions",
+      tenant: "delete",
+      note: "operator endpoint configuration — no subject key; secret material is a tenant-DEK envelope whose key dies via tenant_deks shred",
+    },
     { table: "report_executions", tenant: "delete" },
     // Report definitions are tenant configuration (workflow-reporting §19).
     { table: "report_definitions", tenant: "delete" },

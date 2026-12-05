@@ -19,6 +19,8 @@ import {
   listRequestsWithDanglingType,
   listSeparatedWithActiveEmployment,
   listSubmittedLeaveBindingDrift,
+  listStuckPendingWebhookDeliveries,
+  listWebhookSubscriptions,
   listStudioCustomFieldValues,
   listStudioDefinitionsForConsistency,
   listStudioContentRowsForConsistency,
@@ -174,5 +176,14 @@ export class ConsistencyRepository {
   }
   listLiveWorkSchedules(tx: BusinessTx) {
     return listLiveWorkSchedules(tx);
+  }
+
+  // ── workflow-reporting §18 WH1 scans ─────────────────────────────
+
+  listWebhookSubscriptionsForConsistency(tx: BusinessTx) {
+    return listWebhookSubscriptions(tx, this.tenantId(), "all");
+  }
+  listStuckPendingWebhookDeliveries(tx: BusinessTx, before: Date) {
+    return listStuckPendingWebhookDeliveries(tx, this.tenantId(), before);
   }
 }
