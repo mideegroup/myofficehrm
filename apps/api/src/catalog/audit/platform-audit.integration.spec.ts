@@ -47,6 +47,7 @@ const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 const SLUG_PREFIX = `audit-spec-${randomUUID().slice(0, 8)}-`;
 
+let ambientFixedId: string | undefined;
 let app: INestApplicationContext;
 let platform: PlatformExecutor;
 let platformAudit: PlatformAuditWriter;
@@ -82,6 +83,8 @@ function pgCode(error: unknown): string | undefined {
 
 beforeAll(async () => {
   if (!DB) return;
+  ambientFixedId = process.env.TENANT_FIXED_ID;
+  delete process.env.TENANT_FIXED_ID;
   app = await boot();
   platform = app.get(PLATFORM_EXECUTOR);
   platformAudit = app.get(PlatformAuditWriter);
@@ -89,6 +92,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (ambientFixedId !== undefined)
+    process.env.TENANT_FIXED_ID = ambientFixedId;
+  else delete process.env.TENANT_FIXED_ID;
   if (app !== undefined) {
     // Fixture tenants + their catalog rows; audit rows persist (append-only).
     await platform.run((db) =>

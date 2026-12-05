@@ -594,6 +594,44 @@ export class WorkflowCoreService {
       }
       throw workflowInstancePending();
     }
+    const startedAt = new Date();
+    await this.audit.append(tx, this.tenantId(), {
+      action: "workflow.instance.started",
+      ...(input.requestedBy !== undefined && input.requestedBy !== null
+        ? { actorId: input.requestedBy, actorType: "user" as const }
+        : { actorType: "system" as const }),
+      entityType: "workflowInstance",
+      entityId: instance.id,
+      newValues: {
+        workflowDefinitionId: published.definition.id,
+        workflowVersionId: published.version.id,
+        type: input.type,
+        subjectType: input.subjectType,
+        subjectId,
+        eventType: input.eventType,
+        delivery: input.delivery,
+        triggerEventId: input.eventId,
+        startedAt: startedAt.toISOString(),
+      },
+    });
+    await this.outbox.append(tx, this.tenantId(), {
+      type: "workflow.instance.started",
+      occurredAt: startedAt,
+      payload: {
+        tenant_id: this.tenantId(),
+        workflowInstanceId: instance.id,
+        workflowDefinitionId: published.definition.id,
+        workflowVersionId: published.version.id,
+        type: input.type,
+        subjectType: input.subjectType,
+        subjectId,
+        employeeId: asRecord(context["facts"])["subjectEmployeeId"],
+        requestedBy: input.requestedBy ?? null,
+        eventType: input.eventType,
+        delivery: input.delivery,
+        triggerEventId: input.eventId,
+      },
+    });
     return this.executeGraphFrom(tx, binding, graph, instance, triggerNode, {});
   }
 
@@ -1165,6 +1203,39 @@ export class WorkflowCoreService {
           },
         );
         if (updated === undefined) throw workflowNotFound("WorkflowInstance");
+        await this.audit.append(tx, this.tenantId(), {
+          action: "workflow.task.assigned",
+          actorType: "system",
+          entityType: "workflowTask",
+          entityId: waitTask.id,
+          newValues: {
+            workflowInstanceId: instance.id,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            kind: waitTask.kind,
+            assigneeEmployeeId,
+            dueAt: waitTask.dueAt?.toISOString() ?? null,
+            assignedAt: now.toISOString(),
+          },
+        });
+        await this.outbox.append(tx, this.tenantId(), {
+          type: "workflow.task.assigned",
+          occurredAt: now,
+          payload: {
+            tenant_id: this.tenantId(),
+            workflowTaskId: waitTask.id,
+            workflowInstanceId: instance.id,
+            workflowVersionId: current.workflowVersionId,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            kind: waitTask.kind,
+            assigneeEmployeeId,
+            subjectType: current.subjectType,
+            subjectId: current.subjectId,
+            employeeId: asRecord(context["facts"])["subjectEmployeeId"],
+            dueAt: waitTask.dueAt?.toISOString() ?? null,
+          },
+        });
         return { instance: updated, waitTask, replayed: false };
       }
       if (node.type === "update-field") {
@@ -1196,7 +1267,7 @@ export class WorkflowCoreService {
         });
         sequence += 1;
         const now = new Date();
-        await this.repo.insertWorkflowTask(tx, {
+        const record = await this.repo.insertWorkflowTask(tx, {
           workflowInstanceId: instance.id,
           workflowNodeId: node.id,
           sequence,
@@ -1206,6 +1277,36 @@ export class WorkflowCoreService {
           completedBy: null,
           createdBy: current.createdBy,
           createdAt: now,
+        });
+        await this.audit.append(tx, this.tenantId(), {
+          action: "workflow.task.completed",
+          actorType: "system",
+          entityType: "workflowTask",
+          entityId: record.id,
+          newValues: {
+            workflowInstanceId: instance.id,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            kind: record.kind,
+            completedAt: now.toISOString(),
+          },
+        });
+        await this.outbox.append(tx, this.tenantId(), {
+          type: "workflow.task.completed",
+          occurredAt: now,
+          payload: {
+            tenant_id: this.tenantId(),
+            workflowTaskId: record.id,
+            workflowInstanceId: instance.id,
+            workflowVersionId: current.workflowVersionId,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            kind: record.kind,
+            subjectType: current.subjectType,
+            subjectId: current.subjectId,
+            employeeId: asRecord(context["facts"])["subjectEmployeeId"],
+            completedBy: null,
+          },
         });
         context = {
           ...context,
@@ -1264,6 +1365,36 @@ export class WorkflowCoreService {
           completedAt: now,
           completedBy: null,
         });
+        await this.audit.append(tx, this.tenantId(), {
+          action: "workflow.task.completed",
+          actorType: "system",
+          entityType: "workflowTask",
+          entityId: record.id,
+          newValues: {
+            workflowInstanceId: instance.id,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            kind: record.kind,
+            completedAt: now.toISOString(),
+          },
+        });
+        await this.outbox.append(tx, this.tenantId(), {
+          type: "workflow.task.completed",
+          occurredAt: now,
+          payload: {
+            tenant_id: this.tenantId(),
+            workflowTaskId: record.id,
+            workflowInstanceId: instance.id,
+            workflowVersionId: current.workflowVersionId,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            kind: record.kind,
+            subjectType: current.subjectType,
+            subjectId: current.subjectId,
+            employeeId: asRecord(context["facts"])["subjectEmployeeId"],
+            completedBy: null,
+          },
+        });
         context = {
           ...context,
           nodes: {
@@ -1310,6 +1441,43 @@ export class WorkflowCoreService {
           },
         );
         if (terminal === undefined) throw workflowNotFound("WorkflowInstance");
+        const terminalEvent =
+          outcome === "rejected"
+            ? "workflow.instance.rejected"
+            : "workflow.instance.completed";
+        await this.audit.append(tx, this.tenantId(), {
+          action: terminalEvent,
+          actorType: cause.actor === undefined ? "system" : "user",
+          ...(cause.actor === undefined ? {} : { actorId: cause.actor.userId }),
+          entityType: "workflowInstance",
+          entityId: terminal.id,
+          newValues: {
+            status: outcome,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            completedAt: now.toISOString(),
+            causeTaskId: cause.task?.id ?? null,
+          },
+        });
+        await this.outbox.append(tx, this.tenantId(), {
+          type: terminalEvent,
+          occurredAt: now,
+          payload: {
+            tenant_id: this.tenantId(),
+            workflowInstanceId: terminal.id,
+            workflowDefinitionId: terminal.workflowDefinitionId,
+            workflowVersionId: terminal.workflowVersionId,
+            type: terminal.type,
+            subjectType: terminal.subjectType,
+            subjectId: terminal.subjectId,
+            employeeId: asRecord(context["facts"])["subjectEmployeeId"],
+            status: outcome,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            causeTaskId: cause.task?.id ?? null,
+            decision: cause.decision ?? null,
+          },
+        });
         await binding.postTerminal?.(tx, {
           instance: terminal,
           outcome,
@@ -1690,6 +1858,38 @@ export class WorkflowCoreService {
         await this.repo.completeWorkflowTask(tx, record.id, {
           completedAt: now,
           completedBy: null,
+        });
+        await this.audit.append(tx, this.tenantId(), {
+          action: "workflow.task.completed",
+          actorType: "system",
+          entityType: "workflowTask",
+          entityId: record.id,
+          newValues: {
+            workflowInstanceId: instance.id,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            kind: record.kind,
+            completedAt: now.toISOString(),
+            slaBranch: true,
+          },
+        });
+        await this.outbox.append(tx, this.tenantId(), {
+          type: "workflow.task.completed",
+          occurredAt: now,
+          payload: {
+            tenant_id: this.tenantId(),
+            workflowTaskId: record.id,
+            workflowInstanceId: instance.id,
+            workflowVersionId: instance.workflowVersionId,
+            workflowNodeId: node.id,
+            nodeKey: node.key,
+            kind: record.kind,
+            subjectType: instance.subjectType,
+            subjectId: instance.subjectId,
+            employeeId: asRecord(context["facts"])["subjectEmployeeId"],
+            completedBy: null,
+            slaBranch: true,
+          },
         });
         context = this.recordSlaNode(context, node.key, {
           executedAt: now.toISOString(),
@@ -2245,6 +2445,26 @@ export class WorkflowCoreService {
         },
       ),
     );
+    await this.outbox.append(tx, this.tenantId(), {
+      type: "workflow.task.decided",
+      occurredAt: decidedAt,
+      payload: {
+        tenant_id: this.tenantId(),
+        workflowTaskId: task.id,
+        workflowInstanceId: instance.id,
+        workflowVersionId: instance.workflowVersionId,
+        workflowNodeId: task.workflowNodeId,
+        kind: task.kind,
+        subjectType: instance.subjectType,
+        subjectId: instance.subjectId,
+        employeeId: asRecord(asRecord(instance.context)["facts"])[
+          "subjectEmployeeId"
+        ],
+        decision,
+        decidedBy: actor.userId,
+        instanceStatus: derived,
+      },
+    });
     return {
       task: decided,
       instance: derivedInstance,
@@ -2390,6 +2610,25 @@ export class WorkflowCoreService {
         },
       ),
     );
+    await this.outbox.append(tx, this.tenantId(), {
+      type: "workflow.task.completed",
+      occurredAt: completedAt,
+      payload: {
+        tenant_id: this.tenantId(),
+        workflowTaskId: task.id,
+        workflowInstanceId: locked.id,
+        workflowVersionId: locked.workflowVersionId,
+        workflowNodeId: task.workflowNodeId,
+        kind: task.kind,
+        subjectType: locked.subjectType,
+        subjectId: locked.subjectId,
+        employeeId: asRecord(asRecord(locked.context)["facts"])[
+          "subjectEmployeeId"
+        ],
+        completedBy: input.actor.userId,
+        instanceStatus: continued.instance.status,
+      },
+    });
     return { task: completed, instance: continued.instance };
   }
 
@@ -2512,6 +2751,24 @@ export class WorkflowCoreService {
         { system: opts?.system === true },
       ),
     );
+    await this.outbox.append(tx, this.tenantId(), {
+      type: "workflow.instance.cancelled",
+      occurredAt: cancelledAt,
+      payload: {
+        tenant_id: this.tenantId(),
+        workflowInstanceId: instance.id,
+        workflowDefinitionId: instance.workflowDefinitionId,
+        workflowVersionId: instance.workflowVersionId,
+        type: instance.type,
+        subjectType: instance.subjectType,
+        subjectId: instance.subjectId,
+        employeeId: asRecord(asRecord(instance.context)["facts"])[
+          "subjectEmployeeId"
+        ],
+        cancelledBy: opts?.system === true ? null : actor.userId,
+        cancelledTaskIds: cancelledTasks.map((t) => t.id),
+      },
+    });
     return { instance: updated, cancelledTasks };
   }
 

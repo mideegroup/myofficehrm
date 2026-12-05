@@ -678,6 +678,13 @@ export class ReportAdminService {
 
   async publish(id: string, actor: AuthPrincipal, meta: ReportRequestMeta) {
     await this.repo.withTx(async (tx) => {
+      const initial = await this.resolveFamily(tx, id);
+      const initiallyHadDraft = initial.family.some(
+        (row) => row.status === "draft",
+      );
+      if (!initiallyHadDraft) {
+        throw reportDefStateInvalid("publish", "without-draft");
+      }
       const { family } = await this.resolveFamily(tx, id, true);
       const head = family[family.length - 1]!;
       if (this.visibilityState(head) !== "live") {
@@ -685,6 +692,9 @@ export class ReportAdminService {
       }
       const draft = family.find((row) => row.status === "draft");
       if (draft === undefined) {
+        if (family.some((row) => row.status === "published")) {
+          throw reportPublishConflict();
+        }
         throw reportDefStateInvalid("publish", "without-draft");
       }
       // Publish validates the COMPLETE payload (§11.2) — a registry-shrunk

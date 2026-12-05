@@ -1,6 +1,13 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 
+import {
+  REPORT_DATA_SOURCE_REGISTRY,
+  REPORT_DEGRADATION_CLASSES,
+  SCHEMA_VERSIONS,
+  revalidateReportDefinitionForRuntime,
+} from "@myofficehrm/studio-schemas";
+
 import type { BusinessTx } from "../../shared/db/tenant-executor.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
 import { ConsistencyRepository } from "../../shared/consistency/consistency.repository.js";
@@ -15,6 +22,7 @@ import {
   type LeaveRequestRow,
 } from "../../shared/leave/leave.repository.js";
 import { OrgRepository } from "../../shared/org/org.repository.js";
+import { StudioRepository } from "../../shared/studio/studio.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import { parsePublicWebhookUrl } from "../../shared/webhooks/ssrf.js";
 import { WorkflowCoreService } from "../../shared/workflows/workflow-core.service.js";
@@ -176,6 +184,8 @@ export class ConsistencyService {
     private readonly workflowRepo: WorkflowRepository,
     @Inject(WorkflowCoreService)
     private readonly workflowCore: WorkflowCoreService,
+    @Inject(StudioRepository)
+    private readonly studioRepo: StudioRepository,
     @Inject(TenantContext) private readonly context: TenantContext,
     @Inject(ConfigService) private readonly config: ConfigService,
   ) {}
@@ -484,14 +494,436 @@ export class ConsistencyService {
           "leave.request.binding-drift",
           [d.request.id],
           {
+            assertion: "W3",
+            leaveRequestId: d.request.id,
             employeeId: d.request.employeeId,
             workflowInstanceId: d.request.workflowInstanceId,
             boundInstanceId: d.instanceId,
             boundInstanceStatus: d.instanceStatus ?? null,
           },
-          "drift",
+          "error",
           d.request.employeeId,
         );
+      }
+
+      // workflow-reporting §18 W1 — definition/version invariant drift. The
+      // partial uniques and publish validator are the write-path guarantee;
+      // this scan is the independent belt. Graph evaluation is structural
+      // (ids, reachability, cycles), deliberately separate from live-registry
+      // semantics so a removed fact does not masquerade as schema damage.
+      for (const d of await this.repo.listWorkflowVersionStatusDrift(tx)) {
+        add(
+          "workflow.definition.invariant",
+          [d.workflowDefinitionId, "multiple-live-version"],
+          {
+            assertion: "W1",
+            invariant: "multiple-live-version",
+            workflowDefinitionId: d.workflowDefinitionId,
+            draftCount: d.draftCount,
+            publishedCount: d.publishedCount,
+            versionIds: d.versionIds,
+          },
+          "error",
+        );
+      }
+      const definitionRows =
+        await this.repo.listWorkflowDefinitionRowsForConsistency(tx);
+      const liveDefinitions = new Map(
+        definitionRows.definitions
+          .filter((d) => d.deletedAt === null && d.purgedAt === null)
+          .map((d) => [d.id, d] as const),
+      );
+      for (const version of definitionRows.versions) {
+        if (
+          version.status !== "published" ||
+          version.deletedAt !== null ||
+          version.purgedAt !== null
+        ) {
+          continue;
+        }
+        const problems: Record<string, unknown>[] = [];
+        if (!liveDefinitions.has(version.workflowDefinitionId)) {
+          problems.push({
+            invariant: "dangling-definition-ref",
+            workflowDefinitionId: version.workflowDefinitionId,
+          });
+        }
+        const graph = await this.repo.listWorkflowGraphRowsForConsistency(
+          tx,
+          version.id,
+        );
+        const liveNodes = graph.nodes.filter(
+          (n) => n.deletedAt === null && n.purgedAt === null,
+        );
+        const liveTransitions = graph.transitions.filter(
+          (t) => t.deletedAt === null && t.purgedAt === null,
+        );
+        const nodeById = new Map(liveNodes.map((n) => [n.id, n] as const));
+        for (const transition of liveTransitions) {
+          for (const [field, nodeId] of [
+            ["fromNodeId", transition.fromNodeId],
+            ["toNodeId", transition.toNodeId],
+          ] as const) {
+            const target = nodeById.get(nodeId);
+            if (
+              target === undefined ||
+              target.workflowVersionId !== version.id
+            ) {
+              problems.push({
+                invariant: "dangling-transition-ref",
+                transitionId: transition.id,
+                field,
+                nodeId,
+              });
+            }
+          }
+        }
+        const triggers = liveNodes.filter((n) => n.type === "trigger");
+        if (triggers.length !== 1) {
+          problems.push({
+            invariant: "trigger-count",
+            count: triggers.length,
+          });
+        }
+        const adjacency = new Map<string, string[]>();
+        for (const transition of liveTransitions) {
+          if (!nodeById.has(transition.fromNodeId)) continue;
+          adjacency.set(transition.fromNodeId, [
+            ...(adjacency.get(transition.fromNodeId) ?? []),
+            transition.toNodeId,
+          ]);
+        }
+        const reachable = new Set<string>();
+        if (triggers.length === 1) {
+          const pending = [triggers[0]!.id];
+          while (pending.length > 0) {
+            const id = pending.pop()!;
+            if (reachable.has(id)) continue;
+            reachable.add(id);
+            for (const next of adjacency.get(id) ?? []) {
+              if (nodeById.has(next)) pending.push(next);
+            }
+          }
+        }
+        const state = new Map<string, "visiting" | "done">();
+        const cyclic: string[] = [];
+        const visit = (id: string, trail: string[]): void => {
+          if (state.get(id) === "done") return;
+          if (state.get(id) === "visiting") {
+            cyclic.push([...trail, id].join(">"));
+            return;
+          }
+          state.set(id, "visiting");
+          for (const next of adjacency.get(id) ?? []) {
+            if (nodeById.has(next)) visit(next, [...trail, id]);
+          }
+          state.set(id, "done");
+        };
+        for (const node of liveNodes) visit(node.id, []);
+        if (cyclic.length > 0) {
+          problems.push({ invariant: "cycle", paths: cyclic.slice(0, 10) });
+        }
+        if (triggers.length === 1) {
+          const unreachable = liveNodes
+            .filter((n) => !reachable.has(n.id))
+            .map((n) => ({ id: n.id, key: n.key, type: n.type }));
+          if (unreachable.length > 0) {
+            problems.push({
+              invariant: "unreachable-node",
+              nodes: unreachable,
+            });
+          }
+        }
+        if (problems.length > 0) {
+          add(
+            "workflow.definition.invariant",
+            [version.id, "published-graph"],
+            {
+              assertion: "W1",
+              invariant: "published-graph",
+              workflowDefinitionId: version.workflowDefinitionId,
+              workflowVersionId: version.id,
+              version: version.version,
+              problems,
+            },
+            "error",
+          );
+        }
+      }
+
+      // §18 W2/W4 — pin resolution. NULL pins are W4's conversion-window
+      // class; non-NULL pins that cannot resolve (or cross version/definition
+      // families) are W2. Evaluation uses the full row set because dangling
+      // refs may point at lifecycle-archived rows.
+      const pinRows = await this.repo.listWorkflowPinScanRows(tx);
+      const pinDefinitions = new Map(
+        pinRows.definitions.map((d) => [d.id, d] as const),
+      );
+      const pinVersions = new Map(
+        pinRows.versions.map((v) => [v.id, v] as const),
+      );
+      const pinNodes = new Map(pinRows.nodes.map((n) => [n.id, n] as const));
+      const livePinInstances = pinRows.instances.filter(
+        (i) => i.deletedAt === null && i.purgedAt === null,
+      );
+      const livePinTasks = pinRows.tasks.filter(
+        (t) => t.deletedAt === null && t.purgedAt === null,
+      );
+      const instanceById = new Map(
+        livePinInstances.map((i) => [i.id, i] as const),
+      );
+      const rowLive = (row: {
+        deletedAt: Date | null;
+        purgedAt: Date | null;
+      }) => row.deletedAt === null && row.purgedAt === null;
+      for (const instance of livePinInstances) {
+        const problems: Record<string, unknown>[] = [];
+        if (instance.workflowDefinitionId !== null) {
+          const definition = pinDefinitions.get(instance.workflowDefinitionId);
+          if (definition === undefined || !rowLive(definition)) {
+            problems.push({
+              pin: "workflowDefinitionId",
+              value: instance.workflowDefinitionId,
+              reason: "unresolvable-definition",
+            });
+          }
+        }
+        const version =
+          instance.workflowVersionId === null
+            ? undefined
+            : pinVersions.get(instance.workflowVersionId);
+        if (instance.workflowVersionId !== null) {
+          if (version === undefined || !rowLive(version)) {
+            problems.push({
+              pin: "workflowVersionId",
+              value: instance.workflowVersionId,
+              reason: "unresolvable-version",
+            });
+          } else if (
+            instance.workflowDefinitionId !== null &&
+            version.workflowDefinitionId !== instance.workflowDefinitionId
+          ) {
+            problems.push({
+              pin: "workflowVersionId",
+              value: instance.workflowVersionId,
+              reason: "version-definition-mismatch",
+              versionDefinitionId: version.workflowDefinitionId,
+            });
+          }
+        }
+        if (instance.currentNodeId !== null) {
+          const node = pinNodes.get(instance.currentNodeId);
+          if (node === undefined || !rowLive(node)) {
+            problems.push({
+              pin: "currentNodeId",
+              value: instance.currentNodeId,
+              reason: "unresolvable-node",
+            });
+          } else if (
+            instance.workflowVersionId !== null &&
+            node.workflowVersionId !== instance.workflowVersionId
+          ) {
+            problems.push({
+              pin: "currentNodeId",
+              value: instance.currentNodeId,
+              reason: "node-version-mismatch",
+              nodeVersionId: node.workflowVersionId,
+            });
+          }
+        }
+        if (problems.length > 0) {
+          add(
+            "workflow.instance.pin-unresolvable",
+            [instance.id],
+            {
+              assertion: "W2",
+              workflowInstanceId: instance.id,
+              subjectType: instance.subjectType,
+              subjectId: instance.subjectId,
+              status: instance.status,
+              problems,
+            },
+            "error",
+          );
+        }
+      }
+      for (const task of livePinTasks) {
+        if (task.workflowNodeId === null) continue;
+        const node = pinNodes.get(task.workflowNodeId);
+        const instance = instanceById.get(task.workflowInstanceId);
+        const problems: Record<string, unknown>[] = [];
+        if (node === undefined || !rowLive(node)) {
+          problems.push({
+            pin: "workflowNodeId",
+            value: task.workflowNodeId,
+            reason: "unresolvable-node",
+          });
+        } else if (
+          instance?.workflowVersionId != null &&
+          node.workflowVersionId !== instance.workflowVersionId
+        ) {
+          problems.push({
+            pin: "workflowNodeId",
+            value: task.workflowNodeId,
+            reason: "node-version-mismatch",
+            nodeVersionId: node.workflowVersionId,
+          });
+        }
+        if (problems.length > 0) {
+          add(
+            "workflow.instance.pin-unresolvable",
+            [task.id],
+            {
+              assertion: "W2",
+              workflowTaskId: task.id,
+              workflowInstanceId: task.workflowInstanceId,
+              kind: task.kind,
+              status: task.status,
+              problems,
+            },
+            "error",
+          );
+        }
+      }
+
+      // §18 R1 — published reports revalidated against the live registry.
+      // Source/below-floor/malformed grammar/unknown permission are errors;
+      // unresolved OUTPUT columns are the deliberately degraded warning class.
+      const reportRows =
+        await this.repo.listPublishedReportDefinitionsForConsistency(tx);
+      if (reportRows.length > 0) {
+        const customFieldDefinitions =
+          await this.studioRepo.listCustomFieldDefinitions(tx);
+        const permissionKeys = await this.workflowRepo.listPermissionKeys(tx);
+        for (const report of reportRows) {
+          const content = {
+            dataSource: report.dataSource,
+            definition: report.definition,
+          };
+          if (report.schemaVersion < SCHEMA_VERSIONS.report) {
+            add(
+              "report.definition.invariant",
+              [report.id, "below-floor"],
+              {
+                assertion: "R1",
+                reason: "below-floor-grammar",
+                reportDefinitionId: report.id,
+                key: report.key,
+                version: report.version,
+                schemaVersion: report.schemaVersion,
+              },
+              "error",
+            );
+          }
+          const validation = revalidateReportDefinitionForRuntime(content, {
+            dataSources: REPORT_DATA_SOURCE_REGISTRY,
+            permissionKeys,
+            customFieldDefinitions: customFieldDefinitions as never,
+          });
+          const sourceKnown = REPORT_DATA_SOURCE_REGISTRY.some(
+            (source) => source.key === report.dataSource,
+          );
+          for (const issue of validation.issues) {
+            const unresolvedColumn =
+              issue.degradation === REPORT_DEGRADATION_CLASSES.unresolvedColumn;
+            if (unresolvedColumn && !sourceKnown) continue;
+            add(
+              "report.definition.invariant",
+              [report.id, issue.code, issue.path.join(".")],
+              {
+                assertion: "R1",
+                reason: issue.code,
+                reportDefinitionId: report.id,
+                key: report.key,
+                version: report.version,
+                dataSource: report.dataSource,
+                path: issue.path,
+                message: issue.message,
+              },
+              unresolvedColumn ? "warning" : "error",
+            );
+          }
+        }
+      }
+
+      // §18 R2 — stale running executions and artifact/file linkage drift.
+      // A running row is stale when its 1:1 job is absent/not-running or its
+      // heartbeat lease has crossed the job runner's stale threshold. Purged
+      // artifacts are legitimate only after the seven-day retention boundary.
+      const jobsStaleSeconds = this.config.get<number>("JOBS_STALE_SECONDS", {
+        infer: true,
+      });
+      const reportStaleBefore = new Date(Date.now() - jobsStaleSeconds * 1000);
+      const artifactTtlMs = 7 * 24 * 60 * 60 * 1000;
+      const scanDate = (value: Date | string | null): Date | null =>
+        value === null ? null : value instanceof Date ? value : new Date(value);
+      for (const row of await this.repo.listReportExecutionsForConsistency(
+        tx,
+        reportStaleBefore,
+      )) {
+        if (row.status === "running") {
+          const staleHeartbeat =
+            row.jobId === null ||
+            row.jobStatus !== "running" ||
+            row.jobLockedAt === null ||
+            (scanDate(row.jobLockedAt)?.getTime() ?? 0) <
+              reportStaleBefore.getTime() ||
+            row.startedAt === null ||
+            (scanDate(row.startedAt)?.getTime() ?? 0) <
+              reportStaleBefore.getTime();
+          if (staleHeartbeat) {
+            add(
+              "report.execution.stale",
+              [row.executionId],
+              {
+                assertion: "R2",
+                reportExecutionId: row.executionId,
+                reportDefinitionId: row.reportDefinitionId,
+                startedAt: scanDate(row.startedAt)?.toISOString() ?? null,
+                jobId: row.jobId,
+                jobStatus: row.jobStatus,
+                jobLockedAt: scanDate(row.jobLockedAt)?.toISOString() ?? null,
+                staleBefore: reportStaleBefore.toISOString(),
+              },
+              "warning",
+            );
+          }
+        }
+        const artifactRetained =
+          row.completedAt !== null &&
+          (scanDate(row.completedAt)?.getTime() ?? 0) + artifactTtlMs >
+            Date.now();
+        if (row.fileObjectId !== null && !row.fileObjectExists) {
+          add(
+            "report.execution.artifact-linkage",
+            [row.executionId, "missing-file-object"],
+            {
+              assertion: "R2",
+              reportExecutionId: row.executionId,
+              reportDefinitionId: row.reportDefinitionId,
+              fileObjectId: row.fileObjectId,
+              fileObjectExists: row.fileObjectExists,
+            },
+            "warning",
+          );
+        }
+        if (
+          row.status === "completed" &&
+          artifactRetained &&
+          row.fileObjectId === null
+        ) {
+          add(
+            "report.execution.artifact-linkage",
+            [row.executionId, "missing-artifact-link"],
+            {
+              assertion: "R2",
+              reportExecutionId: row.executionId,
+              reportDefinitionId: row.reportDefinitionId,
+              completedAt: scanDate(row.completedAt)?.toISOString() ?? null,
+            },
+            "warning",
+          );
+        }
       }
 
       // workflow-reporting §7/§3.3 — conversion-window and registry-drift
@@ -500,77 +932,125 @@ export class ConsistencyService {
       // while the bounded workflow.legacy-backfill job converges the window;
       // registry shrinkage under an in-flight pinned version is warning-class
       // (repairable), never decode-error-class.
-      for (const instance of await this.workflowRepo.listLegacyWorkflowInstances(
-        tx,
-        {
-          limit: 1000,
-        },
-      )) {
-        add(
-          "workflow.runtime.legacy-unpinned-instance",
-          [instance.id],
-          {
-            workflowInstanceId: instance.id,
-            subjectType: instance.subjectType,
-            subjectId: instance.subjectId,
-            status: instance.status,
-          },
-          "warning",
+      const workflowLegacyCutoffRaw = this.config.get<string>(
+        "WORKFLOW_LEGACY_CONTRACT_CUTOFF_AT",
+        { infer: true },
+      );
+      const workflowLegacyCutoffAt =
+        typeof workflowLegacyCutoffRaw === "string" &&
+        workflowLegacyCutoffRaw !== ""
+          ? new Date(workflowLegacyCutoffRaw)
+          : undefined;
+      const workflowLegacySeverity =
+        workflowLegacyCutoffAt !== undefined &&
+        Number.isFinite(workflowLegacyCutoffAt.getTime()) &&
+        workflowLegacyCutoffAt.getTime() <= Date.now()
+          ? ("error" as const)
+          : ("warning" as const);
+      // The workflow scans keyset-page to completion on the id alone —
+      // resolve-by-absence is only honest when the scan covered EVERY
+      // eligible row. A capped oldest-first scan was the review-flagged
+      // truncation: stragglers beyond the cap would never journal, and
+      // (for the registry-shrink scan) dead terminal rows could crowd
+      // pending instances out of the page permanently, falsely resolving
+      // open findings while the drift persists.
+      const scanPageSize = this.config.get<number>(
+        "CONSISTENCY_SCAN_PAGE",
+        500,
+      );
+      let legacyInstanceCursor: string | undefined;
+      for (;;) {
+        const page = await this.workflowRepo.listLegacyWorkflowInstanceScanPage(
+          tx,
+          legacyInstanceCursor,
+          scanPageSize,
         );
+        if (page.length === 0) break;
+        for (const instance of page) {
+          add(
+            "workflow.runtime.legacy-unpinned-instance",
+            [instance.id],
+            {
+              workflowInstanceId: instance.id,
+              subjectType: instance.subjectType,
+              subjectId: instance.subjectId,
+              status: instance.status,
+            },
+            workflowLegacySeverity,
+          );
+        }
+        legacyInstanceCursor = page[page.length - 1]!.id;
+        if (page.length < scanPageSize) break;
       }
-      for (const task of await this.workflowRepo.listLegacyWorkflowTasks(tx, {
-        limit: 1000,
-      })) {
-        add(
-          "workflow.runtime.legacy-unpinned-task",
-          [task.id],
-          {
-            workflowTaskId: task.id,
-            workflowInstanceId: task.workflowInstanceId,
-            kind: task.kind,
-            status: task.status,
-          },
-          "warning",
+      let legacyTaskCursor: string | undefined;
+      for (;;) {
+        const page = await this.workflowRepo.listLegacyWorkflowTaskScanPage(
+          tx,
+          legacyTaskCursor,
+          scanPageSize,
         );
+        if (page.length === 0) break;
+        for (const task of page) {
+          add(
+            "workflow.runtime.legacy-unpinned-task",
+            [task.id],
+            {
+              workflowTaskId: task.id,
+              workflowInstanceId: task.workflowInstanceId,
+              kind: task.kind,
+              status: task.status,
+            },
+            workflowLegacySeverity,
+          );
+        }
+        legacyTaskCursor = page[page.length - 1]!.id;
+        if (page.length < scanPageSize) break;
       }
-      const workflowInstances =
-        await this.workflowRepo.listWorkflowInstancesForScan(tx, 1000);
       const versionInspections = new Map<
         string,
         Awaited<ReturnType<WorkflowCoreService["inspectWorkflowVersion"]>>
       >();
-      for (const instance of workflowInstances) {
-        if (
-          instance.status !== "pending" ||
-          instance.workflowVersionId === null
-        ) {
-          continue;
-        }
-        let inspection = versionInspections.get(instance.workflowVersionId);
-        if (inspection === undefined) {
-          inspection = await this.workflowCore.inspectWorkflowVersion(
+      let pinnedInstanceCursor: string | undefined;
+      for (;;) {
+        const page =
+          await this.workflowRepo.listPendingPinnedWorkflowInstancesScanPage(
             tx,
-            instance.workflowVersionId,
+            pinnedInstanceCursor,
+            scanPageSize,
           );
-          versionInspections.set(instance.workflowVersionId, inspection);
+        if (page.length === 0) break;
+        for (const instance of page) {
+          if (instance.workflowVersionId === null) {
+            continue;
+          }
+          let inspection = versionInspections.get(instance.workflowVersionId);
+          if (inspection === undefined) {
+            inspection = await this.workflowCore.inspectWorkflowVersion(
+              tx,
+              instance.workflowVersionId,
+            );
+            versionInspections.set(instance.workflowVersionId, inspection);
+          }
+          if (!inspection.valid) {
+            add(
+              "workflow.registry-shrink",
+              [instance.id],
+              {
+                workflowInstanceId: instance.id,
+                workflowVersionId: instance.workflowVersionId,
+                workflowDefinitionId:
+                  "definitionId" in inspection ? inspection.definitionId : null,
+                type: "type" in inspection ? inspection.type : null,
+                subjectType: instance.subjectType,
+                subjectId: instance.subjectId,
+                reason: inspection.reason,
+              },
+              "warning",
+            );
+          }
         }
-        if (!inspection.valid) {
-          add(
-            "workflow.registry-shrink",
-            [instance.id],
-            {
-              workflowInstanceId: instance.id,
-              workflowVersionId: instance.workflowVersionId,
-              workflowDefinitionId:
-                "definitionId" in inspection ? inspection.definitionId : null,
-              type: "type" in inspection ? inspection.type : null,
-              subjectType: instance.subjectType,
-              subjectId: instance.subjectId,
-              reason: inspection.reason,
-            },
-            "warning",
-          );
-        }
+        pinnedInstanceCursor = page[page.length - 1]!.id;
+        if (page.length < scanPageSize) break;
       }
 
       // workflow-reporting §18 W5 — the SLA drift detector: a LIVE
@@ -585,10 +1065,6 @@ export class ConsistencyService {
       // after an unfiltered oldest-first truncation was the P5-T4 review
       // defect: historical rows could crowd newer eligible approvals out of
       // the page permanently.
-      const scanPageSize = this.config.get<number>(
-        "CONSISTENCY_SCAN_PAGE",
-        500,
-      );
       // Keyset on the task id alone: the scan pages to completion either
       // way, and a (createdAt, id) tuple cursor round-trips createdAt
       // through the JS driver's millisecond precision — legacy rows

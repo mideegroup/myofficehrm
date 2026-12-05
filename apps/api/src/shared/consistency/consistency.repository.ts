@@ -15,6 +15,12 @@ import {
   listOnLeaveWithoutCoverage,
   listOverdrawnLeaveBalances,
   listPrimaryFlagViolations,
+  listWorkflowVersionStatusDrift,
+  listWorkflowDefinitionRowsForConsistency,
+  listWorkflowGraphRowsForConsistency,
+  listWorkflowPinScanRows,
+  listPublishedReportDefinitionsForConsistency,
+  listReportExecutionsForConsistency,
   listRequestsWithDanglingAttachment,
   listRequestsWithDanglingType,
   listSeparatedWithActiveEmployment,
@@ -176,6 +182,30 @@ export class ConsistencyRepository {
   }
   listLiveWorkSchedules(tx: BusinessTx) {
     return listLiveWorkSchedules(tx);
+  }
+
+  // ── workflow-reporting §18 scans (P5-T10) ─────────────────────────
+
+  listWorkflowVersionStatusDrift(tx: BusinessTx) {
+    return listWorkflowVersionStatusDrift(tx);
+  }
+  listWorkflowDefinitionRowsForConsistency(tx: BusinessTx) {
+    return listWorkflowDefinitionRowsForConsistency(tx);
+  }
+  listWorkflowGraphRowsForConsistency(
+    tx: BusinessTx,
+    workflowVersionId: string,
+  ) {
+    return listWorkflowGraphRowsForConsistency(tx, workflowVersionId);
+  }
+  listWorkflowPinScanRows(tx: BusinessTx) {
+    return listWorkflowPinScanRows(tx);
+  }
+  listPublishedReportDefinitionsForConsistency(tx: BusinessTx) {
+    return listPublishedReportDefinitionsForConsistency(tx);
+  }
+  listReportExecutionsForConsistency(tx: BusinessTx, staleBefore: Date) {
+    return listReportExecutionsForConsistency(tx, staleBefore);
   }
 
   // ── workflow-reporting §18 WH1 scans ─────────────────────────────

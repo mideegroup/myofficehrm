@@ -4,16 +4,23 @@ import { randomUUID } from "node:crypto";
 
 import type { INestApplicationContext } from "@nestjs/common";
 import { Global, Module } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
+  connectErasure,
+  ensureBuiltInWorkflowGraph,
   insertWorkflowDefinition,
   insertWorkflowNode,
   insertWorkflowTransition,
   insertWorkflowVersion,
+  insertReportDefinition,
+  insertReportExecution,
+  sql,
   updateWorkflowNodeConfig,
+  updateWorkflowVersion,
   updateWorkflowTaskCreatedAt,
   updateWorkflowTaskSlaSchedule,
 } from "@myofficehrm/db-business";
@@ -37,9 +44,12 @@ import { NotificationRepository } from "./shared/notifications/notification.repo
 import { OrgRepository } from "./shared/org/org.repository.js";
 import { OutboxService } from "./shared/outbox/outbox.service.js";
 import { JobRepository } from "./shared/jobs/job.repository.js";
+import { LeaveRepository } from "./shared/leave/leave.repository.js";
 import { JobRunnerService } from "./shared/jobs/job-runner.service.js";
 import { specTenantDirectory } from "./shared/jobs/spec-tenant-directory.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { WebhookRepository } from "./shared/webhooks/webhook.repository.js";
+import { WebhookService } from "./shared/webhooks/webhook.service.js";
 import {
   WorkflowCoreService,
   type WorkflowSubjectBinding,
@@ -62,7 +72,9 @@ import { JobConsumersService } from "./hrm/jobs/job-consumers.service.js";
  * outbox together.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 90_000;
 const jobTenant = randomUUID();
@@ -89,6 +101,11 @@ let consistency: ConsistencyService;
 let consistencyRepo: ConsistencyRepository;
 let runner: JobRunnerService;
 let jobRepo: JobRepository;
+let leaveRepo: LeaveRepository;
+let webhooks: WebhookService;
+let webhookRepo: WebhookRepository;
+let configService: ConfigService;
+let owner: Awaited<ReturnType<typeof connectErasure>> | undefined;
 
 const SUBJECT_TYPE = "leaveRequest";
 const WORKFLOW_TYPE = "leave.request";
@@ -466,6 +483,26 @@ async function fixture(
   };
 }
 
+async function ownerQuery<T = Record<string, unknown>>(
+  tenantId: string,
+  text: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  await owner!.query("BEGIN");
+  try {
+    await owner!.query(
+      `SELECT set_config('app.current_tenant_id', $1::text, true)`,
+      [tenantId],
+    );
+    const result = await owner!.query(text, params);
+    await owner!.query("COMMIT");
+    return result.rows as T[];
+  } catch (error) {
+    await owner!.query("ROLLBACK").catch(() => {});
+    throw error;
+  }
+}
+
 async function processAt(tenantId: string, taskId: string, now: Date) {
   return run(tenantId, () =>
     wfRepo.withTx((tx) => core.processSlaTask(tx, taskId, now)),
@@ -512,6 +549,11 @@ beforeAll(async () => {
   consistencyRepo = app.get(ConsistencyRepository);
   runner = app.get(JobRunnerService);
   jobRepo = app.get(JobRepository);
+  leaveRepo = app.get(LeaveRepository);
+  webhooks = app.get(WebhookService);
+  webhookRepo = app.get(WebhookRepository);
+  configService = app.get(ConfigService);
+  owner = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
   core.registerSubject(SPEC_BINDING);
 });
 
@@ -519,6 +561,7 @@ afterAll(async () => {
   if (!DB) return;
   core.clearSubjects();
   stubEmployees.clear();
+  await owner?.end().catch(() => {});
   await app.close();
 });
 
@@ -709,6 +752,195 @@ describe("workflow.sla — deterministic reminder/timeout/escalation sweep", () 
       expect(
         await eventsOf(cancelledFixture.tenantId, "workflow.task.timed-out"),
       ).toHaveLength(0);
+      expect(
+        await eventsOf(
+          cancelledFixture.tenantId,
+          "workflow.instance.cancelled",
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
+  envIt(
+    "legacy conversion is exactly-once: backfill pins NULL rows, emits nothing, and a converged re-run is a no-op",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = randomUUID();
+      const assigneeUser = await seedUser(tenantId);
+      const assignee = await seedEmployee(tenantId, {
+        userId: assigneeUser.id,
+      });
+      const subject = await seedEmployee(tenantId);
+      const subjectId = randomUUID();
+      stubEmployees.set(subjectId, {
+        subjectEmployeeId: subject.id,
+        assigneeEmployeeId: assignee.id,
+      });
+      const minted = await run(tenantId, () =>
+        wfRepo.withTx(async (tx) => {
+          await ensureBuiltInWorkflowGraph(tx, tenantId);
+          const triggered = await core.trigger(tx, {
+            eventType: "leave.requested",
+            delivery: "transactional",
+            eventId: randomUUID(),
+            payload: { requestId: subjectId },
+            type: WORKFLOW_TYPE,
+            subjectType: SUBJECT_TYPE,
+            requestedBy: null,
+            createdBy: null,
+          });
+          if (triggered.waitTask === undefined) {
+            throw new Error("built-in fixture minted no approval task");
+          }
+          return { instance: triggered.instance, task: triggered.waitTask };
+        }),
+      );
+      const eventsBefore = await run(tenantId, () =>
+        wfRepo.withTx((tx) => outbox.listEvents(tx)),
+      );
+      await run(tenantId, () =>
+        wfRepo.withTx(async (tx) => {
+          await tx.execute(sql`
+            UPDATE business.workflow_instances
+               SET workflow_definition_id = NULL,
+                   workflow_version_id = NULL,
+                   current_node_id = NULL,
+                   updated_at = now()
+             WHERE id = ${minted.instance.id}
+          `);
+          await tx.execute(sql`
+            UPDATE business.workflow_tasks
+               SET workflow_node_id = NULL, updated_at = now()
+             WHERE id = ${minted.task.id}
+          `);
+        }),
+      );
+
+      const first = await run(tenantId, () =>
+        wfRepo.withTx((tx) => core.backfillLegacyRows(tx)),
+      );
+      expect(first).toEqual({
+        instancesPinned: 1,
+        tasksPinned: 1,
+        remainingInstances: 0,
+        remainingTasks: 0,
+      });
+      const eventsAfterFirst = await run(tenantId, () =>
+        wfRepo.withTx((tx) => outbox.listEvents(tx)),
+      );
+      expect(eventsAfterFirst.map((event) => event.id)).toEqual(
+        eventsBefore.map((event) => event.id),
+      );
+
+      const second = await run(tenantId, () =>
+        wfRepo.withTx((tx) => core.backfillLegacyRows(tx)),
+      );
+      expect(second).toEqual({
+        instancesPinned: 0,
+        tasksPinned: 0,
+        remainingInstances: 0,
+        remainingTasks: 0,
+      });
+      const converged = await run(tenantId, () =>
+        wfRepo.withTx(async (tx) => ({
+          instance: await wfRepo.findWorkflowInstanceById(
+            tx,
+            minted.instance.id,
+          ),
+          task: await wfRepo.findWorkflowTaskById(tx, minted.task.id),
+        })),
+      );
+      expect(converged.instance?.workflowDefinitionId).not.toBeNull();
+      expect(converged.instance?.workflowVersionId).not.toBeNull();
+      expect(converged.instance?.currentNodeId).not.toBeNull();
+      expect(converged.task?.workflowNodeId).not.toBeNull();
+      expect(
+        (converged.instance?.context as Record<string, unknown>)["migration"],
+      ).toMatchObject({ legacyBackfill: true });
+    },
+  );
+
+  envIt(
+    "§17.2 lifecycle events emit in-transaction: a terminal-hook failure rolls back state and event together",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const f = await fixture({ includeTimeoutBranch: false });
+      expect(
+        await eventsOf(f.tenantId, "workflow.instance.started"),
+      ).toHaveLength(1);
+      expect(await eventsOf(f.tenantId, "workflow.task.assigned")).toHaveLength(
+        1,
+      );
+      const originalPostTerminal = SPEC_BINDING.postTerminal;
+      SPEC_BINDING.postTerminal = () =>
+        Promise.reject(new Error("spec terminal failure"));
+      try {
+        await expect(
+          run(f.tenantId, () =>
+            wfRepo.withTx((tx) =>
+              core.decide(tx, f.task.id, {
+                decision: "rejected",
+                comment: "spec rejection",
+                actor: actor(f.tenantId, { userId: f.assigneeUser.id }),
+              }),
+            ),
+          ),
+        ).rejects.toThrow("spec terminal failure");
+      } finally {
+        SPEC_BINDING.postTerminal = originalPostTerminal;
+      }
+      const locked = await run(f.tenantId, () =>
+        wfRepo.withTx(async (tx) => ({
+          instance: await wfRepo.findWorkflowInstanceById(tx, f.instance.id),
+          task: await wfRepo.findWorkflowTaskById(tx, f.task.id),
+        })),
+      );
+      expect(locked.instance?.status).toBe("pending");
+      expect(locked.task?.status).toBe("pending");
+      expect(await eventsOf(f.tenantId, "workflow.task.decided")).toHaveLength(
+        0,
+      );
+      expect(
+        await eventsOf(f.tenantId, "workflow.instance.completed"),
+      ).toHaveLength(0);
+
+      const subscription = await run(f.tenantId, () =>
+        webhooks.create(
+          {
+            url: "https://1.1.1.1/workflow-task-decided",
+            events: ["workflow.task.decided"],
+          },
+          actor(f.tenantId, { permissions: ["webhook:write"] }),
+          {},
+        ),
+      );
+      await run(f.tenantId, () =>
+        wfRepo.withTx((tx) =>
+          core.decide(tx, f.task.id, {
+            decision: "rejected",
+            comment: "spec rejection",
+            actor: actor(f.tenantId, { userId: f.assigneeUser.id }),
+          }),
+        ),
+      );
+      const decidedEvents = await eventsOf(f.tenantId, "workflow.task.decided");
+      expect(decidedEvents).toHaveLength(1);
+      expect(
+        await eventsOf(f.tenantId, "workflow.instance.rejected"),
+      ).toHaveLength(1);
+      await run(f.tenantId, () => outbox.drainPending(f.tenantId));
+      const deliveries = await run(f.tenantId, () =>
+        webhookRepo.withTx((tx) =>
+          webhookRepo.listDeliveries(tx, {
+            subscriptionId: subscription.subscription.id,
+          }),
+        ),
+      );
+      expect(
+        deliveries.some(
+          (delivery) => delivery.outboxEventId === decidedEvents[0]!.id,
+        ),
+      ).toBe(true);
     },
   );
 
@@ -1139,6 +1371,628 @@ describe("workflow consistency lane — W5 + registry shrink", () => {
             w.detail["workflowTaskId"] === f.task.id,
         ),
       ).toBe(true);
+    },
+  );
+  envIt(
+    "an in-flight instance completes on pinned v1 after v2 publishes; registry shrink rejects new triggers fail-closed and journals the in-flight instance",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const f = await fixture({ includeTimeoutBranch: false });
+      const victim = await fixture({ includeTimeoutBranch: false });
+      const v1Id = f.instance.workflowVersionId;
+      expect(v1Id).not.toBeNull();
+      await run(f.tenantId, () =>
+        wfRepo.withTx(async (tx) => {
+          await updateWorkflowVersion(
+            tx,
+            v1Id!,
+            { status: "superseded" },
+            "published",
+          );
+          const v2 = await insertWorkflowVersion(tx, f.tenantId, {
+            workflowDefinitionId: f.instance.workflowDefinitionId!,
+            version: 2,
+            schemaVersion: 1,
+            status: "published",
+            publishedAt: new Date(),
+            publishedBy: null,
+            createdBy: null,
+          });
+          const start = await insertWorkflowNode(tx, f.tenantId, {
+            workflowVersionId: v2.id,
+            key: "start",
+            type: "trigger",
+            config: { eventType: "leave.requested", delivery: "transactional" },
+            schemaVersion: 1,
+            createdBy: null,
+          });
+          const apply = await insertWorkflowNode(tx, f.tenantId, {
+            workflowVersionId: v2.id,
+            key: "apply",
+            type: "update-field",
+            config: { target: "leave.request.apply-approval", value: null },
+            schemaVersion: 1,
+            createdBy: null,
+          });
+          const done = await insertWorkflowNode(tx, f.tenantId, {
+            workflowVersionId: v2.id,
+            key: "done",
+            type: "complete",
+            config: { outcome: "approved" },
+            schemaVersion: 1,
+            createdBy: null,
+          });
+          for (const [fromNodeId, toNodeId, outcome] of [
+            [start.id, apply.id, "always"],
+            [apply.id, done.id, "always"],
+          ] as const) {
+            await insertWorkflowTransition(tx, f.tenantId, {
+              workflowVersionId: v2.id,
+              fromNodeId,
+              toNodeId,
+              outcome,
+              schemaVersion: 1,
+              createdBy: null,
+            });
+          }
+        }),
+      );
+
+      const firstActor = actor(f.tenantId, { userId: f.assigneeUser.id });
+      await run(f.tenantId, () =>
+        wfRepo.withTx((tx) =>
+          core.decide(tx, f.task.id, {
+            decision: "approved",
+            actor: firstActor,
+          }),
+        ),
+      );
+      const tasks = await run(f.tenantId, () =>
+        wfRepo.withTx((tx) =>
+          wfRepo.listWorkflowTasksByInstance(tx, f.instance.id),
+        ),
+      );
+      const second = tasks.find(
+        (row) => row.status === "pending" && row.id !== f.task.id,
+      );
+      expect(second).toBeDefined();
+      const secondActor = actor(f.tenantId, { userId: f.nextUser.id });
+      const completed = await run(f.tenantId, () =>
+        wfRepo.withTx((tx) =>
+          core.decide(tx, second!.id, {
+            decision: "approved",
+            actor: secondActor,
+          }),
+        ),
+      );
+      expect(completed.instance.workflowVersionId).toBe(v1Id);
+      expect(completed.instance.status).toBe("approved");
+      expect(
+        (await eventsOf(f.tenantId, "workflow.task.decided")).some((event) =>
+          [f.task.id, second!.id].includes(
+            String(
+              (event.payload as Record<string, unknown>)["workflowTaskId"],
+            ),
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        (await eventsOf(f.tenantId, "workflow.instance.completed")).some(
+          (event) =>
+            (event.payload as Record<string, unknown>)["workflowInstanceId"] ===
+            f.instance.id,
+        ),
+      ).toBe(true);
+      expect(
+        (await eventsOf(f.tenantId, "workflow.task.completed")).some(
+          (event) =>
+            (event.payload as Record<string, unknown>)["workflowInstanceId"] ===
+            f.instance.id,
+        ),
+      ).toBe(true);
+
+      const originalTargets = SPEC_BINDING.updateTargets;
+      try {
+        (
+          SPEC_BINDING as { updateTargets: typeof originalTargets }
+        ).updateTargets = {};
+        const shrunkSubject = randomUUID();
+        stubEmployees.set(shrunkSubject, {
+          subjectEmployeeId: victim.subject.id,
+          assigneeEmployeeId: victim.assignee.id,
+        });
+        let code: string | undefined;
+        try {
+          await run(f.tenantId, () =>
+            wfRepo.withTx((tx) =>
+              core.trigger(tx, {
+                eventType: "leave.requested",
+                delivery: "transactional",
+                eventId: randomUUID(),
+                payload: { requestId: shrunkSubject },
+                type: WORKFLOW_TYPE,
+                subjectType: SUBJECT_TYPE,
+                requestedBy: null,
+                createdBy: null,
+              }),
+            ),
+          );
+        } catch (error) {
+          const response = (
+            error as { getResponse?: () => unknown }
+          ).getResponse?.();
+          code =
+            typeof response === "object" && response !== null
+              ? (response as { code?: string }).code
+              : undefined;
+        }
+        expect(code).toBe("WORKFLOW_DEFINITION_UNAVAILABLE");
+        const scan = await run(victim.tenantId, () => consistency.runScan());
+        expect(
+          scan.warnings.some(
+            (w) =>
+              w.kind === "workflow.registry-shrink" &&
+              w.detail["workflowInstanceId"] === victim.instance.id,
+          ),
+        ).toBe(true);
+      } finally {
+        (
+          SPEC_BINDING as { updateTargets: typeof originalTargets }
+        ).updateTargets = originalTargets;
+      }
+    },
+  );
+
+  envIt(
+    "W1/W2/W3/W4/R1/R2 journal planted drift at the contract severities and resolve by absence",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const f = await fixture({ includeTimeoutBranch: false });
+      const danglingNodeId = randomUUID();
+      const artifactFileId = randomUUID();
+      const reportKey = `r1-${randomUUID().slice(0, 8)}`;
+      let uncoveredRequestId = "";
+      let staleExecutionId = "";
+      let linkageExecutionId = "";
+      let duplicateVersionId = "";
+      let publishedIndexDropped = false;
+      let reportFileFkDropped = false;
+
+      const restorePublishedUnique = async () => {
+        if (duplicateVersionId !== "") {
+          await ownerQuery(
+            f.tenantId,
+            `DELETE FROM business.workflow_versions
+              WHERE tenant_id = $1 AND id = $2`,
+            [f.tenantId, duplicateVersionId],
+          );
+          duplicateVersionId = "";
+        }
+        if (publishedIndexDropped) {
+          await ownerQuery(
+            f.tenantId,
+            `CREATE UNIQUE INDEX IF NOT EXISTS workflow_versions_one_published_per_definition
+               ON business.workflow_versions (tenant_id, workflow_definition_id)
+               WHERE status = 'published'`,
+          );
+          publishedIndexDropped = false;
+        }
+      };
+      const restoreReportFileFk = async () => {
+        if (!reportFileFkDropped) return;
+        if (linkageExecutionId !== "") {
+          await ownerQuery(
+            f.tenantId,
+            `UPDATE business.report_executions
+                SET file_object_id = NULL, updated_at = now()
+              WHERE tenant_id = $1 AND id = $2`,
+            [f.tenantId, linkageExecutionId],
+          );
+        }
+        await ownerQuery(
+          f.tenantId,
+          `DO $$
+           BEGIN
+             IF NOT EXISTS (
+               SELECT 1 FROM pg_constraint c
+               JOIN pg_class t ON t.oid = c.conrelid
+               JOIN pg_namespace n ON n.oid = t.relnamespace
+              WHERE n.nspname = 'business' AND t.relname = 'report_executions'
+                AND c.conname = 'report_executions_tenant_id_file_object_id_fkey'
+             ) THEN
+               ALTER TABLE business.report_executions
+                 ADD CONSTRAINT report_executions_tenant_id_file_object_id_fkey
+                 FOREIGN KEY (tenant_id, file_object_id)
+                 REFERENCES business.file_objects (tenant_id, id)
+                 ON DELETE RESTRICT;
+             END IF;
+           END $$`,
+        );
+        reportFileFkDropped = false;
+      };
+
+      try {
+        await ownerQuery(
+          f.tenantId,
+          `DROP INDEX IF EXISTS business.workflow_versions_one_published_per_definition`,
+        );
+        publishedIndexDropped = true;
+        duplicateVersionId = await run(f.tenantId, () =>
+          wfRepo.withTx(async (tx) => {
+            const duplicate = await insertWorkflowVersion(tx, f.tenantId, {
+              workflowDefinitionId: f.instance.workflowDefinitionId!,
+              version: 2,
+              schemaVersion: 1,
+              status: "published",
+              publishedAt: new Date(),
+              createdBy: null,
+            });
+            return duplicate.id;
+          }),
+        );
+
+        await run(f.tenantId, () =>
+          wfRepo.withTx(async (tx) => {
+            await insertWorkflowNode(tx, f.tenantId, {
+              workflowVersionId: f.instance.workflowVersionId!,
+              key: "orphaned-node",
+              type: "complete",
+              config: { outcome: "completed" },
+              schemaVersion: 1,
+              createdBy: null,
+            });
+            await tx.execute(sql`
+              UPDATE business.workflow_instances
+                 SET current_node_id = ${danglingNodeId}, updated_at = now()
+               WHERE id = ${f.instance.id}
+            `);
+
+            const leaveType = await leaveRepo.insertLeaveType(tx, {
+              code: `W3${randomUUID().slice(0, 8).replaceAll("-", "x")}`,
+              name: "W3 fixture",
+              unit: "day",
+              createdBy: null,
+            });
+            const uncovered = await leaveRepo.insertLeaveRequest(tx, {
+              employeeId: f.subject.id,
+              leaveTypeId: leaveType.id,
+              startDate: "2099-01-04",
+              endDate: "2099-01-04",
+              unit: "day",
+              amount: "1.00",
+              reason: "planted W3 coverage drift",
+              status: "submitted",
+              createdBy: f.assigneeUser.id,
+            });
+            uncoveredRequestId = uncovered.id;
+
+            const badColumn = await insertReportDefinition(tx, f.tenantId, {
+              key: `${reportKey}-col`,
+              version: 1,
+              schemaVersion: 1,
+              status: "published",
+              name: "R1 unresolved column fixture",
+              dataSource: "employee",
+              definition: {
+                columns: [{ key: "no.such.column", label: "Missing" }],
+                outputFormats: ["table"],
+              },
+              createdBy: null,
+            });
+            for (const [suffix, dataSource, definition] of [
+              ["shape", "employee", { columns: [], outputFormats: ["table"] }],
+              [
+                "source",
+                "missing-source",
+                {
+                  columns: [{ key: "employeeNumber", label: "Number" }],
+                  outputFormats: ["table"],
+                },
+              ],
+              [
+                "perm",
+                "employee",
+                {
+                  columns: [{ key: "employeeNumber", label: "Number" }],
+                  permissions: ["invented:permission"],
+                  outputFormats: ["table"],
+                },
+              ],
+            ] as const) {
+              await insertReportDefinition(tx, f.tenantId, {
+                key: `${reportKey}-${suffix}`,
+                version: 1,
+                schemaVersion: 1,
+                status: "published",
+                name: `R1 ${suffix} fixture`,
+                dataSource,
+                definition,
+                createdBy: null,
+              });
+            }
+
+            const stale = await insertReportExecution(tx, f.tenantId, {
+              reportDefinitionId: badColumn.id,
+              reportVersion: 1,
+              requestedBy: f.assigneeUser.id,
+              createdBy: f.assigneeUser.id,
+            });
+            staleExecutionId = stale.id;
+            await tx.execute(sql`
+              UPDATE business.report_executions
+                 SET status = 'running', started_at = now() - interval '1 hour',
+                     updated_at = now()
+               WHERE id = ${stale.id}
+            `);
+
+            await tx.execute(sql`
+              INSERT INTO business.file_objects
+                (tenant_id, id, bucket, original_name, mime_declared,
+                 mime_detected, size_bytes, status, uploaded_by)
+              VALUES
+                (${f.tenantId}, ${artifactFileId}, 'report-artifacts',
+                 'r2-linkage.csv', 'text/csv', 'text/csv', 4, 'clean',
+                 ${f.assigneeUser.id})
+            `);
+            const linked = await insertReportExecution(tx, f.tenantId, {
+              reportDefinitionId: badColumn.id,
+              reportVersion: 1,
+              requestedBy: f.assigneeUser.id,
+              createdBy: f.assigneeUser.id,
+            });
+            linkageExecutionId = linked.id;
+            await tx.execute(sql`
+              UPDATE business.report_executions
+                 SET status = 'completed', completed_at = now(),
+                     file_object_id = ${artifactFileId}, row_count = 1,
+                     byte_size = 4, updated_at = now()
+               WHERE id = ${linked.id}
+            `);
+          }),
+        );
+
+        await ownerQuery(
+          f.tenantId,
+          `ALTER TABLE business.report_executions
+             DROP CONSTRAINT IF EXISTS report_executions_tenant_id_file_object_id_fkey`,
+        );
+        reportFileFkDropped = true;
+        await ownerQuery(
+          f.tenantId,
+          `DELETE FROM business.file_objects
+            WHERE tenant_id = $1 AND id = $2`,
+          [f.tenantId, artifactFileId],
+        );
+
+        const scan = await run(f.tenantId, () => consistency.runScan());
+        const has = (
+          rows: readonly { kind: string; detail: Record<string, unknown> }[],
+          kind: string,
+          predicate: (detail: Record<string, unknown>) => boolean = () => true,
+        ) => rows.some((x) => x.kind === kind && predicate(x.detail));
+        expect(
+          has(
+            scan.errors,
+            "workflow.definition.invariant",
+            (d) => d["invariant"] === "multiple-live-version",
+          ),
+        ).toBe(true);
+        expect(
+          has(
+            scan.errors,
+            "workflow.definition.invariant",
+            (d) =>
+              d["invariant"] === "published-graph" &&
+              d["workflowVersionId"] === f.instance.workflowVersionId,
+          ),
+        ).toBe(true);
+        expect(has(scan.errors, "workflow.instance.pin-unresolvable")).toBe(
+          true,
+        );
+        expect(
+          has(
+            scan.errors,
+            "leave.request.binding-drift",
+            (d) => d["leaveRequestId"] === uncoveredRequestId,
+          ),
+        ).toBe(true);
+        expect(
+          has(scan.warnings, "workflow.runtime.legacy-unpinned-instance"),
+        ).toBe(false);
+        expect(
+          has(
+            scan.warnings,
+            "report.definition.invariant",
+            (d) => d["reason"] === "unknown-column",
+          ),
+        ).toBe(true);
+        for (const reason of ["unknown-data-source", "unknown-permission"]) {
+          expect(
+            has(
+              scan.errors,
+              "report.definition.invariant",
+              (d) => d["reason"] === reason,
+            ),
+          ).toBe(true);
+        }
+        expect(
+          scan.errors.some((x) => x.kind === "report.definition.invariant"),
+        ).toBe(true);
+        expect(has(scan.warnings, "report.execution.stale")).toBe(true);
+        expect(
+          has(
+            scan.warnings,
+            "report.execution.artifact-linkage",
+            (d) => d["reportExecutionId"] === linkageExecutionId,
+          ),
+        ).toBe(true);
+
+        await run(f.tenantId, () =>
+          wfRepo.withTx(async (tx) => {
+            await tx.execute(sql`
+              UPDATE business.workflow_instances
+                 SET current_node_id = NULL,
+                     workflow_version_id = NULL,
+                     workflow_definition_id = NULL,
+                     updated_at = now()
+               WHERE id = ${f.instance.id}
+            `);
+            await tx.execute(sql`
+              UPDATE business.workflow_tasks
+                 SET workflow_node_id = NULL, updated_at = now()
+               WHERE id = ${f.task.id}
+            `);
+          }),
+        );
+        const legacyScan = await run(f.tenantId, () => consistency.runScan());
+        expect(
+          has(
+            legacyScan.warnings,
+            "workflow.runtime.legacy-unpinned-instance",
+            (d) => d["workflowInstanceId"] === f.instance.id,
+          ),
+        ).toBe(true);
+        expect(
+          has(
+            legacyScan.warnings,
+            "workflow.runtime.legacy-unpinned-task",
+            (d) => d["workflowTaskId"] === f.task.id,
+          ),
+        ).toBe(true);
+        expect(
+          has(
+            legacyScan.errors,
+            "workflow.instance.pin-unresolvable",
+            (d) => d["workflowInstanceId"] === f.instance.id,
+          ),
+        ).toBe(false);
+
+        configService.set(
+          "WORKFLOW_LEGACY_CONTRACT_CUTOFF_AT",
+          "2000-01-01T00:00:00Z",
+        );
+        const cutoffScan = await run(f.tenantId, () => consistency.runScan());
+        expect(
+          has(
+            cutoffScan.errors,
+            "workflow.runtime.legacy-unpinned-instance",
+            (d) => d["workflowInstanceId"] === f.instance.id,
+          ),
+        ).toBe(true);
+        expect(
+          has(
+            cutoffScan.errors,
+            "workflow.runtime.legacy-unpinned-task",
+            (d) => d["workflowTaskId"] === f.task.id,
+          ),
+        ).toBe(true);
+        configService.set(
+          "WORKFLOW_LEGACY_CONTRACT_CUTOFF_AT",
+          "2999-01-01T00:00:00Z",
+        );
+
+        await run(f.tenantId, () =>
+          wfRepo.withTx(async (tx) => {
+            await tx.execute(sql`
+              DELETE FROM business.workflow_nodes
+               WHERE tenant_id = ${f.tenantId} AND key = 'orphaned-node'
+            `);
+            await tx.execute(sql`
+              UPDATE business.workflow_tasks
+                 SET workflow_node_id = ${f.task.workflowNodeId}, updated_at = now()
+               WHERE id = ${f.task.id}
+            `);
+            await tx.execute(sql`
+              UPDATE business.workflow_instances i
+                 SET current_node_id = t.workflow_node_id,
+                     workflow_version_id = ${f.instance.workflowVersionId},
+                     workflow_definition_id = ${f.instance.workflowDefinitionId},
+                     updated_at = now()
+                FROM business.workflow_tasks t
+               WHERE i.id = ${f.instance.id} AND t.id = ${f.task.id}
+            `);
+            await tx.execute(sql`
+              UPDATE business.leave_requests
+                 SET status = 'cancelled', updated_at = now()
+               WHERE id = ${uncoveredRequestId}
+            `);
+            await tx.execute(sql`
+              UPDATE business.report_executions
+                 SET status = 'failed', completed_at = now(), updated_at = now()
+               WHERE id = ${staleExecutionId}
+            `);
+            await tx.execute(sql`
+              UPDATE business.report_executions
+                 SET status = 'failed', file_object_id = NULL, updated_at = now()
+               WHERE id = ${linkageExecutionId}
+            `);
+            await tx.execute(sql`
+              UPDATE business.report_definitions
+                 SET status = 'draft', updated_at = now()
+               WHERE tenant_id = ${f.tenantId} AND key LIKE ${`${reportKey}-%`}
+            `);
+          }),
+        );
+        await restorePublishedUnique();
+        await restoreReportFileFk();
+
+        await run(f.tenantId, () => consistency.runScan());
+        const open = await run(f.tenantId, () =>
+          consistencyRepo.withTx((tx) =>
+            consistencyRepo.listFindingsPage(tx, {
+              status: "open",
+              limit: 200,
+            }),
+          ),
+        );
+        const stillOpen = (kind: string, detailKey: string, id: unknown) =>
+          open.some(
+            (row) =>
+              row.kind === kind &&
+              (row.detail as Record<string, unknown>)[detailKey] === id,
+          );
+        for (const [kind, key, id] of [
+          [
+            "workflow.definition.invariant",
+            "workflowVersionId",
+            f.instance.workflowVersionId,
+          ],
+          [
+            "workflow.instance.pin-unresolvable",
+            "workflowInstanceId",
+            f.instance.id,
+          ],
+          [
+            "workflow.runtime.legacy-unpinned-instance",
+            "workflowInstanceId",
+            f.instance.id,
+          ],
+          [
+            "workflow.runtime.legacy-unpinned-task",
+            "workflowTaskId",
+            f.task.id,
+          ],
+          ["leave.request.binding-drift", "leaveRequestId", uncoveredRequestId],
+          ["report.execution.stale", "reportExecutionId", staleExecutionId],
+          [
+            "report.execution.artifact-linkage",
+            "reportExecutionId",
+            linkageExecutionId,
+          ],
+        ] as const) {
+          expect(stillOpen(kind, key, id)).toBe(false);
+        }
+        expect(
+          open.some((row) => {
+            if (row.kind !== "report.definition.invariant") return false;
+            const key = (row.detail as Record<string, unknown>)["key"];
+            return typeof key === "string" && key.startsWith(reportKey);
+          }),
+        ).toBe(false);
+      } finally {
+        await restorePublishedUnique().catch(() => {});
+        await restoreReportFileFk().catch(() => {});
+      }
     },
   );
 });

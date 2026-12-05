@@ -34,9 +34,11 @@ import {
   insertWorkflowTask,
   latestWorkflowTaskSequence,
   listLegacyWorkflowInstances,
+  listLegacyWorkflowInstanceScanPage,
   listLegacyWorkflowTasks,
+  listLegacyWorkflowTaskScanPage,
+  listPendingPinnedWorkflowInstancesScanPage,
   listPublishedWorkflowVersionsForScan,
-  listWorkflowInstancesForScan,
   listWorkflowNodesByVersion,
   listPendingApprovalSlaScanPage,
   listWorkflowTransitionsByVersion,
@@ -477,8 +479,28 @@ export class WorkflowRepository {
     return backfillWorkflowTaskNode(tx, id, workflowNodeId);
   }
 
-  listWorkflowInstancesForScan(tx: BusinessTx, limit?: number) {
-    return listWorkflowInstancesForScan(tx, limit);
+  listPendingPinnedWorkflowInstancesScanPage(
+    tx: BusinessTx,
+    cursor: string | undefined,
+    limit: number,
+  ) {
+    return listPendingPinnedWorkflowInstancesScanPage(tx, cursor, limit);
+  }
+
+  listLegacyWorkflowInstanceScanPage(
+    tx: BusinessTx,
+    cursor: string | undefined,
+    limit: number,
+  ) {
+    return listLegacyWorkflowInstanceScanPage(tx, cursor, limit);
+  }
+
+  listLegacyWorkflowTaskScanPage(
+    tx: BusinessTx,
+    cursor: string | undefined,
+    limit: number,
+  ) {
+    return listLegacyWorkflowTaskScanPage(tx, cursor, limit);
   }
 
   /** §18 W5's eligible-set page — pending approvals on pending instances
