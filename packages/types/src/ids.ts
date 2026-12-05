@@ -15,6 +15,10 @@
  */
 export type Brand<Name extends string> = { readonly __brand: Name };
 
+declare const crypto: {
+  randomUUID(): string;
+};
+
 /** Cryptographically-random UUID v4 (Web Crypto — Node ≥ 20 + browsers). */
 function uuid(): string {
   return crypto.randomUUID();

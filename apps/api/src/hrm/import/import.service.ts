@@ -614,7 +614,7 @@ export class ImportService {
       const job = await this.jobRepo.findImportJobById(tx, importJobId, true);
       if (job === undefined) return;
       const next: ImportSummary = summary ??
-        ((job.summary ?? null) as ImportSummary | null) ?? {
+        (job.summary as ImportSummary | null | undefined) ?? {
           rowsTotal: 0,
           rowsInserted: 0,
           rowsUpdated: 0,

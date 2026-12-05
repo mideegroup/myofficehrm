@@ -8,6 +8,51 @@ versioning follows SemVer once tagged releases begin.
 
 ### Deps / Tooling
 
+- **TypeScript 6.0 compiler line** (2026-12-06, on
+  `feature/ts-6-upgrade` — uncommitted pending owner review): the pnpm
+  catalog moves `typescript` `^5.9.0` → `^6.0.3` (lockfile 5.9.3 →
+  6.0.3), superseding dependabot PR #5. Evidence against the official
+  TS 6.0 breaking-change list:
+  - `types` now defaults to `[]` — the SDK's public provider interfaces
+    import `node:stream` but the package neither declared nor explicitly
+    loaded `@types/node`; both are now explicit through the catalog and
+    `types: ["node"]`. `studio-schemas` (`node:fs`/`node:path` in tests)
+    and `apps/web` (`process.env` in `vite.config.ts`) also declare the
+    Node ambient types they rely on instead of depending on transitive
+    Vitest/Vite references. Platform-neutral `packages/types` does the
+    opposite: its Web Crypto use stays browser+Node portable through a
+    module-local structural `randomUUID` declaration rather than Node
+    ambient types.
+  - TS 6's tightened nullishness analysis newly reports TS2871 on the
+    import-failure summary chain (the same repro compiles under 5.9.3 and
+    fails under 6.0.3); removing the redundant inner `?? null` and typing
+    the jsonb read as `ImportSummary | null | undefined` preserves the
+    exact fallback semantics without `@ts-ignore` or `any`.
+  - Reviewed with no repo impact: `strict`, `target`, `module`, and
+    `moduleResolution` were already explicit (`ESNext`/`Bundler` or
+    `NodeNext`); emit `rootDir`s were already explicit except theme,
+    whose package-root input set matches TS 6's new default and whose
+    `dist/src/scheme-css.js` export shape was verified;
+    `noUncheckedSideEffectImports` accepts the declared CSS/virtual
+    modules; the DOM-iterable lib fold-in, decorator behavior, and ESM
+    `.js` specifier posture are unchanged; `esModuleInterop` stays true
+    with no `allowSyntheticDefaultImports: false`, `alwaysStrict: false`,
+    or `libReplacement` reliance; no `baseUrl`, `node10`/`classic`
+    resolution, ES5/downleveling, AMD/UMD/SystemJS/`none`, `outFile`,
+    legacy namespace `module`, import `asserts`, or no-default-lib
+    directive exists. CLI invocations all use `-p`, so the
+    tsconfig/file-argument error does not apply, and no
+    `ignoreDeprecations` escape is introduced.
+  - TS-adjacent tooling needed no forced bump: `typescript-eslint`
+    8.73.0's peer range already includes TS 6 (`>=4.8.4 <6.1.0`),
+    Storybook 10.6.8 accepts TS 6, and Vite 8.3.8/Vitest 5.1.1/tsx
+    4.23.15 have no TS-6 peer incompatibility; build/lint/test prove
+    the installed line. No dependency lacked a TS-6-compatible release.
+
+  Verification: `pnpm turbo build typecheck lint` 45/45, `pnpm test`
+  31/31 root tasks (api 278 passed; 525 DB-gated specs compile and skip
+  without DB env), `pnpm format:check` PASS.
+
 - **Low-risk dependabot batch — actions + runtime images** (2026-12-06,
   on `feature/deps-minor-batch` — uncommitted pending owner review):
   `actions/setup-node` v4 → v7.1.0 (`949feb2`) and `pnpm/action-setup`
