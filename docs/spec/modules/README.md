@@ -17,7 +17,7 @@ phase ahead.
 | `config-engine.md` | Phase 3 | Phase 4 — Config & UI engine | **authored** (P3-T10) |
 | `checklists.md` | Phase 3 tail | Phase 4 — checklists/onboarding-offboarding | scheduled (D-P3-5 pull-forward — not Phase-3 gate scope) |
 | `workflow-reporting.md` | Phase 4 | Phase 5 — Workflow + reporting | **authored** (P4-T12) |
-| `attendance.md` | Phase 5 | Phase 6 — Attendance V1.1 | scheduled |
+| `attendance.md` | Phase 5 | Phase 6 — Attendance V1.1 | **authored** (P5-T11) |
 | `payroll-engine.md` | Phase 6 | Phase 7 — payroll engine | scheduled |
 | `statutory-pack-contract.md` | Phase 6 | Phase 7 — pack interface | scheduled |
 | `ess-bff-impl.md` (optional) | Phase 6 | Phase 7 — BFF impl | only if `13` needs an impl-side companion |
