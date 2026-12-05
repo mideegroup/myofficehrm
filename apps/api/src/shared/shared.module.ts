@@ -47,6 +47,8 @@ import { WorkflowCoreService } from "./workflows/workflow-core.service.js";
 import { WorkflowRepository } from "./workflows/workflow.repository.js";
 import { StudioEngineService } from "./studio/studio-engine.service.js";
 import { ReportAdminService } from "./reporting/report-admin.service.js";
+import { WebhookRepository } from "./webhooks/webhook.repository.js";
+import { WebhookService } from "./webhooks/webhook.service.js";
 import { ReportRepository } from "./reporting/report.repository.js";
 import { ReportService } from "./reporting/report.service.js";
 import { StudioRepository } from "./studio/studio.repository.js";
@@ -131,6 +133,8 @@ import { StudioRepository } from "./studio/studio.repository.js";
     ReportRepository,
     ReportService,
     ReportAdminService,
+    WebhookRepository,
+    WebhookService,
   ],
   // TenantResolver is deliberately NOT provided/exported here: its
   // TENANT_DIRECTORY dependency is catalog/-provided, so CatalogModule
@@ -173,6 +177,8 @@ import { StudioRepository } from "./studio/studio.repository.js";
     ReportRepository,
     ReportService,
     ReportAdminService,
+    WebhookRepository,
+    WebhookService,
   ],
 })
 export class SharedModule {}

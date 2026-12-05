@@ -1,4 +1,4 @@
-import { isNotNull, isNull, sql, type SQL } from "drizzle-orm";
+import { eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import {
   bigint,
   boolean,
@@ -3757,5 +3757,119 @@ export const studioImportOperations = business.table(
       t.tenantId,
       t.idempotencyKey,
     ),
+  ],
+);
+
+/** workflow-reporting §16.1 — tenant webhook endpoint configuration. `secret`
+ *  is the tenant-DEK envelope written by the application crypto seam; the
+ *  plaintext is write-once and appears only in create/rotate responses.
+ *  `events` is the exact registry-member type set (validated by application
+ *  code); SQL preserves its array shape. */
+export const webhookSubscriptions = business.table(
+  "webhook_subscriptions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    url: text("url").notNull(),
+    secret: text("secret").notNull(),
+    events: jsonb("events").notNull(),
+    active: boolean("active").notNull().default(true),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    uniqueIndex("webhook_subscriptions_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
+    index("webhook_subscriptions_tenant_active_idx")
+      .on(t.tenantId, t.active)
+      .where(isNull(t.deletedAt)),
+    check("webhook_subscriptions_url_check", sql`btrim(${t.url}) <> ''`),
+    check(
+      "webhook_subscriptions_url_length_check",
+      sql`length(${t.url}) <= 2048`,
+    ),
+    check("webhook_subscriptions_secret_check", sql`btrim(${t.secret}) <> ''`),
+    check(
+      "webhook_subscriptions_events_check",
+      sql`jsonb_typeof(${t.events}) = 'array'`,
+    ),
+  ],
+);
+
+/** workflow-reporting §16.1 — one delivery per (subscription, outbox event).
+ *  The composite unique is the fan-out idempotency backstop across dispatch
+ *  retries. `outboxEventId` is value linkage (erasure can remove transport
+ *  history while operator delivery history remains inspectable); the
+ *  subscription reference RESTRICTs hard delete until references are zero. */
+export const webhookDeliveries = business.table(
+  "webhook_deliveries",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    webhookSubscriptionId: uuid("webhook_subscription_id").notNull(),
+    outboxEventId: uuid("outbox_event_id").notNull(),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    responseStatus: integer("response_status"),
+    lastError: text("last_error"),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("webhook_deliveries_tenant_subscription_outbox_event_key").on(
+      t.tenantId,
+      t.webhookSubscriptionId,
+      t.outboxEventId,
+    ),
+    index("webhook_deliveries_tenant_due_idx")
+      .on(t.tenantId, t.status, t.nextAttemptAt, t.createdAt, t.id)
+      .where(eq(t.status, "pending")),
+    index("webhook_deliveries_tenant_subscription_idx").on(
+      t.tenantId,
+      t.webhookSubscriptionId,
+      t.createdAt,
+      t.id,
+    ),
+    index("webhook_deliveries_tenant_outbox_event_idx").on(
+      t.tenantId,
+      t.outboxEventId,
+    ),
+    check(
+      "webhook_deliveries_status_check",
+      sql`${t.status} IN ('pending', 'delivered', 'failed', 'cancelled')`,
+    ),
+    check(
+      "webhook_deliveries_attempts_check",
+      sql`${t.attempts} >= 0 AND ${t.attempts} <= 10`,
+    ),
+    check(
+      "webhook_deliveries_response_status_check",
+      sql`${t.responseStatus} IS NULL OR (${t.responseStatus} >= 100 AND ${t.responseStatus} <= 599)`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.webhookSubscriptionId],
+      foreignColumns: [webhookSubscriptions.tenantId, webhookSubscriptions.id],
+    }).onDelete("restrict"),
   ],
 );
