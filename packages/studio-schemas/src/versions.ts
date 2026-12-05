@@ -17,12 +17,11 @@ export const SCHEMA_VERSIONS = {
 } as const;
 export type DefKind = keyof typeof SCHEMA_VERSIONS;
 
-/** The portable definition-bundle surface. Workflow joins the Phase-4
- *  envelope in Phase 5 now that its lifecycle/import-export routes exist;
- *  Report registers in the same decoder/migration machinery in P5-T6 but
- *  deliberately stays outside this REST bundle surface until report admin
- *  lands; premature exposure through `/studio/definitions` would be a
- *  non-goal route widening. */
+/** The portable definition-bundle surface. Workflow joined the Phase-4
+ *  envelope with its lifecycle routes; report joins in P5-T8 now that
+ *  report administration/import-export exists — the kind is selectable
+ *  through the shared bundle under its own authority keys, never through
+ *  bare `studio:*` (the default-kinds exclusion below). */
 export const STUDIO_DEFINITION_KINDS = [
   "field",
   "form",
@@ -30,14 +29,15 @@ export const STUDIO_DEFINITION_KINDS = [
   "dashboard",
   "theme",
   "workflow",
+  "report",
 ] as const satisfies readonly DefKind[];
 
-/** The unfiltered Studio bundle keeps its Phase-4 membership. Workflow
- *  definitions join only when the caller explicitly selects the kind because
- *  workflow/report authority is disjoint from `studio:read`. */
+/** The unfiltered Studio bundle keeps its Phase-4 membership. Workflow and
+ *  report definitions join only when the caller explicitly selects the kind
+ *  because workflow/report authority is disjoint from `studio:read`. */
 export const STUDIO_EXPORT_DEFAULT_KINDS = STUDIO_DEFINITION_KINDS.filter(
-  (kind) => kind !== "workflow",
-) as Exclude<DefKind, "workflow">[];
+  (kind) => kind !== "workflow" && kind !== "report",
+) as Exclude<DefKind, "workflow" | "report">[];
 
 export const DECODERS: {
   readonly [K in DefKind]: Readonly<Record<number, z.ZodType<unknown>>>;

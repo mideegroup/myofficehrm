@@ -597,8 +597,97 @@ passes in integration; redacted columns match API and CSV exactly;
 unauthorized/scope cases return canon errors; no reporting surface in the
 BFF; full turbo + accessibility gates green.
 
-**Evidence:** _(on completion — commits + endpoint matrix + CSV fixtures
-+ screenshots/accessible-surface evidence)_
+**Evidence:** migration `0105_business_report_definition_idempotency.sql`
+applied locally after `0001`–`0104`; `migrate status` converged.
+**Endpoint matrix** (the §15.1 route list verbatim — every route
+permission-pinned per §13.1):
+`GET/POST /reports/definitions` (`report:read`/`report:write`),
+`GET/PATCH /reports/definitions/:id` (`report:read`/`report:write`),
+`POST …/:id/revise` (`report:write` + `Idempotency-Key`),
+`POST …/:id/publish|unpublish` (`report:publish`),
+`POST /reports/definitions/validate` (`report:read`, diagnostics-only),
+`GET /reports/definitions/export` + `POST …/import` (`report:read`/
+`report:write`), archive/restore/purge/unpurge under their own keys,
+`DELETE …/:id` (`report:hard-delete` + zero-reference gate),
+`POST …/:id/query` (`report:execute` — strict pagination-only body;
+filter/value overrides are canon `VALIDATION_FAILED`),
+`POST …/:id/export` (`report:export` — **202 + the execution row**,
+first-mint `Idempotency-Key` replay), `GET /reports/executions/:id`
+(`report:read`), `POST …/cancel` (`report:export`), `POST …/download`
+(no flat key — object-level requester-or-`report:export` inside the
+service, then short-TTL file-token mint). **Integration proof 20/20**
+(`report-admin.integration.spec.ts`, real Nest DI + RLS): end-to-end
+create → validate → publish → query → export(202 row) → status →
+download with artifact bytes read through the signed
+`/files/:id/content` pass-through (the document service's new third
+back-resolution leg — completed + unexpired + still-linked execution,
+expiry re-evaluated at serve time). **Redaction parity byte-identical**:
+a DB-seeded limited user (employee:read + report keys, no
+`identity:read` — DB-backed because export re-authorizes against LIVE
+grants at execution time) sees `personalEmail` omitted in BOTH the
+table response's effective `columns` AND the CSV header row
+(`Employee #,First name` — identical key order/labels; the declared-
+but-omitted column's header never appears). **Canon errors**:
+unpublished execution 404; `outputFormats` refusal
+(`REPORT_OUTPUT_FORMAT_DISABLED` — table-only def refuses CSV mint,
+csv-only refuses query); `REPORT_FIELD_GROUP_DENIED` 403 verbatim on
+restricted filter use; `REPORT_NO_READABLE_COLUMNS` 422; stranger
+download 403 with non-requester `report:export` auditor pass.
+**Lifecycle arcs**: publish supersedes the incumbent atomically (exactly
+one published row per family at every step), revise copies forward +
+draft-exists 409, unpublish demotes and execution 404s, patch writes
+drafts only, archive refuses while published + archive/restore/
+purge/unpurge roundtrip with wrong-edge 409s and list-view membership
+honest at every step, key collision across visibility states 409s
+`REPORT_DEF_KEY_IN_USE`, publish of a registry-invalid draft 422s.
+**Zero-reference gate**: execution-pinned family 409s
+`REPORT_DEF_REFERENCED`; unpinned family hard-deletes physically and
+404s after. **Idempotency**: create replay returns the first mint;
+foreign payload under the same key 409s `REPORT_IDEMPOTENCY_CONFLICT`.
+**Portable bundles**: published-only export; entries carry
+kind/key/version/schemaVersion/name/description/content with zero
+tenant identity (`tenantId` string absent even at the envelope's
+`defs` level); ingress mints v2 draft beside the untouched published
+v1 (`create-draft`), re-import replaces in place (`replace-draft`),
+dry-run rolls back (nothing lists), wrong `formatVersion` 422s
+`REPORT_IMPORT_INVALID`. **Studio widening**: `report` joins
+`STUDIO_DEFINITION_KINDS` explicit-only (never the default export —
+authority disjoint from `studio:read`); the shared bundle's
+report-selected export requires `report:read` (bare-`studio:*` caller
+403s) and imports delegate to the draft-only ingress. **BFF exclusion**:
+`bff/no-reporting.spec.ts` 2/2 — reflection over every mounted BFF
+controller proves no route path or handler name mentions reports (the
+capabilities key-set equality pin in `bff.integration.spec.ts` covers
+the advertisement half). **Unit pins**: controller wire spec 8/8 (ISO
+dates, uuid gate, §15.2 exact shape with `nextCursor: null`,
+pagination-only rejection, idempotency normalization, error
+passthrough); `versions.test.ts`/`definitions.test.ts` kind/nav pins
+updated in the same change as the registries they mirror — the drift
+posture. **Regression sweep**: T7 engine `report.integration.spec.ts`
+41/41, `report-csv.spec.ts` 10/10, studio 35/35, studio-surface 7/7,
+workflows 13/13, web unit 46/46, studio-schemas 175/175.
+**Accessible surface**: the admin page renders the returned effective
+columns verbatim (no client-side permission recompute — an omitted
+column simply isn't in the response); every control is labelled
+(`Label`/`htmlFor` pairs), the data table is keyboard-operable native
+`<table>` with `scope="col"` headers + `sr-only` caption, async state
+rides `role="status"`/`role="alert"` live regions, governor failures
+surface as actionable remedy text (narrow filters — never a stack),
+and no state is color-only (status renders as text: `queued`/
+`running`/`completed`/`failed`/`cancelled`). **Label authority ruling**
+(owner-endorsed in review): effective column labels resolve from the
+code-owned registry, not the tenant-declared payload `label` — T7's
+engine posture, preserved here deliberately. The registry is the
+contract of record: a tenant-declared label on a sensitive column
+could misleadingly relabel restricted data (a `compensation` column
+renamed "Nickname" renders its values under false pretences in BOTH
+surfaces), while the spec's §12.2/§15.2 examples use identical labels
+so either reading satisfies the letter. The declared label remains
+validated bounded display text (grammar surface) but does not drive
+the wire. **CSV fixtures** (proven
+through the real artifact path): header `Employee #,First name\r\n`,
+CRLF row endings, RFC-4180 quoting, UTF-8 — T7's `report-csv.spec.ts`
+10/10 holds the canonical-serialization/formula-injection matrix.
 
 **Non-goals:** Excel/PDF/charts/scheduled/email delivery, dashboards fed
 by reports, runtime parameters/saved views, public sharing links.

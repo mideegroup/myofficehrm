@@ -42,6 +42,8 @@ import { STORAGE_PROVIDER } from "../../shared/documents/storage-provider.js";
 import type { StoredUpload } from "../../shared/documents/upload-storage.engine.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
 import { LeaveRepository } from "../../shared/leave/leave.repository.js";
+import { REPORT_ARTIFACT_TTL_MS } from "../../shared/reporting/report.service.js";
+import { ReportRepository } from "../../shared/reporting/report.repository.js";
 import {
   visibilityArchive,
   visibilityHardDelete,
@@ -220,6 +222,11 @@ export class DocumentService {
      *  resolution: a live leave_request still referencing the file. */
     @Inject(LeaveRepository)
     private readonly leaveRepo: LeaveRepository,
+    /** P5-T8 §15.1 — the `/files/:id/content` token's third back-
+     *  resolution: a completed, unexpired report execution still linked
+     *  to the artifact file. */
+    @Inject(ReportRepository)
+    private readonly reportRepo: ReportRepository,
     @Inject(ScopeResolver) private readonly scope: ScopeResolver,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
@@ -1090,7 +1097,26 @@ export class DocumentService {
           tx,
           fileObjectId,
         );
-        if (request === undefined) throw fileTokenInvalid();
+        if (request === undefined) {
+          // P5-T8 §15.1 — the report-artifact holder: a completed,
+          // unexpired execution still linked to this file is the token's
+          // third legal back-resolution. Expiry is re-evaluated at serve
+          // time — a token never resurrects an artifact whose 7-day
+          // window closed, even before the purge sweep retires the row.
+          const execution = await this.reportRepo.findExecutionByFileObject(
+            tx,
+            fileObjectId,
+          );
+          if (
+            execution === undefined ||
+            execution.status !== "completed" ||
+            execution.completedAt === null ||
+            execution.completedAt.getTime() + REPORT_ARTIFACT_TTL_MS <=
+              Date.now()
+          ) {
+            throw fileTokenInvalid();
+          }
+        }
       }
       const stream = await this.storage.get({
         bucket: file.bucket,

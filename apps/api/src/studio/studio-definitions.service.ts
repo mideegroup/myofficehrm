@@ -37,6 +37,10 @@ import type { BusinessTx } from "../shared/db/tenant-executor.js";
 import { StudioRepository } from "../shared/studio/studio.repository.js";
 import { type StudioValidationIssue } from "../shared/studio/studio.errors.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
+import {
+  ReportAdminService,
+  parseReportEntryMetadata,
+} from "../shared/reporting/report-admin.service.js";
 import { WorkflowAdminService } from "../shared/workflows/workflow-admin.service.js";
 import { studioIdempotencyConflict } from "./studio.errors.js";
 import {
@@ -243,6 +247,8 @@ export class StudioDefinitionsService {
     @Inject(TenantContext) private readonly context: TenantContext,
     @Inject(WorkflowAdminService)
     private readonly workflows: WorkflowAdminService,
+    @Inject(ReportAdminService)
+    private readonly reports: ReportAdminService,
   ) {}
 
   private tenantId(): string {
@@ -284,6 +290,9 @@ export class StudioDefinitionsService {
     // the workflow read key in addition to the controller's studio:read.
     if (kinds.includes("workflow") && !actor.permissions.has("workflow:read")) {
       throw permissionDenied(["workflow:read"]);
+    }
+    if (kinds.includes("report") && !actor.permissions.has("report:read")) {
+      throw permissionDenied(["report:read"]);
     }
     return this.repo.withTx(async (tx) => {
       const defs: JsonObject[] = [];
@@ -456,6 +465,10 @@ export class StudioDefinitionsService {
         defs.push(...(await this.workflows.exportEntries(tx)));
       }
 
+      if (kinds.includes("report")) {
+        defs.push(...(await this.reports.exportEntries(tx)));
+      }
+
       const bundle = {
         formatVersion: 1,
         exportedAt: new Date().toISOString(),
@@ -556,6 +569,12 @@ export class StudioDefinitionsService {
       !actor.permissions.has("workflow:write")
     ) {
       throw permissionDenied(["workflow:write"]);
+    }
+    if (
+      defs.some((entry) => isObject(entry) && entry["kind"] === "report") &&
+      !actor.permissions.has("report:write")
+    ) {
+      throw permissionDenied(["report:write"]);
     }
 
     if (mode === "dry-run") {
@@ -707,6 +726,8 @@ export class StudioDefinitionsService {
           key: string;
           version: number;
           schemaVersion: number;
+          name?: string | undefined;
+          description?: string | null | undefined;
           content: unknown;
         };
       }
@@ -795,6 +816,13 @@ export class StudioDefinitionsService {
         issue(`${base}.content`, "bad-value-type", "content must be an object"),
       );
     }
+    // Report entries carry name/description as entry-level metadata (they
+    // are row columns, never payload grammar) — validated and preserved by
+    // the SAME parser the dedicated report import endpoint uses, so a
+    // studio bundle round-trip no longer drops them onto key-as-name/null.
+    const metadata =
+      kind === "report" ? parseReportEntryMetadata(rawObj, base) : undefined;
+    if (metadata !== undefined) errors.push(...metadata.issues);
     const fallbackKind = kind ?? "form";
     const fallbackKey = typeof keyValue === "string" ? keyValue : "<invalid>";
     if (errors.length > 0) {
@@ -816,6 +844,8 @@ export class StudioDefinitionsService {
         key: keyValue as string,
         version: versionValue as number,
         schemaVersion: schemaValue as number,
+        name: metadata?.name,
+        description: metadata?.description,
         content: rawObj["content"],
       },
     };
@@ -828,6 +858,8 @@ export class StudioDefinitionsService {
       key: string;
       version: number;
       schemaVersion: number;
+      name?: string | undefined;
+      description?: string | null | undefined;
       content: unknown;
     },
     base: string,
@@ -915,6 +947,16 @@ export class StudioDefinitionsService {
     }
     if (entry.kind === "workflow") {
       return (await this.workflows.importEntry(
+        tx,
+        entry,
+        base,
+        actor,
+        meta,
+        audit,
+      )) as ImportDefReport;
+    }
+    if (entry.kind === "report") {
+      return (await this.reports.importEntry(
         tx,
         entry,
         base,
