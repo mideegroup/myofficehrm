@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 
 import {
@@ -25,7 +25,7 @@ import { getRuntimePool } from "../db/runtime-pool.js";
  */
 @Injectable()
 export class PostureAuditService {
-  constructor(private readonly config: ConfigService) {}
+  constructor(@Inject(ConfigService) private readonly config: ConfigService) {}
 
   async audit(): Promise<DriftReport> {
     const url = this.config.get<string>("BUSINESS_DATABASE_URL");
