@@ -4,6 +4,9 @@
 # DBs × ≥1 pooled connection each can exceed the stock limit of 100.
 services:
   postgres:
+    # Deliberately kept on postgres:18: the recorded benchmark evidence
+    # is PostgreSQL 18.6 (docs/adr/0003). Any Postgres >=16 can run the
+    # harness, but a major bump belongs with a fresh evidence run.
     image: postgres:18@sha256:eece53c7c4410fb9c6556a19b8e0f2d61708a5893e2aa0a1e3c716661374ab18
     command:
       - "-p"
@@ -17,4 +20,10 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: postgres
     tmpfs:
+      # NOTE: dead path under postgres:18 — PGDATA is
+      # /var/lib/postgresql/18/docker (VOLUME /var/lib/postgresql), so
+      # this tmpfs covers nothing and the scratch claim is inaccurate;
+      # data actually lands in the volume-managed parent. Correct the
+      # mount with the harness's next evidence re-run — see the
+      # deliberate-pin note above.
       - /var/lib/postgresql/data # scratch — nothing survives `down`

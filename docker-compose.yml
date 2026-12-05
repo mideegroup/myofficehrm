@@ -84,11 +84,11 @@ services:
   # first signature pull takes minutes and queued beats unavailable.
   # `clavav_db` persists the signature DB across restarts.
   clamd:
-    # clamav/clamav (official, debian) — the clamd TCP daemon the api's
+    # clamav/clamav (official, alpine) — the clamd TCP daemon the api's
     # ClamAvScanner speaks INSTREAM to. Digest-pinned like postgres
-    # (spec 10 §9); the `1.4` line is the stable branch — dependabot's
+    # (spec 10 §9); the `1.5` line is the stable branch — dependabot's
     # docker-compose watcher carries bumps.
-    image: clamav/clamav:1.4@sha256:ac15046e610610347c459afabea6683a52cd041c7a10adf5f050ebb05525d62d
+    image: clamav/clamav:1.5@sha256:cc5dfc094ba3afcec914ce00a860e9263d24ac6625131fc69c943cdd2bae5f56
     volumes:
       # The signature DB persists across restarts — without it every
       # boot re-downloads ~300 MB of daily.cvd/bytecode before clamd

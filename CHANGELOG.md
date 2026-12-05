@@ -6,6 +6,34 @@ versioning follows SemVer once tagged releases begin.
 
 ## [Unreleased]
 
+### Deps / Tooling
+
+- **Low-risk dependabot batch — actions + runtime images** (2026-12-06,
+  on `feature/deps-minor-batch` — uncommitted pending owner review):
+  `actions/setup-node` v4 → v7.1.0 (`949feb2`) and `pnpm/action-setup`
+  v4 → v6.1.1 (`73e4699`) across the three workflows, plus
+  `actions/dependency-review-action` v4.9.0 → v5.0.1 (`bbc44d1`) in
+  `ci.yml`, keeping the reviewed-SHA pin convention. Release-note migration
+  review found no workflow input/permission migration to apply: these
+  workflows do not use removed `always-auth`, `registry-url`/`NODE_AUTH_TOKEN`,
+  or any dependency-review config/license inputs; `cache: pnpm` was already
+  explicit before setup-node's package-manager-cache behavior change;
+  the node24 runtime runner floor (Actions Runner v2.327.1) is satisfied
+  by the GitHub-hosted lanes. Upstream's refreshed checkout examples are
+  documentation, not a hard setup-node/checkout coupling, so checkout
+  stays outside this batch. `apps/web` keeps `nginx:alpine` digest-pinned,
+  moving to dependabot's proposed manifest `7fc0fb4…`; root compose moves
+  `clamav/clamav` 1.4 → 1.5 at digest `cc5dfc0…` (the 1.5 feature/config
+  additions do not change the api's clamd INSTREAM use) and corrects the
+  image comment's base distro to Alpine. Spike Postgres 19
+  is deliberately NOT applied: both spike records identify PostgreSQL 18.6
+  as the evidence environment (`migration-spike` recorded run; `adr/0003`
+  measured benchmark), so the compose harnesses now document postgres:18
+  as a reproducibility pin pending a fresh evidence run. Canonical root/CI
+  postgres:18 is untouched — this card scoped pg19 only to the historical
+  spikes, and a production datastore major is not a tooling-only bump. No
+  npm/package catalog dependency changed; `pnpm-lock.yaml` is unchanged.
+
 ### Fixed
 
 - **P5-T10 PR review round (five confirmed findings)** (2026-12-06, same
