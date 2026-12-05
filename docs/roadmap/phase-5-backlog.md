@@ -2,7 +2,7 @@
 
 <!--
 status: normative planning artifact — cards reference canon; canon/specs win on conflict
-version: 0.5
+version: 0.6
 owner: product owner
 last-updated: 2026-12-06
 -->
@@ -931,8 +931,13 @@ rows/evidence.
 Phase-6 backlog covers the full spec surface; docs-only verification
 green; no implementation diff.
 
-**Evidence:** _(on completion — commit pointer + docs diff + format/lint
-results)_
+**Evidence:** (2026-12-06, `feature/p5-attendance-spec`, working tree only — no commit/push)
+
+- **Spec authored.** `docs/spec/modules/attendance.md` is the normative Phase-6 contract: module boundaries; timezone/service-date and roster tri-source resolution; detailed shift templates/assignments; immutable clock-event evidence; canonical timesheet/entry truth; timesheet approval as `attendanceTimesheet`/`attendance.timesheet`; corrections as `attendanceCorrection`/`attendance.correction`; overtime classification and 1:1 TOIL accrual/reversal; leave no-double-counting posture; permissions/API/ESS; audit/outbox/webhook vocabulary; jobs and A1–A9 consistency assertions; migration/erasure/seeds; non-goals; F-ATT-1…F-ATT-8 findings; D-P6-1…D-P6-10 deferrals.
+- **Segment rulings frozen verbatim.** Spec §8 repeats the three owner rulings verbatim and resolves their implications: unapproved/unsubmitted periods expose **nothing** (no consumable draft object); the payroll-facing object is exactly the categorized `AttendanceSegment`; payroll consumes segments only. The immutability window starts at first insertion — published segments never mutate even before payroll consumption — and post-approval corrections emit signed full reversal rows plus replacement rows. The lint-enforceable seam is named as `apps/api/src/shared/attendance/segment-contract.ts`, with payroll forbidden from `hrm/attendance` internals.
+- **Workflow binding, no parallel machinery.** Timesheet approval binds `subjectType='attendanceTimesheet'`, workflow type `attendance.timesheet`, trigger `attendance.timesheet.submitted`; corrections bind `subjectType='attendanceCorrection'`, workflow type `attendance.correction`, trigger `attendance.correction.requested`. Both use `attendance:approve`, `attendanceApprovals`, `attendance:read`, transactional delivery, manager-mirror assignee resolution, update targets, and post-terminal hooks on the generalized engine.
+- **Phase-6 backlog seeded.** `docs/roadmap/phase-6-backlog.md` covers schema/migrations, roster/day-status, capture/kiosk/policy, timesheet approval, correction application, segmentation/export seam, leave/TOIL integration, platform REST/admin, ESS/BFF, consistency/events/closeout, and the P6-T11/P6-T12 payroll-engine/statutory-pack spec-authoring gates. It carries D-P6-0…D-P6-10 and the coverage matrix.
+- **Bookkeeping + verification.** `docs/spec/modules/README.md` flips `attendance.md` to authored `(P5-T11)`; `CHANGELOG.md` and `docs/README.md` rows added; this backlog moves to v0.6. `pnpm format:check` is green and the working-tree diff is docs-only (`*.md` only); the card is intentionally uncommitted pending owner review.
 
 **Non-goals:** attendance implementation, payroll integration, biometric
 or hardware-provider scope, checklist implementation.
@@ -1079,3 +1084,28 @@ Before Phase 6 opens:
    backlog.
 7. D-P5 deferrals are listed here rather than silently implemented or
    dropped.
+
+## Phase-5 disposition — complete for opening Phase 6 (2026-12-06)
+
+With P5-T10 and P5-T11 complete, the gate evaluates as follows:
+
+1. **Generalized approvals/migration — done with a named compatibility
+   carry-forward.** Approval execution is generalized and the parallel
+   writer is gone; the legacy reader/backfill shim remains only under
+   P5-T10's dated W4 retirement re-check (no later than 2027-01-06). That
+   shim is migration compatibility, not a second approval system, and
+   Phase-6 consumers must not extend it.
+2. **Immutable pinned publishing — done.**
+3. **Governed caller-as-user reports — done.**
+4. **Transactional signed retrying SSRF-safe webhooks — done.**
+5. **Build/migration/consistency evidence — current as recorded in
+   P5-T10.**
+6. **Attendance spec + Phase-6 backlog — done by P5-T11.**
+7. **D-P5 deferrals — recorded above; none silently implemented or
+   dropped.**
+
+Disposition: **Phase 5 is complete for the purpose of opening Phase 6.**
+The only carried obligation is the explicitly dated W4 retirement wave
+(and its coupled notification-dedupe index), which is closeout hygiene
+rather than a Phase-6 design blocker. D-P5/D-P6 deferrals return through
+their own eval cards.

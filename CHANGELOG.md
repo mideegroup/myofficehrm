@@ -149,6 +149,22 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P5-T11 — attendance module spec authored; Phase-6 backlog seeded**
+  (2026-12-06, on `feature/p5-attendance-spec` — uncommitted pending owner
+  review): `docs/spec/modules/attendance.md` lands as the normative
+  Phase-6 contract — canonical clock-event/timesheet layering, roster
+  tri-source day-status resolution, generalized workflow bindings for
+  timesheet approval and corrections, overtime classification, 1:1 TOIL
+  accrual/reversal posture, ESS/admin boundaries, audit/event vocabulary,
+  consistency assertions, migration/erasure seeds, and the frozen segment
+  rulings verbatim. The payroll contract is the signed immutable segment
+  ledger exposed only through
+  `apps/api/src/shared/attendance/segment-contract.ts`; unapproved periods
+  expose nothing and corrections produce reversal/replacement amendments.
+  `docs/roadmap/phase-6-backlog.md` seeds the implementation card set,
+  payroll/statutory spec-authoring gates, and D-P6 deferrals. Docs-only —
+  no implementation diff or canon edits.
+
 - **P5-T10 — workflow/reporting hardening + Phase-5 closeout**
   (2026-12-06, on `feature/p5-closeout` — uncommitted pending owner
   review): the §18 consistency lane gains W1–W4/R1–R2 planted-drift
