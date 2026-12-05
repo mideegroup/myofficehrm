@@ -767,6 +767,22 @@ export class WorkflowAdminService {
 
   async publish(id: string, actor: AuthPrincipal, meta: WorkflowRequestMeta) {
     await this.repo.withTx(async (tx) => {
+      const initialDefinition = await this.repo.findWorkflowDefinitionById(
+        tx,
+        id,
+      );
+      if (initialDefinition === undefined)
+        throw workflowNotFound("WorkflowDefinition");
+      const initialVersions = await this.repo.listWorkflowVersionsByDefinition(
+        tx,
+        initialDefinition.id,
+      );
+      const initiallyHadDraft = initialVersions.some(
+        (version) => version.status === "draft",
+      );
+      if (!initiallyHadDraft) {
+        throw workflowStateInvalid("publish", "without-draft");
+      }
       const definition = await this.repo.findWorkflowDefinitionById(
         tx,
         id,
@@ -782,6 +798,9 @@ export class WorkflowAdminService {
       );
       const draft = versions.find((version) => version.status === "draft");
       if (draft === undefined) {
+        if (versions.some((version) => version.status === "published")) {
+          throw workflowPublishConflict();
+        }
         throw workflowStateInvalid("publish", "without-draft");
       }
       await this.validateContent(tx, await this.graphContent(tx, draft));
@@ -798,17 +817,23 @@ export class WorkflowAdminService {
         if (superseded === undefined) throw workflowPublishConflict();
       }
       const publishedAt = new Date();
-      const published = await this.repo.updateWorkflowVersion(
-        tx,
-        draft.id,
-        {
-          status: "published",
-          schemaVersion: SCHEMA_VERSIONS.workflow,
-          publishedAt,
-          publishedBy: actor.userId,
-        },
-        "draft",
-      );
+      let published;
+      try {
+        published = await this.repo.updateWorkflowVersion(
+          tx,
+          draft.id,
+          {
+            status: "published",
+            schemaVersion: SCHEMA_VERSIONS.workflow,
+            publishedAt,
+            publishedBy: actor.userId,
+          },
+          "draft",
+        );
+      } catch (error) {
+        if (isUniqueViolation(error)) throw workflowPublishConflict();
+        throw error;
+      }
       if (published === undefined) throw workflowPublishConflict();
       await this.audit(tx, actor, meta, {
         action: "workflow.definition.published",

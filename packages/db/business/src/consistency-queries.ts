@@ -52,7 +52,15 @@ import {
   tenantSettings,
   themeDefinitions,
   workSchedules,
+  reportDefinitions,
+  reportExecutions,
+  scheduledJobs,
+  workflowDefinitions,
   workflowInstances,
+  workflowNodes,
+  workflowTasks,
+  workflowTransitions,
+  workflowVersions,
 } from "./schema.js";
 
 /**
@@ -781,6 +789,175 @@ export async function listLiveWorkSchedules(
     .from(workSchedules)
     .where(and(isNull(workSchedules.deletedAt), isNull(workSchedules.purgedAt)))
     .orderBy(asc(workSchedules.id));
+}
+
+// ── workflow-reporting §18 scans (P5-T10) ───────────────────────────
+
+export interface WorkflowVersionStatusDriftRow extends Record<string, unknown> {
+  workflowDefinitionId: string;
+  draftCount: number;
+  publishedCount: number;
+  versionIds: string[];
+}
+
+/** §18 W1's family-invariant belt under the partial unique indexes.
+ *  The scan groups exactly what the lifecycle unique guarantees; a row
+ *  here therefore means owner-tier/schema damage, never a service-write
+ *  outcome the checker could itself reproduce. */
+export async function listWorkflowVersionStatusDrift(
+  tx: BusinessTx,
+): Promise<WorkflowVersionStatusDriftRow[]> {
+  const res = await tx.execute<WorkflowVersionStatusDriftRow>(sql`
+    SELECT workflow_definition_id::text AS "workflowDefinitionId",
+           count(*) FILTER (WHERE status = 'draft')::int AS "draftCount",
+           count(*) FILTER (WHERE status = 'published')::int AS "publishedCount",
+           array_agg(id::text ORDER BY version) AS "versionIds"
+    FROM ${workflowVersions}
+    WHERE deleted_at IS NULL AND purged_at IS NULL
+    GROUP BY tenant_id, workflow_definition_id
+    HAVING count(*) FILTER (WHERE status = 'draft') > 1
+        OR count(*) FILTER (WHERE status = 'published') > 1
+    ORDER BY workflow_definition_id
+  `);
+  return res.rows;
+}
+
+/** All workflow definition/version rows the W1 evaluator needs. The scan
+ *  deliberately includes lifecycle markers: archived/purged control-plane
+ *  rows are still stored state, and a published executable row must never
+ *  depend on one. */
+export async function listWorkflowDefinitionRowsForConsistency(tx: BusinessTx) {
+  return {
+    definitions: await tx
+      .select()
+      .from(workflowDefinitions)
+      .orderBy(asc(workflowDefinitions.id)),
+    versions: await tx
+      .select()
+      .from(workflowVersions)
+      .orderBy(
+        asc(workflowVersions.workflowDefinitionId),
+        asc(workflowVersions.version),
+      ),
+  };
+}
+
+/** Graph rows for ONE version, including lifecycle markers. Evaluation is
+ *  in the service because reachability/cycle semantics are grammar policy,
+ *  not SQL shape. */
+export async function listWorkflowGraphRowsForConsistency(
+  tx: BusinessTx,
+  workflowVersionId: string,
+) {
+  return {
+    nodes: await tx
+      .select()
+      .from(workflowNodes)
+      .where(eq(workflowNodes.workflowVersionId, workflowVersionId))
+      .orderBy(asc(workflowNodes.key)),
+    transitions: await tx
+      .select()
+      .from(workflowTransitions)
+      .where(eq(workflowTransitions.workflowVersionId, workflowVersionId))
+      .orderBy(asc(workflowTransitions.id)),
+  };
+}
+
+/** §18 W2/W4 instance scan rows. Pin resolution is evaluated in JS so
+ *  version↔definition and node↔version consistency share one code path. */
+export async function listWorkflowPinScanRows(tx: BusinessTx) {
+  return {
+    instances: await tx
+      .select()
+      .from(workflowInstances)
+      .orderBy(asc(workflowInstances.id)),
+    tasks: await tx.select().from(workflowTasks).orderBy(asc(workflowTasks.id)),
+    definitions: await tx.select().from(workflowDefinitions),
+    versions: await tx.select().from(workflowVersions),
+    nodes: await tx.select().from(workflowNodes),
+  };
+}
+
+/** Published report rows for R1 — lifecycle-filtered to the executable row
+ *  family because archived/purged definitions cannot execute. */
+export async function listPublishedReportDefinitionsForConsistency(
+  tx: BusinessTx,
+) {
+  return tx
+    .select()
+    .from(reportDefinitions)
+    .where(
+      and(
+        eq(reportDefinitions.status, "published"),
+        isNull(reportDefinitions.deletedAt),
+        isNull(reportDefinitions.purgedAt),
+      ),
+    )
+    .orderBy(asc(reportDefinitions.id));
+}
+
+export interface ReportExecutionConsistencyRow extends Record<string, unknown> {
+  executionId: string;
+  reportDefinitionId: string;
+  status: string;
+  fileObjectId: string | null;
+  startedAt: Date | string | null;
+  completedAt: Date | string | null;
+  fileObjectExists: boolean;
+  jobId: string | null;
+  jobStatus: string | null;
+  jobLockedAt: Date | string | null;
+}
+
+/** §18 R2's execution/artifact scan. The export job is linked by its
+ *  payload execution id (the 1:1 execution↔job binding); artifact linkage
+ *  checks both directions visible at the row layer — the execution's pointer
+ *  must resolve, and a live completed row inside retention must have it. */
+export async function listReportExecutionsForConsistency(
+  tx: BusinessTx,
+  staleBefore: Date,
+): Promise<ReportExecutionConsistencyRow[]> {
+  const res = await tx.execute<ReportExecutionConsistencyRow>(sql`
+    SELECT e.id::text AS "executionId",
+           e.report_definition_id::text AS "reportDefinitionId",
+           e.status,
+           e.file_object_id::text AS "fileObjectId",
+           e.started_at AS "startedAt",
+           e.completed_at AS "completedAt",
+           (f.id IS NOT NULL) AS "fileObjectExists",
+           j.id::text AS "jobId",
+           j.status AS "jobStatus",
+           j.locked_at AS "jobLockedAt"
+    FROM ${reportExecutions} e
+    LEFT JOIN ${fileObjects} f
+      ON f.tenant_id = e.tenant_id AND f.id = e.file_object_id
+    LEFT JOIN LATERAL (
+      SELECT sj.id, sj.status, sj.locked_at
+      FROM ${scheduledJobs} sj
+      WHERE sj.tenant_id = e.tenant_id
+        AND sj.type = 'report.export'
+        AND sj.payload->>'executionId' = e.id::text
+      ORDER BY sj.created_at DESC, sj.id DESC
+      LIMIT 1
+    ) j ON true
+    WHERE e.deleted_at IS NULL AND e.purged_at IS NULL
+      AND (
+        e.status = 'running'
+        OR (e.status = 'completed' AND e.completed_at IS NOT NULL)
+        OR e.file_object_id IS NOT NULL
+      )
+      AND (
+        e.status <> 'running'
+        OR e.started_at < ${staleBefore}
+        OR j.id IS NULL
+        OR j.status <> 'running'
+        OR j.locked_at IS NULL
+        OR j.locked_at < ${staleBefore}
+        OR e.file_object_id IS NOT NULL
+      )
+    ORDER BY e.id
+  `);
+  return res.rows;
 }
 
 // ── config-engine §14 scans (P4-T10 — S1–S8) ───────────────────────

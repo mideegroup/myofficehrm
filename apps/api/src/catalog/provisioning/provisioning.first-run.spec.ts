@@ -77,6 +77,7 @@ class RecordingWelcomeMailer implements WelcomeMailer {
   }
 }
 
+let ambientFixedId: string | undefined;
 let app: INestApplicationContext;
 let platform: PlatformExecutor;
 let provisioner: ProvisioningService;
@@ -141,6 +142,8 @@ beforeAll(async () => {
   // Genuine first-run env: no operator token, before the first
   // SharedModule import freezes the validated config.
   delete process.env.PROVISIONING_SETUP_TOKEN;
+  ambientFixedId = process.env.TENANT_FIXED_ID;
+  delete process.env.TENANT_FIXED_ID;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
 
@@ -213,6 +216,9 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
+  if (ambientFixedId !== undefined)
+    process.env.TENANT_FIXED_ID = ambientFixedId;
+  else delete process.env.TENANT_FIXED_ID;
   if (!DB) return;
   try {
     const stale = await platform.run((db) => listTenants(db));

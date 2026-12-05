@@ -29,9 +29,8 @@ export const PUBLIC_WEBHOOK_EVENT_TYPES = [
   "leave.onleave.ended",
   // Document expiry sweep.
   "document.expiring",
-  // Workflow runtime — §17.2's public set. Reminder/timeout/escalation are
-  // emitted today; decided/completed/cancelled are registered integration
-  // vocabulary as their emission seams land.
+  // Workflow runtime — §17.2's public set. Every member is emitted by the
+  // runtime in the same transaction as its state change (P5-T10 closeout).
   "workflow.instance.started",
   "workflow.instance.completed",
   "workflow.instance.rejected",

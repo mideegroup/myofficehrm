@@ -8,6 +8,56 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **P5-T10 PR review round (five confirmed findings)** (2026-12-06, same
+  branch):
+  - W2 pin resolution no longer treats lifecycle timestamps as
+    unresolvability: an archived-but-pinned definition/version still
+    resolves exactly as the pinned runtime's loader resolves it, so
+    archiving a used workflow leaves the scan clean while a genuinely
+    dangling node/version/definition pin still journals error-grade
+    (regression-proven end-to-end through the real unpublish/archive
+    lifecycle).
+  - `docker-compose.yml` now passes `WORKFLOW_LEGACY_CONTRACT_CUTOFF_AT`
+    through to the api service beside the other workflow tuning vars —
+    previously the canonical Compose install silently dropped the
+    operator's cutoff and W4 never escalated warning→error.
+  - `workflow.instance.started` audit + outbox attribution now credits
+    the initiating actor (`createdBy`, falling back to `requestedBy`
+    for actor-equivalent legacy callers) instead of the beneficiary's
+    linked login — an on-behalf filing by a scoped leave administrator
+    no longer misattributes the durable audit chain; `requestedBy`
+    remains in the payload as subject metadata.
+  - `workflow.task.decided` outbox payloads now carry the resolved
+    node's id when `decide` backfills a legacy task's pin — the event
+    previously snapshotted the pre-backfill NULL.
+  - `workflow.instance.cancelled` outbox payloads now resolve the
+    subject employee through the registered subject binding when the
+    instance context lacks `subjectEmployeeId` (legacy/empty-context
+    rows) — closing the erasure-coverage gap (CWE-459) where those
+    cancellation events survived subject erasure because the rule keys
+    on `payload->>'employeeId'`.
+  Regression proofs live in `workflow-sla.integration.spec.ts`'s new
+  review-round describe (3 tests): archive-stays-clean +
+  dangling-pin-still-fails, on-behalf audit/outbox attribution, and
+  legacy decide/cancel payload completeness. Verified:
+  `workflow-sla.integration.spec.ts` 15/15,
+  `notifications.integration.spec.ts` + `erase.integration.spec.ts`
+  13/13.
+
+- **P5-T10 review round (owner review — approve + three nits)**
+  (2026-12-06, same branch): the legacy NULL-pin scans keyset-page to
+  completion instead of silently truncating at 1000 stragglers, and the
+  registry-shrink scan is SQL-filtered (pending + pinned version) +
+  keyset-paged — the unfiltered oldest-first 1000-row slice was the
+  documented P5-T4 defect class one level worse (dead terminal rows
+  crowd pending instances out permanently; open findings would falsely
+  resolve-by-absence). The review's pre-lock-read nit is rejected as
+  load-bearing: race-loss and never-had-draft are indistinguishable
+  post-lock, so the pre-lock snapshot is what keeps draftless-family
+  `state-invalid` honest while true race losses surface
+  `*_PUBLISH_CONFLICT`. `workflow-sla.integration.spec.ts` 12/12
+  re-run green.
+
 - **P5-T3 review round-3 (PR #93)** (2026-12-03, same branch) — Devin
   Review's third-round finding addressed: the round-2 pairing keyed rows
   correctly but left the CONCURRENT-drain race open — a request-time
@@ -98,6 +148,23 @@ versioning follows SemVer once tagged releases begin.
   behavior changes.
 
 ### Added
+
+- **P5-T10 — workflow/reporting hardening + Phase-5 closeout**
+  (2026-12-06, on `feature/p5-closeout` — uncommitted pending owner
+  review): the §18 consistency lane gains W1–W4/R1–R2 planted-drift
+  assertions with correct split severities, fingerprint identity, and
+  resolve-by-absence; §17.2 lifecycle/task events now emit in the same
+  transaction as their state changes, including atomic rollback proof and
+  real `workflow.task.decided` webhook fan-out. Pinned-v1 completion,
+  registry-shrink fail-closed behavior, legacy-backfill exactly-once, and
+  concurrent workflow/report publish conflict classification are now
+  repeatable DB-gated proofs. The W4 shim is retained under a dated
+  re-check because no real conversion-window evidence exists locally; the
+  coupled notification dedupe index remains deferred to that retirement
+  wave. N−1 compat replay (including workflow runtime shapes), coverage,
+  and drift are green; env-posture specs now control/restore ambient
+  `TENANT_FIXED_ID` explicitly. Full evidence and the exit-gate
+  evaluation are recorded in `docs/roadmap/phase-5-backlog.md` v0.5.
 
 - **P5-T9 — webhook subscriptions + delivery worker**
   (2026-12-09, on `feature/p5-webhooks` — uncommitted pending owner

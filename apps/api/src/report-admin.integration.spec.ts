@@ -928,6 +928,42 @@ describe("§15.1 lifecycle — drafts mutable, published immutable, the single-p
   );
 
   envIt(
+    "concurrent double-publish on the same report draft yields exactly one REPORT_PUBLISH_CONFLICT and one published row",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const created = await run(tenantA, () =>
+        admin.create(
+          {
+            key: `spec-race-${randomUUID().slice(0, 8)}`,
+            name: "Publish race fixture",
+            content: reportContent(["employeeNumber"]),
+          },
+          a,
+          META,
+        ),
+      );
+      const id = created.definition.id;
+      const results = await Promise.allSettled([
+        run(tenantA, () => admin.publish(id, a, META)),
+        run(tenantA, () => admin.publish(id, a, META)),
+      ]);
+      expect(
+        results.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      const rejection = results.find(
+        (result) => result.status === "rejected",
+      ) as PromiseRejectedResult | undefined;
+      expect(rejection).toBeDefined();
+      expect(errorCode(rejection?.reason)).toBe("REPORT_PUBLISH_CONFLICT");
+      const after = await run(tenantA, () => admin.get(id, a));
+      expect(
+        after.versions.filter((version) => version.status === "published"),
+      ).toHaveLength(1);
+    },
+  );
+
+  envIt(
     "the zero-reference gate — a definition pinned by an execution can never hard-delete; an unpinned one can",
     { timeout: TEST_TIMEOUT },
     async () => {

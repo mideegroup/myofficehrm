@@ -62,6 +62,11 @@ import { TenantContext } from "./shared/tenancy/tenant-context.js";
  */
 const DB =
   !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+// The operator script suite provisions a fresh SaaS-topology tenant. A
+// fixed-tenant shell would re-point every resolution at the deployment
+// tenant, so beforeAll temporarily removes TENANT_FIXED_ID before the
+// env freeze and the spawned operator scripts; afterAll restores the
+// ambient shell value. Fixed-posture coverage stays in the provisioning suite.
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 120_000;
 const SETUP_TOKEN = "spec-invite-setup-token";
@@ -143,6 +148,7 @@ interface SpecPlatformExecutor {
   run<T>(fn: (db: CatalogDb) => Promise<T>): Promise<T>;
 }
 
+let ambientFixedId: string | undefined;
 let app: INestApplicationContext;
 let context: TenantContext;
 let repo: AuthRepository;
@@ -170,6 +176,8 @@ beforeAll(async () => {
   if (!DB) return;
   // Set BEFORE the SharedModule import freezes the validated env — the
   // sibling first-run spec documents the freeze-on-import contract.
+  ambientFixedId = process.env.TENANT_FIXED_ID;
+  delete process.env.TENANT_FIXED_ID;
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.JOBS_RUNNER_ENABLED = "false";
@@ -204,6 +212,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (ambientFixedId !== undefined)
+    process.env.TENANT_FIXED_ID = ambientFixedId;
+  else delete process.env.TENANT_FIXED_ID;
   if (tenantId === undefined) {
     await app?.close();
     return;

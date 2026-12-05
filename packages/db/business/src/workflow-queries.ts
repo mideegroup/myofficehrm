@@ -4,6 +4,7 @@ import {
   desc,
   eq,
   gt,
+  isNotNull,
   isNull,
   lte,
   notInArray,
@@ -1288,16 +1289,75 @@ export async function backfillWorkflowTaskNode(
   return rows[0];
 }
 
-/** Consistency-scan row sets — bounded per scan batch, tenant-scoped by
- *  RLS like every other helper. */
-export async function listWorkflowInstancesForScan(
+/** §18 registry-shrink scan's eligible set — PENDING instances pinning a
+ *  version, filtered in SQL and keyset-paged on the id alone so the scan
+ *  covers the whole population before resolve-by-absence runs. The earlier
+ *  unfiltered oldest-first `LIMIT 1000` shape was the same defect class as
+ *  the P5-T4 W5 review defect, one level worse: terminal instances
+ *  accumulate forever, so a tenant past 1000 lifetime rows would scan only
+ *  dead rows — registry-shrink coverage would silently die AND open
+ *  findings would falsely resolve-by-absence while the drift persists.
+ *  The id keyset is the precision-immune total order (see the W5 scan's
+ *  createdAt microsecond note below). */
+export async function listPendingPinnedWorkflowInstancesScanPage(
   tx: BusinessTx,
-  limit = 1000,
+  cursor: string | undefined,
+  limit: number,
 ): Promise<WorkflowInstanceRow[]> {
   return tx
     .select()
     .from(workflowInstances)
-    .orderBy(asc(workflowInstances.createdAt), asc(workflowInstances.id))
+    .where(
+      and(
+        eq(workflowInstances.status, "pending"),
+        isNotNull(workflowInstances.workflowVersionId),
+        cursor === undefined ? undefined : gt(workflowInstances.id, cursor),
+      ),
+    )
+    .orderBy(asc(workflowInstances.id))
+    .limit(limit);
+}
+
+/** W4 scan pages — the same filters as the bounded backfill helpers but
+ *  keyset-paged to completion on the id alone: the assertion lane's
+ *  resolve-by-absence is only honest when every straggler reproduces each
+ *  scan, however large the unconverged population. The bounded helpers
+ *  above stay the backfill job's per-run batch shape. */
+export async function listLegacyWorkflowInstanceScanPage(
+  tx: BusinessTx,
+  cursor: string | undefined,
+  limit: number,
+): Promise<WorkflowInstanceRow[]> {
+  return tx
+    .select()
+    .from(workflowInstances)
+    .where(
+      and(
+        eq(workflowInstances.type, "leave.request"),
+        eq(workflowInstances.subjectType, "leaveRequest"),
+        isNull(workflowInstances.workflowDefinitionId),
+        cursor === undefined ? undefined : gt(workflowInstances.id, cursor),
+      ),
+    )
+    .orderBy(asc(workflowInstances.id))
+    .limit(limit);
+}
+
+export async function listLegacyWorkflowTaskScanPage(
+  tx: BusinessTx,
+  cursor: string | undefined,
+  limit: number,
+): Promise<WorkflowTaskRow[]> {
+  return tx
+    .select()
+    .from(workflowTasks)
+    .where(
+      and(
+        isNull(workflowTasks.workflowNodeId),
+        cursor === undefined ? undefined : gt(workflowTasks.id, cursor),
+      ),
+    )
+    .orderBy(asc(workflowTasks.id))
     .limit(limit);
 }
 

@@ -259,6 +259,13 @@ const envSchema = z.object({
   // batch: the keyset loop pages to completion either way, but the
   // per-page bound must actually reach SQL.
   CONSISTENCY_SCAN_PAGE: z.coerce.number().int().min(1).max(1000).default(500),
+  // workflow-reporting §18 W4 — the explicit contract cutoff. NULL legacy
+  // pins are warning-grade before this ISO timestamp and error-grade at/after
+  // it. Unset means the deployment has not declared convergence yet (warning).
+  WORKFLOW_LEGACY_CONTRACT_CUTOFF_AT: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().datetime({ offset: true }).optional(),
+  ),
   /** §5.2 — the `document.expiring` sweep's configured lead times
    *  (comma list of day counts; a document emits once per lead point
    *  its expiryDate crosses). */

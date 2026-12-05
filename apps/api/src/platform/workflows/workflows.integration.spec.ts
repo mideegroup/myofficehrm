@@ -1254,3 +1254,85 @@ describe("workflow administration — terminal-committing update targets", () =>
     },
   );
 });
+
+describe("workflow administration — publish concurrency", () => {
+  const publishableContent = () => ({
+    definition: {
+      name: "Spec publish concurrency",
+      type: "leave.request",
+      subjectType: "leaveRequest",
+    },
+    nodes: [
+      {
+        key: "requested",
+        type: "trigger",
+        config: { eventType: "leave.requested", delivery: "transactional" },
+      },
+      {
+        key: "manager-approval",
+        type: "approval",
+        config: { assignee: { type: "subject-manager" } },
+      },
+      {
+        key: "apply",
+        type: "update-field",
+        config: { target: "leave.request.apply-approval", value: null },
+      },
+      {
+        key: "notice",
+        type: "notification",
+        config: {
+          templateKey: "leave.approved",
+          recipients: [{ type: "requester" }],
+        },
+      },
+      { key: "done", type: "complete", config: { outcome: "approved" } },
+      { key: "rejected", type: "reject", config: { reason: "spec rejection" } },
+    ],
+    transitions: [
+      { fromKey: "requested", toKey: "manager-approval", outcome: "always" },
+      { fromKey: "manager-approval", toKey: "apply", outcome: "approved" },
+      { fromKey: "manager-approval", toKey: "rejected", outcome: "rejected" },
+      { fromKey: "apply", toKey: "notice", outcome: "always" },
+      { fromKey: "notice", toKey: "done", outcome: "always" },
+    ],
+  });
+
+  envIt(
+    "concurrent double-publish on the same workflow draft yields exactly one WORKFLOW_PUBLISH_CONFLICT and one published row",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const raceTenant = randomUUID();
+      const acting = actor(raceTenant, {
+        permissions: ["workflow:write", "workflow:publish"],
+      });
+      const created = await run(raceTenant, () =>
+        admin.create(
+          {
+            key: `wf-${randomUUID().slice(0, 8)}`,
+            content: publishableContent(),
+          },
+          acting,
+          {},
+        ),
+      );
+      const id = created.definition.id;
+      const results = await Promise.allSettled([
+        run(raceTenant, () => admin.publish(id, acting, {})),
+        run(raceTenant, () => admin.publish(id, acting, {})),
+      ]);
+      expect(
+        results.filter((result) => result.status === "fulfilled"),
+      ).toHaveLength(1);
+      const rejection = results.find(
+        (result) => result.status === "rejected",
+      ) as PromiseRejectedResult | undefined;
+      expect(rejection).toBeDefined();
+      expect(errorCode(rejection?.reason)).toBe("WORKFLOW_PUBLISH_CONFLICT");
+      const after = await run(raceTenant, () => admin.get(id, acting));
+      expect(
+        after.versions.filter((version) => version.status === "published"),
+      ).toHaveLength(1);
+    },
+  );
+});

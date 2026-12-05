@@ -208,6 +208,11 @@ services:
       # reach the container, the api schema's defaults apply when unset.
       - WORKFLOW_SLA_BATCH
       - CONSISTENCY_SCAN_PAGE
+      # W4 legacy-pin contract cutoff (P5-T10) — same bare pass-through:
+      # unset means the conversion window stays open (warning-grade);
+      # an operator-set past timestamp must reach the container or the
+      # scan never escalates to error-grade.
+      - WORKFLOW_LEGACY_CONTRACT_CUTOFF_AT
     volumes:
       # FileObject bytes live here (local-disk StorageProvider —
       # `<root>/<bucket>/<generated-key>`); survives api restarts +
