@@ -57,3 +57,82 @@ export function reportNotFound(): HttpException {
     HttpStatus.NOT_FOUND,
   );
 }
+
+// ── §15 definition-administration errors (P5-T8) ────────────────────
+
+export function reportValidationFailed(issues: unknown): HttpException {
+  return new HttpException(
+    {
+      code: "VALIDATION_FAILED",
+      message: "Report definition validation failed",
+      details: issues,
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+export function reportConflict(
+  code: string,
+  message: string,
+  details?: unknown,
+): HttpException {
+  return new HttpException(
+    { code, message, ...(details === undefined ? {} : { details }) },
+    HttpStatus.CONFLICT,
+  );
+}
+export function reportDefStateInvalid(
+  attempted: string,
+  current: string,
+): HttpException {
+  return reportConflict(
+    "REPORT_DEF_STATE_INVALID",
+    `Report definition cannot ${attempted} while ${current}`,
+    { attempted, current },
+  );
+}
+export function reportPublishConflict(): HttpException {
+  return reportConflict(
+    "REPORT_PUBLISH_CONFLICT",
+    "Another publish won the singleton-published race for this report",
+  );
+}
+export function reportIdempotencyConflict(): HttpException {
+  return reportConflict(
+    "REPORT_IDEMPOTENCY_CONFLICT",
+    "Idempotency-Key was already used with a different request payload",
+  );
+}
+export function reportDefKeyInUse(key: string): HttpException {
+  return reportConflict(
+    "REPORT_DEF_KEY_IN_USE",
+    `Report definition key '${key}' is already in use across all visibility states`,
+    { key },
+  );
+}
+export function reportDefReferenced(count: number): HttpException {
+  return reportConflict(
+    "REPORT_DEF_REFERENCED",
+    "Report definition is referenced by report executions and can never be hard-deleted",
+    { references: [{ entity: "reportExecution", count }] },
+  );
+}
+export function reportImportInvalid(details: unknown): never {
+  throw new HttpException(
+    {
+      code: "REPORT_IMPORT_INVALID",
+      message: "Report import bundle is malformed",
+      details,
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}
+export function reportOutputFormatDisabled(format: string): HttpException {
+  return new HttpException(
+    {
+      code: "REPORT_OUTPUT_FORMAT_DISABLED",
+      message: `The published definition does not declare the '${format}' output format`,
+      details: { format },
+    },
+    HttpStatus.UNPROCESSABLE_ENTITY,
+  );
+}

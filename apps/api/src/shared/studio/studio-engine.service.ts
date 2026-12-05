@@ -353,6 +353,13 @@ export const BUILTIN_NAV: readonly {
         permission: "workflow:read",
       },
       {
+        key: "admin-reports",
+        label: "Reports",
+        icon: "FileSpreadsheet",
+        routeId: "admin-reports",
+        permission: "report:read",
+      },
+      {
         key: "admin-leave",
         label: "Leave",
         icon: "Settings2",

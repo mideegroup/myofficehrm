@@ -9,6 +9,7 @@ import {
   SCHEMA_VERSION_UNSUPPORTED,
   SCHEMA_VERSIONS,
   STUDIO_DEFINITION_KINDS,
+  STUDIO_EXPORT_DEFAULT_KINDS,
 } from "./versions.js";
 
 const tenantId = "123e4567-e89b-42d3-a456-426614174001";
@@ -49,7 +50,7 @@ describe("§8 schema-version machinery", () => {
     }
   });
 
-  it("widens the definition-bundle surface to workflow once its lifecycle exists", () => {
+  it("widens the definition-bundle surface as lifecycle routes land — workflow in P5-T5, report in P5-T8", () => {
     expect(STUDIO_DEFINITION_KINDS).toEqual([
       "field",
       "form",
@@ -57,6 +58,16 @@ describe("§8 schema-version machinery", () => {
       "dashboard",
       "theme",
       "workflow",
+      "report",
+    ]);
+    // Report authority is disjoint from `studio:read` exactly like
+    // workflow's: neither joins the unfiltered default export bundle.
+    expect(STUDIO_EXPORT_DEFAULT_KINDS).toEqual([
+      "field",
+      "form",
+      "menu",
+      "dashboard",
+      "theme",
     ]);
     expect(SCHEMA_VERSIONS).toHaveProperty("workflow");
     expect(MIGRATION_STEPS.workflow).toEqual({});

@@ -2375,6 +2375,8 @@ export const reportDefinitions = business.table(
     definition: jsonb("definition").notNull(),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
     createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -2396,6 +2398,9 @@ export const reportDefinitions = business.table(
       t.tenantId,
       t.dataSource,
     ),
+    uniqueIndex("report_definitions_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
     uniqueIndex("report_definitions_one_draft_per_key")
       .on(t.tenantId, t.key)
       .where(sql`${t.status} = 'draft'`),

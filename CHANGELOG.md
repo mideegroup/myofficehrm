@@ -99,6 +99,69 @@ versioning follows SemVer once tagged releases begin.
 
 ### Added
 
+- **P5-T8 — report administration + table/CSV surface**
+  (2026-12-07, on `feature/p5-report-surface` — uncommitted pending owner
+  review): the platform REST consumer layer over T7's engine lands the
+  §15.1 route list verbatim — definition CRUD/lifecycle/validate/
+  import/export, published table execution, async CSV request (202 +
+  the execution row, never bytes), execution status/cancel, and signed
+  download issuance — under the §13.1 key map (`report:read/write/
+  publish/execute/export`, lifecycle verbs their own keys,
+  `report:hard-delete` under the zero-reference gate). Migration `0105`
+  adds row-minting idempotency columns to `report_definitions` (the
+  0101 workflow-version precedent) because the parentless model makes
+  every create/revise a version-row mint. `ReportAdminService` owns the
+  lifecycle: drafts mutable, published immutable, publish revalidates
+  the complete payload and supersedes the incumbent atomically with
+  status-guarded writes, revise copies forward, unpublish demotes,
+  hard-delete counts execution references across the whole key family
+  before physically removing it. Portable envelopes assemble
+  `{dataSource, definition}` from the row's indexed column + JSONB
+  payload with name/description riding as entry-level metadata —
+  published-only export, draft-only ingress (a published report is
+  never overwritten), zero tenant identity, dry-run through rollback,
+  apply receipts in `studio_import_operations`. `outputFormats` is now
+  enforced at execution: a definition that never declared `table`/`csv`
+  refuses that surface with `REPORT_OUTPUT_FORMAT_DISABLED`. Download
+  issuance mints the short-TTL file token after the requester-or-
+  `report:export` object-level check (never a guessable path), and the
+  public `/files/:id/content` back-resolution gained its third legal
+  holder: a completed, unexpired report execution still linked to the
+  artifact, with expiry re-evaluated at serve time. The `report` kind
+  joins `STUDIO_DEFINITION_KINDS` — explicit-selection only like
+  workflow, since report authority is disjoint from `studio:read` —
+  with the shared studio bundle delegating export/import to the report
+  admin service under `report:read`/`report:write`. Nav registration
+  lands in all four mirrors in the same change (`NAV_ROUTE_REGISTRY`,
+  the api `BUILTIN_NAV` mirror, web nav config, and the router behind
+  `RequireGate permission="report:read"`) plus `FileSpreadsheet` in the
+  bounded icon vocabulary. The admin UI renders the returned effective
+  columns verbatim — never re-derives permissions client-side — with
+  draft JSON editing, path-mapped inline validation, lifecycle verbs,
+  cursor-paginated table viewing, the request → status → download
+  export flow, and actionable governor-error messaging; controls are
+  labelled, the data table is keyboard-operable with `scope="col"`
+  headers and an `sr-only` caption, and state never rides color alone.
+  A reflection-based contract spec pins `13` §7's exclusion — no BFF
+  controller mounts a reporting route or report-named handler. The
+  query body is a strict pagination-only object — filter/value
+  overrides are canon `VALIDATION_FAILED`, never the deferred
+  runtime-parameter feature. DB-gated integration proof 20/20:
+  end-to-end create → validate → publish → query → export(202) →
+  status → download with artifact bytes read through the signed file
+  leg; redaction parity proven byte-identical (a caller missing
+  `identity:read` — a DB-seeded limited user, because export
+  re-authorizes against live grants — sees `personalEmail` omitted in
+  BOTH the table response's effective list AND the CSV header);
+  unpublished-execution 404, output-format refusal, field-group/zero-
+  column codes verbatim, stranger download 403 with auditor pass,
+  publish/revise/unpublish/supersede arcs, zero-reference hard-delete
+  gate, create idempotency replay + foreign-payload 409, key collision,
+  import round-trip as draft with replace-draft idempotence, dry-run
+  rollback, malformed-bundle 422, and the studio widening under report
+  keys. No regressions: T7 engine suite 41/41, studio 35/35, workflows
+  13/13.
+
 - **P5-T6 — report definition schema + grammar machinery**
   (2026-12-04, on `feature/p5-report-schema` — uncommitted pending owner
   review): migration `0103` lands the parentless versioned

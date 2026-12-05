@@ -26,6 +26,7 @@ export const ICON_SET = [
   "CalendarDays",
   "CircleUserRound",
   "Clock3",
+  "FileSpreadsheet",
   "Inbox",
   "LayoutDashboard",
   "Settings2",
@@ -168,6 +169,11 @@ export const NAV_ROUTE_REGISTRY = [
     routeId: "admin-workflows",
     path: "/admin/workflows",
     permission: "workflow:read",
+  },
+  {
+    routeId: "admin-reports",
+    path: "/admin/reports",
+    permission: "report:read",
   },
   {
     routeId: "admin-leave",

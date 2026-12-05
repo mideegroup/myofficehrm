@@ -889,7 +889,7 @@ export async function listReportExecutionsWithArtifacts(
 }
 
 /** Test/seam insert for published definitions — the P5-T8 admin surface
- *  will own the lifecycle writes; execution needs published rows. */
+ *  owns the lifecycle writes; execution needs published rows. */
 export async function insertReportDefinition(
   tx: BusinessTx,
   tenantId: string,
@@ -899,10 +899,13 @@ export async function insertReportDefinition(
     schemaVersion?: number;
     status?: string;
     name: string;
+    description?: string | null;
     dataSource: string;
     definition: unknown;
-    publishedAt?: Date;
+    publishedAt?: Date | null;
     publishedBy?: string | null;
+    idempotencyKey?: string | null;
+    idempotencyFingerprint?: string | null;
     createdBy?: string | null;
   },
 ): Promise<ReportDefinitionRow> {
@@ -915,12 +918,163 @@ export async function insertReportDefinition(
       schemaVersion: input.schemaVersion ?? 1,
       status: input.status ?? "published",
       name: input.name,
+      description: input.description ?? null,
       dataSource: input.dataSource,
       definition: input.definition,
-      publishedAt: input.publishedAt ?? new Date(),
+      publishedAt:
+        input.publishedAt === undefined ? new Date() : input.publishedAt,
       publishedBy: input.publishedBy ?? null,
+      idempotencyKey: input.idempotencyKey ?? null,
+      idempotencyFingerprint: input.idempotencyFingerprint ?? null,
       createdBy: input.createdBy ?? null,
     })
     .returning();
   return rows[0]!;
+}
+
+// ── ReportDefinition lifecycle seams (§11/§15 — P5-T8) ─────────────
+
+/** Every version row of every key family, key-then-version ordered — the
+ *  admin list groups families in memory exactly like the workflow list. */
+export async function listReportDefinitions(
+  tx: BusinessTx,
+): Promise<ReportDefinitionRow[]> {
+  return tx
+    .select()
+    .from(reportDefinitions)
+    .orderBy(asc(reportDefinitions.key), asc(reportDefinitions.version));
+}
+
+/** The version chain of ONE key family — the parentless logical
+ *  definition is the family, so every lifecycle verb resolves the row
+ *  the route addressed and then operates on these siblings. */
+export async function listReportDefinitionsByKey(
+  tx: BusinessTx,
+  key: string,
+  forUpdate = false,
+): Promise<ReportDefinitionRow[]> {
+  const q = tx
+    .select()
+    .from(reportDefinitions)
+    .where(eq(reportDefinitions.key, key))
+    .orderBy(asc(reportDefinitions.version))
+    .$dynamic();
+  return forUpdate ? q.for("update") : q;
+}
+
+/** Collision detection for create/import — any one row occupying the key
+ *  across ALL visibility states (`key_normalized` is forever-reserved;
+ *  valid keys are already lowercase by the grammar, so key equality is
+ *  normalized equality). */
+export async function findReportDefinitionByKey(
+  tx: BusinessTx,
+  key: string,
+  forUpdate = false,
+): Promise<ReportDefinitionRow | undefined> {
+  const q = tx
+    .select()
+    .from(reportDefinitions)
+    .where(eq(reportDefinitions.key, key))
+    .limit(1)
+    .$dynamic();
+  return (await (forUpdate ? q.for("update") : q))[0];
+}
+
+/** First-mint replay lookup — the draft version row is the receipt
+ *  carrier (the workflow-version precedent, 0101). */
+export async function findReportDefinitionByIdempotencyKey(
+  tx: BusinessTx,
+  key: string,
+): Promise<ReportDefinitionRow | undefined> {
+  return (
+    await tx
+      .select()
+      .from(reportDefinitions)
+      .where(eq(reportDefinitions.idempotencyKey, key))
+      .limit(1)
+  )[0];
+}
+
+export type ReportDefinitionPatch = {
+  status?: string;
+  name?: string;
+  description?: string | null;
+  dataSource?: string;
+  definition?: unknown;
+  schemaVersion?: number;
+  publishedAt?: Date | null;
+  publishedBy?: string | null;
+  idempotencyKey?: string | null;
+  idempotencyFingerprint?: string | null;
+  deletedAt?: Date | null;
+  purgedAt?: Date | null;
+};
+
+/** Lifecycle write with an optional optimistic status guard — publish/
+ *  unpublish pass the expected prior status so a raced lifecycle write
+ *  affects zero rows instead of flipping a state it never read. */
+export async function updateReportDefinition(
+  tx: BusinessTx,
+  id: string,
+  patch: ReportDefinitionPatch,
+  expectedStatus?: string,
+): Promise<ReportDefinitionRow | undefined> {
+  const rows = await tx
+    .update(reportDefinitions)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(
+      and(
+        eq(reportDefinitions.id, id),
+        ...(expectedStatus === undefined
+          ? []
+          : [eq(reportDefinitions.status, expectedStatus)]),
+      ),
+    )
+    .returning();
+  return rows[0];
+}
+
+/** Zero-reference hard delete — the §10 gate counted every inbound
+ *  execution reference before this runs. */
+export async function deleteReportDefinition(
+  tx: BusinessTx,
+  id: string,
+): Promise<void> {
+  await tx.delete(reportDefinitions).where(eq(reportDefinitions.id, id));
+}
+
+/** The §10 zero-reference gate: report executions RESTRICT their pinned
+ *  definition row, so ANY execution referencing ANY row of the family
+ *  freezes the whole logical definition against hard delete. */
+export async function countReportExecutionsByDefinitionIds(
+  tx: BusinessTx,
+  definitionIds: readonly string[],
+): Promise<number> {
+  if (definitionIds.length === 0) return 0;
+  const rows = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(reportExecutions)
+    .where(
+      sql`${reportExecutions.reportDefinitionId} IN (${sql.join(
+        definitionIds.map((id) => sql`${id}`),
+        sql`, `,
+      )})`,
+    );
+  return rows[0]?.count ?? 0;
+}
+
+/** The signed-fetch back-resolution — a FileObject minted as a report
+ *  artifact is legal content exactly while its execution is completed,
+ *  unexpired, and still linked (the purge sweep/erasure sever the link). */
+export async function findReportExecutionByFileObject(
+  tx: BusinessTx,
+  fileObjectId: string,
+): Promise<ReportExecutionRow | undefined> {
+  return (
+    await tx
+      .select()
+      .from(reportExecutions)
+      .where(eq(reportExecutions.fileObjectId, fileObjectId))
+      .limit(1)
+  )[0];
 }

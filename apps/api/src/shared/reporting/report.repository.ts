@@ -6,17 +6,25 @@ import {
   claimReportExecution,
   clearReportExecutionArtifact,
   completeReportExecution,
+  countReportExecutionsByDefinitionIds,
   deleteReportArtifactFile,
+  deleteReportDefinition,
   executeReportQuery,
   failReportExecution,
   findReportDefinitionById,
+  findReportDefinitionByIdempotencyKey,
+  findReportDefinitionByKey,
+  findReportExecutionByFileObject,
   findReportExecutionById,
   findReportExecutionByIdempotencyKey,
   insertReportDefinition,
   insertReportExecution,
   listExpiredReportArtifacts,
   listQueuedReportExecutions,
+  listReportDefinitions,
+  listReportDefinitionsByKey,
   rependNextQueuedReportExportJob,
+  updateReportDefinition,
   type BusinessTx,
   type ReportQueryInput,
 } from "@myofficehrm/db-business";
@@ -100,5 +108,34 @@ export class ReportRepository {
     input: Parameters<typeof insertReportDefinition>[2],
   ) {
     return insertReportDefinition(tx, this.tenantId(), input);
+  }
+  listDefinitions(tx: BusinessTx) {
+    return listReportDefinitions(tx);
+  }
+  listDefinitionsByKey(tx: BusinessTx, key: string, forUpdate = false) {
+    return listReportDefinitionsByKey(tx, key, forUpdate);
+  }
+  findDefinitionByKey(tx: BusinessTx, key: string, forUpdate = false) {
+    return findReportDefinitionByKey(tx, key, forUpdate);
+  }
+  findDefinitionByIdempotencyKey(tx: BusinessTx, key: string) {
+    return findReportDefinitionByIdempotencyKey(tx, key);
+  }
+  updateDefinition(
+    tx: BusinessTx,
+    id: string,
+    patch: Parameters<typeof updateReportDefinition>[2],
+    expectedStatus?: string,
+  ) {
+    return updateReportDefinition(tx, id, patch, expectedStatus);
+  }
+  deleteDefinition(tx: BusinessTx, id: string) {
+    return deleteReportDefinition(tx, id);
+  }
+  countExecutionsByDefinitionIds(tx: BusinessTx, ids: readonly string[]) {
+    return countReportExecutionsByDefinitionIds(tx, ids);
+  }
+  findExecutionByFileObject(tx: BusinessTx, fileObjectId: string) {
+    return findReportExecutionByFileObject(tx, fileObjectId);
   }
 }

@@ -19,8 +19,11 @@ import {
   type ReportDefinitionContent,
 } from "@myofficehrm/studio-schemas";
 import { Inject, Injectable } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 
 import { AuditWriter } from "../audit/audit-writer.js";
+import { AuthTokenService } from "../auth/auth.tokens.js";
+import type { Env } from "../config/env.schema.js";
 import { AuthRepository } from "../auth/auth.repository.js";
 import type { AuthPrincipal } from "../auth/principal.js";
 import {
@@ -45,6 +48,7 @@ import {
   reportGovernorTimeout,
   reportNoReadableColumns,
   reportNotFound,
+  reportOutputFormatDisabled,
   reportPermissionDenied,
 } from "./report.errors.js";
 import { ReportRepository } from "./report.repository.js";
@@ -226,6 +230,9 @@ export class ReportService {
     @Inject(ReportRepository) private readonly reports: ReportRepository,
     @Inject(DocumentRepository) private readonly docs: DocumentRepository,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
+    @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
+    @Inject(ConfigService)
+    private readonly config: ConfigService<Env, true>,
   ) {}
 
   private tenantId() {
@@ -337,6 +344,15 @@ export class ReportService {
     ];
     const missing = required.filter((key) => !scopeHoldsKey(scope, [key]));
     if (missing.length > 0) throw reportPermissionDenied(missing);
+    // §12.2 outputFormats is part of the published query contract: a
+    // definition that never declared the format does not execute in it.
+    // The declare-nothing default is impossible — the grammar requires a
+    // non-empty subset — so absence here is always an honest rejection.
+    const declaredFormats = content.definition.outputFormats;
+    const neededFormat = action === "export" ? "csv" : "table";
+    if (!declaredFormats.includes(neededFormat)) {
+      throw reportOutputFormatDisabled(neededFormat);
+    }
     const visible = this.visibleForKeys(scope, required);
 
     // Structural enforcement resolves against the FULL source map — a
@@ -1297,5 +1313,26 @@ export class ReportService {
         },
       };
     });
+  }
+
+  /** §15.1 — the download HALF of the 202 flow: authorize (requester or
+   *  report:export — T7's posture, audited there), then mint the short-TTL
+   *  file token the public /files/:id/content pass-through verifies. The
+   *  signed URL exists because the artifact carries scoped data; the path
+   *  itself is unguessable AND unauthorized without the token. */
+  async issueDownload(
+    principal: AuthPrincipal,
+    executionId: string,
+  ): Promise<{ url: string; expiresIn: number }> {
+    const { file } = await this.authorizeDownload(principal, executionId);
+    const ttl = this.config.get("FILE_DOWNLOAD_TTL_SECONDS", { infer: true });
+    const token = await this.tokens.signFileToken(
+      { sub: file.id, tid: this.tenantId() },
+      ttl,
+    );
+    return {
+      url: `/files/${file.id}/content?token=${token}`,
+      expiresIn: ttl,
+    };
   }
 }

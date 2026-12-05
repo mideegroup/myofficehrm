@@ -7,6 +7,7 @@ import {
   CalendarDays,
   CircleUserRound,
   Clock3,
+  FileSpreadsheet,
   Inbox,
   LayoutDashboard,
   LayoutGrid,
@@ -161,6 +162,12 @@ export const appNavGroups: AppNavGroup[] = [
         icon: Activity,
         to: "/admin/workflows",
         permission: "workflow:read",
+      },
+      {
+        label: "Reports",
+        icon: FileSpreadsheet,
+        to: "/admin/reports",
+        permission: "report:read",
       },
       {
         label: "Leave",
