@@ -25,6 +25,7 @@ import { AuthRepository } from "../auth/auth.repository.js";
 import type { AuthPrincipal } from "../auth/principal.js";
 import {
   ScopeResolver,
+  scopeCovers,
   scopeGroupRead,
   scopeHoldsKey,
   scopeVisibleIds,
@@ -56,6 +57,11 @@ type EffectiveColumn = {
   customFieldKey?: string;
   fieldGroup?: string;
   rowDependent?: boolean;
+  /** Set when the row-dependence comes from a BOUNDED permission-key
+   *  grant: the row mapper evaluates scopeCovers per row and renders
+   *  covered values, redacting only uncovered ones. Self/manager axes
+   *  carry no key — they stay fully redacted (never per-row evaluable). */
+  rowScopeKey?: string;
 };
 
 export interface ReportTableResponse {
@@ -352,7 +358,12 @@ export class ReportService {
     // unreadable entirely. Self/manager stay row-dependent as before.
     const customAxisClass = (
       key: string,
-    ): "normal" | "rowDependent" | "restricted" | undefined => {
+    ):
+      | {
+          cls: "normal" | "rowDependent" | "restricted";
+          scopeKey?: string;
+        }
+      | undefined => {
       if (!key.startsWith("customFields.")) return undefined;
       const fieldKey = key.slice(13);
       const def = (
@@ -368,11 +379,11 @@ export class ReportService {
           : {};
       const axis =
         typeof access["read"] === "string" ? access["read"] : "admin";
-      if (axis === "self" || axis === "manager") return "rowDependent";
+      if (axis === "self" || axis === "manager") return { cls: "rowDependent" };
       if (axis === "admin") {
         return [...principal.roles].some((role) => ADMIN_ROLES.has(role))
-          ? "normal"
-          : "restricted";
+          ? { cls: "normal" }
+          : { cls: "restricted" };
       }
       if (axis.startsWith("permission:")) {
         const permissionKey = axis.slice("permission:".length);
@@ -382,16 +393,22 @@ export class ReportService {
             permissionKey !== "team:read" &&
             grant.employees === "all",
         );
-        if (unbounded) return "normal";
+        if (unbounded) return { cls: "normal" };
+        // A BOUNDED grant is row-dependent — but per-ROW, not per-column:
+        // the key rides along so the row mapper can evaluate scopeCovers
+        // against each row's subject employee and render covered values.
         return scopeHoldsKey(scope, [permissionKey])
-          ? "rowDependent"
-          : "restricted";
+          ? { cls: "rowDependent", scopeKey: permissionKey }
+          : { cls: "restricted" };
       }
-      return "restricted";
+      return { cls: "restricted" };
     };
     const axisClasses = new Map<
       string,
-      "normal" | "rowDependent" | "restricted"
+      {
+        cls: "normal" | "rowDependent" | "restricted";
+        scopeKey?: string;
+      }
     >();
     for (const key of resolved.keys()) {
       const axisClass = customAxisClass(key);
@@ -403,7 +420,7 @@ export class ReportService {
     for (const key of this.structuralKeys(content)) {
       const column = resolved.get(key);
       if (column?.rowDependent === true) throw reportFieldGroupDenied(key);
-      const axisClass = axisClasses.get(key);
+      const axisClass = axisClasses.get(key)?.cls;
       if (axisClass === "restricted" || axisClass === "rowDependent") {
         throw reportFieldGroupDenied(key);
       }
@@ -418,15 +435,15 @@ export class ReportService {
     for (const requested of content.definition.columns) {
       const column = resolved.get(requested.key);
       if (column === undefined) continue; // unresolved-column marker: omitted, never widened
-      if (axisClasses.get(requested.key) === "restricted") continue;
+      if (axisClasses.get(requested.key)?.cls === "restricted") continue;
       if (
         column.fieldGroup !== undefined &&
         !this.groupVisible(scope, column.fieldGroup, visible)
       ) {
         continue;
       }
-      const axisRowDependent =
-        axisClasses.get(requested.key) === "rowDependent";
+      const axisEntry = axisClasses.get(requested.key);
+      const axisRowDependent = axisEntry?.cls === "rowDependent";
       effective.push({
         key: column.key,
         label: column.label,
@@ -439,6 +456,9 @@ export class ReportService {
           : {}),
         ...(column.rowDependent === true || axisRowDependent
           ? { rowDependent: true }
+          : {}),
+        ...(axisRowDependent && axisEntry?.scopeKey !== undefined
+          ? { rowScopeKey: axisEntry.scopeKey }
           : {}),
       });
     }
@@ -519,10 +539,24 @@ export class ReportService {
           const cells: Record<string, unknown> = {};
           effective.forEach((column, i) => {
             let value = canonical(row[`c${i}`], column.type, row[`c${i}__ref`]);
-            // Row-dependent axes (self/manager) are display-only: cells may
-            // render absent but never distinguish restricted from empty —
-            // null for every row is the non-oracle posture.
-            if (column.rowDependent === true) value = null;
+            if (column.rowDependent === true) {
+              // Bounded permission-key axes are per-ROW evaluable: the
+              // grant covers a subset of employees, and covered rows
+              // must render their values — blanking every row was the
+              // review finding. Self/manager axes carry no key: cells
+              // render absent for every row (the non-oracle posture —
+              // never distinguish restricted from empty).
+              const covered =
+                column.rowScopeKey !== undefined &&
+                row.__employee_id !== undefined &&
+                row.__employee_id !== null &&
+                scopeCovers(
+                  prepared.scope,
+                  String(row.__employee_id),
+                  column.rowScopeKey,
+                );
+              if (!covered) value = null;
+            }
             cells[column.key] = value;
           });
           return { id: String(row.__id), cells };
@@ -719,6 +753,12 @@ export class ReportService {
         );
         if (existing !== undefined) return existing;
       }
+      // Serialize against subject erasure: a mint interleaving with the
+      // erasure commit could escape the cancellation sweep yet evaluate a
+      // pre-commit queue state, stranding the FIFO head (see
+      // acquireReportExportQueueLock). Admission, claiming, and erasure
+      // share the one tenant-scoped lock.
+      await this.reports.acquireExportQueueLock(tx, tenantId);
       // Authorize BEFORE minting — a caller who can never execute this
       // report gets 403 now, not a failed execution row later.
       await this.prepareExecution(tx, principal, definitionId, "export");
@@ -892,8 +932,12 @@ export class ReportService {
       }
       if (execution.status === "running") return execution; // crash-restart of OUR execution
       return (
-        (await this.reports.claimExecution(tx, executionId, new Date())) ??
-        "race-lost"
+        (await this.reports.claimExecution(
+          tx,
+          executionId,
+          new Date(),
+          tenantId,
+        )) ?? "race-lost"
       );
     });
     if (claimed === "missing" || claimed === "terminal") return;
@@ -971,60 +1015,77 @@ export class ReportService {
       key: storageKey,
       stream: Readable.from([csv.buffer]),
     });
-    await ctx.withTx(async (tx) => {
-      const file = await this.docs.insertFileObject(tx, {
-        storageKey,
-        bucket: ARTIFACT_BUCKET,
-        originalName: `${prepared.definition.key}-v${prepared.definition.version}.csv`,
-        mimeDeclared: "text/csv",
-        mimeDetected: "text/csv",
-        sizeBytes: csv.byteLength,
-        status: "clean", // generated data — clean by construction, no AV state
-        uploadedBy: claimed.requestedBy,
-      });
-      const completed = await this.reports.completeExecution(tx, executionId, {
-        rowCount: csv.rowCount,
-        byteSize: csv.byteLength,
-        fileObjectId: file.id,
-        at: new Date(),
-      });
-      if (completed === undefined) {
-        // Cancelled while bytes were being written — delete the unlinked
-        // file row in the same tx so no artifact escapes cancellation.
-        // (The storage bytes are orphaned inertly — unreachable without
-        // the row, and the object key is unguessable.)
-        await this.reports.deleteArtifactFile(tx, file.id);
-        throw new ReportExportCancelledError();
-      }
-      await this.reports.rependNextQueuedExportJob(tx);
-      await this.auditGroupedRead(
-        tx,
-        tenantId,
-        prepared,
-        executionId,
-        claimed.requestedBy,
-      );
-      await this.outbox.append(tx, tenantId, {
-        type: "report.export.completed",
-        payload: {
-          tenantId,
+    try {
+      await ctx.withTx(async (tx) => {
+        const file = await this.docs.insertFileObject(tx, {
+          storageKey,
+          bucket: ARTIFACT_BUCKET,
+          originalName: `${prepared.definition.key}-v${prepared.definition.version}.csv`,
+          mimeDeclared: "text/csv",
+          mimeDetected: "text/csv",
+          sizeBytes: csv.byteLength,
+          status: "clean", // generated data — clean by construction, no AV state
+          uploadedBy: claimed.requestedBy,
+        });
+        const completed = await this.reports.completeExecution(
+          tx,
           executionId,
-          reportDefinitionId: prepared.definition.id,
-          rowCount: csv.rowCount,
-          byteSize: csv.byteLength,
-        },
+          {
+            rowCount: csv.rowCount,
+            byteSize: csv.byteLength,
+            fileObjectId: file.id,
+            at: new Date(),
+          },
+        );
+        if (completed === undefined) {
+          // Cancelled (or erased) while bytes were uploading — the throw
+          // rolls the file row back with the transaction, so nothing in
+          // the database ever links the uploaded object.
+          throw new ReportExportCancelledError();
+        }
+        await this.reports.rependNextQueuedExportJob(tx);
+        await this.auditGroupedRead(
+          tx,
+          tenantId,
+          prepared,
+          executionId,
+          claimed.requestedBy,
+        );
+        await this.outbox.append(tx, tenantId, {
+          type: "report.export.completed",
+          payload: {
+            tenantId,
+            executionId,
+            reportDefinitionId: prepared.definition.id,
+            rowCount: csv.rowCount,
+            byteSize: csv.byteLength,
+          },
+        });
+        await this.audit.append(tx, tenantId, {
+          action: "report.execution.completed",
+          ...(claimed.requestedBy !== null
+            ? { actorId: claimed.requestedBy }
+            : {}),
+          actorType: "user",
+          entityType: "reportExecution",
+          entityId: executionId,
+          newValues: { rowCount: csv.rowCount, byteSize: csv.byteLength },
+        });
       });
-      await this.audit.append(tx, tenantId, {
-        action: "report.execution.completed",
-        ...(claimed.requestedBy !== null
-          ? { actorId: claimed.requestedBy }
-          : {}),
-        actorType: "user",
-        entityType: "reportExecution",
-        entityId: executionId,
-        newValues: { rowCount: csv.rowCount, byteSize: csv.byteLength },
-      });
-    });
+    } catch (error) {
+      if (error instanceof ReportExportCancelledError) {
+        // Cancellation landed mid-publication: the file row rolled back
+        // with the transaction, so the uploaded bytes would sit in
+        // storage with no database link — unreachable by erasure AND by
+        // the expiry sweep (sensitive-data-retention finding). Delete
+        // them now; a best-effort failure leaves inert unguessable-key
+        // orphans exactly as a crash between upload and commit does.
+        await this.storage
+          .delete({ bucket: ARTIFACT_BUCKET, key: storageKey })
+          .catch(() => undefined);
+      }
+      throw error;
+    }
   }
 
   /** The governed generation loop — §14.2's CSV row: batches of 500 with

@@ -1021,19 +1021,19 @@ describe("§14.1 one-running FIFO — claim guards and the terminal chain", () =
 
       const claimA = await run(tenantA, () =>
         reportRepo.withTx((tx) =>
-          reportRepo.claimExecution(tx, a.id, new Date()),
+          reportRepo.claimExecution(tx, a.id, new Date(), tenantA),
         ),
       );
       expect(claimA?.status).toBe("running");
       const claimB = await run(tenantA, () =>
         reportRepo.withTx((tx) =>
-          reportRepo.claimExecution(tx, b.id, new Date()),
+          reportRepo.claimExecution(tx, b.id, new Date(), tenantA),
         ),
       );
       expect(claimB).toBeUndefined();
       const claimC = await run(tenantA, () =>
         reportRepo.withTx((tx) =>
-          reportRepo.claimExecution(tx, c.id, new Date()),
+          reportRepo.claimExecution(tx, c.id, new Date(), tenantA),
         ),
       );
       expect(claimC).toBeUndefined();
@@ -1074,13 +1074,13 @@ describe("§14.1 one-running FIFO — claim guards and the terminal chain", () =
       // FIFO — C still cannot claim (B is the earlier queued), B can.
       const claimC2 = await run(tenantA, () =>
         reportRepo.withTx((tx) =>
-          reportRepo.claimExecution(tx, c.id, new Date()),
+          reportRepo.claimExecution(tx, c.id, new Date(), tenantA),
         ),
       );
       expect(claimC2).toBeUndefined();
       const claimB2 = await run(tenantA, () =>
         reportRepo.withTx((tx) =>
-          reportRepo.claimExecution(tx, b.id, new Date()),
+          reportRepo.claimExecution(tx, b.id, new Date(), tenantA),
         ),
       );
       expect(claimB2?.status).toBe("running");
@@ -1094,7 +1094,7 @@ describe("§14.1 one-running FIFO — claim guards and the terminal chain", () =
       );
       const claimC3 = await run(tenantA, () =>
         reportRepo.withTx((tx) =>
-          reportRepo.claimExecution(tx, c.id, new Date()),
+          reportRepo.claimExecution(tx, c.id, new Date(), tenantA),
         ),
       );
       expect(claimC3?.status).toBe("running");
@@ -1792,6 +1792,139 @@ describe("PR100 — aggregate typing honesty (R6/R8)", () => {
       expect(money!.amountMinor).toMatch(/^\d+$/);
       expect(money!.amountMinor).toBe("2");
       expect(money!.currencyCode).toBe("USD");
+    },
+  );
+});
+// ── PR100 round 2 — bounded-grant scoped cells + erasure queue serialization ──
+
+describe("PR100 round 2 — scoped cells and erasure queue serialization", () => {
+  envIt(
+    "scoped custom-field grant renders covered values and redacts uncovered rows — per-row, not per-column",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const scopedKey = `cf_scoped_${randomUUID().slice(0, 8)}`;
+      await run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await tx.execute(
+            sql`INSERT INTO business.custom_field_definitions
+                  (tenant_id, key, target, type, label, config, active, schema_version)
+                VALUES (${tenantA}::uuid, ${scopedKey}, 'employee', 'text', 'Scoped CF',
+                  jsonb_build_object('access', jsonb_build_object('read', 'permission:cfscope:read', 'write', 'admin')),
+                  true, 1)`,
+          );
+          // A covered (deptA) and an uncovered (deptB) employee both carry values.
+          await tx.execute(
+            sql`UPDATE business.employees
+                   SET custom_fields = coalesce(custom_fields, '{}'::jsonb)
+                         || jsonb_build_object(${scopedKey}::text, 'a-secret')
+                 WHERE tenant_id = ${tenantA}::uuid AND id = ${fixture.empA1.id}::uuid`,
+          );
+          await tx.execute(
+            sql`UPDATE business.employees
+                   SET custom_fields = coalesce(custom_fields, '{}'::jsonb)
+                         || jsonb_build_object(${scopedKey}::text, 'b-secret')
+                 WHERE tenant_id = ${tenantA}::uuid AND id = ${fixture.empB1.id}::uuid`,
+          );
+        }),
+      );
+      const defId = await insertDefinition(
+        tenantA,
+        `spec-scopedcell-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber", `customFields.${scopedKey}`]),
+      );
+      // Row visibility is unbounded; the CF read key is held ONLY for deptA.
+      const caller = actor(tenantA, {
+        permissions: ["employee:read", "report:execute"],
+        grants: [
+          grant(["employee:read", "report:execute"]),
+          grant(["cfscope:read"], { scopeDepartmentId: fixture.deptA.id }),
+        ],
+      });
+      const result = await run(tenantA, () =>
+        reports.executeTable(caller, defId),
+      );
+      expect(
+        result.columns.some((c) => c.key === `customFields.${scopedKey}`),
+      ).toBe(true);
+      const rowA = result.rows.find((r) => r.id === fixture.empA1.id);
+      const rowB = result.rows.find((r) => r.id === fixture.empB1.id);
+      // Pre-fix the row-dependent marker blanked EVERY cell — including
+      // deptA rows the grant covers (the round-2 review finding).
+      expect(rowA?.cells[`customFields.${scopedKey}`]).toBe("a-secret");
+      expect(rowB?.cells[`customFields.${scopedKey}`]).toBeNull();
+
+      // Structural use stays denied even for the bounded holder — the
+      // permission key never widens into filter/sort/group/aggregate.
+      const structural = await insertDefinition(
+        tenantA,
+        `spec-scopedf-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber"], {
+          filters: {
+            field: `customFields.${scopedKey}`,
+            op: "eq",
+            value: "a-secret",
+          },
+        }),
+      );
+      const deniedErr = await run(tenantA, () =>
+        reports.executeTable(caller, structural),
+      ).catch((e: unknown) => e);
+      expect(errorCode(deniedErr)).toBe("REPORT_FIELD_GROUP_DENIED");
+    },
+  );
+
+  envIt(
+    "claims serialize behind the erasure-held tenant queue lock (two-connection proof)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const caller = actor(tenantA, {
+        permissions: ["employee:read", "report:execute", "report:export"],
+        userId: adminUserId,
+      });
+      const execution = await run(tenantA, () =>
+        reports.requestExport(caller, fixture.definitions.base),
+      );
+
+      // Connection 1 holds the tenant queue lock exactly as erasure does —
+      // the same two-int key — inside an open transaction.
+      let releaseLock!: () => void;
+      let lockHeld!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const held = new Promise<void>((resolve) => {
+        lockHeld = resolve;
+      });
+      const holder = run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtext(${tenantA}), hashtext('report-export-queue'))`,
+          );
+          lockHeld();
+          await gate;
+        }),
+      );
+      await held;
+
+      // Connection 2 claims — it must BLOCK on the shared lock, never
+      // evaluate the pre-commit queue state (the queue-stall finding).
+      const claimPromise = run(tenantA, () =>
+        reportRepo.withTx((tx) =>
+          reportRepo.claimExecution(tx, execution.id, new Date(), tenantA),
+        ),
+      );
+      const early = await Promise.race([
+        claimPromise.then(() => "completed" as const),
+        new Promise<"blocked">((resolve) =>
+          setTimeout(() => resolve("blocked"), 750),
+        ),
+      ]);
+      expect(early).toBe("blocked");
+
+      releaseLock();
+      const claim = await claimPromise;
+      await holder;
+      expect(claim?.status).toBe("running");
     },
   );
 });

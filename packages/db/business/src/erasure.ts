@@ -656,6 +656,18 @@ export async function eraseSubjectRows(
     // and the completing status-guarded UPDATE all fail closed, and the
     // completion path deletes its just-written file row. (CWE-459 review
     // finding: published-after-erasure CSVs.)
+    // Serialize against export admission and claiming BEFORE cancelling:
+    // without the shared tenant lock, an export minted after the
+    // cancellation UPDATE escapes it, and its job can evaluate the
+    // pre-commit state (the old export still running), complete cleanly,
+    // and strand the queued FIFO head behind a finished job. Mint and
+    // claim take the same two-int advisory lock, so every claim now
+    // evaluates the post-commit truth and every mint lands strictly
+    // before or after this transaction. (Queue-stall review finding.)
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtext($1), hashtext('report-export-queue'))`,
+      [tenantId],
+    );
     const cancelledExports = await client.query(
       `UPDATE business.report_executions
           SET status = 'cancelled', completed_at = now(), updated_at = now()

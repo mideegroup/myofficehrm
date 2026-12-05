@@ -683,11 +683,35 @@ export async function listQueuedReportExecutions(
  *  busy, or an earlier execution goes first — all three are
  *  complete-the-job-cleanly outcomes, and the chain guarantees
  *  re-triggering. */
+/** Tenant-scoped serialization of the export queue against subject
+ *  erasure. Erasure cancels every non-terminal execution in one
+ *  transaction; an export minted or claimed while that transaction is
+ *  still uncommitted can evaluate a pre-commit state in which the old
+ *  running export still occupies the slot, then complete its job
+ *  cleanly — stranding the queued FIFO head behind a finished job.
+ *  Admission (mint), claiming, and erasure all take this two-int
+ *  `pg_advisory_xact_lock` (same discipline as `acquireHierarchyLock`/
+ *  `acquireDelegationLock`), so no mint or claim can interleave with
+ *  the erasure commit boundary: every claim evaluates the post-erasure
+ *  truth, and every mint lands strictly before or after it. */
+export async function acquireReportExportQueueLock(
+  tx: BusinessTx,
+  tenantId: string,
+): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(
+          hashtext(${tenantId}),
+          hashtext('report-export-queue'))`,
+  );
+}
+
 export async function claimReportExecution(
   tx: BusinessTx,
   id: string,
   at: Date,
+  tenantId: string,
 ): Promise<ReportExecutionRow | undefined> {
+  await acquireReportExportQueueLock(tx, tenantId);
   return (
     await tx
       .update(reportExecutions)

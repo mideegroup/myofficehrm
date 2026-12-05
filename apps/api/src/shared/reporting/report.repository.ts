@@ -1,6 +1,7 @@
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
+  acquireReportExportQueueLock,
   cancelReportExecution,
   claimReportExecution,
   clearReportExecutionArtifact,
@@ -59,8 +60,11 @@ export class ReportRepository {
   listQueuedExecutions(tx: BusinessTx, limit?: number) {
     return listQueuedReportExecutions(tx, limit);
   }
-  claimExecution(tx: BusinessTx, id: string, at: Date) {
-    return claimReportExecution(tx, id, at);
+  acquireExportQueueLock(tx: BusinessTx, tenantId: string) {
+    return acquireReportExportQueueLock(tx, tenantId);
+  }
+  claimExecution(tx: BusinessTx, id: string, at: Date, tenantId: string) {
+    return claimReportExecution(tx, id, at, tenantId);
   }
   rependNextQueuedExportJob(tx: BusinessTx) {
     return rependNextQueuedReportExportJob(tx);
