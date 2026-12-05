@@ -313,9 +313,14 @@ export const ERASURE_MANIFEST = {
     { table: "workflow_nodes", tenant: "delete" },
     { table: "workflow_versions", tenant: "delete" },
     { table: "workflow_definitions", tenant: "delete" },
-    // Report definitions are likewise tenant configuration
-    // (workflow-reporting §19 — P5-T6); no execution/artifact rows exist
-    // before P5-T7.
+    // Report executions precede their definitions in FK-safe order
+    // (workflow-reporting §§14.1/19 — P5-T7). They carry NO subject delete
+    // rule: execution metadata is tenant history retained across subject
+    // erasure, while the erasure engine separately purges every unexpired
+    // report artifact in the tenant because CSVs are multi-subject derived
+    // data and are not row-addressable by employee (the §14.1 [DECIDED]).
+    { table: "report_executions", tenant: "delete" },
+    // Report definitions are tenant configuration (workflow-reporting §19).
     { table: "report_definitions", tenant: "delete" },
     {
       table: "leave_adjustments",

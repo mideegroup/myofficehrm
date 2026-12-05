@@ -503,8 +503,17 @@ function validateInternal(
       } else {
         const factType = workflowFactType(column.type);
         if (factType) {
+          // The column's nullable flag is part of the fact projection:
+          // the workflow literal rule admits null equality/membership
+          // exactly for nullable facts, and the compiler's null-safe
+          // IS [NOT] DISTINCT FROM emission makes those rows reachable —
+          // rejecting null here would make nullable columns incomparable
+          // while accepting it anywhere else silently dropped rows.
           const failure = validateWorkflowConditionLiteral(
-            { type: factType },
+            {
+              type: factType,
+              ...(column.nullable === true ? { nullable: true } : {}),
+            },
             {
               path: leaf.node.field,
               op: leaf.node.op as never,
@@ -657,4 +666,16 @@ export function revalidateReportDefinitionForRuntime(
     issues: result.issues,
     columnResolutions: result.columnResolutions,
   };
+}
+
+/** The full column-resolution map for one data source — every registered
+ *  column plus live custom-field columns. P5-T7's execution engine needs
+ *  resolution for structural references (filter/sort/group/aggregate keys)
+ *  that never appear in the output column list: permission enforcement is
+ *  use-based, so a restricted key must resolve even when it is not rendered. */
+export function resolveReportColumns(
+  source: ReportDataSourceRegistration,
+  registry: ReportValidationRegistry,
+): ReadonlyMap<string, ReportColumnRegistration & { rowDependent?: boolean }> {
+  return resolveColumns(source, registry);
 }

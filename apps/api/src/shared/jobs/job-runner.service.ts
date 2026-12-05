@@ -109,6 +109,10 @@ export const SWEEP_DEFS: readonly { type: string; intervalSeconds: number }[] =
     // workflow-reporting §18 — the SLA reminder/timeout/escalation sweep;
     // fifteen-minute cadence is the spec table's verbatim row.
     { type: "workflow.sla", intervalSeconds: 900 },
+    // workflow-reporting §14.1 — generated CSV artifacts expire at 7
+    // days; the daily sweep deletes bytes + file row + linkage while
+    // execution metadata stays.
+    { type: "report.artifact-purge", intervalSeconds: 86_400 },
     // The crash-recovery net the task names: rows committed between
     // commit-time drain and a crash ride the periodic catch-up.
     { type: "outbox.drain", intervalSeconds: 60 },
