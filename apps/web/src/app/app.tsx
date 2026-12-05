@@ -1,5 +1,5 @@
 import { Toaster } from "@myofficehrm/ui";
-import { RouterProvider } from "react-router";
+import { RouterProvider } from "react-router/dom";
 import { AuthProvider } from "../features/auth/auth-context";
 import { router } from "../routes/router";
 
