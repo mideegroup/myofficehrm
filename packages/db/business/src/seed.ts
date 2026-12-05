@@ -218,6 +218,16 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "report:restore",
   "report:purge",
   "report:hard-delete",
+  // P5-T9 — webhook subscription administration/delivery inspection
+  // (workflow-reporting §16.4): both administrator roles hold the verbatim
+  // six-key set; manager holds none. Existing tenants converge through
+  // `seed refresh`; no subscription rows are seeded.
+  "webhook:read",
+  "webhook:write",
+  "webhook:archive",
+  "webhook:restore",
+  "webhook:purge",
+  "webhook:hard-delete",
 ];
 
 /**

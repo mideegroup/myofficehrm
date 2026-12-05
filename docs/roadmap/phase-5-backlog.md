@@ -718,8 +718,51 @@ refuse; event fan-out survives outbox replay without duplicate delivery
 rows; secrets never appear in responses/logs/audit; full turbo +
 integration gates green.
 
-**Evidence:** _(on completion — commits + receiver proof + retry matrix +
-SSRF tests + secret-handling audit)_
+**Evidence:** prepared on `feature/p5-webhooks` (2026-12-09, uncommitted;
+owner review approved — the registry naming workflow lifecycle events the
+T3 runtime does not yet emit was dispositioned as a **T3/T4 runtime spec
+gap**, carried to P5-T10 as a named closeout item, not a webhook-card
+dependency). Migrations `0106_business_webhook_subscriptions` and
+`0107_business_webhook_deliveries` land expand-only: tenant-PK rows,
+encrypted `secret`, exact-event JSONB shape checks, delivery status/
+response-range checks, RLS+FORCE, standard DML grants, the fan-out hard
+dedupe `UNIQUE (tenant_id, webhook_subscription_id, outbox_event_id)`,
+and the partial pending-delivery worker index; erasure registers deliveries
+before subscriptions and `webhook:{read,write,archive,restore,purge,
+hard-delete}` seeds land on both administrator roles and not manager.
+**Runtime proofs:** `ssrf.spec.ts` + `webhook-transport.spec.ts` +
+`webhook-service.spec.ts` + the controller wire spec are 40/40. They pin
+public-`https:`/userinfo/port/decimal-IPv4/IPv6-literal validation;
+loopback/private/link-local/CGNAT/benchmark/documentation/multicast/
+reserved/IPv4-mapped-private/transition-form refusal; mixed-answer DNS
+refusal; the DNS-rebind fixture resolving public at validation but private
+inside the connect-time `lookup`; one-attempt redirect non-follow;
+`<timestamp>.<exact raw bytes>` HMAC verification plus tamper rejection;
+and the full 30s/doubling/1,800s-cap/10-attempt matrix. Service fixtures
+prove 2xx increments exactly once without audit, non-2xx/network failure
+honestly records `responseStatus`/`lastError`, terminal exhaustion audits
+`webhook.delivery.exhausted`, and post-rotation pending work signs with the
+new secret. `webhook.integration.spec.ts` (DB-gated) covers the real Nest/
+RLS/outbox/tenant-DEK composition: ciphertext-at-rest/decrypt parity, create
+single-disclosure and idempotent replay non-disclosure, audit rows free of
+plaintext/ciphertext, invalid endpoint/registry refusal, replayed outbox
+dispatch minting no sibling delivery, deactivation stopping new mints while
+retaining history, and archive/purge/sysadmin-unpurge/zero-reference
+hard-delete. Against a fresh bootstrapped+migrated Postgres fixture, the schema
+constraint spec is 1/1 and the composition spec is 5/5; migrations
+`0106`/`0107` apply cleanly and `migrate coverage`, `isolation`, `compat`,
+and `drift` all pass. The DB lane exposed and fixed the real fan-out bug:
+outbox handlers do not carry ambient `TenantContext`, so minting keys off
+the event row rather than ambient context. **Endpoint matrix** (all canon
+envelope/request-id; create/rotate only plaintext edges): `GET/POST
+/webhooks/subscriptions` read/write; `GET/PATCH /webhooks/subscriptions/:id`
+read/write; `POST .../:id/{activate,deactivate,rotate-secret}` write;
+`POST .../:id/{archive,restore}` archive/restore keys; `POST .../:id/purge`
+purge key; `POST .../:id/unpurge` purge key + system-administrator row
+gate; `DELETE .../:id` hard-delete key/service OR gate + zero references;
+`GET .../:id/deliveries` and `GET /webhooks/deliveries/:id` read. No
+wildcard, test-fire, transformation, manual redrive, dual-secret overlap, or
+private-endpoint relaxation lands.
 
 **Non-goals:** wildcard subscriptions, transformation DSLs, private-network
 operator allowlists (D-P5-2), inbound webhooks, provider-specific app
@@ -786,6 +829,28 @@ memory):
   version), which covers every mixed-version ordering and overlapping
   drain deterministically; the index remains the backstop for the
   degenerate pairing-fallback path.
+
+Carried P5-T9 review item (owner review, 2026-12-09 — approved with the
+webhook card itself clean; this is a **T3/T4 runtime spec gap** surfaced
+by the webhook work, not a webhook-card dependency):
+
+- **Workflow lifecycle outbox-emission gap** — spec §17.2 requires
+  `workflow.instance.{started,completed,rejected,cancelled}` and
+  `workflow.task.{assigned,decided,completed,reminded,timed-out,
+  escalated}` to append through the outbox **in the same transaction as
+  their state change** (D14). The T4 SLA sweep already emits
+  `reminded`/`timed-out`/`escalated` transactionally, but the T3 runtime
+  emits none of the seven lifecycle events: instance mint/start, wait-task
+  assignment, task decision, task completion, and the instance terminal/
+  cancelled transitions land with audit rows only — no outbox rows. A
+  tenant subscribing to `workflow.task.decided` today receives silence,
+  not an error — a spec-visible dead subscription. The webhook registry
+  correctly names the §17.2 vocabulary (the registry is code-owned and
+  leads its emitters), so closing this gap means implementing the
+  in-transaction emissions in the workflow runtime AND proving each fires
+  in the same tx as its state change — registry naming alone is not the
+  closeout, and the phase does not exit while the public vocabulary stays
+  silent.
 
 **Acceptance:** full consistency suite clean on seeded/migrated fixtures;
 compatibility evidence recorded; adversarial audit tests pass; no code

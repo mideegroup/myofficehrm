@@ -113,6 +113,8 @@ export const SWEEP_DEFS: readonly { type: string; intervalSeconds: number }[] =
     // days; the daily sweep deletes bytes + file row + linkage while
     // execution metadata stays.
     { type: "report.artifact-purge", intervalSeconds: 86_400 },
+    // workflow-reporting §18 — signed webhook transmission at the one-minute cadence.
+    { type: "webhook.deliver", intervalSeconds: 60 },
     // The crash-recovery net the task names: rows committed between
     // commit-time drain and a crash ride the periodic catch-up.
     { type: "outbox.drain", intervalSeconds: 60 },
