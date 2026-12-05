@@ -50,6 +50,7 @@ import { specTenantDirectory } from "./shared/jobs/spec-tenant-directory.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
 import { WebhookRepository } from "./shared/webhooks/webhook.repository.js";
 import { WebhookService } from "./shared/webhooks/webhook.service.js";
+import { WorkflowAdminService } from "./shared/workflows/workflow-admin.service.js";
 import {
   WorkflowCoreService,
   type WorkflowSubjectBinding,
@@ -89,6 +90,7 @@ const directoryProvider = specTenantDirectory([
 
 let app: INestApplicationContext;
 let context: TenantContext;
+let admin: WorkflowAdminService;
 let core: WorkflowCoreService;
 let wfRepo: WorkflowRepository;
 let employees: EmployeeRepository;
@@ -537,6 +539,7 @@ beforeAll(async () => {
   process.env.CONSISTENCY_SCAN_PAGE = "1";
   app = await bootContext();
   context = app.get(TenantContext);
+  admin = app.get(WorkflowAdminService);
   core = app.get(WorkflowCoreService);
   wfRepo = app.get(WorkflowRepository);
   employees = app.get(EmployeeRepository);
@@ -1993,6 +1996,228 @@ describe("workflow consistency lane — W5 + registry shrink", () => {
         await restorePublishedUnique().catch(() => {});
         await restoreReportFileFk().catch(() => {});
       }
+    },
+  );
+});
+
+describe("workflow review round — pin lifecycle, attribution, legacy payloads", () => {
+  envIt(
+    "archiving a used workflow leaves W2 clean while a genuinely unresolvable pin still journals",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const f = await fixture({ includeTimeoutBranch: false });
+      const acting = actor(f.tenantId, {
+        permissions: ["workflow:write", "workflow:publish"],
+      });
+      const definitionId = f.instance.workflowDefinitionId!;
+      await run(f.tenantId, () => admin.unpublish(definitionId, acting, {}));
+      await run(f.tenantId, () => admin.archive(definitionId, acting, {}));
+
+      const archivedScan = await run(f.tenantId, () => consistency.runScan());
+      expect(
+        archivedScan.errors.some(
+          (row) =>
+            row.kind === "workflow.instance.pin-unresolvable" &&
+            (row.detail as Record<string, unknown>)["workflowInstanceId"] ===
+              f.instance.id,
+        ),
+      ).toBe(false);
+
+      const danglingNodeId = randomUUID();
+      await run(f.tenantId, () =>
+        wfRepo.withTx(async (tx) => {
+          await tx.execute(sql`
+            UPDATE business.workflow_instances
+               SET current_node_id = ${danglingNodeId}, updated_at = now()
+             WHERE id = ${f.instance.id}
+          `);
+        }),
+      );
+      const brokenScan = await run(f.tenantId, () => consistency.runScan());
+      expect(
+        brokenScan.errors.some(
+          (row) =>
+            row.kind === "workflow.instance.pin-unresolvable" &&
+            (row.detail as Record<string, unknown>)["workflowInstanceId"] ===
+              f.instance.id,
+        ),
+      ).toBe(true);
+    },
+  );
+
+  envIt(
+    "an on-behalf trigger credits the initiating actor in the start audit and outbox, keeping requestedBy as subject metadata",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = randomUUID();
+      const submitter = await seedUser(tenantId);
+      const beneficiaryUser = await seedUser(tenantId);
+      const assigneeUser = await seedUser(tenantId);
+      const assignee = await seedEmployee(tenantId, {
+        userId: assigneeUser.id,
+      });
+      const subject = await seedEmployee(tenantId, {
+        userId: beneficiaryUser.id,
+      });
+      const subjectId = randomUUID();
+      stubEmployees.set(subjectId, {
+        subjectEmployeeId: subject.id,
+        assigneeEmployeeId: assignee.id,
+      });
+      const minted = await run(tenantId, () =>
+        wfRepo.withTx(async (tx) => {
+          await insertSlaGraph(
+            tx,
+            tenantId,
+            assignee.id,
+            "next-approver",
+            false,
+          );
+          const triggered = await core.trigger(tx, {
+            eventType: "leave.requested",
+            delivery: "transactional",
+            eventId: randomUUID(),
+            payload: { requestId: subjectId },
+            type: WORKFLOW_TYPE,
+            subjectType: SUBJECT_TYPE,
+            requestedBy: beneficiaryUser.id,
+            createdBy: submitter.id,
+          });
+          return { instance: triggered.instance };
+        }),
+      );
+      const auditRows = await ownerQuery<{
+        actor: string | null;
+        actorType: string;
+      }>(
+        tenantId,
+        `SELECT actor_id::text AS actor, actor_type AS "actorType"
+           FROM business.audit_logs
+          WHERE action = 'workflow.instance.started' AND entity_id = $1`,
+        [minted.instance.id],
+      );
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0]!.actor).toBe(submitter.id);
+      expect(auditRows[0]!.actorType).toBe("user");
+
+      const started = await eventsOf(tenantId, "workflow.instance.started");
+      expect(started).toHaveLength(1);
+      const payload = started[0]!.payload as Record<string, unknown>;
+      expect(payload["actorId"]).toBe(submitter.id);
+      expect(payload["requestedBy"]).toBe(beneficiaryUser.id);
+    },
+  );
+
+  envIt(
+    "legacy decide carries the backfilled node id and legacy cancel carries the subject employee id in outbox payloads",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = randomUUID();
+      const assigneeUser = await seedUser(tenantId);
+      const assignee = await seedEmployee(tenantId, {
+        userId: assigneeUser.id,
+      });
+      const subject = await seedEmployee(tenantId);
+      const subject2 = await seedEmployee(tenantId);
+      const subjectId = randomUUID();
+      const subjectId2 = randomUUID();
+      stubEmployees.set(subjectId, {
+        subjectEmployeeId: subject.id,
+        assigneeEmployeeId: assignee.id,
+      });
+      stubEmployees.set(subjectId2, {
+        subjectEmployeeId: subject2.id,
+        assigneeEmployeeId: assignee.id,
+      });
+      const minted = await run(tenantId, () =>
+        wfRepo.withTx(async (tx) => {
+          await ensureBuiltInWorkflowGraph(tx, tenantId);
+          const pair = async (requestId: string) => {
+            const triggered = await core.trigger(tx, {
+              eventType: "leave.requested",
+              delivery: "transactional",
+              eventId: randomUUID(),
+              payload: { requestId },
+              type: WORKFLOW_TYPE,
+              subjectType: SUBJECT_TYPE,
+              requestedBy: null,
+              createdBy: null,
+            });
+            if (triggered.waitTask === undefined) {
+              throw new Error("legacy fixture minted no approval task");
+            }
+            return { instance: triggered.instance, task: triggered.waitTask };
+          };
+          return {
+            first: await pair(subjectId),
+            second: await pair(subjectId2),
+          };
+        }),
+      );
+      await run(tenantId, () =>
+        wfRepo.withTx(async (tx) => {
+          for (const row of [minted.first, minted.second]) {
+            await tx.execute(sql`
+              UPDATE business.workflow_instances
+                 SET workflow_definition_id = NULL,
+                     workflow_version_id = NULL,
+                     current_node_id = NULL,
+                     context = '{}'::jsonb,
+                     updated_at = now()
+               WHERE id = ${row.instance.id}
+            `);
+            await tx.execute(sql`
+              UPDATE business.workflow_tasks
+                 SET workflow_node_id = NULL, updated_at = now()
+               WHERE id = ${row.task.id}
+            `);
+          }
+        }),
+      );
+
+      await run(tenantId, () =>
+        wfRepo.withTx((tx) =>
+          core.decide(tx, minted.first.task.id, {
+            decision: "approved",
+            actor: actor(tenantId, { userId: assigneeUser.id }),
+          }),
+        ),
+      );
+      const convergedTask = await run(tenantId, () =>
+        wfRepo.withTx((tx) =>
+          wfRepo.findWorkflowTaskById(tx, minted.first.task.id),
+        ),
+      );
+      expect(convergedTask?.workflowNodeId).not.toBeNull();
+      const decided = (
+        await eventsOf(tenantId, "workflow.task.decided")
+      ).filter(
+        (event) =>
+          (event.payload as Record<string, unknown>)["workflowTaskId"] ===
+          minted.first.task.id,
+      );
+      expect(decided).toHaveLength(1);
+      expect(
+        (decided[0]!.payload as Record<string, unknown>)["workflowNodeId"],
+      ).toBe(convergedTask?.workflowNodeId);
+
+      const cancelling = actor(tenantId, { userId: assigneeUser.id });
+      await run(tenantId, () =>
+        wfRepo.withTx((tx) =>
+          core.cancel(tx, minted.second.instance.id, cancelling, {}),
+        ),
+      );
+      const cancelled = (
+        await eventsOf(tenantId, "workflow.instance.cancelled")
+      ).filter(
+        (event) =>
+          (event.payload as Record<string, unknown>)["workflowInstanceId"] ===
+          minted.second.instance.id,
+      );
+      expect(cancelled).toHaveLength(1);
+      expect(
+        (cancelled[0]!.payload as Record<string, unknown>)["employeeId"],
+      ).toBe(subject2.id);
     },
   );
 });

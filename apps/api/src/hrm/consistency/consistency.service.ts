@@ -653,8 +653,12 @@ export class ConsistencyService {
 
       // §18 W2/W4 — pin resolution. NULL pins are W4's conversion-window
       // class; non-NULL pins that cannot resolve (or cross version/definition
-      // families) are W2. Evaluation uses the full row set because dangling
-      // refs may point at lifecycle-archived rows.
+      // families) are W2. Resolution is pure EXISTENCE + family membership —
+      // the pinned runtime (`loadWorkflowGraphByVersionId`) loads rows by id
+      // regardless of lifecycle stamps, so an archived/purged definition's
+      // pins still resolve and lifecycle visibility stays W1's invariant
+      // domain. Evaluation uses the full row set because resolvable refs may
+      // point at lifecycle-archived rows.
       const pinRows = await this.repo.listWorkflowPinScanRows(tx);
       const pinDefinitions = new Map(
         pinRows.definitions.map((d) => [d.id, d] as const),
@@ -672,15 +676,11 @@ export class ConsistencyService {
       const instanceById = new Map(
         livePinInstances.map((i) => [i.id, i] as const),
       );
-      const rowLive = (row: {
-        deletedAt: Date | null;
-        purgedAt: Date | null;
-      }) => row.deletedAt === null && row.purgedAt === null;
       for (const instance of livePinInstances) {
         const problems: Record<string, unknown>[] = [];
         if (instance.workflowDefinitionId !== null) {
           const definition = pinDefinitions.get(instance.workflowDefinitionId);
-          if (definition === undefined || !rowLive(definition)) {
+          if (definition === undefined) {
             problems.push({
               pin: "workflowDefinitionId",
               value: instance.workflowDefinitionId,
@@ -693,7 +693,7 @@ export class ConsistencyService {
             ? undefined
             : pinVersions.get(instance.workflowVersionId);
         if (instance.workflowVersionId !== null) {
-          if (version === undefined || !rowLive(version)) {
+          if (version === undefined) {
             problems.push({
               pin: "workflowVersionId",
               value: instance.workflowVersionId,
@@ -713,7 +713,7 @@ export class ConsistencyService {
         }
         if (instance.currentNodeId !== null) {
           const node = pinNodes.get(instance.currentNodeId);
-          if (node === undefined || !rowLive(node)) {
+          if (node === undefined) {
             problems.push({
               pin: "currentNodeId",
               value: instance.currentNodeId,
@@ -752,7 +752,7 @@ export class ConsistencyService {
         const node = pinNodes.get(task.workflowNodeId);
         const instance = instanceById.get(task.workflowInstanceId);
         const problems: Record<string, unknown>[] = [];
-        if (node === undefined || !rowLive(node)) {
+        if (node === undefined) {
           problems.push({
             pin: "workflowNodeId",
             value: task.workflowNodeId,

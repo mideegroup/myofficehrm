@@ -595,10 +595,16 @@ export class WorkflowCoreService {
       throw workflowInstancePending();
     }
     const startedAt = new Date();
+    // Start attribution is the INITIATING actor (`createdBy` — e.g. the
+    // leave administrator filing on an employee's behalf), never the
+    // beneficiary's linked login (`requestedBy` — subject metadata). The
+    // fallback chain mirrors the instance row's own createdBy write;
+    // genuinely actorless triggers keep system attribution.
+    const startedActorId = input.createdBy ?? input.requestedBy ?? null;
     await this.audit.append(tx, this.tenantId(), {
       action: "workflow.instance.started",
-      ...(input.requestedBy !== undefined && input.requestedBy !== null
-        ? { actorId: input.requestedBy, actorType: "user" as const }
+      ...(startedActorId !== null
+        ? { actorId: startedActorId, actorType: "user" as const }
         : { actorType: "system" as const }),
       entityType: "workflowInstance",
       entityId: instance.id,
@@ -626,6 +632,9 @@ export class WorkflowCoreService {
         subjectType: input.subjectType,
         subjectId,
         employeeId: asRecord(context["facts"])["subjectEmployeeId"],
+        // The initiating actor + the beneficiary as separate fields —
+        // same attribution rule as the start audit beside it.
+        actorId: startedActorId,
         requestedBy: input.requestedBy ?? null,
         eventType: input.eventType,
         delivery: input.delivery,
@@ -2453,7 +2462,11 @@ export class WorkflowCoreService {
         workflowTaskId: task.id,
         workflowInstanceId: instance.id,
         workflowVersionId: instance.workflowVersionId,
-        workflowNodeId: task.workflowNodeId,
+        // The RESOLVED node, not the task snapshot: the legacy-backfill
+        // path above pins task.workflowNodeId mid-decide, so the row
+        // snapshot still reads NULL there while `node` is the pin the
+        // decision actually executed against.
+        workflowNodeId: node.id,
         kind: task.kind,
         subjectType: instance.subjectType,
         subjectId: instance.subjectId,
@@ -2751,6 +2764,20 @@ export class WorkflowCoreService {
         { system: opts?.system === true },
       ),
     );
+    // The erasure lane matches payload->>'employeeId' — a legacy instance
+    // cancelled BEFORE backfill carries an empty context, so the facts
+    // extraction reads nothing and the event would survive subject
+    // erasure. Resolve through the subject binding whenever facts can't
+    // answer; converged rows keep their cheaper facts read.
+    const factsEmployeeId = asRecord(asRecord(instance.context)["facts"])[
+      "subjectEmployeeId"
+    ];
+    const cancelEmployeeId =
+      typeof factsEmployeeId === "string"
+        ? factsEmployeeId
+        : ((await this.subjects
+            .get(instance.subjectType)
+            ?.resolveSubjectEmployeeId(tx, instance.subjectId)) ?? null);
     await this.outbox.append(tx, this.tenantId(), {
       type: "workflow.instance.cancelled",
       occurredAt: cancelledAt,
@@ -2762,9 +2789,7 @@ export class WorkflowCoreService {
         type: instance.type,
         subjectType: instance.subjectType,
         subjectId: instance.subjectId,
-        employeeId: asRecord(asRecord(instance.context)["facts"])[
-          "subjectEmployeeId"
-        ],
+        employeeId: cancelEmployeeId,
         cancelledBy: opts?.system === true ? null : actor.userId,
         cancelledTaskIds: cancelledTasks.map((t) => t.id),
       },
