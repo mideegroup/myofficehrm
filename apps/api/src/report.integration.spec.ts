@@ -1928,3 +1928,96 @@ describe("PR100 round 2 — scoped cells and erasure queue serialization", () =>
     },
   );
 });
+// ── PR100 round 3 — erasure/claim deadlock ordering ──
+
+describe("PR100 round 3 — export claims never deadlock subject erasure", () => {
+  envIt(
+    "worker claim path composes lock-then-rows while erasure holds the queue lock and cancels — no deadlock, execution stays cancelled",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const caller = actor(tenantA, {
+        permissions: ["employee:read", "report:execute", "report:export"],
+        userId: adminUserId,
+      });
+      const execution = await run(tenantA, () =>
+        reports.requestExport(caller, fixture.definitions.base),
+      );
+
+      // Connection 1 — the erasure side: queue lock FIRST, then the
+      // cancellation UPDATE (which row-locks the execution), held open.
+      let releaseErasure!: () => void;
+      let cancelDone!: () => void;
+      const erasureGate = new Promise<void>((resolve) => {
+        releaseErasure = resolve;
+      });
+      const cancelled = new Promise<void>((resolve) => {
+        cancelDone = resolve;
+      });
+      const erasureSide = run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtext(${tenantA}), hashtext('report-export-queue'))`,
+          );
+          await tx.execute(
+            sql`UPDATE business.report_executions
+                   SET status = 'cancelled', completed_at = now(), updated_at = now()
+                 WHERE tenant_id = ${tenantA}::uuid AND status IN ('queued', 'running')`,
+          );
+          cancelDone();
+          await erasureGate;
+        }),
+      );
+      await cancelled;
+
+      // Connection 2 — the worker claim path composition exactly as
+      // runExportExecutionInner runs it: queue lock FIRST (so it blocks
+      // here, holding NO row lock), then the FOR UPDATE read + claim.
+      // Pre-fix ordering (FOR UPDATE first) deadlocks against the
+      // erasure side; PostgreSQL would abort one transaction.
+      const workerClaim = run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await reportRepo.acquireExportQueueLock(tx, tenantA);
+          const row = await reportRepo.findExecution(tx, execution.id, true);
+          if (
+            row === undefined ||
+            row.status === "completed" ||
+            row.status === "failed" ||
+            row.status === "cancelled"
+          ) {
+            return "terminal" as const;
+          }
+          return (
+            (await reportRepo.claimExecution(
+              tx,
+              execution.id,
+              new Date(),
+              tenantA,
+            )) ?? ("race-lost" as const)
+          );
+        }),
+      );
+
+      // The worker must be blocked on the queue lock — crucially WITHOUT
+      // holding the execution row, so the erasure-side cancel already
+      // completed above (cancelDone fired before the worker even read).
+      const early = await Promise.race([
+        workerClaim.then(() => "completed" as const),
+        new Promise<"blocked">((resolve) =>
+          setTimeout(() => resolve("blocked"), 750),
+        ),
+      ]);
+      expect(early).toBe("blocked");
+
+      releaseErasure();
+      const outcome = await workerClaim;
+      await erasureSide;
+      // No deadlock error on either side; the committed cancellation is
+      // what the worker reads after the lock releases.
+      expect(outcome).toBe("terminal");
+      const finalRow = await run(tenantA, () =>
+        reportRepo.withTx((tx) => reportRepo.findExecution(tx, execution.id)),
+      );
+      expect(finalRow?.status).toBe("cancelled");
+    },
+  );
+});

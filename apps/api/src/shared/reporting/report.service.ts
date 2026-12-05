@@ -921,6 +921,15 @@ export class ReportService {
     // the partial one-running unique is the race backstop, and a
     // cancellation committed first makes the claim affect zero rows.
     const claimed = await ctx.withTx(async (tx) => {
+      // Lock ORDER is the deadlock boundary: erasure holds the tenant
+      // queue lock and then cancels (row-locks) every non-terminal
+      // execution. If this transaction first row-locked the execution
+      // with FOR UPDATE and then waited for the queue lock, the two
+      // transactions would form an AB-BA cycle PostgreSQL breaks by
+      // aborting one of them — possibly the erasure, leaving the
+      // subject unerased. The queue lock therefore comes FIRST, before
+      // any locking read; erasure's ordering is already lock-then-rows.
+      await this.reports.acquireExportQueueLock(tx, tenantId);
       const execution = await this.reports.findExecution(tx, executionId, true);
       if (execution === undefined) return "missing" as const;
       if (
