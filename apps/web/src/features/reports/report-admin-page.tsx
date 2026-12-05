@@ -47,6 +47,28 @@ function parseJson(text: string): unknown {
   return JSON.parse(text) as unknown;
 }
 
+/** Semantic JSON equality — key order and whitespace insensitive. The
+ *  dirty check must be semantic, not textual: jsonb normalizes object key
+ *  order on write, so a textarea the user never touched after a successful
+ *  save can differ TEXTUALLY from the reloaded content while being
+ *  semantically identical — a textual comparison would trap the editor in
+ *  a permanent dirty state (publish forever disabled) after every save. */
+function canonicalize(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => canonicalize(entry)).join(",")}]`;
+  }
+  if (typeof value === "object" && value !== null) {
+    return `{${Object.keys(value as Record<string, unknown>)
+      .sort()
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${canonicalize((value as Record<string, unknown>)[key])}`,
+      )
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
+}
+
 /** Canon error-code → accessible, actionable message. Governor errors name
  *  the remedy (narrower filters), never a stack; the field-group/zero-column
  *  codes explain the permission truth without leaking which rows exist. */
@@ -87,6 +109,7 @@ export function ReportAdminPage() {
   const can = (key: string) => shell.nav.permissions.has(key);
   const [view, setView] = useState("active");
   const [items, setItems] = useState<ReportDefinitionSummary[] | null>(null);
+  const [defsCursor, setDefsCursor] = useState<string | null>(null);
   const [selected, setSelected] = useState<ReportDefinitionDetail | null>(null);
   const [editor, setEditor] = useState("");
   const [createKey, setCreateKey] = useState("employee-roster");
@@ -109,12 +132,28 @@ export function ReportAdminPage() {
   useEffect(() => {
     reportApi.listDefinitions({ view }).then((page) => {
       setItems(page.items);
+      setDefsCursor(page.nextCursor);
       setError(null);
     }, setError);
   }, [view, reload]);
 
   const refresh = () => setReload((n) => n + 1);
-  const load = (id: string) => {
+  const loadMoreDefinitions = () => {
+    if (defsCursor === null) return;
+    reportApi.listDefinitions({ view, cursor: defsCursor }).then((page) => {
+      setItems((current) => [...(current ?? []), ...page.items]);
+      setDefsCursor(page.nextCursor);
+      setError(null);
+    }, setError);
+  };
+  /* `preserveEditor` keeps the textarea text across a reload of the SAME
+   *  definition: lifecycle transitions (archive/restore/publish/…) never
+   *  alter draft content, and the actions that do (save/publish/revise)
+   *  either leave the editor matching the persisted content or require a
+   *  clean editor to run at all — so a dirty editor is never silently
+   *  clobbered by the reload that follows a successful action. Selecting
+   *  a DIFFERENT definition always resets. */
+  const load = (id: string, preserveEditor = false) => {
     setValidation("");
     setTable(null);
     setTableRows([]);
@@ -122,21 +161,31 @@ export function ReportAdminPage() {
     setDownloadUrl(null);
     reportApi.getDefinition(id).then((detail) => {
       setSelected(detail);
-      const draft = detail.versions.find(
-        (version) => version.status === "draft",
-      );
-      const source = draft ?? detail.versions[detail.versions.length - 1];
-      setEditor(pretty(source?.content ?? {}));
+      if (!preserveEditor) {
+        const draft = detail.versions.find(
+          (version) => version.status === "draft",
+        );
+        const source = draft ?? detail.versions[detail.versions.length - 1];
+        setEditor(pretty(source?.content ?? {}));
+      }
       setError(null);
     }, setError);
   };
-  const run = (work: Promise<unknown>, message: string) => {
+  const run = (
+    work: Promise<unknown>,
+    message: string,
+    options: { reloadDetail?: boolean } = {},
+  ) => {
     setError(null);
     setNotice("");
     work.then(() => {
       setNotice(message);
       refresh();
-      if (selected !== null) load(selected.definition.id);
+      // Actions that do not target the selected definition (create-draft,
+      // bundle import) must not reload it — the reload would discard
+      // unsaved editor text for no reason the user can see.
+      if (options.reloadDetail === false) return;
+      if (selected !== null) load(selected.definition.id, true);
     }, setError);
   };
 
@@ -151,8 +200,18 @@ export function ReportAdminPage() {
     (selected === undefined || selected === null
       ? undefined
       : selected.versions[selected.versions.length - 1]);
-  const editorDirty =
-    selected !== null && editor !== pretty(selectedSource?.content ?? {});
+  const editorDirty = (() => {
+    if (selected === null) return false;
+    try {
+      return (
+        canonicalize(parseJson(editor)) !==
+        canonicalize(selectedSource?.content ?? {})
+      );
+    } catch {
+      // Unparseable textarea content is definitionally unsaved state.
+      return true;
+    }
+  })();
   const saveDisabled = !can("report:write") || selectedDraft === undefined;
 
   const runQuery = (cursor?: string) => {
@@ -293,6 +352,15 @@ export function ReportAdminPage() {
                 ))}
               </ul>
             )}
+            {defsCursor === null ? null : (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={loadMoreDefinitions}
+              >
+                Load more definitions
+              </Button>
+            )}
 
             <div className="space-y-2 border-t border-border pt-3">
               <h2 className="text-sm font-medium">Create draft definition</h2>
@@ -329,6 +397,7 @@ export function ReportAdminPage() {
                         content: parseJson(createText),
                       }),
                       "Report definition draft created",
+                      { reloadDetail: false },
                     );
                   } catch (parseError) {
                     setError(parseError);
@@ -395,6 +464,16 @@ export function ReportAdminPage() {
                       {validation}
                     </pre>
                   )}
+                  {editorDirty ? (
+                    <p
+                      role="status"
+                      className="rounded-lg border border-border bg-muted px-3 py-2 text-xs"
+                    >
+                      Unsaved editor changes — the server acts on the persisted
+                      draft, never on this text. Save the draft to keep the
+                      changes or revert to discard them before publishing.
+                    </p>
+                  ) : null}
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
@@ -434,6 +513,22 @@ export function ReportAdminPage() {
                     </Button>
                     <Button
                       type="button"
+                      variant="secondary"
+                      disabled={!editorDirty}
+                      onClick={() =>
+                        setEditor(pretty(selectedSource?.content ?? {}))
+                      }
+                    >
+                      Revert
+                    </Button>
+                    {/* Revise needs no dirty guard: the server copy source
+                     *  is exactly the content the editor was showing (the
+                     *  highest version is always the published-or-latest-
+                     *  superseded row when no draft exists), the reload
+                     *  preserves dirty text, and saving into the new draft
+                     *  is the natural completion of that flow. */}
+                    <Button
+                      type="button"
                       disabled={!can("report:write")}
                       onClick={() =>
                         run(
@@ -444,9 +539,16 @@ export function ReportAdminPage() {
                     >
                       Revise
                     </Button>
+                    {/* Publish operates on the PERSISTED draft — never on the
+                     *  textarea — so a dirty editor would publish content the
+                     *  user did not intend AND discard their edits on the
+                     *  success reload. Requiring a clean editor is also the
+                     *  only posture compatible with the write/publish key
+                     *  split: a holder of report:publish without report:write
+                     *  cannot be made to implicitly save first. */}
                     <Button
                       type="button"
-                      disabled={!can("report:publish")}
+                      disabled={!can("report:publish") || editorDirty}
                       onClick={() =>
                         run(
                           reportApi.action(selected.definition.id, "publish"),
@@ -532,8 +634,17 @@ export function ReportAdminPage() {
                       disabled={!can("report:hard-delete")}
                       onClick={() =>
                         run(
-                          reportApi.deleteDefinition(selected.definition.id),
+                          reportApi
+                            .deleteDefinition(selected.definition.id)
+                            .then((result) => {
+                              // The family is gone — reloading the detail
+                              // would 404, so the selection clears instead.
+                              setSelected(null);
+                              setEditor("");
+                              return result;
+                            }),
                           "Report hard-deleted",
+                          { reloadDetail: false },
                         )
                       }
                     >

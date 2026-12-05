@@ -37,7 +37,10 @@ import type { BusinessTx } from "../shared/db/tenant-executor.js";
 import { StudioRepository } from "../shared/studio/studio.repository.js";
 import { type StudioValidationIssue } from "../shared/studio/studio.errors.js";
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
-import { ReportAdminService } from "../shared/reporting/report-admin.service.js";
+import {
+  ReportAdminService,
+  parseReportEntryMetadata,
+} from "../shared/reporting/report-admin.service.js";
 import { WorkflowAdminService } from "../shared/workflows/workflow-admin.service.js";
 import { studioIdempotencyConflict } from "./studio.errors.js";
 import {
@@ -723,6 +726,8 @@ export class StudioDefinitionsService {
           key: string;
           version: number;
           schemaVersion: number;
+          name?: string | undefined;
+          description?: string | null | undefined;
           content: unknown;
         };
       }
@@ -811,6 +816,13 @@ export class StudioDefinitionsService {
         issue(`${base}.content`, "bad-value-type", "content must be an object"),
       );
     }
+    // Report entries carry name/description as entry-level metadata (they
+    // are row columns, never payload grammar) — validated and preserved by
+    // the SAME parser the dedicated report import endpoint uses, so a
+    // studio bundle round-trip no longer drops them onto key-as-name/null.
+    const metadata =
+      kind === "report" ? parseReportEntryMetadata(rawObj, base) : undefined;
+    if (metadata !== undefined) errors.push(...metadata.issues);
     const fallbackKind = kind ?? "form";
     const fallbackKey = typeof keyValue === "string" ? keyValue : "<invalid>";
     if (errors.length > 0) {
@@ -832,6 +844,8 @@ export class StudioDefinitionsService {
         key: keyValue as string,
         version: versionValue as number,
         schemaVersion: schemaValue as number,
+        name: metadata?.name,
+        description: metadata?.description,
         content: rawObj["content"],
       },
     };
@@ -844,6 +858,8 @@ export class StudioDefinitionsService {
       key: string;
       version: number;
       schemaVersion: number;
+      name?: string | undefined;
+      description?: string | null | undefined;
       content: unknown;
     },
     base: string,

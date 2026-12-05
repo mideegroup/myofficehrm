@@ -907,6 +907,7 @@ export async function insertReportDefinition(
     idempotencyKey?: string | null;
     idempotencyFingerprint?: string | null;
     createdBy?: string | null;
+    deletedAt?: Date | null;
   },
 ): Promise<ReportDefinitionRow> {
   const rows = await tx
@@ -927,6 +928,7 @@ export async function insertReportDefinition(
       idempotencyKey: input.idempotencyKey ?? null,
       idempotencyFingerprint: input.idempotencyFingerprint ?? null,
       createdBy: input.createdBy ?? null,
+      deletedAt: input.deletedAt ?? null,
     })
     .returning();
   return rows[0]!;

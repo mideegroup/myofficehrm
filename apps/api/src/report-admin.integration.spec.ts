@@ -10,6 +10,7 @@ import { Global, HttpException, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { sql } from "@myofficehrm/db-business";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
 import { DocumentService } from "./hrm/documents/document.service.js";
@@ -1379,6 +1380,434 @@ describe("§15.1 studio widening — the shared bundle carries reports under rep
         run(tenantA, () => studio.export(["report"], noKey, META)),
         403,
       );
+    },
+  );
+});
+
+describe("P5-T8 review — archived-family lifecycle cannot be bypassed by write-key draft minting", () => {
+  envIt(
+    "revise on an archived family mints an ARCHIVED draft — the family never leaves the archived view and publish stays denied until restore",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const key = `spec-archrev-${randomUUID().slice(0, 8)}`;
+      const created = await run(tenantA, () =>
+        admin.create(
+          {
+            key,
+            name: "Archived revise fixture",
+            content: reportContent(["employeeNumber"]),
+          },
+          a,
+          META,
+        ),
+      );
+      const id = created.definition.id;
+      await run(tenantA, () => admin.publish(id, a, META));
+      await run(tenantA, () => admin.unpublish(id, a, META));
+      await run(tenantA, () => admin.archive(id, a, META));
+
+      // Revision is legitimate on an archived family (workflow parity —
+      // only purged rows are frozen), but the new head must inherit the
+      // archived state: a live head here would silently reactivate the
+      // family under report:write, bypassing report:restore entirely.
+      const revised = await run(tenantA, () => admin.revise(id, {}, a, META));
+      const draft = revised.versions.find(
+        (version) => version.status === "draft",
+      );
+      expect(draft).toBeDefined();
+      expect(draft!.deletedAt).not.toBeNull();
+      expect(revised.definition.deletedAt).not.toBeNull();
+
+      const activeList = await run(tenantA, () =>
+        admin.list({ view: "active" }, a),
+      );
+      expect(activeList.items.some((item) => item.key === key)).toBe(false);
+      const archivedList = await run(tenantA, () =>
+        admin.list({ view: "archived" }, a),
+      );
+      expect(archivedList.items.some((item) => item.key === key)).toBe(true);
+
+      // Publish evaluates the head's visibility — an archived draft cannot
+      // go live, so the reactivation path is closed end-to-end.
+      await expectHttpError(
+        run(tenantA, () => admin.publish(id, a, META)),
+        409,
+        "REPORT_DEF_STATE_INVALID",
+      );
+
+      // The sanctioned path: restore (its own key), then publish.
+      await run(tenantA, () => admin.restore(id, a, META));
+      const published = await run(tenantA, () => admin.publish(id, a, META));
+      expect(
+        published.versions.some((version) => version.status === "published"),
+      ).toBe(true);
+    },
+  );
+
+  envIt(
+    "import onto an archived family with NO draft mints the draft as archived — the create-draft branch inherits lifecycle too",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const key = `spec-archnew-${randomUUID().slice(0, 8)}`;
+      const created = await run(tenantA, () =>
+        admin.create(
+          {
+            key,
+            name: "Archived create-draft fixture",
+            content: reportContent(["employeeNumber"]),
+          },
+          a,
+          META,
+        ),
+      );
+      const id = created.definition.id;
+      // Publish then unpublish leaves only superseded rows — no draft — so
+      // the import exercises the create-draft branch specifically.
+      await run(tenantA, () => admin.publish(id, a, META));
+      await run(tenantA, () => admin.unpublish(id, a, META));
+      await run(tenantA, () => admin.archive(id, a, META));
+
+      const report = await run(tenantA, () =>
+        admin.import(
+          {
+            mode: "apply",
+            bundle: {
+              formatVersion: 1,
+              exportedAt: new Date().toISOString(),
+              tenantId: randomUUID(),
+              defs: [
+                {
+                  kind: "report",
+                  key,
+                  version: 1,
+                  schemaVersion: 1,
+                  name: "Archived create-draft fixture",
+                  content: reportContent(["employeeNumber"]),
+                },
+              ],
+            },
+          },
+          a,
+          META,
+        ),
+      );
+      expect(report.defs[0]!.action).toBe("create-draft");
+      expect(report.defs[0]!.applied).toBe(true);
+      const after = await run(tenantA, () => admin.get(id, a));
+      const draft = after.versions.find(
+        (version) => version.status === "draft",
+      );
+      expect(draft).toBeDefined();
+      expect(draft!.deletedAt).not.toBeNull();
+      const activeList = await run(tenantA, () =>
+        admin.list({ view: "active" }, a),
+      );
+      expect(activeList.items.some((item) => item.key === key)).toBe(false);
+      await expectHttpError(
+        run(tenantA, () => admin.publish(id, a, META)),
+        409,
+        "REPORT_DEF_STATE_INVALID",
+      );
+    },
+  );
+
+  envIt(
+    "import replacing an archived family's existing draft keeps every row archived — the replace branch never resurrects either",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const key = `spec-archrep-${randomUUID().slice(0, 8)}`;
+      const created = await run(tenantA, () =>
+        admin.create(
+          {
+            key,
+            name: "Archived replace fixture",
+            content: reportContent(["employeeNumber"]),
+          },
+          a,
+          META,
+        ),
+      );
+      const id = created.definition.id;
+      // Never published: v1 stays a draft, so archiving covers it and the
+      // import exercises the replace-draft branch on an archived family.
+      await run(tenantA, () => admin.archive(id, a, META));
+
+      const report = await run(tenantA, () =>
+        admin.import(
+          {
+            mode: "apply",
+            bundle: {
+              formatVersion: 1,
+              exportedAt: new Date().toISOString(),
+              tenantId: randomUUID(),
+              defs: [
+                {
+                  kind: "report",
+                  key,
+                  version: 1,
+                  schemaVersion: 1,
+                  name: "Archived replace fixture",
+                  content: reportContent(["employeeNumber"]),
+                },
+              ],
+            },
+          },
+          a,
+          META,
+        ),
+      );
+      expect(report.defs[0]!.action).toBe("replace-draft");
+      expect(report.defs[0]!.applied).toBe(true);
+      const after = await run(tenantA, () => admin.get(id, a));
+      for (const version of after.versions) {
+        expect(version.deletedAt).not.toBeNull();
+      }
+      const activeList = await run(tenantA, () =>
+        admin.list({ view: "active" }, a),
+      );
+      expect(activeList.items.some((item) => item.key === key)).toBe(false);
+    },
+  );
+});
+
+describe("P5-T8 review — definitions list cursor pagination reaches every family", () => {
+  envIt(
+    "small pages chain through nextCursor without overlap and terminate — the mechanic the admin list pages with",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      // The tenant already carries many families from earlier arcs — the
+      // mechanic is what matters: no overlap, no loss, honest termination.
+      const seen = new Set<string>();
+      let cursor: string | undefined;
+      let pages = 0;
+      let total = -1;
+      for (;;) {
+        const page: {
+          items: { id: string }[];
+          total: number;
+          nextCursor: string | null;
+        } = await run(tenantA, () =>
+          admin.list(
+            cursor === undefined
+              ? { view: "active", limit: 2 }
+              : { view: "active", limit: 2, cursor },
+            a,
+          ),
+        );
+        if (total === -1) total = page.total;
+        expect(page.total).toBe(total);
+        expect(page.items.length).toBeLessThanOrEqual(2);
+        for (const item of page.items) {
+          expect(seen.has(item.id)).toBe(false);
+          seen.add(item.id);
+        }
+        pages += 1;
+        if (page.nextCursor === null) break;
+        expect(page.items).toHaveLength(2);
+        cursor = page.nextCursor;
+        expect(pages).toBeLessThan(200);
+      }
+      // Every live family exactly once — the chained pages cover the
+      // unpaginated total with no overlap.
+      expect(seen.size).toBe(total);
+    },
+  );
+});
+
+describe("P5-T8 review — revision rescues registry-shrunk definitions instead of dead-ending them", () => {
+  envIt(
+    "a deactivated custom field blocks publish but never revision — revise copies verbatim, the draft edits out, then publishes",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA);
+      const cfKey = `cf_rev_${randomUUID().slice(0, 8)}`;
+      // Seed the field active, publish a report referencing it, then
+      // deactivate — the exact retirement arc the reviewer traced. The
+      // SQL fixture mirrors report.integration.spec.ts's custom-field
+      // seeding; the validator reads uncached rows inside the tx.
+      await run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await tx.execute(
+            sql`INSERT INTO business.custom_field_definitions
+                  (tenant_id, key, target, type, label, config, active, schema_version)
+                VALUES (${tenantA}::uuid, ${cfKey}, 'employee', 'text', 'Revise CF',
+                        jsonb_build_object('access', jsonb_build_object('read', 'permission:employee:read', 'write', 'admin')),
+                        true, 1)`,
+          );
+        }),
+      );
+      const key = `spec-shrink-${randomUUID().slice(0, 8)}`;
+      const validContent = reportContent([
+        "employeeNumber",
+        `customFields.${cfKey}`,
+      ]);
+      const created = await run(tenantA, () =>
+        admin.create(
+          { key, name: "Registry shrink fixture", content: validContent },
+          a,
+          META,
+        ),
+      );
+      const id = created.definition.id;
+      await run(tenantA, () => admin.publish(id, a, META));
+
+      // Retire the field — the published row now references a column the
+      // live registry no longer resolves.
+      await run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await tx.execute(
+            sql`UPDATE business.custom_field_definitions
+                   SET active = false
+                 WHERE tenant_id = ${tenantA}::uuid AND key = ${cfKey}`,
+          );
+        }),
+      );
+
+      // THE FIX: revision must not gate on live-registry validity — the
+      // draft it mints is the ONLY surface where the obsolete reference
+      // can be removed. Before the fix this threw VALIDATION_FAILED and
+      // the definition was permanently stuck.
+      const revised = await run(tenantA, () => admin.revise(id, {}, a, META));
+      const draft = revised.versions.find(
+        (version) => version.status === "draft",
+      );
+      expect(draft).toBeDefined();
+      // The copy is verbatim — obsolete reference included. That is the
+      // point: the editor needs the actual content to correct it.
+      expect(
+        (draft!.content.definition["columns"] as { key: string }[]).some(
+          (column) => column.key === `customFields.${cfKey}`,
+        ),
+      ).toBe(true);
+
+      // Publish still revalidates the complete payload — the shrunk
+      // registry rejects the unmodified draft honestly.
+      await expectHttpError(
+        run(tenantA, () => admin.publish(id, a, META)),
+        422,
+        "VALIDATION_FAILED",
+      );
+
+      // The rescue arc closes: edit the reference out, save (full
+      // validation), publish.
+      await run(tenantA, () =>
+        admin.patch(
+          id,
+          { content: reportContent(["employeeNumber"]) },
+          a,
+          META,
+        ),
+      );
+      const published = await run(tenantA, () => admin.publish(id, a, META));
+      const live = published.versions.find(
+        (version) => version.status === "published",
+      );
+      expect(live).toBeDefined();
+      expect(
+        (live!.content.definition["columns"] as { key: string }[]).some(
+          (column) => column.key === `customFields.${cfKey}`,
+        ),
+      ).toBe(false);
+    },
+  );
+});
+
+describe("P5-T8 review — studio bundle round-trip preserves report entry metadata", () => {
+  envIt(
+    "studio export → studio import persists the entry name/description on the draft — both create-draft and replace-draft branches",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const a = actor(tenantA, {
+        userId: adminUserId,
+        permissions: [...ADMIN_KEYS],
+      });
+      const key = `spec-meta-${randomUUID().slice(0, 8)}`;
+      const created = await run(tenantA, () =>
+        admin.create(
+          {
+            key,
+            name: "Monthly headcount",
+            description: "Month-end roster",
+            content: reportContent(["employeeNumber"]),
+          },
+          a,
+          META,
+        ),
+      );
+      const id = created.definition.id;
+      await run(tenantA, () => admin.publish(id, a, META));
+
+      const bundle = (await run(tenantA, () =>
+        studio.export(["report"], a, META),
+      )) as Record<string, unknown>;
+      const entries = bundle["defs"] as Record<string, unknown>[];
+      const entry = entries.find(
+        (row) => row["kind"] === "report" && row["key"] === key,
+      );
+      expect(entry).toBeDefined();
+      expect(entry!["name"]).toBe("Monthly headcount");
+      expect(entry!["description"]).toBe("Month-end roster");
+
+      // Studio import of that same bundle — before the fix parseEntry
+      // dropped the metadata, defaulting the minted draft to key-as-name
+      // with no description even though the bundle carried both.
+      const imported = (await run(tenantA, () =>
+        studio.import(
+          {
+            mode: "apply",
+            bundle: {
+              formatVersion: 1,
+              exportedAt: new Date().toISOString(),
+              tenantId: randomUUID(),
+              defs: [entry],
+            },
+          },
+          a,
+          META,
+        ),
+      )) as {
+        defs: { action: string; applied: boolean; errors: unknown[] }[];
+      };
+      expect(imported.defs[0]!.errors).toEqual([]);
+      expect(imported.defs[0]!.applied).toBe(true);
+      expect(imported.defs[0]!.action).toBe("create-draft");
+
+      const after = await run(tenantA, () => admin.get(id, a));
+      const draft = after.versions.find(
+        (version) => version.status === "draft",
+      );
+      expect(draft).toBeDefined();
+      expect(draft!.name).toBe("Monthly headcount");
+      expect(draft!.description).toBe("Month-end roster");
+
+      // The replace-draft branch writes the same metadata — a second
+      // import must not degrade it to the defaults either.
+      const second = (await run(tenantA, () =>
+        studio.import(
+          {
+            mode: "apply",
+            bundle: {
+              formatVersion: 1,
+              exportedAt: new Date().toISOString(),
+              tenantId: randomUUID(),
+              defs: [entry],
+            },
+          },
+          a,
+          META,
+        ),
+      )) as { defs: { action: string; applied: boolean }[] };
+      expect(second.defs[0]!.action).toBe("replace-draft");
+      const afterSecond = await run(tenantA, () => admin.get(id, a));
+      const replaced = afterSecond.versions.find(
+        (version) => version.status === "draft",
+      );
+      expect(replaced!.name).toBe("Monthly headcount");
+      expect(replaced!.description).toBe("Month-end roster");
     },
   );
 });

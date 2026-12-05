@@ -154,6 +154,60 @@ function iso(value: Date | null): string | null {
   return value?.toISOString() ?? null;
 }
 
+/** Portable-entry `name`/`description` metadata — row columns riding as
+ *  entry-level fields, never payload grammar. Shared by BOTH import
+ *  endpoints (the dedicated report import and the studio bundle import)
+ *  so a bundle round-trip can never silently drop or reshape them: the
+ *  studio parse used to reconstruct entries without these fields, which
+ *  defaulted imported drafts to key-as-name with no description. */
+export function parseReportEntryMetadata(
+  obj: Record<string, unknown>,
+  base: string,
+): {
+  name?: string | undefined;
+  description?: string | null | undefined;
+  issues: StudioValidationIssue[];
+} {
+  const issues: StudioValidationIssue[] = [];
+  const nameValue = obj["name"];
+  const descriptionValue = obj["description"];
+  if (
+    nameValue !== undefined &&
+    (typeof nameValue !== "string" ||
+      nameValue.trim() === "" ||
+      nameValue.length > 200)
+  ) {
+    issues.push(
+      issue(
+        `${base}.name`,
+        "bad-value-type",
+        "name must be bounded display text when present",
+      ),
+    );
+  }
+  if (
+    descriptionValue !== undefined &&
+    descriptionValue !== null &&
+    (typeof descriptionValue !== "string" || descriptionValue.length > 1000)
+  ) {
+    issues.push(
+      issue(
+        `${base}.description`,
+        "bad-value-type",
+        "description must be bounded display text when present",
+      ),
+    );
+  }
+  return {
+    name: typeof nameValue === "string" ? nameValue : undefined,
+    description:
+      typeof descriptionValue === "string" || descriptionValue === null
+        ? (descriptionValue as string | null)
+        : undefined,
+    issues,
+  };
+}
+
 /**
  * §15.1's definition administration — the workflow §9.2 lifecycle applied
  * to the parentless report row family (§11.1: canon names no logical
@@ -575,7 +629,17 @@ export class ReportAdminService {
           "without-published-or-superseded-source",
         );
       }
-      const content = await this.validateContent(tx, this.contentOf(source));
+      // The copy-forward is deliberately VERBATIM — no registry validation
+      // gates revision. A draft is inert until publish, and both draft-save
+      // and publish revalidate fully; gating revision on live-registry
+      // validity would dead-end exactly the definitions revision exists to
+      // rescue (a custom field deactivated since publication can never be
+      // removed when no draft can be created to edit). The archived-state
+      // inheritance is the parentless-family analogue of the workflow
+      // parent row carrying lifecycle: without it, revising an archived
+      // family would mint a LIVE head under report:write and silently
+      // reactivate the family — bypassing report:restore.
+      const content = this.contentOf(source);
       const versionNumber = Math.max(...family.map((row) => row.version)) + 1;
       try {
         await this.repo.insertDefinition(tx, {
@@ -592,6 +656,7 @@ export class ReportAdminService {
           idempotencyKey: idempotencyKey ?? null,
           idempotencyFingerprint: idempotencyKey === undefined ? null : fp,
           createdBy: actor.userId,
+          deletedAt: head.deletedAt,
         });
       } catch (error) {
         if (isUniqueViolation(error)) {
@@ -1060,14 +1125,7 @@ export class ReportAdminService {
       seen.add(identity);
       const applied =
         parsed.entry.kind === "report"
-          ? await this.importEntry(
-              tx,
-              { ...parsed.entry, name: parsed.entry.name },
-              base,
-              actor,
-              meta,
-              audit,
-            )
+          ? await this.importEntry(tx, parsed.entry, base, actor, meta, audit)
           : {
               kind: parsed.entry.kind,
               key: parsed.entry.key,
@@ -1148,20 +1206,8 @@ export class ReportAdminService {
         issue(`${base}.content`, "bad-value-type", "content must be an object"),
       );
     }
-    if (
-      obj["name"] !== undefined &&
-      (typeof obj["name"] !== "string" ||
-        obj["name"].trim() === "" ||
-        obj["name"].length > 200)
-    ) {
-      errors.push(
-        issue(
-          `${base}.name`,
-          "bad-value-type",
-          "name must be bounded display text when present",
-        ),
-      );
-    }
+    const metadata = parseReportEntryMetadata(obj, base);
+    errors.push(...metadata.issues);
     if (errors.length > 0) {
       return {
         errors: true,
@@ -1181,11 +1227,8 @@ export class ReportAdminService {
         key,
         version: obj["version"] as number,
         schemaVersion: obj["schemaVersion"] as number,
-        name: typeof obj["name"] === "string" ? obj["name"] : undefined,
-        description:
-          typeof obj["description"] === "string"
-            ? obj["description"]
-            : undefined,
+        name: metadata.name,
+        description: metadata.description,
         content: obj["content"],
       },
     };
@@ -1318,6 +1361,11 @@ export class ReportAdminService {
       });
     } else {
       versionNumber = Math.max(0, ...family.map((row) => row.version)) + 1;
+      // Importing onto an ARCHIVED family must not reactivate it — the new
+      // draft inherits the family's lifecycle state exactly like revise
+      // does, so a bundle applied under report:write can never bypass
+      // report:restore. A brand-new key has no family and lands live.
+      const head = family[family.length - 1];
       const inserted = await this.repo.insertDefinition(tx, {
         key: entry.key,
         version: versionNumber,
@@ -1330,6 +1378,7 @@ export class ReportAdminService {
         publishedAt: null,
         publishedBy: null,
         createdBy: actor.userId,
+        deletedAt: head?.deletedAt ?? null,
       });
       rowId = inserted.id;
     }
