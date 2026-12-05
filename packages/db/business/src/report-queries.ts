@@ -293,24 +293,37 @@ function compileLeaf(
       `operator ${leaf.op} is not valid for money`,
     );
   }
-  if (leaf.op === "eq") return sql`${expr} = ${value}`;
-  if (leaf.op === "ne") return sql`${expr} <> ${value}`;
-  if (leaf.op === "lt") return sql`${expr} < ${value}`;
-  if (leaf.op === "lte") return sql`${expr} <= ${value}`;
-  if (leaf.op === "gt") return sql`${expr} > ${value}`;
-  if (leaf.op === "gte") return sql`${expr} >= ${value}`;
+  // Null semantics must match the shared predicate algebra's Boolean
+  // runtime: SQL `=`/`<>`/`IN` yield UNKNOWN when null decides the
+  // result, and WHERE (or a wrapping NOT) silently drops those rows —
+  // `preferredName eq null` would return nobody, `notIn [x, null]`
+  // would drop everyone. Equality compiles as IS [NOT] DISTINCT FROM;
+  // membership is a per-value null-safe disjunction (leaves are bounded
+  // at 12, so the expansion stays small); range/string leaves are
+  // pinned false-for-null so logical negation composes correctly.
+  if (leaf.op === "eq") return sql`${expr} IS NOT DISTINCT FROM ${value}`;
+  if (leaf.op === "ne") return sql`${expr} IS DISTINCT FROM ${value}`;
+  if (leaf.op === "lt")
+    return sql`(${expr}) IS NOT NULL AND ${expr} < ${value}`;
+  if (leaf.op === "lte")
+    return sql`(${expr}) IS NOT NULL AND ${expr} <= ${value}`;
+  if (leaf.op === "gt")
+    return sql`(${expr}) IS NOT NULL AND ${expr} > ${value}`;
+  if (leaf.op === "gte")
+    return sql`(${expr}) IS NOT NULL AND ${expr} >= ${value}`;
   if (leaf.op === "in" || leaf.op === "notIn") {
     const values = Array.isArray(value) ? value : [];
     if (values.length === 0) return leaf.op === "in" ? sql`FALSE` : sql`TRUE`;
-    const list = literalIn(values);
-    return leaf.op === "in"
-      ? sql`${expr} IN (${list})`
-      : sql`${expr} NOT IN (${list})`;
+    const any = sql.join(
+      values.map((entry) => sql`(${expr} IS NOT DISTINCT FROM ${entry})`),
+      sql` OR `,
+    );
+    return leaf.op === "in" ? sql`(${any})` : sql`NOT (${any})`;
   }
   if (leaf.op === "contains")
-    return sql`position(${value} in (${expr})::text) > 0`;
+    return sql`(${expr}) IS NOT NULL AND position(${value} in (${expr})::text) > 0`;
   if (leaf.op === "startsWith")
-    return sql`left((${expr})::text, length(${value})) = ${value}`;
+    return sql`(${expr}) IS NOT NULL AND left((${expr})::text, length(${value})) = ${value}`;
   throw new ReportQueryCompileError(
     `unsupported report filter operator '${leaf.op}'`,
   );
@@ -482,7 +495,12 @@ export async function executeReportQuery(
     const groups = input.grouping ?? [];
     groups.forEach((group, i) => {
       const physical = physicalFor(source, input.dataSource, group.key, types);
-      groupParts.push(sql`(${physical.expr})`);
+      // GROUP BY positional ordinals, not the expressions: a custom-field
+      // extraction binds its key as a parameter at each emission site,
+      // and PostgreSQL's expression matching treats `->> $1` and `->> $2`
+      // as different expressions even when both parameters hold the same
+      // key — the grouped query would reject before rendering a row.
+      groupParts.push(sql.raw(String(i + 1)));
       selectParts.push(sql`${physical.expr} AS ${alias(`g${i}`)}`);
     });
     (input.aggregations ?? []).forEach((aggregation, i) => {
@@ -500,8 +518,17 @@ export async function executeReportQuery(
       }
       if (type === "money" && aggregation.op !== "count") {
         const { amount, currency } = moneyParts(expr);
+        // D18 money is integer minor units — a raw avg() can carry a
+        // fractional minor unit ("1.5000…"), which is not representable.
+        // The defined rounding rule is PostgreSQL's numeric round():
+        // half away from zero to whole minor units, applied in exact
+        // numeric arithmetic inside the aggregate itself.
+        const aggregate =
+          aggregation.op === "avg"
+            ? sql`round(avg(${amount}))`
+            : aggregateSql(amount, aggregation.op);
         selectParts.push(
-          sql`${aggregateSql(amount, aggregation.op)} AS ${alias(`a${i}`)}`,
+          sql`${aggregate} AS ${alias(`a${i}`)}`,
           sql`max(${currency}) AS ${alias(`a${i}__currency`)}`,
         );
       } else if (aggregation.op === "count" && aggregation.key === undefined) {
@@ -516,13 +543,20 @@ export async function executeReportQuery(
       sql`min(${source.rootId}::text) AS ${alias("__id")}`,
       sql`NULL::uuid AS ${alias("__employee_id")}`,
     );
-    groups.forEach((group) => {
-      const physical = physicalFor(source, input.dataSource, group.key, types);
-      sortKeys.push({ expr: physical.expr, direction: "asc" });
+    // Grouped-mode sort keys reference the inner query's OUTPUT ALIASES:
+    // the keyset predicate and ordering apply in the outer query over
+    // the aggregated rows — never in the inner WHERE, which PostgreSQL
+    // evaluates before aggregation (a `min(...)` tiebreaker there is a
+    // hard error, so grouped reports failed from page two onward).
+    groups.forEach((_group, i) => {
+      sortKeys.push({
+        expr: sql`${sql.identifier(`g${i}`)}`,
+        direction: "asc",
+      });
     });
-    sortKeys.push({ expr: sql`min(${source.rootId}::text)`, direction: "asc" });
+    sortKeys.push({ expr: sql`${sql.identifier("__id")}`, direction: "asc" });
   }
-  if (input.cursor !== undefined) {
+  if (!grouped && input.cursor !== undefined) {
     const predicate = keysetPredicate(sortKeys, input.cursor);
     if (predicate !== undefined) whereParts.push(predicate);
   }
@@ -539,7 +573,20 @@ export async function executeReportQuery(
     groupParts.length > 0
       ? sql` GROUP BY ${sql.join(groupParts, sql`, `)}`
       : sql``;
-  const query = sql`SELECT ${selectSql} ${source.from} WHERE ${whereSql}${groupSql} ORDER BY ${orderSql} LIMIT ${input.limit}`;
+  const inner = sql`SELECT ${selectSql} ${source.from} WHERE ${whereSql}${groupSql}`;
+  const query = grouped
+    ? (() => {
+        const cursorPredicate =
+          input.cursor !== undefined
+            ? keysetPredicate(sortKeys, input.cursor)
+            : undefined;
+        const outerWhere =
+          cursorPredicate !== undefined
+            ? sql` WHERE ${cursorPredicate}`
+            : sql``;
+        return sql`SELECT * FROM (${inner}) AS grouped_rows${outerWhere} ORDER BY ${orderSql} LIMIT ${input.limit}`;
+      })()
+    : sql`${inner} ORDER BY ${orderSql} LIMIT ${input.limit}`;
   await tx.execute(
     sql`SELECT set_config('statement_timeout', ${String(input.timeoutMs)}, true)`,
   );

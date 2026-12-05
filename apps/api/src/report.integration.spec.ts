@@ -278,13 +278,14 @@ function definitionContent(
   columns: readonly string[],
   extra: Record<string, unknown> = {},
 ) {
+  // The stored shape, not the portable envelope: `dataSource` lives in
+  // its own indexed column and the `definition` JSONB carries only the
+  // §12.2 payload. Fixtures that persist the envelope conceal the
+  // assembly seam the execution service must perform (review finding).
   return {
-    dataSource: "employee",
-    definition: {
-      columns: columns.map((key) => ({ key, label: key })),
-      outputFormats: ["table", "csv"],
-      ...extra,
-    },
+    columns: columns.map((key) => ({ key, label: key })),
+    outputFormats: ["table", "csv"],
+    ...extra,
   };
 }
 
@@ -1192,7 +1193,9 @@ describe("§14.2 customFields extraction + CSV byte-cap honesty", () => {
           await tx.execute(
             sql`INSERT INTO business.custom_field_definitions
                   (tenant_id, key, target, type, label, config, active, schema_version)
-                VALUES (${tenantA}::uuid, ${cfKey}, 'employee', 'text', 'Spec CF', '{}'::jsonb, true, 1)`,
+                VALUES (${tenantA}::uuid, ${cfKey}, 'employee', 'text', 'Spec CF',
+                        jsonb_build_object('access', jsonb_build_object('read', 'permission:employee:read', 'write', 'admin')),
+                        true, 1)`,
           );
           await tx.execute(
             sql`UPDATE business.employees
@@ -1426,6 +1429,369 @@ describe("§14.1 artifact expiry — sweep and download-gone", () => {
         reports.authorizeDownload(caller, freshId),
       );
       expect(access.file.originalName).toMatch(/\.csv$/);
+    },
+  );
+});
+
+// ── PR #100 review regression proofs ────────────────────────────────
+
+describe("PR100 — grouped-mode cursor + ordinal GROUP BY (R2/R3)", () => {
+  envIt(
+    "grouped report paginates past page one — the cursor applies to aggregated rows in the outer query",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const grouped = await insertDefinition(
+        tenantA,
+        `spec-grp-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber"], {
+          grouping: [{ key: "department.name" }],
+          aggregations: [{ op: "count", as: "n" }],
+        }),
+      );
+      const caller = actor(tenantA, {
+        permissions: ["employee:read", "report:execute"],
+      });
+      // deptA (2 employees) and deptB (1) → two groups; page size 1
+      // forces the second group behind the cursor — the pre-fix shape
+      // put the min(id) aggregate tiebreaker in the inner WHERE, which
+      // PostgreSQL rejects before aggregation.
+      const page1 = await run(tenantA, () =>
+        reports.executeTable(caller, grouped, { pageSize: 1 }),
+      );
+      expect(page1.rows).toHaveLength(1);
+      expect(page1.nextCursor).toBeDefined();
+      const page2 = await run(tenantA, () =>
+        reports.executeTable(caller, grouped, {
+          pageSize: 1,
+          ...(page1.nextCursor !== undefined
+            ? { cursor: page1.nextCursor }
+            : {}),
+        }),
+      );
+      expect(page2.rows).toHaveLength(1);
+      expect(page2.nextCursor).toBeUndefined();
+      const groups = [page1.rows[0], page2.rows[0]].map(
+        (r) => r?.cells["department.name"],
+      );
+      expect(new Set(groups).size).toBe(2);
+    },
+  );
+
+  envIt(
+    "custom-field grouping renders page one — the bound key compiles once via GROUP BY ordinals",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const cfGroupKey = `cf_grp_${randomUUID().slice(0, 8)}`;
+      await run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await tx.execute(
+            sql`INSERT INTO business.custom_field_definitions
+                  (tenant_id, key, target, type, label, config, active, schema_version)
+                VALUES (${tenantA}::uuid, ${cfGroupKey}, 'employee', 'text', 'Group CF',
+                        jsonb_build_object('access', jsonb_build_object('read', 'permission:employee:read', 'write', 'admin')),
+                        true, 1)`,
+          );
+          await tx.execute(
+            sql`UPDATE business.employees
+                   SET custom_fields = jsonb_build_object(${cfGroupKey}::text, 'grp-x')
+                 WHERE tenant_id = ${tenantA}::uuid`,
+          );
+        }),
+      );
+      const grouped = await insertDefinition(
+        tenantA,
+        `spec-cfgrp-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber"], {
+          grouping: [{ key: `customFields.${cfGroupKey}` }],
+          aggregations: [{ op: "count", as: "n" }],
+        }),
+      );
+      const caller = actor(tenantA, {
+        permissions: ["employee:read", "report:execute"],
+      });
+      // Pre-fix the projection bound the key at $1 and GROUP BY at $2 —
+      // PostgreSQL's expression matching rejected the query outright.
+      const result = await run(tenantA, () =>
+        reports.executeTable(caller, grouped),
+      );
+      expect(result.rows.length).toBeGreaterThan(0);
+      expect(result.rows[0]?.cells[`customFields.${cfGroupKey}`]).toBe("grp-x");
+    },
+  );
+});
+
+describe("PR100 — null-safe predicate semantics (R5)", () => {
+  envIt(
+    "eq null matches rows whose nullable field IS null; notIn with a null member excludes nulls",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      // jobTitle is the registry's nullable string column: empA1 gets a
+      // title, empA2/empB1 stay NULL.
+      await run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await tx.execute(
+            sql`UPDATE business.employments SET job_title = 'Spec Title'
+                 WHERE tenant_id = ${tenantA}::uuid AND employee_id = ${fixture.empA1.id}::uuid`,
+          );
+        }),
+      );
+      const caller = actor(tenantA, {
+        permissions: ["employee:read", "report:execute"],
+      });
+      const eqNull = await insertDefinition(
+        tenantA,
+        `spec-eqnull-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber"], {
+          filters: { field: "jobTitle", op: "eq", value: null },
+        }),
+      );
+      const nullRows = await run(tenantA, () =>
+        reports.executeTable(caller, eqNull),
+      );
+      const nullIds = nullRows.rows.map((r) => r.id).sort();
+      // SQL `= null` yields UNKNOWN — the pre-fix compile returned ZERO
+      // rows here even though two employees have no job title.
+      expect(nullIds).toContain(fixture.empA2.id);
+      expect(nullIds).toContain(fixture.empB1.id);
+      expect(nullIds).not.toContain(fixture.empA1.id);
+
+      const notIn = await insertDefinition(
+        tenantA,
+        `spec-notin-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber"], {
+          filters: {
+            field: "jobTitle",
+            op: "notIn",
+            value: ["Spec Title", null],
+          },
+        }),
+      );
+      const notInRows = await run(tenantA, () =>
+        reports.executeTable(caller, notIn),
+      );
+      // x notIn [title, null] is true only for a non-null non-title
+      // value — nobody here — where pre-fix SQL NOT IN dropped rows
+      // through UNKNOWN without matching the Boolean algebra either.
+      expect(notInRows.rows).toHaveLength(0);
+
+      const inNull = await insertDefinition(
+        tenantA,
+        `spec-innull-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber"], {
+          filters: { field: "jobTitle", op: "in", value: [null] },
+        }),
+      );
+      const inRows = await run(tenantA, () =>
+        reports.executeTable(caller, inNull),
+      );
+      expect(inRows.rows.map((r) => r.id)).toContain(fixture.empA2.id);
+      expect(inRows.rows.map((r) => r.id)).toContain(fixture.empB1.id);
+      expect(inRows.rows.map((r) => r.id)).not.toContain(fixture.empA1.id);
+    },
+  );
+});
+
+describe("PR100 — export requires execute AND export (V2)", () => {
+  envIt(
+    "a caller holding report:export WITHOUT report:execute is denied at mint time",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const exportOnly = actor(tenantA, {
+        permissions: ["employee:read", "report:export"],
+      });
+      const err = await run(tenantA, () =>
+        reports.requestExport(exportOnly, fixture.definitions.base),
+      ).catch((e: unknown) => e);
+      expect(errorCode(err)).toBe("PERMISSION_DENIED");
+    },
+  );
+});
+
+describe("PR100 — custom-field access-axis enforcement (V1)", () => {
+  const axisKey = `cf_axis_${randomUUID().slice(0, 8)}`;
+
+  envIt(
+    "admin-axis field: omitted for a non-admin caller, structural use denied; renders for an admin-role caller",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      await run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          // No access config at all — the admin default applies.
+          await tx.execute(
+            sql`INSERT INTO business.custom_field_definitions
+                  (tenant_id, key, target, type, label, config, active, schema_version)
+                VALUES (${tenantA}::uuid, ${axisKey}, 'employee', 'text', 'Axis CF', '{}'::jsonb, true, 1)`,
+          );
+          await tx.execute(
+            sql`UPDATE business.employees
+                   SET custom_fields = jsonb_build_object(${axisKey}::text, 'axis-secret')
+                 WHERE tenant_id = ${tenantA}::uuid AND id = ${fixture.empA1.id}::uuid`,
+          );
+        }),
+      );
+      const defId = await insertDefinition(
+        tenantA,
+        `spec-axis-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber", `customFields.${axisKey}`]),
+      );
+      const nonAdmin = actor(tenantA, {
+        permissions: ["employee:read", "report:execute"],
+      });
+      const omitResult = await run(tenantA, () =>
+        reports.executeTable(nonAdmin, defId),
+      );
+      // The pre-fix engine rendered the admin-defaulted field to ANY
+      // caller — broken access control. Now: column omitted, row renders.
+      expect(
+        omitResult.columns.some((c) => c.key === `customFields.${axisKey}`),
+      ).toBe(false);
+      expect(omitResult.rows.length).toBeGreaterThan(0);
+
+      const filtered = await insertDefinition(
+        tenantA,
+        `spec-axisf-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber"], {
+          filters: {
+            field: `customFields.${axisKey}`,
+            op: "eq",
+            value: "axis-secret",
+          },
+        }),
+      );
+      const deniedErr = await run(tenantA, () =>
+        reports.executeTable(nonAdmin, filtered),
+      ).catch((e: unknown) => e);
+      expect(errorCode(deniedErr)).toBe("REPORT_FIELD_GROUP_DENIED");
+
+      const adminCaller = {
+        ...actor(tenantA, {
+          permissions: ["employee:read", "report:execute"],
+        }),
+        roles: new Set(["tenant-admin"]),
+      };
+      const adminResult = await run(tenantA, () =>
+        reports.executeTable(adminCaller, defId),
+      );
+      expect(
+        adminResult.columns.some((c) => c.key === `customFields.${axisKey}`),
+      ).toBe(true);
+      const adminRow = adminResult.rows.find((r) => r.id === fixture.empA1.id);
+      expect(adminRow?.cells[`customFields.${axisKey}`]).toBe("axis-secret");
+    },
+  );
+});
+
+describe("PR100 — aggregate typing honesty (R6/R8)", () => {
+  envIt(
+    "count OF a boolean column types as number — the CSV writes the count, never false",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const boolKey = `cf_bool_${randomUUID().slice(0, 8)}`;
+      await run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await tx.execute(
+            sql`INSERT INTO business.custom_field_definitions
+                  (tenant_id, key, target, type, label, config, active, schema_version)
+                VALUES (${tenantA}::uuid, ${boolKey}, 'employee', 'boolean', 'Bool CF',
+                        jsonb_build_object('access', jsonb_build_object('read', 'permission:employee:read', 'write', 'admin')),
+                        true, 1)`,
+          );
+        }),
+      );
+      const countDef = await insertDefinition(
+        tenantA,
+        `spec-boolcount-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber"], {
+          grouping: [{ key: "department.name" }],
+          aggregations: [
+            { op: "count", key: `customFields.${boolKey}`, as: "boolCount" },
+          ],
+        }),
+      );
+      const caller = actor(tenantA, {
+        permissions: ["employee:read", "report:execute"],
+      });
+      const result = await run(tenantA, () =>
+        reports.executeTable(caller, countDef),
+      );
+      const boolCol = result.columns.find((c) => c.key === "boolCount");
+      // Pre-fix the column inherited boolean type — csvScalar then wrote
+      // `false` for a numeric count.
+      expect(boolCol?.type).toBe("number");
+      expect(result.rows.length).toBeGreaterThan(0);
+      for (const row of result.rows) {
+        expect(String(row.cells["boolCount"])).toMatch(/^\d+$/);
+      }
+    },
+  );
+
+  envIt(
+    "money avg rounds half-away-from-zero to integer minor units — a valid D18 amount",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const moneyKey = `cf_money_${randomUUID().slice(0, 8)}`;
+      await run(tenantA, () =>
+        reportRepo.withTx(async (tx) => {
+          await tx.execute(
+            sql`INSERT INTO business.custom_field_definitions
+                  (tenant_id, key, target, type, label, config, active, schema_version)
+                VALUES (${tenantA}::uuid, ${moneyKey}, 'employee', 'currency', 'Money CF',
+                        jsonb_build_object('access', jsonb_build_object('read', 'permission:employee:read', 'write', 'admin'),
+                                           'currency', 'USD'),
+                        true, 1)`,
+          );
+          // 1 and 2 minor units — the raw avg is 1.5, not representable.
+          await tx.execute(
+            sql`UPDATE business.employees
+                   SET custom_fields = jsonb_build_object(${moneyKey}::text, jsonb_build_object('amountMinor','1','currencyCode','USD'))
+                 WHERE tenant_id = ${tenantA}::uuid AND id = ${fixture.empA1.id}::uuid`,
+          );
+          await tx.execute(
+            sql`UPDATE business.employees
+                   SET custom_fields = jsonb_build_object(${moneyKey}::text, jsonb_build_object('amountMinor','2','currencyCode','USD'))
+                 WHERE tenant_id = ${tenantA}::uuid AND id = ${fixture.empA2.id}::uuid`,
+          );
+        }),
+      );
+      const avgDef = await insertDefinition(
+        tenantA,
+        `spec-moneyavg-${randomUUID().slice(0, 8)}`,
+        definitionContent(["employeeNumber"], {
+          // Money aggregation requires the currency constrained to
+          // exactly one — the `in` filter over the two seeded USD values
+          // pins the set to {USD} (mixed-currency is D18-rejected).
+          filters: {
+            field: `customFields.${moneyKey}`,
+            op: "in",
+            value: [
+              { amountMinor: "1", currencyCode: "USD" },
+              { amountMinor: "2", currencyCode: "USD" },
+            ],
+          },
+          grouping: [{ key: "department.name" }],
+          aggregations: [
+            { op: "avg", key: `customFields.${moneyKey}`, as: "avgAmount" },
+          ],
+        }),
+      );
+      const caller = actor(tenantA, {
+        permissions: ["employee:read", "report:execute"],
+      });
+      const result = await run(tenantA, () =>
+        reports.executeTable(caller, avgDef),
+      );
+      const deptARow = result.rows.find((r) => {
+        const cnt = r.cells["avgAmount"] as
+          { amountMinor?: string } | undefined;
+        return cnt !== undefined;
+      });
+      const money = deptARow?.cells["avgAmount"] as
+        { amountMinor: string; currencyCode: string } | undefined;
+      expect(money).toBeDefined();
+      // D18: integer decimal string — round(avg(1,2)) = 2 half-up.
+      expect(money!.amountMinor).toMatch(/^\d+$/);
+      expect(money!.amountMinor).toBe("2");
+      expect(money!.currencyCode).toBe("USD");
     },
   );
 });

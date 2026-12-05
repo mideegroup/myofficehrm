@@ -1182,10 +1182,18 @@ export async function purgeOrgData(tx: BusinessTx): Promise<void> {
  * twin of db-catalog's `isUniqueViolation` (queries.ts).
  */
 export function isUniqueViolation(error: unknown): boolean {
+  return hasSqlState(error, "23505");
+}
+
+/** Cause-chain-aware SQLSTATE check — drizzle re-throws query failures
+ *  as its own error with the driver error on `cause`, so a bare
+ *  `error.code` read misses wrapped statement timeouts (57014) and
+ *  every other driver SQLSTATE. Generalizes the isUniqueViolation walk. */
+export function hasSqlState(error: unknown, code: string): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current !== null; depth += 1) {
     if (typeof current !== "object") return false;
-    if ((current as { code?: string }).code === "23505") return true;
+    if ((current as { code?: string }).code === code) return true;
     current = (current as { cause?: unknown }).cause;
   }
   return false;

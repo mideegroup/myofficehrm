@@ -503,8 +503,17 @@ function validateInternal(
       } else {
         const factType = workflowFactType(column.type);
         if (factType) {
+          // The column's nullable flag is part of the fact projection:
+          // the workflow literal rule admits null equality/membership
+          // exactly for nullable facts, and the compiler's null-safe
+          // IS [NOT] DISTINCT FROM emission makes those rows reachable —
+          // rejecting null here would make nullable columns incomparable
+          // while accepting it anywhere else silently dropped rows.
           const failure = validateWorkflowConditionLiteral(
-            { type: factType },
+            {
+              type: factType,
+              ...(column.nullable === true ? { nullable: true } : {}),
+            },
             {
               path: leaf.node.field,
               op: leaf.node.op as never,

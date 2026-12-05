@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 
 import {
   executeReportQuery,
+  hasSqlState,
   ReportQueryCompileError,
   type BusinessTx,
   type ReportDefinitionRow,
@@ -87,6 +88,11 @@ export const REPORT_ARTIFACT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const REPORT_EXPORT_JOB = "report.export";
 export const REPORT_PURGE_JOB = "report.artifact-purge";
 const ARTIFACT_BUCKET = "report-artifacts";
+
+// Mirrors studio-engine.service.ts's ADMIN_ROLES — the config-engine
+// §9.2 `admin` access axis is role-based and flat; both readers must
+// agree on the role set verbatim.
+const ADMIN_ROLES = new Set(["tenant-admin", "system-administrator"]);
 
 /** Terminal export failures — user/configuration/governor errors that
  *  mark the execution `failed` and do NOT consume job retry attempts
@@ -284,19 +290,26 @@ export class ReportService {
     if (definition === undefined || definition.status !== "published") {
       throw reportNotFound();
     }
-    const content = definition.definition as ReportDefinitionContent;
+    // The row stores `dataSource` as its own indexed column and
+    // `definition` as the §12.2 payload only — the runtime validator
+    // speaks the portable `{ dataSource, definition }` envelope, so the
+    // validation input is ASSEMBLED from the row's two fields. Validating
+    // the raw payload against the envelope schema rejects every honestly
+    // stored report (the review finding the envelope-shaped fixtures
+    // concealed).
+    const content = {
+      dataSource: definition.dataSource,
+      definition: definition.definition,
+    } as ReportDefinitionContent;
     const [permissionKeys, customFieldDefinitions] = await Promise.all([
       this.studio.listPermissionKeys(tx),
       this.studio.listCustomFieldDefinitions(tx),
     ]);
-    const validation = revalidateReportDefinitionForRuntime(
-      definition.definition,
-      {
-        dataSources: REPORT_DATA_SOURCE_REGISTRY,
-        permissionKeys,
-        customFieldDefinitions: customFieldDefinitions as never,
-      },
-    );
+    const validation = revalidateReportDefinitionForRuntime(content, {
+      dataSources: REPORT_DATA_SOURCE_REGISTRY,
+      permissionKeys,
+      customFieldDefinitions: customFieldDefinitions as never,
+    });
     if (!validation.executable) {
       throw reportDefinitionInvalid(validation.issues);
     }
@@ -305,11 +318,16 @@ export class ReportService {
     );
     if (source === undefined) throw reportDefinitionInvalid(validation.issues);
     const scope = await this.scopeResolver.resolve(tx, principal);
-    const actionKey = action === "export" ? "report:export" : "report:execute";
+    // §13.1: `report:export` is ADDITIONALLY required for CSV — export
+    // is bulk exfiltration on top of execution, never a substitute for
+    // the execute key. The export path therefore demands both, and the
+    // execution-time reauthorization in the worker repeats the same
+    // pair (the caller-narrowing hole the review found).
     const required = [
       source.rootRowAccess.permission,
       ...(content.definition.permissions ?? []),
-      actionKey,
+      "report:execute",
+      ...(action === "export" ? ["report:export"] : []),
     ];
     const missing = required.filter((key) => !scopeHoldsKey(scope, [key]));
     if (missing.length > 0) throw reportPermissionDenied(missing);
@@ -326,11 +344,69 @@ export class ReportService {
         customFieldDefinitions: customFieldDefinitions as never,
       }) as ReadonlyMap<string, ResolvedColumn>,
     );
+    // config-engine §9.2's custom-field access axis is part of the
+    // permission boundary, not a display hint: an `admin` axis fails
+    // closed for non-admin callers, a `permission:<key>` axis reads
+    // unbounded-hold → flat, bounded-hold → row-dependent (per-subject
+    // scopeCovers in the studio engine — display-only here), no-hold →
+    // unreadable entirely. Self/manager stay row-dependent as before.
+    const customAxisClass = (
+      key: string,
+    ): "normal" | "rowDependent" | "restricted" | undefined => {
+      if (!key.startsWith("customFields.")) return undefined;
+      const fieldKey = key.slice(13);
+      const def = (
+        customFieldDefinitions as readonly Record<string, unknown>[]
+      ).find((entry) => entry["key"] === fieldKey);
+      const config =
+        typeof def?.["config"] === "object" && def["config"] !== null
+          ? (def["config"] as Record<string, unknown>)
+          : {};
+      const access =
+        typeof config["access"] === "object" && config["access"] !== null
+          ? (config["access"] as Record<string, unknown>)
+          : {};
+      const axis =
+        typeof access["read"] === "string" ? access["read"] : "admin";
+      if (axis === "self" || axis === "manager") return "rowDependent";
+      if (axis === "admin") {
+        return [...principal.roles].some((role) => ADMIN_ROLES.has(role))
+          ? "normal"
+          : "restricted";
+      }
+      if (axis.startsWith("permission:")) {
+        const permissionKey = axis.slice("permission:".length);
+        const unbounded = scope.grants.some(
+          (grant) =>
+            grant.keys.has(permissionKey) &&
+            permissionKey !== "team:read" &&
+            grant.employees === "all",
+        );
+        if (unbounded) return "normal";
+        return scopeHoldsKey(scope, [permissionKey])
+          ? "rowDependent"
+          : "restricted";
+      }
+      return "restricted";
+    };
+    const axisClasses = new Map<
+      string,
+      "normal" | "rowDependent" | "restricted"
+    >();
+    for (const key of resolved.keys()) {
+      const axisClass = customAxisClass(key);
+      if (axisClass !== undefined) axisClasses.set(key, axisClass);
+    }
+
     // Use-based denial precedes render-only omission: a restricted key in a
     // filter/sort/group/aggregate must never silently widen or side-channel.
     for (const key of this.structuralKeys(content)) {
       const column = resolved.get(key);
       if (column?.rowDependent === true) throw reportFieldGroupDenied(key);
+      const axisClass = axisClasses.get(key);
+      if (axisClass === "restricted" || axisClass === "rowDependent") {
+        throw reportFieldGroupDenied(key);
+      }
       if (
         column?.fieldGroup !== undefined &&
         !this.groupVisible(scope, column.fieldGroup, visible)
@@ -342,12 +418,15 @@ export class ReportService {
     for (const requested of content.definition.columns) {
       const column = resolved.get(requested.key);
       if (column === undefined) continue; // unresolved-column marker: omitted, never widened
+      if (axisClasses.get(requested.key) === "restricted") continue;
       if (
         column.fieldGroup !== undefined &&
         !this.groupVisible(scope, column.fieldGroup, visible)
       ) {
         continue;
       }
+      const axisRowDependent =
+        axisClasses.get(requested.key) === "rowDependent";
       effective.push({
         key: column.key,
         label: column.label,
@@ -358,7 +437,9 @@ export class ReportService {
         ...(column.fieldGroup !== undefined
           ? { fieldGroup: column.fieldGroup }
           : {}),
-        ...(column.rowDependent === true ? { rowDependent: true } : {}),
+        ...(column.rowDependent === true || axisRowDependent
+          ? { rowDependent: true }
+          : {}),
       });
     }
     if (effective.length === 0) throw reportNoReadableColumns();
@@ -463,8 +544,12 @@ export class ReportService {
         ...aggregations.map((agg) => ({
           key: agg.as,
           label: agg.as,
+          // count is ALWAYS numeric — even a count OF a boolean/money
+          // column. Typing it as the underlying field type makes the CSV
+          // scalar writer emit `false` for a numeric count (the review's
+          // boolean-count finding).
           type:
-            agg.key !== undefined
+            agg.op !== "count" && agg.key !== undefined
               ? (resolved.get(agg.key)?.type ?? "number")
               : "number",
         })),
@@ -583,7 +668,7 @@ export class ReportService {
         // the transaction — nothing further runs on it.)
         if (error instanceof ReportQueryCompileError)
           throw reportGovernorLimit(error.message);
-        if ((error as { code?: unknown })?.code === "57014")
+        if (hasSqlState(error, "57014"))
           throw reportGovernorTimeout(
             "report page exceeded the 5 second interactive statement timeout",
           );
@@ -737,8 +822,7 @@ export class ReportService {
         );
         return;
       }
-      const pgCode = (error as { code?: unknown })?.code;
-      if (pgCode === "57014") {
+      if (hasSqlState(error, "57014")) {
         await this.failExecutionTerminal(
           tenantId,
           executionId,

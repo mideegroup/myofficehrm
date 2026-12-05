@@ -77,6 +77,11 @@ CREATE POLICY report_executions_tenant_isolation
 
 -- Runtime execution history moves queued→running→terminal through UPDATE, but
 -- is never runtime-deleted: erasure/purge behavior is owner-tier or artifact
--- retirement that clears the linkage. DELETE is deliberately absent.
+-- retirement that clears the linkage. DELETE is deliberately absent — and the
+-- REVOKE is load-bearing, not redundant: the bootstrap safety net grants
+-- app_runtime all four DML privileges on business tables by default, so the
+-- three-privilege GRANT alone leaves DELETE standing and the drift audit
+-- (policy-coverage.json names exactly SELECT/INSERT/UPDATE) trips.
 GRANT SELECT, INSERT, UPDATE ON business.report_executions TO app_runtime;
+REVOKE DELETE ON business.report_executions FROM app_runtime;
 

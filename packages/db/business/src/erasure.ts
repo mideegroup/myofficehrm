@@ -648,6 +648,27 @@ export async function eraseSubjectRows(
     // the bytes join the post-commit sweep. Runs before the manifest
     // walk inside the same tx — a straggler abort rolls the un-linking
     // back with everything else.
+    // In-flight exports must not survive the erasure commit: a running
+    // export has already buffered rows but holds no artifact yet, so the
+    // linkage purge below cannot reach it. Cancelling every non-terminal
+    // execution in the same transaction arms the worker's own observance
+    // — the per-batch status re-check, the queued→running claim guard,
+    // and the completing status-guarded UPDATE all fail closed, and the
+    // completion path deletes its just-written file row. (CWE-459 review
+    // finding: published-after-erasure CSVs.)
+    const cancelledExports = await client.query(
+      `UPDATE business.report_executions
+          SET status = 'cancelled', completed_at = now(), updated_at = now()
+        WHERE tenant_id = $1 AND status IN ('queued', 'running')`,
+      [tenantId],
+    );
+    if ((cancelledExports.rowCount ?? 0) > 0) {
+      notes.push(
+        `${cancelledExports.rowCount} in-flight report execution(s) cancelled — ` +
+          `an export must never publish erased subject data after the commit`,
+      );
+    }
+
     const reportArtifactPurge = await client.query<ErasureFileRef>(
       `WITH doomed AS (
          SELECT x.id AS execution_id, x.file_object_id
