@@ -1,8 +1,12 @@
 import { createHmac } from "node:crypto";
+import { EventEmitter } from "node:events";
+import https from "node:https";
 
 import { describe, expect, it } from "vitest";
 
+import type { ResolvedAddress } from "./ssrf.js";
 import {
+  SecureWebhookTransport,
   signWebhookBody,
   webhookBackoffMs,
   WEBHOOK_MAX_ATTEMPTS,
@@ -70,5 +74,88 @@ describe("webhook retry backoff math", () => {
     ]);
     expect(WEBHOOK_MAX_ATTEMPTS).toBe(10);
     expect(() => webhookBackoffMs(0)).toThrow();
+  });
+});
+
+// ── settlement guards ────────────────────────────────────────────────
+// Every terminal path of the request MUST settle `post`: an unsettled
+// promise parks the sequential delivery sweep (CWE-835). These fixtures
+// stand in for real Node client events — the 101/`upgrade` stall was
+// reproduced against a live server: 'upgrade' + 'close' fire but neither
+// 'response' nor 'error' ever does, and the deadline's destroy is a no-op
+// on the already-detached request.
+
+const publicAddress: ResolvedAddress = {
+  address: "93.184.216.34",
+  family: 4,
+};
+
+type FakeRequest = EventEmitter & {
+  setTimeout: (ms: number, cb?: () => void) => FakeRequest;
+  end: () => FakeRequest;
+  destroy: (error?: Error) => FakeRequest;
+};
+
+function stubbedRequest(
+  onEnd: (request: FakeRequest) => void,
+): typeof https.request {
+  return (() => {
+    const request = new EventEmitter() as FakeRequest;
+    request.setTimeout = () => request;
+    request.destroy = (error) => {
+      if (error !== undefined) request.emit("error", error);
+      request.emit("close");
+      return request;
+    };
+    request.end = () => {
+      queueMicrotask(() => onEnd(request));
+      return request;
+    };
+    return request;
+  }) as unknown as typeof https.request;
+}
+
+function post(
+  requestFn: typeof https.request,
+  timeoutMs = 50,
+): Promise<{ status: number }> {
+  return new SecureWebhookTransport(
+    async () => [publicAddress],
+    requestFn,
+  ).post({
+    url: "https://hooks.example.com/hook",
+    rawBody: Buffer.from("{}", "utf8"),
+    headers: {},
+    timeoutMs,
+  });
+}
+
+describe("webhook transport settlement guards", () => {
+  it("settles an HTTP 101 upgrade as a failed attempt instead of hanging", async () => {
+    let socketDestroyed = false;
+    const requestFn = stubbedRequest((request) => {
+      request.emit(
+        "upgrade",
+        {},
+        {
+          destroy: () => {
+            socketDestroyed = true;
+          },
+        },
+        Buffer.alloc(0),
+      );
+    });
+    await expect(post(requestFn)).rejects.toThrow(/upgrade/i);
+    expect(socketDestroyed).toBe(true);
+  });
+
+  it("settles a connection closed before the response completes", async () => {
+    const requestFn = stubbedRequest((request) => request.emit("close"));
+    await expect(post(requestFn)).rejects.toThrow(/closed before/i);
+  });
+
+  it("settles via the hard deadline when the endpoint never responds", async () => {
+    const requestFn = stubbedRequest(() => {});
+    await expect(post(requestFn, 20)).rejects.toThrow(/timed out/i);
   });
 });

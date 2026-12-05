@@ -85,6 +85,7 @@ function ssrfLookupError(error: unknown): Error {
 export class SecureWebhookTransport implements WebhookTransport {
   constructor(
     private readonly resolver: WebhookDnsResolver = defaultWebhookDnsResolver,
+    private readonly requestFn: typeof https.request = https.request,
   ) {}
 
   private lookup(): LookupFunction {
@@ -136,7 +137,7 @@ export class SecureWebhookTransport implements WebhookTransport {
         request.destroy(new Error("webhook delivery timed out"));
       }, timeoutMs);
       deadline.unref();
-      const request = https.request(
+      const request = this.requestFn(
         {
           protocol: "https:",
           hostname: parsed.hostname,
@@ -164,6 +165,26 @@ export class SecureWebhookTransport implements WebhookTransport {
         request.destroy(new Error("webhook delivery timed out"));
       });
       request.on("error", (error) => finish(error));
+      // A 101 detaches the socket before any 'response' event; with no
+      // listener Node destroys it, and with a listener ownership moves
+      // here — either way the request never emits 'response'/'error', so
+      // settle explicitly and release the detached socket ourselves. An
+      // upgrading endpoint is an ordinary failed attempt; an unsettled
+      // promise would wedge the sequential job runner (CWE-835).
+      request.on("upgrade", (_response, socket) => {
+        socket.destroy();
+        finish(new Error("webhook endpoint attempted a protocol upgrade"));
+      });
+      // The general stall guard: any terminal path that closes the
+      // request without a completed response (hijacked socket, aborted
+      // negotiation) settles as a failed attempt instead of parking the
+      // sweep. `finish` is idempotent, so the post-response close after
+      // a delivered result stays a no-op.
+      request.on("close", () => {
+        finish(
+          new Error("webhook connection closed before a response completed"),
+        );
+      });
       request.end(input.rawBody);
     });
   }
