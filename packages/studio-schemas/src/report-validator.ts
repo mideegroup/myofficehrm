@@ -658,3 +658,15 @@ export function revalidateReportDefinitionForRuntime(
     columnResolutions: result.columnResolutions,
   };
 }
+
+/** The full column-resolution map for one data source — every registered
+ *  column plus live custom-field columns. P5-T7's execution engine needs
+ *  resolution for structural references (filter/sort/group/aggregate keys)
+ *  that never appear in the output column list: permission enforcement is
+ *  use-based, so a restricted key must resolve even when it is not rendered. */
+export function resolveReportColumns(
+  source: ReportDataSourceRegistration,
+  registry: ReportValidationRegistry,
+): ReadonlyMap<string, ReportColumnRegistration & { rowDependent?: boolean }> {
+  return resolveColumns(source, registry);
+}

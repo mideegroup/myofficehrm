@@ -101,6 +101,13 @@ interface Seed {
     armFk: string;
     armValue: string;
   };
+  reportExecutions: {
+    /** Requested by the subject — execution metadata survives erasure. */
+    subject: string;
+    /** Requested by the sibling — its artifact dies anyway (broad purge). */
+    sibling: string;
+  };
+  reportArtifactIds: { subject: string; sibling: string };
   dekCipher: string;
 }
 
@@ -199,6 +206,11 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
   const fDoc = randomUUID();
   const fQual = randomUUID();
   const fImp = randomUUID();
+  const rd1 = randomUUID();
+  const rxSub = randomUUID();
+  const rxSib = randomUUID();
+  const fRepSub = randomUUID();
+  const fRepSib = randomUUID();
   const lt1 = randomUUID();
   const lp1 = randomUUID();
   const lr1 = randomUUID();
@@ -659,6 +671,40 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
        VALUES ($1, 'leave.requested', 'inapp', 'en', 'spec body')`,
       [tenantId],
     );
+    // workflow-reporting §14.1 [DECIDED] — report artifacts are multi-
+    // subject derived data, not row-addressable: subject erasure purges
+    // ALL of the tenant's artifact files while the execution metadata
+    // rows stay. One execution is requested by the subject, one by the
+    // sibling — the purge is broad either way, so both artifacts die.
+    await q(
+      `INSERT INTO business.report_definitions
+         (tenant_id, id, key, version, schema_version, status, name, data_source, definition)
+       VALUES ($1, $2, 'era-report', 1, 1, 'published', 'Era Report', 'employee', '{}'::jsonb)`,
+      [tenantId, rd1],
+    );
+    for (const [execId, requester, fileId] of [
+      [rxSub, u1, fRepSub],
+      [rxSib, u2, fRepSib],
+    ] as const) {
+      await q(
+        `INSERT INTO business.file_objects
+           (tenant_id, id, bucket, storage_key, original_name, size_bytes, status)
+         VALUES ($1, $2, 'report-artifacts', $3, 'era-report-v1.csv', 4, 'clean')`,
+        [tenantId, fileId, fileId],
+      );
+      await storage.put({
+        bucket: "report-artifacts",
+        key: fileId,
+        stream: Readable.from(Buffer.from("spec")),
+      });
+      await q(
+        `INSERT INTO business.report_executions
+           (tenant_id, id, report_definition_id, report_version, requested_by,
+            status, row_count, byte_size, file_object_id, completed_at)
+         VALUES ($1, $2, $3, 1, $4, 'completed', 2, 4, $5, now())`,
+        [tenantId, execId, rd1, requester, fileId],
+      );
+    }
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK");
@@ -707,6 +753,8 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
       armFk: wi3,
       armValue: wi4,
     },
+    reportExecutions: { subject: rxSub, sibling: rxSib },
+    reportArtifactIds: { subject: fRepSub, sibling: fRepSib },
     dekCipher: cipher,
   };
 }
@@ -1006,6 +1054,55 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           seed.fileIds.imp,
         ]),
       ).toBe(1);
+      // workflow-reporting §14.1 [DECIDED] — the broad artifact purge:
+      // BOTH report artifact file rows die (the sibling's too — CSVs are
+      // multi-subject derived data, not row-addressable), the execution
+      // linkage NULLs, and the execution metadata rows are RETAINED.
+      expect(
+        await count(t, "business.file_objects", "tenant_id=$1 AND id=$2", [
+          t,
+          seed.reportArtifactIds.subject,
+        ]),
+      ).toBe(0);
+      expect(
+        await count(t, "business.file_objects", "tenant_id=$1 AND id=$2", [
+          t,
+          seed.reportArtifactIds.sibling,
+        ]),
+      ).toBe(0);
+      for (const execId of [
+        seed.reportExecutions.subject,
+        seed.reportExecutions.sibling,
+      ]) {
+        const execRow = await sel<{
+          status: string;
+          file_object_id: string | null;
+          row_count: string | null;
+        }>(
+          t,
+          `SELECT status, file_object_id, row_count
+             FROM business.report_executions
+            WHERE tenant_id=$1 AND id=$2`,
+          [t, execId],
+        );
+        expect(execRow).toHaveLength(1);
+        expect(execRow[0]?.status).toBe("completed");
+        expect(execRow[0]?.file_object_id).toBeNull();
+        expect(execRow[0]?.row_count).toBe("2");
+      }
+      // The artifact bytes joined the post-commit sweep — the refs are
+      // in the returned deletion list.
+      expect(result.fileRefs.map((f) => f.id)).toContain(
+        seed.reportArtifactIds.subject,
+      );
+      expect(result.fileRefs.map((f) => f.id)).toContain(
+        seed.reportArtifactIds.sibling,
+      );
+      // The report definition is tenant configuration — untouched by
+      // subject erasure.
+      expect(
+        await count(t, "business.report_definitions", "tenant_id=$1", [t]),
+      ).toBe(1);
       // The identity stub dies — sign-in discovery must not resurrect.
       expect(
         await count(
@@ -1093,6 +1190,9 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           seed.fileIds.qual,
           seed.fileIds.leave,
           seed.fileIds.custom,
+          // §14.1's broad purge refs ride the same sweep list.
+          seed.reportArtifactIds.subject,
+          seed.reportArtifactIds.sibling,
         ].sort(),
       );
       // The operator-side audit seam erase.ts uses — the destructive

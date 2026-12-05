@@ -1,4 +1,12 @@
 export const name = "@myofficehrm/db-business" as const;
+
+// The query-construction vocabulary is part of the driver-seam
+// contract: integration specs at the api composition root (the only
+// api element permitted to import this package) build fixture and
+// verification SQL through this re-export instead of touching
+// drizzle-orm directly — the driver ban stays absolute for them.
+export { sql } from "drizzle-orm";
+
 export * from "./schema.js";
 export * from "./executor.js";
 export * from "./queries.js";
@@ -15,6 +23,7 @@ export * from "./leave-ledger.js";
 export * from "./leave-requests-queries.js";
 export * from "./consistency-queries.js";
 export * from "./workflow-queries.js";
+export * from "./report-queries.js";
 export * from "./studio-queries.js";
 export * from "./job-queries.js";
 export * from "./notification-queries.js";

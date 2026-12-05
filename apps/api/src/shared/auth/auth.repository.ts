@@ -388,6 +388,74 @@ export class AuthRepository {
     });
   }
 
+  /**
+   * The async-job principal reconstruction (workflow-reporting §14.1):
+   * a queued export executes AS the requesting user at EXECUTION time —
+   * permissions revoked between request and run correctly narrow the
+   * export. No session check: the job is server-side work authorized at
+   * mint time, but row/field shaping is the user's live grant set. An
+   * inactive/deleted user yields undefined → the export fails honestly.
+   */
+  loadPrincipalForUser(userId: string): Promise<
+    | {
+        user: UserRow;
+        permissions: string[];
+        roles: string[];
+        grants: {
+          roleKey: string;
+          keys: ReadonlySet<string>;
+          scopeDepartmentId: string | null;
+          scopeLocationId: string | null;
+          scopeManagerId: string | null;
+          scopeGroupId: string | null;
+        }[];
+      }
+    | undefined
+  > {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, async (tx) => {
+      const user = await findUserById(tx, userId);
+      if (user === undefined || user.status !== "active") return undefined;
+      const [permissionKeys, roleKeys, grantRows] = await Promise.all([
+        listPermissionKeysForUser(tx, user.id),
+        listRoleKeysForUser(tx, user.id),
+        listScopedUserGrants(tx, user.id),
+      ]);
+      const grants = new Map<
+        string,
+        {
+          roleKey: string;
+          keys: Set<string>;
+          scopeDepartmentId: string | null;
+          scopeLocationId: string | null;
+          scopeManagerId: string | null;
+          scopeGroupId: string | null;
+        }
+      >();
+      for (const row of grantRows) {
+        let grant = grants.get(row.userRoleId);
+        if (grant === undefined) {
+          grant = {
+            roleKey: row.roleKey,
+            keys: new Set(),
+            scopeDepartmentId: row.scopeDepartmentId,
+            scopeLocationId: row.scopeLocationId,
+            scopeManagerId: row.scopeManagerId,
+            scopeGroupId: row.scopeGroupId,
+          };
+          grants.set(row.userRoleId, grant);
+        }
+        if (row.permissionKey !== null) grant.keys.add(row.permissionKey);
+      }
+      return {
+        user,
+        permissions: permissionKeys,
+        roles: roleKeys,
+        grants: [...grants.values()],
+      };
+    });
+  }
+
   // ── Audited compound units (P1-T7) ────────────────────────────────────
   // The audit row commits or rolls back WITH the state change it
   // records — post-commit emission would leave kill-window gaps:

@@ -116,6 +116,53 @@ versioning follows SemVer once tagged releases begin.
   exclude manager. No executor, SQL compiler, CSV artifact, report UI, or
   report admin REST lands.
 
+- **P5-T7 — report execution engine + query governor + permission
+  enforcement** (2026-12-06, on `feature/p5-report-engine` — uncommitted
+  pending owner review): migration `0104` lands `report_executions` with
+  first-mint idempotency and one-running partial uniques, composite FKs,
+  RLS+FORCE, and DELETE-less runtime grants (execution metadata is
+  retained). `report-queries.ts` is the only report SQL compile seam —
+  code-owned identifiers, bound values, closed joins, scope filters in
+  WHERE before projection/aggregation, keyset pagination with root-id
+  tiebreaker, transaction-local statement timeouts, typed bound
+  `customFields.<key>` extraction, and compile-time re-assertion of the
+  §14.2 structural ceilings (24 columns / 8 custom / depth-3 12-leaf /
+  3 sorts / 2 groups / 5 aggregates) as defense in depth on the compiled
+  shape. `ReportService` executes as the calling principal with the
+  four-way permission intersection computed per-key-then-intersected
+  (never unioned), field-group omission for grouped columns, use-based
+  `REPORT_FIELD_GROUP_DENIED` for restricted keys in
+  filter/sort/group/aggregate positions — including keys absent from the
+  output column list, closing the side channel — zero-readable-column
+  422, and grouped-read audit rows naming groups+keys never values. The
+  async CSV lifecycle mints execution+job atomically, authorizes at mint
+  AND re-authorizes at execution against live grants, claims
+  queued→running through a status-guarded UPDATE with atomic
+  one-running/FIFO guards in the WHERE, re-pends the next queued job in
+  the terminal transition's own transaction (a blocked export's job
+  completes cleanly without burning retries), generates 500-row batches
+  with `LIMIT cap+1` overflow detection under per-batch timeouts,
+  observes cancellation between batches, buffers bytes so partial
+  artifacts never reach storage, fails honestly with
+  `REPORT_GOVERNOR_LIMIT`/`REPORT_GOVERNOR_TIMEOUT`, writes private
+  clean-by-construction FileObject artifacts with 7-day expiry and
+  authorized download, sweeps expired artifacts daily, and purges ALL
+  unexpired tenant artifacts on subject erasure while retaining
+  execution metadata (§14.1 verbatim). CSV serialization is canonical
+  and type-aware with the §15.3 formula-injection guard decided on
+  trimmed text for operators and original first character for tab/CR;
+  CSV consumes exactly the table's enforced effective column list. D18
+  money serializes losslessly — never float. Two defects the
+  adversarial/governor suites caught and fixed in-flight: PostgreSQL
+  has no `min(uuid)` aggregate (grouped-mode tiebreaker now casts
+  `::text`), and the keyset cursor parameter in a bare `IS NOT NULL`
+  context carried no inferable type (42P18 — rewritten so every cursor
+  parameter sits inside a typed comparison). `ReportService` constructor
+  injection uses explicit `@Inject` per the codebase convention (the
+  metadata-reliant form fails DI under the tsx CLI transform).
+  `purgeEmployeeData` releases report artifact linkage by UPDATE rather
+  than deleting grant-protected execution rows.
+
 - **P5-T5 — workflow administration, inspection & ESS generalization**
   (2026-12-04, on `feature/p5-workflow-admin` — uncommitted pending owner
   review): the platform workflow REST surface lands definition list/detail,

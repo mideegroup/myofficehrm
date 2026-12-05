@@ -15,6 +15,11 @@ import {
 } from "../../shared/jobs/job-runner.service.js";
 import { PostureAuditService } from "../../shared/jobs/posture-audit.service.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
+import {
+  ReportService,
+  REPORT_EXPORT_JOB,
+  REPORT_PURGE_JOB,
+} from "../../shared/reporting/report.service.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import { WorkflowCoreService } from "../../shared/workflows/workflow-core.service.js";
 import { ConsistencyService } from "../consistency/consistency.service.js";
@@ -88,6 +93,7 @@ export class JobConsumersService implements OnModuleInit {
     @Inject(TenantContext) private readonly context: TenantContext,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     @Inject(ConfigService) private readonly config: ConfigService,
+    @Inject(ReportService) private readonly reports: ReportService,
   ) {}
 
   onModuleInit(): void {
@@ -126,6 +132,32 @@ export class JobConsumersService implements OnModuleInit {
         onExhausted: (job, reason) =>
           this.imports.failImportForExhaustedJob(job, reason),
       },
+    );
+    // workflow-reporting §14.3 — one job per queued execution (payload-
+    // bound). Exhaustion means repeated infrastructure failure: the
+    // execution can't strand 'running' forever, so it fails terminally.
+    this.runner.registerHandler(
+      REPORT_EXPORT_JOB,
+      (ctx) =>
+        this.reports.runExportExecution(
+          ctx,
+          String(
+            (ctx.job.payload as { executionId?: unknown }).executionId ?? "",
+          ),
+        ),
+      {
+        onExhausted: (job, reason) =>
+          this.reports.failExecutionForExhaustedJob(
+            job.tenantId,
+            String(
+              (job.payload as { executionId?: unknown }).executionId ?? "",
+            ),
+            reason,
+          ),
+      },
+    );
+    this.runner.registerHandler(REPORT_PURGE_JOB, (ctx) =>
+      this.purgeReportArtifacts(ctx),
     );
   }
 
@@ -434,6 +466,14 @@ export class JobConsumersService implements OnModuleInit {
       );
     }
     void ctx;
+  }
+
+  /** workflow-reporting §14.1 — the daily artifact-expiry sweep. Byte
+   *  deletion is idempotent; the execution row keeps metadata only. */
+  private async purgeReportArtifacts(ctx: JobRunContext): Promise<void> {
+    const tenantId = this.tenantId();
+    await this.reports.purgeExpiredArtifacts(tenantId);
+    await ctx.heartbeat().catch(() => {});
   }
 }
 

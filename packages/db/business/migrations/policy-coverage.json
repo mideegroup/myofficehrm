@@ -24,6 +24,10 @@
     }
   ],
   "grantExceptions": {
+    "business.report_executions": {
+      "privileges": ["SELECT", "INSERT", "UPDATE"],
+      "reason": "async CSV execution lifecycle only (P5-T7, workflow-reporting §14.1/§14.3): INSERT mints the queued row and UPDATE moves queued→running→terminal or clears retired artifact linkage; DELETE never — execution metadata is retained and owner-tier erasure walks the manifest"
+    },
     "business.audit_logs": {
       "privileges": ["SELECT", "INSERT"],
       "reason": "append-only audit chain (P1-T7) — UPDATE is the tamper vector the hash chain exists to detect; a tail DELETE is the one tamper it cannot prove, so the runtime role holds neither"

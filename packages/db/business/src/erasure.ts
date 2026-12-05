@@ -639,6 +639,44 @@ export async function eraseSubjectRows(
     // populated inside the walk (shared refs stay tenant-side).
     let deletedFileRefs: ErasureFileRef[] = [];
 
+    // workflow-reporting §14.1 [DECIDED] — subject erasure purges ALL
+    // report artifacts in the tenant. CSVs are multi-subject derived
+    // data and are not row-addressable by employee, so the broad purge
+    // is the compliant shape (the narrower subject-indexed design is
+    // D-P5-8's deferral, not an implementation liberty). Execution
+    // metadata is RETAINED: the linkage NULLs, the file rows die, and
+    // the bytes join the post-commit sweep. Runs before the manifest
+    // walk inside the same tx — a straggler abort rolls the un-linking
+    // back with everything else.
+    const reportArtifactPurge = await client.query<ErasureFileRef>(
+      `WITH doomed AS (
+         SELECT x.id AS execution_id, x.file_object_id
+           FROM business.report_executions x
+          WHERE x.tenant_id = $1 AND x.file_object_id IS NOT NULL
+       ), unlinked AS (
+         UPDATE business.report_executions x
+            SET file_object_id = NULL, updated_at = now()
+           FROM doomed d
+          WHERE x.tenant_id = $1 AND x.id = d.execution_id
+       )
+       DELETE FROM business.file_objects f USING doomed d
+        WHERE f.tenant_id = $1 AND f.id = d.file_object_id
+       RETURNING f.id, f.bucket,
+                 f.storage_key AS "storageKey",
+                 f.original_name AS "originalName"`,
+      [tenantId],
+    );
+    if ((reportArtifactPurge.rowCount ?? 0) > 0) {
+      deleted["business.file_objects"] =
+        (deleted["business.file_objects"] ?? 0) +
+        (reportArtifactPurge.rowCount ?? 0);
+      notes.push(
+        `${reportArtifactPurge.rowCount} report artifact(s) purged — ` +
+          `workflow-reporting §14.1's broad multi-subject purge; ` +
+          `execution metadata retained`,
+      );
+    }
+
     let userRetainedByLink = false;
     for (const entry of ERASURE_BUSINESS_ENTRIES) {
       for (const rule of entry.subject ?? []) {
@@ -847,7 +885,12 @@ export async function eraseSubjectRows(
           `posture (hash chain integrity)`,
       );
     }
-    return { deleted, retained, fileRefs: deletedFileRefs, notes };
+    return {
+      deleted,
+      retained,
+      fileRefs: [...deletedFileRefs, ...reportArtifactPurge.rows],
+      notes,
+    };
   });
 }
 

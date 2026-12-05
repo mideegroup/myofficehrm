@@ -2423,6 +2423,90 @@ export const reportDefinitions = business.table(
   ],
 );
 
+/** workflow-reporting §14.1 — the durable async CSV execution row.
+ *  Interactive table queries mint no row; CSV needs inspection,
+ *  idempotency, cancellation, and artifact linkage. The partial uniques are
+ *  structural governor backstops: first-mint replay and one running export
+ *  per tenant. `fileObjectId` RESTRICTs because artifact retirement clears
+ *  this linkage before deleting the FileObject row/bytes; execution metadata
+ *  itself is retained. */
+export const reportExecutions = business.table(
+  "report_executions",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    reportDefinitionId: uuid("report_definition_id").notNull(),
+    reportVersion: integer("report_version").notNull(),
+    requestedBy: uuid("requested_by"),
+    format: text("format").notNull().default("csv"),
+    status: text("status").notNull().default("queued"),
+    rowCount: bigint("row_count", { mode: "number" }),
+    byteSize: bigint("byte_size", { mode: "number" }),
+    fileObjectId: uuid("file_object_id"),
+    errorCode: text("error_code"),
+    errorMessage: text("error_message"),
+    idempotencyKey: text("idempotency_key"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    createdBy: uuid("created_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    foreignKey({
+      columns: [t.tenantId, t.reportDefinitionId],
+      foreignColumns: [reportDefinitions.tenantId, reportDefinitions.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      columns: [t.tenantId, t.fileObjectId],
+      foreignColumns: [fileObjects.tenantId, fileObjects.id],
+    }).onDelete("restrict"),
+    uniqueIndex("report_executions_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
+    uniqueIndex("report_executions_one_running_per_tenant")
+      .on(t.tenantId)
+      .where(sql`${t.status} = 'running'`),
+    index("report_executions_tenant_status_fifo_idx").on(
+      t.tenantId,
+      t.status,
+      t.createdAt,
+      t.id,
+    ),
+    index("report_executions_tenant_file_object_idx").on(
+      t.tenantId,
+      t.fileObjectId,
+    ),
+    index("report_executions_artifact_expiry_idx")
+      .on(t.tenantId, t.completedAt)
+      .where(isNotNull(t.fileObjectId)),
+    check(
+      "report_executions_report_version_check",
+      sql`${t.reportVersion} > 0`,
+    ),
+    check("report_executions_format_check", sql`${t.format} IN ('csv')`),
+    check(
+      "report_executions_status_check",
+      sql`${t.status} IN ('queued', 'running', 'completed', 'failed', 'cancelled')`,
+    ),
+    check(
+      "report_executions_row_count_check",
+      sql`${t.rowCount} IS NULL OR ${t.rowCount} >= 0`,
+    ),
+    check(
+      "report_executions_byte_size_check",
+      sql`${t.byteSize} IS NULL OR ${t.byteSize} >= 0`,
+    ),
+  ],
+);
+
 /** leave.md §7.1 WorkflowInstance — the minimal approval core: one
  *  live approval process per subject (the partial unique `WHERE
  *  status='pending'` — §7.1's one-live-process rule). `type` is an

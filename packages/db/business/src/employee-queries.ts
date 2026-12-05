@@ -41,6 +41,7 @@ import {
   locations,
   outboxEvents,
   positions,
+  reportExecutions,
   scheduledJobs,
   taxIdentifiers,
   terminations,
@@ -1336,6 +1337,14 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   // P2-T7 — documents RESTRICT their employee AND their file object;
   // dependents order before referents (docs, then the files they own).
   await tx.delete(employeeDocuments);
+  // P5-T7 — report executions RESTRICT their artifact FileObject, and
+  // app_runtime holds NO delete on either report table by design
+  // (execution metadata is retained; definitions carry execution
+  // history). The shredder therefore releases the artifact LINKAGE
+  // (UPDATE is granted) so the file row set can die, and the execution
+  // + definition rows simply stay in the disposable test tenant — the
+  // same stance compensation_records/lifecycle_events already take.
+  await tx.update(reportExecutions).set({ fileObjectId: null });
   await tx.delete(fileObjects);
   await tx.delete(employments);
   await tx.update(employees).set({

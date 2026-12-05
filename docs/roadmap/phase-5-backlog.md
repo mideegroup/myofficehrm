@@ -523,8 +523,51 @@ caps and no partial CSV success; custom-field JSONB typed extraction is
 bounded; async job retries/heartbeat/exhaustion pass; erasure/retention
 coverage green; full turbo + integration gates green.
 
-**Evidence:** _(on completion — commits + governor matrix + permission
-matrix + artifact/retention proof)_
+**Evidence:** migration `0104_business_report_executions.sql` applied
+locally after `0001`–`0103`; `migrate status` converged, coverage +
+isolation assertions PASS, `drift` PASS (the DELETE-less grant posture
+verified against `policy-coverage.json`). **Adversarial permission
+matrix 15/15** (`hrm/report.integration.spec.ts`, real Nest DI + RLS):
+base-row denial → 403 not empty report; missing `report:execute` → 403;
+definition-`permissions` narrowing intersects; two differently-bounded
+grants INTERSECT (the union-widening defect proven absent — scope
+filters compile into WHERE before projection/aggregation, and the
+zero-scope case renders FALSE not bypass); grouped columns omit without
+the group key and render with it; restricted column in
+filter/sort/group/aggregate → `REPORT_FIELD_GROUP_DENIED` even when the
+key never appears in the output list (the use-denial escape the matrix
+caught and fixed); zero readable columns → 422; count aggregation over
+out-of-scope rows counts in-scope only. **Governor matrix**: compile-time
+re-assertion rejects 13-leaf/depth-4/25-column/4-sort shapes independent
+of payload validation; statement timeout proven transaction-local
+(`current_setting` = 5s inside the query tx); keyset pages disjoint,
+ordered, cursor-continuous — exercising the 42P18 fix (bare-parameter
+`IS NOT NULL` re-written into typed comparisons); byte cap → honest
+`REPORT_GOVERNOR_LIMIT` failure with zero partial artifact rows;
+`customFields.<key>` extraction typed/bound (object-key interpolation is
+a bound parameter, never identifier interpolation) and traversal-shaped
+keys never resolve — output-side omission per §11.3 degradation,
+structural-side rejection non-executable (two fail-closed layers).
+**Lifecycle/one-running FIFO**: mint-time denial never queues a doomed
+export; first-mint idempotency replay returns the same row; queued →
+running → completed writes private clean artifact; CSV column list
+byte-identical to the table's enforced list; cancellation flips queued
+and running executions idempotently and the worker never resurrects
+them; the claim's atomic WHERE guards prove one-running + FIFO ordering
+(no jump, no double-run) and the terminal-transition chain re-pends even
+a completed-cleanly blocked job — zero retry attempts burned while
+queued behind another export. **Artifact/retention**:
+`report.artifact-purge` sweeps expired artifacts only (bytes + file row +
+linkage gone, execution metadata retained, fresh artifact survives,
+expired download 404s); subject erasure purges ALL unexpired tenant
+artifacts — the sibling-requested artifact dies too — while execution
+metadata rows survive with NULLed linkage and artifact byte refs ride
+the post-commit sweep (`erase.integration.spec.ts` 7/7 including the
+CLI surface and the posture audit). Grouped-read audit rows carry
+report/execution/groups/column-keys and never row values; absent for
+non-grouped reports. `report-csv.spec.ts` 10/10 unit pins RFC-4180
+quoting, CRLF, money-as-lossless-JSON, and the type-aware
+formula-injection guard. Full integration file: 31/31 + 10/10.
 
 **Non-goals:** REST/UI presentation beyond executor smoke wiring,
 runtime parameters, additional data sources, Excel/PDF/charts/schedules,
