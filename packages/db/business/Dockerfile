@@ -7,9 +7,8 @@
 # FROM lines pin the manifest-list digest (spec 10 §9) — the tag stays
 # inline for readability; bumps ride dependabot's docker watcher.
 
-FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS build
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable
+FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS build
+RUN npm install -g --allow-scripts=pnpm pnpm@12.21.0 --no-audit --no-fund
 WORKDIR /app
 
 # Workspace manifests only — this layer caches independently of source.
@@ -25,7 +24,7 @@ RUN pnpm --filter @myofficehrm/db-business... run build
 # Prune to prod deps only; `deploy` also inlines the workspace deps.
 RUN pnpm --filter @myofficehrm/db-business deploy --prod /prod/db-business
 
-FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS runtime
+FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 # migrations/ + compat/ already arrive inside this COPY — `pnpm deploy`

@@ -7,7 +7,7 @@ packages:
 
 catalog:
   typescript: ^6.0.3
-  "@types/node": ^24.0.0
+  "@types/node": ^26.0.0
   react: ^19.3.1
   react-dom: ^19.3.1
   "@types/react": ^19.3.0

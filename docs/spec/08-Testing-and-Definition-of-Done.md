@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.6
+version: 0.7
 owner: product owner
 depends-on: 02 (NestJS mechanics), 03 (shared schema + RLS), 14 (single-schema migrations), 15 (golden vectors)
-last-updated: 2026-11-30
+last-updated: 2026-12-06
 -->
 
 ## 1. Unit Tests
@@ -99,16 +99,16 @@ and **`images`** (multi-arch image builds).
 Applicability is part of the control, not a silent pass:
 
 - **Pull requests** run a heavy lane only when the diff touches that lane's
-  recorded input surface. `checks` is the linux/node-24 fast lane and uses
+  recorded input surface. `checks` is the linux/node-26 fast lane and uses
   Turbo affected-package selection; docs-only diffs do not spawn the
   heavy lanes, while workflow/root-toolchain diffs fail open to broader
   validation. A job-level skipped check is an explicit
   applicability decision — it MUST NOT be treated as evidence that the
   lane's coverage executed.
-- **The full os×node compatibility matrix** (ubuntu+windows × node 22/24)
-  is `.github/workflows/compat-matrix.yml`: weekly, manual, main pushes,
-  and toolchain/dependency-shape PRs. It is the compatibility backstop,
-  not the per-PR fast lane.
+- **The os compatibility matrix** (ubuntu+windows × node 26) is
+  `.github/workflows/compat-matrix.yml`: weekly, manual, main pushes, and
+  toolchain/dependency-shape PRs. It is the cross-platform compatibility
+  backstop for the canonical runtime, not the per-PR fast lane.
 - **`development` pushes** are merge validation, not a second full pipeline:
   `gate` plus the applicable `integration` lane. `development` is PR-only,
   so matrix/e2e/images evidence belongs to the PR; repeating every lane on
