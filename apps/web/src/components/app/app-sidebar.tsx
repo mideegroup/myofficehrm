@@ -8,6 +8,10 @@ import {
 import { NavLink, useLocation } from "react-router";
 
 import type { AppNavGroup, AppNavItem } from "../../config/nav";
+import {
+  MINI_SIDEBAR_GROUP_KEYS,
+  MINI_SIDEBAR_ITEM_KEYS,
+} from "../../layouts/module-nav-layout";
 import { navItemLandingTo, navItemMatchesPath } from "../../config/nav";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { LogoMini, LogoWordmark } from "../logo";
@@ -40,10 +44,12 @@ function useGuardedClick(to: string, onNavigate: () => void) {
 
 function NavEntry({
   item,
+  groupKey,
   collapsed,
   onNavigate,
 }: {
   item: AppNavItem;
+  groupKey?: string | undefined;
   collapsed: boolean;
   onNavigate: () => void;
 }) {
@@ -82,25 +88,88 @@ function NavEntry({
     );
   }
 
+  // Tenant-configured parents (and any future parent without a
+  // mini-sidebar binding) keep their children inline — the mini-sidebar
+  // bindings only exist for the builtin module routes, so without this
+  // fallback a configured child's only desktop sidebar access vanishes.
+  const miniSidebarBound =
+    (item.key !== undefined && MINI_SIDEBAR_ITEM_KEYS.has(item.key)) ||
+    (groupKey !== undefined && MINI_SIDEBAR_GROUP_KEYS.has(groupKey));
+  const inlineChildren =
+    !collapsed && !miniSidebarBound ? (item.children ?? []) : [];
+
+  return (
+    <>
+      <NavLink
+        to={landingTo}
+        title={title}
+        onClick={onClick}
+        className={cn(
+          rowCx,
+          active
+            ? "bg-accent-10 font-semibold text-accent"
+            : "hover:bg-muted hover:text-foreground",
+        )}
+      >
+        <Icon size={17} className="shrink-0" />
+        {!collapsed && (
+          <>
+            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+            {badge}
+          </>
+        )}
+      </NavLink>
+      {inlineChildren.length > 0 ? (
+        <div className="ml-6 border-l border-border pl-2">
+          {inlineChildren.map((child) => (
+            <InlineChildRow
+              key={child.key ?? child.label}
+              child={child}
+              onNavigate={onNavigate}
+            />
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function InlineChildRow({
+  child,
+  onNavigate,
+}: {
+  child: AppNavItem["children"] extends (infer C)[] | undefined ? C : never;
+  onNavigate: () => void;
+}) {
+  const location = useLocation();
+  const onClick = useGuardedClick(child.to ?? "", onNavigate);
+  if (child.to === undefined) {
+    return (
+      <span
+        aria-disabled="true"
+        className={cn(ITEM_CX, "h-8 cursor-default text-xs opacity-50")}
+      >
+        <span className="min-w-0 flex-1 truncate">{child.label}</span>
+      </span>
+    );
+  }
+  const childActive =
+    location.pathname === child.to ||
+    location.pathname.startsWith(`${child.to}/`);
   return (
     <NavLink
-      to={landingTo}
-      title={title}
+      to={child.to}
       onClick={onClick}
+      aria-current={childActive ? "page" : undefined}
       className={cn(
-        rowCx,
-        active
+        ITEM_CX,
+        "h-8 text-xs",
+        childActive
           ? "bg-accent-10 font-semibold text-accent"
           : "hover:bg-muted hover:text-foreground",
       )}
     >
-      <Icon size={17} className="shrink-0" />
-      {!collapsed && (
-        <>
-          <span className="min-w-0 flex-1 truncate">{item.label}</span>
-          {badge}
-        </>
-      )}
+      <span className="min-w-0 flex-1 truncate">{child.label}</span>
     </NavLink>
   );
 }
@@ -112,10 +181,12 @@ function NavEntry({
  * `visibleNavGroups` (permission/`TenantSetting` gates) — this
  * component never sees an item the session isn't authorized for.
  *
- * Parent module rows intentionally do not expand their children inline:
+ * Builtin parent module rows do not expand their children inline:
  * children live in the module mini-sidebar once the parent destination
- * opens. A route-less structural parent lands on its first shipped
- * child, preserving every existing URL.
+ * opens. Parents without a mini-sidebar binding — tenant-configured
+ * items above all — keep inline child rows so the desktop sidebar flow
+ * never loses a configured shortcut. A route-less structural parent
+ * lands on its first shipped child, preserving every existing URL.
  *
  * The tenant card is display-only: one session = one tenant (`13` §1 —
  * multi-tenant fan-in is a non-goal), so the prototype's workspace-
@@ -243,6 +314,7 @@ export function AppSidebar({
               <NavEntry
                 key={item.label}
                 item={item}
+                groupKey={group.key}
                 collapsed={collapsed}
                 onNavigate={onNavigate}
               />

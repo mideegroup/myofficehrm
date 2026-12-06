@@ -37,6 +37,17 @@ function ModuleNavLayout({
   );
 }
 
+/** Parents covered by a mini-sidebar binding render their children
+ *  there; anything else with children (typically tenant-configured
+ *  items) must keep inline child access in the left sidebar. Keep in
+ *  sync with the bindings in this file. */
+export const MINI_SIDEBAR_ITEM_KEYS = new Set([
+  "people",
+  "studio",
+  "maintenance",
+]);
+export const MINI_SIDEBAR_GROUP_KEYS = new Set(["time-leave"]);
+
 export function PeopleModuleLayout() {
   return <ModuleNavLayout itemKey="people" fallbackTitle="People" />;
 }
