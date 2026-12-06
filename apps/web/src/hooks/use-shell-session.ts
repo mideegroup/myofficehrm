@@ -1,7 +1,7 @@
 import type { EssCapabilitiesData, MeData } from "@myofficehrm/contracts";
 import { useCallback, useEffect, useState } from "react";
 
-import type { NavSession } from "../config/nav";
+import type { AppNavGroup, NavSession } from "../config/nav";
 import { authApi } from "../services/auth";
 import { essApi } from "../services/ess";
 import { studioApi } from "../services/studio";
@@ -29,6 +29,8 @@ export interface ShellSession {
   menuDescriptor: MenuDescriptor | null;
   themeDescriptor: ThemeDescriptor | null;
   layoutDescriptor: LayoutDescriptor | null;
+  /** AppShell-computed session-gated nav shared by every chrome consumer. */
+  navGroups?: AppNavGroup[];
   /** true when any read rejected — the header renders the retry
    *  affordance UserBadge established (P1-T9). A dead session never
    *  surfaces here: `onSessionCleared` drops to /login via the guard. */

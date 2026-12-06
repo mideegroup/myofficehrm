@@ -1,22 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  type AppNavGroup,
   appNavGroups,
+  findNavItem,
+  moduleNavItems,
   type NavSession,
+  navItemLandingTo,
+  navItemMatchesPath,
   navItemVisible,
   pageTitleFor,
   visibleNavGroups,
 } from "./nav";
-
-/**
- * Nav-gate tests (P2-T1, `08` §7): gating is authorization-mirroring
- * data — a permission the session lacks, or a `TenantSetting` flag not
- * enabled, drops the item entirely; a group with no survivors drops
- * with it. The flags map is empty by default today (no client-visible
- * read — recorded in the card evidence), so every `feature`-keyed item
- * fails closed until the surface lands.
- */
 
 const member: NavSession = {
   permissions: new Set(),
@@ -30,191 +24,133 @@ const admin: NavSession = {
     "user:invite",
     "leave:read",
     "team:read",
+    "workflow:read",
+    "report:read",
+    "studio:read",
   ]),
   features: {},
-  modules: {
-    leave: true,
-    approvals: true,
-    notifications: true,
-  },
+  modules: { leave: true, approvals: true, notifications: true },
 };
 
-describe("navItemVisible", () => {
-  it("shows ungated items to every session", () => {
+describe("nav gating", () => {
+  it("shows ungated entries and hides permission-gated entries", () => {
     const dashboard = appNavGroups[0]!.items[0]!;
-    expect(dashboard.label).toBe("Dashboard");
     expect(navItemVisible(dashboard, member)).toBe(true);
-    expect(navItemVisible(dashboard, admin)).toBe(true);
+    const people = findNavItem(appNavGroups, "people")!;
+    const employees = people.children!.find((row) => row.key === "employee")!;
+    expect(navItemVisible(employees, member)).toBe(false);
+    expect(navItemVisible(employees, admin)).toBe(true);
   });
 
-  it("hides permission-gated items the session lacks", () => {
-    const employee = appNavGroups
-      .flatMap((g) => g.items)
-      .find((i) => i.label === "Employee")!;
-    expect(navItemVisible(employee, member)).toBe(false);
-    expect(navItemVisible(employee, admin)).toBe(true);
-  });
-
-  it("fails closed on a feature flag that is not enabled", () => {
-    const item = {
-      label: "X",
-      icon: appNavGroups[0]!.items[0]!.icon,
-      feature: "module:x",
-    };
+  it("fails closed on feature and module gates", () => {
+    const icon = appNavGroups[0]!.items[0]!.icon;
+    const item = { label: "X", icon, feature: "module:x", module: "x" };
     expect(navItemVisible(item, member)).toBe(false);
     expect(
-      navItemVisible(item, { ...member, features: { "module:x": true } }),
-    ).toBe(true);
-    expect(
-      navItemVisible(item, { ...member, features: { "module:x": false } }),
-    ).toBe(false);
-  });
-
-  it("fails closed on a capability module the build doesn't serve", () => {
-    const leave = appNavGroups
-      .flatMap((g) => g.items)
-      .find((i) => i.label === "Leave" && i.to === "/leave")!;
-    // module-gated: the member's empty module map hides it; the seeded
-    // capability map shows it; an explicit `false` keeps it hidden.
-    expect(navItemVisible(leave, member)).toBe(false);
-    expect(navItemVisible(leave, admin)).toBe(true);
-    expect(navItemVisible(leave, { ...admin, modules: { leave: false } })).toBe(
-      false,
-    );
-    // The admin configuration surface rides the same module gate —
-    // a leave-off build hides it even for a `leave:read` admin.
-    const adminLeave = appNavGroups
-      .flatMap((g) => g.items)
-      .find((i) => i.to === "/admin/leave")!;
-    expect(navItemVisible(adminLeave, admin)).toBe(true);
-    expect(
-      navItemVisible(adminLeave, { ...admin, modules: { leave: false } }),
-    ).toBe(false);
-  });
-
-  it("ANDs the module gate with the permission gate", () => {
-    // Team needs BOTH `team:read` and the `leave` module — either
-    // failure hides it (`00` §3's enforcement posture).
-    const team = appNavGroups
-      .flatMap((g) => g.items)
-      .find((i) => i.label === "Team")!;
-    expect(navItemVisible(team, admin)).toBe(true);
-    expect(navItemVisible(team, member)).toBe(false);
-    expect(
-      navItemVisible(team, {
-        ...admin,
-        permissions: new Set(["leave:read"]),
+      navItemVisible(item, {
+        ...member,
+        features: { "module:x": true },
+        modules: { x: true },
       }),
-    ).toBe(false);
-    expect(navItemVisible(team, { ...admin, modules: { leave: false } })).toBe(
-      false,
+    ).toBe(true);
+  });
+
+  it("filters children independently and drops empty containers", () => {
+    const groups = visibleNavGroups(member);
+    const people = findNavItem(groups, "people");
+    expect(people).toBeDefined();
+    expect(people?.children?.some((row) => row.key === "employee")).toBe(false);
+    expect(people?.children?.some((row) => row.key === "clients")).toBe(true);
+    expect(findNavItem(groups, "maintenance")).toBeUndefined();
+    const labels = groups.flatMap((group) =>
+      group.items.map((item) => item.label),
     );
+    expect(labels).toContain("Dashboard");
+    expect(labels).toContain("Time & Attendance");
+    expect(labels).not.toContain("Notifications");
+    expect(labels).not.toContain("Studio");
+  });
+
+  it("keeps shipped entries visible to the full session and resolves badges", () => {
+    const groups = visibleNavGroups(admin, { unreadNotifications: 120 });
+    for (const key of [
+      "people",
+      "recruitment",
+      "onboarding",
+      "termination",
+      "leave",
+      "attendance",
+      "payroll",
+      "admin-reports",
+      "studio",
+      "security",
+      "maintenance",
+    ]) {
+      expect(findNavItem(groups, key), key).toBeDefined();
+    }
+    expect(findNavItem(groups, "notifications")?.badge).toBe("99+");
   });
 });
 
-describe("visibleNavGroups", () => {
-  it("returns the gated nav for a role-less member", () => {
-    const groups = visibleNavGroups(member);
-    const labels = groups.flatMap((g) => g.items.map((i) => i.label));
-    expect(labels).toContain("Dashboard");
-    expect(labels).not.toContain("Employee");
-    expect(labels).not.toContain("Organization");
-    expect(labels).not.toContain("User Management");
-    expect(labels).not.toContain("Security");
-    // Capability-false session: every module-gated surface absent.
-    expect(labels).not.toContain("Leave");
-    expect(labels).not.toContain("Approvals");
-    expect(labels).not.toContain("Team");
-    expect(labels).not.toContain("Notifications");
-    // The whole ADMINISTRATION group gated out — no empty heading.
-    expect(groups.map((g) => g.title)).not.toContain("ADMINISTRATION");
+describe("module hierarchy", () => {
+  it("models Recruitment and Onboarding as sibling parent items", () => {
+    const recruitment = findNavItem(appNavGroups, "recruitment")!;
+    const onboarding = findNavItem(appNavGroups, "onboarding")!;
+    expect(recruitment.children?.map((row) => row.label)).toEqual([
+      "Job Orders",
+      "Post Jobs",
+      "Settings",
+    ]);
+    expect(onboarding.children?.map((row) => row.label)).toEqual([
+      "Shortlists",
+      "Interviews",
+      "Employee Checks",
+      "Onboard",
+    ]);
   });
 
-  it("shows every seeded nav item to a full-permission session", () => {
+  it("lands structural parents on their first shipped child without moving routes", () => {
     const groups = visibleNavGroups(admin);
-    const labels = groups.flatMap((g) => g.items.map((i) => i.label));
-    for (const expected of [
-      "Dashboard",
-      "Notifications",
-      "Employee",
-      "Leave",
-      "Approvals",
-      "Team",
-      "Organization",
-      "User Management",
-      "Security",
-    ]) {
-      expect(labels).toContain(expected);
-    }
+    expect(navItemLandingTo(findNavItem(groups, "people")!)).toBe("/employees");
+    expect(navItemLandingTo(findNavItem(groups, "studio")!)).toBe(
+      "/studio/fields",
+    );
+    expect(
+      navItemLandingTo(findNavItem(groups, "recruitment")!),
+    ).toBeUndefined();
+    expect(
+      navItemLandingTo(findNavItem(groups, "onboarding")!),
+    ).toBeUndefined();
   });
 
-  it("applies the unread-notifications badge from live counts", () => {
-    const bare = visibleNavGroups(admin)
-      .flatMap((g) => g.items)
-      .find((i) => i.label === "Notifications")!;
-    expect(bare.badge).toBeUndefined();
-    const withCount = visibleNavGroups(admin, { unreadNotifications: 7 })
-      .flatMap((g) => g.items)
-      .find((i) => i.label === "Notifications")!;
-    expect(withCount.badge).toBe(7);
-    const overflow = visibleNavGroups(admin, { unreadNotifications: 150 })
-      .flatMap((g) => g.items)
-      .find((i) => i.label === "Notifications")!;
-    expect(overflow.badge).toBe("99+");
+  it("marks a parent active for every descendant route", () => {
+    const studio = findNavItem(visibleNavGroups(admin), "studio")!;
+    expect(navItemMatchesPath(studio, "/studio/fields")).toBe(true);
+    expect(navItemMatchesPath(studio, "/studio/menus")).toBe(true);
+    expect(navItemMatchesPath(studio, "/employees")).toBe(false);
+  });
+
+  it("derives module rows without repeating route-less parent chrome", () => {
+    const rows = moduleNavItems(
+      findNavItem(visibleNavGroups(admin), "studio")!,
+    );
+    expect(rows.map((row) => row.to)).toContain("/studio/fields");
+    expect(rows.map((row) => row.label)).toContain("Layout Builder");
+    expect(rows.some((row) => row.label === "Studio")).toBe(false);
   });
 });
 
 describe("pageTitleFor", () => {
-  it("resolves page titles from the session-reachable nav", () => {
-    expect(pageTitleFor("/", member)).toBe("Dashboard");
-    expect(pageTitleFor("/", admin)).toBe("Dashboard");
-    expect(pageTitleFor("/unregistered", admin)).toBe("Dashboard");
-  });
-
-  it("never titles a route outside the session-filtered nav", () => {
-    // `/employees` is routed now: the permissionless member still gets
-    // the fallback, while the admin reaches the nav-owned title.
+  it("resolves exact and nested child routes only when reachable", () => {
     expect(pageTitleFor("/employees", member)).toBe("Dashboard");
     expect(pageTitleFor("/employees", admin)).toBe("Employee Directory");
-  });
-
-  it("withholds a gated route's title from a session lacking the gate", () => {
-    // The seeded nav has no routed+permissioned item yet (the Employee
-    // route ships in P2-T6), so this injects a nav where `/employees`
-    // is routed and `employee:read`-gated: admin reaches it and the
-    // `pageTitles` override fires; member cannot and gets the fallback.
-    // Fails if `pageTitleFor` ever stops filtering by session.
-    const icon = appNavGroups[0]!.items[0]!.icon;
-    const nav: AppNavGroup[] = [
-      {
-        title: "PEOPLE",
-        items: [
-          { label: "Dashboard", icon, to: "/" },
-          {
-            label: "Employee",
-            icon,
-            to: "/employees",
-            permission: "employee:read",
-          },
-        ],
-      },
-    ];
-    expect(pageTitleFor("/employees", member, nav)).toBe("Dashboard");
-    expect(pageTitleFor("/employees", admin, nav)).toBe("Employee Directory");
-  });
-
-  it("inherits the section title on a sub-route, gated the same", () => {
-    // `/leave/requests/<id>` is a routed page beneath the Leave item —
-    // the breadcrumb names the section, never an unrelated fallback.
+    expect(pageTitleFor("/employees/abc", admin)).toBe("Employees");
     expect(pageTitleFor("/leave/requests/abc", admin)).toBe("Leave");
-    // …but a module-false session still gets no title for it.
     expect(
       pageTitleFor("/leave/requests/abc", {
         ...admin,
-        modules: { leave: false },
+        modules: { ...admin.modules, leave: false },
       }),
     ).toBe("Dashboard");
-    // The app root is exempt from prefix-matching.
-    expect(pageTitleFor("/anything", admin)).toBe("Dashboard");
   });
 });

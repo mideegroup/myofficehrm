@@ -6,6 +6,43 @@ versioning follows SemVer once tagged releases begin.
 
 ## [Unreleased]
 
+### Features
+
+- **Navigation launcher chrome** (2026-12-06, on
+  `feature/nav-launcher-chrome` — uncommitted pending owner review): the
+  additive 9-dot app launcher sits immediately left of the logo on desktop,
+  remains available across the existing layout shells, and is the only mobile
+  module-navigation control. The launcher drills from module tiles into parent
+  and child tile grids — every launcher level uses the same icon+text tile
+  vocabulary — keeps panel-internal Home plus Dashboard actions pinned on
+  every screen, and reads only the session-gated nav. The nav model
+  now groups HR modules under parent items — including Recruitment (Job Orders,
+  Post Jobs, Settings) and sibling Onboarding (Shortlists, Interviews, Employee
+  Checks, Onboard) — while structural parents land on their first shipped child
+  and children render in the existing ModuleLayout mini-sidebar rather than
+  inline in the left menu. The desktop key-module strip renders jump menus
+  resolved from the session-gated nav tree — module items open dropdowns of
+  their module rows and structural rows cascade into submenus (Radix menu
+  primitive: roving focus, arrow/typeahead keys, Esc focus-return), with
+  unshipped rows dimmed inside the menu rather than linked; nothing about the
+  dropdown contents is hardcoded, so tenant menu definitions restructure the
+  strip menus automatically.
+  The launcher panel itself is fixed-size — five rows of two tiles on
+  mobile, four rows of three on desktop, reserved regardless of tile count
+  — carries a global typeahead search that matches every tile in the gated
+  tree (ancestors included, so a parent query surfaces its children), and
+  navigates levels through a single-line breadcrumb rooted at App launcher
+  (App launcher › Module › Parent) with a Back button that returns to the
+  immediate parent level; the trigger is a compact filled 9-dot glyph in
+  the neutral header chrome tokens.
+  `left-sidebar`, `compact-sidebar`, `top-nav`, and `hybrid` remain the
+  only layout shells and no route paths move. Child-level permission/module
+  gates are part of nav-as-data; unshipped modules remain dimmed disabled
+  affordances. Server and web builtin nav mirrors moved in parity, tenant menu
+  overrides match nested code-owned keys recursively, and appended tenant links
+  keep the configured group as their defined landing layer. Specs `04` and
+  config-engine record that the launcher is additive chrome, not a layout mode.
+
 ### Deps / Tooling
 
 - **Node 26 runtime alignment** (2026-12-06, on

@@ -16,7 +16,6 @@ import {
   CheckCircle,
   ChevronRight,
   FileWarning,
-  Menu,
   Search,
   XCircle,
   type LucideIcon,
@@ -24,12 +23,14 @@ import {
 import { useState } from "react";
 import { useLocation } from "react-router";
 
-import { pageTitleFor } from "../../config/nav";
+import { type AppNavGroup, pageTitleFor } from "../../config/nav";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import type { ShellSession } from "../../hooks/use-shell-session";
 import { formatRelativeTime, t } from "../../i18n";
 import { essApi } from "../../services/ess";
 import { ModeToggle } from "../mode-toggle";
+import { LogoWordmark } from "../logo";
+import { AppLauncher } from "./app-launcher";
 import { UserMenu, UserMenuFailed, UserMenuSkeleton } from "./user-menu";
 
 /** Opens the ⌘K palette — the same `moh:command-palette` window event
@@ -139,8 +140,8 @@ function NotificationsBell({ unreadCount }: { unreadCount: number }) {
 }
 
 /**
- * Top chrome (P2-T1 port) — mobile menu toggle, tenant + breadcrumb,
- * the ⌘K search affordance, notifications, the light/dark
+ * Top chrome (P2-T1 port) — the additive launcher's mobile home,
+ * tenant + breadcrumb, the ⌘K search affordance, notifications, the light/dark
  * `ModeToggle` (the prototype index page's icon button), and the
  * session user menu. There is deliberately no chrome-level scheme
  * picker: org colour scheme is admin-set per-tenant (spec `17` §9
@@ -157,35 +158,49 @@ function NotificationsBell({ unreadCount }: { unreadCount: number }) {
  */
 export function AppHeader({
   session,
+  groups,
   unreadNotifications = 0,
-  onToggleMenu,
+  sidebarNav,
 }: {
   session: ShellSession;
+  groups: AppNavGroup[];
   unreadNotifications?: number;
-  onToggleMenu: () => void;
+  sidebarNav: boolean;
 }) {
   const { pathname } = useLocation();
-  const title = pageTitleFor(pathname, session.nav);
+  const title = pageTitleFor(pathname, session.nav, groups);
   const tenantLabel = session.tenant?.name ?? session.tenant?.slug;
   const notificationsOn = session.nav.modules["notifications"] === true;
 
   return (
     <header className="sticky top-0 z-20 flex h-[66px] items-center justify-between gap-4 border-b border-border bg-card px-4 sm:px-6 lg:px-10">
       <div className="flex min-w-0 items-center gap-3">
-        <button
-          onClick={onToggleMenu}
-          aria-label="Toggle navigation"
-          className="grid size-9 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:hidden"
-        >
-          <Menu size={20} />
-        </button>
+        {sidebarNav ? (
+          // With a desktop sidebar the launcher lives beside the sidebar
+          // logo; below lg the sidebar is absent and this is the ONLY
+          // navigation control (owner ruling: no hamburger duplicate).
+          <div className="lg:hidden">
+            <AppLauncher groups={groups} />
+          </div>
+        ) : (
+          // top-nav has no sidebar, so the header owns the logo pairing.
+          <div className="flex items-center gap-2">
+            <AppLauncher groups={groups} />
+            <LogoWordmark className="hidden lg:inline-block" />
+          </div>
+        )}
         <nav
           className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"
           aria-label="Breadcrumb"
         >
           {tenantLabel === undefined ? null : (
             <>
-              <span className="hidden truncate sm:inline">{tenantLabel}</span>
+              <span
+                className="hidden truncate sm:inline"
+                data-testid="tenant-name"
+              >
+                {tenantLabel}
+              </span>
               <ChevronRight size={14} className="hidden sm:inline" />
             </>
           )}

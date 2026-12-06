@@ -24,6 +24,14 @@ export function ModuleLayout({
 }) {
   const { pathname } = useLocation();
   const guardedNav = useGuardedNavigate();
+  const selected =
+    items
+      .filter(
+        (item): item is AppNavChild & { to: string } =>
+          item.to !== undefined &&
+          (pathname === item.to || pathname.startsWith(`${item.to}/`)),
+      )
+      .sort((a, b) => b.to.length - a.to.length)[0]?.to ?? "";
 
   const sections = items.reduce<{ name: string; items: AppNavChild[] }[]>(
     (acc, item) => {
@@ -124,10 +132,11 @@ export function ModuleLayout({
         <label className="mb-4 block lg:hidden">
           <span className="sr-only">{title} section</span>
           <select
-            value={pathname}
+            value={selected}
             onChange={(e) => guardedNav(e.target.value)}
             className="h-10 w-full rounded-lg border border-input bg-card px-3 text-sm text-foreground"
           >
+            {selected === "" ? <option value="" disabled hidden /> : null}
             {items.map((item) => (
               <option
                 key={item.label}

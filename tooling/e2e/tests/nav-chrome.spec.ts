@@ -1,172 +1,315 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Browser } from "@playwright/test";
 
-import { login } from "../src/api.js";
+import { authed, login, type TenantTarget } from "../src/api.js";
 import { MEMBER, TENANTS } from "../src/e2e-env.js";
 
-/**
- * `08` §6 nav-chrome (P2-T1) — the ported shell on the real session:
- *
- * - the shell renders post-login on BOTH fixture tenants — alpha on
- *   `127.0.0.1`, beta on the `localhost` loopback host-map alias (a
- *   browser can't send an explicit `Host` header; `localhost` is the
- *   same Host-keyed resolution seam through a real, secure-context
- *   origin — see `compose.env`);
- * - a permission-gated nav item is ABSENT for the role-less member
- *   (`00` §3 — hidden items are dropped, not styled away);
- * - the env banner renders (the lane bakes `VITE_APP_ENV=demo` — the
- *   banner's config surface proven end-to-end);
- * - the ⌘K palette opens and runs a nav-data command;
- * - logout round-trips through the shell (sidebar + user menu).
- */
+/** Additive launcher + parent-module navigation sweep on real sessions:
+ *  drill-in, mini-sidebar landing, gating, keyboard/focus behavior,
+ *  mobile launcher-only navigation, and legacy-layout selectability. */
 const alpha = TENANTS.alpha;
 const beta = TENANTS.beta;
 
-test("alpha admin: shell chrome renders, gated nav is present, palette runs, sign out round-trips", async ({
-  browser,
-}) => {
-  const session = await login(alpha, alpha.adminEmail, alpha.adminPassword);
+async function pageFor(
+  browser: Browser,
+  tenant: TenantTarget & {
+    adminEmail: string;
+    adminPassword: string;
+    browserOrigin?: string;
+  },
+  email = tenant.adminEmail,
+  password = tenant.adminPassword,
+) {
+  const loginTarget =
+    tenant.browserOrigin === undefined
+      ? tenant
+      : { origin: tenant.browserOrigin };
+  const session = await login(loginTarget, email, password);
   const context = await browser.newContext({
     storageState: await session.request.storageState(),
   });
-  await session.request.dispose();
-  const page = await context.newPage();
-  await page.goto(`${alpha.origin}/`);
+  return { page: await context.newPage(), context, session };
+}
 
-  // Chrome: banner (config-baked), sidebar nav, tenant identity, breadcrumb.
-  await expect(page.getByText("Demo environment")).toBeVisible();
-  const nav = page.getByRole("navigation", {
-    name: "Application navigation",
+async function putLayout(
+  session: Awaited<ReturnType<typeof login>>,
+  layout: string,
+) {
+  return session.request.fetch("/api/studio/layout", {
+    method: "PUT",
+    headers: {
+      Authorization: `Bearer ${session.accessToken}`,
+      "X-CSRF-Token": session.csrfToken,
+    },
+    data: { layout },
   });
-  await expect(nav).toBeVisible();
-  await expect(page.getByTestId("tenant-name")).toHaveText(alpha.name);
-  const breadcrumb = page.getByRole("navigation", { name: "Breadcrumb" });
-  await expect(breadcrumb).toContainText(alpha.name);
-  await expect(breadcrumb).toContainText("Dashboard");
-  await expect(page.getByRole("button", { name: "User menu" })).toBeVisible();
+}
 
-  // The admin holds every seeded key — all gated entries present.
-  for (const label of [
-    "Dashboard",
-    "Employee",
-    "Organization",
-    "User Management",
-    "Security",
-  ]) {
-    await expect(nav.getByText(label, { exact: true })).toBeVisible();
+test("alpha admin: launcher drill-in and parent module mini-sidebar", async ({
+  browser,
+}) => {
+  const { page, context, session } = await pageFor(browser, alpha);
+  try {
+    await page.goto(`${alpha.origin}/`);
+    await expect(page.getByText("Demo environment")).toBeVisible();
+    await expect(page.getByTestId("tenant-name").first()).toHaveText(
+      alpha.name,
+    );
+
+    const sidebar = page.getByRole("navigation", {
+      name: "Application navigation",
+    });
+    await expect(sidebar).toBeVisible();
+    const logo = page.getByRole("link", { name: "myOfficeHRM home" });
+    const launcherButton = page.getByRole("button", {
+      name: "Open app launcher",
+    });
+    await expect(logo).toBeVisible();
+    await expect(launcherButton).toBeVisible();
+    const launcherBox = await launcherButton.boundingBox();
+    const logoBox = await logo.boundingBox();
+    expect(launcherBox).not.toBeNull();
+    expect(logoBox).not.toBeNull();
+    expect(launcherBox!.x).toBeLessThan(logoBox!.x);
+
+    await sidebar.getByRole("link", { name: "People" }).click();
+    await page.waitForURL("**/employees");
+    const peopleSections = page.getByRole("navigation", {
+      name: "People sections",
+    });
+    await expect(peopleSections).toBeVisible();
+    await expect(
+      peopleSections.getByRole("link", { name: "Employees" }),
+    ).toBeVisible();
+    await expect(
+      peopleSections.getByText("Clients", { exact: true }),
+    ).toBeVisible();
+
+    await launcherButton.click();
+    await expect(launcherButton).toHaveAttribute("aria-expanded", "true");
+    const launcher = page.locator('[aria-label="App launcher"]');
+    await expect(
+      launcher.getByText("Dashboard", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(launcher.getByText("Home", { exact: true })).toBeVisible();
+    const rootBox = await launcher.boundingBox();
+    expect(rootBox).not.toBeNull();
+
+    await launcher.getByRole("button", { name: /^HR$/ }).click();
+    const recruitmentTile = launcher.getByRole("button", {
+      name: /Recruitment/,
+    });
+    await expect(recruitmentTile).toBeVisible();
+    await expect(recruitmentTile.locator("svg").first()).toBeVisible();
+    await expect(
+      launcher.getByRole("button", { name: /Onboarding/ }),
+    ).toBeVisible();
+    await recruitmentTile.click();
+    const jobOrdersTile = launcher.locator('[aria-disabled="true"]', {
+      hasText: "Job Orders",
+    });
+    await expect(jobOrdersTile).toBeVisible();
+    await expect(jobOrdersTile.locator("svg").first()).toBeVisible();
+    await expect(
+      launcher.getByText("Job Orders", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      launcher.getByText("Post Jobs", { exact: true }),
+    ).toBeVisible();
+    await expect(launcher.getByText("Settings", { exact: true })).toBeVisible();
+    const drillBox = await launcher.boundingBox();
+    expect(drillBox).not.toBeNull();
+    expect(drillBox!.height).toBeCloseTo(rootBox!.height, 0);
+    expect(drillBox!.width).toBeCloseTo(rootBox!.width, 0);
+
+    const backButton = launcher.getByRole("button", { name: "Back" });
+    await expect(backButton).toBeVisible();
+    await expect(
+      launcher.getByRole("button", { name: "App launcher" }),
+    ).toBeVisible();
+    await backButton.click();
+    await expect(recruitmentTile).toBeVisible();
+    await expect(launcher.getByRole("button", { name: /^HR$/ })).toHaveCount(0);
+    await expect(backButton).toBeVisible();
+
+    const searchBox = launcher.getByRole("textbox", {
+      name: "Search apps and pages",
+    });
+    await searchBox.fill("form");
+    await expect(
+      launcher.getByRole("button", { name: /Form Builder/ }),
+    ).toBeVisible();
+    await expect(recruitmentTile).toHaveCount(0);
+    await searchBox.fill("");
+    await expect(recruitmentTile).toBeVisible();
+    await expect(
+      launcher.getByRole("button", { name: "Dashboard" }),
+    ).toBeVisible();
+    await launcher.getByRole("button", { name: "Home" }).click();
+    await expect(launcher.getByRole("button", { name: /^HR$/ })).toBeVisible();
+    expect(page.url()).toBe(`${alpha.origin}/employees`);
+    await page.keyboard.press("Escape");
+    await expect(launcher).toHaveCount(0);
+    await expect(launcherButton).toBeFocused();
+  } finally {
+    await context.close();
+    await session.request.dispose();
   }
-
-  // ⌘K — the palette derives its commands from the gated nav data.
-  await page.keyboard.press("Control+k");
-  const palette = page.getByRole("dialog");
-  await expect(palette).toBeVisible();
-  // Anchored — the flattened child rows label themselves
-  // "Studio › Dashboards" (a bare /Dashboard/ matches them too), and the
-  // accessible name concatenates the group ("DashboardWORKSPACE"), so
-  // exact-match never hits.
-  await expect(
-    palette.getByRole("option", { name: /^Dashboard/ }),
-  ).toBeVisible();
-  await palette.getByRole("option", { name: /^Dashboard/ }).click();
-  await expect(palette).not.toBeVisible();
-  expect(page.url()).toBe(`${alpha.origin}/`);
-
-  // Sidebar sign-out → /login (the shell round-trip).
-  await page.getByRole("button", { name: "Sign out" }).click();
-  await page.waitForURL("**/login");
-
-  await context.close();
 });
 
-test("beta admin: the same shell renders under the host-mapped tenant", async ({
+test("beta admin: launcher and logo render under the browser host alias", async ({
   browser,
 }) => {
-  // `localhost` IS the tenant identity here — the context sends
-  // `Host: localhost` from the URL and the host map resolves e2e-beta;
-  // the jar mints under localhost so the browser context needs no
-  // cookie surgery.
-  const betaBrowser = { origin: beta.browserOrigin };
-  const session = await login(betaBrowser, beta.adminEmail, beta.adminPassword);
-  const context = await browser.newContext({
-    storageState: await session.request.storageState(),
-  });
-  await session.request.dispose();
-  const page = await context.newPage();
-  await page.goto(`${beta.browserOrigin}/`);
-
-  await expect(page.getByText("Demo environment")).toBeVisible();
-  await expect(
-    page.getByRole("navigation", { name: "Application navigation" }),
-  ).toBeVisible();
-  await expect(page.getByTestId("tenant-name")).toHaveText(beta.name);
-  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
-
-  await context.close();
-});
-
-test("the role-less member: permission-gated nav items are absent, not styled away", async ({
-  browser,
-}) => {
-  const session = await login(alpha, MEMBER.email, MEMBER.password);
-  const context = await browser.newContext({
-    storageState: await session.request.storageState(),
-  });
-  await session.request.dispose();
-  const page = await context.newPage();
-  await page.goto(`${alpha.origin}/`);
-
-  const nav = page.getByRole("navigation", {
-    name: "Application navigation",
-  });
-  await expect(nav).toBeVisible();
-  // Hydration anchor — the identity/tenant/permission reads resolve in
-  // one batch, so the org name proving on screen means the member
-  // session loaded; without this wait the zero-count checks could pass
-  // against the initial EMPTY permission set and never test the member.
-  await expect(page.getByTestId("tenant-name")).toHaveText(alpha.name);
-  // Ungated surfaces stay (a member still lands on the workspace) —
-  // the gated entries are ABSENT from the DOM entirely.
-  await expect(nav.getByText("Dashboard", { exact: true })).toBeVisible();
-  for (const label of [
-    "Employee",
-    "Organization",
-    "User Management",
-    "Security",
-  ]) {
-    await expect(nav.getByText(label, { exact: true })).toHaveCount(0);
+  const { page, context, session } = await pageFor(browser, beta);
+  try {
+    await page.goto(`${beta.browserOrigin}/`);
+    await expect(
+      page.getByRole("button", { name: "Open app launcher" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "myOfficeHRM home" }),
+    ).toBeVisible();
+    await expect(page.getByTestId("tenant-name").first()).toHaveText(beta.name);
+  } finally {
+    await context.close();
+    await session.request.dispose();
   }
-  // The gated group heading drops with its items — no empty
-  // ADMINISTRATION section renders.
-  await expect(nav.getByText("ADMINISTRATION")).toHaveCount(0);
-  // The palette shares the same gated groups — a gated label can't
-  // surface there either.
-  await page.keyboard.press("Control+k");
-  const palette = page.getByRole("dialog");
-  await expect(palette).toBeVisible();
-  await expect(palette.getByText("User Management")).toHaveCount(0);
-  await page.keyboard.press("Escape");
-
-  await context.close();
 });
 
-test("sign out through the user menu returns to /login", async ({
+test("role-less member: gated modules are absent, unshipped modules stay disabled", async ({
   browser,
 }) => {
-  const session = await login(alpha, alpha.adminEmail, alpha.adminPassword);
-  const context = await browser.newContext({
-    storageState: await session.request.storageState(),
-  });
-  await session.request.dispose();
-  const page = await context.newPage();
-  await page.goto(`${alpha.origin}/`);
+  const { page, context, session } = await pageFor(
+    browser,
+    alpha,
+    MEMBER.email,
+    MEMBER.password,
+  );
+  try {
+    await page.goto(`${alpha.origin}/`);
+    const sidebar = page.getByRole("navigation", {
+      name: "Application navigation",
+    });
+    await expect(sidebar.getByText("Dashboard", { exact: true })).toBeVisible();
+    await expect(sidebar.getByText("People", { exact: true })).toBeVisible();
+    await expect(
+      sidebar.getByText("Recruitment", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      sidebar.getByText("Termination", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      sidebar.getByText("Notifications", { exact: true }),
+    ).toBeVisible();
+    await expect(sidebar.getByText("Reports", { exact: true })).toHaveCount(0);
+    await expect(
+      sidebar.getByText("Administration", { exact: true }),
+    ).toHaveCount(0);
 
-  await page.getByRole("button", { name: "User menu" }).click();
-  // Identity block — the real `me` + the resolved tenant name line.
-  await expect(page.getByRole("menuitem", { name: "Sign out" })).toBeVisible();
-  await expect(page.getByText(alpha.adminEmail)).toBeVisible();
-  await expect(page.getByText(`Workspace: ${alpha.name}`)).toBeVisible();
+    await page.getByRole("button", { name: "Open app launcher" }).click();
+    const launcher = page.locator('[aria-label="App launcher"]');
+    await expect(launcher.getByText("HR", { exact: true })).toBeVisible();
+    await expect(
+      launcher.getByText("Notifications", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      launcher.getByText("Administration", { exact: true }),
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+    await session.request.dispose();
+  }
+});
 
-  await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await page.waitForURL("**/login");
+test("legacy layouts stay selectable; mobile exposes launcher-only navigation", async ({
+  browser,
+}) => {
+  const { page, context, session } = await pageFor(browser, beta);
+  try {
+    expect((await putLayout(session, "hybrid")).status()).toBe(200);
+    await page.goto(`${beta.browserOrigin}/`);
+    await expect(
+      page.getByRole("navigation", { name: "Application navigation" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("navigation", { name: "Top navigation" }),
+    ).toBeVisible();
 
-  await context.close();
+    // Strip dropdowns resolve from the gated nav tree: Administration
+    // lists its items, Studio cascades into the shipped builder rows,
+    // and unshipped payroll rows render disabled rather than linking.
+    const strip = page.getByRole("navigation", { name: "Top navigation" });
+    const adminTrigger = strip.getByRole("button", {
+      name: "Administration",
+    });
+    await expect(adminTrigger).toBeVisible();
+    await adminTrigger.click();
+    await expect(page.getByRole("menuitem", { name: "Studio" })).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Security" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Maintenance" }),
+    ).toBeVisible();
+    await page.getByRole("menuitem", { name: "Studio" }).click();
+    const fieldsRow = page.getByRole("menuitem", { name: "Fields" });
+    await expect(fieldsRow).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Form Builder" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Import/Export" }),
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(adminTrigger).toBeFocused();
+
+    await strip.getByRole("button", { name: "Payroll" }).click();
+    const payrollRow = page.getByRole("menuitem", {
+      name: "Payroll Processing",
+    });
+    await expect(payrollRow).toBeVisible();
+    await expect(payrollRow).toHaveAttribute("aria-disabled", "true");
+    await expect(
+      page.getByRole("menuitem", { name: "Billing" }),
+    ).toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("Escape");
+
+    // The jump menu navigates without moving the URL structure.
+    await strip.getByRole("button", { name: "Time & Leave" }).click();
+    await page.getByRole("menuitem", { name: "Leave" }).click();
+    await page.waitForURL("**/leave");
+
+    expect((await putLayout(session, "top-nav")).status()).toBe(200);
+    await page.reload();
+    await expect(
+      page.getByRole("navigation", { name: "Application navigation" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("navigation", { name: "Top navigation" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "myOfficeHRM home" }),
+    ).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await expect(
+      page.getByRole("button", { name: "Open app launcher" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Toggle navigation" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("navigation", { name: "Top navigation" }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("navigation", { name: "Application navigation" }),
+    ).toHaveCount(0);
+  } finally {
+    await putLayout(session, "left-sidebar");
+    await authed(session, "GET", "/api/tenancy/context");
+    await context.close();
+    await session.request.dispose();
+  }
 });

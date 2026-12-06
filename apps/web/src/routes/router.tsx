@@ -27,6 +27,12 @@ import { RequestFormPage } from "../features/leave/request-form-page";
 import { TeamPage } from "../features/leave/team-page";
 import { NotificationsPage } from "../features/notifications/notifications-page";
 import { AppShell } from "../layouts/app-shell";
+import {
+  MaintenanceModuleLayout,
+  PeopleModuleLayout,
+  StudioModuleLayout,
+  TimeLeaveModuleLayout,
+} from "../layouts/module-nav-layout";
 import { ErrorPage } from "./error-page";
 import { RouteError } from "./route-error";
 
@@ -68,52 +74,57 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <DashboardPage /> },
           {
-            path: "leave",
-            element: (
-              <RequireGate module="leave">
-                <LeavePage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "leave/new",
-            element: (
-              <RequireGate module="leave">
-                <RequestFormPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "leave/requests/:id",
-            element: (
-              <RequireGate module="leave">
-                <RequestDetailPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "leave/requests/:id/edit",
-            element: (
-              <RequireGate module="leave">
-                <RequestFormPage edit />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "approvals",
-            element: (
-              <RequireGate module="approvals">
-                <ApprovalsPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "team",
-            element: (
-              <RequireGate module="leave" permission="team:read">
-                <TeamPage />
-              </RequireGate>
-            ),
+            element: <TimeLeaveModuleLayout />,
+            children: [
+              {
+                path: "leave",
+                element: (
+                  <RequireGate module="leave">
+                    <LeavePage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "leave/new",
+                element: (
+                  <RequireGate module="leave">
+                    <RequestFormPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "leave/requests/:id",
+                element: (
+                  <RequireGate module="leave">
+                    <RequestDetailPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "leave/requests/:id/edit",
+                element: (
+                  <RequireGate module="leave">
+                    <RequestFormPage edit />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "approvals",
+                element: (
+                  <RequireGate module="approvals">
+                    <ApprovalsPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "team",
+                element: (
+                  <RequireGate module="leave" permission="team:read">
+                    <TeamPage />
+                  </RequireGate>
+                ),
+              },
+            ],
           },
           {
             path: "notifications",
@@ -124,37 +135,47 @@ export const router = createBrowserRouter([
             ),
           },
           {
-            path: "employees",
-            element: (
-              <RequireGate permission="employee:read">
-                <EmployeesPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "employees/:id",
-            element: (
-              <RequireGate permission="employee:read">
-                <EmployeeDetailPage />
-              </RequireGate>
-            ),
+            element: <PeopleModuleLayout />,
+            children: [
+              {
+                path: "employees",
+                element: (
+                  <RequireGate permission="employee:read">
+                    <EmployeesPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "employees/:id",
+                element: (
+                  <RequireGate permission="employee:read">
+                    <EmployeeDetailPage />
+                  </RequireGate>
+                ),
+              },
+            ],
           },
           { path: "profile", element: <ProfilePage /> },
           {
-            path: "admin/leave",
-            element: (
-              <RequireGate module="leave" permission="leave:read">
-                <AdminLeavePage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "admin/workflows",
-            element: (
-              <RequireGate permission="workflow:read">
-                <WorkflowAdminPage />
-              </RequireGate>
-            ),
+            element: <MaintenanceModuleLayout />,
+            children: [
+              {
+                path: "admin/leave",
+                element: (
+                  <RequireGate module="leave" permission="leave:read">
+                    <AdminLeavePage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "admin/workflows",
+                element: (
+                  <RequireGate permission="workflow:read">
+                    <WorkflowAdminPage />
+                  </RequireGate>
+                ),
+              },
+            ],
           },
           {
             path: "admin/reports",
@@ -165,60 +186,65 @@ export const router = createBrowserRouter([
             ),
           },
           {
-            path: "studio/fields",
-            element: (
-              <RequireGate permission="studio:read">
-                <StudioFieldsPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "studio/forms",
-            element: (
-              <RequireGate permission="studio:read">
-                <StudioFormsPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "studio/menus",
-            element: (
-              <RequireGate permission="studio:read">
-                <StudioMenusPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "studio/dashboards",
-            element: (
-              <RequireGate permission="studio:read">
-                <StudioDashboardsPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "studio/themes",
-            element: (
-              <RequireGate permission="studio:read">
-                <StudioThemesPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "studio/layout",
-            element: (
-              <RequireGate permission="studio:read">
-                <StudioLayoutPage />
-              </RequireGate>
-            ),
-          },
-          {
-            path: "studio/definitions",
-            element: (
-              <RequireGate permission="studio:read">
-                <StudioDefinitionsPage />
-              </RequireGate>
-            ),
+            element: <StudioModuleLayout />,
+            children: [
+              {
+                path: "studio/fields",
+                element: (
+                  <RequireGate permission="studio:read">
+                    <StudioFieldsPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "studio/forms",
+                element: (
+                  <RequireGate permission="studio:read">
+                    <StudioFormsPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "studio/menus",
+                element: (
+                  <RequireGate permission="studio:read">
+                    <StudioMenusPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "studio/dashboards",
+                element: (
+                  <RequireGate permission="studio:read">
+                    <StudioDashboardsPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "studio/themes",
+                element: (
+                  <RequireGate permission="studio:read">
+                    <StudioThemesPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "studio/layout",
+                element: (
+                  <RequireGate permission="studio:read">
+                    <StudioLayoutPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "studio/definitions",
+                element: (
+                  <RequireGate permission="studio:read">
+                    <StudioDefinitionsPage />
+                  </RequireGate>
+                ),
+              },
+            ],
           },
           { path: "403", element: <ErrorPage code="403" /> },
           { path: "*", element: <ErrorPage code="404" /> },
