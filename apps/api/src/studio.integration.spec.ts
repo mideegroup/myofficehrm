@@ -670,13 +670,13 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
             schemaVersion: 1,
             publishedAt: new Date(),
           });
-          // `organization` is code-gated by settings:write — this caller
+          // `security` is code-gated by settings:write — this caller
           // lacks it. The override rides a permissionless route, so a
           // filter-then-merge order would miss the code item and append
           // the override as a "new" link the caller should never see.
           await studioRepo.insertMenuItem(tx, {
             menuDefinitionId: menu.id,
-            key: "organization",
+            key: "security",
             label: "Our Org",
             position: 1,
             routeId: "dashboard",
@@ -688,7 +688,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
         engine.resolveMenu("main-nav", adminCaller(tenantId)),
       );
       const keys = descriptor.groups.flatMap((g) => g.items.map((i) => i.key));
-      expect(keys).not.toContain("organization");
+      expect(keys).not.toContain("security");
       expect(
         descriptor.groups.find((g) => g.key === "configured"),
       ).toBeUndefined();
@@ -711,7 +711,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
           });
           await studioRepo.insertMenuItem(tx, {
             menuDefinitionId: menu.id,
-            key: "organization",
+            key: "security",
             label: "Our Org",
             position: 1,
             routeId: "dashboard",
@@ -734,7 +734,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
       );
       const item = descriptor.groups
         .flatMap((g) => g.items)
-        .find((i) => i.key === "organization");
+        .find((i) => i.key === "security");
       expect(item?.label).toBe("Our Org");
       expect(item?.requiredPermission).toBe("settings:write");
     },

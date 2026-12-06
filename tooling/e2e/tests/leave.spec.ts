@@ -975,7 +975,7 @@ test("deny: ESS-only user — no Team/Admin affordance; routes refuse; foreign i
     await expect(nav.getByText(label, { exact: true }).first()).toBeVisible();
   }
   await expect(nav.getByText("Team", { exact: true })).toHaveCount(0);
-  await expect(nav.getByText("ADMINISTRATION")).toHaveCount(0);
+  await expect(nav.getByText("Administration", { exact: true })).toHaveCount(0);
 
   for (const path of ["/team", "/admin/leave"]) {
     await page.goto(`${alpha.origin}${path}`);

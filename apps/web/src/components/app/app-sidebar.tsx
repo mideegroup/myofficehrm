@@ -5,11 +5,13 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
-import { NavLink } from "react-router";
+import { NavLink, useLocation } from "react-router";
 
 import type { AppNavGroup, AppNavItem } from "../../config/nav";
+import { navItemLandingTo, navItemMatchesPath } from "../../config/nav";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { LogoMini, LogoWordmark } from "../logo";
+import { AppLauncher } from "./app-launcher";
 
 const ITEM_CX =
   "flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-muted-foreground transition-colors";
@@ -45,10 +47,13 @@ function NavEntry({
   collapsed: boolean;
   onNavigate: () => void;
 }) {
-  const onParentClick = useGuardedClick(item.to ?? "", onNavigate);
+  const location = useLocation();
+  const landingTo = navItemLandingTo(item);
+  const onClick = useGuardedClick(landingTo ?? "", onNavigate);
   const Icon = item.icon;
   const title = collapsed ? item.label : undefined;
   const rowCx = collapsed ? cn(ITEM_CX, "justify-center px-0") : ITEM_CX;
+  const active = navItemMatchesPath(item, location.pathname);
   const badge =
     item.badge == null ? null : (
       <b className="grid size-[18px] place-items-center rounded-md bg-muted text-[9px] font-bold text-accent">
@@ -56,126 +61,61 @@ function NavEntry({
       </b>
     );
 
-  const parent =
-    item.to === undefined ? (
-      // No route yet — the module card owns it. Rendered as a disabled
-      // affordance (aria-disabled, never a link to a 404), the prototype's
-      // "not yet shipped" convention — distinct from gate-driven absence.
-      // A route-less parent with children is the section header for its
-      // child rows below (the Studio/Organization pattern).
-      <span
-        title={title}
-        aria-disabled="true"
-        className={cn(rowCx, "cursor-default opacity-50")}
-      >
-        <Icon size={17} className="shrink-0" />
-        {!collapsed && (
-          <>
-            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            {badge}
-          </>
-        )}
-      </span>
-    ) : (
-      <NavLink
-        to={item.to}
-        title={title}
-        onClick={onParentClick}
-        className={({ isActive }) =>
-          cn(
-            rowCx,
-            isActive
-              ? "bg-accent-10 font-semibold text-accent"
-              : "hover:bg-muted hover:text-foreground",
-          )
-        }
-      >
-        <Icon size={17} className="shrink-0" />
-        {!collapsed && (
-          <>
-            <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            {badge}
-          </>
-        )}
-      </NavLink>
-    );
-
-  // Children ride the parent's gate (the whole item drops when it fails).
-  // They carry no icons, so the collapsed icon-rail cannot represent
-  // them — they render only in the expanded sidebar; the palette and the
-  // top-nav strip flatten them on every layout.
-  if (collapsed || item.children === undefined || item.children.length === 0) {
-    return parent;
-  }
-  return (
-    <>
-      {parent}
-      {item.children.map((child) => (
-        <NavChildEntry
-          key={child.label}
-          child={child}
-          onNavigate={onNavigate}
-        />
-      ))}
-    </>
-  );
-}
-
-function NavChildEntry({
-  child,
-  onNavigate,
-}: {
-  child: {
-    label: string;
-    to?: string | undefined;
-    badge?: number | string | undefined;
-  };
-  onNavigate: () => void;
-}) {
-  const onClick = useGuardedClick(child.to ?? "", onNavigate);
-  const rowCx = cn(ITEM_CX, "pl-9 text-[12.5px]");
-  const badge =
-    child.badge == null ? null : (
-      <b className="grid size-[18px] place-items-center rounded-md bg-muted text-[9px] font-bold text-accent">
-        {child.badge}
-      </b>
-    );
-  if (child.to === undefined) {
+  if (landingTo === undefined) {
+    // No shipped route anywhere beneath the item — the established
+    // unshipped-module affordance. Structural parents whose children DO
+    // ship land on their first child instead (no route moves).
     return (
       <span
+        title={title}
         aria-disabled="true"
         className={cn(rowCx, "cursor-default opacity-50")}
       >
-        <span className="min-w-0 flex-1 truncate">{child.label}</span>
-        {badge}
+        <Icon size={17} className="shrink-0" />
+        {!collapsed && (
+          <>
+            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+            {badge}
+          </>
+        )}
       </span>
     );
   }
+
   return (
     <NavLink
-      to={child.to}
+      to={landingTo}
+      title={title}
       onClick={onClick}
-      className={({ isActive }) =>
-        cn(
-          rowCx,
-          isActive
-            ? "bg-accent-10 font-semibold text-accent"
-            : "hover:bg-muted hover:text-foreground",
-        )
-      }
+      className={cn(
+        rowCx,
+        active
+          ? "bg-accent-10 font-semibold text-accent"
+          : "hover:bg-muted hover:text-foreground",
+      )}
     >
-      <span className="min-w-0 flex-1 truncate">{child.label}</span>
-      {badge}
+      <Icon size={17} className="shrink-0" />
+      {!collapsed && (
+        <>
+          <span className="min-w-0 flex-1 truncate">{item.label}</span>
+          {badge}
+        </>
+      )}
     </NavLink>
   );
 }
 
 /**
- * Left menu (P2-T1 port) — wordmark + collapse toggle, the resolved
- * tenant's identity card, session-gated nav groups, and the footer
- * sign-out. The `groups` prop is ALREADY filtered by
+ * Left menu (P2-T1 port) — launcher + wordmark + collapse toggle, the
+ * resolved tenant's identity card, session-gated nav groups, and the
+ * footer sign-out. The `groups` prop is ALREADY filtered by
  * `visibleNavGroups` (permission/`TenantSetting` gates) — this
  * component never sees an item the session isn't authorized for.
+ *
+ * Parent module rows intentionally do not expand their children inline:
+ * children live in the module mini-sidebar once the parent destination
+ * opens. A route-less structural parent lands on its first shipped
+ * child, preserving every existing URL.
  *
  * The tenant card is display-only: one session = one tenant (`13` §1 —
  * multi-tenant fan-in is a non-goal), so the prototype's workspace-
@@ -221,27 +161,33 @@ export function AppSidebar({
       <div
         className={cn(
           "flex h-[66px] shrink-0 items-center border-b border-border",
-          collapsed ? "justify-center px-0" : "justify-between px-4",
+          collapsed ? "justify-center px-0" : "justify-between px-3",
         )}
       >
         {collapsed ? (
-          <div className="flex items-center gap-1.5">
-            <LogoMini />
+          <div className="flex flex-col items-center gap-0.5">
+            <div className="flex items-center gap-1">
+              <AppLauncher groups={groups} />
+              <LogoMini />
+            </div>
             <button
               onClick={onToggleCollapsed}
               aria-label="Expand sidebar"
-              className="grid size-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="grid size-5 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              <PanelLeftOpen size={14} />
+              <PanelLeftOpen size={13} />
             </button>
           </div>
         ) : (
           <>
-            <LogoWordmark />
+            <div className="flex min-w-0 items-center gap-2">
+              <AppLauncher groups={groups} />
+              <LogoWordmark />
+            </div>
             <button
               onClick={onToggleCollapsed}
               aria-label="Collapse sidebar"
-              className="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <PanelLeftClose size={17} />
             </button>
