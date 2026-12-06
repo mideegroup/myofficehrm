@@ -8,6 +8,43 @@ versioning follows SemVer once tagged releases begin.
 
 ### Deps / Tooling
 
+- **React Router 8 data-mode line** (2026-12-06, on
+  `feature/react-router-8-upgrade` — uncommitted pending owner review): the
+  pnpm catalog moves `react-router` `7.18.5` → `8.5.3` for `apps/web`.
+  The root Node floor tightens `>=22.12` → `>=22.22` because React Router
+  8 requires Node 22.22.0; its React 19.2.7 floor was already satisfied by
+  React/ReactDOM 19.3.1. `RouterProvider` now imports from
+  `react-router/dom` — the only import-shape migration this data-mode SPA
+  needed after the removal of `react-router-dom` — while every other import
+  remains on `react-router`. The lockfile subgraph moves to
+  `@remix-run/route-pattern` + `cookie-es`.
+
+  Evidence against the official v8 major-change list:
+  - The app is data mode only (`createBrowserRouter` + `RouterProvider`),
+    already ESM/ES2022-compatible, and has no `react-router-dom`,
+    `@react-router/*`, framework-mode plugin, typegen, loaders, actions,
+    client loaders/actions, middleware, fetchers, `useSubmit`,
+    `ScrollRestoration`, route patching, future flags, or meta APIs. The
+    middleware/context, pass-through request, trailing-slash data-request,
+    meta `data`, pre-rendering, Cloudflare/adapter, and typegen breaking
+    changes therefore have no call sites here.
+  - The route table uses only element/errorElement routes and the supported
+    navigation primitives (`Link`, `NavLink`, `Navigate`, `Outlet`,
+    `useNavigate`, `useLocation`, `useParams`, `useSearchParams`,
+    `useRouteError`). No route paths, `NAV_ROUTE_REGISTRY` entries, nav
+    mirrors, or UX/visual surfaces changed.
+  - The removed internal `hasErrorBoundary` route field was never used;
+    error boundaries remain declarative `errorElement` routes.
+
+  Verification: `pnpm turbo build typecheck lint` 45/45; root `pnpm test`
+  31/31 turbo tasks (web 46/46) under Node 24; the Vite dev-server
+  navigation sweep under Node 24 deep-linked every NAV_ROUTE_REGISTRY entry
+  plus an employee parameter route, drove the sidebar NavLinks with
+  `aria-current="page"` assertions, exercised command-palette navigation,
+  verified unauthenticated deep-link restore and the 403/404 routes, and
+  found no unexpected console, page, or request errors. `pnpm format:check`
+  PASS.
+
 - **NestJS 12 framework line** (2026-12-06, on
   `feature/nestjs-12-upgrade` — uncommitted pending owner review): the pnpm
   catalog moves `@nestjs/common`/`core`/`platform-express` `^11.2.0` →
