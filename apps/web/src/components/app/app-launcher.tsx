@@ -78,8 +78,13 @@ function launcherIcon(
   item: AppNavItem | AppNavChild,
   fallback: LucideIcon = LayoutGrid,
 ): LucideIcon {
+  // Object.hasOwn — a plain-object lookup leaks inherited members
+  // (constructor, toString, …) for colliding tenant keys, and the
+  // inherited Object constructor is not a renderable icon.
   const keyedIcon =
-    item.key === undefined ? undefined : LAUNCHER_KEY_ICONS[item.key];
+    item.key !== undefined && Object.hasOwn(LAUNCHER_KEY_ICONS, item.key)
+      ? LAUNCHER_KEY_ICONS[item.key]
+      : undefined;
   if (keyedIcon !== undefined) return keyedIcon;
   if ("icon" in item && item.icon !== undefined) return item.icon;
   return fallback;
@@ -130,7 +135,7 @@ function LauncherGlyph({ size = 24 }: { size?: number }) {
  *  the reserved area rather than growing the panel. */
 function LauncherGrid({ children }: { children: React.ReactNode }) {
   return (
-    <div className="grid h-[472px] auto-rows-[88px] grid-cols-2 content-start gap-2 overflow-y-auto pr-1 sm:h-[376px] sm:grid-cols-3">
+    <div className="grid h-[472px] min-h-0 auto-rows-[88px] grid-cols-2 content-start gap-2 overflow-y-auto pr-1 sm:h-[376px] sm:grid-cols-3">
       {children}
     </div>
   );
@@ -253,8 +258,10 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
     setItemKey(null);
   };
   const goBack = () => {
-    if (itemKey !== null) setItemKey(null);
-    else if (moduleKey !== null) setModuleKey(null);
+    if (itemKey !== null) {
+      if (moduleKey === "workspace") goHome();
+      else setItemKey(null);
+    } else if (moduleKey !== null) setModuleKey(null);
   };
   const openModule = (key: string) => {
     setModuleKey(key);
@@ -323,11 +330,35 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
   const results: SearchResult[] = [];
   if (query !== "") {
     for (const standaloneItem of standalone) {
-      if (standaloneItem.label.toLowerCase().includes(query)) {
+      const standaloneKey = standaloneItem.key ?? standaloneItem.label;
+      const standaloneHaystack = standaloneItem.label.toLowerCase();
+      const standaloneHasChildren =
+        standaloneItem.children !== undefined &&
+        standaloneItem.children.length > 0;
+      if (standaloneHaystack.includes(query)) {
         results.push({
-          key: `standalone-${standaloneItem.key ?? standaloneItem.label}`,
+          key: `standalone-${standaloneKey}`,
           item: standaloneItem,
+          drill:
+            standaloneHasChildren && standaloneItem.to === undefined
+              ? () => {
+                  openItem("workspace", standaloneKey);
+                  setSearch("");
+                }
+              : undefined,
         });
+      }
+      for (const child of standaloneItem.children ?? []) {
+        const childHaystack =
+          `${standaloneItem.label} ${child.label}`.toLowerCase();
+        if (childHaystack.includes(query)) {
+          results.push({
+            key: `standalone-${standaloneKey}-${child.key ?? child.label}`,
+            item: child,
+            fallbackIcon:
+              "icon" in standaloneItem ? standaloneItem.icon : undefined,
+          });
+        }
       }
     }
     for (const group of modules) {
@@ -355,12 +386,13 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
           results.push({
             key: `item-${groupKey}-${moduleItemKey}`,
             item: moduleItem,
-            drill: hasChildren
-              ? () => {
-                  openItem(groupKey, moduleItemKey);
-                  setSearch("");
-                }
-              : undefined,
+            drill:
+              hasChildren && moduleItem.to === undefined
+                ? () => {
+                    openItem(groupKey, moduleItemKey);
+                    setSearch("");
+                  }
+                : undefined,
           });
         }
         for (const child of moduleItem.children ?? []) {
@@ -382,7 +414,7 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
   const crumbButtonCx =
     "max-w-28 truncate rounded px-1 py-0.5 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   const breadcrumb = (
-    <div className="flex h-8 items-center gap-1 overflow-hidden whitespace-nowrap px-1 text-xs text-muted-foreground">
+    <div className="flex h-8 shrink-0 items-center gap-1 overflow-hidden whitespace-nowrap px-1 text-xs text-muted-foreground">
       {module !== undefined ? (
         <button
           type="button"
@@ -408,7 +440,7 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
           {t("nav.launcher.title")}
         </button>
       )}
-      {module !== undefined ? (
+      {module !== undefined && module.key !== "workspace" ? (
         <>
           <ChevronRight size={11} aria-hidden="true" className="shrink-0" />
           {item === undefined ? (
@@ -439,7 +471,7 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
   );
 
   const searchRow = (
-    <div className="relative pb-2">
+    <div className="relative shrink-0 pb-2">
       <Search
         size={14}
         aria-hidden="true"
@@ -458,7 +490,7 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
   );
 
   const footer = (
-    <div className="mt-3 flex gap-2 border-t border-border pt-3">
+    <div className="mt-3 flex shrink-0 gap-2 border-t border-border pt-3">
       <button
         type="button"
         data-launcher-action
@@ -524,11 +556,11 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
       </PopoverTrigger>
       <PopoverContent
         align="start"
-        className="w-[min(92vw,30rem)] p-3"
+        className="flex max-h-[var(--radix-popover-content-available-height)] w-[min(92vw,30rem)] flex-col overflow-hidden p-3"
         onKeyDown={onPanelKeyDown}
         aria-label={t("nav.launcher.title")}
       >
-        <div ref={panelRef}>
+        <div ref={panelRef} className="flex min-h-0 flex-1 flex-col">
           {breadcrumb}
           {searchRow}
           {searching ? (
@@ -547,12 +579,17 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
             </LauncherGrid>
           ) : module === undefined ? (
             <LauncherGrid>
-              {standalone.map((standaloneItem) =>
-                renderTile(
-                  standaloneItem,
-                  standaloneItem.key ?? standaloneItem.label,
-                ),
-              )}
+              {standalone.map((standaloneItem) => {
+                const standaloneKey =
+                  standaloneItem.key ?? standaloneItem.label;
+                return renderTile(standaloneItem, standaloneKey, {
+                  drill:
+                    standaloneItem.children !== undefined &&
+                    standaloneItem.children.length > 0
+                      ? () => openItem("workspace", standaloneKey)
+                      : undefined,
+                });
+              })}
               {modules.map((group) => {
                 const Icon = navGroupIcon(group);
                 return (
@@ -594,6 +631,12 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
             </LauncherGrid>
           ) : (
             <LauncherGrid>
+              {item.to !== undefined
+                ? renderTile(
+                    { ...item, children: undefined },
+                    `self-${item.key ?? item.label}`,
+                  )
+                : null}
               {(item.children ?? []).map((child) =>
                 renderTile(child, child.key ?? child.label, {
                   fallbackIcon: item.icon,
