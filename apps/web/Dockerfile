@@ -11,9 +11,8 @@
 # is what produced the SIGILL (illegal instruction) in the multi-arch CI
 # leg, and emulated builds are slower anyway. Only the nginx runtime
 # stage needs to be multi-arch.
-FROM --platform=$BUILDPLATFORM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS build
-ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-RUN corepack enable
+FROM --platform=$BUILDPLATFORM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb AS build
+RUN npm install -g --allow-scripts=pnpm pnpm@12.21.0 --no-audit --no-fund
 WORKDIR /app
 
 # Workspace manifests only — this layer caches independently of source.

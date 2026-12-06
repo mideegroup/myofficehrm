@@ -8,6 +8,50 @@ versioning follows SemVer once tagged releases begin.
 
 ### Deps / Tooling
 
+- **Node 26 runtime alignment** (2026-12-06, on
+  `feature/node-26-alignment` — uncommitted pending owner review): the canonical
+  runtime moves consistently from Node 24 to Active-LTS Node 26 across `.nvmrc`,
+  the api/web/migration-runner Dockerfiles, CI lanes, compatibility workflow,
+  drift-audit workflow, and spec `08` (v0.7). All five Node image stages pin the
+  same `node:26-alpine` manifest-list digest
+  `sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb`
+  (currently Node 26.14.0). `@types/node` moves to `^26.0.0` (lockfile 26.6.11);
+  no unrelated dependency changed. `engines.node` tightens to `>=26` so the
+  declared support floor matches the only runtime line now exercised in CI —
+  Node 22/24 may still run parts of the repo incidentally, but they are no
+  longer advertised as supported development/runtime targets.
+
+  Node 26 evidence: 26.13.0 entered Active LTS (`Lithium`) on 2026-10-28;
+  26.14.0 is the verified local/image runtime, with maintenance scheduled from
+  2027-10-20 and EOL 2029-04-30. The Node 25/26 breaking-change scan found no
+  product call sites for the removed short-GCM-tag behaviour, legacy stream
+  modules, `writeHeader`, removed `fs` constants/`SlowBuffer`, or removed
+  falsy-host `dns.lookup` pattern; AES-GCM uses full authentication tags.
+  Node 26 official images no longer ship Corepack, so the Dockerfiles install
+  the exact root-pinned `pnpm@12.21.0` with npm instead of `corepack enable` —
+  an alignment-required packaging change, not dependency creep.
+
+  Verification under Node 26.14.0: `pnpm turbo build typecheck lint` 45/45;
+  root `pnpm test` 31/31 turbo tasks; `pnpm format:check` PASS; argon2 load +
+  hash smoke PASS; migration bootstrap/apply/coverage/isolation/compat/drift
+  PASS against the pinned PostgreSQL 18 fixture; db-business DB-gated tests
+  42/42. The host DB-gated api run passed 802/803 tests, with the lone failure
+  being Windows Defender/host-AV interference opening the intentionally
+  written EICAR artifact, not a Node or assertion failure. API boot through
+  tsx under Node 26.14.0 succeeded and `/health` returned HTTP 200 with the
+  canon envelope. The Storybook build emitted a nonfatal toolchain
+  `[DEP0205] module.register()` deprecation warning. Local Docker evidence
+  (owner-run `docker compose up --build` on Docker Desktop/Windows, then
+  independently re-verified against the live stack): all three images built
+  on the pinned Node 26 base — `myofficehrm-api`, `myofficehrm-web`, and
+  `myofficehrm-migrate` (~19 minutes each on this host, the cost of the
+  Windows file-copy path through the pre-existing `pnpm deploy` stage, not
+  a Node 26 regression) — and the full compose stack converged: postgres
+  healthy, clamd healthy, the one-shot migrate container exited 0 with
+  "converged: all pending migrations applied", api healthy, web up. The api
+  container runs node `v26.14.0` in-image and `/health` returns HTTP 200
+  with the canon envelope.
+
 - **React Router 8 data-mode line** (2026-12-06, on
   `feature/react-router-8-upgrade` — uncommitted pending owner review): the
   pnpm catalog moves `react-router` `7.18.5` → `8.5.3` for `apps/web`.
@@ -1921,10 +1965,10 @@ versioning follows SemVer once tagged releases begin.
   per-event failure lands `last_error` and retries only the still-
   due rows), `document.expiring` (§5.2/`06` §4 — emits outbox
   events inside each configured lead point, dedup = the outbox
-  table itself — emit-once per `(document, leadDays)`), 
+  table itself — emit-once per `(document, leadDays)`),
   `file.quarantine-purge` (`07` §8 — storage OBJECT hard-deletes
   past 30 days via `StorageProvider.delete`, `quarantinedAt` NULL
-  marks done, status stays `quarantined` for audit), 
+  marks done, status stays `quarantined` for audit),
   `consistency.check` (§11 — `PostureAuditService` runs the
   drift/posture audit through the runtime connection —
   `diffPosture` extracted from the migrate lane; findings throw →

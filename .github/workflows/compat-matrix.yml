@@ -16,8 +16,8 @@ on:
   push:
     branches: [main]
   schedule:
-    # Weekly Monday 03:21 UTC — the os×node breadth backstop after the
-    # per-PR fast lane moved to ubuntu/node-24 (spec 08 §8).
+    # Weekly Monday 03:21 UTC — the os breadth backstop after the
+    # per-PR fast lane moved to ubuntu/node-26 (spec 08 §8).
     - cron: "21 3 * * 1"
   workflow_dispatch:
 
@@ -31,10 +31,10 @@ permissions:
 env:
   TURBO_TELEMETRY_DISABLED: 1
 
-# Compatibility breadth, not the per-PR fast lane: engines floor + current
-# LTS across ubuntu + windows. The CI workflow's `checks` job remains the
-# linux/node-24 fast lane; this matrix is deliberately scheduled/manual/
-# main/toolchain-scoped so routine PRs do not pay four full monorepo lanes.
+# Compatibility breadth, not the per-PR fast lane: the canonical Node 26
+# runtime across ubuntu + windows. The CI workflow's `checks` job remains the
+# linux/node-26 fast lane; this matrix is deliberately scheduled/manual/
+# main/toolchain-scoped so routine PRs do not pay two full monorepo lanes.
 jobs:
   compat:
     name: compat unit+build (${{ matrix.os }}, node ${{ matrix.node }})
@@ -44,7 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        node: [22, 24]
+        node: [26]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
