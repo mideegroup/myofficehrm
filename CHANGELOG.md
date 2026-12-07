@@ -266,6 +266,19 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Menu leaf validation** (2026-12-07, on
+  `bugfix/menu-leaf-validation` — uncommitted pending owner review): menu
+  writes, imports, and publish-time revalidation now evaluate parentage
+  against the merged builtin navigation tree rather than only the stored
+  tenant tree. A tenant row placed below a key-matched depth-2
+  page/destination (for example Employees) or below another tenant child is
+  rejected as `menu-depth` with the row key/label and the leaf rule; children
+  of depth-1 items remain valid. Menu Builder's structure helper disables
+  child creation on depth-2 rows with the same explanation and blocks saving
+  when hand-edited JSON violates the rule. Regression coverage includes the
+  merge unit matrix and DB-gated save/publish/resolved-menu cases in
+  `studio-builders.integration.spec.ts`.
+
 - **P5-T10 PR review round (five confirmed findings)** (2026-12-06, same
   branch):
   - W2 pin resolution no longer treats lifecycle timestamps as

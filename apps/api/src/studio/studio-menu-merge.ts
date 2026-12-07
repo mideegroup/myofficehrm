@@ -12,6 +12,7 @@ export interface MenuMergeFieldsInput {
   /* Raw import rows are not yet grammar-validated, so these inputs accept
    * unknown values. Only string/null values participate in merge-conflict
    * validation; malformed values are left to the canonical zod grammar. */
+  label?: unknown;
   parentKey?: unknown;
   routeId?: unknown;
   requiredPermission?: unknown;
@@ -77,6 +78,21 @@ export function routelessBuiltinMenuKeys(): Set<string> {
   return keys;
 }
 
+/** Absolute item depth in the code-owned navigation tree. Group labels are
+ * chrome, not menu items: direct group items are depth 1 and their children
+ * are depth 2. */
+export function builtinMenuItemDepths(): Map<string, number> {
+  const depths = new Map<string, number>();
+  const collect = (items: readonly BuiltinNavItem[], depth: number): void => {
+    for (const item of items) {
+      depths.set(item.key, depth);
+      collect(item.children ?? [], depth + 1);
+    }
+  };
+  for (const group of BUILTIN_NAV) collect(group.items, 1);
+  return depths;
+}
+
 /** Normalize display-only overrides while omission is still distinguishable
  * from an explicit null. A matched builtin inherits omitted code-owned route
  * and gate fields; explicit conflicting values are validation errors. New
@@ -90,6 +106,29 @@ export function normalizeMenuMergeItems<T extends MenuMergeFieldsInput>(
   const issues: BuilderIssue[] = [];
   const groupKeys = new Set(BUILTIN_NAV.map((group) => group.key));
   const codeItems = builtinMenuCodeItems();
+  const codeDepths = builtinMenuItemDepths();
+  const rowsByKey = new Map<string, T>();
+  for (const item of input) {
+    if (!rowsByKey.has(item.key)) rowsByKey.set(item.key, item);
+  }
+  /* The canonical stored-tree validator only sees the tenant rows. A root
+   * tenant row lands at depth 1, whether it appends under the configured
+   * group or key-matches a depth-1 builtin container; its child lands at
+   * depth 2. That valid depth-2 child is a page/destination leaf in the
+   * merged navigation, so it must never become another row's parent. A
+   * key-matched builtin child is already at depth 2 for the same reason.
+   * Dangling keys deliberately return false here — the canonical validator
+   * owns the unknown-parent diagnostic and duplicate noise helps nobody. */
+  const parentIsMergedLeaf = (parentKey: string): boolean => {
+    const codeDepth = codeDepths.get(parentKey);
+    if (codeDepth !== undefined) return codeDepth >= 2;
+    const parent = rowsByKey.get(parentKey);
+    return (
+      parent !== undefined &&
+      typeof parent.parentKey === "string" &&
+      rowsByKey.has(parent.parentKey)
+    );
+  };
   const items = input.map((item, index) => {
     const path = pathFor(index);
     for (const field of [
@@ -107,6 +146,20 @@ export function normalizeMenuMergeItems<T extends MenuMergeFieldsInput>(
           ),
         );
       }
+    }
+    if (
+      typeof item.parentKey === "string" &&
+      parentIsMergedLeaf(item.parentKey)
+    ) {
+      const label =
+        typeof item.label === "string" ? ` (label \"${item.label}\")` : "";
+      issues.push(
+        builderIssue(
+          `${path}.parentKey`,
+          "menu-depth",
+          `Menu item \"${item.key}\"${label} cannot be placed under \"${item.parentKey}\": items at that level are pages/destinations and cannot have children`,
+        ),
+      );
     }
     const code = codeItems.get(item.key);
     if (groupKeys.has(item.key) && code === undefined) {

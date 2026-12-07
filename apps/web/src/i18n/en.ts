@@ -45,6 +45,17 @@ export const en: TranslationDictionary = {
   "studio.applyImport": "Apply import",
   "studio.wholeTreeHint":
     "Edit the complete {{kind}} tree as JSON; saving sends the whole tree in one PATCH.",
+  "studio.menuStructure": "Menu structure",
+  "studio.addRootItem": "Add root item",
+  "studio.addChild": "Add child",
+  "studio.menuLeafRuleHint":
+    "Children can be added only to top-level menu rows. Items at the child level are pages/destinations and cannot have children.",
+  "studio.menuLeafError":
+    'Menu item "{{key}}" (label "{{label}}") cannot be placed under "{{parentKey}}": items at that level are pages/destinations and cannot have children.',
+  "studio.menuLeafSaveDisabled": "Resolve the menu leaf errors before saving.",
+  "studio.menuStructureEmpty": "No rows yet. Add a root item or edit the JSON.",
+  "studio.menuStructureInvalid":
+    "The structure helper appears when the JSON is valid.",
   "userMenu.profile": "Profile",
   "nav.topNavigation": "Top navigation",
   "nav.launcher.open": "Open app launcher",

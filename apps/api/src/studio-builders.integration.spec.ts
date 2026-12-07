@@ -144,12 +144,15 @@ function code(error: unknown): string | undefined {
     ? ((body as Record<string, unknown>)["code"] as string | undefined)
     : undefined;
 }
-function detailCodes(error: unknown): string[] {
+function validationDetails(
+  error: unknown,
+): { code?: string; message?: string; path?: string }[] {
   if (!(error instanceof HttpException)) return [];
   const details = (error.getResponse() as Record<string, unknown>)["details"];
-  return Array.isArray(details)
-    ? details.map((d) => (d as { code?: string }).code ?? "")
-    : [];
+  return Array.isArray(details) ? details : [];
+}
+function detailCodes(error: unknown): string[] {
+  return validationDetails(error).map((d) => d.code ?? "");
 }
 async function expectHttp(
   promise: Promise<unknown>,
@@ -359,6 +362,181 @@ describe("P4-T8 studio builders", () => {
           ?.items.find((item) => item.key === "payroll");
         expect(payroll?.label).toBe("Payroll Center");
         expect(payroll?.routeId).toBeUndefined();
+      });
+    },
+  );
+
+  envIt(
+    "menu leaf validation rejects children below the builtin employee leaf at save and publish",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        await repo.withTx((tx) =>
+          insertPermission(tx, tenantId, { key: "employee:read" }),
+        );
+        const expectLeafError = (error: unknown) => {
+          const detail = validationDetails(error).find(
+            (entry) => entry.code === "menu-depth",
+          );
+          expect(detail).toBeDefined();
+          expect(detail?.message).toContain('Menu item "employee-edit"');
+          expect(detail?.message).toContain('label "Employee edit"');
+          expect(detail?.message).toContain(
+            "items at that level are pages/destinations and cannot have children",
+          );
+        };
+        const items = [
+          { key: "employee", label: "Employees", position: 1 },
+          {
+            key: "employee-edit",
+            label: "Employee edit",
+            position: 1,
+            parentKey: "employee",
+            routeId: "employees",
+          },
+        ];
+        const created = await menus.create({ key: "main-nav" }, a);
+        const saveErr = await expectHttp(
+          menus.patch(created.id, { items }, a),
+          422,
+          "VALIDATION_FAILED",
+        );
+        expectLeafError(saveErr);
+
+        /* Publish revalidates stored content too. Seed the same legacy-shaped
+         * rows directly so a pre-fix draft cannot slip through the second
+         * write gate merely because its original save predated the rule. */
+        await repo.withTx(async (tx) => {
+          const parent = await repo.insertMenuItem(tx, {
+            menuDefinitionId: created.id,
+            key: "employee",
+            label: "Employees",
+            icon: null,
+            position: 1,
+            parentItemId: null,
+            routeId: "employees",
+            badge: null,
+            requiredPermission: "employee:read",
+            requiredModule: null,
+            schemaVersion: 1,
+            createdBy: a.userId,
+          });
+          await repo.insertMenuItem(tx, {
+            menuDefinitionId: created.id,
+            key: "employee-edit",
+            label: "Employee edit",
+            icon: null,
+            position: 1,
+            parentItemId: parent.id,
+            routeId: "employees",
+            badge: null,
+            requiredPermission: null,
+            requiredModule: null,
+            schemaVersion: 1,
+            createdBy: a.userId,
+          });
+        });
+        const publishErr = await expectHttp(
+          menus.publish(created.id, a),
+          422,
+          "VALIDATION_FAILED",
+        );
+        expectLeafError(publishErr);
+      });
+    },
+  );
+
+  envIt(
+    "menu leaf validation keeps depth-1 parenting valid and resolves the child",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        await repo.withTx((tx) =>
+          insertPermission(tx, tenantId, { key: "employee:read" }),
+        );
+        const created = await menus.create({ key: "main-nav" }, a);
+        await menus.patch(
+          created.id,
+          {
+            items: [
+              { key: "people", label: "People", position: 1 },
+              {
+                key: "employee-directory",
+                label: "Employee directory",
+                position: 2,
+                parentKey: "people",
+                routeId: "employees",
+              },
+            ],
+          },
+          a,
+        );
+        const published = await menus.publish(created.id, a);
+        expect(published.status).toBe("published");
+
+        const menuReader = {
+          ...a,
+          permissions: new Set([...a.permissions, "employee:read"]),
+        };
+        const resolved = await engine.resolveMenu(
+          "main-nav",
+          caller(menuReader),
+        );
+        const people = resolved.groups
+          .find((group) => group.key === "hr")
+          ?.items.find((item) => item.key === "people");
+        const child = people?.children.find(
+          (item) => item.key === "employee-directory",
+        );
+        expect(child).toBeDefined();
+        expect(child?.routeId).toBe("employees");
+        expect(child?.path).toBe("/employees");
+        expect(child?.children).toEqual([]);
+      });
+    },
+  );
+
+  envIt(
+    "menu leaf validation keeps unrelated edits saving and publishing cleanly",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ key: "main-nav" }, a);
+        await menus.patch(
+          created.id,
+          {
+            items: [
+              { key: "dashboard", label: "Home base", position: 1 },
+              {
+                key: "leave-shortcut",
+                label: "Leave shortcut",
+                position: 2,
+                routeId: "leave",
+                requiredModule: "leave",
+              },
+            ],
+          },
+          a,
+        );
+        const published = await menus.publish(created.id, a);
+        expect(published.status).toBe("published");
+        const resolved = await engine.resolveMenu("main-nav", caller(a));
+        expect(
+          resolved.groups
+            .find((group) => group.key === "workspace")
+            ?.items.find((item) => item.key === "dashboard")?.label,
+        ).toBe("Home base");
+        expect(
+          resolved.groups
+            .find((group) => group.key === "configured")
+            ?.items.map((item) => item.key),
+        ).toContain("leave-shortcut");
       });
     },
   );
