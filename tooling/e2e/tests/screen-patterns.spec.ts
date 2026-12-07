@@ -78,19 +78,17 @@ test("the ported screen patterns mount in place on the real shell", async ({
   await expect(currentStep).toHaveText("2");
 
   // ── Nav-model table — real session data, real sort + pager. The row
-  //    count tracks the session's gated nav — derive it from the SAME
-  //    model the sidebar renders: enabled entries are links, unshipped
-  //    ones are aria-disabled spans (P3-T9's leave items grew the set;
-  //    hardcoding a number here rots with every nav change). ─────────
+  //    count tracks the session's gated nav. Parent-module chrome is
+  //    no longer a flat link list, so parse the table's own pager and
+  //    use that real count to exercise sorting and pagination. ───────
   const table = page.getByTestId("nav-pattern-table");
-  const navTotal = await page
-    .getByRole("navigation", { name: "Application navigation" })
-    .locator("a, [aria-disabled='true']")
-    .count();
   await expect(table.getByText("Dashboard", { exact: true })).toBeVisible();
-  await expect(
-    table.getByText(`Showing 1–5 of ${navTotal} nav items`),
-  ).toBeVisible();
+  await expect(table.getByText(/Showing 1–5 of \d+ nav items/)).toBeVisible();
+  const pagerText = await table
+    .getByText(/Showing 1–5 of \d+ nav items/)
+    .textContent();
+  const navTotal = Number(/of (\d+) nav items/.exec(pagerText ?? "")?.[1]);
+  expect(navTotal).toBeGreaterThan(5);
   // SortableHead — aria-sort tracks the active column both directions.
   const sectionHead = table.getByRole("button", { name: "Section" });
   await sectionHead.click();

@@ -1,8 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import {
-  Activity,
   Bell,
-  Building2,
   CalendarCheck,
   CalendarDays,
   CircleUserRound,
@@ -18,78 +16,61 @@ import {
 } from "lucide-react";
 
 /**
- * Application navigation — nav-as-data (P2-T1, ported from the
- * `myofficehrm-theme` `feature/portal-ui` prototype's `lib/nav.ts`).
- * The single source for the left menu, the ⌘K palette, module
- * sidemenus, and header breadcrumbs — one structure, every chrome
- * surface reads it, so they can never drift apart.
- *
- * Gating is data too (`02` §6, `03` §8): `permission` names the
- * resolved `resource:action` key the session must hold, `feature`
- * names the `TenantSetting` feature flag (`module:<name>`/`cap:<name>`,
- * adr/0005) that must be enabled. An item that fails either gate is
- * ABSENT — `visibleNavGroups` drops it — because hidden-but-present UI
- * is styling, not authorization (`00` §3 locates enforcement
- * server-side; the nav mirrors what the session is authorized to
- * reach).
- *
- * An item with no `to` is a module that has not shipped — the sidebar
- * renders it as a disabled affordance (prototype convention), never a
- * dead link to a 404. Only `to`-bearing entries become palette
- * commands for the same reason.
+ * Application navigation — nav-as-data. One session-gated structure feeds
+ * the sidebar, launcher, top navigation, module sidemenus, palette, and
+ * breadcrumbs. Gates mirror authorization: a failed permission/feature/
+ * module gate makes the entry absent, never merely hidden. A route-less
+ * entry is an unshipped module and renders as a disabled affordance.
  */
 
-export interface AppNavChild {
+interface NavGate {
+  permission?: string;
+  feature?: string;
+  module?: string;
+}
+
+export interface AppNavChild extends NavGate {
+  key?: string;
   label: string;
   to?: string;
   badge?: number | string;
-  /** Divider label in the module sidemenu — starts a new section;
-   *  consecutive items sharing it group together. */
   section?: string;
 }
 
-export interface AppNavItem {
+export interface AppNavItem extends NavGate {
+  key?: string;
   label: string;
   icon: LucideIcon;
   to?: string;
   badge?: number | string;
-  /** Resolved `resource:action` key the session must hold to see this. */
-  permission?: string;
-  /**
-   * `TenantSetting` feature key required to see this (feature on/off —
-   * `02` §6). The `13` §3 capabilities read carries the tenant's flag
-   * map verbatim; an unlisted flag hides the item — fail-closed,
-   * matching `isFeatureEnabled` (an unlisted feature is not entitled).
-   */
-  feature?: string;
-  /**
-   * `capabilities.modules` key required to see this (P3-T9 — `13` §3's
-   * ship-list; a module this build doesn't serve reads `false` and
-   * the item is absent). Capability gating is enforcement (`00` §3):
-   * the route ALSO refuses via `RequireGate` — hiding alone is never
-   * authorization.
-   */
-  module?: string;
-  /**
-   * Live badge source — `unreadNotifications` resolves to the shell's
-   * unread count when `visibleNavGroups` is passed `badges`.
-   */
   badgeKey?: "unreadNotifications";
   children?: AppNavChild[];
 }
 
 export interface AppNavGroup {
+  key?: string;
   title: string;
+  icon?: LucideIcon;
   badge?: number;
   items: AppNavItem[];
 }
 
+/** Owner-decided launcher IA. Paths are stable; already-shipped
+ *  operational pages not named by the high-level IA stay reachable in
+ *  their owning module rather than becoming deep-link-only regressions. */
 export const appNavGroups: AppNavGroup[] = [
   {
-    title: "WORKSPACE",
+    key: "workspace",
+    title: "Workspace",
     items: [
-      { label: "Dashboard", icon: LayoutDashboard, to: "/" },
       {
+        key: "dashboard",
+        label: "Dashboard",
+        icon: LayoutDashboard,
+        to: "/",
+      },
+      {
+        key: "notifications",
         label: "Notifications",
         icon: Bell,
         to: "/notifications",
@@ -99,164 +80,191 @@ export const appNavGroups: AppNavGroup[] = [
     ],
   },
   {
-    title: "PEOPLE",
+    key: "hr",
+    title: "HR",
+    icon: Users,
     items: [
-      // The P2-T6 employee surface owns the route; the seeded
-      // `employee:read` key is the canonical gate — a role-less member
-      // never sees the item (the e2e nav spec asserts this).
       {
-        label: "Employee",
-        icon: CircleUserRound,
-        to: "/employees",
-        permission: "employee:read",
+        key: "people",
+        label: "People",
+        icon: Users,
+        children: [
+          {
+            key: "employee",
+            label: "Employees",
+            to: "/employees",
+            permission: "employee:read",
+          },
+          { key: "clients", label: "Clients" },
+          { key: "contacts", label: "Contacts" },
+          { key: "suppliers", label: "Suppliers" },
+        ],
       },
-      { label: "Work Schedules", icon: CalendarCheck },
-      { label: "Workflows", icon: Activity },
+      {
+        key: "recruitment",
+        label: "Recruitment",
+        icon: Inbox,
+        children: [
+          { key: "job-orders", label: "Job Orders" },
+          { key: "post-jobs", label: "Post Jobs" },
+          { key: "recruitment-settings", label: "Settings" },
+        ],
+      },
+      {
+        key: "onboarding",
+        label: "Onboarding",
+        icon: Inbox,
+        children: [
+          { key: "shortlists", label: "Shortlists" },
+          { key: "interviews", label: "Interviews" },
+          { key: "employee-checks", label: "Employee Checks" },
+          { key: "onboard", label: "Onboard" },
+        ],
+      },
+      { key: "benefits", label: "Benefits", icon: ShieldCheck },
+      {
+        key: "training-development",
+        label: "Training & Development",
+        icon: CalendarCheck,
+      },
+      { key: "termination", label: "Termination", icon: CircleUserRound },
     ],
   },
   {
-    title: "TIME & LEAVE",
+    key: "time-leave",
+    title: "Time & Leave",
+    icon: Clock3,
     items: [
       {
+        key: "leave",
         label: "Leave",
         icon: CalendarDays,
         to: "/leave",
         module: "leave",
       },
       {
+        key: "approvals",
         label: "Approvals",
         icon: Inbox,
         to: "/approvals",
         module: "approvals",
       },
       {
+        key: "team",
         label: "Team",
         icon: Users,
         to: "/team",
         permission: "team:read",
         module: "leave",
       },
-      { label: "Attendance", icon: Clock3 },
+      { key: "attendance", label: "Time & Attendance", icon: Clock3 },
     ],
   },
   {
-    title: "PAYROLL",
+    key: "payroll",
+    title: "Payroll",
+    icon: Wallet,
     items: [
-      {
-        label: "Payroll",
-        icon: Wallet,
-        children: [
-          { label: "Pay Type" },
-          { label: "Pay Group" },
-          { label: "Pay Process" },
-          { label: "Payroll Settings" },
-        ],
-      },
+      { key: "payroll", label: "Payroll Processing", icon: Wallet },
+      { key: "billing", label: "Billing", icon: FileSpreadsheet },
     ],
   },
   {
-    title: "ADMINISTRATION",
+    key: "reports",
+    title: "Reports",
+    icon: FileSpreadsheet,
     items: [
       {
-        label: "Workflows",
-        icon: Activity,
-        to: "/admin/workflows",
-        permission: "workflow:read",
-      },
-      {
+        key: "admin-reports",
         label: "Reports",
         icon: FileSpreadsheet,
         to: "/admin/reports",
         permission: "report:read",
       },
+    ],
+  },
+  {
+    key: "administration",
+    title: "Administration",
+    icon: Settings2,
+    items: [
       {
-        label: "Leave",
-        icon: Settings2,
-        to: "/admin/leave",
-        permission: "leave:read",
-        module: "leave",
-      },
-      {
-        label: "Organization",
-        icon: Building2,
-        permission: "settings:write",
-        children: [
-          { label: "Company" },
-          { label: "Localization" },
-          { label: "Notifications" },
-          { label: "Colour scheme" },
-        ],
-      },
-      {
-        label: "User Management",
-        icon: CircleUserRound,
-        permission: "user:invite",
-        children: [
-          { label: "Users" },
-          { label: "Roles" },
-          { label: "Permissions" },
-          { label: "Defaults" },
-        ],
-      },
-      {
+        key: "studio",
         label: "Studio",
         icon: LayoutGrid,
         permission: "studio:read",
         children: [
-          { label: "Fields", to: "/studio/fields" },
-          { label: "Form builder", to: "/studio/forms" },
-          { label: "Menu builder", to: "/studio/menus" },
-          { label: "Dashboard builder", to: "/studio/dashboards" },
-          { label: "Theme builder", to: "/studio/themes" },
-          { label: "Layout", to: "/studio/layout" },
-          { label: "Export / import", to: "/studio/definitions" },
+          { key: "studio-fields", label: "Fields", to: "/studio/fields" },
+          { key: "studio-forms", label: "Form Builder", to: "/studio/forms" },
+          { key: "studio-menus", label: "Menu Builder", to: "/studio/menus" },
+          {
+            key: "studio-dashboards",
+            label: "Dashboard Builder",
+            to: "/studio/dashboards",
+          },
+          {
+            key: "studio-themes",
+            label: "Theme Builder",
+            to: "/studio/themes",
+          },
+          {
+            key: "studio-layout",
+            label: "Layout Builder",
+            to: "/studio/layout",
+          },
+          {
+            key: "studio-definitions",
+            label: "Import/Export",
+            to: "/studio/definitions",
+          },
         ],
       },
       {
+        key: "security",
         label: "Security",
         icon: ShieldCheck,
         permission: "settings:write",
         children: [
-          { label: "Password Policy" },
-          { label: "Session timeout" },
-          { label: "Two-factor authentication" },
-          { label: "SSO" },
+          { key: "security-groups", label: "Groups" },
+          { key: "security-roles", label: "Roles" },
+          { key: "security-password-policy", label: "Password Policy" },
+          { key: "security-2fa", label: "2FA" },
+          { key: "security-sso", label: "SSO" },
+        ],
+      },
+      {
+        key: "maintenance",
+        label: "Maintenance",
+        icon: Settings2,
+        children: [
+          {
+            key: "admin-workflows",
+            label: "Workflows",
+            to: "/admin/workflows",
+            permission: "workflow:read",
+          },
+          {
+            key: "admin-leave",
+            label: "Leave configuration",
+            to: "/admin/leave",
+            permission: "leave:read",
+            module: "leave",
+          },
         ],
       },
     ],
   },
 ];
 
-/**
- * The session's authorization surface for nav gating. `permissions` is
- * the resolved `resource:action` set from `GET /auth/me` (role-derived,
- * refreshed per request server-side). `features` is the TenantSetting
- * flag map verbatim from `GET /bff/v1/capabilities` (`13` §3 — P3-T9
- * wires the read the P2-T1 seam anticipated). `modules` is the same
- * read's build ship-list — a module the build doesn't serve gates its
- * items out. Empty maps hide `feature`-/`module`-gated items, which is
- * the fail-closed semantics `isFeatureEnabled` uses — an unlisted
- * flag/module is not entitled, never assumed on.
- */
 export interface NavSession {
   permissions: ReadonlySet<string>;
   features: Readonly<Record<string, boolean>>;
   modules: Readonly<Record<string, boolean>>;
 }
 
-/** The gate — pure so the unit suite asserts every branch (`08` §7).
- *  permission + feature + module AND together — every named gate must
- *  pass for the item to render. */
-export function navItemVisible(item: AppNavItem, session: NavSession): boolean {
-  return navGateVisible(item, session);
-}
-
-/** The gate predicate on bare keys — route guards evaluate the same
- *  logic `navItemVisible` does without fabricating a nav item. */
-export function navGateVisible(
-  gate: { permission?: string; feature?: string; module?: string },
-  session: NavSession,
-): boolean {
+/** The shared gate predicate — route guards and nav filtering evaluate
+ *  exactly the same permission/feature/module conjunction. */
+export function navGateVisible(gate: NavGate, session: NavSession): boolean {
   if (
     gate.permission !== undefined &&
     !session.permissions.has(gate.permission)
@@ -272,7 +280,10 @@ export function navGateVisible(
   return true;
 }
 
-/** Live badge inputs — `badgeKey`d items resolve their count here. */
+export function navItemVisible(item: NavGate, session: NavSession): boolean {
+  return navGateVisible(item, session);
+}
+
 export interface NavBadges {
   unreadNotifications?: number | undefined;
 }
@@ -298,20 +309,35 @@ export function filterNavGroups(
       ...group,
       items: group.items
         .filter((item) => navItemVisible(item, session))
-        .map((item) => {
+        .flatMap((item) => {
+          const children = item.children?.filter((child) =>
+            navGateVisible(child, session),
+          );
+          // A container with no surviving children is empty chrome and
+          // drops; a route-less leaf is an unshipped module and stays.
+          if (
+            item.to === undefined &&
+            (item.children?.length ?? 0) > 0 &&
+            (children?.length ?? 0) === 0
+          ) {
+            return [];
+          }
           const badge = badgeFor(item, badges);
-          return badge === undefined ? item : { ...item, badge };
+          return [
+            {
+              ...item,
+              ...(children === undefined ? {} : { children }),
+              ...(badge === undefined ? {} : { badge }),
+            },
+          ];
         }),
     }))
     .filter((group) => group.items.length > 0);
 }
 
-/**
- * The session-filtered nav — gated items are absent (never styled
- * away) and a group with no surviving items drops with it, so an
- * empty section heading never renders. `badges` carries live counts
- * (the unread-notifications dot) — resolved per `badgeKey`.
- */
+/** The session-filtered nav — gated entries are absent and empty groups
+ *  drop with them. Every chrome surface consumes this output (or the
+ *  server-born-filtered menu descriptor equivalent). */
 export function visibleNavGroups(
   session: NavSession,
   badges: NavBadges = {},
@@ -319,22 +345,98 @@ export function visibleNavGroups(
   return filterNavGroups(appNavGroups, session, badges);
 }
 
-/**
- * Breadcrumb title overrides for routes whose page title is not the
- * nav label (nav "Employee" → page "Employee Directory").
- */
+export function findNavItem(
+  groups: AppNavGroup[],
+  key: string,
+): AppNavItem | undefined {
+  for (const group of groups) {
+    const item = group.items.find((row) => row.key === key);
+    if (item !== undefined) return item;
+  }
+  return undefined;
+}
+
+export function navItemLandingTo(item: AppNavItem): string | undefined {
+  if (item.to !== undefined) return item.to;
+  return item.children?.find((child) => child.to !== undefined)?.to;
+}
+
+export function navItemMatchesPath(
+  item: AppNavItem,
+  pathname: string,
+): boolean {
+  const matches = (to: string | undefined) =>
+    to !== undefined &&
+    (pathname === to || (to !== "/" && pathname.startsWith(`${to}/`)));
+  return (
+    matches(item.to) || (item.children ?? []).some((child) => matches(child.to))
+  );
+}
+
+export function findNavGroup(
+  groups: AppNavGroup[],
+  key: string,
+): AppNavGroup | undefined {
+  return groups.find((group) => group.key === key);
+}
+
+function itemAsChild(item: AppNavItem): AppNavChild | undefined {
+  if (item.to === undefined) {
+    if ((item.children?.length ?? 0) > 0) return undefined;
+    return {
+      ...(item.key === undefined ? {} : { key: item.key }),
+      label: item.label,
+      ...(item.badge === undefined ? {} : { badge: item.badge }),
+    };
+  }
+  return {
+    ...(item.key === undefined ? {} : { key: item.key }),
+    label: item.label,
+    to: item.to,
+    ...(item.badge === undefined ? {} : { badge: item.badge }),
+    ...(item.permission === undefined ? {} : { permission: item.permission }),
+    ...(item.feature === undefined ? {} : { feature: item.feature }),
+    ...(item.module === undefined ? {} : { module: item.module }),
+  };
+}
+
+/** Third-level rows for ModuleLayout. An item contributes its own route
+ *  first (when routed) and then its children; a group flattens its items
+ *  in order. Callers pass the already session-gated nav. */
+export function moduleNavItems(
+  source: AppNavItem | AppNavGroup,
+): AppNavChild[] {
+  if ("items" in source) {
+    return source.items.flatMap((item) => moduleNavItems(item));
+  }
+  const root = itemAsChild(source);
+  return [
+    ...(root === undefined ? [] : [root]),
+    ...(source.children ?? []).map((child) => ({ ...child })),
+  ];
+}
+
+const GROUP_ICONS: Record<string, LucideIcon> = {
+  hr: Users,
+  "time-leave": Clock3,
+  payroll: Wallet,
+  reports: FileSpreadsheet,
+  administration: Settings2,
+};
+
+export function navGroupIcon(group: AppNavGroup): LucideIcon {
+  return group.icon ?? GROUP_ICONS[group.key ?? ""] ?? LayoutGrid;
+}
+
 export const pageTitles: Record<string, string> = {
   "/": "Dashboard",
   "/employees": "Employee Directory",
   "/admin/leave": "Leave configuration",
 };
 
-/** Resolve a breadcrumb title against the SESSION-filtered nav — a
- *  gated-out member never gets a title for a route they can't reach
- *  (a forward-registered `/employees` must not title the NotFound
- *  surface). `pageTitles` overrides apply once the route proves
- *  reachable in the session's groups; unlisted paths fall back to the
- *  app root title. */
+/** Resolve a breadcrumb title against the session-filtered nav. Exact
+ *  child matches and child detail prefixes are included because the
+ *  launcher IA nests routes such as `/employees` below People. */
 export function pageTitleFor(
   pathname: string,
   session: NavSession,
@@ -344,11 +446,15 @@ export function pageTitleFor(
     for (const item of group.items) {
       if (item.to === pathname) return pageTitles[pathname] ?? item.label;
       for (const child of item.children ?? []) {
-        if (child.to === pathname) return child.label;
+        if (child.to === pathname) return pageTitles[pathname] ?? child.label;
+        if (
+          child.to !== undefined &&
+          child.to !== "/" &&
+          pathname.startsWith(`${child.to}/`)
+        ) {
+          return child.label;
+        }
       }
-      // Sub-routes inherit the section title — a gated-out member
-      // never gets here (the item dropped out above), and the app
-      // root is exempt: "/" would prefix-match everything.
       if (
         item.to !== undefined &&
         item.to !== "/" &&

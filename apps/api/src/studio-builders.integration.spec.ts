@@ -341,8 +341,9 @@ describe("P4-T8 studio builders", () => {
           caller(menuReader),
         );
         const employee = resolved.groups
-          .find((group) => group.key === "people")
-          ?.items.find((item) => item.key === "employee");
+          .find((group) => group.key === "hr")
+          ?.items.find((item) => item.key === "people")
+          ?.children?.find((item) => item.key === "employee");
         expect(employee?.label).toBe("People Directory");
         expect(employee?.routeId).toBe("employees");
         expect(employee?.requiredPermission).toBe("employee:read");

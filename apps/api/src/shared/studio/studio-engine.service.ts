@@ -274,7 +274,7 @@ export const BUILTIN_NAV: readonly {
 }[] = [
   {
     key: "workspace",
-    title: "WORKSPACE",
+    title: "Workspace",
     items: [
       {
         key: "dashboard",
@@ -293,23 +293,58 @@ export const BUILTIN_NAV: readonly {
     ],
   },
   {
-    key: "people",
-    title: "PEOPLE",
+    key: "hr",
+    title: "HR",
     items: [
       {
-        key: "employee",
-        label: "Employee",
-        icon: "CircleUserRound",
-        permission: "employee:read",
-        routeId: "employees",
+        key: "people",
+        label: "People",
+        icon: "Users",
+        children: [
+          {
+            key: "employee",
+            label: "Employees",
+            routeId: "employees",
+            permission: "employee:read",
+          },
+          { key: "clients", label: "Clients" },
+          { key: "contacts", label: "Contacts" },
+          { key: "suppliers", label: "Suppliers" },
+        ],
       },
-      { key: "work-schedules", label: "Work Schedules", icon: "CalendarCheck" },
-      { key: "workflows", label: "Workflows", icon: "Activity" },
+      {
+        key: "recruitment",
+        label: "Recruitment",
+        icon: "Inbox",
+        children: [
+          { key: "job-orders", label: "Job Orders" },
+          { key: "post-jobs", label: "Post Jobs" },
+          { key: "recruitment-settings", label: "Settings" },
+        ],
+      },
+      {
+        key: "onboarding",
+        label: "Onboarding",
+        icon: "Inbox",
+        children: [
+          { key: "shortlists", label: "Shortlists" },
+          { key: "interviews", label: "Interviews" },
+          { key: "employee-checks", label: "Employee Checks" },
+          { key: "onboard", label: "Onboard" },
+        ],
+      },
+      { key: "benefits", label: "Benefits", icon: "ShieldCheck" },
+      {
+        key: "training-development",
+        label: "Training & Development",
+        icon: "CalendarCheck",
+      },
+      { key: "termination", label: "Termination", icon: "CircleUserRound" },
     ],
   },
   {
     key: "time-leave",
-    title: "TIME & LEAVE",
+    title: "Time & Leave",
     items: [
       {
         key: "leave",
@@ -333,25 +368,21 @@ export const BUILTIN_NAV: readonly {
         permission: "team:read",
         module: "leave",
       },
-      { key: "attendance", label: "Attendance", icon: "Clock3" },
+      { key: "attendance", label: "Time & Attendance", icon: "Clock3" },
     ],
   },
   {
     key: "payroll",
-    title: "PAYROLL",
-    items: [{ key: "payroll", label: "Payroll", icon: "Wallet" }],
+    title: "Payroll",
+    items: [
+      { key: "payroll", label: "Payroll Processing", icon: "Wallet" },
+      { key: "billing", label: "Billing", icon: "FileSpreadsheet" },
+    ],
   },
   {
-    key: "administration",
-    title: "ADMINISTRATION",
+    key: "reports",
+    title: "Reports",
     items: [
-      {
-        key: "admin-workflows",
-        label: "Workflows",
-        icon: "Activity",
-        routeId: "admin-workflows",
-        permission: "workflow:read",
-      },
       {
         key: "admin-reports",
         label: "Reports",
@@ -359,26 +390,12 @@ export const BUILTIN_NAV: readonly {
         routeId: "admin-reports",
         permission: "report:read",
       },
-      {
-        key: "admin-leave",
-        label: "Leave",
-        icon: "Settings2",
-        routeId: "admin-leave",
-        permission: "leave:read",
-        module: "leave",
-      },
-      {
-        key: "organization",
-        label: "Organization",
-        icon: "Building2",
-        permission: "settings:write",
-      },
-      {
-        key: "user-management",
-        label: "User Management",
-        icon: "CircleUserRound",
-        permission: "user:invite",
-      },
+    ],
+  },
+  {
+    key: "administration",
+    title: "Administration",
+    items: [
       {
         key: "studio",
         label: "Studio",
@@ -388,28 +405,32 @@ export const BUILTIN_NAV: readonly {
           { key: "studio-fields", label: "Fields", routeId: "studio-fields" },
           {
             key: "studio-forms",
-            label: "Form builder",
+            label: "Form Builder",
             routeId: "studio-forms",
           },
           {
             key: "studio-menus",
-            label: "Menu builder",
+            label: "Menu Builder",
             routeId: "studio-menus",
           },
           {
             key: "studio-dashboards",
-            label: "Dashboard builder",
+            label: "Dashboard Builder",
             routeId: "studio-dashboards",
           },
           {
             key: "studio-themes",
-            label: "Theme builder",
+            label: "Theme Builder",
             routeId: "studio-themes",
           },
-          { key: "studio-layout", label: "Layout", routeId: "studio-layout" },
+          {
+            key: "studio-layout",
+            label: "Layout Builder",
+            routeId: "studio-layout",
+          },
           {
             key: "studio-definitions",
-            label: "Export / import",
+            label: "Import/Export",
             routeId: "studio-definitions",
           },
         ],
@@ -419,6 +440,33 @@ export const BUILTIN_NAV: readonly {
         label: "Security",
         icon: "ShieldCheck",
         permission: "settings:write",
+        children: [
+          { key: "security-groups", label: "Groups" },
+          { key: "security-roles", label: "Roles" },
+          { key: "security-password-policy", label: "Password Policy" },
+          { key: "security-2fa", label: "2FA" },
+          { key: "security-sso", label: "SSO" },
+        ],
+      },
+      {
+        key: "maintenance",
+        label: "Maintenance",
+        icon: "Settings2",
+        children: [
+          {
+            key: "admin-workflows",
+            label: "Workflows",
+            routeId: "admin-workflows",
+            permission: "workflow:read",
+          },
+          {
+            key: "admin-leave",
+            label: "Leave configuration",
+            routeId: "admin-leave",
+            permission: "leave:read",
+            module: "leave",
+          },
+        ],
       },
     ],
   },
@@ -1578,6 +1626,15 @@ export class StudioEngineService {
       const children = item.children
         .map(filterItem)
         .filter((v): v is ResolvedMenuItem => v !== undefined);
+      // Route-less containers with no surviving children are empty chrome;
+      // route-less leaves remain the disabled unshipped affordance.
+      if (
+        item.routeId === undefined &&
+        item.children.length > 0 &&
+        children.length === 0
+      ) {
+        return undefined;
+      }
       return { ...item, children };
     };
     return groups
@@ -1705,25 +1762,38 @@ export class StudioEngineService {
         // gates can neither smuggle an override in as a "new" link nor
         // suppress a relabel.
         const remainder: ResolvedMenuItem[] = [];
-        for (const item of tenantItems) {
-          let merged = false;
-          for (const group of groups) {
-            const existing = group.items.find((i) => i.key === item.key);
-            if (existing !== undefined) {
-              existing.label = item.label;
-              existing.position = item.position;
-              if (item.icon !== undefined) existing.icon = item.icon;
-              if (item.badge !== undefined) existing.badge = item.badge;
-              existing.children = [...existing.children, ...item.children];
-              merged = true;
-              break;
-            }
+        const findByKey = (
+          items: ResolvedMenuItem[],
+          key: string,
+        ): ResolvedMenuItem | undefined => {
+          for (const row of items) {
+            if (row.key === key) return row;
+            const nested = findByKey(row.children, key);
+            if (nested !== undefined) return nested;
           }
-          if (!merged) remainder.push(item);
+          return undefined;
+        };
+        const sortTree = (items: ResolvedMenuItem[]): void => {
+          items.sort((a, b) => a.position - b.position);
+          for (const row of items) sortTree(row.children);
+        };
+        for (const item of tenantItems) {
+          let existing: ResolvedMenuItem | undefined;
+          for (const group of groups) {
+            existing = findByKey(group.items, item.key);
+            if (existing !== undefined) break;
+          }
+          if (existing !== undefined) {
+            existing.label = item.label;
+            existing.position = item.position;
+            if (item.icon !== undefined) existing.icon = item.icon;
+            if (item.badge !== undefined) existing.badge = item.badge;
+            existing.children = [...existing.children, ...item.children];
+          } else {
+            remainder.push(item);
+          }
         }
-        for (const group of groups) {
-          group.items.sort((a, b) => a.position - b.position);
-        }
+        for (const group of groups) sortTree(group.items);
         if (remainder.length > 0) {
           groups.push({
             key: "configured",

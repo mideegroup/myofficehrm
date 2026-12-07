@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 00 (configuration boundaries, D11), 03 (§7 config entities incl. definition schemaVersion)
-last-updated: 2026-11-23
+last-updated: 2026-12-06
 -->
 
 ## 1. Goal
@@ -40,7 +40,8 @@ Builder output meets the WCAG AA product target (`08`).
 ## 4. Layout Engine
 
 Controlled set only: left sidebar · compact sidebar · top navigation ·
-hybrid. Organisation selects — never injects.
+hybrid. Organisation selects — never injects. The app launcher is additive
+chrome, not a layout shell.
 
 ## 5. Menu Builder
 

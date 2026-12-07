@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -33,7 +33,7 @@ depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             modules/leave (§6.4 assertion lane, §13 sweep posture),
             roadmap/development-roadmap (§3 authoring rule — the named
             resolutions), adr/0007
-last-updated: 2026-12-02
+last-updated: 2026-12-06
 -->
 
 Phase-4 build spec per `09` §6. `04` is the canon source — §1–§11 stand;
@@ -356,9 +356,10 @@ injects." A selection among four code-shipped shells is a setting, not a
 definition document: `03` §7 names no `LayoutDefinition` entity, and
 none is needed [DECIDED] — `TenantSetting` `studio.layout` carries the
 tenant's choice (`studio:*`-gated write, §9); absent = `left-sidebar`
-(the shipped chrome's posture). A layout-def entity would mint machinery
-for a four-value enum — recorded as **F-CONFIG-4** for `03` §7's next
-edit to mirror the posture.
+(the shipped chrome's posture). The app launcher is additive chrome
+rendered independently of that selection, not a fifth shell. A
+layout-def entity would mint machinery for a four-value enum — recorded
+as **F-CONFIG-4** for `03` §7's next edit to mirror the posture.
 
 ## 3. Custom Field Types — `04` §2's Vocabulary Detailed
 

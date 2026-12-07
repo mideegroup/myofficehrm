@@ -81,12 +81,19 @@ function convertItem(item: MenuItemDescriptor): AppNavItem | null {
     .map(convertItem)
     .filter((child): child is AppNavItem => child !== null)
     .map((child) => ({
+      ...(child.key === undefined ? {} : { key: child.key }),
       label: child.label,
       ...(child.to === undefined ? {} : { to: child.to }),
       ...(child.badge === undefined ? {} : { badge: child.badge }),
+      ...(child.permission === undefined
+        ? {}
+        : { permission: child.permission }),
+      ...(child.feature === undefined ? {} : { feature: child.feature }),
+      ...(child.module === undefined ? {} : { module: child.module }),
     }));
   const badgeKey = badgeSource(item.badge);
   return {
+    key: item.key,
     label: item.label,
     icon: iconFor(item.icon),
     ...(item.path === undefined ? {} : { to: item.path }),
@@ -110,6 +117,7 @@ export function navGroupsFromMenuDescriptor(
     console.warn("Unresolved menu descriptor", descriptor.reason);
   }
   const groups = descriptor.groups.map((group) => ({
+    key: group.key,
     title: group.title,
     items: group.items
       .map(convertItem)

@@ -404,11 +404,16 @@ describe("P4-T7 studio admin surface", () => {
           menu as unknown as {
             data: {
               groups: {
-                items: { key: string; children: { key: string }[] }[];
+                items: { key: string; children?: { key: string }[] }[];
               }[];
             };
           }
-        ).data.groups.flatMap((group) => group.items.map((item) => item.key));
+        ).data.groups.flatMap((group) =>
+          group.items.flatMap((item) => [
+            item.key,
+            ...(item.children ?? []).map((child) => child.key),
+          ]),
+        );
         // The ungated tenant item resolves for the member…
         expect(keys).toContain("home");
         // …as do ungated builtin entries…
@@ -419,8 +424,7 @@ describe("P4-T7 studio admin surface", () => {
           "team",
           "admin-leave",
           "studio",
-          "organization",
-          "user-management",
+          "maintenance",
           "security",
         ]) {
           expect(keys).not.toContain(gated);
