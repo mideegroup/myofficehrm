@@ -1,10 +1,20 @@
-import { Button, Card, Skeleton, Textarea } from "@myofficehrm/ui";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Button,
+  Card,
+  Skeleton,
+  Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@myofficehrm/ui";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useShell } from "../../hooks/use-shell";
 import { t } from "../../i18n";
 import { studioApi } from "../../services/studio";
 import type { StudioRegistry } from "../../types/studio";
+import { analyzeMenuDepth, type MenuDepthAnalysis } from "./menu-depth";
 import { StudioErrorDetails } from "./studio-error-details";
 
 const input = "h-9 rounded-lg border border-input bg-background px-2 text-sm";
@@ -107,6 +117,163 @@ function projectContentForPatch(contentKey: string, detail: Row): unknown {
   }));
 }
 
+function parseEditorJson(text: string): { valid: boolean; value?: unknown } {
+  try {
+    return { valid: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { valid: false };
+  }
+}
+
+function MenuStructureHelper({
+  json,
+  validJson,
+  analysis,
+  readOnly,
+  onTextChange,
+}: {
+  json: unknown;
+  validJson: boolean;
+  analysis: MenuDepthAnalysis;
+  readOnly: boolean;
+  onTextChange(value: string): void;
+}) {
+  const canEdit = validJson && Array.isArray(json) && !readOnly;
+  const addItem = (parentKey: string | null) => {
+    if (!canEdit || !Array.isArray(json)) return;
+    const entries: unknown[] = json;
+    const usedKeys = new Set(analysis.rows.map((row) => row.key));
+    const baseKey = parentKey === null ? "menu-item" : "menu-child";
+    let key = baseKey;
+    let suffix = 2;
+    while (usedKeys.has(key)) {
+      key = `${baseKey}-${suffix}`;
+      suffix += 1;
+    }
+    let position = 1;
+    for (const entry of entries) {
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry))
+        continue;
+      const value = (entry as Record<string, unknown>)["position"];
+      if (typeof value === "number" && Number.isInteger(value)) {
+        position = Math.max(position, value + 1);
+      }
+    }
+    onTextChange(
+      JSON.stringify(
+        [
+          ...entries,
+          {
+            key,
+            label: "New item",
+            position,
+            parentKey,
+            routeId: "dashboard",
+          },
+        ],
+        null,
+        2,
+      ),
+    );
+  };
+  return (
+    <TooltipProvider>
+      <div className="space-y-3 rounded-lg border border-border p-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="max-w-xl space-y-1">
+            <h3 className="text-sm font-medium text-foreground">
+              {t("studio.menuStructure")}
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              {t("studio.menuLeafRuleHint")}
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!canEdit}
+            onClick={() => addItem(null)}
+          >
+            {t("studio.addRootItem")}
+          </Button>
+        </div>
+        {!validJson || !Array.isArray(json) ? (
+          <p className="text-xs text-muted-foreground">
+            {t("studio.menuStructureInvalid")}
+          </p>
+        ) : analysis.rows.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {t("studio.menuStructureEmpty")}
+          </p>
+        ) : (
+          <div className="space-y-1">
+            {analysis.rows.map((row) => (
+              <div
+                key={`${row.index}-${row.key}`}
+                className={`flex items-center justify-between gap-2 rounded-md bg-muted/40 px-2 py-1 text-sm ${
+                  row.child ? "ml-5" : ""
+                }`}
+              >
+                <div className="min-w-0">
+                  <span className="block truncate font-medium text-foreground">
+                    {row.label}
+                  </span>
+                  <span className="block truncate font-mono text-xs text-muted-foreground">
+                    {row.key}
+                    {row.parentKey === null ? "" : ` ← ${row.parentKey}`}
+                  </span>
+                </div>
+                {row.leaf ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span
+                        tabIndex={0}
+                        className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <Button size="sm" variant="ghost" disabled>
+                          {t("studio.addChild")}
+                        </Button>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {t("studio.menuLeafRuleHint")}
+                    </TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!canEdit}
+                    onClick={() => addItem(row.key)}
+                  >
+                    {t("studio.addChild")}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        {analysis.issues.length === 0 ? null : (
+          <div
+            role="alert"
+            className="space-y-1 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
+          >
+            {analysis.issues.map((issue) => (
+              <p key={`${issue.index}-${issue.key}`}>
+                {t("studio.menuLeafError", {
+                  key: issue.key,
+                  label: issue.label,
+                  parentKey: issue.parentKey,
+                })}
+              </p>
+            ))}
+          </div>
+        )}
+      </div>
+    </TooltipProvider>
+  );
+}
+
 function DefinitionManager({
   kind,
   title,
@@ -178,8 +345,15 @@ function DefinitionManager({
       );
     }, setError);
   };
+  const editorJson = useMemo(() => parseEditorJson(text), [text]);
+  const menuDepthAnalysis: MenuDepthAnalysis =
+    kind === "menu" && editorJson.valid
+      ? analyzeMenuDepth(editorJson.value)
+      : { rows: [], issues: [] };
+  const menuDepthBlocked =
+    kind === "menu" && menuDepthAnalysis.issues.length > 0;
   const save = () => {
-    if (selected === null) return;
+    if (selected === null || menuDepthBlocked) return;
     try {
       const content = JSON.parse(text) as unknown;
       const patchBody =
@@ -317,6 +491,19 @@ function DefinitionManager({
           <p className="text-xs text-muted-foreground">
             {t("studio.wholeTreeHint", { kind })}
           </p>
+          {kind === "menu" ? (
+            <MenuStructureHelper
+              json={editorJson.value}
+              validJson={editorJson.valid}
+              analysis={menuDepthAnalysis}
+              readOnly={
+                view !== activeView ||
+                status !== "draft" ||
+                !can("studio:write")
+              }
+              onTextChange={setText}
+            />
+          ) : null}
           {kind === "theme" &&
           view === activeView &&
           status === "draft" &&
@@ -371,9 +558,15 @@ function DefinitionManager({
           />
           <StudioErrorDetails error={error} />
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={save}>
-              {t("common.save")}
-            </Button>
+            <span
+              title={
+                menuDepthBlocked ? t("studio.menuLeafSaveDisabled") : undefined
+              }
+            >
+              <Button size="sm" disabled={menuDepthBlocked} onClick={save}>
+                {t("common.save")}
+              </Button>
+            </span>
             {view === activeView &&
             status === "draft" &&
             can("studio:publish") ? (
