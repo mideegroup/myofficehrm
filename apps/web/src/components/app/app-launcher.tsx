@@ -630,13 +630,35 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
               )}
             </LauncherGrid>
           ) : (
+            /* A drilled item is a container — the breadcrumb header
+             * carries its identity, but a ROUTED parent still owns a
+             * destination: lead with an explicit "Open {label}" tile so
+             * configured children can't strand it (routeless parents
+             * stay child-only containers). */
             <LauncherGrid>
-              {item.to !== undefined
-                ? renderTile(
-                    { ...item, children: undefined },
-                    `self-${item.key ?? item.label}`,
-                  )
-                : null}
+              {item.to === undefined
+                ? null
+                : renderTile(
+                    {
+                      ...(item.key === undefined ? {} : { key: item.key }),
+                      label: t("nav.openItem", { label: item.label }),
+                      to: item.to,
+                      icon: item.icon,
+                      ...(item.badge === undefined
+                        ? {}
+                        : { badge: item.badge }),
+                      ...(item.permission === undefined
+                        ? {}
+                        : { permission: item.permission }),
+                      ...(item.feature === undefined
+                        ? {}
+                        : { feature: item.feature }),
+                      ...(item.module === undefined
+                        ? {}
+                        : { module: item.module }),
+                    },
+                    `${item.key ?? item.label}-open`,
+                  )}
               {(item.children ?? []).map((child) =>
                 renderTile(child, child.key ?? child.label, {
                   fallbackIcon: item.icon,

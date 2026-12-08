@@ -1,3 +1,4 @@
+import { LayoutGrid } from "lucide-react";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -137,6 +138,44 @@ describe("module hierarchy", () => {
     expect(rows.map((row) => row.to)).toContain("/studio/fields");
     expect(rows.map((row) => row.label)).toContain("Layout Builder");
     expect(rows.some((row) => row.label === "Studio")).toBe(false);
+  });
+
+  it("leads a routed tenant parent's rows with an Open-self row", () => {
+    /* A tenant root may carry a route AND children — the destination
+     * survives as an explicit "Open {label}" row (the raw-label self
+     * row surfaced as a duplicated entry under its own header). */
+    const rows = moduleNavItems({
+      key: "quick-links",
+      label: "Quick links",
+      icon: LayoutGrid,
+      to: "/",
+      children: [
+        { key: "ql-dashboard", label: "Dashboard", to: "/" },
+        { key: "ql-leave", label: "Leave Request", to: "/leave" },
+      ],
+    });
+    expect(rows.map((row) => row.label)).toEqual([
+      "Open Quick links",
+      "Dashboard",
+      "Leave Request",
+    ]);
+    expect(rows[0]?.to).toBe("/");
+  });
+
+  it("keeps a routed builtin parent's destination under added children", () => {
+    /* notifications is routed AND can hold configured children — its
+     * own page must stay reachable from the module rows, and the child
+     * lands on a different route. */
+    const notifications = findNavItem(appNavGroups, "notifications")!;
+    const rows = moduleNavItems({
+      ...notifications,
+      children: [{ key: "nt-dashboard", label: "Dashboard", to: "/" }],
+    });
+    expect(rows.map((row) => row.label)).toEqual([
+      "Open Notifications",
+      "Dashboard",
+    ]);
+    expect(rows[0]?.to).toBe("/notifications");
   });
 });
 

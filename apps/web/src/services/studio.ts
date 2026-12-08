@@ -123,8 +123,13 @@ export const studioApi = {
       idempotencyKey: idem(),
     }),
   patchMenu: (id: string, body: Record<string, unknown>) =>
-    apiData<{ item: StudioMenuDefinition }>(`/studio/menus/${id}`, {
+    apiData<StudioMenuDefinition>(`/studio/menus/${id}`, {
       method: "PATCH",
+      body,
+    }),
+  validateMenu: (body: Record<string, unknown>) =>
+    apiData<{ valid: boolean }>("/studio/menus/validate", {
+      method: "POST",
       body,
     }),
   menuAction: (

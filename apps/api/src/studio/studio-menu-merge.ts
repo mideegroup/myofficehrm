@@ -172,12 +172,19 @@ export function normalizeMenuMergeItems<T extends MenuMergeFieldsInput>(
       );
     }
     if (code === undefined) {
-      if (item.routeId === undefined || item.routeId === null) {
+      /* Route rule: a tenant CHILD is a leaf — it must land on a
+       * registry page. A tenant ROOT may omit routeId to act as a pure
+       * grouping header (e.g. "Quick Links"); a routeless root with no
+       * children is legal to save and drops out at resolve/render as
+       * empty chrome, mirroring the unshipped-container rule. */
+      const isChild =
+        typeof item.parentKey === "string" && item.parentKey !== "";
+      if (isChild && (item.routeId === undefined || item.routeId === null)) {
         issues.push(
           builderIssue(
             `${path}.routeId`,
             "bad-value-type",
-            "A new tenant menu item requires a NAV_ROUTE_REGISTRY routeId",
+            "A tenant child menu item requires a NAV_ROUTE_REGISTRY routeId — only top-level items may be routeless group headers",
           ),
         );
       }

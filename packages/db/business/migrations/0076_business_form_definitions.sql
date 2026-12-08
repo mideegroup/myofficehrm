@@ -29,10 +29,12 @@ CREATE TABLE business.form_definitions (
   CHECK (schema_version > 0)
 );
 
--- §7.1: at most ONE open draft per logical def.
+-- §7.1: at most ONE open draft per logical def. Archive/purge are stamps
+-- that leave status='draft', so "open" must mean live — unpredicated stamps
+-- would occupy the slot forever and wedge revise.
 CREATE UNIQUE INDEX form_definitions_one_draft_per_key
   ON business.form_definitions (tenant_id, key)
-  WHERE status = 'draft';
+  WHERE status = 'draft' AND deleted_at IS NULL AND purged_at IS NULL;
 
 -- Target-bound kinds: publish IS apply — at most ONE published version per
 -- logical def (the publish race resolves here, §7.1).

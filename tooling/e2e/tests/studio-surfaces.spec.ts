@@ -746,21 +746,42 @@ test("menu/dashboard create buttons create empty drafts; detail round-trip saves
     const page = await context.newPage();
     try {
       await page.goto(`${beta.browserOrigin}/studio/menus`);
-      await page.getByRole("button", { name: /create draft/i }).click();
-      // The created draft lands in the list — a 422 surfaces in the
+      /* "Add menu" only renders on an empty chain — re-runs converge by
+       * reusing the singleton draft, so create only when none exists. */
+      const existingMenus = await authed(
+        betaAdmin,
+        "GET",
+        "/api/studio/menus?key=main-nav&status=draft&limit=5",
+      );
+      if (items<{ id: string }>(existingMenus.body).length === 0) {
+        await page.getByRole("button", { name: /add menu/i }).click();
+      }
+      // The draft lands in the version grid — a 422 surfaces in the
       // error details instead.
       await expect(
         page.locator("tr", { hasText: "draft" }).first(),
       ).toBeVisible({ timeout: 20_000 });
       await expect(page.getByText("unexpected-key")).toHaveCount(0);
 
-      const drafts = await authed(
-        betaAdmin,
-        "GET",
-        "/api/studio/menus?key=main-nav&status=draft&limit=5",
-      );
-      const draftId = items<{ id: string }>(drafts.body)[0]?.id;
-      expect(draftId, "a draft menu exists after create").toBeTruthy();
+      // The row check is a substring match — it can pass before the
+      // create POST commits (a grid row already containing "draft"
+      // text), so poll the API for the draft rather than reading once.
+      let draftId: string | undefined;
+      let draftsBody: unknown;
+      await expect(async () => {
+        const drafts = await authed(
+          betaAdmin,
+          "GET",
+          "/api/studio/menus?key=main-nav&status=draft&limit=5",
+        );
+        draftsBody = drafts.body;
+        draftId = items<{ id: string }>(drafts.body)[0]?.id;
+        expect(draftId).toBeTruthy();
+      }).toPass({ timeout: 20_000 });
+      expect(
+        draftId,
+        `a draft menu exists after create — ${JSON.stringify(draftsBody)}`,
+      ).toBeTruthy();
       // Seed a parent + child tree through the §10.1 PATCH route — the
       // projection under test must convert the child's parentItemId back
       // to parentKey and strip the server ids on load.
@@ -791,11 +812,13 @@ test("menu/dashboard create buttons create empty drafts; detail round-trip saves
       expect(seeded.status, JSON.stringify(seeded.body)).toBe(200);
 
       await page.reload();
+      // The grid row loads the record into the hierarchy panel — the
+      // JSON editor sits behind the "View JSON" toggle in the new
+      // builder (tree view is the default).
+      await page.locator("tr", { hasText: "draft" }).first().click();
       await page
-        .locator("tr", { hasText: "draft" })
-        .first()
-        .getByRole("button", { name: "Edit" })
-        .click();
+        .getByRole("button", { name: "View JSON" })
+        .click({ timeout: 20_000 });
       // The editor must show the PROJECTED shape — parentKey, no ids —
       // proof projectContentForPatch ran on real items.
       const editor = page.locator("textarea").first();
@@ -807,9 +830,14 @@ test("menu/dashboard create buttons create empty drafts; detail round-trip saves
 
       // Save a one-label edit — an unchanged save proves nothing (the
       // seeded tree is already in place); the renamed label landing in
-      // the detail is the positive proof the PATCH round-tripped.
+      // the detail is the positive proof the PATCH round-tripped. The
+      // builder applies JSON through its validate gate into the tree,
+      // then "Save draft" issues the PATCH.
       await editor.fill(loaded.replace("E2E Child", "E2E Child Renamed"));
-      await page.getByRole("button", { name: "Save" }).click();
+      await page.getByRole("button", { name: "Apply to tree" }).click();
+      await page
+        .getByRole("button", { name: "Save draft" })
+        .click({ timeout: 20_000 });
       await expect(page.getByText("strict-shape")).toHaveCount(0);
       await expect(page.getByText(/STUDIO_/)).toHaveCount(0);
       await expect
@@ -880,13 +908,23 @@ test("menu/dashboard create buttons create empty drafts; detail round-trip saves
       ).toBeVisible({ timeout: 20_000 });
       await expect(dash.getByText("unexpected-key")).toHaveCount(0);
 
-      const drafts = await authed(
-        betaAdmin,
-        "GET",
-        "/api/studio/dashboards?key=home&status=draft&limit=5",
-      );
-      const draftId = items<{ id: string }>(drafts.body)[0]?.id;
-      expect(draftId, "a draft dashboard exists after create").toBeTruthy();
+      // Same substring-match race as the menu leg — poll for the draft.
+      let draftId: string | undefined;
+      let draftsBody: unknown;
+      await expect(async () => {
+        const drafts = await authed(
+          betaAdmin,
+          "GET",
+          "/api/studio/dashboards?key=home&status=draft&limit=5",
+        );
+        draftsBody = drafts.body;
+        draftId = items<{ id: string }>(drafts.body)[0]?.id;
+        expect(draftId).toBeTruthy();
+      }).toPass({ timeout: 20_000 });
+      expect(
+        draftId,
+        `a draft dashboard exists after create — ${JSON.stringify(draftsBody)}`,
+      ).toBeTruthy();
       const seeded = await authed(
         betaAdmin,
         "PATCH",

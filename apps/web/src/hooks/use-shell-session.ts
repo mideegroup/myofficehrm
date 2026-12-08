@@ -36,6 +36,10 @@ export interface ShellSession {
    *  surfaces here: `onSessionCleared` drops to /login via the guard. */
   failed: boolean;
   retry(): void;
+  /** Refetch ONLY the resolved menu descriptor — menu writes (renames,
+   *  in-place published edits) change live navigation without touching
+   *  me/tenancy/capabilities, which is what `retry` re-reads. */
+  refreshMenu(): void;
 }
 
 /**
@@ -116,6 +120,14 @@ export function useShellSession(): ShellSession {
     setAttempt((n) => n + 1);
   }, []);
 
+  const refreshMenu = useCallback(() => {
+    void studioApi.resolveMenu().then(setMenuDescriptor, (err: unknown) => {
+      // Transient refetch failures leave the previous descriptor in
+      // place — log so the silent stale-menu case is at least visible.
+      console.warn("[session] menu refresh failed", err);
+    });
+  }, []);
+
   return {
     me,
     tenant,
@@ -130,5 +142,6 @@ export function useShellSession(): ShellSession {
     layoutDescriptor,
     failed,
     retry,
+    refreshMenu,
   };
 }

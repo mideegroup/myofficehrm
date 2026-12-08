@@ -19,6 +19,7 @@ import {
   type MenuItem,
 } from "@myofficehrm/studio-schemas";
 
+import { permissionDenied } from "../shared/auth/errors.js";
 import { AuditWriter } from "../shared/audit/audit-writer.js";
 import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
 import {
@@ -38,6 +39,7 @@ import {
 import { normalizeMenuMergeItems } from "./studio-menu-merge.js";
 import {
   StudioCompositeDefinitionService,
+  type CompositeStatus,
   type InsertCompositeRowInput,
 } from "./studio-composite-definition.service.js";
 
@@ -121,6 +123,28 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
   }
   protected supersedePublished(tx: BusinessTx, key: string, exceptId: string) {
     return this.repo.supersedePublishedMenuDefinitions(tx, key, exceptId);
+  }
+
+  /* Menus alone accept in-place edits on the published row — navigation
+   * renames/reorders must not mint a new draft+publish cycle. The gate
+   * stays status-based, so archived drafts remain patchable exactly as
+   * before; superseded and purged rows are still rejected. */
+  protected override editableStatuses(): readonly CompositeStatus[] {
+    return ["draft", "published"];
+  }
+
+  /* A PATCH on the published menu is a live-config write — publish by
+   * another name — so it escalates to `studio:publish`; a `studio:write`
+   * holder without it can still patch drafts only. */
+  protected override assertPatchActor(
+    row: MenuDefinitionRow,
+    actor: Actor,
+  ): void {
+    if (
+      row.status === "published" &&
+      actor.permissions?.has("studio:publish") !== true
+    )
+      throw permissionDenied(["studio:publish"]);
   }
 
   private normalizeMergeInput(input: PatchMenuBody) {
@@ -406,7 +430,6 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
     return SCHEMA_VERSIONS.menu;
   }
   protected summaryExtra(row: MenuDefinitionRow): Record<string, unknown> {
-    void row;
-    return {};
+    return { deletedAt: row.deletedAt, purgedAt: row.purgedAt };
   }
 }

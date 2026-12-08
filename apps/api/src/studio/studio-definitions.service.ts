@@ -134,6 +134,31 @@ function frozenDraftReport(
   };
 }
 
+/** Import's replace-target selection. Versions come back version-asc, so a
+ *  first-found pick grabs the OLDEST draft — a dead row shadows a live
+ *  successor and the write lands on the wrong version (or reports frozen
+ *  while a live draft sits further down the chain). Order matters:
+ *  the LIVE draft wins; an ARCHIVED draft is still an editable row
+ *  (§10 — visibility is orthogonal to the version machine, so the
+ *  replacement lands in place and the row stays archived); a PURGED
+ *  draft is frozen and is only ever the selected row when it is the
+ *  chain's sole draft — the frozenDraftReport gate then rejects it and
+ *  no replacement mints. A chain with no draft at all creates one. */
+function selectImportDraft<
+  T extends {
+    status: string;
+    deletedAt?: Date | null | undefined;
+    purgedAt?: Date | null | undefined;
+  },
+>(versions: readonly T[]): T | undefined {
+  const drafts = versions.filter((row) => row.status === "draft");
+  return (
+    drafts.find((row) => row.deletedAt === null && row.purgedAt === null) ??
+    drafts.find((row) => row.purgedAt === null) ??
+    drafts[0]
+  );
+}
+
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map((v) => stable(v)).join(",")}]`;
   if (isObject(value)) {
@@ -1150,7 +1175,7 @@ export class StudioDefinitionsService {
       entry.key,
       true,
     );
-    const draft = versions.find((row) => row.status === "draft");
+    const draft = selectImportDraft(versions);
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (errors.length > 0 || prepared === undefined) {
       return {
@@ -1435,7 +1460,7 @@ export class StudioDefinitionsService {
       entry.key,
       true,
     );
-    const draft = versions.find((row) => row.status === "draft");
+    const draft = selectImportDraft(versions);
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (parsed.errors.length > 0 || parsed.value === undefined) {
       return {
@@ -1621,7 +1646,7 @@ export class StudioDefinitionsService {
       entry.key,
       true,
     );
-    const draft = versions.find((row) => row.status === "draft");
+    const draft = selectImportDraft(versions);
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (parsed.errors.length > 0 || parsed.value === undefined) {
       return {
@@ -1805,7 +1830,7 @@ export class StudioDefinitionsService {
       entry.key,
       true,
     );
-    const draft = versions.find((row) => row.status === "draft");
+    const draft = selectImportDraft(versions);
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (parsed.errors.length > 0 || parsed.value === undefined) {
       return {

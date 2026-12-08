@@ -1,12 +1,10 @@
 import {
   Button,
   Card,
+  ConfirmDialog,
+  ReasonDialog,
   Skeleton,
   Textarea,
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
 } from "@myofficehrm/ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -14,7 +12,7 @@ import { useShell } from "../../hooks/use-shell";
 import { t } from "../../i18n";
 import { studioApi } from "../../services/studio";
 import type { StudioRegistry } from "../../types/studio";
-import { analyzeMenuDepth, type MenuDepthAnalysis } from "./menu-depth";
+import { MenuBuilderPage } from "./menu-builder-page";
 import { StudioErrorDetails } from "./studio-error-details";
 
 const input = "h-9 rounded-lg border border-input bg-background px-2 text-sm";
@@ -57,28 +55,6 @@ function projectContentForPatch(contentKey: string, detail: Row): unknown {
       modeDefault: detail["modeDefault"],
       tokens: detail["tokens"] ?? {},
     };
-  }
-  if (contentKey === "items") {
-    const rows = Array.isArray(detail["items"])
-      ? (detail["items"] as Record<string, unknown>[])
-      : [];
-    const keyById = new Map(
-      rows.map((row) => [row["id"], row["key"]] as const),
-    );
-    return rows.map((row) => ({
-      key: row["key"],
-      label: row["label"],
-      ...(row["icon"] == null ? {} : { icon: row["icon"] }),
-      position: row["position"],
-      parentKey:
-        row["parentItemId"] == null
-          ? null
-          : (keyById.get(row["parentItemId"]) ?? null),
-      routeId: row["routeId"] ?? null,
-      badge: row["badge"] ?? null,
-      requiredPermission: row["requiredPermission"] ?? null,
-      requiredModule: row["requiredModule"] ?? null,
-    }));
   }
   if (contentKey === "widgets") {
     const rows = Array.isArray(detail["widgets"])
@@ -123,155 +99,6 @@ function parseEditorJson(text: string): { valid: boolean; value?: unknown } {
   } catch {
     return { valid: false };
   }
-}
-
-function MenuStructureHelper({
-  json,
-  validJson,
-  analysis,
-  readOnly,
-  onTextChange,
-}: {
-  json: unknown;
-  validJson: boolean;
-  analysis: MenuDepthAnalysis;
-  readOnly: boolean;
-  onTextChange(value: string): void;
-}) {
-  const canEdit = validJson && Array.isArray(json) && !readOnly;
-  const addItem = (parentKey: string | null) => {
-    if (!canEdit || !Array.isArray(json)) return;
-    const entries: unknown[] = json;
-    const usedKeys = new Set(analysis.rows.map((row) => row.key));
-    const baseKey = parentKey === null ? "menu-item" : "menu-child";
-    let key = baseKey;
-    let suffix = 2;
-    while (usedKeys.has(key)) {
-      key = `${baseKey}-${suffix}`;
-      suffix += 1;
-    }
-    let position = 1;
-    for (const entry of entries) {
-      if (typeof entry !== "object" || entry === null || Array.isArray(entry))
-        continue;
-      const value = (entry as Record<string, unknown>)["position"];
-      if (typeof value === "number" && Number.isInteger(value)) {
-        position = Math.max(position, value + 1);
-      }
-    }
-    onTextChange(
-      JSON.stringify(
-        [
-          ...entries,
-          {
-            key,
-            label: "New item",
-            position,
-            parentKey,
-            routeId: "dashboard",
-          },
-        ],
-        null,
-        2,
-      ),
-    );
-  };
-  return (
-    <TooltipProvider>
-      <div className="space-y-3 rounded-lg border border-border p-3">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="max-w-xl space-y-1">
-            <h3 className="text-sm font-medium text-foreground">
-              {t("studio.menuStructure")}
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              {t("studio.menuLeafRuleHint")}
-            </p>
-          </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!canEdit}
-            onClick={() => addItem(null)}
-          >
-            {t("studio.addRootItem")}
-          </Button>
-        </div>
-        {!validJson || !Array.isArray(json) ? (
-          <p className="text-xs text-muted-foreground">
-            {t("studio.menuStructureInvalid")}
-          </p>
-        ) : analysis.rows.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            {t("studio.menuStructureEmpty")}
-          </p>
-        ) : (
-          <div className="space-y-1">
-            {analysis.rows.map((row) => (
-              <div
-                key={`${row.index}-${row.key}`}
-                className={`flex items-center justify-between gap-2 rounded-md bg-muted/40 px-2 py-1 text-sm ${
-                  row.child ? "ml-5" : ""
-                }`}
-              >
-                <div className="min-w-0">
-                  <span className="block truncate font-medium text-foreground">
-                    {row.label}
-                  </span>
-                  <span className="block truncate font-mono text-xs text-muted-foreground">
-                    {row.key}
-                    {row.parentKey === null ? "" : ` ← ${row.parentKey}`}
-                  </span>
-                </div>
-                {row.leaf ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span
-                        tabIndex={0}
-                        className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <Button size="sm" variant="ghost" disabled>
-                          {t("studio.addChild")}
-                        </Button>
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {t("studio.menuLeafRuleHint")}
-                    </TooltipContent>
-                  </Tooltip>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={!canEdit}
-                    onClick={() => addItem(row.key)}
-                  >
-                    {t("studio.addChild")}
-                  </Button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-        {analysis.issues.length === 0 ? null : (
-          <div
-            role="alert"
-            className="space-y-1 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
-          >
-            {analysis.issues.map((issue) => (
-              <p key={`${issue.index}-${issue.key}`}>
-                {t("studio.menuLeafError", {
-                  key: issue.key,
-                  label: issue.label,
-                  parentKey: issue.parentKey,
-                })}
-              </p>
-            ))}
-          </div>
-        )}
-      </div>
-    </TooltipProvider>
-  );
 }
 
 function DefinitionManager({
@@ -346,14 +173,12 @@ function DefinitionManager({
     }, setError);
   };
   const editorJson = useMemo(() => parseEditorJson(text), [text]);
-  const menuDepthAnalysis: MenuDepthAnalysis =
-    kind === "menu" && editorJson.valid
-      ? analyzeMenuDepth(editorJson.value)
-      : { rows: [], issues: [] };
-  const menuDepthBlocked =
-    kind === "menu" && menuDepthAnalysis.issues.length > 0;
+  const status =
+    selected === null ? "" : String(selected.status ?? selected.state ?? "");
+  const editable =
+    view === activeView && status === "draft" && can("studio:write");
   const save = () => {
-    if (selected === null || menuDepthBlocked) return;
+    if (selected === null || !editable || !editorJson.valid) return;
     try {
       const content = JSON.parse(text) as unknown;
       const patchBody =
@@ -366,34 +191,91 @@ function DefinitionManager({
       setError(new Error(t("studio.invalidJson")));
     }
   };
-  const act = (verb: string) => {
-    if (selected === null) return;
-    const body =
-      verb === "purge"
-        ? { reason: window.prompt(t("studio.purgeReason")) ?? "" }
-        : {};
-    if (verb === "purge" && body.reason === "") return;
+  /** Every lifecycle action routes through `pendingAction` → a
+   *  ConfirmDialog/ReasonDialog — nothing calls `action`/`remove` from a
+   *  bare onClick. */
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const runAction = (reason?: string) => {
+    if (selected === null || pendingAction === null) return;
+    const verb = pendingAction;
+    setPendingAction(null);
+    const body = verb === "purge" ? { reason } : undefined;
     action(selected.id, verb, body).then(() => {
       setError(null);
       setSelected(null);
       refresh();
     }, setError);
   };
-  const status =
-    selected === null ? "" : String(selected.status ?? selected.state ?? "");
-  const hardDelete = () => {
+  const runHardDelete = () => {
     if (selected === null) return;
-    if (
-      !window.confirm(
-        t("studio.hardDeleteConfirm", { key: selected.key ?? selected.id }),
-      )
-    )
-      return;
+    setPendingAction(null);
     remove(selected.id).then(() => {
       setError(null);
       setSelected(null);
       refresh();
     }, setError);
+  };
+  const confirmCopy = (verb: string) => {
+    switch (verb) {
+      case "publish":
+        return {
+          title: t("studio.confirm.publish"),
+          description: t("studio.confirm.publishBody"),
+          confirmLabel: t("studio.publish"),
+          destructive: false,
+        };
+      case "unpublish":
+        return {
+          title: t("studio.confirm.unpublish"),
+          description: t("studio.confirm.unpublishBody"),
+          confirmLabel: t("studio.unpublish"),
+          destructive: false,
+        };
+      case "revise":
+        return {
+          title: t("studio.confirm.revise"),
+          description: t("studio.confirm.reviseBody", {
+            version: String(selected?.version ?? ""),
+          }),
+          confirmLabel: t("studio.revise"),
+          destructive: false,
+        };
+      case "archive":
+        return {
+          title: t("studio.confirm.archive"),
+          description: t("studio.confirm.archiveBody"),
+          confirmLabel: t("studio.archive"),
+          destructive: true,
+        };
+      case "restore":
+        return {
+          title: t("studio.confirm.restore"),
+          description: t("studio.confirm.restoreBody"),
+          confirmLabel: t("studio.restore"),
+          destructive: false,
+        };
+      case "unpurge":
+        return {
+          title: t("studio.confirm.unpurge"),
+          description: t("studio.confirm.unpurgeBody"),
+          confirmLabel: t("studio.unpurge"),
+          destructive: false,
+        };
+      case "apply":
+        return {
+          title: t("studio.confirm.apply"),
+          description: t("studio.confirm.applyBody"),
+          confirmLabel: t("studio.applyTheme"),
+          destructive: false,
+        };
+      default:
+        return {
+          title: t("studio.confirm.generic"),
+          description: undefined,
+          confirmLabel: t("common.save"),
+          destructive: false,
+        };
+    }
   };
   return (
     <Shell title={title}>
@@ -491,19 +373,6 @@ function DefinitionManager({
           <p className="text-xs text-muted-foreground">
             {t("studio.wholeTreeHint", { kind })}
           </p>
-          {kind === "menu" ? (
-            <MenuStructureHelper
-              json={editorJson.value}
-              validJson={editorJson.valid}
-              analysis={menuDepthAnalysis}
-              readOnly={
-                view !== activeView ||
-                status !== "draft" ||
-                !can("studio:write")
-              }
-              onTextChange={setText}
-            />
-          ) : null}
           {kind === "theme" &&
           view === activeView &&
           status === "draft" &&
@@ -553,20 +422,19 @@ function DefinitionManager({
           ) : null}
           <Textarea
             value={text}
+            readOnly={!editable}
             onChange={(event) => setText(event.target.value)}
             className="min-h-72 font-mono text-xs"
           />
           <StudioErrorDetails error={error} />
           <div className="flex flex-wrap gap-2">
-            <span
-              title={
-                menuDepthBlocked ? t("studio.menuLeafSaveDisabled") : undefined
-              }
+            <Button
+              size="sm"
+              disabled={!editable || !editorJson.valid}
+              onClick={save}
             >
-              <Button size="sm" disabled={menuDepthBlocked} onClick={save}>
-                {t("common.save")}
-              </Button>
-            </span>
+              {t("common.save")}
+            </Button>
             {view === activeView &&
             status === "draft" &&
             can("studio:publish") ? (
@@ -574,7 +442,7 @@ function DefinitionManager({
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => act("publish")}
+                  onClick={() => setPendingAction("publish")}
                 >
                   {t("studio.publish")}
                 </Button>
@@ -586,7 +454,7 @@ function DefinitionManager({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => act("unpublish")}
+                onClick={() => setPendingAction("unpublish")}
               >
                 {t("studio.unpublish")}
               </Button>
@@ -597,7 +465,7 @@ function DefinitionManager({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => act("revise")}
+                onClick={() => setPendingAction("revise")}
               >
                 {t("studio.revise")}
               </Button>
@@ -606,7 +474,7 @@ function DefinitionManager({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => act("archive")}
+                onClick={() => setPendingAction("archive")}
               >
                 {t("studio.archive")}
               </Button>
@@ -615,7 +483,7 @@ function DefinitionManager({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => act("restore")}
+                onClick={() => setPendingAction("restore")}
               >
                 {t("studio.restore")}
               </Button>
@@ -624,7 +492,7 @@ function DefinitionManager({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => act("purge")}
+                onClick={() => setPendingAction("purge")}
               >
                 {t("studio.purge")}
               </Button>
@@ -633,7 +501,7 @@ function DefinitionManager({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => act("unpurge")}
+                onClick={() => setPendingAction("unpurge")}
               >
                 {t("studio.unpurge")}
               </Button>
@@ -641,7 +509,11 @@ function DefinitionManager({
             {view === activeView &&
             (status === "draft" || status === "superseded") &&
             can("studio:hard-delete") ? (
-              <Button size="sm" variant="secondary" onClick={hardDelete}>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setPendingAction("hardDelete")}
+              >
                 {t("studio.hardDelete")}
               </Button>
             ) : null}
@@ -649,7 +521,7 @@ function DefinitionManager({
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => act("apply")}
+                onClick={() => setPendingAction("apply")}
               >
                 {t("studio.applyTheme")}
               </Button>
@@ -657,6 +529,44 @@ function DefinitionManager({
           </div>
         </Card>
       )}
+      {pendingAction === "purge" ? (
+        <ReasonDialog
+          open
+          onOpenChange={(open) => !open && setPendingAction(null)}
+          title={t("studio.confirm.purge")}
+          description={t("studio.confirm.purgeBody")}
+          reasonLabel={t("studio.purgeReason")}
+          confirmLabel={t("studio.purge")}
+          destructive
+          onConfirm={(reason) => runAction(reason)}
+        />
+      ) : null}
+      {pendingAction === "hardDelete" ? (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => !open && setPendingAction(null)}
+          title={t("studio.hardDelete")}
+          description={t("studio.hardDeleteConfirm", {
+            key: selected?.key ?? selected?.id ?? "",
+          })}
+          confirmLabel={t("studio.hardDelete")}
+          destructive
+          onConfirm={runHardDelete}
+        />
+      ) : null}
+      {pendingAction !== null &&
+      pendingAction !== "purge" &&
+      pendingAction !== "hardDelete" ? (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => !open && setPendingAction(null)}
+          title={confirmCopy(pendingAction).title}
+          description={confirmCopy(pendingAction).description}
+          confirmLabel={confirmCopy(pendingAction).confirmLabel}
+          destructive={confirmCopy(pendingAction).destructive}
+          onConfirm={() => runAction()}
+        />
+      ) : null}
     </Shell>
   );
 }
@@ -688,25 +598,7 @@ export function StudioFormsPage() {
   );
 }
 export function StudioMenusPage() {
-  return (
-    <DefinitionManager
-      kind="menu"
-      title={t("studio.menusTitle")}
-      contentKey="items"
-      createBody={{ key: "main-nav" }}
-      activeView="active"
-      list={(view, cursor) =>
-        studioApi.listMenus({ limit: 50, view, cursor }) as unknown as Promise<{
-          items: Row[];
-        }>
-      }
-      get={(id) => studioApi.getMenu(id) as unknown as Promise<Row>}
-      create={(body) => studioApi.createMenu(body)}
-      patch={(id, body) => studioApi.patchMenu(id, body)}
-      action={(id, verb, body) => studioApi.menuAction(id, verb, body)}
-      remove={(id) => studioApi.deleteMenu(id)}
-    />
-  );
+  return <MenuBuilderPage />;
 }
 export function StudioDashboardsPage() {
   return (

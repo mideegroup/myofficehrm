@@ -56,6 +56,7 @@ import { zodIssuesToStudio } from "./studio-forms.dto.js";
 export type Actor = {
   userId: string;
   roles?: ReadonlySet<string> | undefined;
+  permissions?: ReadonlySet<string> | undefined;
 };
 export type StudioRequestMeta = {
   ip?: string | undefined;
@@ -1192,74 +1193,92 @@ export class StudioFormsService {
     reason?: string,
   ) {
     let key = "";
-    const result = await this.repo.withTx(async (tx) => {
-      const row = await this.repo.findFormDefinitionById(tx, id, true);
-      if (row === undefined) throw studioDefNotFound();
-      key = row.key;
-      if (action === "archive" && row.status === "published") {
-        throw studioDefStateInvalid("archive", "published");
-      }
-      const state = visibilityState(row);
-      if (action === "archive") {
-        if (state !== "live") throw studioDefStateInvalid("archive", state);
+    let result: FormRow | undefined;
+    try {
+      result = await this.repo.withTx(async (tx) => {
+        const row = await this.repo.findFormDefinitionById(tx, id, true);
+        if (row === undefined) throw studioDefNotFound();
+        key = row.key;
+        if (action === "archive" && row.status === "published") {
+          throw studioDefStateInvalid("archive", "published");
+        }
+        const state = visibilityState(row);
+        if (action === "archive") {
+          if (state !== "live") throw studioDefStateInvalid("archive", state);
+          const updated = await this.repo.updateFormDefinition(tx, id, {
+            deletedAt: new Date(),
+          });
+          if (updated === undefined) throw studioDefNotFound();
+          await this.audit(tx, actor, meta, {
+            action: "studio.def.archived",
+            entityId: id,
+            changedFields: ["deletedAt"],
+            newValues: { visibility: "archived" },
+          });
+          return updated;
+        }
+        if (action === "restore") {
+          if (state !== "archived")
+            throw studioDefStateInvalid("restore", state);
+          /* Restoring a draft re-enters the live-draft slot — if a successor
+           * draft already holds it, that is a lifecycle conflict (the
+           * live-only draft index is the concurrency backstop below). */
+          if (row.status === "draft") {
+            const live = await this.repo.findDraftFormDefinition(tx, row.key);
+            if (live !== undefined && live.id !== row.id)
+              throw studioDefStateInvalid("restore", "a live draft exists");
+          }
+          const updated = await this.repo.updateFormDefinition(tx, id, {
+            deletedAt: null,
+          });
+          if (updated === undefined) throw studioDefNotFound();
+          await this.audit(tx, actor, meta, {
+            action: "studio.def.restored",
+            entityId: id,
+            changedFields: ["deletedAt"],
+            newValues: { visibility: "live" },
+          });
+          return updated;
+        }
+        if (action === "purge") {
+          if (state !== "archived") throw studioDefStateInvalid("purge", state);
+          const updated = await this.repo.updateFormDefinition(tx, id, {
+            purgedAt: new Date(),
+          });
+          if (updated === undefined) throw studioDefNotFound();
+          await this.audit(tx, actor, meta, {
+            action: "studio.def.purged",
+            entityId: id,
+            changedFields: ["purgedAt"],
+            newValues: { visibility: "purged", reason },
+          });
+          return updated;
+        }
+        if (state !== "purged") throw studioDefStateInvalid("unpurge", state);
+        if (actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true) {
+          throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
+        }
         const updated = await this.repo.updateFormDefinition(tx, id, {
-          deletedAt: new Date(),
+          purgedAt: null,
         });
         if (updated === undefined) throw studioDefNotFound();
         await this.audit(tx, actor, meta, {
-          action: "studio.def.archived",
-          entityId: id,
-          changedFields: ["deletedAt"],
-          newValues: { visibility: "archived" },
-        });
-        return updated;
-      }
-      if (action === "restore") {
-        if (state !== "archived") throw studioDefStateInvalid("restore", state);
-        const updated = await this.repo.updateFormDefinition(tx, id, {
-          deletedAt: null,
-        });
-        if (updated === undefined) throw studioDefNotFound();
-        await this.audit(tx, actor, meta, {
-          action: "studio.def.restored",
-          entityId: id,
-          changedFields: ["deletedAt"],
-          newValues: { visibility: "live" },
-        });
-        return updated;
-      }
-      if (action === "purge") {
-        if (state !== "archived") throw studioDefStateInvalid("purge", state);
-        const updated = await this.repo.updateFormDefinition(tx, id, {
-          purgedAt: new Date(),
-        });
-        if (updated === undefined) throw studioDefNotFound();
-        await this.audit(tx, actor, meta, {
-          action: "studio.def.purged",
+          action: "studio.def.unpurged",
           entityId: id,
           changedFields: ["purgedAt"],
-          newValues: { visibility: "purged", reason },
+          newValues: { visibility: "archived", sysadmin: true },
         });
         return updated;
-      }
-      if (state !== "purged") throw studioDefStateInvalid("unpurge", state);
-      if (actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true) {
-        throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
-      }
-      const updated = await this.repo.updateFormDefinition(tx, id, {
-        purgedAt: null,
       });
-      if (updated === undefined) throw studioDefNotFound();
-      await this.audit(tx, actor, meta, {
-        action: "studio.def.unpurged",
-        entityId: id,
-        changedFields: ["purgedAt"],
-        newValues: { visibility: "archived", sysadmin: true },
-      });
-      return updated;
-    });
+    } catch (error) {
+      /* Restore races: another tx minted the live draft between findDraft
+       * and the stamp-clear — the live-only draft index is the backstop. */
+      if (action === "restore" && isUniqueViolation(error))
+        throw studioDefStateInvalid("restore", "a live draft exists");
+      throw error;
+    }
     this.invalidate(key);
-    return this.get(result.id, actor);
+    return this.get(result!.id, actor);
   }
 
   archive(id: string, actor: Actor, meta: StudioRequestMeta) {

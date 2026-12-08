@@ -19,6 +19,8 @@ import {
   insertEmployeeDocument,
   insertFileObject,
   insertPermission,
+  listAuditLogs,
+  type TenantExecutor,
 } from "@myofficehrm/db-business";
 
 import { REQUIRED_PERMISSIONS_KEY } from "./shared/auth/decorators.js";
@@ -29,6 +31,7 @@ import {
 } from "./shared/crypto/env-kms.provider.js";
 import { TenantDekService } from "./shared/crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "./shared/crypto/tenant-key-store.js";
+import { TENANT_EXECUTOR } from "./shared/db/tenant-executor.js";
 import { SEED_SYSADMIN_ROLE_KEY } from "./shared/org/org.repository.js";
 import {
   StudioEngineService,
@@ -46,6 +49,7 @@ import {
 } from "./studio/studio-builders.controller.js";
 import { StudioDashboardsService } from "./studio/studio-dashboards.service.js";
 import { StudioDefinitionsService } from "./studio/studio-definitions.service.js";
+import { StudioFormsService } from "./studio/studio-forms.service.js";
 import { StudioMenusService } from "./studio/studio-menus.service.js";
 import { StudioThemesService } from "./studio/studio-themes.service.js";
 
@@ -61,6 +65,8 @@ let context: TenantContext;
 let menus: StudioMenusService;
 let dashboards: StudioDashboardsService;
 let themes: StudioThemesService;
+let forms: StudioFormsService;
+let executor: TenantExecutor;
 let definitions: StudioDefinitionsService;
 let engine: StudioEngineService;
 let repo: StudioRepository;
@@ -175,6 +181,8 @@ beforeAll(async () => {
   menus = app.get(StudioMenusService);
   dashboards = app.get(StudioDashboardsService);
   themes = app.get(StudioThemesService);
+  forms = app.get(StudioFormsService);
+  executor = app.get(TENANT_EXECUTOR);
   definitions = app.get(StudioDefinitionsService);
   engine = app.get(StudioEngineService);
   repo = app.get(StudioRepository);
@@ -271,6 +279,276 @@ describe("P4-T8 studio builders", () => {
           .create({ key: "main-nav" }, actor(tenantId))
           .catch((e: unknown) => e);
         expect(code(bad)).toBe("STUDIO_DEF_STATE_INVALID");
+      });
+    },
+  );
+
+  envIt(
+    "published menus accept in-place content PATCHes without minting a version",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ key: "main-nav" }, a);
+        await menus.patch(
+          created.id,
+          {
+            items: [
+              { key: "dashboard", label: "Home base", position: 1 },
+              {
+                key: "hr-shortcut",
+                label: "HR shortcut",
+                position: 2,
+                routeId: "leave",
+                requiredModule: "leave",
+              },
+            ],
+          },
+          a,
+        );
+        const published = await menus.publish(created.id, a);
+        expect(published.status).toBe("published");
+
+        const patched = await menus.patch(
+          created.id,
+          {
+            items: [
+              { key: "dashboard", label: "Renamed home", position: 1 },
+              {
+                key: "hr-shortcut",
+                label: "People shortcut",
+                position: 2,
+                routeId: "leave",
+                requiredModule: "leave",
+              },
+            ],
+          },
+          a,
+        );
+        /* In-place: same row, same lifecycle stamp, no new draft or
+         * superseded row — only items[] is rewritten. */
+        expect(patched.id).toBe(created.id);
+        expect(patched.status).toBe("published");
+        expect(patched.version).toBe(published.version);
+        const rows = (patched.items as { key: string; label: string }[]).map(
+          (item) => item.key,
+        );
+        expect(rows).toEqual(["dashboard", "hr-shortcut"]);
+        expect(
+          (patched.items as { key: string; label: string }[]).find(
+            (item) => item.key === "dashboard",
+          )?.label,
+        ).toBe("Renamed home");
+        const chain = await repo.withTx((tx) =>
+          repo.listMenuDefinitionsByKey(tx, "main-nav", false),
+        );
+        expect(chain).toHaveLength(1);
+
+        const audit = await executor.withTenant(tenantId as TenantId, (tx) =>
+          listAuditLogs(tx),
+        );
+        const updates = audit.filter(
+          (row) =>
+            row.action === "studio.def.updated" && row.entityId === created.id,
+        );
+        expect(updates).toHaveLength(2);
+
+        const resolved = await engine.resolveMenu("main-nav", caller(a));
+        expect(
+          resolved.groups
+            .find((group) => group.key === "workspace")
+            ?.items.find((item) => item.key === "dashboard")?.label,
+        ).toBe("Renamed home");
+        expect(
+          resolved.groups
+            .find((group) => group.key === "configured")
+            ?.items.find((item) => item.key === "hr-shortcut")?.label,
+        ).toBe("People shortcut");
+      });
+    },
+  );
+
+  envIt(
+    "published PATCH stays draft-only on dashboards, themes, and forms",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const meta = {
+          ip: "203.0.113.10",
+          userAgent: "studio-builders-spec/1.0",
+          requestId: randomUUID(),
+        };
+
+        const dashboard = await dashboards.create({ key: "home" }, a);
+        await dashboards.publish(dashboard.id, a);
+        const dashboardPatch = await dashboards
+          .patch(dashboard.id, { widgets: [] }, a)
+          .catch((e: unknown) => e);
+        expect(code(dashboardPatch)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        const theme = await themes.create(
+          {
+            key: "published-patch-theme",
+            scheme: "default",
+            modeDefault: "system",
+            tokens: {},
+          },
+          a,
+        );
+        await themes.publish(theme.id, a);
+        const themePatch = await themes
+          .patch(
+            theme.id,
+            { scheme: "default", modeDefault: "system", tokens: {} },
+            a,
+          )
+          .catch((e: unknown) => e);
+        expect(code(themePatch)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        const form = await forms.create(
+          { key: "employee" },
+          undefined,
+          a,
+          meta,
+        );
+        await forms.publish(form.id, a, meta);
+        const formPatch = await forms
+          .patch(form.id, { sections: [] }, a, meta)
+          .catch((e: unknown) => e);
+        expect(code(formPatch)).toBe("STUDIO_DEF_STATE_INVALID");
+      });
+    },
+  );
+
+  envIt(
+    "superseded and archived menus still reject content PATCHes",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ key: "main-nav" }, a);
+        await menus.patch(
+          created.id,
+          { items: [{ key: "dashboard", label: "One", position: 1 }] },
+          a,
+        );
+        await menus.publish(created.id, a);
+        const revised = await menus.revise(created.id, a);
+        await menus.publish(revised.id, a);
+        const superseded = await menus.get(created.id, a);
+        expect(superseded.status).toBe("superseded");
+
+        const supersededPatch = await menus
+          .patch(
+            created.id,
+            { items: [{ key: "dashboard", label: "Two", position: 1 }] },
+            a,
+          )
+          .catch((e: unknown) => e);
+        expect(code(supersededPatch)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        await menus.archive(created.id, a);
+        const archivedSuperseded = await menus
+          .patch(
+            created.id,
+            { items: [{ key: "dashboard", label: "Three", position: 1 }] },
+            a,
+          )
+          .catch((e: unknown) => e);
+        expect(code(archivedSuperseded)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        /* The status-based gate keeps the archived-DRAFT carve-out intact:
+         * archiving a live draft still allows content corrections. */
+        const draft = await menus.revise(revised.id, a);
+        await menus.archive(draft.id, a);
+        const archivedDraft = await menus.patch(
+          draft.id,
+          { items: [{ key: "dashboard", label: "Four", position: 1 }] },
+          a,
+        );
+        expect(archivedDraft.deletedAt).not.toBeNull();
+        expect(
+          (archivedDraft.items as { key: string; label: string }[]).find(
+            (item) => item.key === "dashboard",
+          )?.label,
+        ).toBe("Four");
+      });
+    },
+  );
+
+  envIt(
+    "an archived or purged draft does not block revise",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ key: "main-nav" }, a);
+        await menus.publish(created.id, a);
+
+        /* Archived draft: visibility stamps leave `status: "draft"` in
+         * place, so findDraft must filter them out or revise wedges on
+         * a row that can never be published. */
+        const archivedDraft = await menus.revise(created.id, a);
+        await menus.archive(archivedDraft.id, a);
+        const afterArchived = await menus.revise(created.id, a);
+        expect(afterArchived.version).toBe(3);
+        expect(afterArchived.status).toBe("draft");
+
+        /* Purged draft: same invisibility at the next visibility tier. */
+        await menus.archive(afterArchived.id, a);
+        await menus.purge(afterArchived.id, a, "stale draft");
+        const afterPurged = await menus.revise(created.id, a);
+        expect(afterPurged.version).toBe(4);
+        expect(afterPurged.status).toBe("draft");
+      });
+    },
+  );
+
+  envIt(
+    "published menu PATCH escalates to studio:publish; restoring a dead draft conflicts",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const writeOnly: AuthPrincipal = {
+          ...a,
+          permissions: new Set(["studio:read", "studio:write"]),
+        };
+        const created = await menus.create({ key: "main-nav" }, a);
+        await menus.publish(created.id, a);
+
+        /* studio:write alone cannot edit the live menu — the published
+         * PATCH is a publish-equivalent write. */
+        const denied = await menus
+          .patch(
+            created.id,
+            { items: [{ key: "dashboard", label: "X", position: 1 }] },
+            writeOnly,
+          )
+          .catch((e: unknown) => e);
+        expect((denied as HttpException).getStatus()).toBe(403);
+        await menus.patch(
+          created.id,
+          { items: [{ key: "dashboard", label: "Y", position: 1 }] },
+          a,
+        );
+
+        /* Archive a draft, mint a live successor — restoring the dead
+         * draft then re-enters the occupied draft slot: a lifecycle
+         * conflict, never an untranslated 500. */
+        const deadDraft = await menus.revise(created.id, a);
+        await menus.archive(deadDraft.id, a);
+        await menus.revise(created.id, a);
+        const restored = await menus
+          .restore(deadDraft.id, a)
+          .catch((e: unknown) => e);
+        expect(code(restored)).toBe("STUDIO_DEF_STATE_INVALID");
       });
     },
   );
@@ -444,6 +722,85 @@ describe("P4-T8 studio builders", () => {
           "VALIDATION_FAILED",
         );
         expectLeafError(publishErr);
+      });
+    },
+  );
+
+  envIt(
+    "menu routeless tenant roots act as group headers and empty routeless roots do not render",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ key: "main-nav" }, a);
+
+        /* A tenant CHILD without a route is still rejected — only
+         * top-level items may be routeless group headers. */
+        const childErr = await expectHttp(
+          menus.patch(
+            created.id,
+            {
+              items: [
+                { key: "quick-links", label: "Quick Links", position: 1 },
+                {
+                  key: "ql-child",
+                  label: "Child",
+                  position: 1,
+                  parentKey: "quick-links",
+                },
+              ],
+            },
+            a,
+          ),
+          422,
+          "VALIDATION_FAILED",
+        );
+        expect(detailCodes(childErr)).toContain("bad-value-type");
+
+        /* Routeless root + routed children saves, publishes, and
+         * resolves — the header carries its children. A second routeless
+         * root with NO children drops out of the resolved nav entirely
+         * (empty chrome). */
+        await menus.patch(
+          created.id,
+          {
+            items: [
+              { key: "quick-links", label: "Quick Links", position: 1 },
+              { key: "empty-group", label: "Empty", position: 2 },
+              {
+                key: "ql-dashboard",
+                label: "Dashboard",
+                position: 1,
+                parentKey: "quick-links",
+                routeId: "dashboard",
+              },
+              {
+                key: "ql-leave",
+                label: "Leave Request",
+                position: 2,
+                parentKey: "quick-links",
+                routeId: "leave",
+              },
+            ],
+          },
+          a,
+        );
+        await menus.publish(created.id, a);
+        const resolved = await engine.resolveMenu("main-nav", caller(a));
+        const configured = resolved.groups.find((g) => g.key === "configured");
+        const quickLinks = configured?.items.find(
+          (i) => i.key === "quick-links",
+        );
+        expect(quickLinks).toBeDefined();
+        expect(quickLinks?.routeId).toBeUndefined();
+        expect(quickLinks?.children.map((c) => c.key)).toEqual([
+          "ql-dashboard",
+          "ql-leave",
+        ]);
+        expect(configured?.items.some((i) => i.key === "empty-group")).toBe(
+          false,
+        );
       });
     },
   );

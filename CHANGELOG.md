@@ -8,6 +8,203 @@ versioning follows SemVer once tagged releases begin.
 
 ### Features
 
+- **Menu Builder business UI + published-menu in-place PATCH** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review):
+  `/studio/menus` is rebuilt from the generic `DefinitionManager` JSON
+  textarea into a two-tab business UI on the design system — a version grid
+  (client-bucketed Active/Superseded/Archived/All views over one `view=all`
+  fetch, `StatusPill` lifecycle badges, permission-gated row actions routed
+  through `ConfirmDialog`/`ReasonDialog`) plus a hierarchy panel with tree
+  editing (sibling reorder, subtree delete, two-level add, unsaved-changes
+  guard), and a "Custom Menu Name" tab that renames builtin/tenant labels on
+  a launcher-style tile grid with inline rename/reset backed by the
+  `menu-write-path` routers. The item sheet follows the `/employees`
+  record-sheet convention — opens read-only, Edit flips the fields,
+  `MENU DETAILS` bordered field rows, Cancel | Save Changes footer, Remove
+  routed through the panel's confirm. On the API the composite draft-only
+  write gate is extracted to `editableStatuses()` — `StudioMenusService`
+  overrides it to `["draft","published"]`, so `PATCH` on a published
+  `main-nav` rewrites `items[]` in place (same `validateContent` + merge
+  validation, `studio.def.updated` audit, `invalidate(key)`; status/version
+  unchanged) while forms/dashboards/themes stay draft-only. Menu summaries
+  now expose `deletedAt`/`purgedAt` for client bucketing; the ui package
+  gains the `ReasonDialog` primitive plus `statusTints` lifecycle tones;
+  `session.refreshMenu()` refetches only the resolved menu (failures log a
+  console warning); `menu-depth.ts` is absorbed by `menu-write-path.ts`;
+  `POST /studio/menus/validate` gains a client wired into the panel's
+  editable JSON view (validate + apply-to-tree); `DefinitionManager`
+  actions are retrofitted to dialog confirmations and its Save/JSON editor
+  is gated on editable status. Review-hardening details: `treeToItems`
+  keeps builtin-keyed rows on their stored group position (flat-index
+  emission silently reordered them in the resolved nav) and hides `↑`/`↓`
+  on those rows; `+ Child`/parent options only offer merge-valid parents —
+  builtin roots absent from `items[]` are offered and materialized as
+  default override rows on apply; badge options come from the
+  `BADGE_SOURCES` vocabulary; Revise is hidden while a live draft exists;
+  builtin subtree-deletes confirm with revert-to-default copy; the panel's
+  save cluster renders only while the tree is dirty.
+
+- **Studio draft uniqueness is visibility-aware + grid lifecycle fixes**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): `findDraft{Form,Menu,Dashboard,Theme}Definition` now
+  filter `deleted_at`/`purged_at`, and the four `*_one_draft_per_key`
+  partial unique indexes gain live-only predicates in the original
+  migration files (pre-release — no production data to migrate) —
+  archive/purge stamp the row without clearing
+  `status='draft'`, so a dead draft occupied the one-open-draft slot
+  forever and wedged `revise` on `STUDIO_DEF_STATE_INVALID` "a live draft
+  exists"; a DB-gated spec pins archived/purged drafts not blocking
+  revise. The menu version grid mirrors the server's lifecycle guards:
+  Hard delete is offered on live draft/superseded rows (was purged-only,
+  which the server always rejects); the inspector panel mirrors the
+  grid's view bucket — same-id status transitions clear it while
+  cross-version actions (revise, restore) auto-follow into the bucket
+  the new record lands in.
+
+- **Studio builder review round-2** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review):
+  published-menu PATCH escalates to `studio:publish` per row (a live
+  menu edit is publish-equivalent — `assertPatchActor` hook +
+  `Actor.permissions`); `persistToPublished` takes an item OPERATION
+  applied to the write target's own items so a label rename can no
+  longer wipe a draft's saved content; import selects only a LIVE
+  draft for replace-draft (dead drafts mint new versions;
+  `frozenDraftReport` retired); restoring a draft while a live
+  successor holds the draft slot returns a lifecycle conflict instead
+  of an untranslated 500 (composite + forms restore paths); `noChain`
+  matches the server's permanent-key rule (archived-only chains stop
+  advertising Add menu, and a failed chain fetch stays `null` rather
+  than faking empty); the hierarchy panel stays mounted across tab
+  switches (`forceMount`) so the working tree survives; Apply-to-tree
+  runs the canonical `validateMenu` gate first — cyclic/dangling/
+  duplicate JSON keeps its error state instead of silently dropping
+  items; the post-mutation record refetch only applies while the
+  selection still points at the same record (revise no longer reopens
+  the source version over the new draft).
+
+- **Studio builder review round-3** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review):
+  three interactions introduced by the mounted-panel change are closed
+  — the record reseed now skips only a same-version refetch that
+  disagrees with a DIRTY working tree (a label save landing on a
+  different version can no longer erase unsaved hierarchy edits, while
+  post-save and identical refetches still re-baseline; the panel also
+  stamps the baseline on its own successful write); JSON validate/apply
+  callbacks carry a monotonic sequence + record/text guards so a
+  validation that returns after a version switch or further typing is
+  dropped instead of installing the previous version's items; and the
+  force-mounted builder tab gains an explicit `hidden` so the inactive
+  panel leaves the a11y tree and hit-testing instead of staying
+  visible and interactive.
+
+- **E2E: studio-surfaces menu leg updated for the Menu Builder UI**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): the lane's menu leg still drove the retired generic
+  DefinitionManager flow (`Create draft` → row `Edit` → `textarea` →
+  `Save`); the missing "create draft" button burned the 540s test
+  timeout × retry on every push, cancelling the 15-minute e2e job. Now:
+  `Add menu` (only when the chain is empty — re-runs still converge) →
+  row click loads the hierarchy panel → `View JSON` → edit →
+  `Apply to tree` → `Save draft`. The drafts-list assertions on both
+  menu + dashboard legs poll the API — the `tr` substring check can
+  pass before the create POST commits.
+
+- **Studio builder review — DB-gated regression fixes** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review): two
+  CI-only spec failures traced to earlier rounds — (1) import's
+  draft-target selection restored to preference ordering
+  (`selectImportDraft`: live draft → archived draft → purged draft) with
+  the `frozenDraftReport`/`lifecycle-frozen` gate reinstated across all
+  four apply paths — an ARCHIVED draft takes the replacement in place
+  without being restored (§10: visibility is orthogonal), a chain whose
+  only draft is PURGED freezes with no minted replacement, and a live
+  draft still beats a dead one (the original defect); (2)
+  `filterMenuGroups` exempts `unresolved` rows from the routeless-leaf
+  drop — an unknown route compiles to no `routeId`, so the diagnostic
+  row (`unresolved: true, reason: "unknown-route"`) was being eaten as
+  empty chrome before the caller could see it.
+
+- **Studio builder review round-6 — merged-JSON validation gate**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): `applyJsonToTree` now validates the MERGED item set
+  through `validateMenu` before `itemsToTree` — a JSON edit and a saved
+  edit could combine individually valid `parentKey` writes into a cycle
+  (different rows → no field conflict), and `itemsToTree` silently
+  drops unreachable nodes so publish would have deleted both links. On
+  merged-validation failure the buffer and working tree stay put with
+  the canonical issue list shown; the response guard additionally
+  requires the working snapshot to be unchanged since the merge (a
+  second rebase landing mid-flight invalidates the apply). Regression
+  test pins the cycle-in-merge → zero-rooted-nodes behavior.
+
+- **Studio builder review round-5 — rebase edge cases + parent-route
+  reachability** (2026-12-08, on `feature/studio-menu-builder` —
+  uncommitted pending owner review): three review findings on the
+  rebase/dedup work — (1) `mergeMenuItems` restores a builtin-default
+  anchor row when a server-dropped override (e.g. a name reset) still
+  parents merged children — an unsaved child under a reset built-in no
+  longer promotes to the root/`configured` group on publish, and its
+  stored `parentItemId` still resolves; (2) the JSON editor tracks the
+  snapshot its buffer seeded from — typed-but-unapplied JSON survives a
+  same-record rebase (reseed now fires only on a clean buffer or a
+  record switch), and Apply reconciles the buffer through
+  `mergeMenuItems` instead of installing a stale snapshot over merged
+  server edits; (3) routed parents keep their destination — `itemAsChild`
+  + the launcher drill-down lead with an explicit `nav.openItem`
+  ("Open {label}") row/tile, so configured children under a routed item
+  (builtin `notifications`, or a tenant root) can't strand its page;
+  routeless parents stay child-only containers.
+
+- **Spec: Reports nav surface + built-in definitions** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review):
+  `workflow-reporting` v0.1 → **0.2** — new §11.4 specs built-in report
+  definitions as DATA (code-owned `BUILTIN_REPORT_DEFINITIONS` seeded
+  per tenant as published v1 rows with a `builtin` flag — the §3.2
+  workflow posture verbatim, idempotent on key_normalized + backfill
+  migration) and an `enabled` fail-closed flag (absent from nav AND
+  non-executable, status-independent); new §15.4 specs the end-user
+  **Reports** nav surface — `REPORT_NAV_CATEGORIES` routeless parents
+  with published+enabled definitions INJECTED as children at
+  `resolve/menu` (decision note: injection over menu_items rows because
+  a custom report is tenant data with no routeId and menu config must
+  never re-gate reports), the parameterized `report-viewer` →
+  `/reports/:key` destination, permission projection from the
+  dataSource rootRowAccess.permission + `report:execute`, empty-
+  category drop, menu-cache invalidation on report writes, and the
+  `admin-reports` → Studio "Report Builder" relocation; seeds §20 +
+  finding F-WR-10 added. `config-engine` v0.6 → **0.7** — §2.4 records
+  resolution's third dynamic item source.
+
+- **Studio builder review round-4 — saved-vs-working rebase**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): a same-version refetch that lands over a dirty
+  working tree no longer leaves the tree's baseline stale — it runs a
+  field-level three-way rebase (`mergeMenuItems`: prior snapshot vs
+  fresh server items vs working copy), so a Custom Menu Name rename on
+  an unedited item survives inside the tree and publishing can't undo
+  it. Divergent same-field edits keep the local value provisionally and
+  open a resolution dialog listing each conflicting key/field — "Keep
+  my edits" / "Use saved values" (`applyMergeServerValues`); the saved
+  snapshot advances to the fresh fetch either way so dirty tracks only
+  remaining local intent.
+
+- **Menu group headers — routeless roots + no self-row duplication**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): a tenant ROOT menu item no longer requires a
+  Destination Page — `normalizeMenuMergeItems` enforces `routeId` only
+  for tenant children (a child is a leaf with nowhere else to go), so a
+  "Quick Links"-style top-level item can save as a pure grouping
+  header; the item sheet's required asterisk and `canApply` follow the
+  same rule. `filterMenuGroups` now drops a route-less TENANT item with
+  no surviving children — empty chrome — while builtin route-less
+  leaves keep the disabled unshipped-module affordance. A parent with
+  children no longer repeats itself as a dropdown/launcher row:
+  `itemAsChild` returns no self-row for any parent (only tenant roots
+  could carry a route + children — builtin parents are all routeless),
+  and the app launcher's drilled view drops its self-tile; the
+  duplicated "Quick links" row under its own header is gone from
+  top-nav submenus, mini-sidebar rows, and the launcher.
+
 - **Navigation launcher chrome** (2026-12-06, on
   `feature/nav-launcher-chrome` — uncommitted pending owner review): the
   additive 9-dot app launcher sits immediately left of the logo on desktop,
