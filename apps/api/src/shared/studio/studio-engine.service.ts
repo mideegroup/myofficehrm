@@ -1630,9 +1630,13 @@ export class StudioEngineService {
        * chrome and drop; a route-less TENANT leaf drops too — it has no
        * destination and no children, so there is nothing to render (the
        * disabled unshipped affordance is the builtin convention and only
-       * applies to code items — tenant children always carry a route). */
+       * applies to code items — tenant children always carry a route).
+       * An UNRESOLVED row is exempt: an unknown route compiles to no
+       * routeId, but the row is a diagnostic, not empty chrome — the
+       * caller must still see why it does not navigate. */
       if (
         item.routeId === undefined &&
+        item.unresolved !== true &&
         children.length === 0 &&
         (item.children.length > 0 || item.source === "definition")
       ) {

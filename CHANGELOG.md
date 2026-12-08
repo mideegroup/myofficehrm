@@ -97,6 +97,33 @@ versioning follows SemVer once tagged releases begin.
   panel leaves the a11y tree and hit-testing instead of staying
   visible and interactive.
 
+- **E2E: studio-surfaces menu leg updated for the Menu Builder UI**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): the lane's menu leg still drove the retired generic
+  DefinitionManager flow (`Create draft` → row `Edit` → `textarea` →
+  `Save`); the missing "create draft" button burned the 540s test
+  timeout × retry on every push, cancelling the 15-minute e2e job. Now:
+  `Add menu` (only when the chain is empty — re-runs still converge) →
+  row click loads the hierarchy panel → `View JSON` → edit →
+  `Apply to tree` → `Save draft`. The drafts-list assertions on both
+  menu + dashboard legs poll the API — the `tr` substring check can
+  pass before the create POST commits.
+
+- **Studio builder review — DB-gated regression fixes** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review): two
+  CI-only spec failures traced to earlier rounds — (1) import's
+  draft-target selection restored to preference ordering
+  (`selectImportDraft`: live draft → archived draft → purged draft) with
+  the `frozenDraftReport`/`lifecycle-frozen` gate reinstated across all
+  four apply paths — an ARCHIVED draft takes the replacement in place
+  without being restored (§10: visibility is orthogonal), a chain whose
+  only draft is PURGED freezes with no minted replacement, and a live
+  draft still beats a dead one (the original defect); (2)
+  `filterMenuGroups` exempts `unresolved` rows from the routeless-leaf
+  drop — an unknown route compiles to no `routeId`, so the diagnostic
+  row (`unresolved: true, reason: "unknown-route"`) was being eaten as
+  empty chrome before the caller could see it.
+
 - **Studio builder review round-6 — merged-JSON validation gate**
   (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
   owner review): `applyJsonToTree` now validates the MERGED item set
