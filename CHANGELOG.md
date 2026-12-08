@@ -8,6 +8,17 @@ versioning follows SemVer once tagged releases begin.
 
 ### Features
 
+- **Named multi-menu chains** (2026-12-09, on `feature/studio-nav-model` —
+  uncommitted pending owner review): menu definitions gain tenant-visible
+  `name` while `key` becomes a server-minted chain slug; creation,
+  rename, restore/unpurge replacement names, import/export round-trips, and
+  service-level name uniqueness cover active, archived, and purged-restorable
+  chains. Publication is now tenant-wide — publishing any chain supersedes the
+  incumbent across chains, backed by the per-tenant singleton partial unique —
+  and menu resolution keeps `main-nav` only as the internal resolve/cache
+  target. The Menu Builder gains name dialogs, chain filtering, a rename row
+  action, incumbent-name publish warnings, and restore-conflict renaming.
+
 - **Menu Builder business UI + published-menu in-place PATCH** (2026-12-08, on
   `feature/studio-menu-builder` — uncommitted pending owner review):
   `/studio/menus` is rebuilt from the generic `DefinitionManager` JSON

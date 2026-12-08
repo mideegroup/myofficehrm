@@ -184,7 +184,8 @@ const navRouteIds = new Set<string>(
   NAV_ROUTE_REGISTRY.map((route) => route.routeId),
 );
 export const menuDefinitionSchema = compositeDefinitionSkeletonSchema.extend({
-  key: menuTargetSchema,
+  key: definitionKeySchema,
+  name: z.string().trim().min(1).max(200),
 });
 export type MenuDefinition = z.infer<typeof menuDefinitionSchema>;
 

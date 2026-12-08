@@ -234,6 +234,8 @@ export async function listCustomFieldDefinitionsByKeys(
 
 export interface InsertCompositeDefinitionInput {
   key: string;
+  /** Menu chains only — the tenant-visible chain label (§7.1). */
+  name?: string | undefined;
   version: number;
   status?: "draft" | "published" | "superseded" | undefined;
   schemaVersion: number;
@@ -555,7 +557,7 @@ export async function listFormFieldsBySectionIds(
 export async function insertMenuDefinition(
   tx: BusinessTx,
   tenantId: string,
-  input: InsertCompositeDefinitionInput,
+  input: InsertCompositeDefinitionInput & { name: string },
 ): Promise<MenuDefinitionRow> {
   return insertReturning(
     await tx
@@ -568,17 +570,11 @@ export async function insertMenuDefinition(
 
 export async function findPublishedMenuDefinition(
   tx: BusinessTx,
-  key: string,
 ): Promise<MenuDefinitionRow | undefined> {
   const rows = await tx
     .select()
     .from(menuDefinitions)
-    .where(
-      and(
-        eq(menuDefinitions.key, key),
-        eq(menuDefinitions.status, "published"),
-      ),
-    )
+    .where(eq(menuDefinitions.status, "published"))
     .limit(1);
   return rows[0];
 }
@@ -945,6 +941,7 @@ export async function deleteThemeTokensForDefinition(
 
 export interface UpdateCompositeDefinitionPatch {
   status?: "draft" | "published" | "superseded" | undefined;
+  name?: string | undefined;
   schemaVersion?: number | undefined;
   publishedAt?: Date | null | undefined;
   publishedBy?: string | null | undefined;
@@ -1132,7 +1129,6 @@ export async function listMenuDefinitions(
 
 export async function supersedePublishedMenuDefinitions(
   tx: BusinessTx,
-  key: string,
   exceptId: string,
 ): Promise<MenuDefinitionRow[]> {
   return tx
@@ -1145,7 +1141,6 @@ export async function supersedePublishedMenuDefinitions(
     })
     .where(
       and(
-        eq(menuDefinitions.key, key),
         eq(menuDefinitions.status, "published"),
         ne(menuDefinitions.id, exceptId),
       ),

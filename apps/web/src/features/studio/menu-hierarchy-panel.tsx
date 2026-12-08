@@ -39,6 +39,7 @@ import {
   builtinNavIndex,
   detailItemsToInput,
   itemsToTree,
+  isLive,
   liveChain,
   mergeMenuItems,
   persistToDraft,
@@ -338,7 +339,7 @@ export function MenuHierarchyPanel({
       try {
         const draft = await persistToDraft(
           studioMenuApi,
-          rows ?? [],
+          (rows ?? []).filter((row) => row.key === record.key),
           items,
           record.id,
         );
@@ -365,13 +366,18 @@ export function MenuHierarchyPanel({
     });
 
   const saveAsDraftFromPublished = () => {
-    const draft = liveChain(rows ?? []).draft;
+    const draft = liveChain(rows ?? [], record?.key ?? "").draft;
     if (draft !== undefined) {
       setPending({ kind: "overwrite-draft" });
       return;
     }
     setSaving(true);
-    persistToDraft(studioMenuApi, rows ?? [], items, record!.id)
+    persistToDraft(
+      studioMenuApi,
+      (rows ?? []).filter((row) => row.key === record!.key),
+      items,
+      record!.id,
+    )
       .then((draftDetail) => {
         setError(null);
         onChanged();
@@ -381,7 +387,10 @@ export function MenuHierarchyPanel({
   };
 
   const saveAndPublish = () => {
-    if (liveChain(rows ?? []).published !== undefined) {
+    const incumbent = rows?.find(
+      (row) => isLive(row) && row.status === "published",
+    );
+    if (incumbent !== undefined) {
       setPending({ kind: "publish-replace" });
       return;
     }
@@ -439,7 +448,7 @@ export function MenuHierarchyPanel({
     const recordId = record?.id ?? null;
     const text = jsonText;
     setJsonStatus("checking");
-    void studioApi.validateMenu({ key: "main-nav", items: parsed }).then(
+    void studioApi.validateMenu({ items: parsed }).then(
       () => {
         if (jsonRequestLive(seq, recordId, text)) setJsonStatus("valid");
       },
@@ -466,7 +475,7 @@ export function MenuHierarchyPanel({
     const recordId = record?.id ?? null;
     const text = jsonText;
     setJsonStatus("checking");
-    void studioApi.validateMenu({ key: "main-nav", items: parsed }).then(
+    void studioApi.validateMenu({ items: parsed }).then(
       () => {
         if (!jsonRequestLive(seq, recordId, text)) return;
         /* Reconcile the buffer against the tree as it stands NOW — the
@@ -490,7 +499,7 @@ export function MenuHierarchyPanel({
          * the buffer and the working tree stay put. A second rebase
          * between the merge and the response invalidates it — the
          * merged set was computed against a snapshot that moved. */
-        void studioApi.validateMenu({ key: "main-nav", items: merged }).then(
+        void studioApi.validateMenu({ items: merged }).then(
           () => {
             if (!jsonRequestLive(seq, recordId, text)) return;
             if (liveState.current.itemsJson !== itemsJson) return;
@@ -768,7 +777,12 @@ export function MenuHierarchyPanel({
         return {
           title: t("studio.menuBuilder.publishTitle"),
           description: t("studio.menuBuilder.publishReplace", {
-            version: liveChain(rows ?? []).published?.version ?? 0,
+            name:
+              rows?.find((row) => isLive(row) && row.status === "published")
+                ?.name ?? "",
+            version:
+              rows?.find((row) => isLive(row) && row.status === "published")
+                ?.version ?? 0,
           }),
           confirmLabel: t("studio.menuBuilder.publish"),
           destructive: false,
@@ -777,7 +791,8 @@ export function MenuHierarchyPanel({
         return {
           title: t("studio.menuBuilder.overwriteDraftTitle"),
           description: t("studio.menuBuilder.overwriteDraftBody", {
-            version: liveChain(rows ?? []).draft?.version ?? 0,
+            version:
+              liveChain(rows ?? [], record?.key ?? "").draft?.version ?? 0,
           }),
           confirmLabel: t("studio.menuBuilder.saveAsDraft"),
           destructive: false,
@@ -816,7 +831,7 @@ export function MenuHierarchyPanel({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold text-foreground">
-                  {record.key}
+                  {record.name}
                 </h2>
                 <span className="text-xs text-muted-foreground">
                   v{record.version}
@@ -846,7 +861,7 @@ export function MenuHierarchyPanel({
                 </Button>
                 {live &&
                 (status === "published" || status === "superseded") &&
-                liveChain(rows ?? []).draft === undefined &&
+                liveChain(rows ?? [], record?.key ?? "").draft === undefined &&
                 can("studio:write") ? (
                   <Button
                     size="sm"

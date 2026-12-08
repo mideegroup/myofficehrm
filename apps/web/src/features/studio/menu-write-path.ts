@@ -1,4 +1,5 @@
 import { appNavGroups } from "../../config/nav";
+import { ApiError } from "../../services/api";
 import { studioApi } from "../../services/studio";
 import type {
   MenuItemInput,
@@ -73,8 +74,13 @@ export interface MenuChain {
 
 /** The live version chain — archived/purged rows never participate in
  *  write routing. */
-export function liveChain(rows: MenuVersionSummary[]): MenuChain {
-  const live = rows.filter(isLive);
+export function liveChain(
+  rows: MenuVersionSummary[],
+  chainKey?: string,
+): MenuChain {
+  const live = rows.filter(
+    (row) => isLive(row) && (chainKey === undefined || row.key === chainKey),
+  );
   return {
     draft: live.find((row) => row.status === "draft"),
     published: live.find((row) => row.status === "published"),
@@ -583,7 +589,24 @@ export interface MenuWriteApi {
 
 export const studioMenuApi: MenuWriteApi = {
   getMenu: (id) => studioApi.getMenu(id),
-  createMenu: () => studioApi.createMenu({ key: "main-nav" }),
+  /* The bootstrap name must survive archived/purged chains still holding
+   * "Main navigation" — the server owns uniqueness, so retry with a
+   * numeric suffix on the canon conflict instead of surfacing a dead-end
+   * 409 on a write the operator never named. */
+  createMenu: async () => {
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      const name =
+        attempt === 1 ? "Main navigation" : `Main navigation ${attempt}`;
+      try {
+        return await studioApi.createMenu({ name });
+      } catch (err) {
+        if (err instanceof ApiError && err.code === "STUDIO_MENU_NAME_IN_USE")
+          continue;
+        throw err;
+      }
+    }
+    throw new Error("no available menu chain name");
+  },
   patchMenu: (id, items) => studioApi.patchMenu(id, { items }),
   menuAction: (id, action) => studioApi.menuAction(id, action),
 };
@@ -598,16 +621,33 @@ export async function persistToPublished(
   rows: MenuVersionSummary[],
   apply: (items: MenuItemInput[]) => MenuItemInput[],
 ): Promise<void> {
-  const chain = liveChain(rows);
   const write = async (id: string, publish: boolean) => {
     const detail = await api.getMenu(id);
     await api.patchMenu(id, apply(detailItemsToInput(detail.items)));
     if (publish) await api.menuAction(id, "publish");
   };
-  if (chain.published !== undefined) {
-    await write(chain.published.id, false);
+  /* The published row is a tenant-wide singleton, so the primary target is
+   * unambiguous regardless of how many chains exist. */
+  const published = rows
+    .filter(isLive)
+    .find((row) => row.status === "published");
+  if (published !== undefined) {
+    await write(published.id, false);
     return;
   }
+  /* Nothing published: the fallback paths (reuse a draft, revise a
+   * superseded head) were designed for the single-chain world. They stay
+   * sound only when the tenant's live rows belong to exactly ONE chain —
+   * picking the first draft across chains could publish an unrelated
+   * chain's work-in-progress as the live navigation. Genuine ambiguity
+   * fails loudly; the operator uses the chain-aware builder instead. */
+  const chainKeys = new Set(rows.filter(isLive).map((row) => row.key));
+  if (chainKeys.size > 1) {
+    throw new Error(
+      "multiple live menu chains exist and none is published — publish or edit a chain explicitly in the menu builder",
+    );
+  }
+  const chain = liveChain(rows, rows.filter(isLive)[0]?.key);
   if (chain.draft !== undefined) {
     await write(chain.draft.id, true);
     return;

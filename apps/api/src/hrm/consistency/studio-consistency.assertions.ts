@@ -50,6 +50,7 @@ type CompositeRow = {
   tenantId: string;
   id: string;
   key: string;
+  name?: string | undefined;
   version: number;
   status: string;
   schemaVersion: number;
@@ -74,6 +75,7 @@ function compositePayload(row: CompositeRow): Record<string, unknown> {
     tenantId: row.tenantId,
     id: row.id,
     key: row.key,
+    ...(row.name === undefined ? {} : { name: row.name }),
     version: row.version,
     status: row.status,
     schemaVersion: row.schemaVersion,

@@ -184,8 +184,8 @@ export class StudioRepository {
     return countEmployeesWithCustomFieldKey(tx, key);
   }
 
-  findPublishedMenuDefinition(tx: BusinessTx, key: string) {
-    return findPublishedMenuDefinition(tx, key);
+  findPublishedMenuDefinition(tx: BusinessTx) {
+    return findPublishedMenuDefinition(tx);
   }
   listMenuItems(tx: BusinessTx, menuDefinitionId: string) {
     return listMenuItems(tx, menuDefinitionId);
@@ -310,7 +310,10 @@ export class StudioRepository {
   ) {
     return updateFormFieldSchemaVersion(tx, id, schemaVersion);
   }
-  insertMenuDefinition(tx: BusinessTx, input: InsertCompositeDefinitionInput) {
+  insertMenuDefinition(
+    tx: BusinessTx,
+    input: InsertCompositeDefinitionInput & { name: string },
+  ) {
     return insertMenuDefinition(tx, this.tenantId(), input);
   }
   insertMenuItem(tx: BusinessTx, input: InsertMenuItemInput) {
@@ -431,12 +434,8 @@ export class StudioRepository {
   listMenuDefinitions(tx: BusinessTx) {
     return listMenuDefinitions(tx);
   }
-  supersedePublishedMenuDefinitions(
-    tx: BusinessTx,
-    key: string,
-    exceptId: string,
-  ) {
-    return supersedePublishedMenuDefinitions(tx, key, exceptId);
+  supersedePublishedMenuDefinitions(tx: BusinessTx, exceptId: string) {
+    return supersedePublishedMenuDefinitions(tx, exceptId);
   }
   findDashboardDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
     return findDashboardDefinitionById(tx, id, forUpdate);

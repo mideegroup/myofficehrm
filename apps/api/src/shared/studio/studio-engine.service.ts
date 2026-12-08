@@ -490,11 +490,13 @@ function definitionSkeleton(row: {
   createdBy: string | null;
   deletedAt: Date | null;
   purgedAt: Date | null;
+  name?: string | undefined;
 }): Record<string, unknown> {
   return {
     tenantId: row.tenantId,
     id: row.id,
     key: row.key,
+    ...(row.name === undefined ? {} : { name: row.name }),
     version: row.version,
     status: row.status,
     schemaVersion: row.schemaVersion,
@@ -1735,7 +1737,7 @@ export class StudioEngineService {
       tenantId,
       ["menu", target, "-", canonicalAxisHash(caller)],
       async (trx) => {
-        const row = await this.repo.findPublishedMenuDefinition(trx, target);
+        const row = await this.repo.findPublishedMenuDefinition(trx);
         const groups = this.compileBuiltinMenu();
         if (row === undefined) {
           return {

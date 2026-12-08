@@ -31,6 +31,7 @@ const row = (
 ): MenuVersionSummary => ({
   id,
   key: "main-nav",
+  name: "Main navigation",
   version: Number(id.replace(/\D/g, "")) || 1,
   status,
   publishedAt: null,
@@ -96,6 +97,19 @@ describe("liveChain", () => {
     expect(chain.draft?.id).toBe("v1");
     expect(chain.published?.id).toBe("v2");
     expect(chain.superseded.map((r) => r.id)).toEqual(["v4", "v3"]);
+  });
+
+  it("scopes routing rows to the requested chain key", () => {
+    const chain = liveChain(
+      [
+        row("v1", "draft", { key: "main-navigation" }),
+        row("v2", "draft", { key: "operations" }),
+        row("v3", "published", { key: "operations" }),
+      ],
+      "operations",
+    );
+    expect(chain.draft?.id).toBe("v2");
+    expect(chain.published?.id).toBe("v3");
   });
 });
 
@@ -385,6 +399,47 @@ describe("persistToPublished", () => {
     const { api, calls } = stub();
     await persistToPublished(api, [], append);
     expect(calls).toEqual(["create", "get:new", "patch:new", "publish:new"]);
+  });
+
+  it("targets the tenant-wide published row even when other chains have drafts", async () => {
+    const { api, calls } = stub();
+    await persistToPublished(
+      api,
+      [
+        row("d", "draft", { key: "operations" }),
+        row("p", "published", { key: "main-navigation" }),
+      ],
+      append,
+    );
+    expect(calls).toEqual(["get:p", "patch:p"]);
+  });
+
+  it("reuses the draft when exactly one chain has live rows", async () => {
+    const { api, calls } = stub();
+    await persistToPublished(
+      api,
+      [
+        row("d", "draft", { key: "operations" }),
+        row("x", "superseded", { key: "operations", deletedAt: "t" }),
+      ],
+      append,
+    );
+    expect(calls).toEqual(["get:d", "patch:d", "publish:d"]);
+  });
+
+  it("refuses to guess a chain when several chains have live rows and none is published", async () => {
+    const { api, calls } = stub();
+    await expect(
+      persistToPublished(
+        api,
+        [
+          row("d1", "draft", { key: "operations" }),
+          row("d2", "draft", { key: "people" }),
+        ],
+        append,
+      ),
+    ).rejects.toThrow(/multiple live menu chains/);
+    expect(calls).toEqual([]);
   });
 });
 

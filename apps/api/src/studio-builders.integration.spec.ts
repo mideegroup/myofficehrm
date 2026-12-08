@@ -226,8 +226,12 @@ describe("P4-T8 studio builders", () => {
         expect(detailCodes(logoErr)).toContain("bad-value-type");
 
         const idem = randomUUID();
-        const created = await menus.create({ key: "main-nav" }, a, idem);
-        const replay = await menus.create({ key: "main-nav" }, a, idem);
+        const created = await menus.create(
+          { name: "Main navigation" },
+          a,
+          idem,
+        );
+        const replay = await menus.create({ name: "Main navigation" }, a, idem);
         expect(replay.id).toBe(created.id);
         await menus.patch(
           created.id,
@@ -276,9 +280,158 @@ describe("P4-T8 studio builders", () => {
         expect(fallback.source).toBe("builtin");
 
         const bad = await menus
-          .create({ key: "main-nav" }, actor(tenantId))
+          .create({ name: "Main navigation" }, actor(tenantId))
           .catch((e: unknown) => e);
-        expect(code(bad)).toBe("STUDIO_DEF_STATE_INVALID");
+        expect(code(bad)).toBe("STUDIO_MENU_NAME_IN_USE");
+      });
+    },
+  );
+
+  envIt(
+    "named multi-menu chains publish tenant-wide, rename live rows, and restore with replacement names",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const main = await menus.create({ name: "Main navigation" }, a);
+        expect(main.key).toBe("main-navigation");
+        await menus.patch(
+          main.id,
+          {
+            items: [
+              {
+                key: "dashboard",
+                label: "Main home",
+                position: 1,
+                routeId: "dashboard",
+              },
+            ],
+          },
+          a,
+        );
+        await menus.publish(main.id, a);
+
+        const ops = await menus.create({ name: "Operations" }, a);
+        expect(ops.key).toBe("operations");
+        await menus.patch(
+          ops.id,
+          {
+            items: [
+              {
+                key: "dashboard",
+                label: "Operations home",
+                position: 1,
+                routeId: "dashboard",
+              },
+            ],
+          },
+          a,
+        );
+        await menus.publish(ops.id, a);
+        expect((await menus.get(main.id, a)).status).toBe("superseded");
+        const resolved = await engine.resolveMenu("main-nav", caller(a));
+        expect(
+          resolved.groups
+            .find((group) => group.key === "workspace")
+            ?.items.find((item) => item.key === "dashboard")?.label,
+        ).toBe("Operations home");
+
+        const opsV2 = await menus.revise(ops.id, a);
+        expect(opsV2.name).toBe("Operations");
+        await menus.publish(opsV2.id, a);
+        const renamed = await menus.rename(
+          opsV2.id,
+          { name: "Operations nav" },
+          a,
+        );
+        expect(renamed.name).toBe("Operations nav");
+        /* v1 is now a superseded historical snapshot and keeps the frozen
+         * chain label; only live published/draft rows take the rename. */
+        expect((await menus.get(ops.id, a)).name).toBe("Operations");
+        await expectHttp(
+          menus.create({ name: "Operations nav" }, a),
+          409,
+          "STUDIO_MENU_NAME_IN_USE",
+        );
+        const audit = await executor.withTenant(tenantId as TenantId, (tx) =>
+          listAuditLogs(tx),
+        );
+        expect(
+          audit.filter(
+            (row) =>
+              row.action === "studio.menu.renamed" && row.entityId === opsV2.id,
+          ),
+        ).toHaveLength(1);
+
+        const alpha = await menus.create({ name: "Alpha" }, a);
+        await menus.archive(alpha.id, a);
+        const beta = await menus.create({ name: "Beta" }, a);
+        await repo.withTx((tx) =>
+          repo.updateMenuDefinition(tx, beta.id, { name: "Alpha" }),
+        );
+        await expectHttp(
+          menus.restore(alpha.id, a),
+          409,
+          "STUDIO_MENU_NAME_IN_USE",
+        );
+        const restored = await menus.restore(alpha.id, a, "Alpha restored");
+        expect(restored.name).toBe("Alpha restored");
+        expect((await menus.get(beta.id, a)).name).toBe("Alpha");
+
+        /* Revising a STALE superseded row (ops v1, frozen under the
+         * pre-rename label) must mint the draft under the chain's current
+         * head name — copying the source snapshot would silently revert
+         * the rename and corrupt name ownership. */
+        const opsV3 = await menus.revise(ops.id, a);
+        expect(opsV3.name).toBe("Operations nav");
+        expect(opsV3.status).toBe("draft");
+      });
+    },
+  );
+
+  envIt(
+    "restore with a replacement name retitles a superseded chain head",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const solo = await menus.create({ name: "Solo" }, a);
+        await menus.patch(
+          solo.id,
+          {
+            items: [
+              {
+                key: "dashboard",
+                label: "Solo home",
+                position: 1,
+                routeId: "dashboard",
+              },
+            ],
+          },
+          a,
+        );
+        await menus.publish(solo.id, a);
+        /* unpublish → the chain head is a superseded row in NORMAL
+         * operation, no hard-delete contortions needed. */
+        await menus.unpublish(solo.id, a);
+        await menus.archive(solo.id, a);
+
+        const other = await menus.create({ name: "Other" }, a);
+        await repo.withTx((tx) =>
+          repo.updateMenuDefinition(tx, other.id, { name: "Solo" }),
+        );
+        await expectHttp(
+          menus.restore(solo.id, a),
+          409,
+          "STUDIO_MENU_NAME_IN_USE",
+        );
+        const restored = await menus.restore(solo.id, a, "Solo restored");
+        /* The restored row IS the chain head; if the rename skipped it the
+         * chain would keep holding "Solo" and re-collide immediately. */
+        expect(restored.name).toBe("Solo restored");
+        expect((await menus.get(solo.id, a)).name).toBe("Solo restored");
       });
     },
   );
@@ -290,7 +443,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           {
@@ -341,7 +494,7 @@ describe("P4-T8 studio builders", () => {
           )?.label,
         ).toBe("Renamed home");
         const chain = await repo.withTx((tx) =>
-          repo.listMenuDefinitionsByKey(tx, "main-nav", false),
+          repo.listMenuDefinitionsByKey(tx, created.key, false),
         );
         expect(chain).toHaveLength(1);
 
@@ -430,7 +583,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           { items: [{ key: "dashboard", label: "One", position: 1 }] },
@@ -487,7 +640,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.publish(created.id, a);
 
         /* Archived draft: visibility stamps leave `status: "draft"` in
@@ -520,7 +673,7 @@ describe("P4-T8 studio builders", () => {
           ...a,
           permissions: new Set(["studio:read", "studio:write"]),
         };
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.publish(created.id, a);
 
         /* studio:write alone cannot edit the live menu — the published
@@ -560,7 +713,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         const err = await expectHttp(
           menus.patch(
             created.id,
@@ -596,7 +749,7 @@ describe("P4-T8 studio builders", () => {
           await insertPermission(tx, tenantId, { key: "employee:read" });
           await insertPermission(tx, tenantId, { key: "team:read" });
         });
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           {
@@ -675,7 +828,7 @@ describe("P4-T8 studio builders", () => {
             routeId: "employees",
           },
         ];
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         const saveErr = await expectHttp(
           menus.patch(created.id, { items }, a),
           422,
@@ -733,7 +886,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
 
         /* A tenant CHILD without a route is still rejected — only
          * top-level items may be routeless group headers. */
@@ -815,7 +968,7 @@ describe("P4-T8 studio builders", () => {
         await repo.withTx((tx) =>
           insertPermission(tx, tenantId, { key: "employee:read" }),
         );
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           {
@@ -864,7 +1017,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           {
@@ -920,6 +1073,7 @@ describe("P4-T8 studio builders", () => {
                   {
                     kind: "menu",
                     key: "main-nav",
+                    name: "Main navigation",
                     version: 1,
                     schemaVersion: 1,
                     content: { items },
@@ -1531,7 +1685,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         const earlyPurge = await menus
           .purge(created.id, a, "too early")
           .catch((e: unknown) => e);

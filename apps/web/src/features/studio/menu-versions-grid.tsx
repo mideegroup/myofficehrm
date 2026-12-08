@@ -6,11 +6,19 @@ import {
   CardHeader,
   CardTitle,
   ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
   EmptyState,
+  Input,
+  Label,
   ReasonDialog,
   Select,
   SelectContent,
@@ -28,10 +36,11 @@ import {
   cn,
 } from "@myofficehrm/ui";
 import { ListTree, MoreHorizontal, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 
 import { formatInstant } from "../../i18n";
 import { t } from "../../i18n";
+import { ApiError } from "../../services/api";
 import { studioApi } from "../../services/studio";
 import type {
   MenuVersionSummary,
@@ -58,6 +67,99 @@ type PendingAction =
   | "unpurge"
   | "hardDelete";
 
+type NameDialogState =
+  | { mode: "create"; row?: undefined }
+  | { mode: "rename" | "restore" | "unpurge"; row: MenuVersionSummary };
+
+function MenuNameDialog({
+  state,
+  busy,
+  error,
+  onOpenChange,
+  onConfirm,
+}: {
+  state: NameDialogState | null;
+  busy: boolean;
+  error: unknown;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: (name: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const open = state !== null;
+  useEffect(() => {
+    if (open) setName(state.mode === "create" ? "" : state.row.name);
+  }, [open, state]);
+  if (state === null) return null;
+  const trimmed = name.trim();
+  const copy = {
+    create: {
+      title: t("studio.menuBuilder.nameCreateTitle"),
+      description: t("studio.menuBuilder.nameCreateBody"),
+      confirm: t("studio.menuBuilder.addMenu"),
+    },
+    rename: {
+      title: t("studio.menuBuilder.renameTitle"),
+      description: t("studio.menuBuilder.renameBody"),
+      confirm: t("studio.menuBuilder.rename"),
+    },
+    restore: {
+      title: t("studio.menuBuilder.restoreNameTitle"),
+      description: t("studio.menuBuilder.restoreNameBody"),
+      confirm: t("studio.menuBuilder.restore"),
+    },
+    unpurge: {
+      title: t("studio.menuBuilder.restoreNameTitle"),
+      description: t("studio.menuBuilder.restoreNameBody"),
+      confirm: t("studio.menuBuilder.unpurge"),
+    },
+  }[state.mode];
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{copy.title}</DialogTitle>
+          <DialogDescription>{copy.description}</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-1.5">
+          <Label htmlFor="menu-name-input">
+            {t("studio.menuBuilder.menuNameLabel")}
+            <span className="ml-0.5 text-destructive" aria-hidden="true">
+              *
+            </span>
+          </Label>
+          <Input
+            id="menu-name-input"
+            value={name}
+            maxLength={200}
+            autoFocus
+            onChange={(event) => setName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && trimmed !== "" && !busy)
+                onConfirm(trimmed);
+            }}
+          />
+        </div>
+        <StudioErrorDetails error={error} />
+        <DialogFooter>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => onOpenChange(false)}
+          >
+            {t("studio.menuBuilder.cancel")}
+          </Button>
+          <Button
+            disabled={trimmed === "" || busy}
+            onClick={() => onConfirm(trimmed)}
+          >
+            {copy.confirm}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function MenuVersionsGrid({
   rows,
   error,
@@ -83,19 +185,40 @@ export function MenuVersionsGrid({
     action: PendingAction;
     row: MenuVersionSummary;
   } | null>(null);
+  const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
+  const [nameError, setNameError] = useState<unknown>(null);
+  const [chainFilter, setChainFilter] = useState("all");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
 
-  const bucketed = useMemo(
-    () => (rows === null ? null : bucketByView(rows, view)),
-    [rows, view],
+  const chains = useMemo(() => {
+    const byKey = new Map<string, MenuVersionSummary>();
+    for (const row of rows ?? []) {
+      const existing = byKey.get(row.key);
+      if (existing === undefined || row.version > existing.version)
+        byKey.set(row.key, row);
+    }
+    return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+
+  const chainNames = useMemo(
+    () => new Map(chains.map((row) => [row.key, row.name])),
+    [chains],
   );
-  /* Add-menu mirrors the server's create guard: the key is reserved while
-   * ANY version row exists for it — archived rows still count, so an
-   * archived-only chain recovers via Restore→Revise, never a duplicate
-   * create. (A purged-only chain is invisible to non-sysadmin lists and
-   * still over-offers — the server's duplicate rejection is the backstop.) */
-  const noChain = rows !== null && rows.length === 0;
+  const chainName = (row: MenuVersionSummary) =>
+    chainNames.get(row.key) ?? row.name;
+
+  const bucketed = useMemo(() => {
+    if (rows === null) return null;
+    return bucketByView(rows, view)
+      .filter((row) => chainFilter === "all" || row.key === chainFilter)
+      .sort(
+        (a, b) =>
+          chainName(a).localeCompare(chainName(b)) ||
+          a.key.localeCompare(b.key) ||
+          b.version - a.version,
+      );
+  }, [rows, view, chainFilter, chainNames]);
 
   /** Every row action routes through `pending` — nothing calls the API
    *  from a bare onClick. */
@@ -123,23 +246,57 @@ export function MenuVersionsGrid({
       setActionError(null);
       onChanged();
     } catch (err) {
+      const failed = pending;
       setPending(null);
-      setActionError(err);
+      if (
+        err instanceof ApiError &&
+        err.code === "STUDIO_MENU_NAME_IN_USE" &&
+        (failed.action === "restore" || failed.action === "unpurge")
+      ) {
+        setNameError(err);
+        setNameDialog({
+          mode: failed.action,
+          row: { ...failed.row, name: chainName(failed.row) },
+        });
+      } else {
+        setActionError(err);
+      }
     } finally {
       setBusy(false);
     }
   };
 
-  const createFirst = () => {
+  const submitName = async (name: string) => {
+    if (nameDialog === null) return;
     setBusy(true);
-    studioApi
-      .createMenu({ key: "main-nav" })
-      .then((detail) => {
+    try {
+      if (nameDialog.mode === "create") {
+        const detail = await studioApi.createMenu({ name });
+        setNameDialog(null);
+        setNameError(null);
         setActionError(null);
         onChanged();
         onLoaded(detail);
-      }, setActionError)
-      .finally(() => setBusy(false));
+        return;
+      }
+      if (nameDialog.mode === "rename") {
+        await studioApi.menuAction(nameDialog.row.id, "rename", { name });
+      } else {
+        await studioApi.menuAction(nameDialog.row.id, nameDialog.mode, {
+          name,
+        });
+      }
+      setNameDialog(null);
+      setNameError(null);
+      setActionError(null);
+      onChanged();
+    } catch (err) {
+      // Name validation/conflicts stay in the dialog — the operator can
+      // correct the input without reconstructing the intended action.
+      setNameError(err);
+    } finally {
+      setBusy(false);
+    }
   };
 
   /** The per-status row-action matrix — permission-gated; the server
@@ -166,6 +323,16 @@ export function MenuVersionsGrid({
     items.push(
       item("view", t("studio.menuBuilder.viewLoad"), () => onLoad(row)),
     );
+    if (can("studio:write"))
+      items.push(
+        item("rename", t("studio.menuBuilder.rename"), () => {
+          setNameError(null);
+          setNameDialog({
+            mode: "rename",
+            row: { ...row, name: chainName(row) },
+          });
+        }),
+      );
     if (isPurged(row)) {
       if (can("studio:purge"))
         items.push(
@@ -195,7 +362,10 @@ export function MenuVersionsGrid({
     } else if (status === "published") {
       // Revise mints a draft — the server rejects when one already
       // exists, so hide the affordance instead of erroring later.
-      if (can("studio:write") && liveChain(rows ?? []).draft === undefined)
+      if (
+        can("studio:write") &&
+        liveChain(rows ?? [], row.key).draft === undefined
+      )
         items.push(
           item("revise", t("studio.menuBuilder.revise"), ask("revise")),
         );
@@ -208,7 +378,10 @@ export function MenuVersionsGrid({
           ),
         );
     } else if (status === "superseded") {
-      if (can("studio:write") && liveChain(rows ?? []).draft === undefined)
+      if (
+        can("studio:write") &&
+        liveChain(rows ?? [], row.key).draft === undefined
+      )
         items.push(
           item("revise", t("studio.menuBuilder.revise"), ask("revise")),
         );
@@ -234,10 +407,12 @@ export function MenuVersionsGrid({
     return items;
   };
 
+  const publishedIncumbent = rows?.find(
+    (row) => isLive(row) && row.status === "published",
+  );
   const publishedCoexists =
     pending !== null &&
-    rows !== null &&
-    liveChain(rows).published !== undefined &&
+    publishedIncumbent !== undefined &&
     pending.action === "publish";
 
   const confirmCopy = (): {
@@ -253,7 +428,8 @@ export function MenuVersionsGrid({
           title: t("studio.menuBuilder.publishTitle"),
           description: publishedCoexists
             ? t("studio.menuBuilder.publishReplace", {
-                version: liveChain(rows ?? []).published?.version ?? 0,
+                name: publishedIncumbent?.name ?? "",
+                version: publishedIncumbent?.version ?? 0,
               })
             : t("studio.menuBuilder.publishFresh"),
           confirmLabel: t("studio.menuBuilder.publish"),
@@ -324,6 +500,24 @@ export function MenuVersionsGrid({
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">
+          <Select value={chainFilter} onValueChange={setChainFilter}>
+            <SelectTrigger
+              className="w-44"
+              aria-label={t("studio.menuBuilder.chainFilter")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">
+                {t("studio.menuBuilder.allChains")}
+              </SelectItem>
+              {chains.map((chain) => (
+                <SelectItem key={chain.key} value={chain.key}>
+                  {chain.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Select
             value={view}
             onValueChange={(value) => onViewChange(value as MenuView)}
@@ -349,8 +543,15 @@ export function MenuVersionsGrid({
               </SelectItem>
             </SelectContent>
           </Select>
-          {noChain && can("studio:write") ? (
-            <Button size="sm" disabled={busy} onClick={createFirst}>
+          {can("studio:write") ? (
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setNameError(null);
+                setNameDialog({ mode: "create" });
+              }}
+            >
               <Plus size={14} className="mr-1" aria-hidden="true" />
               {t("studio.menuBuilder.addMenu")}
             </Button>
@@ -389,51 +590,79 @@ export function MenuVersionsGrid({
                 </TableCell>
               </TableRow>
             ) : (
-              bucketed.map((row) => (
-                <TableRow
-                  key={row.id}
-                  className={cn(
-                    "cursor-pointer",
-                    row.id === selectedId && "bg-accent-10",
-                  )}
-                  onClick={() => onLoad(row)}
-                >
-                  <TableCell className="font-medium text-foreground">
-                    {row.key}
-                    <span className="ml-2 text-xs font-normal text-muted-foreground">
-                      v{row.version}
-                    </span>
-                  </TableCell>
-                  <TableCell>
-                    <StatusPill status={displayStatus(row)} />
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {formatInstant(row.updatedAt)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="size-7"
-                          aria-label={t("studio.menuBuilder.rowActions")}
-                          onClick={(event) => event.stopPropagation()}
+              bucketed.map((row, index) => {
+                const startsChain =
+                  index === 0 || bucketed[index - 1]?.key !== row.key;
+                return (
+                  <Fragment key={row.id}>
+                    {startsChain ? (
+                      <TableRow className="bg-muted/40 hover:bg-muted/40">
+                        <TableCell
+                          colSpan={4}
+                          className="py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
                         >
-                          <MoreHorizontal size={15} aria-hidden="true" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        {actionsFor(row)}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </TableCell>
-                </TableRow>
-              ))
+                          {chainName(row)}
+                        </TableCell>
+                      </TableRow>
+                    ) : null}
+                    <TableRow
+                      className={cn(
+                        "cursor-pointer",
+                        row.id === selectedId && "bg-accent-10",
+                      )}
+                      onClick={() => onLoad(row)}
+                    >
+                      <TableCell className="font-medium text-foreground">
+                        {chainName(row)}
+                        <span className="ml-2 text-xs font-normal text-muted-foreground">
+                          v{row.version}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <StatusPill status={displayStatus(row)} />
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {formatInstant(row.updatedAt)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="size-7"
+                              aria-label={t("studio.menuBuilder.rowActions")}
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <MoreHorizontal size={15} aria-hidden="true" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            {actionsFor(row)}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </TableCell>
+                    </TableRow>
+                  </Fragment>
+                );
+              })
             )}
           </TableBody>
         </Table>
       </CardContent>
+
+      <MenuNameDialog
+        state={nameDialog}
+        busy={busy}
+        error={nameError}
+        onOpenChange={(open) => {
+          if (!open) {
+            setNameDialog(null);
+            setNameError(null);
+          }
+        }}
+        onConfirm={(name) => void submitName(name)}
+      />
 
       {pending !== null && pending.action === "purge" ? (
         <ReasonDialog

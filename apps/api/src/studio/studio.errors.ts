@@ -90,6 +90,7 @@ export const STUDIO_DEF_ERROR_CODES = {
   NOT_FOUND: "STUDIO_DEF_NOT_FOUND",
   STATE_INVALID: "STUDIO_DEF_STATE_INVALID",
   PUBLISH_CONFLICT: "STUDIO_PUBLISH_CONFLICT",
+  MENU_NAME_IN_USE: "STUDIO_MENU_NAME_IN_USE",
 } as const;
 
 export function studioDefNotFound(): HttpException {
@@ -120,7 +121,18 @@ export function studioPublishConflict(): HttpException {
   return new HttpException(
     {
       code: STUDIO_DEF_ERROR_CODES.PUBLISH_CONFLICT,
-      message: "Another publish won the singleton-published race for this key",
+      message: "Another publish won the singleton-published race",
+    },
+    HttpStatus.CONFLICT,
+  );
+}
+
+export function studioMenuNameInUse(name: string): HttpException {
+  return new HttpException(
+    {
+      code: STUDIO_DEF_ERROR_CODES.MENU_NAME_IN_USE,
+      message: `Menu name '${name}' is already in use across all visibility states`,
+      details: { name },
     },
     HttpStatus.CONFLICT,
   );

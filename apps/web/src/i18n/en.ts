@@ -146,9 +146,22 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.viewArchived": "Archived",
   "studio.menuBuilder.viewAll": "All",
   "studio.menuBuilder.addMenu": "Add menu",
+  "studio.menuBuilder.chainFilter": "Menu chain",
+  "studio.menuBuilder.allChains": "All chains",
+  "studio.menuBuilder.rename": "Rename",
+  "studio.menuBuilder.menuNameLabel": "Menu name",
+  "studio.menuBuilder.nameCreateTitle": "Create a menu",
+  "studio.menuBuilder.nameCreateBody":
+    "Name the navigation menu. The server assigns its internal chain key.",
+  "studio.menuBuilder.renameTitle": "Rename this menu?",
+  "studio.menuBuilder.renameBody":
+    "The new name applies to the menu chain. Superseded versions keep their historical name.",
+  "studio.menuBuilder.restoreNameTitle": "Choose a replacement name",
+  "studio.menuBuilder.restoreNameBody":
+    "Another menu already uses this chain's saved name. Supply a replacement name to restore it.",
   "studio.menuBuilder.allMenus": "All menus",
   "studio.menuBuilder.allMenusSubtitle":
-    "Every version of the main navigation chain.",
+    "Named navigation chains and every version within them.",
   "studio.menuBuilder.colName": "Name",
   "studio.menuBuilder.colStatus": "Status",
   "studio.menuBuilder.colUpdated": "Last updated",
@@ -170,7 +183,7 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.publishFresh":
     "Publishing makes this version the live navigation menu.",
   "studio.menuBuilder.publishReplace":
-    "Publishing will supersede the currently published menu (v{{version}}) — live navigation switches to this version.",
+    "Publishing replaces the live menu '{{name}}' (v{{version}}) — live navigation switches to this version.",
   "studio.menuBuilder.unpublishTitle": "Unpublish this menu?",
   "studio.menuBuilder.unpublishBody":
     "Live navigation falls back to the built-in menu until another version is published.",

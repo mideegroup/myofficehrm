@@ -3403,14 +3403,16 @@ export const formFields = business.table(
   ],
 );
 /** config-engine §2.4/§7 — the versioned tenant layer over the code
- *  nav. `key` is the MENU_TARGETS member ('main-nav' in Phase 4);
- *  publish IS apply, hence the singleton-publish partial unique. */
+ *  nav. `key` is the tenant-minted chain slug (internal only); `name` is
+ *  the tenant-visible chain label. Publish IS apply across chains, hence
+ *  the per-tenant singleton-publish partial unique. */
 export const menuDefinitions = business.table(
   "menu_definitions",
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     key: text("key").notNull(),
+    name: text("name").notNull(),
     version: integer("version").notNull(),
     status: text("status").notNull().default("draft"),
     schemaVersion: integer("schema_version").notNull(),
@@ -3440,8 +3442,8 @@ export const menuDefinitions = business.table(
       .where(
         sql`${t.status} = 'draft' AND ${t.deletedAt} IS NULL AND ${t.purgedAt} IS NULL`,
       ),
-    uniqueIndex("menu_definitions_one_published_per_key")
-      .on(t.tenantId, t.key)
+    uniqueIndex("menu_definitions_one_published_per_tenant")
+      .on(t.tenantId)
       .where(sql`${t.status} = 'published'`),
     uniqueIndex("menu_definitions_tenant_idempotency_key")
       .on(t.tenantId, t.idempotencyKey)
@@ -3449,6 +3451,10 @@ export const menuDefinitions = business.table(
     check(
       "menu_definitions_key_check",
       sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
+    ),
+    check(
+      "menu_definitions_name_check",
+      sql`length(btrim(${t.name})) BETWEEN 1 AND 200`,
     ),
     check("menu_definitions_version_check", sql`${t.version} > 0`),
     check(

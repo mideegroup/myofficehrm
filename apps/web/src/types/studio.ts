@@ -197,6 +197,7 @@ export interface StudioLifecycleDefinition {
 export interface MenuVersionSummary {
   id: string;
   key: string;
+  name: string;
   version: number;
   status: string;
   schemaVersion?: number | undefined;
@@ -243,6 +244,7 @@ export interface StudioFormDefinition extends StudioLifecycleDefinition {
 
 export interface StudioMenuDefinition extends StudioLifecycleDefinition {
   kind: "menu";
+  name: string;
   items: MenuItemRow[];
 }
 

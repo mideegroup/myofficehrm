@@ -116,7 +116,7 @@ export const studioApi = {
   listMenus: (params: Record<string, string | number | undefined> = {}) =>
     apiData<StudioList<StudioMenuDefinition>>(`/studio/menus${query(params)}`),
   getMenu: (id: string) => apiData<StudioMenuDefinition>(`/studio/menus/${id}`),
-  createMenu: (body: Record<string, unknown>) =>
+  createMenu: (body: { name: string }) =>
     apiData<StudioMenuDefinition>("/studio/menus", {
       method: "POST",
       body,
@@ -127,7 +127,7 @@ export const studioApi = {
       method: "PATCH",
       body,
     }),
-  validateMenu: (body: Record<string, unknown>) =>
+  validateMenu: (body: { items: unknown[] }) =>
     apiData<{ valid: boolean }>("/studio/menus/validate", {
       method: "POST",
       body,

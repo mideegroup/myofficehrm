@@ -665,6 +665,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
         studioRepo.withTx(async (tx) => {
           const menu = await studioRepo.insertMenuDefinition(tx, {
             key: "main-nav",
+            name: "Main navigation",
             version: 1,
             status: "published",
             schemaVersion: 1,
@@ -704,6 +705,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
         studioRepo.withTx(async (tx) => {
           const menu = await studioRepo.insertMenuDefinition(tx, {
             key: "main-nav",
+            name: "Main navigation",
             version: 1,
             status: "published",
             schemaVersion: 1,
@@ -755,6 +757,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
         studioRepo.withTx(async (tx) => {
           const menu = await studioRepo.insertMenuDefinition(tx, {
             key: "main-nav",
+            name: "Main navigation",
             version: 1,
             status: "published",
             schemaVersion: 1,

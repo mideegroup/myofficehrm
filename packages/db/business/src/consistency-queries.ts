@@ -1075,11 +1075,11 @@ export async function listDuplicatePublishedStudioDefinitions(
     WHERE status = 'published'
     GROUP BY key HAVING count(*) > 1
     UNION ALL
-    SELECT 'menu' AS kind, key, count(*)::int AS "publishedCount",
+    SELECT 'menu' AS kind, min(key) AS key, count(*)::int AS "publishedCount",
            array_agg(id::text ORDER BY version) AS "definitionIds"
     FROM ${menuDefinitions}
     WHERE status = 'published'
-    GROUP BY key HAVING count(*) > 1
+    HAVING count(*) > 1
     UNION ALL
     SELECT 'dashboard' AS kind, key, count(*)::int AS "publishedCount",
            array_agg(id::text ORDER BY version) AS "definitionIds"

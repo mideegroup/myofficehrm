@@ -511,6 +511,7 @@ describe("definition grammars", () => {
     const menuDefinition = {
       ...formDefinition,
       key: "main-nav",
+      name: "Main navigation",
     };
     const item = {
       tenantId,
@@ -546,6 +547,7 @@ describe("definition grammars", () => {
     const menuDefinition = menuDefinitionSchema.parse({
       ...formDefinition,
       key: "main-nav",
+      name: "Main navigation",
     });
     const root = menuItemSchema.parse({
       tenantId,
@@ -588,6 +590,7 @@ describe("definition grammars", () => {
     const menuDefinition = menuDefinitionSchema.parse({
       ...formDefinition,
       key: "main-nav",
+      name: "Main navigation",
     });
     const item = menuItemSchema.parse({
       tenantId,

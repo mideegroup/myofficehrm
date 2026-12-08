@@ -5,7 +5,6 @@ import type { z } from "zod";
 
 import {
   FORM_TARGETS,
-  MENU_TARGETS,
   DASHBOARD_TARGETS,
   PERMITTED_THEME_TOKENS,
   SCHEMA_VERSIONS,
@@ -53,6 +52,7 @@ import {
   routelessBuiltinMenuKeys,
 } from "./studio-menu-merge.js";
 import { StudioFormsService } from "./studio-forms.service.js";
+import { menuNameKey, menuNameTaken } from "./studio-menus.service.js";
 
 export type StudioRequestMeta = {
   ip?: string | undefined;
@@ -410,6 +410,7 @@ export class StudioDefinitionsService {
           defs.push({
             kind: "menu",
             key: definition.key,
+            name: definition.name,
             version: definition.version,
             schemaVersion: definition.schemaVersion,
             publishedAt: definition.publishedAt?.toISOString() ?? null,
@@ -681,6 +682,8 @@ export class StudioDefinitionsService {
         typeof raw["key"] === "string"
       ) {
         lockNames.push(`def:${String(raw["kind"])}:${String(raw["key"])}`);
+        if (raw["kind"] === "menu" && typeof raw["name"] === "string")
+          lockNames.push(`menu-name:${menuNameKey(raw["name"])}`);
       }
     }
     await this.repo.lockStudioImportNames(tx, lockNames);
@@ -791,20 +794,17 @@ export class StudioDefinitionsService {
         ),
       );
     }
-    /* Composite keys are CLOSED target registries, not free definition keys —
-     * formDefinitionSchema/menuDefinitionSchema/dashboardDefinitionSchema all
-     * narrow the skeleton key to their target enum, and the write paths
-     * enforce the same closure. A draft minted under any other key could
-     * never resolve. Theme keys stay free-form (themes are named entities);
-     * field atoms keep the underscore grammar. */
+    /* Form/dashboard composite keys are CLOSED target registries. Menu keys
+     * are instead server-minted chain slugs: arbitrary valid slugs may
+     * round-trip through a bundle, while 'main-nav' remains only the
+     * resolve-target constant. Theme keys stay free-form (themes are named
+     * entities); field atoms keep the underscore grammar. */
     const closedTargets =
       kind === "form"
         ? FORM_TARGETS
-        : kind === "menu"
-          ? MENU_TARGETS
-          : kind === "dashboard"
-            ? DASHBOARD_TARGETS
-            : undefined;
+        : kind === "dashboard"
+          ? DASHBOARD_TARGETS
+          : undefined;
     if (
       keyGrammarValid &&
       closedTargets !== undefined &&
@@ -848,6 +848,24 @@ export class StudioDefinitionsService {
     const metadata =
       kind === "report" ? parseReportEntryMetadata(rawObj, base) : undefined;
     if (metadata !== undefined) errors.push(...metadata.issues);
+    let menuName: string | undefined;
+    if (kind === "menu" && rawObj["name"] !== undefined) {
+      if (
+        typeof rawObj["name"] !== "string" ||
+        rawObj["name"].trim().length < 1 ||
+        rawObj["name"].trim().length > 200
+      ) {
+        errors.push(
+          issue(
+            `${base}.name`,
+            "bad-value-type",
+            "menu name must be a non-empty trimmed string of at most 200 characters",
+          ),
+        );
+      } else {
+        menuName = rawObj["name"].trim();
+      }
+    }
     const fallbackKind = kind ?? "form";
     const fallbackKey = typeof keyValue === "string" ? keyValue : "<invalid>";
     if (errors.length > 0) {
@@ -869,7 +887,7 @@ export class StudioDefinitionsService {
         key: keyValue as string,
         version: versionValue as number,
         schemaVersion: schemaValue as number,
-        name: metadata?.name,
+        name: metadata?.name ?? menuName,
         description: metadata?.description,
         content: rawObj["content"],
       },
@@ -1445,7 +1463,7 @@ export class StudioDefinitionsService {
 
   private async applyMenu(
     tx: BusinessTx,
-    entry: { key: string },
+    entry: { key: string; name?: string | undefined },
     raw: unknown,
     base: string,
     actor: AuthPrincipal,
@@ -1462,6 +1480,7 @@ export class StudioDefinitionsService {
     );
     const draft = selectImportDraft(versions);
     const action = draft === undefined ? "create-draft" : "replace-draft";
+    const chainName = entry.name ?? "Main navigation";
     if (parsed.errors.length > 0 || parsed.value === undefined) {
       return {
         kind: "menu",
@@ -1469,6 +1488,28 @@ export class StudioDefinitionsService {
         action,
         migrated,
         errors: parsed.errors,
+        applied: false,
+      };
+    }
+    if (
+      menuNameTaken(
+        await this.repo.listMenuDefinitions(tx),
+        chainName,
+        entry.key,
+      )
+    ) {
+      return {
+        kind: "menu",
+        key: entry.key,
+        action,
+        migrated,
+        errors: [
+          issue(
+            `${base}.name`,
+            "name-in-use",
+            "menu name is already held by another chain in this tenant",
+          ),
+        ],
         applied: false,
       };
     }
@@ -1484,6 +1525,10 @@ export class StudioDefinitionsService {
     let definitionId: string;
     let version: number;
     if (draft !== undefined) {
+      for (const row of versions) {
+        if (row.status === "draft" || row.status === "published")
+          await this.repo.updateMenuDefinition(tx, row.id, { name: chainName });
+      }
       await this.repo.updateMenuDefinition(tx, draft.id, {
         schemaVersion: SCHEMA_VERSIONS.menu,
       });
@@ -1494,6 +1539,7 @@ export class StudioDefinitionsService {
       version = Math.max(0, ...versions.map((row) => row.version)) + 1;
       const definition = await this.repo.insertMenuDefinition(tx, {
         key: entry.key,
+        name: chainName,
         version,
         status: "draft",
         schemaVersion: SCHEMA_VERSIONS.menu,
