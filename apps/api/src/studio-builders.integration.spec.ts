@@ -1722,10 +1722,12 @@ describe("P4-T8 studio builders", () => {
         const afterUnpurge = await menus.get(created.id, a);
         expect(afterUnpurge.purgedAt).toBeNull();
         expect(afterUnpurge.deletedAt).not.toBeNull();
+        /* §10 posture: hard delete has no visibility-state precondition —
+         * an archived draft is exactly what the erasure path consumes. */
         const archivedDelete = await menus
           .hardDelete(created.id, a)
           .catch((e: unknown) => e);
-        expect(code(archivedDelete)).toBe("STUDIO_DEF_STATE_INVALID");
+        expect(archivedDelete).toEqual({ deleted: true, id: created.id });
       });
     },
   );

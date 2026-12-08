@@ -334,9 +334,24 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
         `menu-name:${menuNameKey(to)}`,
       ]);
       await this.assertMenuNameAvailable(tx, to, row.key);
+      /* Purged rows are erasure-staged and immutable to writer-tier actors;
+       * archived rows are outside operational life — neither takes rename
+       * writes. An archived/purged HEAD means the chain itself is outside
+       * operational life: refuse rather than write a rename the head would
+       * never reflect (restore/unpurge with a replacement name is the path
+       * for non-live chains). */
+      if (head.deletedAt !== null || head.purgedAt !== null)
+        throw studioDefStateInvalid("rename", "head-not-live");
       const liveRows = chain.filter(
         (chainRow) =>
-          chainRow.status === "draft" || chainRow.status === "published",
+          chainRow.deletedAt === null &&
+          chainRow.purgedAt === null &&
+          (chainRow.status === "draft" ||
+            chainRow.status === "published" ||
+            /* unpublish/cross-chain supersede leaves superseded live heads —
+             * the head holds the chain name, so it must take the write or
+             * the rename is void (same exception as restore/unpurge). */
+            chainRow.id === head.id),
       );
       if (liveRows.length === 0)
         throw studioDefStateInvalid("rename", "no-live-version");
@@ -352,6 +367,24 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
     });
     await this.invalidate("main-nav");
     return this.get(id, actor);
+  }
+
+  /* Chain name ownership reads from the newest surviving version row.
+   * Hard-deleting the head while older versions survive would silently
+   * revert a rename — the successor head carries its frozen pre-rename
+   * label, possibly colliding with a chain that has since claimed it.
+   * Chains erase oldest-first; the head goes only when it is the last
+   * row, which is also the moment the name is genuinely freed. */
+  protected override async assertHardDeletable(
+    tx: BusinessTx,
+    row: MenuDefinitionRow,
+  ): Promise<void> {
+    const chain = await this.listByKey(tx, row.key, true);
+    if (chain.some((chainRow) => chainRow.id !== row.id)) {
+      const head = menuChainHeads(chain).get(row.key);
+      if (head !== undefined && head.id === row.id)
+        throw studioDefStateInvalid("hard-delete", "chain-head");
+    }
   }
 
   override async restore(
@@ -395,14 +428,23 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
       if (head === undefined) throw studioDefNotFound();
       const from = head.name;
       const to = replacementName ?? from;
-      if (to !== from || menuNameTaken(await this.listAll(tx), to, row.key)) {
+      const conflict = menuNameTaken(await this.listAll(tx), from, row.key);
+      /* A replacement name is conflict-resolution tooling, not a rename
+       * backdoor: restore only needs `studio:restore` while rename needs
+       * `studio:write`, so a rename no conflict forces is rejected rather
+       * than smuggled through the weaker permission. */
+      if (to !== from && !conflict)
+        throw studioDefStateInvalid(operation, "name-not-in-conflict");
+      if (to !== from || conflict) {
         await this.repo.lockStudioImportNames(tx, [
           `menu-name:${menuNameKey(to)}`,
         ]);
         await this.assertMenuNameAvailable(tx, to, row.key);
       }
 
-      if (row.status === "draft") {
+      /* Unpurge returns the row to ARCHIVED state — it never competes for
+       * the live draft slot, so the incumbent-draft guard is restore-only. */
+      if (operation === "restore" && row.status === "draft") {
         const incumbent = await this.findDraft(tx, row.key);
         if (
           incumbent !== undefined &&
@@ -414,16 +456,27 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
       }
 
       const renamed = to !== from;
+      /* A purged head the operation is not itself unpurging can never take
+       * the rename — erasure-staged rows are immutable — so the chain name
+       * would stay colliding. Refuse rather than audit a rename no row
+       * reflects; unpurge the head first. */
+      if (renamed && head.purgedAt !== null && head.id !== row.id)
+        throw studioDefStateInvalid(operation, "head-purged");
       if (renamed) {
         for (const chainRow of chain) {
-          /* Live rows carry the chain name per the rename rule. The head is
-           * written regardless of status: unpublish leaves superseded heads
-           * in normal operation, and a superseded head that kept the old
-           * name would re-collide the moment the row is restored. */
+          /* Write rows in operational life (live draft/published, or the
+           * superseded live head that still holds the chain name) plus the
+           * operation's target, which is transitioning back. Rows that stay
+           * archived are frozen history; rows that stay PURGED are
+           * erasure-staged and must never take writer-tier writes. */
+          const transitioning = chainRow.id === row.id;
+          const operational =
+            chainRow.deletedAt === null && chainRow.purgedAt === null;
           if (
-            chainRow.status === "draft" ||
-            chainRow.status === "published" ||
-            chainRow.id === head.id
+            (transitioning || operational) &&
+            (chainRow.status === "draft" ||
+              chainRow.status === "published" ||
+              chainRow.id === head.id)
           ) {
             await this.updateDefinition(tx, chainRow.id, { name: to });
           }

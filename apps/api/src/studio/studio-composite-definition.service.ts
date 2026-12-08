@@ -752,10 +752,15 @@ export abstract class StudioCompositeDefinitionService<
     const key = await this.repo.withTx(async (tx) => {
       const row = await this.findById(tx, id, true);
       if (row === undefined) throw studioDefNotFound();
-      this.assertLive(row, "hard-delete");
+      /* §10 posture: privilege + zero references, no visibility-state
+       * precondition — purge is the erasure staging state, so requiring
+       * live rows would force resurrecting data in order to destroy it.
+       * The status gate stays: published rows mutate live navigation on
+       * deletion and must be unpublished/superseded first. */
       if (row.status !== "draft" && row.status !== "superseded") {
         throw studioDefStateInvalid("hard-delete", row.status);
       }
+      await this.assertHardDeletable(tx, row);
       /* No tenant-authored runtime table references these version rows yet;
        * the reference count is therefore zero today, matching the T5 posture. */
       const snapshot = this.detail(row, await this.loadContent(tx, row));
@@ -771,6 +776,14 @@ export abstract class StudioCompositeDefinitionService<
     await this.invalidate(key);
     return { deleted: true, id };
   }
+
+  /* Kind-specific hard-delete guard, run inside the deletion transaction
+   * after the generic status/liveness checks. Menus override it: deleting
+   * a chain head would revert name ownership to an older snapshot. */
+  protected async assertHardDeletable(
+    _tx: BusinessTx,
+    _row: Row,
+  ): Promise<void> {}
 
   protected async invalidate(key: string): Promise<void> {
     if (key !== "")

@@ -826,6 +826,9 @@ published version; drafts are mutable working state.**
   one-published invariant stays meaningful). Hard delete gates on zero
   references per §10 — a published/superseded def referenced by stored
   history (audited submissions under it) is archive-not-delete.
+  Composite hard-delete follows §10 — privilege + zero references, no
+  visibility-state precondition; the `draft`/`superseded` status gate
+  still applies.
 - Atoms (`custom_field_definitions`) have no versions — §2.1.
 
 ### 7.2 Publish — the transaction

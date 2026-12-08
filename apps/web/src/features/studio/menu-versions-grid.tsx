@@ -338,8 +338,21 @@ export function MenuVersionsGrid({
         items.push(
           item("unpurge", t("studio.menuBuilder.unpurge"), ask("unpurge")),
         );
-      // No hardDelete here — the server requires a LIVE row; a purged
-      // row must go unpurge → restore → hard-delete.
+      // §10: hard delete has no visibility-state precondition — purged is
+      // the erasure staging state, so this is where the affordance earns
+      // its place. The draft|superseded status gate still applies.
+      if (
+        can("studio:hard-delete") &&
+        (status === "draft" || status === "superseded")
+      )
+        items.push(
+          item(
+            "hardDelete",
+            t("studio.menuBuilder.hardDelete"),
+            ask("hardDelete"),
+            true,
+          ),
+        );
       return items;
     }
     if (isArchived(row)) {
@@ -350,6 +363,20 @@ export function MenuVersionsGrid({
       if (can("studio:purge"))
         items.push(
           item("purge", t("studio.menuBuilder.purge"), ask("purge"), true),
+        );
+      // Archived is where operators naturally look for "delete
+      // permanently" — same §10 posture as the purged branch.
+      if (
+        can("studio:hard-delete") &&
+        (status === "draft" || status === "superseded")
+      )
+        items.push(
+          item(
+            "hardDelete",
+            t("studio.menuBuilder.hardDelete"),
+            ask("hardDelete"),
+            true,
+          ),
         );
       return items;
     }
@@ -390,8 +417,8 @@ export function MenuVersionsGrid({
       items.push(
         item("archive", t("studio.menuBuilder.archive"), ask("archive"), true),
       );
-    // The server only hard-deletes live draft/superseded rows (published
-    // must be unpublished first; archived/purged must be restored).
+    // Hard delete covers draft/superseded rows in any visibility state
+    // (§10); published rows must be unpublished first.
     if (
       can("studio:hard-delete") &&
       (status === "draft" || status === "superseded")

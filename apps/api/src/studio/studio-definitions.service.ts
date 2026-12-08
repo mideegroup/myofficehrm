@@ -1525,11 +1525,12 @@ export class StudioDefinitionsService {
     let definitionId: string;
     let version: number;
     if (draft !== undefined) {
-      for (const row of versions) {
-        if (row.status === "draft" || row.status === "published")
-          await this.repo.updateMenuDefinition(tx, row.id, { name: chainName });
-      }
+      /* Draft-only, name included: the draft is always the chain's newest
+       * version, so writing it transfers chain-name ownership correctly —
+       * while the published row keeps the label its content actually went
+       * live under until the imported draft is itself published. */
       await this.repo.updateMenuDefinition(tx, draft.id, {
+        name: chainName,
         schemaVersion: SCHEMA_VERSIONS.menu,
       });
       await this.repo.deleteMenuItemsForDefinition(tx, draft.id);
