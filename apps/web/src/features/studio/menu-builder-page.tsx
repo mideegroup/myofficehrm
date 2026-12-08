@@ -166,7 +166,12 @@ export function MenuBuilderPage() {
         {/* forceMount: the hierarchy panel owns an unsaved working tree —
          *  unmounting on tab switch would silently discard it. Mounted
          *  (hidden) it survives a Custom-Menu-Name detour intact. */}
-        <TabsContent value="builder" forceMount className="mt-4 space-y-4">
+        <TabsContent
+          value="builder"
+          forceMount
+          hidden={tab !== "builder"}
+          className="mt-4 space-y-4"
+        >
           <MenuVersionsGrid
             rows={rows}
             error={error}

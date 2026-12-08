@@ -16,7 +16,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
 import { t } from "../../i18n";
@@ -177,21 +177,54 @@ export function MenuHierarchyPanel({
    *  Superseded/archived/purged (or read-only users) stay inspect-only. */
   const editMode = editable && can("studio:write");
 
-  // Re-derive the tree whenever the loaded record changes — entering or
-  // leaving edit mode never touches it, so Cancel can restore cleanly.
+  const items: MenuItemInput[] = useMemo(() => treeToItems(tree), [tree]);
+  const dirty = editMode && JSON.stringify(items) !== baseline;
+  const guard = useUnsavedChangesGuard(dirty);
+
+  /** Latest committed state for guards that resolve asynchronously —
+   *  a JSON validation response or a same-version record refetch can
+   *  land after the user switched records or kept typing; the guards
+   *  below compare against this instead of stale render closures. */
+  const liveState = useRef({
+    recordId: null as string | null,
+    itemsJson: "[]",
+    dirty: false,
+    jsonText: "",
+  });
+  useEffect(() => {
+    liveState.current = {
+      recordId: record?.id ?? null,
+      itemsJson: JSON.stringify(items),
+      dirty,
+      jsonText,
+    };
+  });
+
+  /** The record id whose items seeded the working tree — distinguishes
+   *  "a different version loaded" (reseed) from "the same version was
+   *  refetched" (only reseed over unsaved work when the fetch matches
+   *  what the user already has — an external write must not clobber
+   *  their edits). */
+  const seededRecordId = useRef<string | null>(null);
   useEffect(() => {
     const next = itemsToTree(
       record === null ? [] : detailItemsToInput(record.items),
     );
+    const nextItems = JSON.stringify(treeToItems(next));
+    const sameRecord = record !== null && record.id === seededRecordId.current;
+    if (
+      sameRecord &&
+      liveState.current.dirty &&
+      nextItems !== liveState.current.itemsJson
+    ) {
+      return;
+    }
+    seededRecordId.current = record === null ? null : record.id;
     setTree(next);
-    setBaseline(JSON.stringify(treeToItems(next)));
+    setBaseline(nextItems);
     setSheet({ kind: "closed" });
     setPending(null);
   }, [record]);
-
-  const items: MenuItemInput[] = useMemo(() => treeToItems(tree), [tree]);
-  const dirty = editMode && JSON.stringify(items) !== baseline;
-  const guard = useUnsavedChangesGuard(dirty);
 
   /** The JSON editor seeds on view entry — but `items` can still change
    *  underneath it (a record swap lands a fresh tree). Reseed whenever
@@ -209,6 +242,10 @@ export function MenuHierarchyPanel({
     setSaving(true);
     try {
       await patch();
+      /* The written tree is the new saved baseline — set it before the
+       * refetch lands so a normalized round-trip can't read as
+       * "external write" to the dirty guard and hold stale dirty state. */
+      setBaseline(JSON.stringify(items));
       setError(null);
       onChanged();
     } catch (err) {
@@ -326,16 +363,37 @@ export function MenuHierarchyPanel({
     }
   };
 
+  /** Monotonic token for in-flight JSON validation — only the latest
+   *  request may write status or apply its tree. Together with the
+   *  record/text guards this drops responses that return after a
+   *  version switch or further typing. */
+  const jsonSeq = useRef(0);
+  const jsonRequestLive = (
+    seq: number,
+    recordId: string | null,
+    text: string,
+  ) =>
+    seq === jsonSeq.current &&
+    liveState.current.recordId === recordId &&
+    liveState.current.jsonText === text;
+
   const runJsonValidate = () => {
     const parsed = parseJsonItems();
     if (parsed === null) {
       setJsonStatus("parse");
       return;
     }
+    const seq = ++jsonSeq.current;
+    const recordId = record?.id ?? null;
+    const text = jsonText;
     setJsonStatus("checking");
     void studioApi.validateMenu({ key: "main-nav", items: parsed }).then(
-      () => setJsonStatus("valid"),
-      (err: unknown) => setJsonStatus(err),
+      () => {
+        if (jsonRequestLive(seq, recordId, text)) setJsonStatus("valid");
+      },
+      (err: unknown) => {
+        if (jsonRequestLive(seq, recordId, text)) setJsonStatus(err);
+      },
     );
   };
 
@@ -349,15 +407,23 @@ export function MenuHierarchyPanel({
      * dangling parentKeys, and duplicate keys would otherwise drop rows
      * inside itemsToTree (only reachable nodes serialize back out), so a
      * silent loss would land as deletions on save. On rejection the JSON
-     * text and the error details stay for the user to fix. */
+     * text and the error details stay for the user to fix. A response
+     * that returns after the record or editor text changed is obsolete
+     * and ignored — it must not install another version's items. */
+    const seq = ++jsonSeq.current;
+    const recordId = record?.id ?? null;
+    const text = jsonText;
     setJsonStatus("checking");
     void studioApi.validateMenu({ key: "main-nav", items: parsed }).then(
       () => {
+        if (!jsonRequestLive(seq, recordId, text)) return;
         setTree(itemsToTree(parsed));
         setJsonStatus(null);
         setView("tree");
       },
-      (err: unknown) => setJsonStatus(err),
+      (err: unknown) => {
+        if (jsonRequestLive(seq, recordId, text)) setJsonStatus(err);
+      },
     );
   };
 

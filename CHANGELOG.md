@@ -82,6 +82,21 @@ versioning follows SemVer once tagged releases begin.
   selection still points at the same record (revise no longer reopens
   the source version over the new draft).
 
+- **Studio builder review round-3** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review):
+  three interactions introduced by the mounted-panel change are closed
+  — the record reseed now skips only a same-version refetch that
+  disagrees with a DIRTY working tree (a label save landing on a
+  different version can no longer erase unsaved hierarchy edits, while
+  post-save and identical refetches still re-baseline; the panel also
+  stamps the baseline on its own successful write); JSON validate/apply
+  callbacks carry a monotonic sequence + record/text guards so a
+  validation that returns after a version switch or further typing is
+  dropped instead of installing the previous version's items; and the
+  force-mounted builder tab gains an explicit `hidden` so the inactive
+  panel leaves the a11y tree and hit-testing instead of staying
+  visible and interactive.
+
 - **Navigation launcher chrome** (2026-12-06, on
   `feature/nav-launcher-chrome` — uncommitted pending owner review): the
   additive 9-dot app launcher sits immediately left of the logo on desktop,
