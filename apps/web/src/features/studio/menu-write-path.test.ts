@@ -562,6 +562,20 @@ describe("mergeMenuItems", () => {
     expect(tree.map((node) => node.key)).toEqual(["kid"]);
   });
 
+  it("can combine individually valid parent edits into a cycle — merged rows need validation", () => {
+    /* JSON moved B under A while a saved edit moved A under B —
+     * different rows, no field conflict, but the merged parents form a
+     * cycle. itemsToTree drops unreachable nodes, so an unvalidated
+     * merge would silently delete BOTH links on publish (the panel
+     * validates merged rows before they touch the tree). */
+    const base = [item({ key: "a" }), item({ key: "b" })];
+    const server = [item({ key: "a", parentKey: "b" }), item({ key: "b" })];
+    const local = [item({ key: "a" }), item({ key: "b", parentKey: "a" })];
+    const { merged, conflicts } = mergeMenuItems(base, server, local);
+    expect(conflicts).toEqual([]);
+    expect(itemsToTree(merged)).toEqual([]);
+  });
+
   it("applyMergeServerValues resolves conflicts to the saved side", () => {
     const items = [
       item({ key: "employee", label: "Crew" }),

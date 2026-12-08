@@ -97,6 +97,19 @@ versioning follows SemVer once tagged releases begin.
   panel leaves the a11y tree and hit-testing instead of staying
   visible and interactive.
 
+- **Studio builder review round-6 — merged-JSON validation gate**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): `applyJsonToTree` now validates the MERGED item set
+  through `validateMenu` before `itemsToTree` — a JSON edit and a saved
+  edit could combine individually valid `parentKey` writes into a cycle
+  (different rows → no field conflict), and `itemsToTree` silently
+  drops unreachable nodes so publish would have deleted both links. On
+  merged-validation failure the buffer and working tree stay put with
+  the canonical issue list shown; the response guard additionally
+  requires the working snapshot to be unchanged since the merge (a
+  second rebase landing mid-flight invalidates the apply). Regression
+  test pins the cycle-in-merge → zero-rooted-nodes behavior.
+
 - **Studio builder review round-5 — rebase edge cases + parent-route
   reachability** (2026-12-08, on `feature/studio-menu-builder` —
   uncommitted pending owner review): three review findings on the

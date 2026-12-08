@@ -475,15 +475,34 @@ export function MenuHierarchyPanel({
          * wholesale would re-overwrite them. The seed snapshot is the
          * base, so only the admin's own JSON edits count as local
          * intent — identical fields, server wins where only it moved. */
+        const itemsJson = liveState.current.itemsJson;
         const { merged, conflicts } = mergeMenuItems(
           jsonSeed.current.items,
-          JSON.parse(liveState.current.itemsJson) as MenuItemInput[],
+          JSON.parse(itemsJson) as MenuItemInput[],
           parsed,
         );
-        setTree(itemsToTree(merged));
-        if (conflicts.length > 0) setMergeConflicts(conflicts);
-        setJsonStatus(null);
-        setView("tree");
+        /* The merge can combine individually valid edits into an
+         * invalid whole — JSON put B under A while a saved edit put A
+         * under B lands as a parent cycle with no field conflict, and
+         * itemsToTree silently DROPS unreachable nodes (publish would
+         * then delete them). Validate the merged rows through the same
+         * canonical gate before they can touch the tree; on rejection
+         * the buffer and the working tree stay put. A second rebase
+         * between the merge and the response invalidates it — the
+         * merged set was computed against a snapshot that moved. */
+        void studioApi.validateMenu({ key: "main-nav", items: merged }).then(
+          () => {
+            if (!jsonRequestLive(seq, recordId, text)) return;
+            if (liveState.current.itemsJson !== itemsJson) return;
+            setTree(itemsToTree(merged));
+            if (conflicts.length > 0) setMergeConflicts(conflicts);
+            setJsonStatus(null);
+            setView("tree");
+          },
+          (err: unknown) => {
+            if (jsonRequestLive(seq, recordId, text)) setJsonStatus(err);
+          },
+        );
       },
       (err: unknown) => {
         if (jsonRequestLive(seq, recordId, text)) setJsonStatus(err);
