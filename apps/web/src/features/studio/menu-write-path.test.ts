@@ -308,39 +308,65 @@ describe("detailItemsToInput", () => {
 });
 
 describe("persistToPublished", () => {
+  const detailRow = (key: string) => ({
+    id: `id-${key}`,
+    key,
+    label: key,
+    icon: null,
+    position: 1,
+    parentItemId: null,
+    routeId: null,
+    badge: null,
+    requiredPermission: null,
+    requiredModule: null,
+  });
   const stub = () => {
     const calls: string[] = [];
+    let lastPatched: unknown;
     const api: MenuWriteApi = {
-      getMenu: async (id) => ({ id }) as never,
+      getMenu: async (id) => {
+        calls.push(`get:${id}`);
+        return { id, items: [detailRow("saved")] } as never;
+      },
       createMenu: async () => {
         calls.push("create");
         return { id: "new" } as never;
       },
-      patchMenu: async (id) => {
+      patchMenu: async (id, items) => {
         calls.push(`patch:${id}`);
+        lastPatched = items;
       },
       menuAction: async (id, action) => {
         calls.push(`${action}:${id}`);
         return { id: action === "revise" ? "rev" : id } as never;
       },
     };
-    return { api, calls };
+    return { api, calls, patched: () => lastPatched };
   };
+  const append = (items: MenuItemInput[]) => [...items, item()];
 
   it("PATCHes published in place when it exists (ignores a coexisting draft)", async () => {
     const { api, calls } = stub();
     await persistToPublished(
       api,
       [row("d", "draft"), row("p", "published")],
-      [item()],
+      append,
     );
-    expect(calls).toEqual(["patch:p"]);
+    expect(calls).toEqual(["get:p", "patch:p"]);
   });
 
   it("patches the draft then publishes when draft-only", async () => {
     const { api, calls } = stub();
-    await persistToPublished(api, [row("d", "draft")], [item()]);
-    expect(calls).toEqual(["patch:d", "publish:d"]);
+    await persistToPublished(api, [row("d", "draft")], append);
+    expect(calls).toEqual(["get:d", "patch:d", "publish:d"]);
+  });
+
+  it("applies the operation to the target's own items", async () => {
+    const { api, patched } = stub();
+    await persistToPublished(api, [row("d", "draft")], append);
+    // The draft's saved row survives — the op merges, never replaces.
+    expect(patched()).toHaveLength(2);
+    expect((patched() as MenuItemInput[])[0]?.key).toBe("saved");
   });
 
   it("revises the latest superseded then publishes when nothing live publishes", async () => {
@@ -348,15 +374,15 @@ describe("persistToPublished", () => {
     await persistToPublished(
       api,
       [row("v1", "superseded"), row("v2", "superseded")],
-      [item()],
+      append,
     );
-    expect(calls).toEqual(["revise:v2", "patch:rev", "publish:rev"]);
+    expect(calls).toEqual(["revise:v2", "get:rev", "patch:rev", "publish:rev"]);
   });
 
   it("creates → patches → publishes when no chain exists", async () => {
     const { api, calls } = stub();
-    await persistToPublished(api, [], [item()]);
-    expect(calls).toEqual(["create", "patch:new", "publish:new"]);
+    await persistToPublished(api, [], append);
+    expect(calls).toEqual(["create", "get:new", "patch:new", "publish:new"]);
   });
 });
 

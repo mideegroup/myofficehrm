@@ -166,7 +166,11 @@ export function MenuHierarchyPanel({
   const archived = record?.deletedAt != null;
   const purged = record?.purgedAt != null;
   const live = record !== null && !archived && !purged;
-  const editable = live && (status === "draft" || status === "published");
+  /** A published-menu edit escalates to `studio:publish` server-side —
+   *  a live-config write — so write-only users get the inspect view. */
+  const editable =
+    live &&
+    (status === "draft" || (status === "published" && can("studio:publish")));
   const inspectOnly = record !== null && !editable;
   /** Editable-by-default: a live draft/published record + studio:write
    *  means the tree is always in edit mode — no separate Edit toggle.
@@ -341,9 +345,20 @@ export function MenuHierarchyPanel({
       setJsonStatus("parse");
       return;
     }
-    setTree(itemsToTree(parsed));
-    setJsonStatus(null);
-    setView("tree");
+    /* Apply goes through the canonical validator first — cyclic parents,
+     * dangling parentKeys, and duplicate keys would otherwise drop rows
+     * inside itemsToTree (only reachable nodes serialize back out), so a
+     * silent loss would land as deletions on save. On rejection the JSON
+     * text and the error details stay for the user to fix. */
+    setJsonStatus("checking");
+    void studioApi.validateMenu({ key: "main-nav", items: parsed }).then(
+      () => {
+        setTree(itemsToTree(parsed));
+        setJsonStatus(null);
+        setView("tree");
+      },
+      (err: unknown) => setJsonStatus(err),
+    );
   };
 
   const applySheet = (patch: MenuItemDraft, parentKey: string | null) => {

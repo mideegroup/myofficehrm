@@ -90,11 +90,12 @@ export function MenuVersionsGrid({
     () => (rows === null ? null : bucketByView(rows, view)),
     [rows, view],
   );
-  const noChain =
-    rows !== null &&
-    liveChain(rows).draft === undefined &&
-    liveChain(rows).published === undefined &&
-    liveChain(rows).superseded.length === 0;
+  /* Add-menu mirrors the server's create guard: the key is reserved while
+   * ANY version row exists for it — archived rows still count, so an
+   * archived-only chain recovers via Restore→Revise, never a duplicate
+   * create. (A purged-only chain is invisible to non-sysadmin lists and
+   * still over-offers — the server's duplicate rejection is the backstop.) */
+  const noChain = rows !== null && rows.length === 0;
 
   /** Every row action routes through `pending` — nothing calls the API
    *  from a bare onClick. */

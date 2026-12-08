@@ -192,6 +192,14 @@ export abstract class StudioCompositeDefinitionService<
     return ["draft"];
   }
 
+  /** Per-row actor gate beyond the route permission — menus override it so
+   *  a PATCH on the published row escalates to `studio:publish` (a live
+   *  menu edit is a publish-equivalent act). */
+  protected assertPatchActor(row: Row, actor: Actor): void {
+    void row;
+    void actor;
+  }
+
   protected insertInputForCreate(
     input: CreateInput,
     actor: Actor,
@@ -383,6 +391,7 @@ export abstract class StudioCompositeDefinitionService<
         throw studioDefStateInvalid("edit content", "purged");
       if (!this.editableStatuses().includes(row.status as CompositeStatus))
         throw studioDefStateInvalid("edit content", row.status);
+      this.assertPatchActor(row, actor);
       const prepared = await this.validateContent(tx, row, input, actor);
       await this.deleteContent(tx, row);
       await this.insertContent(tx, row, prepared, actor);
@@ -652,46 +661,64 @@ export abstract class StudioCompositeDefinitionService<
     transition: "archive" | "restore" | "purge" | "unpurge",
     reason?: string,
   ): Promise<Detail> {
-    const key = await this.repo.withTx(async (tx) => {
-      const row = await this.findById(tx, id, true);
-      if (row === undefined) throw studioDefNotFound();
-      if (transition === "archive" && row.status === "published") {
-        throw studioDefStateInvalid("archive", "published");
-      }
-      const state = this.visibilityState(row);
-      if (transition === "archive") {
-        if (state !== "live") throw studioDefStateInvalid("archive", state);
-        await this.updateDefinition(tx, row.id, { deletedAt: new Date() });
-      } else if (transition === "restore") {
-        if (state !== "archived") throw studioDefStateInvalid("restore", state);
-        await this.updateDefinition(tx, row.id, { deletedAt: null });
-      } else if (transition === "purge") {
-        if (state !== "archived") throw studioDefStateInvalid("purge", state);
-        await this.updateDefinition(tx, row.id, { purgedAt: new Date() });
-      } else {
-        if (state !== "purged") throw studioDefStateInvalid("unpurge", state);
-        if (actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true) {
-          throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
+    let key: string;
+    try {
+      key = await this.repo.withTx(async (tx) => {
+        const row = await this.findById(tx, id, true);
+        if (row === undefined) throw studioDefNotFound();
+        if (transition === "archive" && row.status === "published") {
+          throw studioDefStateInvalid("archive", "published");
         }
-        await this.updateDefinition(tx, row.id, { purgedAt: null });
-      }
-      const action = {
-        archive: "studio.def.archived",
-        restore: "studio.def.restored",
-        purge: "studio.def.purged",
-        unpurge: "studio.def.unpurged",
-      }[transition];
-      await this.writeAudit(tx, actor, {
-        entityType: this.entityType,
-        entityId: row.id,
-        action,
-        payload: {
-          key: row.key,
-          ...(reason === undefined ? {} : { reason }),
-        },
+        const state = this.visibilityState(row);
+        if (transition === "archive") {
+          if (state !== "live") throw studioDefStateInvalid("archive", state);
+          await this.updateDefinition(tx, row.id, { deletedAt: new Date() });
+        } else if (transition === "restore") {
+          if (state !== "archived")
+            throw studioDefStateInvalid("restore", state);
+          /* Restoring a draft re-enters the live-draft slot — if a successor
+           * draft already holds it, that is a lifecycle conflict (the
+           * live-only draft index is the concurrency backstop below). */
+          if (row.status === "draft") {
+            const live = await this.findDraft(tx, row.key);
+            if (live !== undefined && live.id !== row.id)
+              throw studioDefStateInvalid("restore", "a live draft exists");
+          }
+          await this.updateDefinition(tx, row.id, { deletedAt: null });
+        } else if (transition === "purge") {
+          if (state !== "archived") throw studioDefStateInvalid("purge", state);
+          await this.updateDefinition(tx, row.id, { purgedAt: new Date() });
+        } else {
+          if (state !== "purged") throw studioDefStateInvalid("unpurge", state);
+          if (actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true) {
+            throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
+          }
+          await this.updateDefinition(tx, row.id, { purgedAt: null });
+        }
+        const action = {
+          archive: "studio.def.archived",
+          restore: "studio.def.restored",
+          purge: "studio.def.purged",
+          unpurge: "studio.def.unpurged",
+        }[transition];
+        await this.writeAudit(tx, actor, {
+          entityType: this.entityType,
+          entityId: row.id,
+          action,
+          payload: {
+            key: row.key,
+            ...(reason === undefined ? {} : { reason }),
+          },
+        });
+        return row.key;
       });
-      return row.key;
-    });
+    } catch (error) {
+      /* Restore races: another tx minted the live draft between findDraft
+       * and the stamp-clear — the live-only draft index is the backstop. */
+      if (transition === "restore" && isUniqueViolation(error))
+        throw studioDefStateInvalid("restore", "a live draft exists");
+      throw error;
+    }
     await this.invalidate(key);
     return this.get(id, actor);
   }

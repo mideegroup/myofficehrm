@@ -61,6 +61,27 @@ versioning follows SemVer once tagged releases begin.
   cross-version actions (revise, restore) auto-follow into the bucket
   the new record lands in.
 
+- **Studio builder review round-2** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review):
+  published-menu PATCH escalates to `studio:publish` per row (a live
+  menu edit is publish-equivalent — `assertPatchActor` hook +
+  `Actor.permissions`); `persistToPublished` takes an item OPERATION
+  applied to the write target's own items so a label rename can no
+  longer wipe a draft's saved content; import selects only a LIVE
+  draft for replace-draft (dead drafts mint new versions;
+  `frozenDraftReport` retired); restoring a draft while a live
+  successor holds the draft slot returns a lifecycle conflict instead
+  of an untranslated 500 (composite + forms restore paths); `noChain`
+  matches the server's permanent-key rule (archived-only chains stop
+  advertising Add menu, and a failed chain fetch stays `null` rather
+  than faking empty); the hierarchy panel stays mounted across tab
+  switches (`forceMount`) so the working tree survives; Apply-to-tree
+  runs the canonical `validateMenu` gate first — cyclic/dangling/
+  duplicate JSON keeps its error state instead of silently dropping
+  items; the post-mutation record refetch only applies while the
+  selection still points at the same record (revise no longer reopens
+  the source version over the new draft).
+
 - **Navigation launcher chrome** (2026-12-06, on
   `feature/nav-launcher-chrome` — uncommitted pending owner review): the
   additive 9-dot app launcher sits immediately left of the logo on desktop,

@@ -19,6 +19,7 @@ import {
   type MenuItem,
 } from "@myofficehrm/studio-schemas";
 
+import { permissionDenied } from "../shared/auth/errors.js";
 import { AuditWriter } from "../shared/audit/audit-writer.js";
 import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
 import {
@@ -130,6 +131,20 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
    * before; superseded and purged rows are still rejected. */
   protected override editableStatuses(): readonly CompositeStatus[] {
     return ["draft", "published"];
+  }
+
+  /* A PATCH on the published menu is a live-config write — publish by
+   * another name — so it escalates to `studio:publish`; a `studio:write`
+   * holder without it can still patch drafts only. */
+  protected override assertPatchActor(
+    row: MenuDefinitionRow,
+    actor: Actor,
+  ): void {
+    if (
+      row.status === "published" &&
+      actor.permissions?.has("studio:publish") !== true
+    )
+      throw permissionDenied(["studio:publish"]);
   }
 
   private normalizeMergeInput(input: PatchMenuBody) {

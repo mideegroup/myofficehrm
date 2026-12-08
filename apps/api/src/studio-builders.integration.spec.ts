@@ -510,6 +510,50 @@ describe("P4-T8 studio builders", () => {
   );
 
   envIt(
+    "published menu PATCH escalates to studio:publish; restoring a dead draft conflicts",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const writeOnly: AuthPrincipal = {
+          ...a,
+          permissions: new Set(["studio:read", "studio:write"]),
+        };
+        const created = await menus.create({ key: "main-nav" }, a);
+        await menus.publish(created.id, a);
+
+        /* studio:write alone cannot edit the live menu — the published
+         * PATCH is a publish-equivalent write. */
+        const denied = await menus
+          .patch(
+            created.id,
+            { items: [{ key: "dashboard", label: "X", position: 1 }] },
+            writeOnly,
+          )
+          .catch((e: unknown) => e);
+        expect((denied as HttpException).getStatus()).toBe(403);
+        await menus.patch(
+          created.id,
+          { items: [{ key: "dashboard", label: "Y", position: 1 }] },
+          a,
+        );
+
+        /* Archive a draft, mint a live successor — restoring the dead
+         * draft then re-enters the occupied draft slot: a lifecycle
+         * conflict, never an untranslated 500. */
+        const deadDraft = await menus.revise(created.id, a);
+        await menus.archive(deadDraft.id, a);
+        await menus.revise(created.id, a);
+        const restored = await menus
+          .restore(deadDraft.id, a)
+          .catch((e: unknown) => e);
+        expect(code(restored)).toBe("STUDIO_DEF_STATE_INVALID");
+      });
+    },
+  );
+
+  envIt(
     "menu write validation loudly rejects re-gating a key-matched code item",
     { timeout: TEST_TIMEOUT },
     async () => {

@@ -59,7 +59,9 @@ export function MenuBuilderPage() {
         setError(null);
       },
       (err) => {
-        setRows([]);
+        /* A failed list proves nothing about the chain — keep `rows`
+         * null (loading) rather than an empty array that would offer
+         * "Add menu" against a possibly-reserved key. */
         setError(err);
       },
     );
@@ -117,13 +119,21 @@ export function MenuBuilderPage() {
     if (viewOf(record) !== view) setRecord(null);
   }, [record, view]);
 
-  /** Post-mutation refresh — reload the chain, re-read the loaded record
-   *  (its items/status may have changed) and re-resolve live nav. */
+  /** Post-mutation refresh — reload the chain, re-resolve live nav, and
+   *  re-read the loaded record (its items/status may have changed). The
+   *  refetch applies only while the selection still points at the same
+   *  record — a cross-version action (revise/restore/save-as-draft)
+   *  already loaded its own detail, and the stale refetch must not
+   *  clobber it when it lands later. */
   const changed = () => {
     setReload((n) => n + 1);
     session.refreshMenu();
-    if (record !== null) {
-      studioApi.getMenu(record.id).then(setRecord, () => undefined);
+    const id = record?.id;
+    if (id !== undefined) {
+      studioApi.getMenu(id).then(
+        (detail) => setRecord((prev) => (prev?.id === id ? detail : prev)),
+        () => undefined,
+      );
     }
   };
 
@@ -153,7 +163,10 @@ export function MenuBuilderPage() {
             {t("studio.menuBuilder.tabLabels")}
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="builder" className="mt-4 space-y-4">
+        {/* forceMount: the hierarchy panel owns an unsaved working tree —
+         *  unmounting on tab switch would silently discard it. Mounted
+         *  (hidden) it survives a Custom-Menu-Name detour intact. */}
+        <TabsContent value="builder" forceMount className="mt-4 space-y-4">
           <MenuVersionsGrid
             rows={rows}
             error={error}

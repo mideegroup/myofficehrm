@@ -109,30 +109,8 @@ const HYDRATION_TENANT_ID = "00000000-0000-0000-0000-000000000000";
 
 /** spec 03 §10 — a purged row is frozen entirely: no content write of any
  *  kind, and physical removal belongs exclusively to the gated hard-delete
- *  path. Import reports the block as a per-def lifecycle error so the bundle
- *  itself is never rejected. */
-function frozenDraftReport(
-  kind: DefKind,
-  key: string,
-  action: ImportDefReport["action"],
-  migrated: boolean,
-  base: string,
-): ImportDefReport {
-  return {
-    kind,
-    key,
-    action,
-    migrated,
-    errors: [
-      issue(
-        `${base}.key`,
-        "lifecycle-frozen",
-        `a purged ${kind} draft occupies this key — purged rows are frozen; unpurge or hard-delete it through the lifecycle endpoints before importing`,
-      ),
-    ],
-    applied: false,
-  };
-}
+ *  path. Import never selects a dead draft for replacement — a chain with
+ *  no live draft mints a new version. */
 
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map((v) => stable(v)).join(",")}]`;
@@ -1150,7 +1128,15 @@ export class StudioDefinitionsService {
       entry.key,
       true,
     );
-    const draft = versions.find((row) => row.status === "draft");
+    /* Only a LIVE draft is a replace target — archived/purged drafts keep
+     * status='draft' but are dead rows; a chain with none live mints a new
+     * draft version (the draft-slot index is live-only too). */
+    const draft = versions.find(
+      (row) =>
+        row.status === "draft" &&
+        row.deletedAt === null &&
+        row.purgedAt === null,
+    );
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (errors.length > 0 || prepared === undefined) {
       return {
@@ -1161,9 +1147,6 @@ export class StudioDefinitionsService {
         errors,
         applied: false,
       };
-    }
-    if (draft !== undefined && draft.purgedAt !== null) {
-      return frozenDraftReport("form", entry.key, action, migrated, base);
     }
     /* Replacement is a content edit, never a physical delete (spec 03 §10 —
      * hard delete is the only physical-removal path and it is gated). The
@@ -1435,7 +1418,15 @@ export class StudioDefinitionsService {
       entry.key,
       true,
     );
-    const draft = versions.find((row) => row.status === "draft");
+    /* Only a LIVE draft is a replace target — archived/purged drafts keep
+     * status='draft' but are dead rows; a chain with none live mints a new
+     * draft version (the draft-slot index is live-only too). */
+    const draft = versions.find(
+      (row) =>
+        row.status === "draft" &&
+        row.deletedAt === null &&
+        row.purgedAt === null,
+    );
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (parsed.errors.length > 0 || parsed.value === undefined) {
       return {
@@ -1446,9 +1437,6 @@ export class StudioDefinitionsService {
         errors: parsed.errors,
         applied: false,
       };
-    }
-    if (draft !== undefined && draft.purgedAt !== null) {
-      return frozenDraftReport("menu", entry.key, action, migrated, base);
     }
     /* Replacement is a content edit, never a physical delete (spec 03 §10) —
      * the parent row survives; items are replaced in place. Item ids were
@@ -1621,7 +1609,15 @@ export class StudioDefinitionsService {
       entry.key,
       true,
     );
-    const draft = versions.find((row) => row.status === "draft");
+    /* Only a LIVE draft is a replace target — archived/purged drafts keep
+     * status='draft' but are dead rows; a chain with none live mints a new
+     * draft version (the draft-slot index is live-only too). */
+    const draft = versions.find(
+      (row) =>
+        row.status === "draft" &&
+        row.deletedAt === null &&
+        row.purgedAt === null,
+    );
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (parsed.errors.length > 0 || parsed.value === undefined) {
       return {
@@ -1632,9 +1628,6 @@ export class StudioDefinitionsService {
         errors: parsed.errors,
         applied: false,
       };
-    }
-    if (draft !== undefined && draft.purgedAt !== null) {
-      return frozenDraftReport("dashboard", entry.key, action, migrated, base);
     }
     /* Replacement is a content edit, never a physical delete (spec 03 §10) —
      * the parent row survives; widgets are replaced in place. */
@@ -1805,7 +1798,15 @@ export class StudioDefinitionsService {
       entry.key,
       true,
     );
-    const draft = versions.find((row) => row.status === "draft");
+    /* Only a LIVE draft is a replace target — archived/purged drafts keep
+     * status='draft' but are dead rows; a chain with none live mints a new
+     * draft version (the draft-slot index is live-only too). */
+    const draft = versions.find(
+      (row) =>
+        row.status === "draft" &&
+        row.deletedAt === null &&
+        row.purgedAt === null,
+    );
     const action = draft === undefined ? "create-draft" : "replace-draft";
     if (parsed.errors.length > 0 || parsed.value === undefined) {
       return {
@@ -1816,9 +1817,6 @@ export class StudioDefinitionsService {
         errors: parsed.errors,
         applied: false,
       };
-    }
-    if (draft !== undefined && draft.purgedAt !== null) {
-      return frozenDraftReport("theme", entry.key, action, migrated, base);
     }
     /* Replacement is a content edit, never a physical delete (spec 03 §10) —
      * the parent row survives; scheme/modeDefault ride the parent row and

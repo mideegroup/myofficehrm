@@ -417,32 +417,37 @@ export const studioMenuApi: MenuWriteApi = {
 
 /** Writes that must go live. Published exists → PATCH it in place;
  *  draft-only → PATCH then publish; superseded-only → revise the latest
- *  → PATCH → publish; nothing → create → PATCH → publish. */
+ *  → PATCH → publish; nothing → create → PATCH → publish.
+ *  `apply` receives the TARGET's own items — never a different layer's —
+ *  so a draft or superseded version's saved content survives the write. */
 export async function persistToPublished(
   api: MenuWriteApi,
   rows: MenuVersionSummary[],
-  items: MenuItemInput[],
+  apply: (items: MenuItemInput[]) => MenuItemInput[],
 ): Promise<void> {
   const chain = liveChain(rows);
+  const write = async (id: string, publish: boolean) => {
+    const detail = await api.getMenu(id);
+    await api.patchMenu(id, apply(detailItemsToInput(detail.items)));
+    if (publish) await api.menuAction(id, "publish");
+  };
   if (chain.published !== undefined) {
-    await api.patchMenu(chain.published.id, items);
+    await write(chain.published.id, false);
     return;
   }
   if (chain.draft !== undefined) {
-    await api.patchMenu(chain.draft.id, items);
-    await api.menuAction(chain.draft.id, "publish");
+    await write(chain.draft.id, true);
     return;
   }
   const latest = chain.superseded[0];
   if (latest !== undefined) {
     const draft = await api.menuAction(latest.id, "revise");
-    await api.patchMenu(draft.id, items);
-    await api.menuAction(draft.id, "publish");
+    // Revise copies the source items verbatim — apply lands on them.
+    await write(draft.id, true);
     return;
   }
   const created = await api.createMenu();
-  await api.patchMenu(created.id, items);
-  await api.menuAction(created.id, "publish");
+  await write(created.id, true);
 }
 
 /** "Save as draft" from a published/superseded record — overwrite the
@@ -486,11 +491,11 @@ export async function fetchAllMenuVersions(): Promise<MenuVersionSummary[]> {
   return rows;
 }
 
-/** The labels-tab write: route the mutated tenant items through
+/** The labels-tab write: route the item operation through
  *  `persistToPublished`. Callers run `session.refreshMenu()` after. */
 export async function savePublishedMenuItems(
-  items: MenuItemInput[],
+  apply: (items: MenuItemInput[]) => MenuItemInput[],
 ): Promise<void> {
   const rows = await fetchAllMenuVersions();
-  await persistToPublished(studioMenuApi, rows, items);
+  await persistToPublished(studioMenuApi, rows, apply);
 }

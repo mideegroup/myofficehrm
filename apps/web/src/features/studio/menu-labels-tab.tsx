@@ -269,7 +269,11 @@ export function MenuLabelsTab({
     [items],
   );
   const overrides = useMemo(() => listOverrides(items ?? []), [items]);
-  const editable = can("studio:write");
+  /* When a published menu exists, renames PATCH it in place — the
+   *  publish-equivalent write the server gates on `studio:publish`.
+   *  Draft-only chains still take the `studio:write` path. */
+  const editable =
+    can("studio:write") && (published === undefined || can("studio:publish"));
 
   /** The merged tile model — builtin nav plus the tenant override layer,
    *  matching how `resolveMenu` merges (display-only: the canonical
@@ -412,13 +416,16 @@ export function MenuLabelsTab({
     return level.find((tile) => tile.key === key);
   };
 
-  /** The labels write path: mutate the override layer →
-   *  `persistToPublished` → refetch the canonical items → refreshMenu →
-   *  toast. Version rows are never minted here. */
-  const writeItems = async (next: MenuItemInput[]) => {
+  /** The labels write path: pass the item OPERATION through
+   *  `persistToPublished` — it applies to whichever version the router
+   *  targets (a live draft's items, not just the published layer), so a
+   *  rename never wipes a draft's saved content. */
+  const writeItems = async (
+    apply: (items: MenuItemInput[]) => MenuItemInput[],
+  ) => {
     setSaving(true);
     try {
-      await savePublishedMenuItems(next);
+      await savePublishedMenuItems(apply);
       session.refreshMenu();
       onChanged();
       const fresh = await studioApi.listMenus({
@@ -450,16 +457,19 @@ export function MenuLabelsTab({
       row?.label ?? builtinNavIndex().get(key)?.defaultLabel ?? "";
     // Unchanged/empty values never write.
     if (trimmed === "" || trimmed === current) return;
-    const next =
-      row === undefined || builtin
-        ? renameItem(items, key, trimmed)
-        : renameTenantItem(items, key, trimmed);
-    void writeItems(next);
+    // The rename-vs-tenant-rename choice is made on the TARGET's rows
+    // inside the write — the row the op lands on can differ from the
+    // displayed (published) layer.
+    void writeItems((current) =>
+      builtin || current.every((candidate) => candidate.key !== key)
+        ? renameItem(current, key, trimmed)
+        : renameTenantItem(current, key, trimmed),
+    );
   };
 
   const resetOverride = (key: string) => {
     if (items === null) return;
-    void writeItems(resetItem(items, key));
+    void writeItems((current) => resetItem(current, key));
   };
 
   const breadcrumbLabel = (key: string | undefined) =>
@@ -554,7 +564,9 @@ export function MenuLabelsTab({
                     disabled={saving || !editable}
                     onRename={(label) => {
                       if (items !== null)
-                        void writeItems(renameItem(items, row.key, label));
+                        void writeItems((current) =>
+                          renameItem(current, row.key, label),
+                        );
                     }}
                     onReset={() => resetOverride(row.key)}
                   />
