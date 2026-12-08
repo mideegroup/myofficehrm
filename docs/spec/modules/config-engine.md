@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.7
+version: 0.8
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -236,16 +236,19 @@ form_fields:     id, tenant_id, form_section_id (CASCADE),
 
 ```text
 menu_definitions: the composite skeleton + name (the tenant's chain
-                  label — unique among the tenant's live chains,
-                  service-enforced); key = a tenant-scoped chain slug
-                  minted from name at create — internal plumbing only
-                  (chain identity, lock scope, audit keys), never
+                  label — unique across the tenant's non-hard-deleted
+                  chains, service-enforced); key = a tenant-scoped chain
+                  slug minted from name at create — internal plumbing
+                  only (chain identity, lock scope, audit keys), never
                   displayed. One live published def per tenant resolves
                   as the 'main-nav' surface — §7.1's named-target-bound
                   ruling
 menu_items:       id, tenant_id, menu_definition_id (CASCADE),
                   key, label, icon?, position int,
-                  parent_item_id?   -- self-FK, depth ≤ 2 (group→item)
+                  type              -- 'module' | 'page' (write-time
+                                    -- structural constraint — see the
+                                    -- node model below)
+                  parent_item_id?   -- self-FK, depth ≤ 2 (V1 cap)
                   route_id          -- NAV_ROUTE_REGISTRY member
                   badge?            -- {kind:'count', source: registry}
                   required_permission?, required_module?
@@ -265,12 +268,58 @@ menu_items:       id, tenant_id, menu_definition_id (CASCADE),
   Visibility for menu items is these two gate axes — **not** the §5
   field-predicate grammar (menu items have no entity record to evaluate
   against; the grammar's subject is a form's record — §5.1).
+- **The node model [DECIDED — 2026-12-08 owner ruling]:** depth-inference
+  is replaced by explicit node types. `type` is a **write-time
+  structural constraint** — it drives validation, the builder's
+  parent-picker, and drag/drop — and is **never a render-time switch**:
+  every resolved node renders identically across launcher, sidebar,
+  mini-sidebar, top-nav, breadcrumbs, search, and command palette (all
+  chrome draws the same `group → items → children` tree; a change that
+  branches chrome on `type` is scope creep — stop and report).
+  - `category` — the code-owned group frames (HR, Time & Leave,
+    Payroll, Reports, Administration): chrome labels, **never stored
+    items**. Code-owned outright: no tenant creation, deletion, or
+    reparenting — but a tenant item whose `key` matches a category
+    frame key **may relabel it** (display props only, same override
+    mechanism as item relabels).
+  - `module` — a container node (depth 1): may accept children;
+    `route_id` **optional** — a routed module is a container AND a
+    destination (Notifications, Reports-style landing sections).
+  - `page` — a leaf destination: `route_id` required, may never hold
+    children, valid at depth 1 (standalone links like Dashboard) or
+    depth 2.
+  - Validity matrix: `parent → category` admits a depth-1 `module` or
+    `page`; `parent → module` admits a depth-2 `page` only;
+    `parent → page` is always invalid.
+  - The enum and its validation are designed so additional node types
+    are **additive and non-breaking** for stored definitions (tabs and
+    composition concepts are explicitly deferred — they live in a
+    future composition framework, uncoupled from menu items).
+  - **Package-driven contract**: node capabilities are declared at
+    registration (builtin `BUILTIN_NAV` entries, premium packages via
+    the SDK registration seam) — the Menu Designer enforces declared
+    `type` generically and must never hard-code the behavior of a
+    named node (Dashboard, Notifications, Reports, future packs).
+  - **Depth ≤ 2 is a V1 UI constraint, not an architectural limit** —
+    deeper navigation may land later as an additional level or via the
+    deferred composition/tab framework.
+  - **Routed-module destination UX [DECIDED — 2026-12-08 owner
+    ruling]:** the V1 render keeps the shipped explicit `"Open
+    {label}"` self-row as an **interim** mechanism — the long-term
+    model treats a routed module as a **mini-subtree**: the module is
+    the subtree root and its destination is a natural landing page for
+    the section, with no synthetic child row. The self-row ships
+    marked interim so it does not ossify into a design pattern.
 - The published menu def — whichever chain holds it — resolves as
   `main-nav` and **merges over the code nav** (`config/
   nav.ts` — P2-T1's nav-as-data): tenant items add/reorder within the
   gated groups; they cannot remove or re-gate code items (a code item's
-  `permission`/`feature` gates are code-owned). Depth ≤ 2 matches the
-  shipped sidebar's group→item shape — a deeper tree is not renderable.
+  `permission`/`feature` gates are code-owned).
+- **Container gates apply to the whole subtree** [DECIDED —
+  2026-12-08 owner ruling]: `required_permission`/`required_module` on
+  a `module` node filters the node and every descendant — a module
+  whose children all gate out drops as empty chrome (the unresolved-
+  route diagnostic is exempt, §7.3's unresolved shape).
 - **The merge algorithm [DECIDED — P4-T3 review ruling]:** tenant items
   carry no group-assignment mechanism (the self-FK trees a tenant
   group→item pair inside the def, never a reference into code groups),
@@ -281,8 +330,9 @@ menu_items:       id, tenant_id, menu_definition_id (CASCADE),
   stay code-owned and are never overridden (the tenant can relabel and
   reorder, never re-gate). Tenant keys the code nav never shipped
   append in position order under the tenant layer's own trailing
-  group. Group keys are code-owned outright — a tenant item cannot
-  create, rename, or reparent a gated group.
+  group. Category frame keys are code-owned — a tenant item cannot
+  create, delete, or reparent a category, but a key-matched category
+  frame **may be relabeled** (display props only — see the node model).
 - **Resolution admits a third, dynamic item source** [DECIDED —
   2026-12-08 owner ruling]: published+enabled `ReportDefinition` rows
   inject as leaf children under the `reports` group's code-owned
@@ -733,20 +783,40 @@ published version; drafts are mutable working state.**
   default (§7.3); nothing depends on a def existing.
 - **Target-bound kinds** (forms, dashboards) carry the
   singleton-publish unique per `(tenant_id, key)` — publish IS apply.
-- **Menus are named-target-bound [DECIDED — 2026-12-08 owner ruling]:**
+- **Menus are named-target-bound [DECIDED — 2026-12-08 owner ruling,
+  refined 2026-12-08]:**
   a tenant may hold multiple named menu chains — `name` is the tenant's
-  label for the chain (unique among live chains, service-enforced at
-  create/rename; the column is chain metadata denormalized across the
-  chain's version rows), `key` is a slug minted from it at create and
+  label for the chain, `key` is a slug minted from it at create and
   thereafter internal-only (chain identity/lock scope/audit keys —
-  renames never rewrite it). Exactly ONE live published menu row exists
-  per tenant: the singleton-publish unique moves from per-key to
-  per-tenant, and publish supersedes the incumbent **across chains**.
-  `resolve/menu` answers "the published menu" regardless of chain;
-  `'main-nav'` survives solely as the resolve-target constant — the API
-  surface and cache key — never user-visible. Drafts, revise, and the
-  one-live-draft-per-chain invariant stay per-`key` (unchanged); the
-  only cross-chain invariant is singleton publish.
+  renames never rewrite it).
+  - **Uniqueness domain**: `name` is unique per tenant across **all
+    non-hard-deleted chains** — active, archived, AND purged-restorable
+    chains hold their names (a chain that still exists owns its name;
+    only hard delete frees it). Enforced service-side at create and
+    rename.
+  - **Restore collision**: restoring an archived (or, for permitted
+    actors, unpurging a purged) chain whose name has since been taken
+    is **rejected until renamed** — the restore/unpurge path accepts a
+    new `name` (rename-then-restore); there is no silent dedupe.
+  - **Rename writes live rows only**: the published row and any live
+    draft take the new name in place; `superseded` rows keep the name
+    they were published under — they are frozen history snapshots, the
+    same immutability posture as their content. Audit entries are
+    immutable too — a rename appends ONE event
+    (`studio.menu.renamed {key, from, to}`); history is never rewritten.
+    A chain's current name reads from its newest version row.
+  - **Singleton publish per tenant**: the live-published unique moves
+    from per-key to per-tenant; publish supersedes the incumbent
+    **across chains** in the same tx. The publish dialog warns
+    explicitly that publishing replaces the named live menu — the
+    operation itself auto-supersedes (already `studio:publish`-gated;
+    no confirm flag).
+  - `resolve/menu` answers "the published menu" regardless of chain;
+    `'main-nav'` survives solely as the resolve-target constant — the
+    API surface and cache key — never user-visible. Drafts, revise,
+    and the one-live-draft-per-chain invariant stay per-`key`
+    (unchanged); the only cross-chain invariants are singleton publish
+    and name uniqueness.
 - **Named kinds** (themes) allow multiple published defs — `key` is the
   tenant's name, `studio.activeTheme` selects among them (§2.6);
   publishing a theme never supersedes a sibling.
