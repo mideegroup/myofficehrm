@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (§2 three-layer model, §3 non-negotiables, §4 boundaries,
             §5 permanent non-goals, §6 decision log — F6, F14, D2a,
@@ -1179,16 +1179,18 @@ Reports
  └─ Leave           →  Leave Report 1 · … · Custom Leave Report 1
 ```
 
-- **Shape**: the `reports` nav group carries routeless parent items —
-  the code-owned `REPORT_NAV_CATEGORIES` registry (`{key, label,
-  position}` — `hr`, `payroll`, `leave` initially; widening is a code
-  amendment) — whose children are the report leaves. This is the
-  standard group → parent → leaf shape; no menu-model change.
+- **Shape**: the `reports` nav group is a **category frame**; it carries
+  routeless `module`-type parent items — the code-owned
+  `REPORT_NAV_CATEGORIES` registry (`{key, label, position}` — `hr`,
+  `payroll`, `leave` initially; widening is a code amendment) — whose
+  children are `page`-type report leaves. Vocabulary per the
+  config-engine §2.4 node model: the registry name is historical, the
+  nodes are modules.
 - **Content (recommended mechanism — decision note)**: report leaves are
   **injected at `resolve/menu` time** from published+enabled report
   definitions — a third, dynamic item source after the builtin compile
   and the tenant menu-overlay merge. Built-in (§11.4) and
-  tenant-authored definitions interleave under each category parent,
+  tenant-authored definitions interleave under each module parent,
   position-ordered, built-ins first.
   *Why injection, not `menu_items` rows*: a custom report is tenant
   DATA — it has no `NAV_ROUTE_REGISTRY` routeId, so it cannot exist as
@@ -1208,8 +1210,8 @@ Reports
   non-admin roles receive `report:execute`/`report:export` is a seeded-
   grant decision; admins hold them already. A caller failing either
   gate never sees the item — born-filtered, same posture as §13.2.
-- **Empty categories drop** — the menu merge's routeless-container rule
-  removes a category parent with no surviving reports, so a tenant with
+- **Empty modules drop** — the menu merge's routeless-container rule
+  removes a module parent with no surviving reports, so a tenant with
   zero Leave reports never sees an empty "Leave" header.
 - **Cache**: report publish, §11.4 enable toggles, unpublish, archive,
   and purge invalidate the tenant's `resolve/menu` cache entries

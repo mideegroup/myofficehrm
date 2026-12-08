@@ -97,6 +97,28 @@ versioning follows SemVer once tagged releases begin.
   panel leaves the a11y tree and hit-testing instead of staying
   visible and interactive.
 
+- **Spec: V1 navigation node model + named-menus rulings finalized**
+  (2026-12-08, on `feature/studio-nav-model` — uncommitted pending
+  owner review): `config-engine` v0.8 — §2.4 gains the node model:
+  `type: 'module'|'page'` on menu items as a **write-time structural
+  constraint only** (validation, parent-picker, drag/drop — never a
+  render switch); categories are code-owned chrome frames (relabelable
+  via key-match, never tenant-created/deleted/reparented); validity
+  matrix `parent→category` = depth-1 module|page, `parent→module` =
+  depth-2 page, `parent→page` invalid; routed module = container +
+  destination (the "Open {label}" self-row ships marked interim —
+  long-term model is mini-subtree landing pages); container gates
+  apply subtree-wide; package-declared node capabilities keep the
+  Menu Designer generic; depth ≤ 2 is a V1 UI constraint, not an
+  architectural limit. §7.1 named-menus refined: `name` unique across
+  ALL non-hard-deleted chains (active + archived + purged), restore
+  requires rename on collision, rename rewrites live rows only
+  (superseded keep historical names; audit appends one immutable
+  event), publish auto-supersedes cross-chain with a dialog warning.
+  `workflow-reporting` v0.3 — §15.4 vocabulary sync: report parents
+  are `module` nodes under the `reports` category frame, leaves are
+  `page` type.
+
 - **E2E: studio-surfaces menu leg updated for the Menu Builder UI**
   (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
   owner review): the lane's menu leg still drove the retired generic
