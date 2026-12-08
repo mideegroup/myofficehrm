@@ -4,6 +4,12 @@ import {
   Card,
   CardContent,
   ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   StatusPill,
   Textarea,
   cn,
@@ -29,13 +35,16 @@ import type {
 } from "../../types/studio";
 import { MenuItemSheet, type MenuItemDraft } from "./menu-item-sheet";
 import {
+  applyMergeServerValues,
   builtinNavIndex,
   detailItemsToInput,
   itemsToTree,
   liveChain,
+  mergeMenuItems,
   persistToDraft,
   studioMenuApi,
   treeToItems,
+  type MenuMergeConflict,
   type MenuTreeNode,
 } from "./menu-write-path";
 import { StudioErrorDetails } from "./studio-error-details";
@@ -159,6 +168,9 @@ export function MenuHierarchyPanel({
   >(null);
   const [sheet, setSheet] = useState<SheetState>({ kind: "closed" });
   const [pending, setPending] = useState<PendingConfirm | null>(null);
+  const [mergeConflicts, setMergeConflicts] = useState<
+    MenuMergeConflict[] | null
+  >(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -188,6 +200,7 @@ export function MenuHierarchyPanel({
   const liveState = useRef({
     recordId: null as string | null,
     itemsJson: "[]",
+    baselineJson: "[]",
     dirty: false,
     jsonText: "",
   });
@@ -195,6 +208,7 @@ export function MenuHierarchyPanel({
     liveState.current = {
       recordId: record?.id ?? null,
       itemsJson: JSON.stringify(items),
+      baselineJson: baseline,
       dirty,
       jsonText,
     };
@@ -217,6 +231,21 @@ export function MenuHierarchyPanel({
       liveState.current.dirty &&
       nextItems !== liveState.current.itemsJson
     ) {
+      /* An external write (e.g. a label rename on another tab) landed on
+       * the version being edited — rebase the working tree onto the
+       * fresh snapshot instead of either discarding the edits or saving
+       * stale items over the external change. Non-overlapping edits
+       * merge silently; overlapping fields keep the local value and
+       * surface for explicit resolution. The baseline advances to the
+       * server copy so dirty tracks only remaining local intent. */
+      const { merged, conflicts } = mergeMenuItems(
+        JSON.parse(liveState.current.baselineJson) as MenuItemInput[],
+        treeToItems(next),
+        JSON.parse(liveState.current.itemsJson) as MenuItemInput[],
+      );
+      setTree(itemsToTree(merged));
+      setBaseline(nextItems);
+      if (conflicts.length > 0) setMergeConflicts(conflicts);
       return;
     }
     seededRecordId.current = record === null ? null : record.id;
@@ -224,6 +253,7 @@ export function MenuHierarchyPanel({
     setBaseline(nextItems);
     setSheet({ kind: "closed" });
     setPending(null);
+    setMergeConflicts(null);
   }, [record]);
 
   /** The JSON editor seeds on view entry — but `items` can still change
@@ -939,6 +969,56 @@ export function MenuHierarchyPanel({
           onConfirm={() => void runPending()}
         />
       ) : null}
+      {/* Saved-vs-working conflicts from the rebase: non-overlapping
+          saved edits already merged into the tree; these fields were
+          changed on BOTH sides and keep the local value pending an
+          explicit choice. */}
+      <Dialog
+        open={mergeConflicts !== null}
+        onOpenChange={(open) => !open && setMergeConflicts(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Menu changed while you were editing</DialogTitle>
+            <DialogDescription>
+              The saved menu was updated elsewhere — fields listed below were
+              changed on both sides, so your edits were kept. Choose which value
+              each keeps before you save.
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
+            {(mergeConflicts ?? []).map((c, i) => (
+              <li
+                key={`${c.key}:${c.field}:${i}`}
+                className="flex justify-between gap-3 rounded-md bg-muted px-2 py-1"
+              >
+                <span className="font-medium">{c.key}</span>
+                <span className="text-muted-foreground">{c.field}</span>
+              </li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setMergeConflicts(null)}>
+              Keep my edits
+            </Button>
+            <Button
+              onClick={() => {
+                const cs = mergeConflicts;
+                if (cs !== null) {
+                  setTree((current) =>
+                    itemsToTree(
+                      applyMergeServerValues(treeToItems(current), cs),
+                    ),
+                  );
+                }
+                setMergeConflicts(null);
+              }}
+            >
+              Use saved values
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }

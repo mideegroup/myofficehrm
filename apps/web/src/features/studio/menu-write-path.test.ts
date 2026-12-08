@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { appNavGroups } from "../../config/nav";
 import type { MenuItemInput, MenuVersionSummary } from "../../types/studio";
 import {
+  applyMergeServerValues,
   bucketByView,
   builtinNavIndex,
   builtinPosition,
@@ -12,6 +13,7 @@ import {
   itemsToTree,
   liveChain,
   listOverrides,
+  mergeMenuItems,
   persistToDraft,
   persistToPublished,
   renameItem,
@@ -425,5 +427,106 @@ describe("persistToDraft", () => {
     };
     await persistToDraft(api, [row("p", "published")], [item()], "p");
     expect(calls).toEqual(["revise:p", "patch:rev"]);
+  });
+});
+
+describe("mergeMenuItems", () => {
+  it("lands a saved rename alongside an unrelated local add", () => {
+    const base = [item({ key: "employee", label: "Employees" })];
+    const server = [item({ key: "employee", label: "My Team" })];
+    const local = [
+      item({ key: "employee", label: "Employees" }),
+      item({ key: "new-child", parentKey: "employee", position: 1 }),
+    ];
+    const { merged, conflicts } = mergeMenuItems(base, server, local);
+    const byKey = new Map(merged.map((i) => [i.key, i]));
+    expect(conflicts).toEqual([]);
+    expect(byKey.get("employee")?.label).toBe("My Team");
+    expect(byKey.get("new-child")?.label).toBe("Custom page");
+  });
+
+  it("reports divergent same-field edits and keeps local provisionally", () => {
+    const base = [item({ key: "employee", label: "Employees" })];
+    const server = [item({ key: "employee", label: "My Team" })];
+    const local = [item({ key: "employee", label: "Crew" })];
+    const { merged, conflicts } = mergeMenuItems(base, server, local);
+    expect(merged[0]?.label).toBe("Crew");
+    expect(conflicts).toEqual([
+      { key: "employee", field: "label", server: "My Team", local: "Crew" },
+    ]);
+  });
+
+  it("takes the saved value for a field only the server changed, even on a locally edited row", () => {
+    const base = [item({ key: "employee", label: "Employees", icon: "users" })];
+    const server = [item({ key: "employee", label: "My Team", icon: "users" })];
+    const local = [item({ key: "employee", label: "Employees", icon: "star" })];
+    const { merged, conflicts } = mergeMenuItems(base, server, local);
+    expect(conflicts).toEqual([]);
+    expect(merged[0]).toMatchObject({ label: "My Team", icon: "star" });
+  });
+
+  it("drops a server-removed row the local copy did not edit", () => {
+    const base = [item({ key: "a" }), item({ key: "b" })];
+    const server = [item({ key: "a" })];
+    const local = [item({ key: "a" }), item({ key: "b" })];
+    const { merged, conflicts } = mergeMenuItems(base, server, local);
+    expect(merged.map((i) => i.key)).toEqual(["a"]);
+    expect(conflicts).toEqual([]);
+  });
+
+  it("conflicts when the server removed a locally edited row", () => {
+    const base = [item({ key: "a" }), item({ key: "b" })];
+    const server = [item({ key: "a" })];
+    const local = [item({ key: "a" }), item({ key: "b", label: "Edited" })];
+    const { merged, conflicts } = mergeMenuItems(base, server, local);
+    expect(merged.map((i) => i.key)).toEqual(["a", "b"]);
+    expect(conflicts).toEqual([
+      {
+        key: "b",
+        field: "(item)",
+        server: undefined,
+        local: expect.objectContaining({ label: "Edited" }),
+      },
+    ]);
+  });
+
+  it("keeps a server-added row and conflicts a locally removed row the server edited", () => {
+    const base = [item({ key: "a" })];
+    const server = [
+      item({ key: "a", label: "Renamed" }),
+      item({ key: "s-new" }),
+    ];
+    const local: MenuItemInput[] = [];
+    const { merged, conflicts } = mergeMenuItems(base, server, local);
+    expect(merged.map((i) => i.key)).toEqual(["s-new"]);
+    expect(conflicts).toEqual([
+      {
+        key: "a",
+        field: "(item)",
+        server: expect.objectContaining({ label: "Renamed" }),
+        local: undefined,
+      },
+    ]);
+  });
+
+  it("applyMergeServerValues resolves conflicts to the saved side", () => {
+    const items = [
+      item({ key: "employee", label: "Crew" }),
+      item({ key: "b", label: "Edited" }),
+      item({ key: "s-only" }),
+    ];
+    const resolved = applyMergeServerValues(items, [
+      { key: "employee", field: "label", server: "My Team", local: "Crew" },
+      {
+        key: "b",
+        field: "(item)",
+        server: undefined,
+        local: item({ key: "b", label: "Edited" }),
+      },
+    ]);
+    const byKey = new Map(resolved.map((i) => [i.key, i]));
+    expect(byKey.get("employee")?.label).toBe("My Team");
+    expect(byKey.has("b")).toBe(false);
+    expect(byKey.get("s-only")?.label).toBe("Custom page");
   });
 });

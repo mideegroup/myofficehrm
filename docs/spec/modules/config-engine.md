@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.6
+version: 0.7
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -283,6 +283,14 @@ menu_items:       id, tenant_id, menu_definition_id (CASCADE),
   append in position order under the tenant layer's own trailing
   group. Group keys are code-owned outright — a tenant item cannot
   create, rename, or reparent a gated group.
+- **Resolution admits a third, dynamic item source** [DECIDED —
+  2026-12-08 owner ruling]: published+enabled `ReportDefinition` rows
+  inject as leaf children under the `reports` group's code-owned
+  category parents at resolve time (`workflow-reporting` §15.4). They
+  are NOT `menu_items` rows — a custom report is tenant data with no
+  `route_id` — and the menu def cannot list, key-match, relabel, or
+  re-gate them (the definition namespace owns them, keeping report
+  visibility out of menu config per §2.4's ownership split).
 
 ### 2.5 `DashboardDefinition` / `DashboardWidget`
 

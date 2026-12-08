@@ -1,3 +1,4 @@
+import { LayoutGrid } from "lucide-react";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -137,6 +138,27 @@ describe("module hierarchy", () => {
     expect(rows.map((row) => row.to)).toContain("/studio/fields");
     expect(rows.map((row) => row.label)).toContain("Layout Builder");
     expect(rows.some((row) => row.label === "Studio")).toBe(false);
+  });
+
+  it("does not repeat a routed tenant parent as a child row", () => {
+    /* A tenant root may carry a route AND children — the group header
+     * already carries its identity, so module rows are the children
+     * only (previously the forced routeId surfaced a duplicated
+     * "Quick links" row in top-nav submenus and the launcher). */
+    const rows = moduleNavItems({
+      key: "quick-links",
+      label: "Quick links",
+      icon: LayoutGrid,
+      to: "/",
+      children: [
+        { key: "ql-dashboard", label: "Dashboard", to: "/" },
+        { key: "ql-leave", label: "Leave Request", to: "/leave" },
+      ],
+    });
+    expect(rows.map((row) => row.label)).toEqual([
+      "Dashboard",
+      "Leave Request",
+    ]);
   });
 });
 

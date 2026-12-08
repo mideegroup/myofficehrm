@@ -233,12 +233,17 @@ export function MenuItemSheet({
 
   const keyValid = /^[a-z][a-z0-9-]{0,63}$/.test(effectiveKey);
   const keyFree = !usedKeys.has(effectiveKey);
+  /* The destination is required for a CHILD item only — a child is a
+   * leaf with nowhere else to go, while a top-level item may be a
+   * routeless group header (its children carry the destinations); an
+   * empty routeless root is legal to save and drops out at render. */
+  const effectiveParentKey = nodeHasChildren ? currentParentKey : parentKey;
   const canApply =
     !readOnly &&
     label.trim() !== "" &&
     keyValid &&
     keyFree &&
-    (codeOwned || routeId !== null);
+    (codeOwned || routeId !== null || effectiveParentKey === null);
 
   const apply = () => {
     if (!canApply) return;
@@ -252,7 +257,7 @@ export function MenuItemSheet({
         requiredPermission: codeOwned ? undefined : permission,
         requiredModule: codeOwned ? undefined : module,
       },
-      nodeHasChildren ? currentParentKey : parentKey,
+      effectiveParentKey,
     );
     // Existing items return to read mode (fields keep the applied
     // values); a new item has nothing to show, so the sheet closes.
@@ -425,9 +430,7 @@ export function MenuItemSheet({
                       type="button"
                     >
                       <span className="truncate">
-                        {routeId === null
-                          ? t("studio.menuItem.destinationPlaceholder")
-                          : humanizeRoute(routeId)}
+                        {routeId === null ? noneLabel : humanizeRoute(routeId)}
                       </span>
                       <ChevronsUpDown
                         size={14}
@@ -444,6 +447,29 @@ export function MenuItemSheet({
                       className="mb-2 h-8"
                     />
                     <div className="max-h-56 overflow-y-auto">
+                      {/* None only exists for a top-level item — a pure
+                          group header. A child (depth 2) is a leaf and
+                          must land on a page. */}
+                      {effectiveParentKey === null ? (
+                        <button
+                          type="button"
+                          className={cn(
+                            "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent-10",
+                            routeId === null && "bg-accent-10",
+                          )}
+                          onClick={() => {
+                            setRouteId(null);
+                            setRouteOpen(false);
+                          }}
+                        >
+                          <span className="block truncate font-medium">
+                            {noneLabel}
+                          </span>
+                          {routeId === null ? (
+                            <Check size={14} className="shrink-0 text-accent" />
+                          ) : null}
+                        </button>
+                      ) : null}
                       {filteredRoutes.length === 0 ? (
                         <p className="px-2 py-3 text-xs text-muted-foreground">
                           {t("studio.menuItem.destinationEmpty")}
@@ -482,7 +508,7 @@ export function MenuItemSheet({
                     </div>
                   </PopoverContent>
                 </Popover>,
-                !codeOwned,
+                !codeOwned && effectiveParentKey !== null,
               )}
               {row(
                 t("studio.menuItem.module"),

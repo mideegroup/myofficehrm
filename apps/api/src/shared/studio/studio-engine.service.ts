@@ -1626,12 +1626,15 @@ export class StudioEngineService {
       const children = item.children
         .map(filterItem)
         .filter((v): v is ResolvedMenuItem => v !== undefined);
-      // Route-less containers with no surviving children are empty chrome;
-      // route-less leaves remain the disabled unshipped affordance.
+      /* Route-less containers with no surviving children are empty
+       * chrome and drop; a route-less TENANT leaf drops too — it has no
+       * destination and no children, so there is nothing to render (the
+       * disabled unshipped affordance is the builtin convention and only
+       * applies to code items — tenant children always carry a route). */
       if (
         item.routeId === undefined &&
-        item.children.length > 0 &&
-        children.length === 0
+        children.length === 0 &&
+        (item.children.length > 0 || item.source === "definition")
       ) {
         return undefined;
       }

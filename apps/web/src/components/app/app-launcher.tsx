@@ -630,13 +630,12 @@ export function AppLauncher({ groups }: { groups: AppNavGroup[] }) {
               )}
             </LauncherGrid>
           ) : (
+            /* A drilled item is a container — the breadcrumb header
+             * already carries its identity, so no self tile repeats it
+             * (a tenant root CAN carry a route + children; builtin
+             * parents are all routeless so this never hid a builtin
+             * destination). */
             <LauncherGrid>
-              {item.to !== undefined
-                ? renderTile(
-                    { ...item, children: undefined },
-                    `self-${item.key ?? item.label}`,
-                  )
-                : null}
               {(item.children ?? []).map((child) =>
                 renderTile(child, child.key ?? child.label, {
                   fallbackIcon: item.icon,

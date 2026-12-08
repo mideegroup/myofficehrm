@@ -381,8 +381,13 @@ export function findNavGroup(
 }
 
 function itemAsChild(item: AppNavItem): AppNavChild | undefined {
+  /* An item with children is a container — its own row already heads the
+   * group (submenu trigger, mini-sidebar title, sidebar link), so it must
+   * not repeat as a child row. Only a tenant root can carry a route AND
+   * children (builtin parents are all routeless), and emitting the self
+   * row there surfaced as a duplicated label under its own header. */
+  if ((item.children?.length ?? 0) > 0) return undefined;
   if (item.to === undefined) {
-    if ((item.children?.length ?? 0) > 0) return undefined;
     return {
       ...(item.key === undefined ? {} : { key: item.key }),
       label: item.label,

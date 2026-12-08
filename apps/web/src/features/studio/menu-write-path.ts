@@ -292,6 +292,155 @@ export function treeToItems(tree: MenuTreeNode[]): MenuItemInput[] {
   return out;
 }
 
+/** A field-level conflict from `mergeMenuItems` — both the saved copy
+ *  and the working copy changed the same field of the same item
+ *  differently (or one side's whole-row change collided with the
+ *  other's). The merged output keeps the LOCAL value provisionally so
+ *  the administrator's edits are never silently overwritten; the
+ *  conflict list is what explicit resolution acts on. */
+export interface MenuMergeConflict {
+  key: string;
+  /** A `MenuItemInput` field, or `"(item)"` for whole-row collisions
+   *  (concurrent add of the same key, server-removal of a locally
+   *  edited row, local removal of a server-edited row). */
+  field: string;
+  /** The freshly saved value — `undefined` when the row is gone
+   *  server-side. */
+  server: unknown;
+  /** The working-copy value — `undefined` when the local edit removed
+   *  the row. */
+  local: unknown;
+}
+
+export interface MenuMergeResult {
+  merged: MenuItemInput[];
+  conflicts: MenuMergeConflict[];
+}
+
+const MERGE_FIELDS = [
+  "label",
+  "icon",
+  "position",
+  "parentKey",
+  "routeId",
+  "badge",
+  "requiredPermission",
+  "requiredModule",
+] as const;
+
+const mergeFieldEq = (a: unknown, b: unknown): boolean =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+const mergeItemEq = (a: MenuItemInput, b: MenuItemInput): boolean =>
+  a.key === b.key && MERGE_FIELDS.every((f) => mergeFieldEq(a[f], b[f]));
+
+/** Three-way rebase of the working item list onto a freshly fetched
+ *  saved snapshot: `base` is the snapshot the working copy diverged
+ *  from, `server` the latest saved items, `local` the working copy.
+ *  Server-side edits land wherever the local edit touched a different
+ *  field/row — a label rename on an item the administrator did not
+ *  edit survives, and publishing the working copy can't undo it. Rows
+ *  added on either side are kept; rows removed on the server leave
+ *  unless the local edit also touched that row (a conflict). */
+export function mergeMenuItems(
+  base: MenuItemInput[],
+  server: MenuItemInput[],
+  local: MenuItemInput[],
+): MenuMergeResult {
+  const baseMap = new Map(base.map((i) => [i.key, i]));
+  const serverMap = new Map(server.map((i) => [i.key, i]));
+  const localMap = new Map(local.map((i) => [i.key, i]));
+  const conflicts: MenuMergeConflict[] = [];
+  const merged: MenuItemInput[] = [];
+
+  for (const l of local) {
+    const b = baseMap.get(l.key);
+    const s = serverMap.get(l.key);
+    if (b === undefined) {
+      /* Locally added. A divergent server add under the same key is a
+       * whole-row conflict; provisional local stays in the output. */
+      if (s !== undefined && !mergeItemEq(s, l)) {
+        conflicts.push({ key: l.key, field: "(item)", server: s, local: l });
+      }
+      merged.push(l);
+      continue;
+    }
+    if (s === undefined) {
+      /* Server removed the row. Unchanged locally → the removal wins;
+       * edited locally → conflict, provisional local keeps the row. */
+      if (!mergeItemEq(b, l)) {
+        conflicts.push({
+          key: l.key,
+          field: "(item)",
+          server: undefined,
+          local: l,
+        });
+        merged.push(l);
+      }
+      continue;
+    }
+    /* Present on all three sides — merge field by field: server wins
+     * fields only it changed, local keeps fields only it changed,
+     * divergent edits on one field report a conflict (local kept
+     * provisionally). */
+    const out: MenuItemInput = { ...l };
+    for (const field of MERGE_FIELDS) {
+      const bv = b[field];
+      const sv = s[field];
+      const lv = l[field];
+      if (mergeFieldEq(sv, lv) || mergeFieldEq(bv, sv)) continue;
+      if (mergeFieldEq(bv, lv)) {
+        (out as unknown as Record<string, unknown>)[field] = sv;
+      } else {
+        conflicts.push({ key: l.key, field, server: sv, local: lv });
+      }
+    }
+    merged.push(out);
+  }
+
+  for (const s of server) {
+    if (!localMap.has(s.key) && !baseMap.has(s.key)) merged.push(s);
+  }
+  for (const b of base) {
+    if (localMap.has(b.key)) continue;
+    /* Locally removed — the removal wins unless the server edited the
+     * same row, which reports a conflict (provisional local keeps it
+     * gone). */
+    const s = serverMap.get(b.key);
+    if (s !== undefined && !mergeItemEq(b, s)) {
+      conflicts.push({
+        key: b.key,
+        field: "(item)",
+        server: s,
+        local: undefined,
+      });
+    }
+  }
+
+  return { merged, conflicts };
+}
+
+/** Resolution half of `mergeMenuItems`: overwrite the conflicted
+ *  fields/rows with the saved (server) values. Whole-row conflicts take
+ *  the server row — or drop it when the server removed it. */
+export function applyMergeServerValues(
+  items: MenuItemInput[],
+  conflicts: MenuMergeConflict[],
+): MenuItemInput[] {
+  const byKey = new Map(items.map((i) => [i.key, { ...i }]));
+  for (const c of conflicts) {
+    if (c.field === "(item)") {
+      if (c.server === undefined) byKey.delete(c.key);
+      else byKey.set(c.key, c.server as MenuItemInput);
+      continue;
+    }
+    const row = byKey.get(c.key);
+    if (row !== undefined)
+      (row as unknown as Record<string, unknown>)[c.field] = c.server;
+  }
+  return [...byKey.values()];
+}
+
 /** Kebab-case key from a label — `[a-z][a-z0-9-]{0,63}`-shaped, suffixed
  *  on collision (the caller's `used` set should include builtin keys). */
 export function slugifyKey(label: string, used: ReadonlySet<string>): string {

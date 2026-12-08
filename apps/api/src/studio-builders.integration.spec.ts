@@ -727,6 +727,85 @@ describe("P4-T8 studio builders", () => {
   );
 
   envIt(
+    "menu routeless tenant roots act as group headers and empty routeless roots do not render",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ key: "main-nav" }, a);
+
+        /* A tenant CHILD without a route is still rejected — only
+         * top-level items may be routeless group headers. */
+        const childErr = await expectHttp(
+          menus.patch(
+            created.id,
+            {
+              items: [
+                { key: "quick-links", label: "Quick Links", position: 1 },
+                {
+                  key: "ql-child",
+                  label: "Child",
+                  position: 1,
+                  parentKey: "quick-links",
+                },
+              ],
+            },
+            a,
+          ),
+          422,
+          "VALIDATION_FAILED",
+        );
+        expect(detailCodes(childErr)).toContain("bad-value-type");
+
+        /* Routeless root + routed children saves, publishes, and
+         * resolves — the header carries its children. A second routeless
+         * root with NO children drops out of the resolved nav entirely
+         * (empty chrome). */
+        await menus.patch(
+          created.id,
+          {
+            items: [
+              { key: "quick-links", label: "Quick Links", position: 1 },
+              { key: "empty-group", label: "Empty", position: 2 },
+              {
+                key: "ql-dashboard",
+                label: "Dashboard",
+                position: 1,
+                parentKey: "quick-links",
+                routeId: "dashboard",
+              },
+              {
+                key: "ql-leave",
+                label: "Leave Request",
+                position: 2,
+                parentKey: "quick-links",
+                routeId: "leave",
+              },
+            ],
+          },
+          a,
+        );
+        await menus.publish(created.id, a);
+        const resolved = await engine.resolveMenu("main-nav", caller(a));
+        const configured = resolved.groups.find((g) => g.key === "configured");
+        const quickLinks = configured?.items.find(
+          (i) => i.key === "quick-links",
+        );
+        expect(quickLinks).toBeDefined();
+        expect(quickLinks?.routeId).toBeUndefined();
+        expect(quickLinks?.children.map((c) => c.key)).toEqual([
+          "ql-dashboard",
+          "ql-leave",
+        ]);
+        expect(configured?.items.some((i) => i.key === "empty-group")).toBe(
+          false,
+        );
+      });
+    },
+  );
+
+  envIt(
     "menu leaf validation keeps depth-1 parenting valid and resolves the child",
     { timeout: TEST_TIMEOUT },
     async () => {

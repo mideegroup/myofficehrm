@@ -97,6 +97,56 @@ versioning follows SemVer once tagged releases begin.
   panel leaves the a11y tree and hit-testing instead of staying
   visible and interactive.
 
+- **Spec: Reports nav surface + built-in definitions** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review):
+  `workflow-reporting` v0.1 → **0.2** — new §11.4 specs built-in report
+  definitions as DATA (code-owned `BUILTIN_REPORT_DEFINITIONS` seeded
+  per tenant as published v1 rows with a `builtin` flag — the §3.2
+  workflow posture verbatim, idempotent on key_normalized + backfill
+  migration) and an `enabled` fail-closed flag (absent from nav AND
+  non-executable, status-independent); new §15.4 specs the end-user
+  **Reports** nav surface — `REPORT_NAV_CATEGORIES` routeless parents
+  with published+enabled definitions INJECTED as children at
+  `resolve/menu` (decision note: injection over menu_items rows because
+  a custom report is tenant data with no routeId and menu config must
+  never re-gate reports), the parameterized `report-viewer` →
+  `/reports/:key` destination, permission projection from the
+  dataSource rootRowAccess.permission + `report:execute`, empty-
+  category drop, menu-cache invalidation on report writes, and the
+  `admin-reports` → Studio "Report Builder" relocation; seeds §20 +
+  finding F-WR-10 added. `config-engine` v0.6 → **0.7** — §2.4 records
+  resolution's third dynamic item source.
+
+- **Studio builder review round-4 — saved-vs-working rebase**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): a same-version refetch that lands over a dirty
+  working tree no longer leaves the tree's baseline stale — it runs a
+  field-level three-way rebase (`mergeMenuItems`: prior snapshot vs
+  fresh server items vs working copy), so a Custom Menu Name rename on
+  an unedited item survives inside the tree and publishing can't undo
+  it. Divergent same-field edits keep the local value provisionally and
+  open a resolution dialog listing each conflicting key/field — "Keep
+  my edits" / "Use saved values" (`applyMergeServerValues`); the saved
+  snapshot advances to the fresh fetch either way so dirty tracks only
+  remaining local intent.
+
+- **Menu group headers — routeless roots + no self-row duplication**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): a tenant ROOT menu item no longer requires a
+  Destination Page — `normalizeMenuMergeItems` enforces `routeId` only
+  for tenant children (a child is a leaf with nowhere else to go), so a
+  "Quick Links"-style top-level item can save as a pure grouping
+  header; the item sheet's required asterisk and `canApply` follow the
+  same rule. `filterMenuGroups` now drops a route-less TENANT item with
+  no surviving children — empty chrome — while builtin route-less
+  leaves keep the disabled unshipped-module affordance. A parent with
+  children no longer repeats itself as a dropdown/launcher row:
+  `itemAsChild` returns no self-row for any parent (only tenant roots
+  could carry a route + children — builtin parents are all routeless),
+  and the app launcher's drilled view drops its self-tile; the
+  duplicated "Quick links" row under its own header is gone from
+  top-nav submenus, mini-sidebar rows, and the launcher.
+
 - **Navigation launcher chrome** (2026-12-06, on
   `feature/nav-launcher-chrome` — uncommitted pending owner review): the
   additive 9-dot app launcher sits immediately left of the logo on desktop,

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 depends-on: 00 (§2 three-layer model, §3 non-negotiables, §4 boundaries,
             §5 permanent non-goals, §6 decision log — F6, F14, D2a,
@@ -36,7 +36,7 @@ depends-on: 00 (§2 three-layer model, §3 non-negotiables, §4 boundaries,
             schemaVersion machinery, §14 assertions),
             roadmap/development-roadmap (§2 approval-core split, §3
             authoring rule), adr/0007 (conds 6–8, 11–12)
-last-updated: 2026-12-03
+last-updated: 2026-12-08
 -->
 
 Phase-5 build spec per `09` §7. `06` is the canon source for workflow,
@@ -848,6 +848,38 @@ the tenant-authored revision, `schemaVersion` is the payload grammar
 version, and table-shape evolution is product migration.
 `ReportExecution` rows do not carry `schemaVersion`.
 
+### 11.4 Built-in definitions & tenant enablement [DECIDED — 2026-12-08 owner ruling]
+
+Requirements (owner): built-in reports are available to every tenant by
+default; tenant administrators can enable or disable a built-in report;
+tenant administrators can create custom reports (the §11 row they
+already own — no special casing needed).
+
+- **Built-in definitions are data, not a parallel code path** — the
+  workflow §3.2 posture applied verbatim. A code-owned
+  `BUILTIN_REPORT_DEFINITIONS` set (`{key, name, description,
+  dataSource, category, definition}` — `category` from the §15.4
+  registry) drives minting: the neutral tenant seed provisions each
+  built-in as a published `v1` row, and a data migration backfills
+  existing tenants. Seeding is idempotent on `(tenant_id,
+  key_normalized)`.
+- `ReportDefinition` gains **`builtin: boolean`** (default `false`,
+  additive) recording provenance — provenance is display/admin metadata
+  only; a built-in row rides the IDENTICAL lifecycle (revise, publish,
+  archive, purge) with no special-cased gates. A tenant may customize a
+  built-in by revising it under the same `key`; it never forks.
+- `ReportDefinition` gains **`enabled: boolean`** (default `true`,
+  additive) — the tenant-admin enable/disable switch. `enabled=false`
+  is fail-closed, not cosmetic: the definition is absent from the §15.4
+  nav injection AND `query`/`export`/preview reject it
+  (`STUDIO_DEF_STATE_INVALID`-family state error — the report is
+  disabled, not permission-denied). The flag is independent of status —
+  a published row can sit disabled.
+- §11.2's "no built-in report fallback" stands unchanged — built-ins
+  are ROWS, not a code-side fallback: an unpublished, disabled, or
+  never-seeded key has no executable shadow. Row absence means the
+  report does not exist.
+
 ## 12. Report Grammar — Data Sources, Columns & Filters
 
 ### 12.1 Data-source registry [DECIDED]
@@ -1135,6 +1167,62 @@ references `{id,displayName}` where the registry declares a projection.
   aggregates are exactly the table execution's semantics. CSV is never a
   read-all path.
 
+### 15.4 Navigation surface — the end-user Reports menu [DECIDED — 2026-12-08 owner ruling]
+
+All runnable reports appear under a single **Reports** menu, grouped by
+domain:
+
+```text
+Reports
+ ├─ HR              →  Employee · Attendance · Custom Report 1
+ ├─ Payroll         →  Payroll Report 1 · … · Custom Payroll Report 1
+ └─ Leave           →  Leave Report 1 · … · Custom Leave Report 1
+```
+
+- **Shape**: the `reports` nav group carries routeless parent items —
+  the code-owned `REPORT_NAV_CATEGORIES` registry (`{key, label,
+  position}` — `hr`, `payroll`, `leave` initially; widening is a code
+  amendment) — whose children are the report leaves. This is the
+  standard group → parent → leaf shape; no menu-model change.
+- **Content (recommended mechanism — decision note)**: report leaves are
+  **injected at `resolve/menu` time** from published+enabled report
+  definitions — a third, dynamic item source after the builtin compile
+  and the tenant menu-overlay merge. Built-in (§11.4) and
+  tenant-authored definitions interleave under each category parent,
+  position-ordered, built-ins first.
+  *Why injection, not `menu_items` rows*: a custom report is tenant
+  DATA — it has no `NAV_ROUTE_REGISTRY` routeId, so it cannot exist as
+  a menu item at all; and pushing report visibility into menu config
+  would turn menu editing into a report re-gating surface, violating
+  the §2.4 ownership split. Definitions already carry everything the
+  leaf needs — label, category, permission projection.
+- **Destination**: one parameterized viewer route —
+  `report-viewer` → `/reports/:key` — renders/executes the named
+  definition. Injected items carry their concrete `path`
+  (`/reports/{key}`) directly; the registry holds the page-level route
+  only, never per-report entries.
+- **Gates**: each injected leaf projects `requiredPermission` from the
+  definition's dataSource `rootRowAccess.permission` (§12.1) — the nav
+  shows only reports whose data contract the caller can read —
+  additionally gated on `report:execute` (the viewer-side key). Which
+  non-admin roles receive `report:execute`/`report:export` is a seeded-
+  grant decision; admins hold them already. A caller failing either
+  gate never sees the item — born-filtered, same posture as §13.2.
+- **Empty categories drop** — the menu merge's routeless-container rule
+  removes a category parent with no surviving reports, so a tenant with
+  zero Leave reports never sees an empty "Leave" header.
+- **Cache**: report publish, §11.4 enable toggles, unpublish, archive,
+  and purge invalidate the tenant's `resolve/menu` cache entries
+  (`02` §9 tenant-prefixed) — the same hook menu writes already use.
+- **Report Builder moves**: `admin-reports` leaves the `reports` group
+  and joins `administration` → `studio` as **Report Builder**
+  (`studio-reports` → `/studio/reports`), matching its sibling
+  builders; the `reports` group becomes the end-user surface only.
+- **What the menu definition does NOT hold**: report leaves are not
+  tenant menu rows — Menu Builder never lists them, and a tenant menu
+  item cannot key-match or relabel them (keys live in the definition
+  namespace, not the nav item namespace).
+
 ## 16. Webhooks on Outbox Events
 
 ### 16.1 Entities [DECIDED]
@@ -1340,7 +1428,12 @@ the existing posture — never silent, never auto-repairing history.
   `tenant-admin` + `system-administrator` through the seed-refresh path;
   `manager` receives no definition/report/webhook admin keys.
 - Each tenant receives the built-in published `leave.request` workflow
-  definition through migration/provisioning seed. Demo definitions (a
+  definition through migration/provisioning seed.
+- Each tenant receives every `BUILTIN_REPORT_DEFINITIONS` entry as a
+  published `v1` row (`builtin: true`, `enabled: true`) through the
+  same neutral seed path; a data migration backfills existing tenants
+  idempotently on `(tenant_id, key_normalized)` (§11.4).
+- Demo definitions (a
   second operational workflow, a sample employee report, a disabled demo
   webhook) belong only in the optional fictional demo-seed lane (`08` §9),
   never neutral tenant seed.
@@ -1399,6 +1492,7 @@ the existing posture — never silent, never auto-repairing history.
 | F-WR-7 | Canon requires audit for grouped data but does not define bulk-report audit granularity, execution/artifact representation, retention, or multi-subject artifact erasure. §§13–14 resolve them with execution-level grouped-column audit, `ReportExecution`, FileObject expiry, and broad artifact purge on subject erasure. | `06` §3/`03` §§8–9 SHOULD mirror the execution/audit/artifact posture at next canon edit; D-P5-8 owns any narrower artifact-index design. |
 | F-WR-8 | `06` §1 names a `create task` node but does not define the actor-facing inbox or whether it belongs in ESS. §§9/10 keep operational tasks on assignment-authorized platform REST and outside `13` rather than silently amending the BFF. | `06`/`13` SHOULD decide the long-lived task-inbox boundary at next canon edit; D-P5-10 owns that product eval. |
 | F-WR-9 | `07` §11 prohibits arbitrary SQL "including … report definitions" but cites `06` §4; reporting is `06` §3. This is cross-reference drift, not a semantic conflict — the prohibition stands unchanged. | Correct the citation at the next `07` canon edit; informational only. |
+| F-WR-10 | `06` §3 names no built-in report definitions, tenant enable/disable, or a Reports navigation surface — §11.4/§15.4 authored them (seeded rows + resolve-time nav injection; Report Builder relocated under Studio). | `06` §3 SHOULD mirror the built-in/enablement/nav posture at its next canon edit. |
 
 Any rejection of these dispositions at review routes the affected
 implementation card back through `00` §9 before code lands; this spec's
