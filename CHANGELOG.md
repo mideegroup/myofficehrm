@@ -97,6 +97,24 @@ versioning follows SemVer once tagged releases begin.
   panel leaves the a11y tree and hit-testing instead of staying
   visible and interactive.
 
+- **Studio builder review round-5 — rebase edge cases + parent-route
+  reachability** (2026-12-08, on `feature/studio-menu-builder` —
+  uncommitted pending owner review): three review findings on the
+  rebase/dedup work — (1) `mergeMenuItems` restores a builtin-default
+  anchor row when a server-dropped override (e.g. a name reset) still
+  parents merged children — an unsaved child under a reset built-in no
+  longer promotes to the root/`configured` group on publish, and its
+  stored `parentItemId` still resolves; (2) the JSON editor tracks the
+  snapshot its buffer seeded from — typed-but-unapplied JSON survives a
+  same-record rebase (reseed now fires only on a clean buffer or a
+  record switch), and Apply reconciles the buffer through
+  `mergeMenuItems` instead of installing a stale snapshot over merged
+  server edits; (3) routed parents keep their destination — `itemAsChild`
+  + the launcher drill-down lead with an explicit `nav.openItem`
+  ("Open {label}") row/tile, so configured children under a routed item
+  (builtin `notifications`, or a tenant root) can't strand its page;
+  routeless parents stay child-only containers.
+
 - **Spec: Reports nav surface + built-in definitions** (2026-12-08, on
   `feature/studio-menu-builder` — uncommitted pending owner review):
   `workflow-reporting` v0.1 → **0.2** — new §11.4 specs built-in report

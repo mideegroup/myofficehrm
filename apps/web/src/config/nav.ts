@@ -1,4 +1,5 @@
 import type { LucideIcon } from "lucide-react";
+import { t } from "../i18n";
 import {
   Bell,
   CalendarCheck,
@@ -381,12 +382,25 @@ export function findNavGroup(
 }
 
 function itemAsChild(item: AppNavItem): AppNavChild | undefined {
-  /* An item with children is a container — its own row already heads the
-   * group (submenu trigger, mini-sidebar title, sidebar link), so it must
-   * not repeat as a child row. Only a tenant root can carry a route AND
-   * children (builtin parents are all routeless), and emitting the self
-   * row there surfaced as a duplicated label under its own header. */
-  if ((item.children?.length ?? 0) > 0) return undefined;
+  /* A routeless item with children is a pure container — its own row
+   * already heads the group (submenu trigger, mini-sidebar title), so
+   * no self row. A ROUTED parent still owns a destination the container
+   * chrome only opens: emit it as an explicit "Open {label}" row so a
+   * configured child can never strand the parent's own route — the
+   * label disambiguates it from the header (the raw-label self row
+   * surfaced as a duplicated entry under its own header). */
+  if ((item.children?.length ?? 0) > 0) {
+    if (item.to === undefined) return undefined;
+    return {
+      ...(item.key === undefined ? {} : { key: item.key }),
+      label: t("nav.openItem", { label: item.label }),
+      to: item.to,
+      ...(item.badge === undefined ? {} : { badge: item.badge }),
+      ...(item.permission === undefined ? {} : { permission: item.permission }),
+      ...(item.feature === undefined ? {} : { feature: item.feature }),
+      ...(item.module === undefined ? {} : { module: item.module }),
+    };
+  }
   if (item.to === undefined) {
     return {
       ...(item.key === undefined ? {} : { key: item.key }),

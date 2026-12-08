@@ -256,16 +256,36 @@ export function MenuHierarchyPanel({
     setMergeConflicts(null);
   }, [record]);
 
+  /** The snapshot a JSON buffer was seeded from — the merge base when a
+   *  typed-but-unapplied buffer is applied after a rebase moved the
+   *  tree underneath it. Only mutations through the seed paths below
+   *  may touch it, so a live apply sees the snapshot its text belongs
+   *  to. */
+  const jsonSeed = useRef<{
+    recordId: string | null;
+    items: MenuItemInput[];
+    text: string;
+  }>({ recordId: null, items: [], text: "" });
+
   /** The JSON editor seeds on view entry — but `items` can still change
-   *  underneath it (a record swap lands a fresh tree). Reseed whenever
-   *  the source array changes while the JSON view is open; the tree
-   *  can't be edited from inside the JSON view, so this never clobbers
-   *  mid-typing. */
+   *  underneath it (a record swap lands a fresh tree, a rebase merges
+   *  external edits). Reseed when the buffer is CLEAN — typed text the
+   *  admin has not applied survives a same-record rebase and reconciles
+   *  via mergeMenuItems on Apply. A record switch always reseeds: the
+   *  buffer belongs to another version. */
   useEffect(() => {
-    if (view === "json") {
-      setJsonText(JSON.stringify(items, null, 2));
-      setJsonStatus(null);
+    if (view !== "json") return;
+    const recordId = record?.id ?? null;
+    if (
+      jsonSeed.current.recordId === recordId &&
+      jsonText !== jsonSeed.current.text
+    ) {
+      return;
     }
+    const text = JSON.stringify(items, null, 2);
+    jsonSeed.current = { recordId, items, text };
+    setJsonText(text);
+    setJsonStatus(null);
   }, [items]);
 
   const persistItems = async (patch: () => Promise<unknown>) => {
@@ -378,7 +398,9 @@ export function MenuHierarchyPanel({
 
   const toggleView = () => {
     if (view === "tree") {
-      setJsonText(JSON.stringify(items, null, 2));
+      const text = JSON.stringify(items, null, 2);
+      jsonSeed.current = { recordId: record?.id ?? null, items, text };
+      setJsonText(text);
       setJsonStatus(null);
       setView("json");
     } else setView("tree");
@@ -447,7 +469,19 @@ export function MenuHierarchyPanel({
     void studioApi.validateMenu({ key: "main-nav", items: parsed }).then(
       () => {
         if (!jsonRequestLive(seq, recordId, text)) return;
-        setTree(itemsToTree(parsed));
+        /* Reconcile the buffer against the tree as it stands NOW — the
+         * JSON may have seeded before a rebase landed server edits (a
+         * labels-tab rename on the same version); installing it
+         * wholesale would re-overwrite them. The seed snapshot is the
+         * base, so only the admin's own JSON edits count as local
+         * intent — identical fields, server wins where only it moved. */
+        const { merged, conflicts } = mergeMenuItems(
+          jsonSeed.current.items,
+          JSON.parse(liveState.current.itemsJson) as MenuItemInput[],
+          parsed,
+        );
+        setTree(itemsToTree(merged));
+        if (conflicts.length > 0) setMergeConflicts(conflicts);
         setJsonStatus(null);
         setView("tree");
       },

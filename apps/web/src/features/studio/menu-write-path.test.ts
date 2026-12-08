@@ -509,6 +509,59 @@ describe("mergeMenuItems", () => {
     ]);
   });
 
+  it("restores a default builtin anchor when a dropped override still parents merged children", () => {
+    /* Rename saved → unsaved child added → the labels tab resets the
+     * name (resetItem deletes the rename-only row server-side). The
+     * merge drops the unchanged parent row but the child still
+     * references it — restore a builtin-default anchor so the child
+     * stays nested instead of promoting to the root on the next
+     * itemsToTree, and so the saved parentItemId still resolves. */
+    const base = [item({ key: "people", label: "Team" })];
+    const server: MenuItemInput[] = [];
+    const local = [
+      item({ key: "people", label: "Team" }),
+      item({
+        key: "leave-shortcut",
+        label: "Leave",
+        parentKey: "people",
+        position: 1,
+        routeId: "leave",
+      }),
+    ];
+    const { merged, conflicts } = mergeMenuItems(base, server, local);
+    const byKey = new Map(merged.map((i) => [i.key, i]));
+    expect(conflicts).toEqual([]);
+    expect(byKey.get("people")).toMatchObject({
+      label: builtinNavIndex().get("people")!.defaultLabel,
+      parentKey: null,
+      position: builtinNavIndex().get("people")!.position,
+    });
+    expect(byKey.get("leave-shortcut")?.parentKey).toBe("people");
+    /* Tree shape: the shortcut nests under the restored anchor, not
+     * promoted to a root sibling. */
+    const tree = itemsToTree(merged);
+    expect(tree.map((node) => node.key)).toEqual(["people"]);
+    expect(tree[0]?.children.map((node) => node.key)).toEqual([
+      "leave-shortcut",
+    ]);
+  });
+
+  it("leaves orphan promotion for parents that are not builtin", () => {
+    const base = [item({ key: "tenant-parent" })];
+    const server: MenuItemInput[] = [];
+    const local = [
+      item({
+        key: "kid",
+        parentKey: "tenant-parent",
+        routeId: "leave",
+      }),
+    ];
+    const { merged } = mergeMenuItems(base, server, local);
+    expect(merged.map((i) => i.key)).toEqual(["kid"]);
+    const tree = itemsToTree(merged);
+    expect(tree.map((node) => node.key)).toEqual(["kid"]);
+  });
+
   it("applyMergeServerValues resolves conflicts to the saved side", () => {
     const items = [
       item({ key: "employee", label: "Crew" }),

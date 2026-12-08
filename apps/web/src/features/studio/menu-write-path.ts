@@ -417,6 +417,30 @@ export function mergeMenuItems(
     }
   }
 
+  /* A builtin override row the merge dropped can still be the parent of
+   * surviving children — e.g. a label reset deleted the rename-only row
+   * while an unsaved child sat under it. The key names a live builtin
+   * item, so restore a default anchor (inherited route/gates, builtin
+   * position, default label — the reset stays won) instead of letting
+   * itemsToTree promote the orphan to the root; the stored child row
+   * needs the parent row present for its parentItemId to resolve. */
+  const mergedKeys = new Set(merged.map((item) => item.key));
+  const anchored = new Set<string>();
+  for (const item of merged) {
+    const parentKey = item.parentKey;
+    if (parentKey === null || parentKey === undefined) continue;
+    if (mergedKeys.has(parentKey) || anchored.has(parentKey)) continue;
+    const entry = builtinNavIndex().get(parentKey);
+    if (entry === undefined) continue;
+    anchored.add(parentKey);
+    merged.push({
+      key: parentKey,
+      label: entry.defaultLabel,
+      position: entry.position,
+      parentKey: null,
+    });
+  }
+
   return { merged, conflicts };
 }
 

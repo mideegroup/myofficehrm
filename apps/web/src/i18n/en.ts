@@ -58,6 +58,7 @@ export const en: TranslationDictionary = {
     "The structure helper appears when the JSON is valid.",
   "userMenu.profile": "Profile",
   "nav.topNavigation": "Top navigation",
+  "nav.openItem": "Open {{label}}",
   "nav.launcher.open": "Open app launcher",
   "nav.launcher.title": "App launcher",
   "nav.launcher.home": "Home",
