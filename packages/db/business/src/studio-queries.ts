@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import {
@@ -345,7 +345,15 @@ export async function findDraftFormDefinition(
     .select()
     .from(formDefinitions)
     .where(
-      and(eq(formDefinitions.key, key), eq(formDefinitions.status, "draft")),
+      and(
+        eq(formDefinitions.key, key),
+        eq(formDefinitions.status, "draft"),
+        /* Live only — archived/purged drafts keep `status: "draft"`
+         * (visibility is a stamp, not a status) and must not block
+         * revise's "a live draft exists" guard. */
+        isNull(formDefinitions.deletedAt),
+        isNull(formDefinitions.purgedAt),
+      ),
     )
     .limit(1);
   return rows[0];
@@ -1101,7 +1109,13 @@ export async function findDraftMenuDefinition(
     .select()
     .from(menuDefinitions)
     .where(
-      and(eq(menuDefinitions.key, key), eq(menuDefinitions.status, "draft")),
+      and(
+        eq(menuDefinitions.key, key),
+        eq(menuDefinitions.status, "draft"),
+        /* Live only — see findDraftFormDefinition. */
+        isNull(menuDefinitions.deletedAt),
+        isNull(menuDefinitions.purgedAt),
+      ),
     )
     .limit(1);
   return rows[0];
@@ -1177,6 +1191,9 @@ export async function findDraftDashboardDefinition(
       and(
         eq(dashboardDefinitions.key, key),
         eq(dashboardDefinitions.status, "draft"),
+        /* Live only — see findDraftFormDefinition. */
+        isNull(dashboardDefinitions.deletedAt),
+        isNull(dashboardDefinitions.purgedAt),
       ),
     )
     .limit(1);
@@ -1250,7 +1267,13 @@ export async function findDraftThemeDefinition(
     .select()
     .from(themeDefinitions)
     .where(
-      and(eq(themeDefinitions.key, key), eq(themeDefinitions.status, "draft")),
+      and(
+        eq(themeDefinitions.key, key),
+        eq(themeDefinitions.status, "draft"),
+        /* Live only — see findDraftFormDefinition. */
+        isNull(themeDefinitions.deletedAt),
+        isNull(themeDefinitions.purgedAt),
+      ),
     )
     .limit(1);
   return rows[0];

@@ -8,6 +8,59 @@ versioning follows SemVer once tagged releases begin.
 
 ### Features
 
+- **Menu Builder business UI + published-menu in-place PATCH** (2026-12-08, on
+  `feature/studio-menu-builder` — uncommitted pending owner review):
+  `/studio/menus` is rebuilt from the generic `DefinitionManager` JSON
+  textarea into a two-tab business UI on the design system — a version grid
+  (client-bucketed Active/Superseded/Archived/All views over one `view=all`
+  fetch, `StatusPill` lifecycle badges, permission-gated row actions routed
+  through `ConfirmDialog`/`ReasonDialog`) plus a hierarchy panel with tree
+  editing (sibling reorder, subtree delete, two-level add, unsaved-changes
+  guard), and a "Custom Menu Name" tab that renames builtin/tenant labels on
+  a launcher-style tile grid with inline rename/reset backed by the
+  `menu-write-path` routers. The item sheet follows the `/employees`
+  record-sheet convention — opens read-only, Edit flips the fields,
+  `MENU DETAILS` bordered field rows, Cancel | Save Changes footer, Remove
+  routed through the panel's confirm. On the API the composite draft-only
+  write gate is extracted to `editableStatuses()` — `StudioMenusService`
+  overrides it to `["draft","published"]`, so `PATCH` on a published
+  `main-nav` rewrites `items[]` in place (same `validateContent` + merge
+  validation, `studio.def.updated` audit, `invalidate(key)`; status/version
+  unchanged) while forms/dashboards/themes stay draft-only. Menu summaries
+  now expose `deletedAt`/`purgedAt` for client bucketing; the ui package
+  gains the `ReasonDialog` primitive plus `statusTints` lifecycle tones;
+  `session.refreshMenu()` refetches only the resolved menu (failures log a
+  console warning); `menu-depth.ts` is absorbed by `menu-write-path.ts`;
+  `POST /studio/menus/validate` gains a client wired into the panel's
+  editable JSON view (validate + apply-to-tree); `DefinitionManager`
+  actions are retrofitted to dialog confirmations and its Save/JSON editor
+  is gated on editable status. Review-hardening details: `treeToItems`
+  keeps builtin-keyed rows on their stored group position (flat-index
+  emission silently reordered them in the resolved nav) and hides `↑`/`↓`
+  on those rows; `+ Child`/parent options only offer merge-valid parents —
+  builtin roots absent from `items[]` are offered and materialized as
+  default override rows on apply; badge options come from the
+  `BADGE_SOURCES` vocabulary; Revise is hidden while a live draft exists;
+  builtin subtree-deletes confirm with revert-to-default copy; the panel's
+  save cluster renders only while the tree is dirty.
+
+- **Studio draft uniqueness is visibility-aware + grid lifecycle fixes**
+  (2026-12-08, on `feature/studio-menu-builder` — uncommitted pending
+  owner review): `findDraft{Form,Menu,Dashboard,Theme}Definition` now
+  filter `deleted_at`/`purged_at`, and the four `*_one_draft_per_key`
+  partial unique indexes gain live-only predicates in the original
+  migration files (pre-release — no production data to migrate) —
+  archive/purge stamp the row without clearing
+  `status='draft'`, so a dead draft occupied the one-open-draft slot
+  forever and wedged `revise` on `STUDIO_DEF_STATE_INVALID` "a live draft
+  exists"; a DB-gated spec pins archived/purged drafts not blocking
+  revise. The menu version grid mirrors the server's lifecycle guards:
+  Hard delete is offered on live draft/superseded rows (was purged-only,
+  which the server always rejects); the inspector panel mirrors the
+  grid's view bucket — same-id status transitions clear it while
+  cross-version actions (revise, restore) auto-follow into the bucket
+  the new record lands in.
+
 - **Navigation launcher chrome** (2026-12-06, on
   `feature/nav-launcher-chrome` — uncommitted pending owner review): the
   additive 9-dot app launcher sits immediately left of the logo on desktop,

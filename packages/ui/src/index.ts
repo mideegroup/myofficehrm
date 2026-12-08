@@ -18,6 +18,7 @@ export * from "./page-intro";
 export * from "./pagination";
 export * from "./popover";
 export * from "./radio-group";
+export * from "./reason-dialog";
 export * from "./select";
 export * from "./separator";
 export * from "./settings-card";

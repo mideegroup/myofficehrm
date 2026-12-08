@@ -23,6 +23,13 @@ export const statusTints: Record<string, StatusTone> = {
   Disabled: "neutral",
   Inactive: "neutral",
   Off: "neutral",
+  Draft: "warning",
+  Published: "success",
+  Superseded: "neutral",
+  Archived: "neutral",
+  Purged: "danger",
+  Renamed: "info",
+  "Read-only": "neutral",
 };
 
 export const statusTone = (status: string): StatusTone =>

@@ -26,9 +26,11 @@ CREATE TABLE business.menu_definitions (
   CHECK (schema_version > 0)
 );
 
+-- §7.1: at most ONE open draft per logical def — live-only predicate:
+-- archive/purge stamps leave status='draft' and must not hold the slot.
 CREATE UNIQUE INDEX menu_definitions_one_draft_per_key
   ON business.menu_definitions (tenant_id, key)
-  WHERE status = 'draft';
+  WHERE status = 'draft' AND deleted_at IS NULL AND purged_at IS NULL;
 
 CREATE UNIQUE INDEX menu_definitions_one_published_per_key
   ON business.menu_definitions (tenant_id, key)

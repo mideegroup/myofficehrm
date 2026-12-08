@@ -31,11 +31,12 @@ CREATE TABLE business.theme_definitions (
   CHECK (mode_default IN ('light', 'dark', 'system'))
 );
 
--- §7.1: at most ONE open draft per logical def. Named published themes
--- deliberately carry no singleton-publish index (§15).
+-- §7.1: at most ONE open draft per logical def — live-only predicate:
+-- archive/purge stamps leave status='draft' and must not hold the slot.
+-- Named published themes deliberately carry no singleton-publish index (§15).
 CREATE UNIQUE INDEX theme_definitions_one_draft_per_key
   ON business.theme_definitions (tenant_id, key)
-  WHERE status = 'draft';
+  WHERE status = 'draft' AND deleted_at IS NULL AND purged_at IS NULL;
 
 ALTER TABLE business.theme_definitions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE business.theme_definitions FORCE ROW LEVEL SECURITY;

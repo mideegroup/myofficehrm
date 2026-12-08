@@ -38,6 +38,7 @@ import {
 import { normalizeMenuMergeItems } from "./studio-menu-merge.js";
 import {
   StudioCompositeDefinitionService,
+  type CompositeStatus,
   type InsertCompositeRowInput,
 } from "./studio-composite-definition.service.js";
 
@@ -121,6 +122,14 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
   }
   protected supersedePublished(tx: BusinessTx, key: string, exceptId: string) {
     return this.repo.supersedePublishedMenuDefinitions(tx, key, exceptId);
+  }
+
+  /* Menus alone accept in-place edits on the published row — navigation
+   * renames/reorders must not mint a new draft+publish cycle. The gate
+   * stays status-based, so archived drafts remain patchable exactly as
+   * before; superseded and purged rows are still rejected. */
+  protected override editableStatuses(): readonly CompositeStatus[] {
+    return ["draft", "published"];
   }
 
   private normalizeMergeInput(input: PatchMenuBody) {
@@ -406,7 +415,6 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
     return SCHEMA_VERSIONS.menu;
   }
   protected summaryExtra(row: MenuDefinitionRow): Record<string, unknown> {
-    void row;
-    return {};
+    return { deletedAt: row.deletedAt, purgedAt: row.purgedAt };
   }
 }

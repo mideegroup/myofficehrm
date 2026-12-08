@@ -180,11 +180,60 @@ export interface StudioLifecycleDefinition {
   id: string;
   kind: "form" | "menu" | "dashboard" | "theme";
   key: string;
-  state: "draft" | "published" | "archived" | "purged" | "superseded";
+  /** Composite builders serialize the lifecycle column as `status`;
+   *  `state` is the legacy field — consumers read `status ?? state`. */
+  state?:
+    "draft" | "published" | "archived" | "purged" | "superseded" | undefined;
+  status?: string | undefined;
   version: number;
   target?: string;
   surface?: string;
   deletedAt: string | null;
+  purgedAt?: string | null | undefined;
+}
+
+/** `GET /studio/menus` summary row — the composite summary plus the
+ *  visibility stamps `summaryExtra` adds for menus. */
+export interface MenuVersionSummary {
+  id: string;
+  key: string;
+  version: number;
+  status: string;
+  schemaVersion?: number | undefined;
+  publishedAt: string | null;
+  publishedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string | null;
+  deletedAt: string | null;
+  purgedAt: string | null;
+}
+
+/** A stored menu item row (detail shape — `parentItemId` keyed by row id). */
+export interface MenuItemRow {
+  id: string;
+  key: string;
+  label: string;
+  icon: string | null;
+  position: number;
+  parentItemId: string | null;
+  routeId: string | null;
+  badge: unknown;
+  requiredPermission: string | null;
+  requiredModule: string | null;
+}
+
+/** The PATCH `items[]` input shape — `parentKey` keyed by item key. */
+export interface MenuItemInput {
+  key: string;
+  label: string;
+  icon?: string | undefined;
+  position: number;
+  parentKey?: string | null | undefined;
+  routeId?: string | null | undefined;
+  badge?: unknown;
+  requiredPermission?: string | null | undefined;
+  requiredModule?: string | null | undefined;
 }
 
 export interface StudioFormDefinition extends StudioLifecycleDefinition {
@@ -194,7 +243,7 @@ export interface StudioFormDefinition extends StudioLifecycleDefinition {
 
 export interface StudioMenuDefinition extends StudioLifecycleDefinition {
   kind: "menu";
-  items: unknown[];
+  items: MenuItemRow[];
 }
 
 export interface StudioDashboardDefinition extends StudioLifecycleDefinition {

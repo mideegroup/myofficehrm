@@ -20,6 +20,8 @@ import {
 import { stable, type Actor } from "./studio-forms.service.js";
 import type { ListBuildersQuery } from "./studio-builders.dto.js";
 
+export type CompositeStatus = "draft" | "published" | "superseded";
+
 export interface CompositeDefinitionRow {
   tenantId: string;
   id: string;
@@ -181,6 +183,14 @@ export abstract class StudioCompositeDefinitionService<
   protected abstract syntheticRow(key: string, input: PatchInput): Row;
   protected abstract summaryExtra(row: Row): Record<string, unknown>;
   protected abstract currentSchemaVersion(): number;
+
+  /** Lifecycle statuses that accept an in-place content PATCH. The shared
+   *  machine stays draft-only; menus widen this to `published` so the live
+   *  menu can be edited without minting a new version (the expected-status
+   *  write below still fails a concurrent lifecycle flip). */
+  protected editableStatuses(): readonly CompositeStatus[] {
+    return ["draft"];
+  }
 
   protected insertInputForCreate(
     input: CreateInput,
@@ -371,7 +381,7 @@ export abstract class StudioCompositeDefinitionService<
       if (row === undefined) throw studioDefNotFound();
       if (row.purgedAt !== null)
         throw studioDefStateInvalid("edit content", "purged");
-      if (row.status !== "draft")
+      if (!this.editableStatuses().includes(row.status as CompositeStatus))
         throw studioDefStateInvalid("edit content", row.status);
       const prepared = await this.validateContent(tx, row, input, actor);
       await this.deleteContent(tx, row);
@@ -380,6 +390,7 @@ export abstract class StudioCompositeDefinitionService<
         tx,
         row.id,
         this.parentPatch(input),
+        row.status as CompositeStatus,
       );
       if (updated === undefined)
         throw studioDefStateInvalid("edit content", row.status);

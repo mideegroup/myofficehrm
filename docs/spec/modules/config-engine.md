@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.6
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -33,7 +33,7 @@ depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             modules/leave (§6.4 assertion lane, §13 sweep posture),
             roadmap/development-roadmap (§3 authoring rule — the named
             resolutions), adr/0007
-last-updated: 2026-12-06
+last-updated: 2026-12-08
 -->
 
 Phase-4 build spec per `09` §6. `04` is the canon source — §1–§11 stand;
@@ -235,8 +235,14 @@ form_fields:     id, tenant_id, form_section_id (CASCADE),
 ### 2.4 `MenuDefinition` / `MenuItem`
 
 ```text
-menu_definitions: the composite skeleton, key = MENU_TARGETS member
-                  ('main-nav' Phase 4 — the sidebar's tenant layer)
+menu_definitions: the composite skeleton + name (the tenant's chain
+                  label — unique among the tenant's live chains,
+                  service-enforced); key = a tenant-scoped chain slug
+                  minted from name at create — internal plumbing only
+                  (chain identity, lock scope, audit keys), never
+                  displayed. One live published def per tenant resolves
+                  as the 'main-nav' surface — §7.1's named-target-bound
+                  ruling
 menu_items:       id, tenant_id, menu_definition_id (CASCADE),
                   key, label, icon?, position int,
                   parent_item_id?   -- self-FK, depth ≤ 2 (group→item)
@@ -259,7 +265,8 @@ menu_items:       id, tenant_id, menu_definition_id (CASCADE),
   Visibility for menu items is these two gate axes — **not** the §5
   field-predicate grammar (menu items have no entity record to evaluate
   against; the grammar's subject is a form's record — §5.1).
-- The published `main-nav` def **merges over the code nav** (`config/
+- The published menu def — whichever chain holds it — resolves as
+  `main-nav` and **merges over the code nav** (`config/
   nav.ts` — P2-T1's nav-as-data): tenant items add/reorder within the
   gated groups; they cannot remove or re-gate code items (a code item's
   `permission`/`feature` gates are code-owned). Depth ≤ 2 matches the
@@ -641,7 +648,9 @@ allowlist — a def narrows it, never widens, `07` §5's gate is code).
   mirrors like `managerId`'s computed chain) render read-only always.
   The registry also defines each target's **canonical default form** —
   the no-def fallback (§7.3).
-- `FORM_TARGETS` (`['employee']`) · `MENU_TARGETS` (`['main-nav']`) ·
+- `FORM_TARGETS` (`['employee']`) · `MENU_TARGETS` (`['main-nav']` —
+  the RESOLVE SURFACE vocabulary only; menu def keys are tenant-minted
+  chain slugs per §7.1, never constrained to it) ·
   `DASHBOARD_TARGETS` (`['home']`) · `LAYOUTS` (§2.7's four) ·
   `SCHEME_NAMES` (`17` §3's names — sourced from `packages/theme`'s
   colourmap, never a second copy) · `ICON_SET` (the bounded lucide-name
@@ -714,9 +723,23 @@ published version; drafts are mutable working state.**
   source (revise a superseded version to re-publish it). `unpublish`
   demotes `published → superseded` — the surface falls back to built-in
   default (§7.3); nothing depends on a def existing.
-- **Target-bound kinds** (forms, menus, dashboards) carry the
+- **Target-bound kinds** (forms, dashboards) carry the
   singleton-publish unique per `(tenant_id, key)` — publish IS apply.
-  **Named kinds** (themes) allow multiple published defs — `key` is the
+- **Menus are named-target-bound [DECIDED — 2026-12-08 owner ruling]:**
+  a tenant may hold multiple named menu chains — `name` is the tenant's
+  label for the chain (unique among live chains, service-enforced at
+  create/rename; the column is chain metadata denormalized across the
+  chain's version rows), `key` is a slug minted from it at create and
+  thereafter internal-only (chain identity/lock scope/audit keys —
+  renames never rewrite it). Exactly ONE live published menu row exists
+  per tenant: the singleton-publish unique moves from per-key to
+  per-tenant, and publish supersedes the incumbent **across chains**.
+  `resolve/menu` answers "the published menu" regardless of chain;
+  `'main-nav'` survives solely as the resolve-target constant — the API
+  surface and cache key — never user-visible. Drafts, revise, and the
+  one-live-draft-per-chain invariant stay per-`key` (unchanged); the
+  only cross-chain invariant is singleton publish.
+- **Named kinds** (themes) allow multiple published defs — `key` is the
   tenant's name, `studio.activeTheme` selects among them (§2.6);
   publishing a theme never supersedes a sibling.
 - §10 visibility is orthogonal: `draft`/`superseded` rows may be
@@ -808,7 +831,10 @@ versioned step functions (expand-contract inside the payload — the `14`
 - `GET /studio/definitions/export?kinds=` → `{formatVersion:1,
   exportedAt, tenantId, defs:[{kind,key,version,schemaVersion,content,
   publishedAt}]} — **published defs only** (drafts are working state;
-  the promotable artifact is the live surface). Row-scoped by RLS — a
+  the promotable artifact is the live surface). Menu defs additionally
+  carry `name` (the chain label); on import the name lands as stored —
+  live-chain uniqueness is enforced at create/rename, never as a bundle
+  invariant. Row-scoped by RLS — a
   tenant's own rows, never cross-tenant.
 - `POST /studio/definitions/import` `{bundle, mode:'dry-run'|'apply'}`:
   dry-run validates the whole bundle against current grammars +
@@ -913,7 +939,9 @@ GET/POST /studio/forms · GET /studio/forms/:id
   + POST /studio/forms/:id/publish · /:id/unpublish
   + POST /studio/forms/validate          -- dry-run grammar check
   + lifecycle verbs + DELETE on draft/superseded
-GET/POST /studio/menus · …same verb set (key 'main-nav')
+GET/POST /studio/menus · …same verb set — create is name-bearing
+  (`{name}` → chain slug + v1 draft); multiple named chains per tenant,
+  one published across them (§7.1)
 GET/POST /studio/dashboards · …same verb set (key 'home')
 GET/POST /studio/themes · …same verb set + POST /:id/apply
 GET/PUT /studio/layout                   -- the §2.7 selection

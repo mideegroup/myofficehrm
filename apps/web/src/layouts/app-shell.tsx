@@ -117,7 +117,12 @@ export function AppShell() {
             sidebarNav={sidebarNav}
           />
           {topNav ? <TopNavigation groups={groups} /> : null}
-          <main className="flex-1 overflow-y-auto">
+          {/* `scrollbar-gutter: stable` reserves the scrollbar lane
+           *  permanently — without it, pages that switch between
+           *  scrollable and non-scrollable content (e.g. Menu Builder
+           *  tabs) shift every inner element sideways as the gutter
+           *  appears and disappears. */}
+          <main className="flex-1 overflow-y-auto [scrollbar-gutter:stable]">
             <div
               className="mx-auto w-full p-4 sm:p-6 lg:p-10"
               style={{

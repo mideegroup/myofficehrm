@@ -3266,7 +3266,9 @@ export const formDefinitions = business.table(
     ),
     uniqueIndex("form_definitions_one_draft_per_key")
       .on(t.tenantId, t.key)
-      .where(sql`${t.status} = 'draft'`),
+      .where(
+        sql`${t.status} = 'draft' AND ${t.deletedAt} IS NULL AND ${t.purgedAt} IS NULL`,
+      ),
     uniqueIndex("form_definitions_one_published_per_key")
       .on(t.tenantId, t.key)
       .where(sql`${t.status} = 'published'`),
@@ -3435,7 +3437,9 @@ export const menuDefinitions = business.table(
     ),
     uniqueIndex("menu_definitions_one_draft_per_key")
       .on(t.tenantId, t.key)
-      .where(sql`${t.status} = 'draft'`),
+      .where(
+        sql`${t.status} = 'draft' AND ${t.deletedAt} IS NULL AND ${t.purgedAt} IS NULL`,
+      ),
     uniqueIndex("menu_definitions_one_published_per_key")
       .on(t.tenantId, t.key)
       .where(sql`${t.status} = 'published'`),
@@ -3550,7 +3554,9 @@ export const dashboardDefinitions = business.table(
     ),
     uniqueIndex("dashboard_definitions_one_draft_per_key")
       .on(t.tenantId, t.key)
-      .where(sql`${t.status} = 'draft'`),
+      .where(
+        sql`${t.status} = 'draft' AND ${t.deletedAt} IS NULL AND ${t.purgedAt} IS NULL`,
+      ),
     uniqueIndex("dashboard_definitions_one_published_per_key")
       .on(t.tenantId, t.key)
       .where(sql`${t.status} = 'published'`),
@@ -3666,7 +3672,9 @@ export const themeDefinitions = business.table(
     ),
     uniqueIndex("theme_definitions_one_draft_per_key")
       .on(t.tenantId, t.key)
-      .where(sql`${t.status} = 'draft'`),
+      .where(
+        sql`${t.status} = 'draft' AND ${t.deletedAt} IS NULL AND ${t.purgedAt} IS NULL`,
+      ),
     uniqueIndex("theme_definitions_tenant_idempotency_key")
       .on(t.tenantId, t.idempotencyKey)
       .where(isNotNull(t.idempotencyKey)),

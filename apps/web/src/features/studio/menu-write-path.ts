@@ -1,0 +1,496 @@
+import { appNavGroups } from "../../config/nav";
+import { studioApi } from "../../services/studio";
+import type {
+  MenuItemInput,
+  MenuItemRow,
+  MenuVersionSummary,
+  StudioMenuDefinition,
+} from "../../types/studio";
+
+/**
+ * Menu Builder write path + pure helpers (absorbs `menu-depth.ts`).
+ *
+ * The `items[]` payload is the tenant-override layer only — builtin
+ * key-matched rows are display overrides, never copies of the code nav.
+ * The two persist routers decide WHERE a content write lands:
+ *
+ * - `persistToPublished` — writes that must go live (label renames,
+ *   published edits). Prefers the published row (published+draft
+ *   coexist → the write hits published only), then draft → publish,
+ *   then revise-latest-superseded → publish, then create → publish.
+ * - `persistToDraft` — "save as draft" from a published record: an
+ *   existing draft is overwritten in place, otherwise `revise(source)`
+ *   mints one and the items land on it.
+ *
+ * Version rows are minted ONLY by explicit revise/create — renames and
+ * in-place published edits never create versions.
+ */
+
+// ── Lifecycle bucketing ────────────────────────────────────────────
+
+/** Lifecycle stamp fields both summary rows and detail definitions
+ *  carry — detail shapes may omit `purgedAt`, so `!= null` covers both. */
+interface LifecycleStamps {
+  deletedAt: string | null;
+  purgedAt?: string | null | undefined;
+}
+export const isPurged = (row: LifecycleStamps): boolean => row.purgedAt != null;
+export const isArchived = (row: LifecycleStamps): boolean =>
+  row.purgedAt == null && row.deletedAt !== null;
+export const isLive = (row: LifecycleStamps): boolean =>
+  row.purgedAt == null && row.deletedAt === null;
+
+export type MenuView = "active" | "superseded" | "archived" | "all";
+
+/** Client-side bucketing of the single `view=all` fetch. `all` returns
+ *  every row the server sent — for non-sysadmins the server has already
+ *  excluded purged rows, so this is "non-purged" for them while still
+ *  letting a sysadmin reach the purged actions. */
+export function bucketByView(
+  rows: MenuVersionSummary[],
+  view: MenuView,
+): MenuVersionSummary[] {
+  switch (view) {
+    case "active":
+      return rows.filter(
+        (row) =>
+          isLive(row) && (row.status === "draft" || row.status === "published"),
+      );
+    case "superseded":
+      return rows.filter((row) => isLive(row) && row.status === "superseded");
+    case "archived":
+      return rows.filter(isArchived);
+    case "all":
+      return rows;
+  }
+}
+
+export interface MenuChain {
+  draft: MenuVersionSummary | undefined;
+  published: MenuVersionSummary | undefined;
+  superseded: MenuVersionSummary[];
+}
+
+/** The live version chain — archived/purged rows never participate in
+ *  write routing. */
+export function liveChain(rows: MenuVersionSummary[]): MenuChain {
+  const live = rows.filter(isLive);
+  return {
+    draft: live.find((row) => row.status === "draft"),
+    published: live.find((row) => row.status === "published"),
+    superseded: live
+      .filter((row) => row.status === "superseded")
+      .sort((a, b) => b.version - a.version),
+  };
+}
+
+/** The StatusPill label for a version row — visibility wins over the
+ *  lifecycle status. */
+export function displayStatus(
+  row: LifecycleStamps & { status: string },
+): string {
+  if (isPurged(row)) return "Purged";
+  if (isArchived(row)) return "Archived";
+  if (row.status === "published") return "Published";
+  if (row.status === "superseded") return "Superseded";
+  return "Draft";
+}
+
+// ── Builtin nav index (client mirror of the api's code-owned nav) ───
+
+export interface BuiltinNavEntry {
+  key: string;
+  defaultLabel: string;
+  /** Breadcrumb location — `Group` for roots, `Group › Parent` for children. */
+  location: string;
+  groupKey: string;
+  groupTitle: string;
+  parentLabel?: string | undefined;
+  /** 1-based sibling index — the position a rename-only override row must
+   *  carry so the merge does not reorder the builtin item. */
+  position: number;
+  icon?: string | undefined;
+  to?: string | undefined;
+  permission?: string | undefined;
+  module?: string | undefined;
+  depth: 1 | 2;
+}
+
+let builtinIndex: Map<string, BuiltinNavEntry> | null = null;
+
+/** Lucide components carry the registry icon name on `displayName`. */
+const iconNameOf = (icon: unknown): string | undefined =>
+  (icon as { displayName?: string; name?: string } | undefined)?.displayName ??
+  (icon as { name?: string } | undefined)?.name;
+
+export function builtinNavIndex(): Map<string, BuiltinNavEntry> {
+  if (builtinIndex !== null) return builtinIndex;
+  const index = new Map<string, BuiltinNavEntry>();
+  for (const group of appNavGroups) {
+    group.items.forEach((item, position) => {
+      if (item.key !== undefined) {
+        index.set(item.key, {
+          key: item.key,
+          defaultLabel: item.label,
+          location: group.title,
+          groupKey: group.key ?? group.title,
+          groupTitle: group.title,
+          position: position + 1,
+          icon: iconNameOf(item.icon),
+          to: item.to,
+          permission: item.permission,
+          module: item.module,
+          depth: 1,
+        });
+      }
+      (item.children ?? []).forEach((child, childPosition) => {
+        if (child.key === undefined) return;
+        index.set(child.key, {
+          key: child.key,
+          defaultLabel: child.label,
+          location: `${group.title} › ${item.label}`,
+          groupKey: group.key ?? group.title,
+          groupTitle: group.title,
+          parentLabel: item.label,
+          position: childPosition + 1,
+          to: child.to,
+          permission: child.permission ?? item.permission,
+          module: child.module ?? item.module,
+          depth: 2,
+        });
+      });
+    });
+  }
+  builtinIndex = index;
+  return index;
+}
+
+/** The builtin item's 1-based sibling index — required on rename-only
+ *  override rows so renames do not reorder. */
+export function builtinPosition(key: string): number | undefined {
+  return builtinNavIndex().get(key)?.position;
+}
+
+// ── items[] ↔ tree ─────────────────────────────────────────────────
+
+export interface MenuTreeNode {
+  key: string;
+  label: string;
+  icon?: string | undefined;
+  routeId?: string | null | undefined;
+  badge?: unknown;
+  requiredPermission?: string | null | undefined;
+  requiredModule?: string | null | undefined;
+  position: number;
+  children: MenuTreeNode[];
+}
+
+/** Detail `items[]` (id-keyed `parentItemId`) → PATCH input rows
+ *  (key-keyed `parentKey`). Verbatim field pass-through — stored builtin
+ *  rows already carry their code-owned route/gate values, so emitting
+ *  them back satisfies the merge's "equal or absent" rule. */
+export function detailItemsToInput(items: MenuItemRow[]): MenuItemInput[] {
+  const keyById = new Map(items.map((item) => [item.id, item.key] as const));
+  return items.map((item) => ({
+    key: item.key,
+    label: item.label,
+    ...(item.icon === null ? {} : { icon: item.icon }),
+    position: item.position,
+    parentKey:
+      item.parentItemId === null
+        ? null
+        : (keyById.get(item.parentItemId) ?? null),
+    routeId: item.routeId,
+    badge: item.badge ?? null,
+    requiredPermission: item.requiredPermission,
+    requiredModule: item.requiredModule,
+  }));
+}
+
+export function itemsToTree(items: MenuItemInput[]): MenuTreeNode[] {
+  const nodes = new Map<string, MenuTreeNode>();
+  const parentKeyOf = new Map<string, string | null>();
+  for (const item of items) {
+    if (nodes.has(item.key)) continue;
+    nodes.set(item.key, {
+      key: item.key,
+      label: item.label,
+      icon: item.icon,
+      routeId: item.routeId,
+      badge: item.badge,
+      requiredPermission: item.requiredPermission,
+      requiredModule: item.requiredModule,
+      position: item.position,
+      children: [],
+    });
+    parentKeyOf.set(item.key, item.parentKey ?? null);
+  }
+  const roots: MenuTreeNode[] = [];
+  for (const [key, node] of nodes) {
+    const parentKey = parentKeyOf.get(key) ?? null;
+    const parent = parentKey === null ? undefined : nodes.get(parentKey);
+    if (parent !== undefined && parent !== node) {
+      parent.children.push(node);
+    } else {
+      // Dangling or self-referencing parents collapse to root — the
+      // server's canonical validator owns the real diagnostic.
+      roots.push(node);
+    }
+  }
+  const sortLevel = (level: MenuTreeNode[]): void => {
+    level.sort((a, b) => a.position - b.position);
+    for (const node of level) sortLevel(node.children);
+  };
+  sortLevel(roots);
+  return roots;
+}
+
+/** Tree → PATCH `items[]`. Position is recomputed as the 1-based sibling
+ *  index per group for tenant rows. Builtin-keyed rows are different:
+ *  their `position` is the in-group index the merge sorts by
+ *  (`existing.position = item.position` in the engine), so the stored
+ *  group index round-trips untouched — emitting the flat index would
+ *  silently reorder builtin items in the resolved nav. Optional fields
+ *  are emitted ONLY when set — for key-matched builtin rows an explicit
+ *  null would conflict with the code-owned value, while an absent key
+ *  inherits it; for tenant rows a missing routeId still surfaces the
+ *  server's "requires routeId" issue via the emitted null. */
+export function treeToItems(tree: MenuTreeNode[]): MenuItemInput[] {
+  const out: MenuItemInput[] = [];
+  const walk = (nodes: MenuTreeNode[], parentKey: string | null): void => {
+    nodes.forEach((node, index) => {
+      const builtin = builtinNavIndex().get(node.key);
+      const routeId =
+        node.routeId ?? (builtin === undefined ? null : undefined);
+      out.push({
+        key: node.key,
+        label: node.label,
+        ...(node.icon === undefined || node.icon === null
+          ? {}
+          : { icon: node.icon }),
+        position: builtin === undefined ? index + 1 : node.position,
+        parentKey: builtin === undefined ? parentKey : null,
+        ...(routeId === undefined ? {} : { routeId }),
+        ...(node.badge === undefined || node.badge === null
+          ? {}
+          : { badge: node.badge }),
+        ...(node.requiredPermission === undefined ||
+        node.requiredPermission === null ||
+        builtin !== undefined
+          ? {}
+          : { requiredPermission: node.requiredPermission }),
+        ...(node.requiredModule === undefined ||
+        node.requiredModule === null ||
+        builtin !== undefined
+          ? {}
+          : { requiredModule: node.requiredModule }),
+      });
+      walk(node.children, node.key);
+    });
+  };
+  walk(tree, null);
+  return out;
+}
+
+/** Kebab-case key from a label — `[a-z][a-z0-9-]{0,63}`-shaped, suffixed
+ *  on collision (the caller's `used` set should include builtin keys). */
+export function slugifyKey(label: string, used: ReadonlySet<string>): string {
+  let base = label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!/^[a-z]/.test(base)) base = base === "" ? "item" : `item-${base}`;
+  base = base.slice(0, 60).replace(/-+$/g, "");
+  if (base === "") base = "item";
+  if (!used.has(base)) return base;
+  let suffix = 2;
+  while (used.has(`${base}-${suffix}`)) suffix += 1;
+  return `${base}-${suffix}`;
+}
+
+/** The label a merged menu item shows — a tenant row's label is already
+ *  the override; absence means the builtin default. */
+export function effectiveLabel(key: string, label: string | undefined): string {
+  return label ?? builtinNavIndex().get(key)?.defaultLabel ?? key;
+}
+
+// ── Label overrides (the "Custom Menu Name" write side) ────────────
+
+export interface MenuLabelOverride {
+  key: string;
+  customName: string;
+  originalName: string;
+  location: string;
+}
+
+/** Key-matched rows whose label differs from the builtin default — the
+ *  "Renamed menus" table source. */
+export function listOverrides(items: MenuItemInput[]): MenuLabelOverride[] {
+  const index = builtinNavIndex();
+  const out: MenuLabelOverride[] = [];
+  for (const row of items) {
+    const entry = index.get(row.key);
+    if (entry === undefined || row.label === entry.defaultLabel) continue;
+    out.push({
+      key: row.key,
+      customName: row.label,
+      originalName: entry.defaultLabel,
+      location: entry.location,
+    });
+  }
+  return out;
+}
+
+/** Rename one item — upserts a rename-only override row for builtin keys
+ *  (carrying `builtinPosition` so the merge does not reorder) or edits
+ *  the existing tenant row in place. */
+export function renameItem(
+  items: MenuItemInput[],
+  key: string,
+  label: string,
+): MenuItemInput[] {
+  if (items.some((row) => row.key === key)) {
+    return items.map((row) => (row.key === key ? { ...row, label } : row));
+  }
+  const position = builtinPosition(key);
+  if (position === undefined) return items;
+  return [...items, { key, label, position, parentKey: null }];
+}
+
+/** Rename a tenant-authored (CONFIGURED) item — the row must exist; a
+ *  missing key is a no-op rather than a synthesized row without a route. */
+export function renameTenantItem(
+  items: MenuItemInput[],
+  key: string,
+  label: string,
+): MenuItemInput[] {
+  return items.map((row) => (row.key === key ? { ...row, label } : row));
+}
+
+/** Reset a builtin rename: label returns to the builtin default. The row
+ *  is dropped entirely when it carries no other override (default icon,
+ *  no badge, default position, no dependent children); otherwise it
+ *  stays with the default label and simply drops out of `listOverrides`. */
+export function resetItem(
+  items: MenuItemInput[],
+  key: string,
+): MenuItemInput[] {
+  const entry = builtinNavIndex().get(key);
+  if (entry === undefined) return items;
+  const row = items.find((candidate) => candidate.key === key);
+  if (row === undefined) return items;
+  const hasChildren = items.some((candidate) => candidate.parentKey === key);
+  const iconIsDefault = row.icon === undefined || row.icon === entry.icon;
+  const noBadge = row.badge === undefined || row.badge === null;
+  const positionIsDefault = row.position === entry.position;
+  if (!hasChildren && iconIsDefault && noBadge && positionIsDefault) {
+    return items.filter((candidate) => candidate.key !== key);
+  }
+  return items.map((candidate) =>
+    candidate.key === key
+      ? { ...candidate, label: entry.defaultLabel }
+      : candidate,
+  );
+}
+
+// ── Persist routers ────────────────────────────────────────────────
+
+/** The API surface the routers need — injected so the routing math is
+ *  unit-testable without the network. */
+export interface MenuWriteApi {
+  getMenu(id: string): Promise<StudioMenuDefinition>;
+  createMenu(): Promise<StudioMenuDefinition>;
+  patchMenu(id: string, items: MenuItemInput[]): Promise<unknown>;
+  menuAction(
+    id: string,
+    action: "publish" | "revise" | "unpublish",
+  ): Promise<StudioMenuDefinition>;
+}
+
+export const studioMenuApi: MenuWriteApi = {
+  getMenu: (id) => studioApi.getMenu(id),
+  createMenu: () => studioApi.createMenu({ key: "main-nav" }),
+  patchMenu: (id, items) => studioApi.patchMenu(id, { items }),
+  menuAction: (id, action) => studioApi.menuAction(id, action),
+};
+
+/** Writes that must go live. Published exists → PATCH it in place;
+ *  draft-only → PATCH then publish; superseded-only → revise the latest
+ *  → PATCH → publish; nothing → create → PATCH → publish. */
+export async function persistToPublished(
+  api: MenuWriteApi,
+  rows: MenuVersionSummary[],
+  items: MenuItemInput[],
+): Promise<void> {
+  const chain = liveChain(rows);
+  if (chain.published !== undefined) {
+    await api.patchMenu(chain.published.id, items);
+    return;
+  }
+  if (chain.draft !== undefined) {
+    await api.patchMenu(chain.draft.id, items);
+    await api.menuAction(chain.draft.id, "publish");
+    return;
+  }
+  const latest = chain.superseded[0];
+  if (latest !== undefined) {
+    const draft = await api.menuAction(latest.id, "revise");
+    await api.patchMenu(draft.id, items);
+    await api.menuAction(draft.id, "publish");
+    return;
+  }
+  const created = await api.createMenu();
+  await api.patchMenu(created.id, items);
+  await api.menuAction(created.id, "publish");
+}
+
+/** "Save as draft" from a published/superseded record — overwrite the
+ *  live draft when one exists, otherwise revise the source and PATCH
+ *  the minted draft. Returns the draft detail for the panel to load. */
+export async function persistToDraft(
+  api: MenuWriteApi,
+  rows: MenuVersionSummary[],
+  items: MenuItemInput[],
+  sourceId?: string,
+): Promise<StudioMenuDefinition> {
+  const chain = liveChain(rows);
+  if (chain.draft !== undefined) {
+    await api.patchMenu(chain.draft.id, items);
+    return api.getMenu(chain.draft.id);
+  }
+  const source =
+    sourceId !== undefined
+      ? rows.filter(isLive).find((row) => row.id === sourceId)
+      : (chain.published ?? chain.superseded[0]);
+  if (source === undefined) throw new Error("no source version to revise");
+  const draft = await api.menuAction(source.id, "revise");
+  await api.patchMenu(draft.id, items);
+  return api.getMenu(draft.id);
+}
+
+/** Cursor-walk `GET /studio/menus?view=all` once — the version chain is
+ *  small but the helper never truncates silently. */
+export async function fetchAllMenuVersions(): Promise<MenuVersionSummary[]> {
+  const rows: MenuVersionSummary[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await studioApi.listMenus({
+      view: "all",
+      limit: 100,
+      cursor,
+    });
+    rows.push(...(page.items as unknown as MenuVersionSummary[]));
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor !== undefined);
+  return rows;
+}
+
+/** The labels-tab write: route the mutated tenant items through
+ *  `persistToPublished`. Callers run `session.refreshMenu()` after. */
+export async function savePublishedMenuItems(
+  items: MenuItemInput[],
+): Promise<void> {
+  const rows = await fetchAllMenuVersions();
+  await persistToPublished(studioMenuApi, rows, items);
+}

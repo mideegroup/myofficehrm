@@ -1,0 +1,403 @@
+import { describe, expect, it } from "vitest";
+
+import { appNavGroups } from "../../config/nav";
+import type { MenuItemInput, MenuVersionSummary } from "../../types/studio";
+import {
+  bucketByView,
+  builtinNavIndex,
+  builtinPosition,
+  detailItemsToInput,
+  displayStatus,
+  effectiveLabel,
+  itemsToTree,
+  liveChain,
+  listOverrides,
+  persistToDraft,
+  persistToPublished,
+  renameItem,
+  renameTenantItem,
+  resetItem,
+  slugifyKey,
+  treeToItems,
+  type MenuWriteApi,
+} from "./menu-write-path";
+
+const row = (
+  id: string,
+  status: string,
+  extra: Partial<MenuVersionSummary> = {},
+): MenuVersionSummary => ({
+  id,
+  key: "main-nav",
+  version: Number(id.replace(/\D/g, "")) || 1,
+  status,
+  publishedAt: null,
+  publishedBy: null,
+  createdAt: "2025-01-01T00:00:00Z",
+  updatedAt: "2025-01-01T00:00:00Z",
+  createdBy: null,
+  deletedAt: null,
+  purgedAt: null,
+  ...extra,
+});
+
+const item = (over: Partial<MenuItemInput> = {}): MenuItemInput => ({
+  key: "custom-page",
+  label: "Custom page",
+  position: 1,
+  parentKey: null,
+  routeId: "custom-page",
+  ...over,
+});
+
+describe("bucketByView / displayStatus", () => {
+  const rows = [
+    row("v1", "draft"),
+    row("v2", "published"),
+    row("v3", "superseded"),
+    row("v4", "draft", { deletedAt: "2025-02-01T00:00:00Z" }),
+    row("v5", "draft", {
+      deletedAt: "2025-02-01T00:00:00Z",
+      purgedAt: "2025-03-01T00:00:00Z",
+    }),
+  ];
+
+  it("buckets active = live draft+published, superseded live-only, archived by deletedAt", () => {
+    expect(bucketByView(rows, "active").map((r) => r.id)).toEqual(["v1", "v2"]);
+    expect(bucketByView(rows, "superseded").map((r) => r.id)).toEqual(["v3"]);
+    expect(bucketByView(rows, "archived").map((r) => r.id)).toEqual(["v4"]);
+    expect(bucketByView(rows, "all")).toHaveLength(5);
+  });
+
+  it("lets visibility win over lifecycle status in displayStatus", () => {
+    expect(displayStatus(row("x", "draft"))).toBe("Draft");
+    expect(displayStatus(row("x", "published"))).toBe("Published");
+    expect(displayStatus(row("x", "superseded"))).toBe("Superseded");
+    expect(displayStatus(row("x", "published", { deletedAt: "t" }))).toBe(
+      "Archived",
+    );
+    expect(
+      displayStatus(row("x", "published", { deletedAt: "t", purgedAt: "t" })),
+    ).toBe("Purged");
+  });
+});
+
+describe("liveChain", () => {
+  it("excludes archived/purged and sorts superseded newest-first", () => {
+    const chain = liveChain([
+      row("v1", "draft"),
+      row("v2", "published"),
+      row("v3", "superseded"),
+      row("v4", "superseded"),
+      row("v9", "superseded", { deletedAt: "t" }),
+    ]);
+    expect(chain.draft?.id).toBe("v1");
+    expect(chain.published?.id).toBe("v2");
+    expect(chain.superseded.map((r) => r.id)).toEqual(["v4", "v3"]);
+  });
+});
+
+describe("builtin index", () => {
+  it("exposes 1-based sibling positions for roots and children", () => {
+    const index = builtinNavIndex();
+    const group = appNavGroups.find((g) =>
+      g.items.some((i) => i.children?.some((c) => c.key === "employee")),
+    );
+    expect(group).toBeDefined();
+    const parent = group!.items.find((i) =>
+      i.children?.some((c) => c.key === "employee"),
+    )!;
+    const parentPos = group!.items.indexOf(parent) + 1;
+    const childPos =
+      parent.children!.findIndex((c) => c.key === "employee") + 1;
+    expect(index.get(parent.key!)?.position).toBe(parentPos);
+    expect(index.get("employee")?.position).toBe(childPos);
+    expect(index.get("employee")?.parentLabel).toBe(parent.label);
+    expect(builtinPosition("employee")).toBe(childPos);
+    expect(builtinPosition("no-such-key")).toBeUndefined();
+  });
+});
+
+describe("listOverrides / effectiveLabel", () => {
+  it("returns only builtin rows whose label differs", () => {
+    const overrides = listOverrides([
+      item({ key: "employee", label: "My Team", position: 2 }),
+      item({ key: "employee-settings", label: "Employee Settings" }),
+      item({ key: "dashboard", label: "Dashboard" }),
+    ]);
+    expect(overrides).toHaveLength(1);
+    expect(overrides[0]).toMatchObject({
+      key: "employee",
+      customName: "My Team",
+      originalName: builtinNavIndex().get("employee")!.defaultLabel,
+    });
+  });
+
+  it("falls back to the builtin default, then the key", () => {
+    expect(effectiveLabel("employee", undefined)).toBe(
+      builtinNavIndex().get("employee")!.defaultLabel,
+    );
+    expect(effectiveLabel("employee", "Mine")).toBe("Mine");
+    expect(effectiveLabel("zz-missing", undefined)).toBe("zz-missing");
+  });
+});
+
+describe("renameItem / renameTenantItem / resetItem", () => {
+  it("edits an existing row in place", () => {
+    const next = renameItem(
+      [item({ key: "employee", label: "My Team" })],
+      "employee",
+      "The Crew",
+    );
+    expect(next).toHaveLength(1);
+    expect(next[0]?.label).toBe("The Crew");
+  });
+
+  it("synthesizes a rename-only override with builtinPosition for builtin keys", () => {
+    const next = renameItem([], "employee", "My Team");
+    expect(next).toHaveLength(1);
+    expect(next[0]).toEqual({
+      key: "employee",
+      label: "My Team",
+      position: builtinPosition("employee"),
+      parentKey: null,
+    });
+  });
+
+  it("is a no-op for unknown keys", () => {
+    expect(renameItem([], "not-a-key", "X")).toEqual([]);
+    expect(renameTenantItem([item()], "missing", "Y")).toHaveLength(1);
+  });
+
+  it("drops a pure rename row on reset", () => {
+    const items = renameItem([], "employee", "My Team");
+    expect(resetItem(items, "employee")).toEqual([]);
+  });
+
+  it("keeps the row with the default label when other overrides exist", () => {
+    const items = renameItem([], "employee", "My Team").map((r) => ({
+      ...r,
+      badge: { kind: "count", source: "unreadNotifications" },
+    }));
+    const next = resetItem(items, "employee");
+    expect(next).toHaveLength(1);
+    expect(next[0]?.label).toBe(
+      builtinNavIndex().get("employee")!.defaultLabel,
+    );
+    expect(next[0]?.badge).toEqual({
+      kind: "count",
+      source: "unreadNotifications",
+    });
+  });
+
+  it("keeps a rename row that has children", () => {
+    const items = [
+      ...renameItem([], "employee", "My Team"),
+      item({ key: "kid", parentKey: "employee", position: 1 }),
+    ];
+    const next = resetItem(items, "employee");
+    expect(next.find((r) => r.key === "employee")?.label).toBe(
+      builtinNavIndex().get("employee")!.defaultLabel,
+    );
+  });
+});
+
+describe("slugifyKey", () => {
+  it("kebab-cases, forces a leading letter, suffixes collisions", () => {
+    const used = new Set(["my-page", "my-page-2", "item"]);
+    expect(slugifyKey("My Page!", new Set())).toBe("my-page");
+    expect(slugifyKey("My Page!", used)).toBe("my-page-3");
+    expect(slugifyKey("123 numbers", new Set())).toBe("item-123-numbers");
+    expect(slugifyKey("!!!", new Set())).toBe("item");
+    expect(slugifyKey("!!!", used)).toBe("item-2");
+  });
+});
+
+describe("itemsToTree / treeToItems", () => {
+  it("round-trips a two-level structure with recomputed positions", () => {
+    const items: MenuItemInput[] = [
+      item({ key: "child-b", parentKey: "root", position: 7 }),
+      item({ key: "root", position: 5, label: "Root" }),
+      item({ key: "child-a", parentKey: "root", position: 3 }),
+    ];
+    const tree = itemsToTree(items);
+    expect(tree).toHaveLength(1);
+    expect(tree[0]?.key).toBe("root");
+    expect(tree[0]?.children.map((n) => n.key)).toEqual(["child-a", "child-b"]);
+    const back = treeToItems(tree);
+    const byKey = new Map(back.map((i) => [i.key, i]));
+    expect(byKey.get("root")?.position).toBe(1);
+    expect(byKey.get("child-a")?.position).toBe(1);
+    expect(byKey.get("child-a")?.parentKey).toBe("root");
+    expect(byKey.get("child-b")?.position).toBe(2);
+  });
+
+  it("collapses dangling parents to root and skips duplicate keys", () => {
+    const tree = itemsToTree([
+      item({ key: "a", parentKey: "ghost" }),
+      item({ key: "a", position: 2 }),
+    ]);
+    expect(tree).toHaveLength(1);
+    expect(tree[0]?.key).toBe("a");
+  });
+
+  it("omits code-owned fields on builtin key-matched rows", () => {
+    const tree = itemsToTree(renameItem([], "employee", "My Team"));
+    const back = treeToItems(tree);
+    expect(back[0]).toEqual({
+      key: "employee",
+      label: "My Team",
+      position: builtinPosition("employee"),
+      parentKey: null,
+    });
+  });
+
+  it("keeps builtin-keyed rows on their stored group position", () => {
+    const tree = itemsToTree([
+      item({ key: "page-a", position: 1 }),
+      item({ key: "page-b", position: 2 }),
+      item({
+        key: "employee",
+        label: "My Team",
+        position: 1,
+        routeId: undefined,
+      }),
+    ]);
+    const back = treeToItems(tree);
+    const byKey = new Map(back.map((i) => [i.key, i]));
+    // Tenant roots recompute against the flat root list…
+    expect(byKey.get("page-a")?.position).toBe(1);
+    expect(byKey.get("page-b")?.position).toBe(3);
+    // …but builtin rows keep their in-group index — emitting the flat
+    // index would silently reorder them in the resolved nav.
+    expect(byKey.get("employee")?.position).toBe(1);
+  });
+});
+
+describe("detailItemsToInput", () => {
+  it("maps parentItemId to parentKey", () => {
+    const input = detailItemsToInput([
+      {
+        id: "r1",
+        key: "parent",
+        label: "Parent",
+        icon: "users",
+        position: 1,
+        parentItemId: null,
+        routeId: "parent",
+        badge: null,
+        requiredPermission: null,
+        requiredModule: null,
+      },
+      {
+        id: "r2",
+        key: "kid",
+        label: "Kid",
+        icon: null,
+        position: 1,
+        parentItemId: "r1",
+        routeId: "kid",
+        badge: null,
+        requiredPermission: "employee:read",
+        requiredModule: "hr",
+      },
+    ]);
+    expect(input[1]?.parentKey).toBe("parent");
+    expect(input[0]?.parentKey).toBeNull();
+  });
+});
+
+describe("persistToPublished", () => {
+  const stub = () => {
+    const calls: string[] = [];
+    const api: MenuWriteApi = {
+      getMenu: async (id) => ({ id }) as never,
+      createMenu: async () => {
+        calls.push("create");
+        return { id: "new" } as never;
+      },
+      patchMenu: async (id) => {
+        calls.push(`patch:${id}`);
+      },
+      menuAction: async (id, action) => {
+        calls.push(`${action}:${id}`);
+        return { id: action === "revise" ? "rev" : id } as never;
+      },
+    };
+    return { api, calls };
+  };
+
+  it("PATCHes published in place when it exists (ignores a coexisting draft)", async () => {
+    const { api, calls } = stub();
+    await persistToPublished(
+      api,
+      [row("d", "draft"), row("p", "published")],
+      [item()],
+    );
+    expect(calls).toEqual(["patch:p"]);
+  });
+
+  it("patches the draft then publishes when draft-only", async () => {
+    const { api, calls } = stub();
+    await persistToPublished(api, [row("d", "draft")], [item()]);
+    expect(calls).toEqual(["patch:d", "publish:d"]);
+  });
+
+  it("revises the latest superseded then publishes when nothing live publishes", async () => {
+    const { api, calls } = stub();
+    await persistToPublished(
+      api,
+      [row("v1", "superseded"), row("v2", "superseded")],
+      [item()],
+    );
+    expect(calls).toEqual(["revise:v2", "patch:rev", "publish:rev"]);
+  });
+
+  it("creates → patches → publishes when no chain exists", async () => {
+    const { api, calls } = stub();
+    await persistToPublished(api, [], [item()]);
+    expect(calls).toEqual(["create", "patch:new", "publish:new"]);
+  });
+});
+
+describe("persistToDraft", () => {
+  it("overwrites an existing draft in place", async () => {
+    const calls: string[] = [];
+    const api: MenuWriteApi = {
+      getMenu: async (id) => ({ id, kind: "menu" }) as never,
+      createMenu: async () => ({}) as never,
+      patchMenu: async (id) => {
+        calls.push(`patch:${id}`);
+      },
+      menuAction: async (id, action) => {
+        calls.push(`${action}:${id}`);
+        return { id: "rev" } as never;
+      },
+    };
+    const draft = await persistToDraft(
+      api,
+      [row("d", "draft"), row("p", "published")],
+      [item()],
+      "p",
+    );
+    expect(calls).toEqual(["patch:d"]);
+    expect(draft).toMatchObject({ id: "d" });
+  });
+
+  it("revises the source when no draft exists", async () => {
+    const calls: string[] = [];
+    const api: MenuWriteApi = {
+      getMenu: async (id) => ({ id }) as never,
+      createMenu: async () => ({}) as never,
+      patchMenu: async (id) => {
+        calls.push(`patch:${id}`);
+      },
+      menuAction: async (id, action) => {
+        calls.push(`${action}:${id}`);
+        return { id: "rev" } as never;
+      },
+    };
+    await persistToDraft(api, [row("p", "published")], [item()], "p");
+    expect(calls).toEqual(["revise:p", "patch:rev"]);
+  });
+});
