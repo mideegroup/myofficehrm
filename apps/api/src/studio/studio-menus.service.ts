@@ -380,11 +380,18 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
     row: MenuDefinitionRow,
   ): Promise<void> {
     const chain = await this.listByKey(tx, row.key, true);
-    if (chain.some((chainRow) => chainRow.id !== row.id)) {
-      const head = menuChainHeads(chain).get(row.key);
-      if (head !== undefined && head.id === row.id)
-        throw studioDefStateInvalid("hard-delete", "chain-head");
-    }
+    const head = menuChainHeads(chain).get(row.key);
+    if (head === undefined || head.id !== row.id) return;
+    const survivors = chain.filter((chainRow) => chainRow.id !== row.id);
+    if (survivors.length === 0) return;
+    /* Deleting the head is safe when the successor carries the SAME name —
+     * ownership passes through unchanged (the common revise-then-delete
+     * path where both rows carry the chain label). Only a successor under
+     * a DIFFERENT (pre-rename) name makes the deletion a silent rename
+     * revert — reject until the older rows are erased first. */
+    const successor = menuChainHeads(survivors).get(row.key);
+    if (successor !== undefined && successor.name !== row.name)
+      throw studioDefStateInvalid("hard-delete", "chain-head");
   }
 
   override async restore(
@@ -485,6 +492,13 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
       const patch =
         operation === "restore" ? { deletedAt: null } : { purgedAt: null };
       const updated = await this.updateDefinition(tx, row.id, patch);
+      /* A restored draft re-enters operational life as an editable,
+       * publishable row — if it predates a rename it would otherwise
+       * publish and export under the obsolete label. Sync it to the
+       * chain's current name in the same tx; rows that stay archived
+       * keep their historical label until their own restore. */
+      if (operation === "restore" && row.status === "draft" && row.name !== to)
+        await this.updateDefinition(tx, row.id, { name: to });
       if (updated === undefined)
         throw studioDefStateInvalid(operation, "concurrent");
       if (renamed) {
