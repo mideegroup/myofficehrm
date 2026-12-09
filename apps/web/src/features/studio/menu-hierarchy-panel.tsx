@@ -30,7 +30,12 @@ import type {
   StudioRegistry,
 } from "../../types/studio";
 import { MenuItemSheet, type MenuItemDraft } from "./menu-item-sheet";
-import { jsonBufferReseed } from "./menu-json-buffer";
+import {
+  EMPTY_JSON_BUFFER,
+  editJsonBuffer,
+  reconcileJsonBuffer,
+  seedJsonBuffer,
+} from "./menu-json-buffer";
 import {
   artifactOf,
   builtinNavIndex,
@@ -157,7 +162,7 @@ export function MenuHierarchyPanel({
   const [tree, setTree] = useState<MenuTreeNode[]>([]);
   const [baseline, setBaseline] = useState("[]");
   const [view, setView] = useState<"tree" | "json">("tree");
-  const [jsonText, setJsonText] = useState("");
+  const [jsonBuffer, setJsonBuffer] = useState(EMPTY_JSON_BUFFER);
   const [jsonStatus, setJsonStatus] = useState<
     null | "checking" | "valid" | "parse" | unknown
   >(null);
@@ -212,7 +217,7 @@ export function MenuHierarchyPanel({
       recordId: record?.id ?? null,
       itemsJson: JSON.stringify(items),
       dirty,
-      jsonText,
+      jsonText: jsonBuffer.text,
     };
   });
 
@@ -236,37 +241,23 @@ export function MenuHierarchyPanel({
     setPending(null);
   }, [record]);
 
-  /** The JSON buffer's ownership bookkeeping — the textarea content is
-   *  only ever valid for the record it was seeded from. */
-  const jsonRecordId = useRef<string | null>(null);
-  const jsonSeed = useRef("");
-
-  /** Reseed the JSON buffer when the displayed record's identity changes
-   *  — a buffer belonging to another record would overwrite this record's
-   *  items wholesale on apply+save — and when the buffer is unmodified,
-   *  so refetches can't silently stale it. An EDITED buffer survives
-   *  same-record updates only — and clearing the field IS an edit, so the
-   *  effect deliberately does NOT depend on jsonText: reseeds are driven
-   *  by source changes (record/items/view) and never by the user's own
-   *  typing, or Select All–Delete would resurrect the items being
-   *  replaced. The current text is read through the liveState mirror,
-   *  which the earlier-declared sync effect refreshes first. */
+  /** Reconcile the JSON buffer against the displayed record. The buffer
+   *  is a single atomic state — owner/seed/text transition together, so
+   *  ownership can never lag behind the text the way split refs could
+   *  (identical menus byte-sharing a buffer). The rules live in the pure
+   *  reconcileJsonBuffer transition: foreign records always reseed (even
+   *  byte-identical text), edited same-record buffers are preserved —
+   *  blank included — and clean buffers (text === seed, including a
+   *  reverted edit) follow the record's latest items. */
   useEffect(() => {
     if (view !== "json") return;
-    const recordId = record?.id ?? null;
-    const decision = jsonBufferReseed({
-      bufferRecordId: jsonRecordId.current,
-      recordId,
-      bufferText: liveState.current.jsonText,
-      seedText: jsonSeed.current,
-      itemsText: JSON.stringify(items, null, 2),
-    });
-    if (decision === null || decision.text === liveState.current.jsonText)
-      return;
-    jsonRecordId.current = recordId;
-    jsonSeed.current = decision.text;
-    setJsonText(decision.text);
-  }, [items, view, record]);
+    const next = reconcileJsonBuffer(
+      jsonBuffer,
+      record?.id ?? null,
+      JSON.stringify(items, null, 2),
+    );
+    if (next !== jsonBuffer) setJsonBuffer(next);
+  }, [items, view, record, jsonBuffer]);
 
   const persistItems = async (patch: () => Promise<unknown>) => {
     setSaving(true);
@@ -353,10 +344,9 @@ export function MenuHierarchyPanel({
 
   const toggleView = () => {
     if (view === "tree") {
-      const text = JSON.stringify(items, null, 2);
-      jsonRecordId.current = record?.id ?? null;
-      jsonSeed.current = text;
-      setJsonText(text);
+      setJsonBuffer(
+        seedJsonBuffer(record?.id ?? null, JSON.stringify(items, null, 2)),
+      );
       setJsonStatus(null);
       setView("json");
     } else setView("tree");
@@ -364,7 +354,7 @@ export function MenuHierarchyPanel({
 
   const parseJsonItems = (): MenuItemInput[] | null => {
     try {
-      const parsed: unknown = JSON.parse(jsonText);
+      const parsed: unknown = JSON.parse(jsonBuffer.text);
       return Array.isArray(parsed) ? (parsed as MenuItemInput[]) : null;
     } catch {
       return null;
@@ -389,7 +379,7 @@ export function MenuHierarchyPanel({
     }
     const seq = ++jsonSeq.current;
     const recordId = record?.id ?? null;
-    const text = jsonText;
+    const text = jsonBuffer.text;
     setJsonStatus("checking");
     void studioApi.validateMenu({ items: parsed }).then(
       () => {
@@ -415,7 +405,7 @@ export function MenuHierarchyPanel({
      * the session, so the validated buffer installs wholesale. */
     const seq = ++jsonSeq.current;
     const recordId = record?.id ?? null;
-    const text = jsonText;
+    const text = jsonBuffer.text;
     setJsonStatus("checking");
     void studioApi.validateMenu({ items: parsed }).then(
       () => {
@@ -861,10 +851,14 @@ export function MenuHierarchyPanel({
             {view === "json" ? (
               <div className="space-y-2">
                 <Textarea
-                  value={editMode ? jsonText : JSON.stringify(items, null, 2)}
+                  value={
+                    editMode ? jsonBuffer.text : JSON.stringify(items, null, 2)
+                  }
                   readOnly={!editMode}
                   onChange={(event) => {
-                    setJsonText(event.target.value);
+                    setJsonBuffer((current) =>
+                      editJsonBuffer(current, event.target.value),
+                    );
                     setJsonStatus(null);
                   }}
                   className="min-h-72 font-mono text-xs"
