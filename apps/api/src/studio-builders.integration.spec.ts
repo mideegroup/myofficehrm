@@ -482,6 +482,32 @@ describe("P4-T8 studio builders", () => {
         /* The retitle freed "Solo" — a new artifact may now take it. */
         const reuse = await menus.create({ name: "Solo" }, a);
         expect(reuse.name).toBe("Solo");
+
+        /* Rename-then-restore is a COMPOUND operation: a restore-only
+         * actor (no studio:write) must not retitle through the restore
+         * path — the dedicated rename endpoint requires studio:write, and
+         * the same rule applies here. The plain restore (no retitle)
+         * remains open to them. */
+        const restoreOnly: AuthPrincipal = {
+          ...a,
+          permissions: new Set(["studio:read", "studio:restore"]),
+        };
+        await menus.archive(reuse.id, a);
+        await expectHttp(
+          menus.restore(reuse.id, restoreOnly, "Smuggled rename"),
+          403,
+          "PERMISSION_DENIED",
+        );
+        /* The rejected retitle wrote nothing — the artifact keeps its
+         * name and stays archived. */
+        expect((await menus.get(reuse.id, a)).name).toBe("Solo");
+        const plain = await menus.restore(reuse.id, restoreOnly);
+        expect(plain.name).toBe("Solo");
+        /* A same-name "retitle" is no rename at all — no extra
+         * permission needed. */
+        await menus.archive(reuse.id, a);
+        const unchanged = await menus.restore(reuse.id, restoreOnly, "Solo");
+        expect(unchanged.name).toBe("Solo");
       });
     },
   );

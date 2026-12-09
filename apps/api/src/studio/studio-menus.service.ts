@@ -429,6 +429,13 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
       );
       if (conflict && to === from) throw studioMenuNameInUse(from);
       if (to !== from) {
+        /* Rename-then-restore is a COMPOUND operation: the retitle is a
+         * rename, so it demands the rename permission on top of the
+         * endpoint's studio:restore — a restore-only actor must never
+         * retitle through this path (the dedicated rename endpoint
+         * requires studio:write). */
+        if (actor.permissions?.has("studio:write") !== true)
+          throw permissionDenied(["studio:write"]);
         await this.repo.lockStudioImportNames(tx, [
           `menu-name:${menuNameKey(to)}`,
         ]);

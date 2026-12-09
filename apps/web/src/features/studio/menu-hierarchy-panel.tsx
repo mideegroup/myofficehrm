@@ -30,6 +30,7 @@ import type {
   StudioRegistry,
 } from "../../types/studio";
 import { MenuItemSheet, type MenuItemDraft } from "./menu-item-sheet";
+import { jsonBufferReseed } from "./menu-json-buffer";
 import {
   artifactOf,
   builtinNavIndex,
@@ -235,23 +236,31 @@ export function MenuHierarchyPanel({
     setPending(null);
   }, [record]);
 
-  /** The JSON editor seeds on view entry or a clean buffer. */
+  /** The JSON buffer's ownership bookkeeping — the textarea content is
+   *  only ever valid for the record it was seeded from. */
+  const jsonRecordId = useRef<string | null>(null);
+  const jsonSeed = useRef("");
+
+  /** Reseed the JSON buffer when the displayed record's identity changes
+   *  — a buffer belonging to another record would overwrite this record's
+   *  items wholesale on apply+save — and when the buffer is unmodified,
+   *  so refetches can't silently stale it. An EDITED buffer survives
+   *  same-record updates only. */
   useEffect(() => {
     if (view !== "json") return;
-    const text = JSON.stringify(items, null, 2);
-    if (
-      jsonText === "" ||
-      jsonText ===
-        JSON.stringify(
-          JSON.parse(text === "" ? "[]" : jsonText || "[]"),
-          null,
-          2,
-        )
-    ) {
-      // clean buffer — reseed below
-    }
-    setJsonText((current) => (current === "" ? text : current));
-  }, [items, view]);
+    const recordId = record?.id ?? null;
+    const decision = jsonBufferReseed({
+      bufferRecordId: jsonRecordId.current,
+      recordId,
+      bufferText: jsonText,
+      seedText: jsonSeed.current,
+      itemsText: JSON.stringify(items, null, 2),
+    });
+    if (decision === null) return;
+    jsonRecordId.current = recordId;
+    jsonSeed.current = decision.text;
+    setJsonText(decision.text);
+  }, [items, view, record, jsonText]);
 
   const persistItems = async (patch: () => Promise<unknown>) => {
     setSaving(true);
@@ -338,7 +347,10 @@ export function MenuHierarchyPanel({
 
   const toggleView = () => {
     if (view === "tree") {
-      setJsonText(JSON.stringify(items, null, 2));
+      const text = JSON.stringify(items, null, 2);
+      jsonRecordId.current = record?.id ?? null;
+      jsonSeed.current = text;
+      setJsonText(text);
       setJsonStatus(null);
       setView("json");
     } else setView("tree");
