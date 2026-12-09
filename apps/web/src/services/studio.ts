@@ -132,6 +132,9 @@ export const studioApi = {
       method: "POST",
       body,
     }),
+  /** Legacy generic action helper — retained for the archive/restore/
+   *  purge visibility verbs until the grid fully types them. New
+   *  lifecycle code uses the typed verbs below. */
   menuAction: (
     id: string,
     action: string,
@@ -141,6 +144,34 @@ export const studioApi = {
       method: "POST",
       body,
       idempotencyKey: idem(),
+    }),
+  /** §7 canonical+workspace verb set — checkout creates the editing copy,
+   *  cancel destroys it, publish overwrites the canonical record in place. */
+  editMenu: (id: string) =>
+    apiData<StudioMenuDefinition>(`/studio/menus/${id}/edit`, {
+      method: "POST",
+      body: {},
+      idempotencyKey: idem(),
+    }),
+  cancelMenuEdit: (id: string) =>
+    apiData<StudioMenuDefinition>(`/studio/menus/${id}/cancel-edit`, {
+      method: "POST",
+      body: {},
+    }),
+  publishMenu: (id: string) =>
+    apiData<StudioMenuDefinition>(`/studio/menus/${id}/publish`, {
+      method: "POST",
+      body: {},
+    }),
+  unpublishMenu: (id: string) =>
+    apiData<StudioMenuDefinition>(`/studio/menus/${id}/unpublish`, {
+      method: "POST",
+      body: {},
+    }),
+  renameMenu: (id: string, name: string) =>
+    apiData<StudioMenuDefinition>(`/studio/menus/${id}/rename`, {
+      method: "POST",
+      body: { name },
     }),
   deleteMenu: (id: string) =>
     apiData<{ deleted?: boolean }>(`/studio/menus/${id}`, {

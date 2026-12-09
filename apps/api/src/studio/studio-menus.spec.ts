@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  menuChainHeads,
   menuKeyBaseFromName,
   menuNameTaken,
   mintMenuKey,
@@ -32,32 +31,24 @@ describe("named multi-menu slug minting", () => {
   });
 });
 
-describe("menu chain name ownership", () => {
-  const row = (
-    key: string,
-    version: number,
-    name: string,
-    deletedAt: Date | null = null,
-    purgedAt: Date | null = null,
-  ) =>
+describe("canonical-row name ownership", () => {
+  /** §7.1's uniqueness domain: the folded name across every
+   *  non-hard-deleted CANONICAL row, whatever its visibility state.
+   *  Workspace rows carry no name and never participate — passing them
+   *  in must not change the answer. */
+  const row = (key: string, name: string | null, isWorkspace = false) =>
     ({
       key,
-      version,
       name,
-      deletedAt,
-      purgedAt,
+      isWorkspace,
     }) as never;
 
-  it("reads the newest version as the chain head across visibility states", () => {
+  it("judges canonical rows in every visibility state", () => {
     const rows = [
-      row("main-navigation", 1, "Old name"),
-      row("main-navigation", 2, "Main navigation"),
-      row("people-menu", 1, "People", new Date()),
-      row("archive-menu", 1, "Archived", new Date(), new Date()),
+      row("main-navigation", "Main navigation"),
+      row("people-menu", "People"),
+      row("archive-menu", "Archived"),
     ];
-    expect(menuChainHeads(rows).get("main-navigation")?.name).toBe(
-      "Main navigation",
-    );
     expect(menuNameTaken(rows, "Main navigation")).toBe(true);
     expect(menuNameTaken(rows, "People")).toBe(true);
     expect(menuNameTaken(rows, "Archived")).toBe(true);
@@ -67,8 +58,13 @@ describe("menu chain name ownership", () => {
     expect(menuNameTaken(rows, "Free name")).toBe(false);
   });
 
+  it("ignores workspace rows outright", () => {
+    const rows = [row("main-navigation", null, true)];
+    expect(menuNameTaken(rows, "Anything")).toBe(false);
+  });
+
   it("folds case and surrounding whitespace when judging ownership", () => {
-    const rows = [row("main-navigation", 1, "Main navigation")];
+    const rows = [row("main-navigation", "Main navigation")];
     expect(menuNameTaken(rows, "main navigation")).toBe(true);
     expect(menuNameTaken(rows, "  MAIN NAVIGATION  ")).toBe(true);
     expect(menuNameTaken(rows, "main navigation", "main-navigation")).toBe(

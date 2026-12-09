@@ -4,12 +4,6 @@ import {
   Card,
   CardContent,
   ConfirmDialog,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   StatusPill,
   Textarea,
   cn,
@@ -19,12 +13,14 @@ import {
   ArrowUp,
   CirclePlus,
   ListTree,
+  Lock,
   Plus,
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
+import { useShell } from "../../hooks/use-shell";
 import { t } from "../../i18n";
 import { studioApi } from "../../services/studio";
 import type {
@@ -35,17 +31,13 @@ import type {
 } from "../../types/studio";
 import { MenuItemSheet, type MenuItemDraft } from "./menu-item-sheet";
 import {
-  applyMergeServerValues,
+  artifactOf,
   builtinNavIndex,
   detailItemsToInput,
-  itemsToTree,
+  groupArtifacts,
   isLive,
-  liveChain,
-  mergeMenuItems,
-  persistToDraft,
-  studioMenuApi,
+  itemsToTree,
   treeToItems,
-  type MenuMergeConflict,
   type MenuTreeNode,
 } from "./menu-write-path";
 import { StudioErrorDetails } from "./studio-error-details";
@@ -57,9 +49,8 @@ type SheetState =
 
 type PendingConfirm =
   | { kind: "delete-subtree"; node: MenuTreeNode }
-  | { kind: "publish-replace" }
-  | { kind: "overwrite-draft" }
-  | { kind: "revise" };
+  | { kind: "publish" }
+  | { kind: "cancel-edit" };
 
 const humanizeRoute = (routeId: string): string =>
   routeId
@@ -160,6 +151,8 @@ export function MenuHierarchyPanel({
   onLoaded: (detail: StudioMenuDefinition) => void;
   onChanged: () => void;
 }) {
+  const session = useShell();
+  const myUserId = session.me?.user.id ?? null;
   const [tree, setTree] = useState<MenuTreeNode[]>([]);
   const [baseline, setBaseline] = useState("[]");
   const [view, setView] = useState<"tree" | "json">("tree");
@@ -169,9 +162,6 @@ export function MenuHierarchyPanel({
   >(null);
   const [sheet, setSheet] = useState<SheetState>({ kind: "closed" });
   const [pending, setPending] = useState<PendingConfirm | null>(null);
-  const [mergeConflicts, setMergeConflicts] = useState<
-    MenuMergeConflict[] | null
-  >(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -179,29 +169,40 @@ export function MenuHierarchyPanel({
   const archived = record?.deletedAt != null;
   const purged = record?.purgedAt != null;
   const live = record !== null && !archived && !purged;
-  /** A published-menu edit escalates to `studio:publish` server-side —
-   *  a live-config write — so write-only users get the inspect view. */
-  const editable =
+
+  /* ── canonical+workspace editing states ──────────────────────────
+   * workspace row    → the editing copy: owner writes, publish/cancel
+   * canonical draft  → never-published: edited in place
+   * canonical pub/susp → frozen content: inspect + start editing
+   * archived/purged  → inspect only */
+  const isWorkspace = record?.isWorkspace === true;
+  const isLockOwner =
+    record !== null && record.lockedBy != null && record.lockedBy === myUserId;
+  const artifact = useMemo(
+    () =>
+      record === null
+        ? undefined
+        : artifactOf(groupArtifacts(rows ?? []), record.id),
+    [rows, record],
+  );
+  const editMode = Boolean(
     live &&
-    (status === "draft" || (status === "published" && can("studio:publish")));
-  const inspectOnly = record !== null && !editable;
-  /** Editable-by-default: a live draft/published record + studio:write
-   *  means the tree is always in edit mode — no separate Edit toggle.
-   *  Superseded/archived/purged (or read-only users) stay inspect-only. */
-  const editMode = editable && can("studio:write");
+    can("studio:write") &&
+    ((isWorkspace && isLockOwner) ||
+      (!isWorkspace &&
+        status === "draft" &&
+        artifact?.workspace === undefined)),
+  );
+  const inspectOnly = record !== null && !editMode;
 
   const items: MenuItemInput[] = useMemo(() => treeToItems(tree), [tree]);
   const dirty = editMode && JSON.stringify(items) !== baseline;
   const guard = useUnsavedChangesGuard(dirty);
 
-  /** Latest committed state for guards that resolve asynchronously —
-   *  a JSON validation response or a same-version record refetch can
-   *  land after the user switched records or kept typing; the guards
-   *  below compare against this instead of stale render closures. */
+  /** Latest committed state for guards that resolve asynchronously. */
   const liveState = useRef({
     recordId: null as string | null,
     itemsJson: "[]",
-    baselineJson: "[]",
     dirty: false,
     jsonText: "",
   });
@@ -209,96 +210,73 @@ export function MenuHierarchyPanel({
     liveState.current = {
       recordId: record?.id ?? null,
       itemsJson: JSON.stringify(items),
-      baselineJson: baseline,
       dirty,
       jsonText,
     };
   });
 
-  /** The record id whose items seeded the working tree — distinguishes
-   *  "a different version loaded" (reseed) from "the same version was
-   *  refetched" (only reseed over unsaved work when the fetch matches
-   *  what the user already has — an external write must not clobber
-   *  their edits). */
+  /** Reseed the working tree when a different record loads, or when the
+   *  same record refetches and nothing local is unsaved. Fail-loud
+   *  means NO rebase: while an editing session is open the lock
+   *  guarantees nobody else can write, so a same-record divergence is
+   *  the owner's own write from another tab — saving overwrites whole
+   *  content either way, and the local tree wins the screen. */
   const seededRecordId = useRef<string | null>(null);
   useEffect(() => {
+    const sameRecord = record !== null && record.id === seededRecordId.current;
+    if (sameRecord && liveState.current.dirty) return;
+    seededRecordId.current = record === null ? null : record.id;
     const next = itemsToTree(
       record === null ? [] : detailItemsToInput(record.items),
     );
-    const nextItems = JSON.stringify(treeToItems(next));
-    const sameRecord = record !== null && record.id === seededRecordId.current;
-    if (
-      sameRecord &&
-      liveState.current.dirty &&
-      nextItems !== liveState.current.itemsJson
-    ) {
-      /* An external write (e.g. a label rename on another tab) landed on
-       * the version being edited — rebase the working tree onto the
-       * fresh snapshot instead of either discarding the edits or saving
-       * stale items over the external change. Non-overlapping edits
-       * merge silently; overlapping fields keep the local value and
-       * surface for explicit resolution. The baseline advances to the
-       * server copy so dirty tracks only remaining local intent. */
-      const { merged, conflicts } = mergeMenuItems(
-        JSON.parse(liveState.current.baselineJson) as MenuItemInput[],
-        treeToItems(next),
-        JSON.parse(liveState.current.itemsJson) as MenuItemInput[],
-      );
-      setTree(itemsToTree(merged));
-      setBaseline(nextItems);
-      if (conflicts.length > 0) setMergeConflicts(conflicts);
-      return;
-    }
-    seededRecordId.current = record === null ? null : record.id;
     setTree(next);
-    setBaseline(nextItems);
+    setBaseline(JSON.stringify(treeToItems(next)));
     setSheet({ kind: "closed" });
     setPending(null);
-    setMergeConflicts(null);
   }, [record]);
 
-  /** The snapshot a JSON buffer was seeded from — the merge base when a
-   *  typed-but-unapplied buffer is applied after a rebase moved the
-   *  tree underneath it. Only mutations through the seed paths below
-   *  may touch it, so a live apply sees the snapshot its text belongs
-   *  to. */
-  const jsonSeed = useRef<{
-    recordId: string | null;
-    items: MenuItemInput[];
-    text: string;
-  }>({ recordId: null, items: [], text: "" });
-
-  /** The JSON editor seeds on view entry — but `items` can still change
-   *  underneath it (a record swap lands a fresh tree, a rebase merges
-   *  external edits). Reseed when the buffer is CLEAN — typed text the
-   *  admin has not applied survives a same-record rebase and reconciles
-   *  via mergeMenuItems on Apply. A record switch always reseeds: the
-   *  buffer belongs to another version. */
+  /** The JSON editor seeds on view entry or a clean buffer. */
   useEffect(() => {
     if (view !== "json") return;
-    const recordId = record?.id ?? null;
-    if (
-      jsonSeed.current.recordId === recordId &&
-      jsonText !== jsonSeed.current.text
-    ) {
-      return;
-    }
     const text = JSON.stringify(items, null, 2);
-    jsonSeed.current = { recordId, items, text };
-    setJsonText(text);
-    setJsonStatus(null);
-  }, [items]);
+    if (
+      jsonText === "" ||
+      jsonText ===
+        JSON.stringify(
+          JSON.parse(text === "" ? "[]" : jsonText || "[]"),
+          null,
+          2,
+        )
+    ) {
+      // clean buffer — reseed below
+    }
+    setJsonText((current) => (current === "" ? text : current));
+  }, [items, view]);
 
   const persistItems = async (patch: () => Promise<unknown>) => {
     setSaving(true);
     try {
       await patch();
       /* The written tree is the new saved baseline — set it before the
-       * refetch lands so a normalized round-trip can't read as
-       * "external write" to the dirty guard and hold stale dirty state. */
+       * refetch lands so a normalized round-trip can't read as unsaved. */
       setBaseline(JSON.stringify(items));
       setError(null);
       onChanged();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const startEditing = async () => {
+    if (record === null) return;
+    setSaving(true);
+    try {
+      const workspace = await studioApi.editMenu(record.id);
+      setError(null);
+      onChanged();
+      onLoaded(workspace);
     } catch (err) {
       setError(err);
     } finally {
@@ -316,17 +294,16 @@ export function MenuHierarchyPanel({
         { kind: "delete-subtree" }
       >;
       setTree((current) => removeNode(current, node.key).tree);
-      // The removed node may be open in the sheet — close it.
       setSheet({ kind: "closed" });
       return;
     }
-    if (kind === "revise") {
+    if (kind === "cancel-edit") {
       setSaving(true);
       try {
-        const draft = await studioApi.menuAction(record.id, "revise");
+        const canonical = await studioApi.cancelMenuEdit(record.id);
         setError(null);
         onChanged();
-        onLoaded(draft);
+        onLoaded(canonical);
       } catch (err) {
         setError(err);
       } finally {
@@ -334,82 +311,34 @@ export function MenuHierarchyPanel({
       }
       return;
     }
-    if (kind === "overwrite-draft") {
-      setSaving(true);
-      try {
-        const draft = await persistToDraft(
-          studioMenuApi,
-          (rows ?? []).filter((row) => row.key === record.key),
-          items,
-          record.id,
-        );
-        setError(null);
-        onChanged();
-        onLoaded(draft);
-      } catch (err) {
-        setError(err);
-      } finally {
-        setSaving(false);
+    /* publish — PATCH the pending tree first when dirty, then publish.
+     * A stale rejection (the canonical moved — e.g. the owner's own
+     * rename) surfaces as 409 STUDIO_EDIT_STALE with cancel/re-checkout
+     * guidance; the workspace content is already saved, nothing lost. */
+    void persistItems(async () => {
+      if (liveState.current.dirty) {
+        await studioApi.patchMenu(record.id, { items });
       }
-      return;
-    }
-    // publish-replace — PATCH the draft then publish it in place.
-    void persistItems(async () => {
-      await studioApi.patchMenu(record.id, { items });
-      await studioApi.menuAction(record.id, "publish");
+      const detail = await studioApi.publishMenu(record.id);
+      onLoaded(detail);
     });
   };
 
-  const saveDraft = () =>
+  const saveContent = () =>
     void persistItems(async () => {
       await studioApi.patchMenu(record!.id, { items });
     });
 
-  const saveAsDraftFromPublished = () => {
-    const draft = liveChain(rows ?? [], record?.key ?? "").draft;
-    if (draft !== undefined) {
-      setPending({ kind: "overwrite-draft" });
-      return;
-    }
-    setSaving(true);
-    persistToDraft(
-      studioMenuApi,
-      (rows ?? []).filter((row) => row.key === record!.key),
-      items,
-      record!.id,
-    )
-      .then((draftDetail) => {
-        setError(null);
-        onChanged();
-        onLoaded(draftDetail);
-      }, setError)
-      .finally(() => setSaving(false));
+  const publish = () => {
+    /* Cross-artifact singleton: publishing suspends the incumbent live
+     * artifact — confirm whenever one exists, and for the workspace
+     * overwrite itself (the live content is replaced in place). */
+    setPending({ kind: "publish" });
   };
-
-  const saveAndPublish = () => {
-    const incumbent = rows?.find(
-      (row) => isLive(row) && row.status === "published",
-    );
-    if (incumbent !== undefined) {
-      setPending({ kind: "publish-replace" });
-      return;
-    }
-    void persistItems(async () => {
-      await studioApi.patchMenu(record!.id, { items });
-      await studioApi.menuAction(record!.id, "publish");
-    });
-  };
-
-  const publishChanges = () =>
-    void persistItems(async () => {
-      await studioApi.patchMenu(record!.id, { items });
-    });
 
   const toggleView = () => {
     if (view === "tree") {
-      const text = JSON.stringify(items, null, 2);
-      jsonSeed.current = { recordId: record?.id ?? null, items, text };
-      setJsonText(text);
+      setJsonText(JSON.stringify(items, null, 2));
       setJsonStatus(null);
       setView("json");
     } else setView("tree");
@@ -424,10 +353,6 @@ export function MenuHierarchyPanel({
     }
   };
 
-  /** Monotonic token for in-flight JSON validation — only the latest
-   *  request may write status or apply its tree. Together with the
-   *  record/text guards this drops responses that return after a
-   *  version switch or further typing. */
   const jsonSeq = useRef(0);
   const jsonRequestLive = (
     seq: number,
@@ -467,10 +392,9 @@ export function MenuHierarchyPanel({
     /* Apply goes through the canonical validator first — cyclic parents,
      * dangling parentKeys, and duplicate keys would otherwise drop rows
      * inside itemsToTree (only reachable nodes serialize back out), so a
-     * silent loss would land as deletions on save. On rejection the JSON
-     * text and the error details stay for the user to fix. A response
-     * that returns after the record or editor text changed is obsolete
-     * and ignored — it must not install another version's items. */
+     * silent loss would land as deletions on save. There is no merge
+     * step: the lock guarantees the editing copy cannot move underneath
+     * the session, so the validated buffer installs wholesale. */
     const seq = ++jsonSeq.current;
     const recordId = record?.id ?? null;
     const text = jsonText;
@@ -478,91 +402,14 @@ export function MenuHierarchyPanel({
     void studioApi.validateMenu({ items: parsed }).then(
       () => {
         if (!jsonRequestLive(seq, recordId, text)) return;
-        /* Reconcile the buffer against the tree as it stands NOW — the
-         * JSON may have seeded before a rebase landed server edits (a
-         * labels-tab rename on the same version); installing it
-         * wholesale would re-overwrite them. The seed snapshot is the
-         * base, so only the admin's own JSON edits count as local
-         * intent — identical fields, server wins where only it moved. */
-        const itemsJson = liveState.current.itemsJson;
-        const { merged, conflicts } = mergeMenuItems(
-          jsonSeed.current.items,
-          JSON.parse(itemsJson) as MenuItemInput[],
-          parsed,
-        );
-        /* The merge can combine individually valid edits into an
-         * invalid whole — JSON put B under A while a saved edit put A
-         * under B lands as a parent cycle with no field conflict, and
-         * itemsToTree silently DROPS unreachable nodes (publish would
-         * then delete them). Validate the merged rows through the same
-         * canonical gate before they can touch the tree; on rejection
-         * the buffer and the working tree stay put. A second rebase
-         * between the merge and the response invalidates it — the
-         * merged set was computed against a snapshot that moved. */
-        void studioApi.validateMenu({ items: merged }).then(
-          () => {
-            if (!jsonRequestLive(seq, recordId, text)) return;
-            if (liveState.current.itemsJson !== itemsJson) return;
-            setTree(itemsToTree(merged));
-            if (conflicts.length > 0) setMergeConflicts(conflicts);
-            setJsonStatus(null);
-            setView("tree");
-          },
-          (err: unknown) => {
-            if (jsonRequestLive(seq, recordId, text)) setJsonStatus(err);
-          },
-        );
+        setTree(itemsToTree(parsed));
+        setJsonStatus(null);
+        setView("tree");
       },
       (err: unknown) => {
         if (jsonRequestLive(seq, recordId, text)) setJsonStatus(err);
       },
     );
-  };
-
-  const applySheet = (patch: MenuItemDraft, parentKey: string | null) => {
-    if (sheet.kind === "new") {
-      const node: MenuTreeNode = {
-        key: patch.key,
-        label: patch.label,
-        icon: patch.icon,
-        routeId: patch.routeId,
-        badge: patch.badge,
-        requiredPermission: patch.requiredPermission,
-        requiredModule: patch.requiredModule,
-        position: 0,
-        children: [],
-      };
-      setTree((current) =>
-        insertNode(ensureBuiltinRoot(current, parentKey), node, parentKey),
-      );
-      return;
-    }
-    if (sheet.kind !== "node") return;
-    const source = sheet.node;
-    const merged: MenuTreeNode = {
-      ...source,
-      label: patch.label,
-      icon: patch.icon,
-      routeId: patch.routeId,
-      badge: patch.badge,
-      requiredPermission: patch.requiredPermission,
-      requiredModule: patch.requiredModule,
-    };
-    setTree((current) => {
-      // A parent change = remove + re-insert; same-parent = in-place update.
-      if (parentKey !== (findParentKey(current, source.key) ?? null)) {
-        const { tree: without } = removeNode(current, source.key);
-        return insertNode(
-          ensureBuiltinRoot(without, parentKey),
-          merged,
-          parentKey,
-        );
-      }
-      return updateNode(current, source.key, patch);
-    });
-    // The sheet stays open in read mode after Apply — hand it the merged
-    // node so its title/reset baseline reflect the applied values.
-    setSheet({ kind: "node", node: merged });
   };
 
   const findParentKey = (level: MenuTreeNode[], key: string): string | null => {
@@ -600,6 +447,49 @@ export function MenuHierarchyPanel({
       },
       null,
     );
+  };
+
+  const applySheet = (patch: MenuItemDraft, parentKey: string | null) => {
+    if (sheet.kind === "new") {
+      const node: MenuTreeNode = {
+        key: patch.key,
+        label: patch.label,
+        icon: patch.icon,
+        routeId: patch.routeId,
+        badge: patch.badge,
+        requiredPermission: patch.requiredPermission,
+        requiredModule: patch.requiredModule,
+        position: 0,
+        children: [],
+      };
+      setTree((current) =>
+        insertNode(ensureBuiltinRoot(current, parentKey), node, parentKey),
+      );
+      return;
+    }
+    if (sheet.kind !== "node") return;
+    const source = sheet.node;
+    const merged: MenuTreeNode = {
+      ...source,
+      label: patch.label,
+      icon: patch.icon,
+      routeId: patch.routeId,
+      badge: patch.badge,
+      requiredPermission: patch.requiredPermission,
+      requiredModule: patch.requiredModule,
+    };
+    setTree((current) => {
+      if (parentKey !== (findParentKey(current, source.key) ?? null)) {
+        const { tree: without } = removeNode(current, source.key);
+        return insertNode(
+          ensureBuiltinRoot(without, parentKey),
+          merged,
+          parentKey,
+        );
+      }
+      return updateNode(current, source.key, patch);
+    });
+    setSheet({ kind: "node", node: merged });
   };
 
   /** Resolved display facts for a node — builtin rows read their
@@ -703,7 +593,7 @@ export function MenuHierarchyPanel({
             <Badge variant="secondary">{info.permission}</Badge>
           ) : null}
           {builtin ? (
-            <Badge variant="secondary" className="bg-accent-10 text-accent">
+            <Badge variant="outline">
               {t("studio.menuBuilder.builtinOverride")}
             </Badge>
           ) : null}
@@ -773,42 +663,68 @@ export function MenuHierarchyPanel({
           destructive: true,
         };
       }
-      case "publish-replace":
+      case "publish": {
+        const artifacts = groupArtifacts(rows ?? []);
+        const incumbent = artifacts.find(
+          (a) =>
+            isLive(a.canonical) &&
+            a.canonical.status === "published" &&
+            a.canonical.id !== record?.canonicalId,
+        );
+        const base = isWorkspace
+          ? t("studio.menuBuilder.publishOverwriteBody", {
+              name: record?.name ?? "",
+            })
+          : t("studio.menuBuilder.publishFresh");
         return {
           title: t("studio.menuBuilder.publishTitle"),
-          description: t("studio.menuBuilder.publishReplace", {
-            name:
-              rows?.find((row) => isLive(row) && row.status === "published")
-                ?.name ?? "",
-            version:
-              rows?.find((row) => isLive(row) && row.status === "published")
-                ?.version ?? 0,
-          }),
+          description:
+            incumbent === undefined
+              ? base
+              : `${base} ${t("studio.menuBuilder.publishSuspends", {
+                  name: incumbent.canonical.name,
+                })}`,
           confirmLabel: t("studio.menuBuilder.publish"),
           destructive: false,
         };
-      case "overwrite-draft":
+      }
+      case "cancel-edit":
         return {
-          title: t("studio.menuBuilder.overwriteDraftTitle"),
-          description: t("studio.menuBuilder.overwriteDraftBody", {
-            version:
-              liveChain(rows ?? [], record?.key ?? "").draft?.version ?? 0,
-          }),
-          confirmLabel: t("studio.menuBuilder.saveAsDraft"),
-          destructive: false,
-        };
-      case "revise":
-        return {
-          title: t("studio.menuBuilder.reviseTitle"),
-          description: t("studio.menuBuilder.reviseBody", {
-            version: record?.version ?? 0,
-          }),
-          confirmLabel: t("studio.menuBuilder.revise"),
-          destructive: false,
+          title: t("studio.menuBuilder.cancelEditTitle"),
+          description: dirty
+            ? t("studio.menuBuilder.cancelEditDirtyBody")
+            : t("studio.menuBuilder.cancelEditBody"),
+          confirmLabel: t("studio.menuBuilder.cancelEdit"),
+          destructive: true,
         };
     }
   };
   const copy = pendingCopy();
+
+  const statusLabel = purged
+    ? "Purged"
+    : archived
+      ? "Archived"
+      : isWorkspace
+        ? "Editing copy"
+        : status === "published"
+          ? "Published"
+          : status === "suspended"
+            ? "Suspended"
+            : "Draft";
+
+  /* Inspect-state lock messaging: a workspace exists on this artifact
+   * and the viewer is not the owner (canonical inspect), or the viewer
+   * is the owner looking at the canonical while their copy is open. */
+  const lockedBanner = useMemo(() => {
+    if (record === null || artifact?.workspace === undefined) return null;
+    if (isWorkspace) {
+      if (!isLockOwner) return t("studio.menuBuilder.lockedByOtherBanner");
+      return null;
+    }
+    if (isLockOwner) return t("studio.menuBuilder.openSessionBanner");
+    return t("studio.menuBuilder.lockedByOtherBanner");
+  }, [record, artifact, isWorkspace, isLockOwner]);
 
   return (
     <Card>
@@ -836,19 +752,7 @@ export function MenuHierarchyPanel({
                 <span className="text-xs text-muted-foreground">
                   v{record.version}
                 </span>
-                <StatusPill
-                  status={
-                    purged
-                      ? "Purged"
-                      : archived
-                        ? "Archived"
-                        : status === "published"
-                          ? "Published"
-                          : status === "superseded"
-                            ? "Superseded"
-                            : "Draft"
-                  }
-                />
+                <StatusPill status={statusLabel} />
                 {!editMode ? (
                   <StatusPill status={t("studio.menuBuilder.readOnly")} />
                 ) : null}
@@ -860,20 +764,79 @@ export function MenuHierarchyPanel({
                     : t("studio.menuBuilder.visualHierarchy")}
                 </Button>
                 {live &&
-                (status === "published" || status === "superseded") &&
-                liveChain(rows ?? [], record?.key ?? "").draft === undefined &&
+                !isWorkspace &&
+                (status === "published" || status === "suspended") &&
+                artifact?.workspace === undefined &&
                 can("studio:write") ? (
                   <Button
                     size="sm"
                     variant="secondary"
                     disabled={saving}
-                    onClick={() => setPending({ kind: "revise" })}
+                    onClick={() => void startEditing()}
                   >
-                    {t("studio.menuBuilder.revise")}
+                    {t("studio.menuBuilder.startEditing")}
+                  </Button>
+                ) : null}
+                {live &&
+                !isWorkspace &&
+                artifact?.workspace !== undefined &&
+                isLockOwner &&
+                can("studio:write") ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={saving}
+                    onClick={() => {
+                      const workspace = artifact.workspace;
+                      if (workspace !== undefined) {
+                        setSaving(true);
+                        studioApi.getMenu(workspace.id).then(
+                          (detail) => {
+                            setSaving(false);
+                            onLoaded(detail);
+                          },
+                          () => setSaving(false),
+                        );
+                      }
+                    }}
+                  >
+                    {t("studio.menuBuilder.openEditingCopy")}
+                  </Button>
+                ) : null}
+                {live && isWorkspace && isLockOwner ? (
+                  <>
+                    {can("studio:publish") ? (
+                      <Button size="sm" disabled={saving} onClick={publish}>
+                        {t("studio.menuBuilder.publish")}
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={saving}
+                      onClick={() => setPending({ kind: "cancel-edit" })}
+                    >
+                      {t("studio.menuBuilder.cancelEdit")}
+                    </Button>
+                  </>
+                ) : null}
+                {live &&
+                !isWorkspace &&
+                status === "draft" &&
+                can("studio:publish") ? (
+                  <Button size="sm" disabled={saving} onClick={publish}>
+                    {t("studio.menuBuilder.publish")}
                   </Button>
                 ) : null}
               </div>
             </div>
+
+            {lockedBanner !== null ? (
+              <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+                <Lock size={14} aria-hidden="true" />
+                {lockedBanner}
+              </div>
+            ) : null}
 
             <StudioErrorDetails error={error} />
 
@@ -962,45 +925,21 @@ export function MenuHierarchyPanel({
                     >
                       {t("studio.menuBuilder.cancel")}
                     </Button>
-                    {status === "published" ? (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={saving}
-                          onClick={saveAsDraftFromPublished}
-                        >
-                          {t("studio.menuBuilder.saveAsDraft")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          disabled={saving}
-                          onClick={publishChanges}
-                        >
-                          {t("studio.menuBuilder.publishChanges")}
-                        </Button>
-                      </>
-                    ) : (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={saving}
-                          onClick={saveDraft}
-                        >
-                          {t("studio.menuBuilder.saveDraft")}
-                        </Button>
-                        {can("studio:publish") ? (
-                          <Button
-                            size="sm"
-                            disabled={saving}
-                            onClick={saveAndPublish}
-                          >
-                            {t("studio.menuBuilder.saveAndPublish")}
-                          </Button>
-                        ) : null}
-                      </>
-                    )}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={saving}
+                      onClick={saveContent}
+                    >
+                      {isWorkspace
+                        ? t("studio.menuBuilder.saveEditingCopy")
+                        : t("studio.menuBuilder.saveDraft")}
+                    </Button>
+                    {can("studio:publish") ? (
+                      <Button size="sm" disabled={saving} onClick={publish}>
+                        {t("studio.menuBuilder.saveAndPublish")}
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -1037,56 +976,6 @@ export function MenuHierarchyPanel({
           onConfirm={() => void runPending()}
         />
       ) : null}
-      {/* Saved-vs-working conflicts from the rebase: non-overlapping
-          saved edits already merged into the tree; these fields were
-          changed on BOTH sides and keep the local value pending an
-          explicit choice. */}
-      <Dialog
-        open={mergeConflicts !== null}
-        onOpenChange={(open) => !open && setMergeConflicts(null)}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Menu changed while you were editing</DialogTitle>
-            <DialogDescription>
-              The saved menu was updated elsewhere — fields listed below were
-              changed on both sides, so your edits were kept. Choose which value
-              each keeps before you save.
-            </DialogDescription>
-          </DialogHeader>
-          <ul className="max-h-48 space-y-1 overflow-y-auto text-sm">
-            {(mergeConflicts ?? []).map((c, i) => (
-              <li
-                key={`${c.key}:${c.field}:${i}`}
-                className="flex justify-between gap-3 rounded-md bg-muted px-2 py-1"
-              >
-                <span className="font-medium">{c.key}</span>
-                <span className="text-muted-foreground">{c.field}</span>
-              </li>
-            ))}
-          </ul>
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => setMergeConflicts(null)}>
-              Keep my edits
-            </Button>
-            <Button
-              onClick={() => {
-                const cs = mergeConflicts;
-                if (cs !== null) {
-                  setTree((current) =>
-                    itemsToTree(
-                      applyMergeServerValues(treeToItems(current), cs),
-                    ),
-                  );
-                }
-                setMergeConflicts(null);
-              }}
-            >
-              Use saved values
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </Card>
   );
 }

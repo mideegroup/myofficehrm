@@ -490,13 +490,21 @@ function definitionSkeleton(row: {
   createdBy: string | null;
   deletedAt: Date | null;
   purgedAt: Date | null;
-  name?: string | undefined;
+  name?: string | null | undefined;
+  isWorkspace?: boolean | undefined;
+  baseVersion?: number | null | undefined;
 }): Record<string, unknown> {
   return {
     tenantId: row.tenantId,
     id: row.id,
     key: row.key,
     ...(row.name === undefined ? {} : { name: row.name }),
+    ...(row.isWorkspace === undefined
+      ? {}
+      : {
+          isWorkspace: row.isWorkspace,
+          baseVersion: row.baseVersion ?? null,
+        }),
     version: row.version,
     status: row.status,
     schemaVersion: row.schemaVersion,

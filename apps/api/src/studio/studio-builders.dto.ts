@@ -16,7 +16,7 @@ const lifecycleViewSchema = z
   .default("active");
 
 const lifecycleStatusSchema = z
-  .enum(["draft", "published", "superseded"])
+  .enum(["draft", "published", "superseded", "suspended"])
   .optional();
 
 const listQuerySchema = z.strictObject({

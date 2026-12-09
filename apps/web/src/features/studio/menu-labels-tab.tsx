@@ -47,10 +47,12 @@ import { studioApi } from "../../services/studio";
 import type { MenuItemInput, MenuVersionSummary } from "../../types/studio";
 import { StudioErrorDetails } from "./studio-error-details";
 import {
+  MenuArtifactLockedError,
   builtinNavIndex,
   detailItemsToInput,
+  groupArtifacts,
   listOverrides,
-  liveChain,
+  publishedArtifact,
   renameItem,
   renameTenantItem,
   resetItem,
@@ -247,13 +249,29 @@ export function MenuLabelsTab({
   const [editingKey, setEditingKey] = useState<string | null>(null);
 
   const published = useMemo(
-    () => (rows === null ? undefined : liveChain(rows).published),
+    () =>
+      rows === null
+        ? undefined
+        : publishedArtifact(groupArtifacts(rows))?.canonical,
     [rows],
   );
+  /** The published artifact's open editing session, if any — §7.5
+   *  blocks the labels-tab write path for EVERYONE while a workspace
+   *  exists (the workspace is then the artifact's only content write
+   *  path), and the surface names the lock owner. */
+  const editingSession = useMemo(() => {
+    if (rows === null) return undefined;
+    const artifact = publishedArtifact(groupArtifacts(rows));
+    return artifact?.workspace;
+  }, [rows]);
+  const sessionIsMine =
+    editingSession !== undefined &&
+    editingSession.lockedBy != null &&
+    editingSession.lockedBy === session.me?.user.id;
 
-  // Read the published main-nav — the override layer every rename lands
-  // on. Nothing published yet → an empty override layer; the first
-  // rename bootstraps the chain via persistToPublished.
+  // Read the published canonical — the override layer every rename
+  // lands on. Nothing published yet → an empty override layer; the
+  // first rename bootstraps an artifact via the write router.
   useEffect(() => {
     if (published === undefined) {
       setItems([]);
@@ -269,11 +287,14 @@ export function MenuLabelsTab({
     [items],
   );
   const overrides = useMemo(() => listOverrides(items ?? []), [items]);
-  /* When a published menu exists, renames PATCH it in place — the
-   *  publish-equivalent write the server gates on `studio:publish`.
-   *  Draft-only chains still take the `studio:write` path. */
+  /* The quick-write path always ends in a publish — checkout → patch
+   *  the editing copy → publish — so it needs both keys. While the
+   *  artifact has an open editing session the write path is blocked
+   *  for everyone including the owner: the session owns the content. */
   const editable =
-    can("studio:write") && (published === undefined || can("studio:publish"));
+    can("studio:write") &&
+    can("studio:publish") &&
+    editingSession === undefined;
 
   /** The merged tile model — builtin nav plus the tenant override layer,
    *  matching how `resolveMenu` merges (display-only: the canonical
@@ -416,10 +437,10 @@ export function MenuLabelsTab({
     return level.find((tile) => tile.key === key);
   };
 
-  /** The labels write path: pass the item OPERATION through
-   *  `persistToPublished` — it applies to whichever version the router
-   *  targets (a live draft's items, not just the published layer), so a
-   *  rename never wipes a draft's saved content. */
+  /** The labels write path: pass the item OPERATION through the
+   *  canonical+workspace router — it applies to the TARGET's own items
+   *  (the editing copy's, not just the published layer), so a rename
+   *  never wipes saved content. */
   const writeItems = async (
     apply: (items: MenuItemInput[]) => MenuItemInput[],
   ) => {
@@ -432,9 +453,9 @@ export function MenuLabelsTab({
         view: "all",
         limit: 100,
       });
-      const pub = liveChain(
-        fresh.items as unknown as MenuVersionSummary[],
-      ).published;
+      const pub = publishedArtifact(
+        groupArtifacts(fresh.items as unknown as MenuVersionSummary[]),
+      )?.canonical;
       if (pub !== undefined) {
         const detail = await studioApi.getMenu(pub.id);
         setItems(detailItemsToInput(detail.items));
@@ -442,7 +463,20 @@ export function MenuLabelsTab({
       setError(null);
       toast.success(t("studio.menuLabels.saved"));
     } catch (err) {
-      setError(err);
+      /* An editing session opened between render and write — the
+       * router refuses loudly. Surface the lock message; the next
+       * rows refresh disables the tab properly. */
+      if (err instanceof MenuArtifactLockedError) {
+        setError(
+          new Error(
+            sessionIsMine
+              ? t("studio.menuBuilder.openSessionBanner")
+              : t("studio.menuBuilder.lockedByOtherBanner"),
+          ),
+        );
+      } else {
+        setError(err);
+      }
     } finally {
       setSaving(false);
     }
@@ -480,6 +514,13 @@ export function MenuLabelsTab({
   return (
     <div className="space-y-4">
       <StudioErrorDetails error={error} />
+      {editingSession !== undefined ? (
+        <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+          {sessionIsMine
+            ? t("studio.menuBuilder.openSessionBanner")
+            : t("studio.menuBuilder.lockedByOtherBanner")}
+        </div>
+      ) : null}
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2 text-sm text-muted-foreground">

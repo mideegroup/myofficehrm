@@ -34,6 +34,7 @@ import {
   findEmployeeById,
   findEmployeeTimezone,
   findFileObjectById,
+  findUserById,
   findFormDefinitionById,
   findFormDefinitionByIdempotencyKey,
   findLocationById,
@@ -48,7 +49,7 @@ import {
   findDraftDashboardDefinition,
   findDashboardDefinitionByIdempotencyKey,
   findDashboardDefinitionById,
-  supersedePublishedMenuDefinitions,
+  suspendPublishedMenuDefinitions,
   listMenuDefinitions,
   findDraftMenuDefinition,
   findMenuDefinitionByIdempotencyKey,
@@ -95,6 +96,7 @@ import {
   type BusinessTx,
   type InsertCustomFieldDefinitionInput,
   type InsertCompositeDefinitionInput,
+  type InsertMenuDefinitionInput,
   type InsertDashboardWidgetInput,
   type InsertFormDefinitionInput,
   type InsertStudioImportOperationInput,
@@ -230,6 +232,9 @@ export class StudioRepository {
   findFileObjectById(tx: BusinessTx, id: string, forUpdate = false) {
     return findFileObjectById(tx, id, forUpdate);
   }
+  findUserById(tx: BusinessTx, id: string) {
+    return findUserById(tx, id);
+  }
 
   insertCustomFieldDefinition(
     tx: BusinessTx,
@@ -310,10 +315,7 @@ export class StudioRepository {
   ) {
     return updateFormFieldSchemaVersion(tx, id, schemaVersion);
   }
-  insertMenuDefinition(
-    tx: BusinessTx,
-    input: InsertCompositeDefinitionInput & { name: string },
-  ) {
+  insertMenuDefinition(tx: BusinessTx, input: InsertMenuDefinitionInput) {
     return insertMenuDefinition(tx, this.tenantId(), input);
   }
   insertMenuItem(tx: BusinessTx, input: InsertMenuItemInput) {
@@ -434,8 +436,8 @@ export class StudioRepository {
   listMenuDefinitions(tx: BusinessTx) {
     return listMenuDefinitions(tx);
   }
-  supersedePublishedMenuDefinitions(tx: BusinessTx, exceptId: string) {
-    return supersedePublishedMenuDefinitions(tx, exceptId);
+  suspendPublishedMenuDefinitions(tx: BusinessTx, exceptId: string) {
+    return suspendPublishedMenuDefinitions(tx, exceptId);
   }
   findDashboardDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
     return findDashboardDefinitionById(tx, id, forUpdate);
@@ -479,7 +481,8 @@ export class StudioRepository {
     tx: BusinessTx,
     id: string,
     patch: UpdateCompositeDefinitionPatch,
-    expectedStatus?: "draft" | "published" | "superseded" | undefined,
+    expectedStatus?:
+      "draft" | "published" | "superseded" | "suspended" | undefined,
   ) {
     return updateMenuDefinition(tx, id, patch, expectedStatus);
   }

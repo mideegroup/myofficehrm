@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.9
+version: 0.10
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -808,11 +808,12 @@ lifecycle removal destroys it (no expiry; same discipline as drafts).
   incumbent's content is untouched, so republishing it is the
   lightweight operational rollback.
 - `version` — a monotonic **traceability counter** on the canonical
-  row: increments ONLY when live configuration changes (a publish
-  overwrite; metadata writes on a published artifact). Workspace edits
-  and lifecycle transitions never increment it. It is metadata, not a
-  row identity — no historical rows exist behind it; §7.6 carries the
-  history.
+  row: increments ONLY when a publish overwrites live configuration
+  (workspace → canonical, §7.2). Metadata writes — rename,
+  import-applied names — are immediate, audited, and NEVER increment
+  it; workspace edits and lifecycle transitions never increment it
+  either. It is metadata, not a row identity — no historical rows
+  exist behind it; §7.6 carries the history.
 - §10 visibility is orthogonal: records archive/purge/hard-delete
   under the `studio:*` lifecycle keys; a `published` record must be
   unpublished first (archive ≠ unpublish — the one-published invariant
@@ -840,8 +841,11 @@ lifecycle removal destroys it (no expiry; same discipline as drafts).
     accepts a new `name` (rename-then-restore); there is no silent
     dedupe.
   - **Rename writes the canonical record only** + one audit event —
-    correct in every visibility state by construction; there are no
-    version-row write sets and no historical rows to protect.
+    the rename is live immediately and NEVER increments `version`
+    (name is identity metadata; §7.6's event carries the
+    traceability). Correct in every visibility state by
+    construction; there are no version-row write sets and no
+    historical rows to protect.
   - **Singleton publish per tenant**: at most one published menu.
     Publishing menu B **suspends** the incumbent A in the same tx —
     a status flip only; A's content is never touched. The publish
@@ -876,12 +880,13 @@ ONE tx:
   `suspended` in the same tx — its row otherwise untouched.
 - **Optimistic concurrency — fail loud [DECIDED]:** a workspace
   publish rejects `409 STUDIO_EDIT_STALE` when the canonical's
-  `version` no longer equals the workspace's `base_version` (the
-  canonical moved underneath the checkout — any reason, metadata
-  included). There is no merge: cancel, re-checkout, redo. The §7.5
-  lock makes this rare by construction — the check is the backstop,
-  not the mechanism; simplicity beats merge logic for a race that
-  should not occur.
+  `version` no longer equals the workspace's `base_version`.
+  There is no merge: cancel, re-checkout, redo. Under the
+  publish-counter rule nothing can increment `version` while a
+  workspace exists (the only bumping write — publish — destroys the
+  workspace in the same tx), so staleness is unreachable by
+  construction; the check stays as the backstop for any future
+  direct-canonical write, not as a reachable guard.
 - The publish race resolves on the partial uniques (loser →
   `409 STUDIO_PUBLISH_CONFLICT`).
 - A publish that would dangle a reference — e.g. a bound
@@ -938,11 +943,13 @@ by definition.
   session" to the owner).
 - **Metadata vs content [DECIDED]:** metadata (`name`, description,
   labels) applies DIRECTLY to the canonical record — even while
-  published — incrementing `version` and landing an audit event; for
-  the lock owner metadata writes stay permitted mid-edit (a rename
-  bumps `version`, so the owner's own publish then fails stale per
-  §7.2 — intended fail-loud: cancel and re-checkout). Content changes
-  always route through the workspace.
+  published — landing an audit event but NEVER incrementing
+  `version` (name is identity metadata; the event is the
+  traceability). The lock owner keeps metadata writes mid-edit — they
+  are live config, not session content, so a rename takes effect
+  immediately and survives a later cancel; because it cannot move
+  `version`, it can never stale the owner's own workspace.
+  Content changes always route through the workspace.
 - **Never-published artifacts have no workspace concept** — the
   canonical record is simply `draft`, edited directly.
 - **Record locking is a platform capability** — reusable by all
@@ -1064,9 +1071,12 @@ versioned step functions (expand-contract inside the payload — the `14`
   imported content, no workspace → one is checked out from the
   canonical record, and a never-published artifact's draft canonical
   is updated directly. The imported name applies to the canonical
-  record under §7.1's uniqueness rules, and import honors the §7.5
-  lock — a non-owner's import of a locked artifact rejects
-  `STUDIO_ARTIFACT_LOCKED`. Import never live-flips a tenant's config
+  record IMMEDIATELY under §7.1's uniqueness rules — audited via
+  `renamed`, permanent (it survives a later cancel: it was never
+  session content), and never increments `version` — so the name
+  write must land BEFORE a fresh workspace is minted and can never
+  stale an existing one. Import honors the §7.5 lock — a non-owner's
+  import of a locked artifact rejects `STUDIO_ARTIFACT_LOCKED`. Import never live-flips a tenant's config
   (publish stays a tenant act); legacy-model kinds keep their
   draft-landing semantics until migrated.
 - The bundle carries `formatVersion` (the envelope's own version — the
@@ -1215,8 +1225,9 @@ resolution).
 non-draft, publish a non-draft, start-editing under a live
 workspace) ·
 `STUDIO_PUBLISH_CONFLICT` (409 — the partial-unique race) ·
-`STUDIO_EDIT_STALE` (409 — canonical moved past the workspace's
-`base_version` since checkout, §7.2) · `STUDIO_ARTIFACT_LOCKED` (409 —
+`STUDIO_EDIT_STALE` (409 — canonical `version` moved past the
+workspace's `base_version`, §7.2; unreachable under the
+publish-counter rule, retained as the backstop) · `STUDIO_ARTIFACT_LOCKED` (409 —
 another user holds the artifact's edit lock, §7.5; payload names the
 owner) · `STUDIO_MENU_NAME_IN_USE` (409 — §7.1's name domain) ·
 `STUDIO_FIELD_KEY_IN_USE` (409 — across all visibility states, §10) ·

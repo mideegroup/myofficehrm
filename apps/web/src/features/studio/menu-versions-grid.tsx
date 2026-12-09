@@ -35,11 +35,12 @@ import {
   TableSkeleton,
   cn,
 } from "@myofficehrm/ui";
-import { ListTree, MoreHorizontal, Plus } from "lucide-react";
+import { ListTree, Lock, MoreHorizontal, Plus } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 
 import { formatInstant } from "../../i18n";
 import { t } from "../../i18n";
+import { useShell } from "../../hooks/use-shell";
 import { ApiError } from "../../services/api";
 import { studioApi } from "../../services/studio";
 import type {
@@ -47,25 +48,28 @@ import type {
   StudioMenuDefinition,
 } from "../../types/studio";
 import {
-  bucketByView,
+  WORKSPACE_STATUS_LABEL,
+  bucketArtifacts,
   displayStatus,
+  groupArtifacts,
   isArchived,
   isLive,
   isPurged,
-  liveChain,
+  publishedArtifact,
+  type MenuArtifact,
   type MenuView,
 } from "./menu-write-path";
 import { StudioErrorDetails } from "./studio-error-details";
 
 type PendingAction =
-  | "publish"
-  | "unpublish"
-  | "revise"
-  | "archive"
-  | "restore"
-  | "purge"
-  | "unpurge"
-  | "hardDelete";
+  | { kind: "publish"; artifact: MenuArtifact; viaWorkspace: boolean }
+  | { kind: "unpublish"; row: MenuVersionSummary }
+  | { kind: "cancel-edit"; artifact: MenuArtifact }
+  | { kind: "archive"; row: MenuVersionSummary }
+  | { kind: "restore"; row: MenuVersionSummary }
+  | { kind: "purge"; row: MenuVersionSummary }
+  | { kind: "unpurge"; row: MenuVersionSummary }
+  | { kind: "hardDelete"; row: MenuVersionSummary };
 
 type NameDialogState =
   | { mode: "create"; row?: undefined }
@@ -181,44 +185,26 @@ export function MenuVersionsGrid({
   onLoaded: (detail: StudioMenuDefinition) => void;
   onChanged: () => void;
 }) {
-  const [pending, setPending] = useState<{
-    action: PendingAction;
-    row: MenuVersionSummary;
-  } | null>(null);
+  const session = useShell();
+  const myUserId = session.me?.user.id ?? null;
+  const [pending, setPending] = useState<PendingAction | null>(null);
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
   const [nameError, setNameError] = useState<unknown>(null);
-  const [chainFilter, setChainFilter] = useState("all");
+  const [artifactFilter, setArtifactFilter] = useState("all");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
 
-  const chains = useMemo(() => {
-    const byKey = new Map<string, MenuVersionSummary>();
-    for (const row of rows ?? []) {
-      const existing = byKey.get(row.key);
-      if (existing === undefined || row.version > existing.version)
-        byKey.set(row.key, row);
-    }
-    return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }, [rows]);
-
-  const chainNames = useMemo(
-    () => new Map(chains.map((row) => [row.key, row.name])),
-    [chains],
-  );
-  const chainName = (row: MenuVersionSummary) =>
-    chainNames.get(row.key) ?? row.name;
-
+  const artifacts = useMemo(() => groupArtifacts(rows ?? []), [rows]);
   const bucketed = useMemo(() => {
     if (rows === null) return null;
-    return bucketByView(rows, view)
-      .filter((row) => chainFilter === "all" || row.key === chainFilter)
-      .sort(
-        (a, b) =>
-          chainName(a).localeCompare(chainName(b)) ||
-          a.key.localeCompare(b.key) ||
-          b.version - a.version,
-      );
-  }, [rows, view, chainFilter, chainNames]);
+    return bucketArtifacts(artifacts, view)
+      .filter(
+        (a) => artifactFilter === "all" || a.canonical.key === artifactFilter,
+      )
+      .sort((a, b) => a.canonical.name.localeCompare(b.canonical.name));
+  }, [rows, artifacts, view, artifactFilter]);
+
+  const incumbent = publishedArtifact(artifacts);
 
   /** Every row action routes through `pending` — nothing calls the API
    *  from a bare onClick. */
@@ -226,20 +212,36 @@ export function MenuVersionsGrid({
     if (pending === null) return;
     setBusy(true);
     try {
-      const { action, row } = pending;
-      if (action === "hardDelete") {
-        await studioApi.deleteMenu(row.id);
-      } else if (action === "revise") {
-        const draft = await studioApi.menuAction(row.id, "revise");
+      if (pending.kind === "hardDelete") {
+        await studioApi.deleteMenu(pending.row.id);
+      } else if (pending.kind === "cancel-edit") {
+        const workspace = pending.artifact.workspace;
+        if (workspace !== undefined) {
+          const canonical = await studioApi.cancelMenuEdit(workspace.id);
+          setPending(null);
+          setActionError(null);
+          onChanged();
+          onLoaded(canonical);
+          return;
+        }
+      } else if (pending.kind === "publish") {
+        const target =
+          pending.viaWorkspace && pending.artifact.workspace !== undefined
+            ? pending.artifact.workspace
+            : pending.artifact.canonical;
+        const detail = await studioApi.publishMenu(target.id);
         setPending(null);
+        setActionError(null);
         onChanged();
-        onLoaded(draft);
+        onLoaded(detail);
         return;
+      } else if (pending.kind === "unpublish") {
+        await studioApi.unpublishMenu(pending.row.id);
       } else {
         await studioApi.menuAction(
-          row.id,
-          action,
-          action === "purge" ? { reason } : undefined,
+          pending.row.id,
+          pending.kind,
+          pending.kind === "purge" ? { reason } : undefined,
         );
       }
       setPending(null);
@@ -251,16 +253,30 @@ export function MenuVersionsGrid({
       if (
         err instanceof ApiError &&
         err.code === "STUDIO_MENU_NAME_IN_USE" &&
-        (failed.action === "restore" || failed.action === "unpurge")
+        (failed.kind === "restore" || failed.kind === "unpurge")
       ) {
         setNameError(err);
-        setNameDialog({
-          mode: failed.action,
-          row: { ...failed.row, name: chainName(failed.row) },
-        });
+        setNameDialog({ mode: failed.kind, row: failed.row });
       } else {
         setActionError(err);
       }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Start editing — checkout the canonical record. No confirm: nothing
+   *  is destroyed, and the workspace it mints loads straight into the
+   *  panel. Lock conflicts surface as action errors. */
+  const startEditing = async (artifact: MenuArtifact) => {
+    setBusy(true);
+    try {
+      const workspace = await studioApi.editMenu(artifact.canonical.id);
+      setActionError(null);
+      onChanged();
+      onLoaded(workspace);
+    } catch (err) {
+      setActionError(err);
     } finally {
       setBusy(false);
     }
@@ -280,7 +296,7 @@ export function MenuVersionsGrid({
         return;
       }
       if (nameDialog.mode === "rename") {
-        await studioApi.menuAction(nameDialog.row.id, "rename", { name });
+        await studioApi.renameMenu(nameDialog.row.id, name);
       } else {
         await studioApi.menuAction(nameDialog.row.id, nameDialog.mode, {
           name,
@@ -299,9 +315,16 @@ export function MenuVersionsGrid({
     }
   };
 
-  /** The per-status row-action matrix — permission-gated; the server
-   *  owns the lifecycle guards. */
-  const actionsFor = (row: MenuVersionSummary): React.ReactNode => {
+  const isOwner = (artifact: MenuArtifact) =>
+    artifact.workspace?.lockedBy != null &&
+    artifact.workspace.lockedBy === myUserId;
+
+  /** The per-state row-action matrix — permission-gated; the server
+   *  owns the lifecycle + lock guards. */
+  const actionsFor = (
+    artifact: MenuArtifact,
+    workspaceRow: boolean,
+  ): React.ReactNode => {
     const items: React.ReactNode[] = [];
     const item = (
       key: string,
@@ -317,130 +340,166 @@ export function MenuVersionsGrid({
         {label}
       </DropdownMenuItem>
     );
-    const ask = (action: PendingAction) => () => setPending({ action, row });
-    const status = row.status;
+    const { canonical, workspace } = artifact;
+    const row = workspaceRow && workspace !== undefined ? workspace : canonical;
+    const status = canonical.status;
+    const owner = isOwner(artifact);
 
     items.push(
       item("view", t("studio.menuBuilder.viewLoad"), () => onLoad(row)),
     );
-    if (can("studio:write"))
+
+    /* The editing copy's own action set: publish/cancel are owner-only
+     * write paths — non-owners inspect. */
+    if (workspaceRow) {
+      if (owner && can("studio:publish")) {
+        items.push(
+          item("publish", t("studio.menuBuilder.publish"), () =>
+            setPending({ kind: "publish", artifact, viaWorkspace: true }),
+          ),
+        );
+      }
+      if (owner && can("studio:write")) {
+        items.push(
+          item(
+            "cancel-edit",
+            t("studio.menuBuilder.cancelEdit"),
+            () => setPending({ kind: "cancel-edit", artifact }),
+            true,
+          ),
+        );
+      }
+      return items;
+    }
+
+    if (!isPurged(canonical) && can("studio:write"))
       items.push(
         item("rename", t("studio.menuBuilder.rename"), () => {
           setNameError(null);
-          setNameDialog({
-            mode: "rename",
-            row: { ...row, name: chainName(row) },
-          });
+          setNameDialog({ mode: "rename", row: canonical });
         }),
       );
-    if (isPurged(row)) {
+
+    if (isPurged(canonical)) {
       if (can("studio:purge"))
         items.push(
-          item("unpurge", t("studio.menuBuilder.unpurge"), ask("unpurge")),
+          item("unpurge", t("studio.menuBuilder.unpurge"), () =>
+            setPending({ kind: "unpurge", row: canonical }),
+          ),
         );
-      // §10: hard delete has no visibility-state precondition — purged is
-      // the erasure staging state, so this is where the affordance earns
-      // its place. The draft|superseded status gate still applies.
-      if (
-        can("studio:hard-delete") &&
-        (status === "draft" || status === "superseded")
-      )
+      // §10: hard delete has no visibility precondition; the
+      // non-published status gate still applies.
+      if (can("studio:hard-delete") && status !== "published")
         items.push(
           item(
             "hardDelete",
             t("studio.menuBuilder.hardDelete"),
-            ask("hardDelete"),
+            () => setPending({ kind: "hardDelete", row: canonical }),
             true,
           ),
         );
       return items;
     }
-    if (isArchived(row)) {
+    if (isArchived(canonical)) {
       if (can("studio:restore"))
         items.push(
-          item("restore", t("studio.menuBuilder.restore"), ask("restore")),
+          item("restore", t("studio.menuBuilder.restore"), () =>
+            setPending({ kind: "restore", row: canonical }),
+          ),
         );
       if (can("studio:purge"))
         items.push(
-          item("purge", t("studio.menuBuilder.purge"), ask("purge"), true),
+          item(
+            "purge",
+            t("studio.menuBuilder.purge"),
+            () => setPending({ kind: "purge", row: canonical }),
+            true,
+          ),
         );
-      // Archived is where operators naturally look for "delete
-      // permanently" — same §10 posture as the purged branch.
-      if (
-        can("studio:hard-delete") &&
-        (status === "draft" || status === "superseded")
-      )
+      if (can("studio:hard-delete") && status !== "published")
         items.push(
           item(
             "hardDelete",
             t("studio.menuBuilder.hardDelete"),
-            ask("hardDelete"),
+            () => setPending({ kind: "hardDelete", row: canonical }),
             true,
           ),
         );
       return items;
     }
-    if (!isLive(row)) return items;
-    if (status === "draft") {
-      if (can("studio:publish"))
-        items.push(
-          item("publish", t("studio.menuBuilder.publish"), ask("publish")),
-        );
-    } else if (status === "published") {
-      // Revise mints a draft — the server rejects when one already
-      // exists, so hide the affordance instead of erroring later.
-      if (
-        can("studio:write") &&
-        liveChain(rows ?? [], row.key).draft === undefined
-      )
-        items.push(
-          item("revise", t("studio.menuBuilder.revise"), ask("revise")),
-        );
-      if (can("studio:publish"))
-        items.push(
-          item(
-            "unpublish",
-            t("studio.menuBuilder.unpublish"),
-            ask("unpublish"),
-          ),
-        );
-    } else if (status === "superseded") {
-      if (
-        can("studio:write") &&
-        liveChain(rows ?? [], row.key).draft === undefined
-      )
-        items.push(
-          item("revise", t("studio.menuBuilder.revise"), ask("revise")),
-        );
-    }
-    if (can("studio:archive"))
-      items.push(
-        item("archive", t("studio.menuBuilder.archive"), ask("archive"), true),
-      );
-    // Hard delete covers draft/superseded rows in any visibility state
-    // (§10); published rows must be unpublished first.
+    if (!isLive(canonical)) return items;
+
+    /* Live canonical rows. Checkout requires published/suspended — a
+     * never-published draft is edited in place and has no workspace
+     * concept. Hidden while a workspace exists: the owner opens the
+     * copy, everyone else is locked out. */
     if (
-      can("studio:hard-delete") &&
-      (status === "draft" || status === "superseded")
-    )
+      can("studio:write") &&
+      workspace === undefined &&
+      (status === "published" || status === "suspended")
+    ) {
+      items.push(
+        item("edit", t("studio.menuBuilder.startEditing"), () => {
+          void startEditing(artifact);
+        }),
+      );
+    }
+    if (workspace !== undefined && owner) {
+      items.push(
+        item("open-copy", t("studio.menuBuilder.openEditingCopy"), () =>
+          onLoad(workspace),
+        ),
+      );
+    }
+    if (status === "draft" && can("studio:publish")) {
+      items.push(
+        item("publish", t("studio.menuBuilder.publish"), () =>
+          setPending({ kind: "publish", artifact, viaWorkspace: false }),
+        ),
+      );
+    }
+    /* Republish — the lightweight rollback: suspended content is
+     * intact, so publishing without a workspace flips it live again. */
+    if (
+      status === "suspended" &&
+      workspace === undefined &&
+      can("studio:publish")
+    ) {
+      items.push(
+        item("republish", t("studio.menuBuilder.republish"), () =>
+          setPending({ kind: "publish", artifact, viaWorkspace: false }),
+        ),
+      );
+    }
+    if (status === "published" && can("studio:publish")) {
+      items.push(
+        item("unpublish", t("studio.menuBuilder.unpublish"), () =>
+          setPending({ kind: "unpublish", row: canonical }),
+        ),
+      );
+    }
+    // The server rejects archiving a published artifact — hide the
+    // dead-end affordance; unpublish first.
+    if (status !== "published" && can("studio:archive"))
+      items.push(
+        item(
+          "archive",
+          t("studio.menuBuilder.archive"),
+          () => setPending({ kind: "archive", row: canonical }),
+          true,
+        ),
+      );
+    if (can("studio:hard-delete") && status !== "published")
       items.push(
         item(
           "hardDelete",
           t("studio.menuBuilder.hardDelete"),
-          ask("hardDelete"),
+          () => setPending({ kind: "hardDelete", row: canonical }),
           true,
         ),
       );
     return items;
   };
-
-  const publishedIncumbent = rows?.find(
-    (row) => isLive(row) && row.status === "published",
-  );
-  const publishedCoexists =
-    pending !== null &&
-    publishedIncumbent !== undefined &&
-    pending.action === "publish";
 
   const confirmCopy = (): {
     title: string;
@@ -449,19 +508,35 @@ export function MenuVersionsGrid({
     destructive: boolean;
   } | null => {
     if (pending === null) return null;
-    switch (pending.action) {
-      case "publish":
+    switch (pending.kind) {
+      case "publish": {
+        const { artifact, viaWorkspace } = pending;
+        const suspends =
+          incumbent !== undefined &&
+          incumbent.canonical.id !== artifact.canonical.id
+            ? incumbent
+            : undefined;
+        const base = viaWorkspace
+          ? t("studio.menuBuilder.publishOverwriteBody", {
+              name: artifact.canonical.name,
+            })
+          : artifact.canonical.status === "suspended"
+            ? t("studio.menuBuilder.republishBody", {
+                name: artifact.canonical.name,
+              })
+            : t("studio.menuBuilder.publishFresh");
         return {
           title: t("studio.menuBuilder.publishTitle"),
-          description: publishedCoexists
-            ? t("studio.menuBuilder.publishReplace", {
-                name: publishedIncumbent?.name ?? "",
-                version: publishedIncumbent?.version ?? 0,
-              })
-            : t("studio.menuBuilder.publishFresh"),
+          description:
+            suspends === undefined
+              ? base
+              : `${base} ${t("studio.menuBuilder.publishSuspends", {
+                  name: suspends.canonical.name,
+                })}`,
           confirmLabel: t("studio.menuBuilder.publish"),
           destructive: false,
         };
+      }
       case "unpublish":
         return {
           title: t("studio.menuBuilder.unpublishTitle"),
@@ -469,14 +544,12 @@ export function MenuVersionsGrid({
           confirmLabel: t("studio.menuBuilder.unpublish"),
           destructive: false,
         };
-      case "revise":
+      case "cancel-edit":
         return {
-          title: t("studio.menuBuilder.reviseTitle"),
-          description: t("studio.menuBuilder.reviseBody", {
-            version: pending.row.version,
-          }),
-          confirmLabel: t("studio.menuBuilder.revise"),
-          destructive: false,
+          title: t("studio.menuBuilder.cancelEditTitle"),
+          description: t("studio.menuBuilder.cancelEditBody"),
+          confirmLabel: t("studio.menuBuilder.cancelEdit"),
+          destructive: true,
         };
       case "archive":
         return {
@@ -519,7 +592,10 @@ export function MenuVersionsGrid({
           <CardTitle className="flex items-center gap-2">
             {t("studio.menuBuilder.allMenus")}
             {rows !== null ? (
-              <StatusPill status={String(rows.length)} tone="neutral" />
+              <StatusPill
+                status={String(bucketed?.length ?? 0)}
+                tone="neutral"
+              />
             ) : null}
           </CardTitle>
           <CardDescription>
@@ -527,7 +603,7 @@ export function MenuVersionsGrid({
           </CardDescription>
         </div>
         <div className="flex items-center gap-2">
-          <Select value={chainFilter} onValueChange={setChainFilter}>
+          <Select value={artifactFilter} onValueChange={setArtifactFilter}>
             <SelectTrigger
               className="w-44"
               aria-label={t("studio.menuBuilder.chainFilter")}
@@ -538,9 +614,9 @@ export function MenuVersionsGrid({
               <SelectItem value="all">
                 {t("studio.menuBuilder.allChains")}
               </SelectItem>
-              {chains.map((chain) => (
-                <SelectItem key={chain.key} value={chain.key}>
-                  {chain.name}
+              {artifacts.map((a) => (
+                <SelectItem key={a.canonical.key} value={a.canonical.key}>
+                  {a.canonical.name}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -558,9 +634,6 @@ export function MenuVersionsGrid({
             <SelectContent>
               <SelectItem value="active">
                 {t("studio.menuBuilder.viewActive")}
-              </SelectItem>
-              <SelectItem value="superseded">
-                {t("studio.menuBuilder.viewSuperseded")}
               </SelectItem>
               <SelectItem value="archived">
                 {t("studio.menuBuilder.viewArchived")}
@@ -617,39 +690,41 @@ export function MenuVersionsGrid({
                 </TableCell>
               </TableRow>
             ) : (
-              bucketed.map((row, index) => {
-                const startsChain =
-                  index === 0 || bucketed[index - 1]?.key !== row.key;
+              bucketed.map((artifact) => {
+                const { canonical, workspace } = artifact;
+                const locked = workspace !== undefined;
+                const owner = isOwner(artifact);
                 return (
-                  <Fragment key={row.id}>
-                    {startsChain ? (
-                      <TableRow className="bg-muted/40 hover:bg-muted/40">
-                        <TableCell
-                          colSpan={4}
-                          className="py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground"
-                        >
-                          {chainName(row)}
-                        </TableCell>
-                      </TableRow>
-                    ) : null}
+                  <Fragment key={canonical.id}>
                     <TableRow
                       className={cn(
                         "cursor-pointer",
-                        row.id === selectedId && "bg-accent-10",
+                        canonical.id === selectedId && "bg-accent-10",
                       )}
-                      onClick={() => onLoad(row)}
+                      onClick={() => onLoad(canonical)}
                     >
                       <TableCell className="font-medium text-foreground">
-                        {chainName(row)}
+                        {canonical.name}
                         <span className="ml-2 text-xs font-normal text-muted-foreground">
-                          v{row.version}
+                          v{canonical.version}
                         </span>
+                        {locked ? (
+                          <span
+                            className="ml-2 inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"
+                            title={t("studio.menuBuilder.editingInProgress")}
+                          >
+                            <Lock size={11} aria-hidden="true" />
+                            {owner
+                              ? t("studio.menuBuilder.editingByYou")
+                              : t("studio.menuBuilder.editingByOther")}
+                          </span>
+                        ) : null}
                       </TableCell>
                       <TableCell>
-                        <StatusPill status={displayStatus(row)} />
+                        <StatusPill status={displayStatus(canonical)} />
                       </TableCell>
                       <TableCell className="text-muted-foreground">
-                        {formatInstant(row.updatedAt)}
+                        {formatInstant(canonical.updatedAt)}
                       </TableCell>
                       <TableCell className="text-right">
                         <DropdownMenu>
@@ -665,11 +740,57 @@ export function MenuVersionsGrid({
                             </Button>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
-                            {actionsFor(row)}
+                            {actionsFor(artifact, false)}
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </TableCell>
                     </TableRow>
+                    {workspace !== undefined ? (
+                      <TableRow
+                        className={cn(
+                          "cursor-pointer bg-muted/30",
+                          workspace.id === selectedId && "bg-accent-10",
+                        )}
+                        onClick={() => onLoad(workspace)}
+                      >
+                        <TableCell className="pl-8 font-medium text-foreground">
+                          <span className="text-xs text-muted-foreground">
+                            {t("studio.menuBuilder.editingCopyOf", {
+                              name: canonical.name,
+                            })}
+                          </span>
+                          {workspace.lockedAt != null ? (
+                            <span className="ml-2 text-xs font-normal text-muted-foreground">
+                              {formatInstant(workspace.lockedAt)}
+                            </span>
+                          ) : null}
+                        </TableCell>
+                        <TableCell>
+                          <StatusPill status={WORKSPACE_STATUS_LABEL} />
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {formatInstant(workspace.updatedAt)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                size="icon"
+                                variant="ghost"
+                                className="size-7"
+                                aria-label={t("studio.menuBuilder.rowActions")}
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                <MoreHorizontal size={15} aria-hidden="true" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              {actionsFor(artifact, true)}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </TableCell>
+                      </TableRow>
+                    ) : null}
                   </Fragment>
                 );
               })
@@ -691,7 +812,7 @@ export function MenuVersionsGrid({
         onConfirm={(name) => void submitName(name)}
       />
 
-      {pending !== null && pending.action === "purge" ? (
+      {pending !== null && pending.kind === "purge" ? (
         <ReasonDialog
           open
           onOpenChange={(open) => !open && setPending(null)}

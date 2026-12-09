@@ -88,6 +88,39 @@ async function ensureCompositeDraft(
   path: "forms" | "menus" | "dashboards",
   key: string,
 ): Promise<string> {
+  if (path === "menus") {
+    /* Menus run the canonical+workspace lifecycle: content editing needs
+     * a draft canonical (never-published, edited in place) or a
+     * workspace checked out of a published/suspended artifact. */
+    const rows = items<{
+      id: string;
+      isWorkspace?: boolean;
+      status?: string;
+    }>(
+      await authed(admin, "GET", `/api/studio/menus?key=${key}&limit=20`).then(
+        (r) => r.body,
+      ),
+    );
+    const workspace = rows.find((row) => row.isWorkspace === true);
+    if (workspace !== undefined) return workspace.id;
+    const canonical = rows.find((row) => row.isWorkspace !== true);
+    if (canonical?.status === "draft") return canonical.id;
+    if (canonical !== undefined) {
+      const editing = await authed(
+        admin,
+        "POST",
+        `/api/studio/menus/${canonical.id}/edit`,
+        {},
+      );
+      expect(editing.status, JSON.stringify(editing.body)).toBe(201);
+      return data<{ id: string }>(editing.body).id;
+    }
+    const createdMenu = await authed(admin, "POST", "/api/studio/menus", {
+      name: "Main navigation",
+    });
+    expect(createdMenu.status, JSON.stringify(createdMenu.body)).toBe(201);
+    return data<{ id: string }>(createdMenu.body).id;
+  }
   const drafts = await authed(
     admin,
     "GET",
@@ -127,12 +160,9 @@ async function ensureCompositeDraft(
     expect(revised.status, JSON.stringify(revised.body)).toBe(201);
     return data<{ id: string }>(revised.body).id;
   }
-  const created = await authed(
-    admin,
-    "POST",
-    `/api/studio/${path}`,
-    path === "menus" ? { name: "Main navigation" } : { key },
-  );
+  /* Menus never reach the legacy path — their canonical+workspace branch
+   * above returns early; only key-addressed legacy kinds remain here. */
+  const created = await authed(admin, "POST", `/api/studio/${path}`, { key });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   return data<{ id: string }>(created.body).id;
 }

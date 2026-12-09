@@ -3,19 +3,20 @@ import { describe, expect, it } from "vitest";
 import { appNavGroups } from "../../config/nav";
 import type { MenuItemInput, MenuVersionSummary } from "../../types/studio";
 import {
-  applyMergeServerValues,
-  bucketByView,
+  MenuArtifactLockedError,
+  artifactLock,
+  artifactOf,
+  bucketArtifacts,
   builtinNavIndex,
   builtinPosition,
   detailItemsToInput,
   displayStatus,
   effectiveLabel,
+  groupArtifacts,
   itemsToTree,
-  liveChain,
   listOverrides,
-  mergeMenuItems,
-  persistToDraft,
-  persistToPublished,
+  persistToLiveNav,
+  publishedArtifact,
   renameItem,
   renameTenantItem,
   resetItem,
@@ -30,7 +31,7 @@ const row = (
   extra: Partial<MenuVersionSummary> = {},
 ): MenuVersionSummary => ({
   id,
-  key: "main-nav",
+  key: "main-navigation",
   name: "Main navigation",
   version: Number(id.replace(/\D/g, "")) || 1,
   status,
@@ -53,29 +54,44 @@ const item = (over: Partial<MenuItemInput> = {}): MenuItemInput => ({
   ...over,
 });
 
-describe("bucketByView / displayStatus", () => {
-  const rows = [
-    row("v1", "draft"),
-    row("v2", "published"),
-    row("v3", "superseded"),
-    row("v4", "draft", { deletedAt: "2025-02-01T00:00:00Z" }),
-    row("v5", "draft", {
-      deletedAt: "2025-02-01T00:00:00Z",
-      purgedAt: "2025-03-01T00:00:00Z",
-    }),
-  ];
-
-  it("buckets active = live draft+published, superseded live-only, archived by deletedAt", () => {
-    expect(bucketByView(rows, "active").map((r) => r.id)).toEqual(["v1", "v2"]);
-    expect(bucketByView(rows, "superseded").map((r) => r.id)).toEqual(["v3"]);
-    expect(bucketByView(rows, "archived").map((r) => r.id)).toEqual(["v4"]);
-    expect(bucketByView(rows, "all")).toHaveLength(5);
+describe("groupArtifacts / bucketArtifacts / displayStatus", () => {
+  const canonical = row("c1", "published");
+  const workspace = row("w1", "published", {
+    isWorkspace: true,
+    canonicalId: "c1",
+    baseVersion: 3,
+    lockedBy: "user-1",
+    lockedAt: "2025-01-02T00:00:00Z",
   });
 
-  it("lets visibility win over lifecycle status in displayStatus", () => {
+  it("pairs a workspace row with its canonical artifact", () => {
+    const artifacts = groupArtifacts([workspace, canonical]);
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]?.canonical.id).toBe("c1");
+    expect(artifacts[0]?.workspace?.id).toBe("w1");
+  });
+
+  it("never treats a workspace row as its own artifact", () => {
+    const artifacts = groupArtifacts([workspace]);
+    expect(artifacts).toHaveLength(0);
+  });
+
+  it("buckets by the canonical row's visibility — the workspace inherits it", () => {
+    const archivedCanonical = row("c2", "draft", { deletedAt: "t" });
+    const artifacts = groupArtifacts([canonical, workspace, archivedCanonical]);
+    expect(
+      bucketArtifacts(artifacts, "active").map((a) => a.canonical.id),
+    ).toEqual(["c1"]);
+    expect(
+      bucketArtifacts(artifacts, "archived").map((a) => a.canonical.id),
+    ).toEqual(["c2"]);
+    expect(bucketArtifacts(artifacts, "all")).toHaveLength(2);
+  });
+
+  it("suspends visibility into displayStatus — superseded is gone", () => {
     expect(displayStatus(row("x", "draft"))).toBe("Draft");
     expect(displayStatus(row("x", "published"))).toBe("Published");
-    expect(displayStatus(row("x", "superseded"))).toBe("Superseded");
+    expect(displayStatus(row("x", "suspended"))).toBe("Suspended");
     expect(displayStatus(row("x", "published", { deletedAt: "t" }))).toBe(
       "Archived",
     );
@@ -83,33 +99,37 @@ describe("bucketByView / displayStatus", () => {
       displayStatus(row("x", "published", { deletedAt: "t", purgedAt: "t" })),
     ).toBe("Purged");
   });
-});
 
-describe("liveChain", () => {
-  it("excludes archived/purged and sorts superseded newest-first", () => {
-    const chain = liveChain([
-      row("v1", "draft"),
-      row("v2", "published"),
-      row("v3", "superseded"),
-      row("v4", "superseded"),
-      row("v9", "superseded", { deletedAt: "t" }),
-    ]);
-    expect(chain.draft?.id).toBe("v1");
-    expect(chain.published?.id).toBe("v2");
-    expect(chain.superseded.map((r) => r.id)).toEqual(["v4", "v3"]);
+  it("resolves artifactOf from either row id", () => {
+    const artifacts = groupArtifacts([canonical, workspace]);
+    expect(artifactOf(artifacts, "c1")?.canonical.id).toBe("c1");
+    expect(artifactOf(artifacts, "w1")?.canonical.id).toBe("c1");
+    expect(artifactOf(artifacts, "nope")).toBeUndefined();
   });
 
-  it("scopes routing rows to the requested chain key", () => {
-    const chain = liveChain(
-      [
-        row("v1", "draft", { key: "main-navigation" }),
-        row("v2", "draft", { key: "operations" }),
-        row("v3", "published", { key: "operations" }),
-      ],
-      "operations",
-    );
-    expect(chain.draft?.id).toBe("v2");
-    expect(chain.published?.id).toBe("v3");
+  it("exposes the lock straight from the projection", () => {
+    expect(artifactLock(workspace)).toEqual({
+      lockedBy: "user-1",
+      lockedAt: "2025-01-02T00:00:00Z",
+    });
+    expect(artifactLock(canonical)).toBeNull();
+  });
+});
+
+describe("publishedArtifact", () => {
+  it("finds the live published singleton only", () => {
+    const artifacts = groupArtifacts([
+      row("c1", "published"),
+      row("c2", "suspended"),
+      row("c3", "published", { deletedAt: "t" }),
+    ]);
+    expect(publishedArtifact(artifacts)?.canonical.id).toBe("c1");
+  });
+
+  it("returns undefined when nothing live is published", () => {
+    expect(
+      publishedArtifact(groupArtifacts([row("c1", "draft")])),
+    ).toBeUndefined();
   });
 });
 
@@ -323,7 +343,9 @@ describe("detailItemsToInput", () => {
   });
 });
 
-describe("persistToPublished", () => {
+/* ── persistToLiveNav — the canonical+workspace write router ─────── */
+
+describe("persistToLiveNav", () => {
   const detailRow = (key: string) => ({
     id: `id-${key}`,
     key,
@@ -336,319 +358,142 @@ describe("persistToPublished", () => {
     requiredPermission: null,
     requiredModule: null,
   });
-  const stub = () => {
+
+  /** A stubbed MenuWriteApi recording the call sequence; rows keyed by
+   *  id answer getMenu with the configured items. */
+  const stub = (itemsById: Record<string, ReturnType<typeof detailRow>[]>) => {
     const calls: string[] = [];
-    let lastPatched: unknown;
     const api: MenuWriteApi = {
       getMenu: async (id) => {
         calls.push(`get:${id}`);
-        return { id, items: [detailRow("saved")] } as never;
+        return {
+          id,
+          items: itemsById[id] ?? [],
+        } as never;
       },
       createMenu: async () => {
         calls.push("create");
-        return { id: "new" } as never;
+        return { id: "created", items: [] } as never;
       },
-      patchMenu: async (id, items) => {
+      patchMenu: async (id) => {
         calls.push(`patch:${id}`);
-        lastPatched = items;
       },
-      menuAction: async (id, action) => {
-        calls.push(`${action}:${id}`);
-        return { id: action === "revise" ? "rev" : id } as never;
+      editMenu: async (id) => {
+        calls.push(`edit:${id}`);
+        return { id: `${id}-workspace`, items: itemsById[id] ?? [] } as never;
+      },
+      cancelMenuEdit: async (id) => {
+        calls.push(`cancel:${id}`);
+        return { id } as never;
+      },
+      publishMenu: async (id) => {
+        calls.push(`publish:${id}`);
+        return { id } as never;
       },
     };
-    return { api, calls, patched: () => lastPatched };
+    return { api, calls };
   };
-  const append = (items: MenuItemInput[]) => [...items, item()];
 
-  it("PATCHes published in place when it exists (ignores a coexisting draft)", async () => {
-    const { api, calls } = stub();
-    await persistToPublished(
-      api,
-      [row("d", "draft"), row("p", "published")],
-      append,
-    );
-    expect(calls).toEqual(["get:p", "patch:p"]);
+  const applyNoop = (items: MenuItemInput[]) => items;
+
+  it("published without a workspace → checkout → patch copy → publish copy", async () => {
+    const { api, calls } = stub({ pub: [detailRow("existing")] });
+    await persistToLiveNav(api, [row("pub", "published")], applyNoop);
+    expect(calls).toEqual([
+      "edit:pub",
+      "patch:pub-workspace",
+      "publish:pub-workspace",
+    ]);
   });
 
-  it("patches the draft then publishes when draft-only", async () => {
-    const { api, calls } = stub();
-    await persistToPublished(api, [row("d", "draft")], append);
-    expect(calls).toEqual(["get:d", "patch:d", "publish:d"]);
-  });
-
-  it("applies the operation to the target's own items", async () => {
-    const { api, patched } = stub();
-    await persistToPublished(api, [row("d", "draft")], append);
-    // The draft's saved row survives — the op merges, never replaces.
-    expect(patched()).toHaveLength(2);
-    expect((patched() as MenuItemInput[])[0]?.key).toBe("saved");
-  });
-
-  it("revises the latest superseded then publishes when nothing live publishes", async () => {
-    const { api, calls } = stub();
-    await persistToPublished(
-      api,
-      [row("v1", "superseded"), row("v2", "superseded")],
-      append,
-    );
-    expect(calls).toEqual(["revise:v2", "get:rev", "patch:rev", "publish:rev"]);
-  });
-
-  it("creates → patches → publishes when no chain exists", async () => {
-    const { api, calls } = stub();
-    await persistToPublished(api, [], append);
-    expect(calls).toEqual(["create", "get:new", "patch:new", "publish:new"]);
-  });
-
-  it("targets the tenant-wide published row even when other chains have drafts", async () => {
-    const { api, calls } = stub();
-    await persistToPublished(
-      api,
-      [
-        row("d", "draft", { key: "operations" }),
-        row("p", "published", { key: "main-navigation" }),
-      ],
-      append,
-    );
-    expect(calls).toEqual(["get:p", "patch:p"]);
-  });
-
-  it("reuses the draft when exactly one chain has live rows", async () => {
-    const { api, calls } = stub();
-    await persistToPublished(
-      api,
-      [
-        row("d", "draft", { key: "operations" }),
-        row("x", "superseded", { key: "operations", deletedAt: "t" }),
-      ],
-      append,
-    );
-    expect(calls).toEqual(["get:d", "patch:d", "publish:d"]);
-  });
-
-  it("refuses to guess a chain when several chains have live rows and none is published", async () => {
-    const { api, calls } = stub();
+  it("published WITH a workspace → MenuArtifactLockedError, no writes", async () => {
+    const { api, calls } = stub({});
     await expect(
-      persistToPublished(
+      persistToLiveNav(
         api,
         [
-          row("d1", "draft", { key: "operations" }),
-          row("d2", "draft", { key: "people" }),
+          row("pub", "published"),
+          row("ws", "published", {
+            isWorkspace: true,
+            canonicalId: "pub",
+            lockedBy: "user-2",
+            lockedAt: "2025-01-02T00:00:00Z",
+          }),
         ],
-        append,
+        applyNoop,
       ),
-    ).rejects.toThrow(/multiple live menu chains/);
+    ).rejects.toBeInstanceOf(MenuArtifactLockedError);
     expect(calls).toEqual([]);
   });
-});
 
-describe("persistToDraft", () => {
-  it("overwrites an existing draft in place", async () => {
-    const calls: string[] = [];
-    const api: MenuWriteApi = {
-      getMenu: async (id) => ({ id, kind: "menu" }) as never,
-      createMenu: async () => ({}) as never,
-      patchMenu: async (id) => {
-        calls.push(`patch:${id}`);
-      },
-      menuAction: async (id, action) => {
-        calls.push(`${action}:${id}`);
-        return { id: "rev" } as never;
-      },
-    };
-    const draft = await persistToDraft(
+  it("the lock error carries the owner for the surface message", async () => {
+    const { api } = stub({});
+    const failure = await persistToLiveNav(
       api,
-      [row("d", "draft"), row("p", "published")],
-      [item()],
-      "p",
-    );
-    expect(calls).toEqual(["patch:d"]);
-    expect(draft).toMatchObject({ id: "d" });
+      [
+        row("pub", "published"),
+        row("ws", "published", {
+          isWorkspace: true,
+          canonicalId: "pub",
+          lockedBy: "user-9",
+          lockedAt: "2025-01-02T00:00:00Z",
+        }),
+      ],
+      applyNoop,
+    ).catch((err: unknown) => err);
+    expect(failure).toBeInstanceOf(MenuArtifactLockedError);
+    expect((failure as MenuArtifactLockedError).lockedBy).toBe("user-9");
   });
 
-  it("revises the source when no draft exists", async () => {
-    const calls: string[] = [];
-    const api: MenuWriteApi = {
-      getMenu: async (id) => ({ id }) as never,
-      createMenu: async () => ({}) as never,
-      patchMenu: async (id) => {
-        calls.push(`patch:${id}`);
-      },
-      menuAction: async (id, action) => {
-        calls.push(`${action}:${id}`);
-        return { id: "rev" } as never;
-      },
-    };
-    await persistToDraft(api, [row("p", "published")], [item()], "p");
-    expect(calls).toEqual(["revise:p", "patch:rev"]);
-  });
-});
-
-describe("mergeMenuItems", () => {
-  it("lands a saved rename alongside an unrelated local add", () => {
-    const base = [item({ key: "employee", label: "Employees" })];
-    const server = [item({ key: "employee", label: "My Team" })];
-    const local = [
-      item({ key: "employee", label: "Employees" }),
-      item({ key: "new-child", parentKey: "employee", position: 1 }),
-    ];
-    const { merged, conflicts } = mergeMenuItems(base, server, local);
-    const byKey = new Map(merged.map((i) => [i.key, i]));
-    expect(conflicts).toEqual([]);
-    expect(byKey.get("employee")?.label).toBe("My Team");
-    expect(byKey.get("new-child")?.label).toBe("Custom page");
+  it("nothing published + one live draft → patch canonical in place, then publish", async () => {
+    const { api, calls } = stub({ draft: [detailRow("x")] });
+    await persistToLiveNav(api, [row("draft", "draft")], applyNoop);
+    expect(calls).toEqual(["get:draft", "patch:draft", "publish:draft"]);
   });
 
-  it("reports divergent same-field edits and keeps local provisionally", () => {
-    const base = [item({ key: "employee", label: "Employees" })];
-    const server = [item({ key: "employee", label: "My Team" })];
-    const local = [item({ key: "employee", label: "Crew" })];
-    const { merged, conflicts } = mergeMenuItems(base, server, local);
-    expect(merged[0]?.label).toBe("Crew");
-    expect(conflicts).toEqual([
-      { key: "employee", field: "label", server: "My Team", local: "Crew" },
+  it("nothing published + one live suspended → checkout → patch → publish", async () => {
+    const { api, calls } = stub({ susp: [detailRow("x")] });
+    await persistToLiveNav(api, [row("susp", "suspended")], applyNoop);
+    expect(calls).toEqual([
+      "edit:susp",
+      "patch:susp-workspace",
+      "publish:susp-workspace",
     ]);
   });
 
-  it("takes the saved value for a field only the server changed, even on a locally edited row", () => {
-    const base = [item({ key: "employee", label: "Employees", icon: "users" })];
-    const server = [item({ key: "employee", label: "My Team", icon: "users" })];
-    const local = [item({ key: "employee", label: "Employees", icon: "star" })];
-    const { merged, conflicts } = mergeMenuItems(base, server, local);
-    expect(conflicts).toEqual([]);
-    expect(merged[0]).toMatchObject({ label: "My Team", icon: "star" });
+  it("multiple live artifacts and none published → loud ambiguity, no writes", async () => {
+    const { api, calls } = stub({});
+    await expect(
+      persistToLiveNav(
+        api,
+        [
+          row("d1", "draft", { key: "alpha" }),
+          row("d2", "draft", { key: "beta" }),
+        ],
+        applyNoop,
+      ),
+    ).rejects.toThrow(/multiple live menu artifacts/);
+    expect(calls).toEqual([]);
   });
 
-  it("drops a server-removed row the local copy did not edit", () => {
-    const base = [item({ key: "a" }), item({ key: "b" })];
-    const server = [item({ key: "a" })];
-    const local = [item({ key: "a" }), item({ key: "b" })];
-    const { merged, conflicts } = mergeMenuItems(base, server, local);
-    expect(merged.map((i) => i.key)).toEqual(["a"]);
-    expect(conflicts).toEqual([]);
-  });
-
-  it("conflicts when the server removed a locally edited row", () => {
-    const base = [item({ key: "a" }), item({ key: "b" })];
-    const server = [item({ key: "a" })];
-    const local = [item({ key: "a" }), item({ key: "b", label: "Edited" })];
-    const { merged, conflicts } = mergeMenuItems(base, server, local);
-    expect(merged.map((i) => i.key)).toEqual(["a", "b"]);
-    expect(conflicts).toEqual([
-      {
-        key: "b",
-        field: "(item)",
-        server: undefined,
-        local: expect.objectContaining({ label: "Edited" }),
-      },
+  it("no artifacts at all → create → patch → publish bootstrap", async () => {
+    const { api, calls } = stub({});
+    await persistToLiveNav(api, [], applyNoop);
+    expect(calls).toEqual([
+      "create",
+      "get:created",
+      "patch:created",
+      "publish:created",
     ]);
   });
 
-  it("keeps a server-added row and conflicts a locally removed row the server edited", () => {
-    const base = [item({ key: "a" })];
-    const server = [
-      item({ key: "a", label: "Renamed" }),
-      item({ key: "s-new" }),
-    ];
-    const local: MenuItemInput[] = [];
-    const { merged, conflicts } = mergeMenuItems(base, server, local);
-    expect(merged.map((i) => i.key)).toEqual(["s-new"]);
-    expect(conflicts).toEqual([
-      {
-        key: "a",
-        field: "(item)",
-        server: expect.objectContaining({ label: "Renamed" }),
-        local: undefined,
-      },
-    ]);
-  });
-
-  it("restores a default builtin anchor when a dropped override still parents merged children", () => {
-    /* Rename saved → unsaved child added → the labels tab resets the
-     * name (resetItem deletes the rename-only row server-side). The
-     * merge drops the unchanged parent row but the child still
-     * references it — restore a builtin-default anchor so the child
-     * stays nested instead of promoting to the root on the next
-     * itemsToTree, and so the saved parentItemId still resolves. */
-    const base = [item({ key: "people", label: "Team" })];
-    const server: MenuItemInput[] = [];
-    const local = [
-      item({ key: "people", label: "Team" }),
-      item({
-        key: "leave-shortcut",
-        label: "Leave",
-        parentKey: "people",
-        position: 1,
-        routeId: "leave",
-      }),
-    ];
-    const { merged, conflicts } = mergeMenuItems(base, server, local);
-    const byKey = new Map(merged.map((i) => [i.key, i]));
-    expect(conflicts).toEqual([]);
-    expect(byKey.get("people")).toMatchObject({
-      label: builtinNavIndex().get("people")!.defaultLabel,
-      parentKey: null,
-      position: builtinNavIndex().get("people")!.position,
+  it("the apply callback receives the TARGET's own items", async () => {
+    const { api } = stub({ pub: [detailRow("existing")] });
+    let seen: MenuItemInput[] = [];
+    await persistToLiveNav(api, [row("pub", "published")], (items) => {
+      seen = items;
+      return items;
     });
-    expect(byKey.get("leave-shortcut")?.parentKey).toBe("people");
-    /* Tree shape: the shortcut nests under the restored anchor, not
-     * promoted to a root sibling. */
-    const tree = itemsToTree(merged);
-    expect(tree.map((node) => node.key)).toEqual(["people"]);
-    expect(tree[0]?.children.map((node) => node.key)).toEqual([
-      "leave-shortcut",
-    ]);
-  });
-
-  it("leaves orphan promotion for parents that are not builtin", () => {
-    const base = [item({ key: "tenant-parent" })];
-    const server: MenuItemInput[] = [];
-    const local = [
-      item({
-        key: "kid",
-        parentKey: "tenant-parent",
-        routeId: "leave",
-      }),
-    ];
-    const { merged } = mergeMenuItems(base, server, local);
-    expect(merged.map((i) => i.key)).toEqual(["kid"]);
-    const tree = itemsToTree(merged);
-    expect(tree.map((node) => node.key)).toEqual(["kid"]);
-  });
-
-  it("can combine individually valid parent edits into a cycle — merged rows need validation", () => {
-    /* JSON moved B under A while a saved edit moved A under B —
-     * different rows, no field conflict, but the merged parents form a
-     * cycle. itemsToTree drops unreachable nodes, so an unvalidated
-     * merge would silently delete BOTH links on publish (the panel
-     * validates merged rows before they touch the tree). */
-    const base = [item({ key: "a" }), item({ key: "b" })];
-    const server = [item({ key: "a", parentKey: "b" }), item({ key: "b" })];
-    const local = [item({ key: "a" }), item({ key: "b", parentKey: "a" })];
-    const { merged, conflicts } = mergeMenuItems(base, server, local);
-    expect(conflicts).toEqual([]);
-    expect(itemsToTree(merged)).toEqual([]);
-  });
-
-  it("applyMergeServerValues resolves conflicts to the saved side", () => {
-    const items = [
-      item({ key: "employee", label: "Crew" }),
-      item({ key: "b", label: "Edited" }),
-      item({ key: "s-only" }),
-    ];
-    const resolved = applyMergeServerValues(items, [
-      { key: "employee", field: "label", server: "My Team", local: "Crew" },
-      {
-        key: "b",
-        field: "(item)",
-        server: undefined,
-        local: item({ key: "b", label: "Edited" }),
-      },
-    ]);
-    const byKey = new Map(resolved.map((i) => [i.key, i]));
-    expect(byKey.get("employee")?.label).toBe("My Team");
-    expect(byKey.has("b")).toBe(false);
-    expect(byKey.get("s-only")?.label).toBe("Custom page");
+    expect(seen.map((i) => i.key)).toEqual(["existing"]);
   });
 });

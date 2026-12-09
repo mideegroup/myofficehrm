@@ -50,10 +50,12 @@ type CompositeRow = {
   tenantId: string;
   id: string;
   key: string;
-  name?: string | undefined;
+  name?: string | null | undefined;
   version: number;
   status: string;
   schemaVersion: number;
+  isWorkspace?: boolean | undefined;
+  baseVersion?: number | null | undefined;
   publishedAt: Date | null;
   publishedBy: string | null;
   createdAt: Date;
@@ -79,6 +81,12 @@ function compositePayload(row: CompositeRow): Record<string, unknown> {
     version: row.version,
     status: row.status,
     schemaVersion: row.schemaVersion,
+    ...(row.isWorkspace === undefined
+      ? {}
+      : {
+          isWorkspace: row.isWorkspace,
+          baseVersion: row.baseVersion ?? null,
+        }),
     publishedAt: iso(row.publishedAt),
     publishedBy: row.publishedBy,
     createdAt: row.createdAt.toISOString(),
@@ -314,7 +322,7 @@ function customResolutionState(
 }
 
 /**
- * config-engine §14 S1–S8. SQL scans live in db-business, persistence in
+ * config-engine §14 S1–S9. SQL scans live in db-business, persistence in
  * `ConsistencyRepository`, and fingerprint/journal policy stays in
  * `ConsistencyService` — the P3-T6 split. Nothing here repairs stored drift.
  */
@@ -665,6 +673,62 @@ export async function collectStudioConsistencyFindings(
       },
       "error",
     );
+  }
+
+  /* S9 — canonical/workspace shape for menus. The partial uniques are the
+   * guarantee; this scan is the belt over the whole stored set (including
+   * archived/purged rows, because hard delete is the only way the shape
+   * domain ends). */
+  const menuRowsByKey = new Map<string, typeof definitions.menus>();
+  for (const row of definitions.menus) {
+    const rows = menuRowsByKey.get(row.key) ?? [];
+    rows.push(row);
+    menuRowsByKey.set(row.key, rows);
+  }
+  for (const [key, rows] of menuRowsByKey) {
+    const canonical = rows.filter((row) => !row.isWorkspace);
+    const workspaces = rows.filter((row) => row.isWorkspace);
+    const report = (shapeIssue: string, rowIds: readonly string[]): void => {
+      add(
+        "studio.def.canonical-workspace-shape",
+        ["menu", key, shapeIssue],
+        {
+          assertion: "S9",
+          defKind: "menu",
+          key,
+          shapeIssue,
+          definitionIds: rowIds,
+          canonicalCount: canonical.length,
+          workspaceCount: workspaces.length,
+        },
+        "error",
+      );
+    };
+    if (canonical.length > 1) {
+      report(
+        "multiple-canonical-records",
+        canonical.map((row) => row.id),
+      );
+    }
+    if (workspaces.length > 1) {
+      report(
+        "multiple-workspace-records",
+        workspaces.map((row) => row.id),
+      );
+    }
+    if (workspaces.length > 0 && canonical.length === 0) {
+      report(
+        "workspace-without-canonical",
+        workspaces.map((row) => row.id),
+      );
+    }
+    const namedWorkspaces = workspaces.filter((row) => row.name !== null);
+    if (namedWorkspaces.length > 0) {
+      report(
+        "workspace-carries-name",
+        namedWorkspaces.map((row) => row.id),
+      );
+    }
   }
 
   const values = await repo.listStudioCustomFieldValues(tx);

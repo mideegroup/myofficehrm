@@ -183,10 +183,71 @@ export type FormField = z.infer<typeof formFieldSchema>;
 const navRouteIds = new Set<string>(
   NAV_ROUTE_REGISTRY.map((route) => route.routeId),
 );
-export const menuDefinitionSchema = compositeDefinitionSkeletonSchema.extend({
-  key: definitionKeySchema,
-  name: z.string().trim().min(1).max(200),
-});
+export const menuLifecycleStatusSchema = z.enum([
+  "draft",
+  "published",
+  "suspended",
+]);
+export type MenuLifecycleStatus = z.infer<typeof menuLifecycleStatusSchema>;
+
+/** Menus are the first canonical+workspace composite kind (config-engine
+ *  §7): exactly one named canonical row plus at most one unnamed editing
+ *  copy. The workspace's stored `status` is `draft` so it never competes
+ *  for the tenant's singleton-published slot; its lifecycle meaning comes
+ *  from the canonical row in API projections. */
+export const menuDefinitionSchema = compositeDefinitionSkeletonSchema
+  .extend({
+    key: definitionKeySchema,
+    name: z.string().trim().min(1).max(200).nullable(),
+    status: menuLifecycleStatusSchema,
+    isWorkspace: z.boolean(),
+    baseVersion: positiveInt.nullable(),
+  })
+  .superRefine((definition, ctx) => {
+    if (definition.isWorkspace) {
+      if (definition.name !== null) {
+        ctx.addIssue({
+          code: "custom",
+          message: "workspace rows carry no name",
+          path: ["name"],
+          params: { code: "workspace-shape" },
+        });
+      }
+      if (definition.baseVersion === null) {
+        ctx.addIssue({
+          code: "custom",
+          message: "workspace rows carry the checkout baseVersion",
+          path: ["baseVersion"],
+          params: { code: "workspace-shape" },
+        });
+      }
+      if (definition.status !== "draft") {
+        ctx.addIssue({
+          code: "custom",
+          message: "workspace rows never carry a live lifecycle status",
+          path: ["status"],
+          params: { code: "workspace-shape" },
+        });
+      }
+      return;
+    }
+    if (definition.name === null) {
+      ctx.addIssue({
+        code: "custom",
+        message: "canonical menu rows carry a name",
+        path: ["name"],
+        params: { code: "workspace-shape" },
+      });
+    }
+    if (definition.baseVersion !== null) {
+      ctx.addIssue({
+        code: "custom",
+        message: "canonical menu rows carry no baseVersion",
+        path: ["baseVersion"],
+        params: { code: "workspace-shape" },
+      });
+    }
+  });
 export type MenuDefinition = z.infer<typeof menuDefinitionSchema>;
 
 export const menuBadgeSchema = z.strictObject({

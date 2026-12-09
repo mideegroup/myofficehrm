@@ -960,7 +960,7 @@ export async function listReportExecutionsForConsistency(
   return res.rows;
 }
 
-// ── config-engine §14 scans (P4-T10 — S1–S8) ───────────────────────
+// ── config-engine §14 scans (P4-T10 — S1–S9) ───────────────────────
 
 /** Every studio parent-definition row, including archived/purged rows.
  *  §14's integrity classes are about the STORED payload, not the live

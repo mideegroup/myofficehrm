@@ -9,25 +9,26 @@ import type {
 } from "../../types/studio";
 
 /**
- * Menu Builder write path + pure helpers (absorbs `menu-depth.ts`).
+ * Menu Builder write path + pure helpers — config-engine §7's
+ * canonical+workspace lifecycle.
  *
- * The `items[]` payload is the tenant-override layer only — builtin
- * key-matched rows are display overrides, never copies of the code nav.
- * The two persist routers decide WHERE a content write lands:
+ * Every menu artifact is ONE canonical row (identity, name, lifecycle)
+ * plus at most ONE ephemeral workspace row (the editing copy). Content
+ * writes land in exactly two places:
  *
- * - `persistToPublished` — writes that must go live (label renames,
- *   published edits). Prefers the published row (published+draft
- *   coexist → the write hits published only), then draft → publish,
- *   then revise-latest-superseded → publish, then create → publish.
- * - `persistToDraft` — "save as draft" from a published record: an
- *   existing draft is overwritten in place, otherwise `revise(source)`
- *   mints one and the items land on it.
+ * - a never-published draft canonical — edited in place;
+ * - the workspace — the ONLY content write path for ever-published
+ *   artifacts. Checkout (`POST /:id/edit`) creates it, publish
+ *   overwrites the canonical content in place and destroys it,
+ *   cancel-edit destroys it unpublished.
  *
- * Version rows are minted ONLY by explicit revise/create — renames and
- * in-place published edits never create versions.
+ * The workspace's existence IS the artifact lock: only its creator
+ * (the lock owner) may write while it exists. There is no merge or
+ * rebase — a moved canonical fails the owner's publish loud with
+ * STUDIO_EDIT_STALE, and non-owner writes reject STUDIO_ARTIFACT_LOCKED.
  */
 
-// ── Lifecycle bucketing ────────────────────────────────────────────
+// ── Lifecycle stamps ───────────────────────────────────────────────
 
 /** Lifecycle stamp fields both summary rows and detail definitions
  *  carry — detail shapes may omit `purgedAt`, so `!= null` covers both. */
@@ -41,65 +42,95 @@ export const isArchived = (row: LifecycleStamps): boolean =>
 export const isLive = (row: LifecycleStamps): boolean =>
   row.purgedAt == null && row.deletedAt === null;
 
-export type MenuView = "active" | "superseded" | "archived" | "all";
+export type MenuView = "active" | "archived" | "all";
 
-/** Client-side bucketing of the single `view=all` fetch. `all` returns
- *  every row the server sent — for non-sysadmins the server has already
- *  excluded purged rows, so this is "non-purged" for them while still
- *  letting a sysadmin reach the purged actions. */
-export function bucketByView(
-  rows: MenuVersionSummary[],
+// ── Artifact-centric grouping ──────────────────────────────────────
+
+/** One menu artifact: the canonical row plus its editing copy when an
+ *  editing session is open. Rows arrive flat from `view=all`; grouping
+ *  keys off `canonicalId` (the canonical row's own id on itself). */
+export interface MenuArtifact {
+  canonical: MenuVersionSummary;
+  workspace: MenuVersionSummary | undefined;
+}
+
+export function groupArtifacts(rows: MenuVersionSummary[]): MenuArtifact[] {
+  const canonicals = new Map<string, MenuVersionSummary>();
+  const workspaces = new Map<string, MenuVersionSummary>();
+  for (const row of rows) {
+    if (row.isWorkspace === true) {
+      if (row.canonicalId !== undefined) workspaces.set(row.canonicalId, row);
+    } else {
+      canonicals.set(row.id, row);
+    }
+  }
+  return [...canonicals.values()].map((canonical) => ({
+    canonical,
+    workspace: workspaces.get(canonical.id),
+  }));
+}
+
+/** Client-side bucketing of the single `view=all` fetch. Visibility is
+ *  artifact-level — the workspace inherits its canonical row's stamps
+ *  by construction (lifecycle transitions destroy it). */
+export function bucketArtifacts(
+  artifacts: MenuArtifact[],
   view: MenuView,
-): MenuVersionSummary[] {
+): MenuArtifact[] {
   switch (view) {
     case "active":
-      return rows.filter(
-        (row) =>
-          isLive(row) && (row.status === "draft" || row.status === "published"),
-      );
-    case "superseded":
-      return rows.filter((row) => isLive(row) && row.status === "superseded");
+      return artifacts.filter((a) => isLive(a.canonical));
     case "archived":
-      return rows.filter(isArchived);
+      return artifacts.filter((a) => !isLive(a.canonical));
     case "all":
-      return rows;
+      return artifacts;
   }
 }
 
-export interface MenuChain {
-  draft: MenuVersionSummary | undefined;
-  published: MenuVersionSummary | undefined;
-  superseded: MenuVersionSummary[];
-}
-
-/** The live version chain — archived/purged rows never participate in
- *  write routing. */
-export function liveChain(
-  rows: MenuVersionSummary[],
-  chainKey?: string,
-): MenuChain {
-  const live = rows.filter(
-    (row) => isLive(row) && (chainKey === undefined || row.key === chainKey),
+/** The live published artifact — tenant-wide singleton by the partial
+ *  unique, so at most one ever matches. */
+export function publishedArtifact(
+  artifacts: MenuArtifact[],
+): MenuArtifact | undefined {
+  return artifacts.find(
+    (a) => isLive(a.canonical) && a.canonical.status === "published",
   );
-  return {
-    draft: live.find((row) => row.status === "draft"),
-    published: live.find((row) => row.status === "published"),
-    superseded: live
-      .filter((row) => row.status === "superseded")
-      .sort((a, b) => b.version - a.version),
-  };
 }
 
-/** The StatusPill label for a version row — visibility wins over the
- *  lifecycle status. */
+/** The artifact a row id belongs to — either row addresses it. */
+export function artifactOf(
+  artifacts: MenuArtifact[],
+  rowId: string,
+): MenuArtifact | undefined {
+  return artifacts.find(
+    (a) => a.canonical.id === rowId || a.workspace?.id === rowId,
+  );
+}
+
+/** The StatusPill label for a canonical row — visibility wins over the
+ *  lifecycle status. Workspace rows display as editing copies through
+ *  `displayWorkspaceStatus` instead. */
 export function displayStatus(
   row: LifecycleStamps & { status: string },
 ): string {
   if (isPurged(row)) return "Purged";
   if (isArchived(row)) return "Archived";
   if (row.status === "published") return "Published";
-  if (row.status === "superseded") return "Superseded";
+  if (row.status === "suspended") return "Suspended";
   return "Draft";
+}
+
+export const WORKSPACE_STATUS_LABEL = "Editing copy";
+
+/** The artifact's lock state, straight from the projection — the
+ *  workspace's existence IS the lock, so any row of a locked artifact
+ *  carries the same `lockedBy`/`lockedAt`. */
+export function artifactLock(
+  row: Pick<MenuVersionSummary, "lockedBy" | "lockedAt">,
+): { lockedBy: string; lockedAt: string | null } | null {
+  return row.lockedBy != null && row.lockedBy !== null
+    ? { lockedBy: row.lockedBy, lockedAt: row.lockedAt ?? null }
+    : null;
 }
 
 // ── Builtin nav index (client mirror of the api's code-owned nav) ───
@@ -298,179 +329,6 @@ export function treeToItems(tree: MenuTreeNode[]): MenuItemInput[] {
   return out;
 }
 
-/** A field-level conflict from `mergeMenuItems` — both the saved copy
- *  and the working copy changed the same field of the same item
- *  differently (or one side's whole-row change collided with the
- *  other's). The merged output keeps the LOCAL value provisionally so
- *  the administrator's edits are never silently overwritten; the
- *  conflict list is what explicit resolution acts on. */
-export interface MenuMergeConflict {
-  key: string;
-  /** A `MenuItemInput` field, or `"(item)"` for whole-row collisions
-   *  (concurrent add of the same key, server-removal of a locally
-   *  edited row, local removal of a server-edited row). */
-  field: string;
-  /** The freshly saved value — `undefined` when the row is gone
-   *  server-side. */
-  server: unknown;
-  /** The working-copy value — `undefined` when the local edit removed
-   *  the row. */
-  local: unknown;
-}
-
-export interface MenuMergeResult {
-  merged: MenuItemInput[];
-  conflicts: MenuMergeConflict[];
-}
-
-const MERGE_FIELDS = [
-  "label",
-  "icon",
-  "position",
-  "parentKey",
-  "routeId",
-  "badge",
-  "requiredPermission",
-  "requiredModule",
-] as const;
-
-const mergeFieldEq = (a: unknown, b: unknown): boolean =>
-  JSON.stringify(a) === JSON.stringify(b);
-
-const mergeItemEq = (a: MenuItemInput, b: MenuItemInput): boolean =>
-  a.key === b.key && MERGE_FIELDS.every((f) => mergeFieldEq(a[f], b[f]));
-
-/** Three-way rebase of the working item list onto a freshly fetched
- *  saved snapshot: `base` is the snapshot the working copy diverged
- *  from, `server` the latest saved items, `local` the working copy.
- *  Server-side edits land wherever the local edit touched a different
- *  field/row — a label rename on an item the administrator did not
- *  edit survives, and publishing the working copy can't undo it. Rows
- *  added on either side are kept; rows removed on the server leave
- *  unless the local edit also touched that row (a conflict). */
-export function mergeMenuItems(
-  base: MenuItemInput[],
-  server: MenuItemInput[],
-  local: MenuItemInput[],
-): MenuMergeResult {
-  const baseMap = new Map(base.map((i) => [i.key, i]));
-  const serverMap = new Map(server.map((i) => [i.key, i]));
-  const localMap = new Map(local.map((i) => [i.key, i]));
-  const conflicts: MenuMergeConflict[] = [];
-  const merged: MenuItemInput[] = [];
-
-  for (const l of local) {
-    const b = baseMap.get(l.key);
-    const s = serverMap.get(l.key);
-    if (b === undefined) {
-      /* Locally added. A divergent server add under the same key is a
-       * whole-row conflict; provisional local stays in the output. */
-      if (s !== undefined && !mergeItemEq(s, l)) {
-        conflicts.push({ key: l.key, field: "(item)", server: s, local: l });
-      }
-      merged.push(l);
-      continue;
-    }
-    if (s === undefined) {
-      /* Server removed the row. Unchanged locally → the removal wins;
-       * edited locally → conflict, provisional local keeps the row. */
-      if (!mergeItemEq(b, l)) {
-        conflicts.push({
-          key: l.key,
-          field: "(item)",
-          server: undefined,
-          local: l,
-        });
-        merged.push(l);
-      }
-      continue;
-    }
-    /* Present on all three sides — merge field by field: server wins
-     * fields only it changed, local keeps fields only it changed,
-     * divergent edits on one field report a conflict (local kept
-     * provisionally). */
-    const out: MenuItemInput = { ...l };
-    for (const field of MERGE_FIELDS) {
-      const bv = b[field];
-      const sv = s[field];
-      const lv = l[field];
-      if (mergeFieldEq(sv, lv) || mergeFieldEq(bv, sv)) continue;
-      if (mergeFieldEq(bv, lv)) {
-        (out as unknown as Record<string, unknown>)[field] = sv;
-      } else {
-        conflicts.push({ key: l.key, field, server: sv, local: lv });
-      }
-    }
-    merged.push(out);
-  }
-
-  for (const s of server) {
-    if (!localMap.has(s.key) && !baseMap.has(s.key)) merged.push(s);
-  }
-  for (const b of base) {
-    if (localMap.has(b.key)) continue;
-    /* Locally removed — the removal wins unless the server edited the
-     * same row, which reports a conflict (provisional local keeps it
-     * gone). */
-    const s = serverMap.get(b.key);
-    if (s !== undefined && !mergeItemEq(b, s)) {
-      conflicts.push({
-        key: b.key,
-        field: "(item)",
-        server: s,
-        local: undefined,
-      });
-    }
-  }
-
-  /* A builtin override row the merge dropped can still be the parent of
-   * surviving children — e.g. a label reset deleted the rename-only row
-   * while an unsaved child sat under it. The key names a live builtin
-   * item, so restore a default anchor (inherited route/gates, builtin
-   * position, default label — the reset stays won) instead of letting
-   * itemsToTree promote the orphan to the root; the stored child row
-   * needs the parent row present for its parentItemId to resolve. */
-  const mergedKeys = new Set(merged.map((item) => item.key));
-  const anchored = new Set<string>();
-  for (const item of merged) {
-    const parentKey = item.parentKey;
-    if (parentKey === null || parentKey === undefined) continue;
-    if (mergedKeys.has(parentKey) || anchored.has(parentKey)) continue;
-    const entry = builtinNavIndex().get(parentKey);
-    if (entry === undefined) continue;
-    anchored.add(parentKey);
-    merged.push({
-      key: parentKey,
-      label: entry.defaultLabel,
-      position: entry.position,
-      parentKey: null,
-    });
-  }
-
-  return { merged, conflicts };
-}
-
-/** Resolution half of `mergeMenuItems`: overwrite the conflicted
- *  fields/rows with the saved (server) values. Whole-row conflicts take
- *  the server row — or drop it when the server removed it. */
-export function applyMergeServerValues(
-  items: MenuItemInput[],
-  conflicts: MenuMergeConflict[],
-): MenuItemInput[] {
-  const byKey = new Map(items.map((i) => [i.key, { ...i }]));
-  for (const c of conflicts) {
-    if (c.field === "(item)") {
-      if (c.server === undefined) byKey.delete(c.key);
-      else byKey.set(c.key, c.server as MenuItemInput);
-      continue;
-    }
-    const row = byKey.get(c.key);
-    if (row !== undefined)
-      (row as unknown as Record<string, unknown>)[c.field] = c.server;
-  }
-  return [...byKey.values()];
-}
-
 /** Kebab-case key from a label — `[a-z][a-z0-9-]{0,63}`-shaped, suffixed
  *  on collision (the caller's `used` set should include builtin keys). */
 export function slugifyKey(label: string, used: ReadonlySet<string>): string {
@@ -573,7 +431,7 @@ export function resetItem(
   );
 }
 
-// ── Persist routers ────────────────────────────────────────────────
+// ── The canonical+workspace write routers ──────────────────────────
 
 /** The API surface the routers need — injected so the routing math is
  *  unit-testable without the network. */
@@ -581,18 +439,17 @@ export interface MenuWriteApi {
   getMenu(id: string): Promise<StudioMenuDefinition>;
   createMenu(): Promise<StudioMenuDefinition>;
   patchMenu(id: string, items: MenuItemInput[]): Promise<unknown>;
-  menuAction(
-    id: string,
-    action: "publish" | "revise" | "unpublish",
-  ): Promise<StudioMenuDefinition>;
+  editMenu(id: string): Promise<StudioMenuDefinition>;
+  cancelMenuEdit(id: string): Promise<StudioMenuDefinition>;
+  publishMenu(id: string): Promise<StudioMenuDefinition>;
 }
 
 export const studioMenuApi: MenuWriteApi = {
   getMenu: (id) => studioApi.getMenu(id),
-  /* The bootstrap name must survive archived/purged chains still holding
-   * "Main navigation" — the server owns uniqueness, so retry with a
-   * numeric suffix on the canon conflict instead of surfacing a dead-end
-   * 409 on a write the operator never named. */
+  /* The bootstrap name must survive archived/purged artifacts still
+   * holding "Main navigation" — the server owns uniqueness, so retry
+   * with a numeric suffix on the canon conflict instead of surfacing a
+   * dead-end 409 on a write the operator never named. */
   createMenu: async () => {
     for (let attempt = 1; attempt <= 20; attempt += 1) {
       const name =
@@ -605,90 +462,113 @@ export const studioMenuApi: MenuWriteApi = {
         throw err;
       }
     }
-    throw new Error("no available menu chain name");
+    throw new Error("no available menu artifact name");
   },
   patchMenu: (id, items) => studioApi.patchMenu(id, { items }),
-  menuAction: (id, action) => studioApi.menuAction(id, action),
+  editMenu: (id) => studioApi.editMenu(id),
+  cancelMenuEdit: (id) => studioApi.cancelMenuEdit(id),
+  publishMenu: (id) => studioApi.publishMenu(id),
 };
 
-/** Writes that must go live. Published exists → PATCH it in place;
- *  draft-only → PATCH then publish; superseded-only → revise the latest
- *  → PATCH → publish; nothing → create → PATCH → publish.
- *  `apply` receives the TARGET's own items — never a different layer's —
- *  so a draft or superseded version's saved content survives the write. */
-export async function persistToPublished(
+/** The labels-tab write is BLOCKED while the artifact has an open
+ *  editing session — even for the lock owner — because the workspace is
+ *  then the artifact's only content write path. This error carries the
+ *  lock owner so surfaces can name them without a second lookup. */
+export class MenuArtifactLockedError extends Error {
+  constructor(
+    public readonly lockedBy: string | null,
+    public readonly lockedAt: string | null,
+  ) {
+    super("menu artifact has an open editing session");
+    this.name = "MenuArtifactLockedError";
+  }
+}
+
+/** Write items into the live navigation — the labels-tab/quick-write
+ *  path. Routing under the canonical+workspace lifecycle:
+ *
+ * - the published artifact exists and has NO workspace → checkout →
+ *   patch the editing copy → publish (the only content write path for
+ *   ever-published artifacts);
+ * - the published artifact HAS a workspace → MenuArtifactLockedError,
+ *   whoever owns it (the owner included — they finish or cancel their
+ *   editing session in the builder);
+ * - nothing published → exactly one live draft/suspended canonical is
+ *   patched (drafts in place, suspended via checkout) and published;
+ *   genuine ambiguity or absence → create → patch → publish.
+ *
+ * `apply` receives the TARGET's own items so existing content survives
+ * the write. */
+export async function persistToLiveNav(
   api: MenuWriteApi,
   rows: MenuVersionSummary[],
   apply: (items: MenuItemInput[]) => MenuItemInput[],
 ): Promise<void> {
-  const write = async (id: string, publish: boolean) => {
-    const detail = await api.getMenu(id);
-    await api.patchMenu(id, apply(detailItemsToInput(detail.items)));
-    if (publish) await api.menuAction(id, "publish");
+  const artifacts = groupArtifacts(rows);
+  const published = publishedArtifact(artifacts);
+
+  const writeWorkspaceThenPublish = async (canonicalId: string) => {
+    const workspace = await api.editMenu(canonicalId);
+    await api.patchMenu(
+      workspace.id,
+      apply(detailItemsToInput(workspace.items)),
+    );
+    await api.publishMenu(workspace.id);
   };
-  /* The published row is a tenant-wide singleton, so the primary target is
-   * unambiguous regardless of how many chains exist. */
-  const published = rows
-    .filter(isLive)
-    .find((row) => row.status === "published");
+
   if (published !== undefined) {
-    await write(published.id, false);
+    if (published.workspace !== undefined) {
+      throw new MenuArtifactLockedError(
+        published.workspace.lockedBy ?? null,
+        published.workspace.lockedAt ?? null,
+      );
+    }
+    await writeWorkspaceThenPublish(published.canonical.id);
     return;
   }
-  /* Nothing published: the fallback paths (reuse a draft, revise a
-   * superseded head) were designed for the single-chain world. They stay
-   * sound only when the tenant's live rows belong to exactly ONE chain —
-   * picking the first draft across chains could publish an unrelated
-   * chain's work-in-progress as the live navigation. Genuine ambiguity
-   * fails loudly; the operator uses the chain-aware builder instead. */
-  const chainKeys = new Set(rows.filter(isLive).map((row) => row.key));
-  if (chainKeys.size > 1) {
+
+  /* Nothing published: pick the tenant's single live canonical when the
+   * choice is unambiguous — picking across artifacts could publish an
+   * unrelated artifact's work-in-progress as the live navigation. */
+  const liveCanonicals = artifacts
+    .filter((a) => isLive(a.canonical))
+    .map((a) => a);
+  if (liveCanonicals.length > 1) {
     throw new Error(
-      "multiple live menu chains exist and none is published — publish or edit a chain explicitly in the menu builder",
+      "multiple live menu artifacts exist and none is published — publish or edit one explicitly in the menu builder",
     );
   }
-  const chain = liveChain(rows, rows.filter(isLive)[0]?.key);
-  if (chain.draft !== undefined) {
-    await write(chain.draft.id, true);
+  const only = liveCanonicals[0];
+  if (only !== undefined) {
+    if (only.workspace !== undefined) {
+      throw new MenuArtifactLockedError(
+        only.workspace.lockedBy ?? null,
+        only.workspace.lockedAt ?? null,
+      );
+    }
+    if (only.canonical.status === "draft") {
+      /* Never-published — edited in place, then first publish. */
+      const detail = await api.getMenu(only.canonical.id);
+      await api.patchMenu(
+        only.canonical.id,
+        apply(detailItemsToInput(detail.items)),
+      );
+      await api.publishMenu(only.canonical.id);
+      return;
+    }
+    /* Suspended — content frozen, so checkout → patch → publish. */
+    await writeWorkspaceThenPublish(only.canonical.id);
     return;
   }
-  const latest = chain.superseded[0];
-  if (latest !== undefined) {
-    const draft = await api.menuAction(latest.id, "revise");
-    // Revise copies the source items verbatim — apply lands on them.
-    await write(draft.id, true);
-    return;
-  }
+
   const created = await api.createMenu();
-  await write(created.id, true);
+  const detail = await api.getMenu(created.id);
+  await api.patchMenu(created.id, apply(detailItemsToInput(detail.items)));
+  await api.publishMenu(created.id);
 }
 
-/** "Save as draft" from a published/superseded record — overwrite the
- *  live draft when one exists, otherwise revise the source and PATCH
- *  the minted draft. Returns the draft detail for the panel to load. */
-export async function persistToDraft(
-  api: MenuWriteApi,
-  rows: MenuVersionSummary[],
-  items: MenuItemInput[],
-  sourceId?: string,
-): Promise<StudioMenuDefinition> {
-  const chain = liveChain(rows);
-  if (chain.draft !== undefined) {
-    await api.patchMenu(chain.draft.id, items);
-    return api.getMenu(chain.draft.id);
-  }
-  const source =
-    sourceId !== undefined
-      ? rows.filter(isLive).find((row) => row.id === sourceId)
-      : (chain.published ?? chain.superseded[0]);
-  if (source === undefined) throw new Error("no source version to revise");
-  const draft = await api.menuAction(source.id, "revise");
-  await api.patchMenu(draft.id, items);
-  return api.getMenu(draft.id);
-}
-
-/** Cursor-walk `GET /studio/menus?view=all` once — the version chain is
- *  small but the helper never truncates silently. */
+/** Cursor-walk `GET /studio/menus?view=all` once — artifacts are few
+ *  but the helper never truncates silently. */
 export async function fetchAllMenuVersions(): Promise<MenuVersionSummary[]> {
   const rows: MenuVersionSummary[] = [];
   let cursor: string | undefined;
@@ -705,10 +585,10 @@ export async function fetchAllMenuVersions(): Promise<MenuVersionSummary[]> {
 }
 
 /** The labels-tab write: route the item operation through
- *  `persistToPublished`. Callers run `session.refreshMenu()` after. */
+ *  `persistToLiveNav`. Callers run `session.refreshMenu()` after. */
 export async function savePublishedMenuItems(
   apply: (items: MenuItemInput[]) => MenuItemInput[],
 ): Promise<void> {
   const rows = await fetchAllMenuVersions();
-  await persistToPublished(studioMenuApi, rows, apply);
+  await persistToLiveNav(studioMenuApi, rows, apply);
 }

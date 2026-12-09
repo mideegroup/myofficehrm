@@ -8,6 +8,46 @@ versioning follows SemVer once tagged releases begin.
 
 ### Features
 
+- **Spec: `version` becomes a publish-only counter** (2026-12-09,
+  on `feature/studio-nav-model` — uncommitted pending owner review):
+  `config-engine` v0.10 — metadata writes (rename, import-applied names)
+  apply immediately to the canonical record, land an audit event, and
+  NEVER increment `version`; the counter moves only when a publish
+  overwrites live configuration. This removes the self-stale class
+  entirely (nothing can move `version` while a workspace exists), keeps
+  owner metadata writes safe mid-edit, and makes `STUDIO_EDIT_STALE`
+  a documented backstop rather than a reachable state.
+
+- **Canonical+workspace lifecycle implemented for menus** (2026-12-09, on
+  `feature/studio-nav-model` — uncommitted pending owner review): menus move
+  onto the `config-engine` v0.9 machine — one canonical record plus at most
+  one `is_workspace` editing copy per artifact. `StudioCanonicalDefinitionService`
+  is the new kind-independent lifecycle machine (artifact resolution,
+  ownership-scoped lock assertion with owner display lookup, checkout/cancel/
+  publish/unpublish transactions, publish serialization, workspace destruction
+  on lifecycle removal) built to absorb the other composite kinds as they
+  migrate; `StudioMenusService` leaves the versioned-chain machinery
+  (forms/dashboards/themes stay on it unchanged). Publish overwrites the
+  canonical content in place, destroys the workspace, bumps the traceability
+  `version`, and lands the audit event carrying a JSON snapshot of the
+  REPLACED content; first publish is lightweight and republishing a suspended
+  artifact is a pure status flip (the rollback path). Cross-artifact publish
+  suspends the incumbent published menu by status flip only. Fail-loud
+  concurrency: overwrite publish rejects `409 STUDIO_EDIT_STALE` when the
+  canonical moved since checkout; every non-owner modification rejects
+  `409 STUDIO_ARTIFACT_LOCKED` with the lock owner in the payload while the
+  workspace exists — direct canonical content writes are blocked for everyone
+  including the owner. Endpoints: `POST /:id/edit` + `/:id/cancel-edit`
+  replace `revise` on the menus controller; import follows the lock
+  (owner → workspace, never-published → draft canonical in place). The Menu
+  Builder UI is rewritten artifact-centric: the grid groups canonical +
+  workspace rows, the hierarchy panel drives the start-editing → edit →
+  publish/cancel lifecycle with the locked-by banner, and the labels tab is
+  disabled with lock-owner messaging while a workspace exists. Lifecycle
+  specs rewritten for the new machine (publish-overwrite snapshot shape,
+  suspend/republish transitions, editing-copy concurrency, stale publish,
+  cancel-discards); the e2e menu leg exercises the checkout flow.
+
 - **Spec: composite lifecycle redesigned — canonical record + editing copy**
   (2026-12-09, on `feature/studio-nav-model` — uncommitted pending owner
   review): `config-engine` v0.9 abolishes retained version rows

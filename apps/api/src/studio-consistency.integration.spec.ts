@@ -1175,10 +1175,14 @@ describe("P4-T10 review round — child inventory + file posture", () => {
       await seedPublishedRegistryDrift(tenantId);
       await run(tenantId, () =>
         studioRepo.withTx(async (tx) => {
+          /* The drift child rides a distinct artifact: one-canonical-per-
+           * key makes a second main-nav row structurally impossible in
+           * the canonical+workspace model (the scanner journals drift
+           * across every artifact regardless of key). */
           const menu = await studioRepo.insertMenuDefinition(tx, {
-            key: "main-nav",
-            name: "Main navigation",
-            version: 2,
+            key: "drift-menu",
+            name: "Drift menu",
+            version: 1,
             status: "draft",
             schemaVersion: 1,
           });

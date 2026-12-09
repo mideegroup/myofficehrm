@@ -19,11 +19,11 @@ import {
   type MenuItem,
 } from "@myofficehrm/studio-schemas";
 
-import { permissionDenied } from "../shared/auth/errors.js";
 import {
   isUniqueViolation,
   SEED_SYSADMIN_ROLE_KEY,
 } from "../shared/org/org.repository.js";
+import { permissionDenied } from "../shared/auth/errors.js";
 import { AuditWriter } from "../shared/audit/audit-writer.js";
 import { StudioEngineService } from "../shared/studio/studio-engine.service.js";
 import {
@@ -45,14 +45,13 @@ import {
   type BuilderIssue,
 } from "./studio-builder-validation.js";
 import { normalizeMenuMergeItems } from "./studio-menu-merge.js";
+import { stableFingerprint } from "./studio-composite-definition.service.js";
 import {
-  stableFingerprint,
-  StudioCompositeDefinitionService,
-  type CompositeStatus,
-  type InsertCompositeRowInput,
-} from "./studio-composite-definition.service.js";
+  StudioCanonicalDefinitionService,
+  type CanonicalProjection,
+  type InsertCanonicalRowInput,
+} from "./studio-canonical-definition.service.js";
 import {
-  studioDefNotFound,
   studioDefStateInvalid,
   studioIdempotencyConflict,
   studioMenuNameInUse,
@@ -70,7 +69,7 @@ function fitMenuKey(key: string, maxLength: number): string {
   return trimKeyTrailingHyphens(key.slice(0, maxLength));
 }
 
-/** §7.1 named-multi-menu — derive the server-minted chain slug base from
+/** §7.1 named-multi-menu — derive the server-minted artifact slug base from
  *  the tenant-visible name. The value is internal plumbing only, but must
  *  satisfy the menu_definitions key CHECK (`^[a-z][a-z0-9-]{0,63}$`). */
 export function menuKeyBaseFromName(name: string): string {
@@ -86,7 +85,7 @@ export function menuKeyBaseFromName(name: string): string {
   return base === "" ? "menu" : base;
 }
 
-/** Mint a chain slug satisfying the key CHECK, deduped as -2, -3… while
+/** Mint an artifact slug satisfying the key CHECK, deduped as -2, -3… while
  *  preserving the 64-character bound. */
 export function mintMenuKey(
   name: string,
@@ -104,41 +103,41 @@ export function mintMenuKey(
   }
 }
 
-export function menuChainHeads(
-  rows: readonly MenuDefinitionRow[],
-): Map<string, MenuDefinitionRow> {
-  const heads = new Map<string, MenuDefinitionRow>();
-  for (const row of rows) {
-    const existing = heads.get(row.key);
-    if (existing === undefined || row.version > existing.version)
-      heads.set(row.key, row);
-  }
-  return heads;
-}
-
 /* Names are tenant-facing labels, so uniqueness folds case and surrounding
- * whitespace — "Main Navigation" and "main navigation" are the same chain
+ * whitespace — "Main Navigation" and "main navigation" are the same artifact
  * name to an operator. The same fold keys the advisory locks, or two
  * casings of one name would serialize on different locks. */
 export function menuNameKey(name: string): string {
   return name.trim().toLowerCase();
 }
 
+/** §7.1 uniqueness domain — the folded name across every non-hard-deleted
+ *  CANONICAL row (active, archived, purged-restorable). Workspace rows carry
+ *  no name and never participate. */
 export function menuNameTaken(
-  rows: readonly MenuDefinitionRow[],
+  rows: readonly { key: string; name: string | null; isWorkspace: boolean }[],
   name: string,
   exceptKey?: string,
 ): boolean {
   const target = menuNameKey(name);
-  for (const [key, row] of menuChainHeads(rows)) {
-    if (key !== exceptKey && menuNameKey(row.name) === target) return true;
-  }
-  return false;
+  return rows.some(
+    (row) =>
+      !row.isWorkspace &&
+      row.name !== null &&
+      row.key !== exceptKey &&
+      menuNameKey(row.name) === target,
+  );
 }
 
 export interface MenuDefinitionDetail {
   id: string;
   key: string;
+  canonicalId: string;
+  isWorkspace: boolean;
+  baseVersion: number | null;
+  workspaceId: string | null;
+  lockedBy: string | null;
+  lockedAt: Date | null;
   name: string;
   version: number;
   status: string;
@@ -154,7 +153,7 @@ export interface MenuDefinitionDetail {
 }
 
 @Injectable()
-export class StudioMenusService extends StudioCompositeDefinitionService<
+export class StudioMenusService extends StudioCanonicalDefinitionService<
   MenuDefinitionRow,
   CreateMenuBody,
   PatchMenuBody,
@@ -188,28 +187,33 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
   protected findByIdempotencyKey(tx: BusinessTx, key: string) {
     return this.repo.findMenuDefinitionByIdempotencyKey(tx, key);
   }
-  protected findDraft(tx: BusinessTx, key: string) {
-    return this.repo.findDraftMenuDefinition(tx, key);
-  }
   protected listAll(tx: BusinessTx) {
     return this.repo.listMenuDefinitions(tx);
   }
   protected listByKey(tx: BusinessTx, key: string, forUpdate = false) {
     return this.repo.listMenuDefinitionsByKey(tx, key, forUpdate);
   }
-  protected insertDefinition(tx: BusinessTx, input: InsertCompositeRowInput) {
-    if (input.name === undefined)
-      throw new Error("menu definition inserts require a chain name");
+  protected insertDefinition(tx: BusinessTx, input: InsertCanonicalRowInput) {
     return this.repo.insertMenuDefinition(tx, {
-      ...input,
-      name: input.name,
+      key: input.key,
+      name: input.isWorkspace === true ? null : (input.name ?? null),
+      version: input.version,
+      status: input.status,
+      isWorkspace: input.isWorkspace ?? false,
+      baseVersion: input.baseVersion ?? null,
+      schemaVersion: input.schemaVersion,
+      publishedAt: input.publishedAt,
+      publishedBy: input.publishedBy,
+      createdBy: input.createdBy,
+      idempotencyKey: input.idempotencyKey,
+      idempotencyFingerprint: input.idempotencyFingerprint,
     });
   }
   protected updateDefinition(
     tx: BusinessTx,
     id: string,
     patch: Record<string, unknown>,
-    expectedStatus?: "draft" | "published" | "superseded",
+    expectedStatus?: "draft" | "published" | "suspended",
   ) {
     return this.repo.updateMenuDefinition(tx, id, patch, expectedStatus);
   }
@@ -219,25 +223,25 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
   protected deleteContent(tx: BusinessTx, row: MenuDefinitionRow) {
     return this.repo.deleteMenuItemsForDefinition(tx, row.id);
   }
-  protected supersedePublished(tx: BusinessTx, key: string, exceptId: string) {
+  protected suspendPublished(tx: BusinessTx, key: string, exceptId: string) {
     void key;
-    return this.repo.supersedePublishedMenuDefinitions(tx, exceptId);
+    return this.repo.suspendPublishedMenuDefinitions(tx, exceptId);
   }
-
-  /* Menus alone accept in-place edits on the published row — navigation
-   * renames/reorders must not mint a new draft+publish cycle. The gate
-   * stays status-based, so archived drafts remain patchable exactly as
-   * before; superseded and purged rows are still rejected. */
-  protected override editableStatuses(): readonly CompositeStatus[] {
-    return ["draft", "published"];
+  protected lockPublish(tx: BusinessTx) {
+    return this.repo.lockStudioImportNames(tx, ["menu-publish"]);
   }
 
   /* Chain slugs are internal plumbing, but the resolve target remains the
    * constant 'main-nav'. Every menu mutation therefore evicts the resolve
-   * target family rather than the arbitrary chain key. */
-  protected override async invalidate(key: string): Promise<void> {
+   * target family rather than the arbitrary artifact key. */
+  protected override invalidateKey(key: string): string {
     void key;
-    await super.invalidate("main-nav");
+    return "main-nav";
+  }
+
+  /** Canonical rows only — workspace rows carry no name. */
+  private canonicalRows(rows: readonly MenuDefinitionRow[]) {
+    return rows.filter((row) => !row.isWorkspace);
   }
 
   private async assertMenuNameAvailable(
@@ -249,12 +253,36 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
     if (menuNameTaken(rows, name, exceptKey)) throw studioMenuNameInUse(name);
   }
 
+  protected createKey(input: CreateMenuBody): string {
+    return menuKeyBaseFromName(input.name);
+  }
+  protected async assertCreateConstraints(
+    tx: BusinessTx,
+    input: CreateMenuBody,
+  ): Promise<void> {
+    await this.assertMenuNameAvailable(tx, input.name);
+  }
+  protected createParentInput(
+    input: CreateMenuBody,
+    actor: Actor,
+    fingerprint: string,
+    idempotencyKey?: string,
+  ): InsertCanonicalRowInput {
+    return {
+      key: this.createKey(input),
+      name: input.name,
+      version: 1,
+      schemaVersion: SCHEMA_VERSIONS.menu,
+      createdBy: actor.userId,
+      idempotencyKey: idempotencyKey ?? null,
+      idempotencyFingerprint: idempotencyKey === undefined ? null : fingerprint,
+    };
+  }
+
   /* §7.1 named multi-menu — creation is name-first. The minted key is a
-   * server-owned chain slug, never client-supplied. A tenant-wide advisory
-   * create lock serializes slug minting; exact-name locks serialize the
-   * service-enforced name invariant with rename/restore/unpurge. Historical
-   * superseded rows keep frozen names, so uniqueness is judged against the
-   * newest row of every non-hard-deleted chain rather than a simple index. */
+   * server-owned artifact slug, never client-supplied. Advisory locks
+   * serialize slug minting and the exact-name invariant with rename/
+   * restore/unpurge/import; uniqueness judges canonical rows only. */
   override async create(
     input: CreateMenuBody,
     actor: Actor,
@@ -262,6 +290,7 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
   ): Promise<MenuDefinitionDetail> {
     const fingerprint = stableFingerprint(input);
     let id: string;
+    let key = "";
     try {
       id = await this.repo.withTx(async (tx) => {
         await this.repo.lockStudioImportNames(tx, [
@@ -278,122 +307,78 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
         }
         await this.assertMenuNameAvailable(tx, input.name);
         const rows = await this.listAll(tx);
-        const key = mintMenuKey(
-          input.name,
-          new Set(rows.map((row) => row.key)),
-        );
+        key = mintMenuKey(input.name, new Set(rows.map((row) => row.key)));
         await this.lockCreate(tx, key, idempotencyKey);
+        /* Imports namespace artifact locks as def:<kind>:<key>; take that
+         * name too so creation cannot race an import into the same key. */
+        await this.repo.lockStudioImportNames(tx, [`def:menu:${key}`]);
         const row = await this.insertDefinition(tx, {
           key,
           name: input.name,
           version: 1,
           schemaVersion: SCHEMA_VERSIONS.menu,
           createdBy: actor.userId,
-          idempotencyKey,
-          idempotencyFingerprint: fingerprint,
+          idempotencyKey: idempotencyKey ?? null,
+          idempotencyFingerprint:
+            idempotencyKey === undefined ? null : fingerprint,
         });
         await this.writeAudit(tx, actor, {
           action: "studio.def.created",
           entityType: this.entityType,
           entityId: row.id,
+          afterVersion: row.version,
           payload: { key, name: input.name },
         });
         return row.id;
       });
     } catch (error) {
-      if (isUniqueViolation(error))
-        throw studioDefStateInvalid(
-          "create a duplicate menu chain",
-          "existing",
-        );
+      if (isUniqueViolation(error)) throw studioMenuNameInUse(input.name);
       throw error;
     }
-    await this.invalidate("main-nav");
+    await this.invalidate(key);
     return this.get(id, actor);
   }
 
-  /* Rename the chain head by writing only its live rows. Superseded rows are
-   * immutable historical snapshots and deliberately keep the old label. One
-   * audit event names the chain-level transition regardless of how many live
-   * version rows exist. */
+  /* §7.1 — rename writes ONLY the canonical record + one audit event,
+   * correct in every visibility state by construction. v0.10: name is
+   * identity metadata — the rename is live immediately, survives a later
+   * cancel (it was never session content), and NEVER increments version,
+   * so the lock owner's mid-edit rename can never stale their own
+   * workspace. */
   async rename(
     id: string,
     input: RenameMenuBody,
     actor: Actor,
   ): Promise<MenuDefinitionDetail> {
     await this.repo.withTx(async (tx) => {
-      const row = await this.findById(tx, id, true);
-      if (row === undefined) throw studioDefNotFound();
-      const chain = await this.listByKey(tx, row.key, true);
-      const head = menuChainHeads(chain).get(row.key);
-      if (head === undefined) throw studioDefNotFound();
-      const from = head.name;
+      const pair = await this.resolveArtifact(tx, id, true);
+      const { canonical, workspace } = pair;
+      if (canonical.purgedAt !== null)
+        throw studioDefStateInvalid("rename", "purged");
+      await this.assertWriteNotLocked(tx, workspace, actor);
+      const from = canonical.name ?? "";
       const to = input.name;
       if (from === to) return;
       await this.repo.lockStudioImportNames(tx, [
         `menu-name:${menuNameKey(to)}`,
       ]);
-      await this.assertMenuNameAvailable(tx, to, row.key);
-      /* Purged rows are erasure-staged and immutable to writer-tier actors;
-       * archived rows are outside operational life — neither takes rename
-       * writes. An archived/purged HEAD means the chain itself is outside
-       * operational life: refuse rather than write a rename the head would
-       * never reflect (restore/unpurge with a replacement name is the path
-       * for non-live chains). */
-      if (head.deletedAt !== null || head.purgedAt !== null)
-        throw studioDefStateInvalid("rename", "head-not-live");
-      const liveRows = chain.filter(
-        (chainRow) =>
-          chainRow.deletedAt === null &&
-          chainRow.purgedAt === null &&
-          (chainRow.status === "draft" ||
-            chainRow.status === "published" ||
-            /* unpublish/cross-chain supersede leaves superseded live heads —
-             * the head holds the chain name, so it must take the write or
-             * the rename is void (same exception as restore/unpurge). */
-            chainRow.id === head.id),
-      );
-      if (liveRows.length === 0)
-        throw studioDefStateInvalid("rename", "no-live-version");
-      for (const chainRow of liveRows) {
-        await this.updateDefinition(tx, chainRow.id, { name: to });
-      }
+      await this.assertMenuNameAvailable(tx, to, canonical.key);
+      await this.updateDefinition(tx, canonical.id, { name: to });
       await this.writeAudit(tx, actor, {
         action: "studio.menu.renamed",
         entityType: this.entityType,
-        entityId: head.id,
-        payload: { key: row.key, from, to },
+        entityId: canonical.id,
+        payload: { key: canonical.key, from, to },
       });
     });
     await this.invalidate("main-nav");
     return this.get(id, actor);
   }
 
-  /* Chain name ownership reads from the newest surviving version row.
-   * Hard-deleting the head while older versions survive would silently
-   * revert a rename — the successor head carries its frozen pre-rename
-   * label, possibly colliding with a chain that has since claimed it.
-   * Chains erase oldest-first; the head goes only when it is the last
-   * row, which is also the moment the name is genuinely freed. */
-  protected override async assertHardDeletable(
-    tx: BusinessTx,
-    row: MenuDefinitionRow,
-  ): Promise<void> {
-    const chain = await this.listByKey(tx, row.key, true);
-    const head = menuChainHeads(chain).get(row.key);
-    if (head === undefined || head.id !== row.id) return;
-    const survivors = chain.filter((chainRow) => chainRow.id !== row.id);
-    if (survivors.length === 0) return;
-    /* Deleting the head is safe when the successor carries the SAME name —
-     * ownership passes through unchanged (the common revise-then-delete
-     * path where both rows carry the chain label). Only a successor under
-     * a DIFFERENT (pre-rename) name makes the deletion a silent rename
-     * revert — reject until the older rows are erased first. */
-    const successor = menuChainHeads(survivors).get(row.key);
-    if (successor !== undefined && successor.name !== row.name)
-      throw studioDefStateInvalid("hard-delete", "chain-head");
-  }
-
+  /* Restore/unpurge accept a replacement name when the artifact's folded
+   * name collides with another canonical row's (§7.1 — rename-then-restore;
+   * no silent dedupe). A replacement without a collision is rejected as a
+   * rename backdoor around the studio:write key. */
   override async restore(
     id: string,
     actor: Actor,
@@ -422,91 +407,45 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
         actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true
       )
         throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
-      const row = await this.findById(tx, id, true);
-      if (row === undefined) throw studioDefNotFound();
+      const pair = await this.resolveArtifact(tx, id, true);
+      const { canonical } = pair;
+      const state = this.visibilityState(canonical);
       const restorable =
-        operation === "restore"
-          ? row.deletedAt !== null && row.purgedAt === null
-          : row.purgedAt !== null;
-      if (!restorable) throw studioDefStateInvalid(operation, "current");
+        operation === "restore" ? state === "archived" : state === "purged";
+      if (!restorable) throw studioDefStateInvalid(operation, state);
 
-      const chain = await this.listByKey(tx, row.key, true);
-      const head = menuChainHeads(chain).get(row.key);
-      if (head === undefined) throw studioDefNotFound();
-      const from = head.name;
+      const from = canonical.name ?? "";
       const to = replacementName ?? from;
-      const conflict = menuNameTaken(await this.listAll(tx), from, row.key);
-      /* A replacement name is conflict-resolution tooling, not a rename
-       * backdoor: restore only needs `studio:restore` while rename needs
-       * `studio:write`, so a rename no conflict forces is rejected rather
-       * than smuggled through the weaker permission. */
-      if (to !== from && !conflict)
-        throw studioDefStateInvalid(operation, "name-not-in-conflict");
-      if (to !== from || conflict) {
+      /* §7.1's folded-name unique covers canonical rows in EVERY
+       * visibility state, so the artifact's own name can never be taken
+       * while it exists — a restore-time collision is structurally
+       * impossible. The replacement name is therefore a voluntary
+       * retitle at restore time, not conflict resolution; the
+       * conflict checks below are pure defense-in-depth backstops. */
+      const conflict = menuNameTaken(
+        await this.listAll(tx),
+        from,
+        canonical.key,
+      );
+      if (conflict && to === from) throw studioMenuNameInUse(from);
+      if (to !== from) {
         await this.repo.lockStudioImportNames(tx, [
           `menu-name:${menuNameKey(to)}`,
         ]);
-        await this.assertMenuNameAvailable(tx, to, row.key);
-      }
-
-      /* Unpurge returns the row to ARCHIVED state — it never competes for
-       * the live draft slot, so the incumbent-draft guard is restore-only. */
-      if (operation === "restore" && row.status === "draft") {
-        const incumbent = await this.findDraft(tx, row.key);
-        if (
-          incumbent !== undefined &&
-          incumbent.id !== row.id &&
-          incumbent.deletedAt === null &&
-          incumbent.purgedAt === null
-        )
-          throw studioDefStateInvalid(operation, "with-live-draft");
-      }
-
-      const renamed = to !== from;
-      /* A purged head the operation is not itself unpurging can never take
-       * the rename — erasure-staged rows are immutable — so the chain name
-       * would stay colliding. Refuse rather than audit a rename no row
-       * reflects; unpurge the head first. */
-      if (renamed && head.purgedAt !== null && head.id !== row.id)
-        throw studioDefStateInvalid(operation, "head-purged");
-      if (renamed) {
-        for (const chainRow of chain) {
-          /* Write rows in operational life (live draft/published, or the
-           * superseded live head that still holds the chain name) plus the
-           * operation's target, which is transitioning back. Rows that stay
-           * archived are frozen history; rows that stay PURGED are
-           * erasure-staged and must never take writer-tier writes. */
-          const transitioning = chainRow.id === row.id;
-          const operational =
-            chainRow.deletedAt === null && chainRow.purgedAt === null;
-          if (
-            (transitioning || operational) &&
-            (chainRow.status === "draft" ||
-              chainRow.status === "published" ||
-              chainRow.id === head.id)
-          ) {
-            await this.updateDefinition(tx, chainRow.id, { name: to });
-          }
-        }
+        await this.assertMenuNameAvailable(tx, to, canonical.key);
+        await this.updateDefinition(tx, canonical.id, { name: to });
       }
       const patch =
         operation === "restore" ? { deletedAt: null } : { purgedAt: null };
-      const updated = await this.updateDefinition(tx, row.id, patch);
-      /* A restored draft re-enters operational life as an editable,
-       * publishable row — if it predates a rename it would otherwise
-       * publish and export under the obsolete label. Sync it to the
-       * chain's current name in the same tx; rows that stay archived
-       * keep their historical label until their own restore. */
-      if (operation === "restore" && row.status === "draft" && row.name !== to)
-        await this.updateDefinition(tx, row.id, { name: to });
+      const updated = await this.updateDefinition(tx, canonical.id, patch);
       if (updated === undefined)
         throw studioDefStateInvalid(operation, "concurrent");
-      if (renamed) {
+      if (to !== from) {
         await this.writeAudit(tx, actor, {
           action: "studio.menu.renamed",
           entityType: this.entityType,
-          entityId: head.id,
-          payload: { key: row.key, from, to },
+          entityId: canonical.id,
+          payload: { key: canonical.key, from, to },
         });
       }
       await this.writeAudit(tx, actor, {
@@ -515,27 +454,158 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
             ? "studio.def.restored"
             : "studio.def.unpurged",
         entityType: this.entityType,
-        entityId: row.id,
-        payload: { key: row.key, name: to },
+        entityId: canonical.id,
+        payload: { key: canonical.key, name: to },
       });
     });
     await this.invalidate("main-nav");
     return this.get(id, actor);
   }
 
-  /* A PATCH on the published menu is a live-config write — publish by
-   * another name — so it escalates to `studio:publish`; a `studio:write`
-   * holder without it can still patch drafts only. */
-  protected override assertPatchActor(
-    row: MenuDefinitionRow,
+  /* ── import routing (§8.3) — the artifact's lifecycle, lock-honoring ── */
+
+  /** Apply imported content to the artifact identified by `key`, following
+   *  §8.3: an existing workspace takes the content (owner only); no
+   *  workspace → one is checked out from the canonical record; a
+   *  never-published artifact's draft canonical updates directly. The
+   *  imported name applies to the canonical record — the caller owns
+   *  availability validation. Returns the landing row id + report version. */
+  async applyImport(
+    tx: BusinessTx,
+    input: {
+      key: string;
+      name: string;
+      content: PatchMenuBody;
+    },
     actor: Actor,
-  ): void {
-    if (
-      row.status === "published" &&
-      actor.permissions?.has("studio:publish") !== true
-    )
-      throw permissionDenied(["studio:publish"]);
+  ): Promise<{
+    definitionId: string;
+    version: number;
+    action: "create-draft" | "replace-draft" | "import-to-workspace";
+  }> {
+    const rows = await this.listByKey(tx, input.key, true);
+    const canonical = rows.find((row) => !row.isWorkspace);
+    const workspace = rows.find((row) => row.isWorkspace);
+
+    if (canonical === undefined) {
+      /* Unseen key — the artifact is born as a never-published draft
+       * canonical under the imported key (promotion is key-stable). */
+      const row = await this.insertDefinition(tx, {
+        key: input.key,
+        name: input.name,
+        version: 1,
+        schemaVersion: SCHEMA_VERSIONS.menu,
+        createdBy: actor.userId,
+      });
+      const prepared = await this.validateContent(
+        tx,
+        row,
+        input.content,
+        actor,
+      );
+      await this.insertContent(tx, row, prepared, actor);
+      return {
+        definitionId: row.id,
+        version: row.version,
+        action: "create-draft",
+      };
+    }
+
+    if (canonical.purgedAt !== null)
+      throw studioDefStateInvalid("import", "purged");
+
+    /* §8.3 — the imported name lands on the canonical record IMMEDIATELY,
+     * audited via `renamed`: it is live identity metadata, permanent (it
+     * survives a later cancel — it was never session content), and never
+     * increments version, so it can never stale an open editing session.
+     * The write must land BEFORE a fresh workspace is minted. */
+    const renameNeeded =
+      canonical.name !== null && canonical.name !== input.name;
+    const writeCanonicalName = async () => {
+      if (!renameNeeded) return;
+      await this.updateDefinition(tx, canonical.id, { name: input.name });
+      await this.writeAudit(tx, actor, {
+        action: "studio.menu.renamed",
+        entityType: this.entityType,
+        entityId: canonical.id,
+        payload: {
+          key: canonical.key,
+          from: canonical.name,
+          to: input.name,
+          source: "import",
+        },
+      });
+    };
+
+    if (workspace !== undefined) {
+      await this.assertWriteNotLocked(tx, workspace, actor);
+      await writeCanonicalName();
+      const prepared = await this.validateContent(
+        tx,
+        workspace,
+        input.content,
+        actor,
+      );
+      await this.deleteContent(tx, workspace);
+      await this.insertContent(tx, workspace, prepared, actor);
+      return {
+        definitionId: workspace.id,
+        version: canonical.version,
+        action: "import-to-workspace",
+      };
+    }
+
+    if (canonical.status === "draft") {
+      await writeCanonicalName();
+      const prepared = await this.validateContent(
+        tx,
+        canonical,
+        input.content,
+        actor,
+      );
+      await this.deleteContent(tx, canonical);
+      await this.insertContent(tx, canonical, prepared, actor);
+      return {
+        definitionId: canonical.id,
+        version: canonical.version,
+        action: "replace-draft",
+      };
+    }
+
+    /* Ever-published, no open editing session — check out a workspace from
+     * the canonical record and land the imported content in it. Publish
+     * stays a tenant act; import never live-flips configuration. */
+    await writeCanonicalName();
+    const copy = await this.insertDefinition(tx, {
+      key: canonical.key,
+      version: canonical.version,
+      status: "draft",
+      isWorkspace: true,
+      baseVersion: canonical.version,
+      schemaVersion: canonical.schemaVersion,
+      createdBy: actor.userId,
+    });
+    const prepared = await this.validateContent(tx, copy, input.content, actor);
+    await this.insertContent(tx, copy, prepared, actor);
+    await this.writeAudit(tx, actor, {
+      entityType: this.entityType,
+      entityId: canonical.id,
+      action: "studio.def.edit-started",
+      payload: {
+        key: canonical.key,
+        workspaceId: copy.id,
+        baseVersion: copy.baseVersion,
+        source: "import",
+      },
+    });
+    return {
+      definitionId: copy.id,
+      version: canonical.version,
+      action: "import-to-workspace",
+    };
   }
+
+  /* ── content validation + persistence (the menu grammar adapter) ── */
 
   private normalizeMergeInput(input: PatchMenuBody) {
     return normalizeMenuMergeItems(input.items, (index) => `items[${index}]`);
@@ -564,6 +634,8 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
         name: row.name,
         version: row.version,
         status: row.status,
+        isWorkspace: row.isWorkspace,
+        baseVersion: row.baseVersion,
         schemaVersion: SCHEMA_VERSIONS.menu,
         publishedAt: row.publishedAt?.toISOString() ?? null,
         publishedBy: row.publishedBy,
@@ -742,21 +814,31 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
   protected detail(
     row: MenuDefinitionRow,
     content: MenuItemRow[],
+    projection: CanonicalProjection,
+    canonical: MenuDefinitionRow,
   ): MenuDefinitionDetail {
     return {
       id: row.id,
-      key: row.key,
-      name: row.name,
-      version: row.version,
-      status: row.status,
+      key: canonical.key,
+      canonicalId: projection.canonicalId,
+      isWorkspace: projection.isWorkspace,
+      baseVersion: projection.baseVersion,
+      workspaceId: projection.workspaceId,
+      lockedBy: projection.lockedBy,
+      lockedAt: projection.lockedAt,
+      name: canonical.name ?? "",
+      /* Artifact-centric projection: identity/lifecycle read from the
+       * canonical row even when the workspace's content is being shown. */
+      version: canonical.version,
+      status: canonical.status,
       schemaVersion: row.schemaVersion,
-      publishedAt: row.publishedAt,
-      publishedBy: row.publishedBy,
+      publishedAt: canonical.publishedAt,
+      publishedBy: canonical.publishedBy,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       createdBy: row.createdBy,
-      deletedAt: row.deletedAt,
-      purgedAt: row.purgedAt,
+      deletedAt: canonical.deletedAt,
+      purgedAt: canonical.purgedAt,
       items: content.map((item) => ({
         id: item.id,
         key: item.key,
@@ -772,28 +854,20 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
     };
   }
 
-  protected parentPatch(input: PatchMenuBody): Record<string, unknown> {
-    void input;
-    return {};
+  protected parentMetadata(
+    row: MenuDefinitionRow,
+    canonical: MenuDefinitionRow,
+  ): Record<string, unknown> {
+    return {
+      /* Identity lives only on the canonical record — workspace rows
+       * carry NULL names but still project the artifact's name in
+       * summaries, exactly like the detail projection. */
+      name: canonical.name,
+      deletedAt: row.deletedAt,
+      purgedAt: row.purgedAt,
+    };
   }
-  protected createContent(input: CreateMenuBody): PatchMenuBody | null {
-    void input;
-    return null;
-  }
-  protected createParentInput(
-    input: CreateMenuBody,
-    actor: Actor,
-    fingerprint: string,
-    idempotencyKey?: string,
-  ): InsertCompositeRowInput {
-    return this.insertInputForCreate(
-      input,
-      actor,
-      SCHEMA_VERSIONS.menu,
-      fingerprint,
-      idempotencyKey,
-    );
-  }
+
   protected syntheticRow(
     key: string,
     _input: PatchMenuBody,
@@ -807,6 +881,8 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
       name: "Validation menu",
       version: 1,
       status: "draft",
+      isWorkspace: false,
+      baseVersion: null,
       schemaVersion: SCHEMA_VERSIONS.menu,
       idempotencyKey: null,
       idempotencyFingerprint: null,
@@ -819,26 +895,6 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
       purgedAt: null,
     };
   }
-  /* Rename deliberately leaves superseded rows with their historical name,
-   * so a revision minted from a stale superseded source must NOT copy
-   * `source.name` — the draft becomes the chain head and would silently
-   * revert the rename (and corrupt name ownership). The chain's current
-   * name is its newest row's, so the revision inherits the head's name. */
-  protected override async insertDefinitionForRevision(
-    tx: BusinessTx,
-    source: MenuDefinitionRow,
-    input: InsertCompositeRowInput,
-  ): Promise<MenuDefinitionRow> {
-    /* FOR UPDATE — rename locks the same chain rows before writing, so the
-     * head name read here serializes with any in-flight rename rather than
-     * copying a name the rename is already replacing. */
-    const chain = await this.listByKey(tx, source.key, true);
-    const head = menuChainHeads(chain).get(source.key);
-    return this.insertDefinition(tx, {
-      ...input,
-      name: head?.name ?? source.name,
-    });
-  }
 
   override async validateDraft(
     input: PatchMenuBody,
@@ -849,12 +905,5 @@ export class StudioMenusService extends StudioCompositeDefinitionService<
 
   protected currentSchemaVersion(): number {
     return SCHEMA_VERSIONS.menu;
-  }
-  protected summaryExtra(row: MenuDefinitionRow): Record<string, unknown> {
-    return {
-      name: row.name,
-      deletedAt: row.deletedAt,
-      purgedAt: row.purgedAt,
-    };
   }
 }
