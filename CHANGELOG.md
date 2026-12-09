@@ -8,6 +8,22 @@ versioning follows SemVer once tagged releases begin.
 
 ### Features
 
+- **Spec: composite lifecycle redesigned — canonical record + editing copy**
+  (2026-12-09, on `feature/studio-nav-model` — uncommitted pending owner
+  review): `config-engine` v0.9 abolishes retained version rows
+  (`superseded`) as the platform direction — each composite artifact is one
+  canonical record updated in place, content edits to published artifacts run
+  through an ephemeral `is_workspace` editing copy (existence IS the
+  ownership-scoped edit lock; `STUDIO_ARTIFACT_LOCKED`), publish overwrites
+  in place carrying a replaced-content audit snapshot, `version` becomes a
+  traceability counter, metadata (menu `name`) lives only on the canonical
+  record with audit-only history, and `suspended` replaces superseded as the
+  offline-but-intact state (unpublish + cross-chain publish). Per-kind
+  migration posture: menus migrate now under a folded
+  `(tenant_id, lower(name)) WHERE NOT is_workspace` unique; forms await the
+  consumer-snapshot rule (submission-time snapshots); the Locked Records
+  admin screen is a deferred platform capability.
+
 - **Named multi-menu chains** (2026-12-09, on `feature/studio-nav-model` —
   uncommitted pending owner review): menu definitions gain tenant-visible
   `name` while `key` becomes a server-minted chain slug; creation,
