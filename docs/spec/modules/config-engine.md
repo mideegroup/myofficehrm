@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.10
+version: 0.11
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -954,11 +954,21 @@ by definition.
   canonical record is simply `draft`, edited directly.
 - **Record locking is a platform capability** — reusable by all
   builders and non-builder records; the editing copy is its first
-  consumer. **Deferred [DECIDED]:** a **Locked Records**
-  administration screen — view current locks (record, owner,
-  locked-at) and force-unlock (destroys the workspace +
-  `edit-force-unlocked` audit row — the verb is reserved in §7.6; the
-  surface lands with the platform locking card).
+  consumer. The platform concurrency model is two-tier [`02` §10.1,
+  DECIDED — 2026-12-09]: the optimistic `rowversion` precondition is
+  the ALWAYS-ON integrity layer on every mutable row; the pessimistic
+  edit-lock is an OPTIONAL per-surface UX layer that prevents wasted
+  editing effort and carries no integrity — composites' workspace is
+  its first consumer, and domain-record locks land per-surface with
+  a TTL (abandoned sessions expire — unlike workspaces, which
+  persist until publish/cancel/lifecycle
+  removal). **Deferred
+  [DECIDED]:** a **Locked Records** administration screen — view
+  current locks (record, owner, locked-at) across BOTH shapes and
+  force-unlock (composites: destroys the workspace; domain records:
+  clears the lock) + `edit-force-unlocked` audit row — the verb is
+  reserved in §7.6; the surface lands with the platform locking
+  card.
 
 ### 7.6 Audit — the event catalog [DECIDED — 2026-12-09]
 

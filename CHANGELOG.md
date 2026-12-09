@@ -8,6 +8,23 @@ versioning follows SemVer once tagged releases begin.
 
 ### Features
 
+- **Spec: platform optimistic concurrency — `rowversion`** (2026-12-09,
+  on `spec/platform-optimistic-concurrency` — uncommitted pending owner
+  review): `02` v0.7 §10.1 rules the write-path contract — every mutable
+  domain row carries `rowversion bigint` (a pure concurrency token,
+  distinct from the Studio publish `version`); repo update helpers bump
+  `rowversion = rowversion + 1` inside the conditional UPDATE
+  (engine-agnostic — no triggers/native types, self-host portability);
+  mutating endpoints carry `expectedRowversion` and reject
+  `409 *_CONCURRENT_MODIFICATION` atomically; the client never loses
+  edits — a shared `useConcurrentRecord` primitive does the
+  baseline/draft/fresh three-way merge with a per-field conflict modal
+  naming the last writer. `03` v1.13 adds the column to the Employee
+  sketch; `config-engine` v0.11 re-ranks §7.5's record lock as an
+  optional UX layer over the always-on `rowversion` integrity layer
+  (domain-record locks land per-surface with TTL; Locked Records screen
+  still deferred, reads both shapes). Employees land first.
+
 - **Spec: `version` becomes a publish-only counter** (2026-12-09,
   on `feature/studio-nav-model` — uncommitted pending owner review):
   `config-engine` v0.10 — metadata writes (rename, import-applied names)

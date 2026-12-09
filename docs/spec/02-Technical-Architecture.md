@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.6
+version: 0.7
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007
-last-updated: 2026-11-24
+last-updated: 2026-12-09
 -->
 
 ## 1. Architecture Principles
@@ -190,10 +190,66 @@ Phase-0 utilities, not per-module improvisation:
 Platform REST API (admin/config/reporting) and ESS/BFF contract (`13`) share
 canon: consistent error envelope · cursor pagination · idempotency keys on
 mutations · request IDs · rate-limit headers · server-side authorization on
-every protected operation · OpenAPI documentation. Shared primitive wire
+every protected operation · optimistic concurrency (`rowversion`) on
+mutations · OpenAPI documentation. Shared primitive wire
 shapes are decided once (`00` §6 D18): `Money` serializes as
 `{ "amountMinor": "<int-string>", "currencyCode": "<ISO-4217>" }` —
 `13` §5 is the canonical definition, `packages/contracts` enforces it.
+
+### 10.1 Optimistic concurrency — `rowversion` [DECIDED — 2026-12-09]
+
+Silent lost-update is the default failure of naive last-write-wins
+PATCHes: two windows edit one record, the second save overwrites the
+first, and the audit trail — accurate per write — narrates a history
+nobody experienced. The platform contract is an optimistic
+precondition, not a lock:
+
+- **Column [DECIDED]:** every mutable domain row carries
+  `rowversion bigint NOT NULL DEFAULT 1` — a pure concurrency token
+  answering "did this row move since I read it". It is deliberately
+  NOT named `version`: config-engine §7's publish counter is
+  business traceability (bumps only on publish overwrite), while
+  `rowversion` bumps on every write of any kind — including
+  metadata-only writes the business counter ignores.
+- **Repo-layer bump [DECIDED]:** repo update helpers write
+  `rowversion = rowversion + 1` inside every UPDATE — engine-agnostic
+  SQL, no triggers or native rowversion types (self-host portability).
+  Every mutating write lane bumps it — form saves, imports, bulk ops,
+  background/system writes — because the precondition is meaningless
+  on a counter callers can skip. A repo update helper that does not
+  bump is a review defect.
+- **Wire [DECIDED]:** read DTOs project `rowversion` (plus
+  `updatedBy` where stored, for conflict messaging); mutating
+  endpoints carry `expectedRowversion` in the request body. The
+  write is a conditional UPDATE —
+  `UPDATE … AND rowversion = expected` inside the existing
+  row-locked transaction — so check-and-write is atomic; zero rows
+  → `409 <DOMAIN>_CONCURRENT_MODIFICATION` (404 vs 409 stays
+  distinguishable because the row resolves first).
+- **Hard rejection, no server merge [DECIDED]:** any version move
+  rejects the whole save — no per-field server-side merging (the
+  config-engine §7.2 posture: simplicity beats merge logic for a
+  race that should be rare). Lanes that intentionally bypass the
+  precondition — a system write ruled always-wins — declare it
+  per-endpoint, never silently.
+- **Client contract — never lose edits [DECIDED]:** forms hold the
+  load-time baseline + draft; on 409 they re-fetch and three-way
+  merge (baseline/draft/fresh): fields the user dirtied where the
+  server did not move auto-apply; fields BOTH sides changed go to a
+  modal naming the last writer with per-field keep-mine/take-theirs
+  — then the save retries with the fresh `rowversion`. The merged
+  state is applied BEFORE the modal opens; a conflict resolution is
+  never whole-record either/or. A shared `useConcurrentRecord`
+  primitive (§11) implements the loop once for every surface.
+- **Lock is optional, not load-bearing [DECIDED]:** a pessimistic
+  edit-lock (config-engine §7.5's platform capability, first
+  consumer the Studio workspace) may layer on surfaces where wasted
+  editing effort matters — it carries NO integrity; `rowversion`
+  is the always-on layer and works entirely without it. The deferred
+  Locked Records screen reads both shapes.
+- **Landing order:** employees first, then the other mutable
+  aggregates; system writes and service-to-service updates declare
+  their posture per-endpoint.
 
 ## 11. Frontend Structure
 
@@ -209,7 +265,10 @@ tokens, not components (`04` §7).
 `services/` owns the api client — canon envelope + `X-Request-Id` + error
 mapping (§10/`13` §5), the D7 cookie+CSRF auth flow (`13` §4), and
 single-flight session refresh. The transport calls the api same-origin at
-`/api` — the serving tier proxies it (`14` §1, `00` §6 D19).
+`/api` — the serving tier proxies it (`14` §1, `00` §6 D19). Shared
+write-path primitives live in `hooks/`: `useConcurrentRecord` owns
+§10.1's baseline/draft/fresh merge + conflict modal so every form gets
+identical never-lose-edits behavior for a load/save pair.
 
 ## 12. Deployment
 

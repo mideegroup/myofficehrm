@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 1.12
+version: 1.13
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
-last-updated: 2026-11-30
+last-updated: 2026-12-09
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -516,6 +516,11 @@ customFields            -- jsonb NOT NULL DEFAULT '{}' — the Phase-4
                         -- F-CONFIG-3): keyed by custom_field_definitions.key,
                         -- values die with the host row (§11 needs no
                         -- values-table entry)
+rowversion              -- bigint NOT NULL DEFAULT 1 — optimistic-
+                        -- concurrency token (`02` §10.1): every repo
+                        -- update helper bumps rowversion = rowversion + 1
+                        -- inside the conditional UPDATE; convention
+                        -- applies to every mutable domain row
 createdAt
 updatedAt
 ```
