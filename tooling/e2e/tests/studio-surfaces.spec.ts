@@ -88,6 +88,39 @@ async function ensureCompositeDraft(
   path: "forms" | "menus" | "dashboards",
   key: string,
 ): Promise<string> {
+  if (path === "menus") {
+    /* Menus run the canonical+workspace lifecycle: content editing needs
+     * a draft canonical (never-published, edited in place) or a
+     * workspace checked out of a published/suspended artifact. */
+    const rows = items<{
+      id: string;
+      isWorkspace?: boolean;
+      status?: string;
+    }>(
+      await authed(admin, "GET", `/api/studio/menus?key=${key}&limit=20`).then(
+        (r) => r.body,
+      ),
+    );
+    const workspace = rows.find((row) => row.isWorkspace === true);
+    if (workspace !== undefined) return workspace.id;
+    const canonical = rows.find((row) => row.isWorkspace !== true);
+    if (canonical?.status === "draft") return canonical.id;
+    if (canonical !== undefined) {
+      const editing = await authed(
+        admin,
+        "POST",
+        `/api/studio/menus/${canonical.id}/edit`,
+        {},
+      );
+      expect(editing.status, JSON.stringify(editing.body)).toBe(201);
+      return data<{ id: string }>(editing.body).id;
+    }
+    const createdMenu = await authed(admin, "POST", "/api/studio/menus", {
+      name: "Main navigation",
+    });
+    expect(createdMenu.status, JSON.stringify(createdMenu.body)).toBe(201);
+    return data<{ id: string }>(createdMenu.body).id;
+  }
   const drafts = await authed(
     admin,
     "GET",
@@ -127,6 +160,8 @@ async function ensureCompositeDraft(
     expect(revised.status, JSON.stringify(revised.body)).toBe(201);
     return data<{ id: string }>(revised.body).id;
   }
+  /* Menus never reach the legacy path — their canonical+workspace branch
+   * above returns early; only key-addressed legacy kinds remain here. */
   const created = await authed(admin, "POST", `/api/studio/${path}`, { key });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   return data<{ id: string }>(created.body).id;
@@ -338,7 +373,7 @@ test.beforeAll(async () => {
     ],
   });
 
-  const menuId = await ensureCompositeDraft("menus", "main-nav");
+  const menuId = await ensureCompositeDraft("menus", "main-navigation");
   await patchAndPublish("menus", menuId, {
     items: [
       {
@@ -408,7 +443,7 @@ test.afterAll(async () => {
   // chains can leave superseded versions behind across interrupted runs.
   for (const [path, key] of [
     ["forms", "employee"],
-    ["menus", "main-nav"],
+    ["menus", "main-navigation"],
     ["dashboards", "home"],
   ] as const) {
     const listed = await authed(
@@ -705,13 +740,13 @@ test("menu/dashboard create buttons create empty drafts; detail round-trip saves
     // reuse. Hard-delete is the live-draft teardown; archived rows
     // restore first (hard-delete requires live).
     for (const [path, key] of [
-      ["menus", "main-nav"],
+      ["menus", "main-navigation"],
       ["dashboards", "home"],
     ] as const) {
       const rows = await authed(
         betaAdmin,
         "GET",
-        `/api/studio/${path}?key=${key}&view=all&limit=50`,
+        `/api/studio/${path}?${path === "menus" ? "" : `key=${key}&`}view=all&limit=50`,
       );
       for (const row of items<{ id: string; status?: string }>(rows.body)) {
         const gone = await authed(
@@ -746,15 +781,21 @@ test("menu/dashboard create buttons create empty drafts; detail round-trip saves
     const page = await context.newPage();
     try {
       await page.goto(`${beta.browserOrigin}/studio/menus`);
-      /* "Add menu" only renders on an empty chain — re-runs converge by
-       * reusing the singleton draft, so create only when none exists. */
+      /* Re-runs converge by reusing the named chain's draft. Creation now
+       * goes through the name dialog; the server mints the e2e-menu chain
+       * slug from the tenant-visible name. */
       const existingMenus = await authed(
         betaAdmin,
         "GET",
-        "/api/studio/menus?key=main-nav&status=draft&limit=5",
+        "/api/studio/menus?key=e2e-menu&status=draft&limit=5",
       );
       if (items<{ id: string }>(existingMenus.body).length === 0) {
         await page.getByRole("button", { name: /add menu/i }).click();
+        const createMenuDialog = page.getByRole("dialog");
+        await createMenuDialog.getByLabel(/menu name/i).fill("E2E Menu");
+        await createMenuDialog
+          .getByRole("button", { name: /add menu/i })
+          .click();
       }
       // The draft lands in the version grid — a 422 surfaces in the
       // error details instead.
@@ -772,7 +813,7 @@ test("menu/dashboard create buttons create empty drafts; detail round-trip saves
         const drafts = await authed(
           betaAdmin,
           "GET",
-          "/api/studio/menus?key=main-nav&status=draft&limit=5",
+          "/api/studio/menus?key=e2e-menu&status=draft&limit=5",
         );
         draftsBody = drafts.body;
         draftId = items<{ id: string }>(drafts.body)[0]?.id;

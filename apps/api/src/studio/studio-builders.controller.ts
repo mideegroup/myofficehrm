@@ -27,10 +27,12 @@ import {
   listDashboardsQuerySchema,
   listMenusQuerySchema,
   listThemesQuerySchema,
+  menuVisibilityBodySchema,
   patchDashboardBodySchema,
   patchMenuBodySchema,
   patchThemeBodySchema,
   purgeBodySchema,
+  renameMenuBodySchema,
   validateDashboardBodySchema,
   validateMenuBodySchema,
   validateThemeBodySchema,
@@ -124,14 +126,40 @@ export class StudioMenusController {
     );
   }
   @RequiresPermissions("studio:write")
-  @Post(":id/revise")
-  async revise(
+  @Post(":id/rename")
+  async rename(
+    @CurrentUser() actor: AuthPrincipal,
+    @Param("id") id: string,
+    @Body() body: unknown,
+    @Req() request: RequestWithId,
+  ) {
+    return envelope(
+      request,
+      await this.defs.rename(
+        idParam(id),
+        parseFormInput(renameMenuBodySchema, body),
+        actor,
+      ),
+    );
+  }
+  @RequiresPermissions("studio:write")
+  @Post(":id/edit")
+  async edit(
     @CurrentUser() actor: AuthPrincipal,
     @Param("id") id: string,
     @Headers("idempotency-key") idem: string | undefined,
     @Req() request: RequestWithId,
   ) {
-    return envelope(request, await this.defs.revise(idParam(id), actor, idem));
+    return envelope(request, await this.defs.edit(idParam(id), actor, idem));
+  }
+  @RequiresPermissions("studio:write")
+  @Post(":id/cancel-edit")
+  async cancelEdit(
+    @CurrentUser() actor: AuthPrincipal,
+    @Param("id") id: string,
+    @Req() request: RequestWithId,
+  ) {
+    return envelope(request, await this.defs.cancelEdit(idParam(id), actor));
   }
   @RequiresPermissions("studio:publish")
   @Post(":id/publish")
@@ -165,9 +193,14 @@ export class StudioMenusController {
   async restore(
     @CurrentUser() actor: AuthPrincipal,
     @Param("id") id: string,
+    @Body() body: unknown,
     @Req() request: RequestWithId,
   ) {
-    return envelope(request, await this.defs.restore(idParam(id), actor));
+    const input = parseFormInput(menuVisibilityBodySchema, body ?? {});
+    return envelope(
+      request,
+      await this.defs.restore(idParam(id), actor, input.name),
+    );
   }
   @RequiresPermissions("studio:purge")
   @Post(":id/purge")
@@ -188,9 +221,14 @@ export class StudioMenusController {
   async unpurge(
     @CurrentUser() actor: AuthPrincipal,
     @Param("id") id: string,
+    @Body() body: unknown,
     @Req() request: RequestWithId,
   ) {
-    return envelope(request, await this.defs.unpurge(idParam(id), actor));
+    const input = parseFormInput(menuVisibilityBodySchema, body ?? {});
+    return envelope(
+      request,
+      await this.defs.unpurge(idParam(id), actor, input.name),
+    );
   }
   @RequiresPermissions("studio:hard-delete")
   @Delete(":id")

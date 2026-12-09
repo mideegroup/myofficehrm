@@ -142,13 +142,25 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.tabLabels": "Custom Menu Name",
   "studio.menuBuilder.view": "View",
   "studio.menuBuilder.viewActive": "Active",
-  "studio.menuBuilder.viewSuperseded": "Superseded",
   "studio.menuBuilder.viewArchived": "Archived",
   "studio.menuBuilder.viewAll": "All",
   "studio.menuBuilder.addMenu": "Add menu",
+  "studio.menuBuilder.chainFilter": "Menu chain",
+  "studio.menuBuilder.allChains": "All chains",
+  "studio.menuBuilder.rename": "Rename",
+  "studio.menuBuilder.menuNameLabel": "Menu name",
+  "studio.menuBuilder.nameCreateTitle": "Create a menu",
+  "studio.menuBuilder.nameCreateBody":
+    "Name the navigation menu. The server assigns its internal key.",
+  "studio.menuBuilder.renameTitle": "Rename this menu?",
+  "studio.menuBuilder.renameBody":
+    "The new name applies to the menu artifact. In-progress editing sessions are unaffected, but the owner's next publish must re-checkout.",
+  "studio.menuBuilder.restoreNameTitle": "Choose a replacement name",
+  "studio.menuBuilder.restoreNameBody":
+    "Another menu already uses this chain's saved name. Supply a replacement name to restore it.",
   "studio.menuBuilder.allMenus": "All menus",
   "studio.menuBuilder.allMenusSubtitle":
-    "Every version of the main navigation chain.",
+    "Navigation menus — one canonical record each, plus the open editing copy when a session is in progress.",
   "studio.menuBuilder.colName": "Name",
   "studio.menuBuilder.colStatus": "Status",
   "studio.menuBuilder.colUpdated": "Last updated",
@@ -156,7 +168,30 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.viewLoad": "View",
   "studio.menuBuilder.edit": "Edit",
   "studio.menuBuilder.publish": "Publish",
-  "studio.menuBuilder.revise": "Revise",
+  "studio.menuBuilder.republish": "Republish",
+  "studio.menuBuilder.startEditing": "Start editing",
+  "studio.menuBuilder.openEditingCopy": "Open editing copy",
+  "studio.menuBuilder.cancelEdit": "Cancel editing",
+  "studio.menuBuilder.cancelEditTitle": "Cancel this editing session?",
+  "studio.menuBuilder.cancelEditBody":
+    "The editing copy is discarded. The live menu is untouched.",
+  "studio.menuBuilder.cancelEditDirtyBody":
+    "The editing copy and its unsaved changes are discarded — the live menu stays untouched.",
+  "studio.menuBuilder.editingCopyOf": "Editing copy — {{name}}",
+  "studio.menuBuilder.editingInProgress": "Editing session in progress",
+  "studio.menuBuilder.editingByYou": "editing: you",
+  "studio.menuBuilder.editingByOther": "editing",
+  "studio.menuBuilder.lockedByOtherBanner":
+    "This menu is currently being edited by another user — it becomes writable when their editing session is published or cancelled.",
+  "studio.menuBuilder.openSessionBanner":
+    "You have an open editing session for this menu — publish or cancel it before writing here.",
+  "studio.menuBuilder.publishOverwriteBody":
+    "Publishing replaces the live content of '{{name}}' in place — the editing copy is discarded.",
+  "studio.menuBuilder.republishBody":
+    "Republishing makes '{{name}}' the live navigation again — its content is unchanged.",
+  "studio.menuBuilder.publishSuspends":
+    "The currently published menu '{{name}}' is suspended.",
+  "studio.menuBuilder.saveEditingCopy": "Save",
   "studio.menuBuilder.unpublish": "Unpublish",
   "studio.menuBuilder.archive": "Archive",
   "studio.menuBuilder.restore": "Restore",
@@ -165,15 +200,15 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.hardDelete": "Hard delete",
   "studio.menuBuilder.emptyTitle": "No menus in this view",
   "studio.menuBuilder.emptyDescription":
-    "Versions appear here as the navigation menu is drafted, published, and revised.",
+    "Artifacts appear here as navigation menus are drafted, published, and edited.",
   "studio.menuBuilder.publishTitle": "Publish this draft?",
   "studio.menuBuilder.publishFresh":
     "Publishing makes this version the live navigation menu.",
   "studio.menuBuilder.publishReplace":
-    "Publishing will supersede the currently published menu (v{{version}}) — live navigation switches to this version.",
+    "Publishing replaces the live menu '{{name}}' — live navigation switches to this menu.",
   "studio.menuBuilder.unpublishTitle": "Unpublish this menu?",
   "studio.menuBuilder.unpublishBody":
-    "Live navigation falls back to the built-in menu until another version is published.",
+    "Live navigation falls back to the built-in menu. The menu's content stays intact — republishing restores it as-is.",
   "studio.menuBuilder.archiveTitle": "Archive this version?",
   "studio.menuBuilder.archiveBody":
     "Archived versions are hidden from the active chain but stay recoverable.",
@@ -190,9 +225,6 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.hardDeleteTitle": "Permanently delete this version?",
   "studio.menuBuilder.hardDeleteBody":
     "The version row is removed permanently — this cannot be undone.",
-  "studio.menuBuilder.reviseTitle": "Revise this version?",
-  "studio.menuBuilder.reviseBody":
-    "A new draft is created from v{{version}} and loaded into the editor.",
   "studio.menuBuilder.readOnly": "Read-only",
   "studio.menuBuilder.visualHierarchy": "Visual Hierarchy",
   "studio.menuBuilder.viewJson": "View JSON",
@@ -202,12 +234,7 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.jsonParseError": "Invalid JSON — check the items array.",
   "studio.menuBuilder.cancel": "Cancel",
   "studio.menuBuilder.saveDraft": "Save draft",
-  "studio.menuBuilder.saveAsDraft": "Save as draft",
   "studio.menuBuilder.saveAndPublish": "Save & publish",
-  "studio.menuBuilder.publishChanges": "Publish changes",
-  "studio.menuBuilder.overwriteDraftTitle": "Replace the existing draft?",
-  "studio.menuBuilder.overwriteDraftBody":
-    "Draft v{{version}} already exists — saving replaces its items with these changes.",
   "studio.menuBuilder.deleteSubtreeTitle": "Remove this item?",
   "studio.menuBuilder.deleteSubtreeBody":
     '"{{label}}" and {{count}} nested item(s) will be removed.',
@@ -221,7 +248,7 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.builtinOverride": "Builtin override",
   "studio.menuBuilder.unsaved": "Unsaved changes",
   "studio.menuBuilder.loading": "Loading menu…",
-  "studio.menuBuilder.noSelection": "Select a menu version to inspect it.",
+  "studio.menuBuilder.noSelection": "Select a menu to inspect it.",
   "studio.menuBuilder.emptyTree":
     "No tenant overrides yet — the live menu is entirely built-in. Add a top-level item to customize it.",
   "studio.menuItem.manageNavigation": "Manage Navigation",

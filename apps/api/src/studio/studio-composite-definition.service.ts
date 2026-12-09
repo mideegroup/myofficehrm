@@ -26,6 +26,7 @@ export interface CompositeDefinitionRow {
   tenantId: string;
   id: string;
   key: string;
+  name?: string | undefined;
   version: number;
   status: string;
   schemaVersion: number;
@@ -42,6 +43,8 @@ export interface CompositeDefinitionRow {
 
 export interface InsertCompositeRowInput {
   key: string;
+  /** Menu chains only — the tenant-visible chain label (§7.1). */
+  name?: string | undefined;
   version: number;
   status?: "draft" | "published" | "superseded" | undefined;
   schemaVersion: number;
@@ -83,7 +86,7 @@ export function stableFingerprint(value: unknown): string {
  */
 export abstract class StudioCompositeDefinitionService<
   Row extends CompositeDefinitionRow,
-  CreateInput extends { key: string },
+  CreateInput extends object,
   PatchInput extends object,
   PreparedContent,
   ChildRow,
@@ -208,13 +211,17 @@ export abstract class StudioCompositeDefinitionService<
     idempotencyKey?: string,
   ): InsertCompositeRowInput {
     return {
-      key: input.key,
+      key: this.createKey(input),
       version: 1,
       schemaVersion,
       createdBy: actor.userId,
       idempotencyKey: idempotencyKey ?? null,
       idempotencyFingerprint: idempotencyKey === undefined ? null : fingerprint,
     };
+  }
+
+  protected createKey(input: CreateInput): string {
+    return (input as { key: string }).key;
   }
 
   protected abstract createParentInput(
@@ -240,7 +247,7 @@ export abstract class StudioCompositeDefinitionService<
     };
   }
 
-  private async writeAudit(
+  protected async writeAudit(
     tx: BusinessTx,
     actor: Actor,
     input: {
@@ -326,10 +333,11 @@ export abstract class StudioCompositeDefinitionService<
     idempotencyKey?: string,
   ): Promise<Detail> {
     const fingerprint = stableFingerprint(input);
+    const key = this.createKey(input);
     let id: string;
     try {
       id = await this.repo.withTx(async (tx) => {
-        await this.lockCreate(tx, input.key, idempotencyKey);
+        await this.lockCreate(tx, key, idempotencyKey);
         if (idempotencyKey !== undefined) {
           const replay = await this.findByIdempotencyKey(tx, idempotencyKey);
           if (replay !== undefined) {
@@ -338,7 +346,7 @@ export abstract class StudioCompositeDefinitionService<
             return replay.id;
           }
         }
-        if ((await this.listByKey(tx, input.key, false)).length > 0) {
+        if ((await this.listByKey(tx, key, false)).length > 0) {
           throw studioDefStateInvalid(
             "create a duplicate key chain",
             "existing",
@@ -369,7 +377,7 @@ export abstract class StudioCompositeDefinitionService<
         throw studioDefStateInvalid("create a duplicate key chain", "existing");
       throw error;
     }
-    await this.invalidate(input.key);
+    await this.invalidate(key);
     return this.get(id, actor);
   }
 
@@ -597,6 +605,7 @@ export abstract class StudioCompositeDefinitionService<
             action: "studio.def.schema-upgraded",
             payload: {
               key: row.key,
+              ...(row.name === undefined ? {} : { name: row.name }),
               fromSchemaVersion: row.schemaVersion,
               toSchemaVersion: this.currentSchemaVersion(),
             },
@@ -743,7 +752,11 @@ export abstract class StudioCompositeDefinitionService<
     const key = await this.repo.withTx(async (tx) => {
       const row = await this.findById(tx, id, true);
       if (row === undefined) throw studioDefNotFound();
-      this.assertLive(row, "hard-delete");
+      /* §10 posture: privilege + zero references, no visibility-state
+       * precondition — purge is the erasure staging state, so requiring
+       * live rows would force resurrecting data in order to destroy it.
+       * The status gate stays: published rows mutate live navigation on
+       * deletion and must be unpublished/superseded first. */
       if (row.status !== "draft" && row.status !== "superseded") {
         throw studioDefStateInvalid("hard-delete", row.status);
       }

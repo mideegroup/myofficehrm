@@ -178,6 +178,7 @@ async function txInsertFixtures(
   });
   const menu = await studioRepo.insertMenuDefinition(tx, {
     key: "main-nav",
+    name: "Main navigation",
     version: 1,
     status: "published",
     schemaVersion: 1,
@@ -677,6 +678,7 @@ describe("P4-T7 studio admin surface", () => {
             {
               kind: "menu",
               key: "main-nav",
+              name: "Main navigation",
               version: 1,
               schemaVersion: 1,
               content: {
@@ -1034,6 +1036,7 @@ describe("P4-T7 studio admin surface", () => {
                 {
                   kind: "menu",
                   key: "main-nav",
+                  name: "Main navigation",
                   version: 1,
                   schemaVersion: 1,
                   content: {
@@ -1058,7 +1061,6 @@ describe("P4-T7 studio admin surface", () => {
           invalid.defs.find((def) => def.kind === kind && def.key === key)!;
         for (const [kind, key] of [
           ["form", "employees"],
-          ["menu", "side-nav"],
           ["dashboard", "overview"],
         ] as const) {
           const report = byKindKey(kind, key);
@@ -1071,6 +1073,17 @@ describe("P4-T7 studio admin surface", () => {
             `${kind} key closure`,
           ).toBe(true);
         }
+        /* Menu chain keys are server-minted slugs in the named-multi-menu
+         * model, not a closed target registry. Import therefore accepts a
+         * slug like side-nav and applies validation to its content/name. */
+        const menuReport = byKindKey("menu", "side-nav");
+        expect(
+          menuReport.errors.some(
+            (error) =>
+              error.path.endsWith(".key") && error.code === "bad-value-type",
+          ),
+          "menu keys are open slugs",
+        ).toBe(false);
         for (const key of ["bad_label", "bad_group", "bad_help"]) {
           expect(
             byKindKey("field", key).errors.length,
@@ -1175,6 +1188,7 @@ describe("P4-T7 studio admin surface", () => {
                 {
                   kind: "menu",
                   key: "main-nav",
+                  name: "Main navigation",
                   version: 1,
                   schemaVersion: 1,
                   content: {

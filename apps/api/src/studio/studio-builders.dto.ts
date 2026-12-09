@@ -16,7 +16,7 @@ const lifecycleViewSchema = z
   .default("active");
 
 const lifecycleStatusSchema = z
-  .enum(["draft", "published", "superseded"])
+  .enum(["draft", "published", "superseded", "suspended"])
   .optional();
 
 const listQuerySchema = z.strictObject({
@@ -32,12 +32,16 @@ const createListQuerySchema = (target: "main-nav" | "home") =>
     key: z.literal(target).optional(),
   });
 
-export const listMenusQuerySchema = createListQuerySchema("main-nav");
+export const listMenusQuerySchema = listQuerySchema;
 export const listDashboardsQuerySchema = createListQuerySchema("home");
 export const listThemesQuerySchema = listQuerySchema;
 
 export const createMenuBodySchema = z.strictObject({
-  key: z.literal("main-nav"),
+  name: z.string().trim().min(1).max(200),
+});
+export const renameMenuBodySchema = createMenuBodySchema;
+export const menuVisibilityBodySchema = z.strictObject({
+  name: z.string().trim().min(1).max(200).optional(),
 });
 export const createDashboardBodySchema = z.strictObject({
   key: z.literal("home"),
@@ -45,6 +49,7 @@ export const createDashboardBodySchema = z.strictObject({
 export const reviseBodySchema = z.strictObject({});
 export const purgeBodySchema = z.strictObject({
   reason: z.string().trim().min(1).max(2000),
+  name: z.string().trim().min(1).max(200).optional(),
 });
 
 export const menuItemInputSchema = z.strictObject({
@@ -62,9 +67,7 @@ export const menuItemInputSchema = z.strictObject({
 export const patchMenuBodySchema = z.strictObject({
   items: z.array(menuItemInputSchema),
 });
-export const validateMenuBodySchema = patchMenuBodySchema.extend({
-  key: z.literal("main-nav"),
-});
+export const validateMenuBodySchema = patchMenuBodySchema;
 
 const gridPositionSchema = z.strictObject({
   x: z.number().int(),
@@ -106,6 +109,8 @@ export const validateThemeBodySchema = themeContentSchema.extend({
 
 export type ListBuildersQuery = z.infer<typeof listQuerySchema>;
 export type CreateMenuBody = z.infer<typeof createMenuBodySchema>;
+export type RenameMenuBody = z.infer<typeof renameMenuBodySchema>;
+export type MenuVisibilityBody = z.infer<typeof menuVisibilityBodySchema>;
 export type CreateDashboardBody = z.infer<typeof createDashboardBodySchema>;
 export type MenuItemInput = z.infer<typeof menuItemInputSchema>;
 export type PatchMenuBody = z.infer<typeof patchMenuBodySchema>;

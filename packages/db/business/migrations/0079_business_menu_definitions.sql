@@ -1,15 +1,21 @@
 -- 0079 · target: business · kind: DDL — expand + RLS posture
--- business.menu_definitions — config-engine §2.4 + §7: the versioned
--- tenant layer over the code nav. `key` is the MENU_TARGETS member
--- ('main-nav' in Phase 4); publish IS apply, so the singleton-publish
--- partial unique lands here. Version/status/schemaVersion semantics are
--- the shared composite machine (§7).
+-- business.menu_definitions — config-engine §2.4 + §7: ONE canonical
+-- menu artifact per (tenant, key) plus at most one ephemeral workspace
+-- row under the same key. `key` is the server-minted artifact slug
+-- (internal plumbing only); `name` is the tenant-visible label and lives
+-- ONLY on the canonical row. Publish IS apply across artifacts, so the
+-- singleton-publish partial unique is per tenant. Status/schemaVersion
+-- semantics are the canonical+workspace machine (§7); superseded version
+-- history is deliberately absent for menus.
 CREATE TABLE business.menu_definitions (
   tenant_id      uuid NOT NULL,
   id             uuid NOT NULL DEFAULT gen_random_uuid(),
   key            text NOT NULL,
+  name           text,
   version        integer NOT NULL,
   status         text NOT NULL DEFAULT 'draft',
+  is_workspace   boolean NOT NULL DEFAULT false,
+  base_version   integer,
   schema_version integer NOT NULL,
   published_at   timestamptz,
   published_by   uuid, -- value ref → users
@@ -19,22 +25,50 @@ CREATE TABLE business.menu_definitions (
   deleted_at     timestamptz,
   purged_at      timestamptz,
   PRIMARY KEY (tenant_id, id),
-  UNIQUE (tenant_id, key, version),
   CHECK (key ~ '^[a-z][a-z0-9-]{0,63}$'),
+  CONSTRAINT menu_definitions_name_check
+    CHECK ((is_workspace AND name IS NULL) OR
+           (NOT is_workspace AND name IS NOT NULL AND length(btrim(name)) BETWEEN 1 AND 200)),
+  CONSTRAINT menu_definitions_workspace_base_version_check
+    CHECK ((is_workspace AND base_version IS NOT NULL AND base_version > 0) OR
+           (NOT is_workspace AND base_version IS NULL)),
+  CONSTRAINT menu_definitions_workspace_status_check
+    CHECK (NOT is_workspace OR status = 'draft'),
   CHECK (version > 0),
-  CHECK (status IN ('draft', 'published', 'superseded')),
+  CHECK (status IN ('draft', 'published', 'suspended')),
   CHECK (schema_version > 0)
 );
 
--- §7.1: at most ONE open draft per logical def — live-only predicate:
--- archive/purge stamps leave status='draft' and must not hold the slot.
-CREATE UNIQUE INDEX menu_definitions_one_draft_per_key
+-- §7.1/§15: exactly one canonical artifact row per logical key, across
+-- visibility states (hard delete is the only way the key leaves the
+-- uniqueness domain).
+CREATE UNIQUE INDEX menu_definitions_one_canonical_per_key
   ON business.menu_definitions (tenant_id, key)
-  WHERE status = 'draft' AND deleted_at IS NULL AND purged_at IS NULL;
+  WHERE NOT is_workspace;
 
-CREATE UNIQUE INDEX menu_definitions_one_published_per_key
+-- §7.5: at most one editing copy per canonical artifact. The row itself
+-- is the artifact lock; its created_by/created_at project as the lock
+-- owner/timestamp.
+CREATE UNIQUE INDEX menu_definitions_one_workspace_per_key
   ON business.menu_definitions (tenant_id, key)
+  WHERE is_workspace;
+
+-- §7.1: at most one published menu per tenant. Publishing a sibling
+-- suspends the incumbent in the same transaction; workspaces never carry
+-- status='published' (the workspace-status CHECK above), so this predicate
+-- needs no is_workspace clause.
+CREATE UNIQUE INDEX menu_definitions_one_published_per_tenant
+  ON business.menu_definitions (tenant_id)
   WHERE status = 'published';
+
+-- §7.1: menu names are unique per tenant across every non-hard-deleted
+-- canonical artifact — active, archived, and purged-restorable rows all
+-- hold their names. The NOT-workspace predicate remains explicit even
+-- though workspace names are NULL: it documents the domain and backstops
+-- a future nullable-name shape change.
+CREATE UNIQUE INDEX menu_definitions_folded_name_per_tenant
+  ON business.menu_definitions (tenant_id, lower(btrim(name)))
+  WHERE NOT is_workspace;
 
 ALTER TABLE business.menu_definitions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE business.menu_definitions FORCE ROW LEVEL SECURITY;

@@ -197,8 +197,15 @@ export interface StudioLifecycleDefinition {
 export interface MenuVersionSummary {
   id: string;
   key: string;
+  name: string;
   version: number;
   status: string;
+  canonicalId?: string | undefined;
+  isWorkspace?: boolean | undefined;
+  baseVersion?: number | null | undefined;
+  workspaceId?: string | null | undefined;
+  lockedBy?: string | null | undefined;
+  lockedAt?: string | null | undefined;
   schemaVersion?: number | undefined;
   publishedAt: string | null;
   publishedBy: string | null;
@@ -241,9 +248,22 @@ export interface StudioFormDefinition extends StudioLifecycleDefinition {
   sections: unknown[];
 }
 
+/** config-engine §7 canonical+workspace projection. Identity/lifecycle
+ *  fields (name, status, version, publishedAt/By, deletedAt, purgedAt) are
+ *  artifact-level — read from the canonical row even on workspace rows.
+ *  `isWorkspace` marks the ephemeral editing copy; `baseVersion` is its
+ *  checkout base; `lockedBy`/`lockedAt` expose the ownership-scoped lock
+ *  the workspace's existence creates. */
 export interface StudioMenuDefinition extends StudioLifecycleDefinition {
   kind: "menu";
+  name: string;
   items: MenuItemRow[];
+  canonicalId: string;
+  isWorkspace: boolean;
+  baseVersion: number | null;
+  workspaceId: string | null;
+  lockedBy: string | null;
+  lockedAt: string | null;
 }
 
 export interface StudioDashboardDefinition extends StudioLifecycleDefinition {

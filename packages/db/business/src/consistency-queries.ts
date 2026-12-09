@@ -960,7 +960,7 @@ export async function listReportExecutionsForConsistency(
   return res.rows;
 }
 
-// ── config-engine §14 scans (P4-T10 — S1–S8) ───────────────────────
+// ── config-engine §14 scans (P4-T10 — S1–S9) ───────────────────────
 
 /** Every studio parent-definition row, including archived/purged rows.
  *  §14's integrity classes are about the STORED payload, not the live
@@ -1075,11 +1075,11 @@ export async function listDuplicatePublishedStudioDefinitions(
     WHERE status = 'published'
     GROUP BY key HAVING count(*) > 1
     UNION ALL
-    SELECT 'menu' AS kind, key, count(*)::int AS "publishedCount",
+    SELECT 'menu' AS kind, min(key) AS key, count(*)::int AS "publishedCount",
            array_agg(id::text ORDER BY version) AS "definitionIds"
     FROM ${menuDefinitions}
     WHERE status = 'published'
-    GROUP BY key HAVING count(*) > 1
+    HAVING count(*) > 1
     UNION ALL
     SELECT 'dashboard' AS kind, key, count(*)::int AS "publishedCount",
            array_agg(id::text ORDER BY version) AS "definitionIds"

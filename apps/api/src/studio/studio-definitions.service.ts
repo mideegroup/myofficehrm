@@ -5,7 +5,6 @@ import type { z } from "zod";
 
 import {
   FORM_TARGETS,
-  MENU_TARGETS,
   DASHBOARD_TARGETS,
   PERMITTED_THEME_TOKENS,
   SCHEMA_VERSIONS,
@@ -53,6 +52,8 @@ import {
   routelessBuiltinMenuKeys,
 } from "./studio-menu-merge.js";
 import { StudioFormsService } from "./studio-forms.service.js";
+import { StudioMenusService } from "./studio-menus.service.js";
+import { menuNameKey, menuNameTaken } from "./studio-menus.service.js";
 
 export type StudioRequestMeta = {
   ip?: string | undefined;
@@ -71,7 +72,12 @@ type PortableTheme = {
 export type ImportDefReport = {
   kind: DefKind;
   key: string;
-  action: "create-draft" | "replace-draft" | "create" | "merge";
+  action:
+    | "create-draft"
+    | "replace-draft"
+    | "import-to-workspace"
+    | "create"
+    | "merge";
   migrated: boolean;
   errors: StudioValidationIssue[];
   applied: boolean;
@@ -268,6 +274,7 @@ export class StudioDefinitionsService {
   constructor(
     @Inject(StudioRepository) private readonly repo: StudioRepository,
     @Inject(StudioFormsService) private readonly forms: StudioFormsService,
+    @Inject(StudioMenusService) private readonly menus: StudioMenusService,
     @Inject(AuditWriter) private readonly auditWriter: AuditWriter,
     @Inject(TenantContext) private readonly context: TenantContext,
     @Inject(WorkflowAdminService)
@@ -410,6 +417,7 @@ export class StudioDefinitionsService {
           defs.push({
             kind: "menu",
             key: definition.key,
+            name: definition.name,
             version: definition.version,
             schemaVersion: definition.schemaVersion,
             publishedAt: definition.publishedAt?.toISOString() ?? null,
@@ -681,6 +689,8 @@ export class StudioDefinitionsService {
         typeof raw["key"] === "string"
       ) {
         lockNames.push(`def:${String(raw["kind"])}:${String(raw["key"])}`);
+        if (raw["kind"] === "menu" && typeof raw["name"] === "string")
+          lockNames.push(`menu-name:${menuNameKey(raw["name"])}`);
       }
     }
     await this.repo.lockStudioImportNames(tx, lockNames);
@@ -791,20 +801,17 @@ export class StudioDefinitionsService {
         ),
       );
     }
-    /* Composite keys are CLOSED target registries, not free definition keys —
-     * formDefinitionSchema/menuDefinitionSchema/dashboardDefinitionSchema all
-     * narrow the skeleton key to their target enum, and the write paths
-     * enforce the same closure. A draft minted under any other key could
-     * never resolve. Theme keys stay free-form (themes are named entities);
-     * field atoms keep the underscore grammar. */
+    /* Form/dashboard composite keys are CLOSED target registries. Menu keys
+     * are instead server-minted chain slugs: arbitrary valid slugs may
+     * round-trip through a bundle, while 'main-nav' remains only the
+     * resolve-target constant. Theme keys stay free-form (themes are named
+     * entities); field atoms keep the underscore grammar. */
     const closedTargets =
       kind === "form"
         ? FORM_TARGETS
-        : kind === "menu"
-          ? MENU_TARGETS
-          : kind === "dashboard"
-            ? DASHBOARD_TARGETS
-            : undefined;
+        : kind === "dashboard"
+          ? DASHBOARD_TARGETS
+          : undefined;
     if (
       keyGrammarValid &&
       closedTargets !== undefined &&
@@ -848,6 +855,24 @@ export class StudioDefinitionsService {
     const metadata =
       kind === "report" ? parseReportEntryMetadata(rawObj, base) : undefined;
     if (metadata !== undefined) errors.push(...metadata.issues);
+    let menuName: string | undefined;
+    if (kind === "menu" && rawObj["name"] !== undefined) {
+      if (
+        typeof rawObj["name"] !== "string" ||
+        rawObj["name"].trim().length < 1 ||
+        rawObj["name"].trim().length > 200
+      ) {
+        errors.push(
+          issue(
+            `${base}.name`,
+            "bad-value-type",
+            "menu name must be a non-empty trimmed string of at most 200 characters",
+          ),
+        );
+      } else {
+        menuName = rawObj["name"].trim();
+      }
+    }
     const fallbackKind = kind ?? "form";
     const fallbackKey = typeof keyValue === "string" ? keyValue : "<invalid>";
     if (errors.length > 0) {
@@ -869,7 +894,7 @@ export class StudioDefinitionsService {
         key: keyValue as string,
         version: versionValue as number,
         schemaVersion: schemaValue as number,
-        name: metadata?.name,
+        name: metadata?.name ?? menuName,
         description: metadata?.description,
         content: rawObj["content"],
       },
@@ -1445,7 +1470,7 @@ export class StudioDefinitionsService {
 
   private async applyMenu(
     tx: BusinessTx,
-    entry: { key: string },
+    entry: { key: string; name?: string | undefined },
     raw: unknown,
     base: string,
     actor: AuthPrincipal,
@@ -1455,13 +1480,10 @@ export class StudioDefinitionsService {
   ): Promise<ImportDefReport> {
     const permissions = await this.repo.listPermissionKeys(tx);
     const parsed = this.menuContent(raw, `${base}.content`, permissions);
-    const versions = await this.repo.listMenuDefinitionsByKey(
-      tx,
-      entry.key,
-      true,
-    );
-    const draft = selectImportDraft(versions);
-    const action = draft === undefined ? "create-draft" : "replace-draft";
+    const rows = await this.repo.listMenuDefinitionsByKey(tx, entry.key, true);
+    const canonical = rows.find((row) => !row.isWorkspace);
+    const action = canonical === undefined ? "create-draft" : "replace-draft";
+    const chainName = entry.name ?? "Main navigation";
     if (parsed.errors.length > 0 || parsed.value === undefined) {
       return {
         kind: "menu",
@@ -1472,75 +1494,95 @@ export class StudioDefinitionsService {
         applied: false,
       };
     }
-    if (draft !== undefined && draft.purgedAt !== null) {
+    /* §7.1's uniqueness domain: the folded name across every
+     * non-hard-deleted canonical row. Importing under another artifact's
+     * name is a per-def repairable error, never a bundle rejection. */
+    if (
+      menuNameTaken(
+        await this.repo.listMenuDefinitions(tx),
+        chainName,
+        entry.key,
+      )
+    ) {
+      return {
+        kind: "menu",
+        key: entry.key,
+        action,
+        migrated,
+        errors: [
+          issue(
+            `${base}.name`,
+            "name-in-use",
+            "menu name is already held by another menu artifact in this tenant",
+          ),
+        ],
+        applied: false,
+      };
+    }
+    if (canonical !== undefined && canonical.purgedAt !== null) {
       return frozenDraftReport("menu", entry.key, action, migrated, base);
     }
-    /* Replacement is a content edit, never a physical delete (spec 03 §10) —
-     * the parent row survives; items are replaced in place. Item ids were
-     * minted during validation, so parent linkage is correct by construction
-     * (a hand-minted parentItemId that never lands as a row id would violate
-     * the self-referencing FK). Roots insert before children; the canonical
-     * depth bound makes the two-pass ordering sufficient. */
-    let definitionId: string;
-    let version: number;
-    if (draft !== undefined) {
-      await this.repo.updateMenuDefinition(tx, draft.id, {
-        schemaVersion: SCHEMA_VERSIONS.menu,
-      });
-      await this.repo.deleteMenuItemsForDefinition(tx, draft.id);
-      definitionId = draft.id;
-      version = draft.version;
-    } else {
-      version = Math.max(0, ...versions.map((row) => row.version)) + 1;
-      const definition = await this.repo.insertMenuDefinition(tx, {
-        key: entry.key,
-        version,
-        status: "draft",
-        schemaVersion: SCHEMA_VERSIONS.menu,
-        createdBy: actor.userId,
-      });
-      definitionId = definition.id;
-    }
-    const ordered = [
-      ...parsed.value.items.filter((item) => item.parentItemId == null),
-      ...parsed.value.items.filter((item) => item.parentItemId != null),
-    ];
-    for (const item of ordered) {
-      await this.repo.insertMenuItem(tx, {
-        id: item.id,
-        menuDefinitionId: definitionId,
+    /* Convert the hydrated row form back to the portable key-referenced
+     * input the artifact lifecycle consumes — the menus service revalidates
+     * through the same canonical grammar, so this is representation-only. */
+    const items = parsed.value.items;
+    const keyById = new Map(items.map((item) => [item.id, item.key]));
+    const content = {
+      items: items.map((item) => ({
         key: item.key,
         label: item.label,
-        icon: item.icon ?? null,
+        icon: item.icon ?? undefined,
         position: item.position,
-        parentItemId: item.parentItemId ?? null,
-        routeId: item.routeId,
-        badge: item.badge,
+        parentKey:
+          item.parentItemId == null
+            ? null
+            : (keyById.get(item.parentItemId) ?? null),
+        routeId: item.routeId ?? null,
+        badge: (item.badge ?? null) as never,
         requiredPermission: item.requiredPermission ?? null,
         requiredModule: item.requiredModule ?? null,
-        schemaVersion: SCHEMA_VERSIONS.menu,
-        createdBy: actor.userId,
-      });
-    }
+      })),
+    };
+    /* §8.3 + §7.5 — import routes through the artifact's lifecycle: an
+     * existing workspace takes the content (owner only — a non-owner's
+     * import of a locked artifact rejects the REQUEST with
+     * STUDIO_ARTIFACT_LOCKED); no workspace → checked out from canonical;
+     * never-published → the draft canonical updates directly. */
+    const applied = await this.menus.applyImport(
+      tx,
+      { key: entry.key, name: chainName, content },
+      actor,
+    );
     if (audit) {
       await this.audit(tx, actor, meta, {
         action: "studio.definitions.imported",
         entityType: "menuDefinition",
-        entityId: definitionId,
+        entityId: applied.definitionId,
         changedFields: ["key", "version", "status"],
         previousValues:
-          draft === undefined ? {} : { draftVersion: draft.version },
-        newValues: { key: entry.key, version, status: "draft" },
+          canonical === undefined
+            ? {}
+            : { canonicalVersion: canonical.version },
+        newValues: {
+          key: entry.key,
+          version: applied.version,
+          status: "draft",
+        },
       });
     }
     return {
       kind: "menu",
       key: entry.key,
-      action,
+      /* The report mirrors the truthful landing — a never-published
+       * artifact's draft canonical ("replace-draft") vs an editing copy
+       * checked out of or written into the workspace ("import-to-
+       * workspace"). The pre-computed approximation only serves the
+       * rejected-error paths above, where nothing landed. */
+      action: applied.action,
       migrated,
       errors: [],
       applied: true,
-      version,
+      version: applied.version,
     };
   }
 

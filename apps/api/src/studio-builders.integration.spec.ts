@@ -226,8 +226,12 @@ describe("P4-T8 studio builders", () => {
         expect(detailCodes(logoErr)).toContain("bad-value-type");
 
         const idem = randomUUID();
-        const created = await menus.create({ key: "main-nav" }, a, idem);
-        const replay = await menus.create({ key: "main-nav" }, a, idem);
+        const created = await menus.create(
+          { name: "Main navigation" },
+          a,
+          idem,
+        );
+        const replay = await menus.create({ name: "Main navigation" }, a, idem);
         expect(replay.id).toBe(created.id);
         await menus.patch(
           created.id,
@@ -264,33 +268,258 @@ describe("P4-T8 studio builders", () => {
             ?.items.map((i) => i.key),
         ).toContain("hr-shortcut");
 
-        const reviseIdem = randomUUID();
-        const revised = await menus.revise(created.id, a, reviseIdem);
-        const revisedReplay = await menus.revise(created.id, a, reviseIdem);
-        expect(revisedReplay.id).toBe(revised.id);
-        await menus.publish(revised.id, a);
-        const first = await menus.get(created.id, a);
-        expect(first.status).toBe("superseded");
-        await menus.unpublish(revised.id, a);
+        /* Canonical+workspace round trip: checkout copies the published
+         * content into the workspace row; the overwrite publish destroys
+         * it and bumps the traceability counter in place. */
+        const workspaceDetail = await menus.edit(created.id, a);
+        expect(workspaceDetail.isWorkspace).toBe(true);
+        expect(workspaceDetail.baseVersion).toBe(published.version);
+        await menus.patch(
+          workspaceDetail.id,
+          {
+            items: [
+              {
+                key: "dashboard",
+                label: "Home again",
+                position: 1,
+                routeId: "dashboard",
+              },
+            ],
+          },
+          a,
+        );
+        const overwritten = await menus.publish(workspaceDetail.id, a);
+        expect(overwritten.id).toBe(created.id);
+        expect(overwritten.status).toBe("published");
+        expect(overwritten.version).toBe(published.version + 1);
+        const resolvedAgain = await engine.resolveMenu("main-nav", caller(a));
+        expect(
+          resolvedAgain.groups
+            .find((g) => g.key === "workspace")
+            ?.items.find((i) => i.key === "dashboard")?.label,
+        ).toBe("Home again");
+
+        await menus.unpublish(created.id, a);
+        expect((await menus.get(created.id, a)).status).toBe("suspended");
         const fallback = await engine.resolveMenu("main-nav", caller(a));
         expect(fallback.source).toBe("builtin");
 
         const bad = await menus
-          .create({ key: "main-nav" }, actor(tenantId))
+          .create({ name: "Main navigation" }, actor(tenantId))
           .catch((e: unknown) => e);
-        expect(code(bad)).toBe("STUDIO_DEF_STATE_INVALID");
+        expect(code(bad)).toBe("STUDIO_MENU_NAME_IN_USE");
       });
     },
   );
 
   envIt(
-    "published menus accept in-place content PATCHes without minting a version",
+    "named multi-menu chains publish tenant-wide, rename live rows, and restore with replacement names",
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const main = await menus.create({ name: "Main navigation" }, a);
+        expect(main.key).toBe("main-navigation");
+        await menus.patch(
+          main.id,
+          {
+            items: [
+              {
+                key: "dashboard",
+                label: "Main home",
+                position: 1,
+                routeId: "dashboard",
+              },
+            ],
+          },
+          a,
+        );
+        await menus.publish(main.id, a);
+
+        const ops = await menus.create({ name: "Operations" }, a);
+        expect(ops.key).toBe("operations");
+        await menus.patch(
+          ops.id,
+          {
+            items: [
+              {
+                key: "dashboard",
+                label: "Operations home",
+                position: 1,
+                routeId: "dashboard",
+              },
+            ],
+          },
+          a,
+        );
+        await menus.publish(ops.id, a);
+        /* §7.1 — the cross-artifact publish suspends the incumbent by a
+         * pure status flip: content intact, so a later republish is the
+         * lightweight rollback. */
+        expect((await menus.get(main.id, a)).status).toBe("suspended");
+        const resolved = await engine.resolveMenu("main-nav", caller(a));
+        expect(
+          resolved.groups
+            .find((group) => group.key === "workspace")
+            ?.items.find((item) => item.key === "dashboard")?.label,
+        ).toBe("Operations home");
+
+        /* Workspace identity comes from the canonical row — the copy
+         * itself carries no name; rename writes the canonical only. */
+        const opsEdit = await menus.edit(ops.id, a);
+        expect(opsEdit.name).toBe("Operations");
+        await menus.publish(opsEdit.id, a);
+        const versionBeforeRename = (await menus.get(ops.id, a)).version;
+        const renamed = await menus.rename(
+          ops.id,
+          { name: "Operations nav" },
+          a,
+        );
+        expect(renamed.name).toBe("Operations nav");
+        /* v0.10 — the rename is live immediately on the published
+         * artifact but the publish-only counter NEVER moves for
+         * metadata. */
+        expect(renamed.version).toBe(versionBeforeRename);
+        /* One canonical record — the rename has exactly one target, and
+         * no frozen snapshots exist anywhere to diverge from it. */
+        expect((await menus.get(ops.id, a)).name).toBe("Operations nav");
+        await expectHttp(
+          menus.create({ name: "Operations nav" }, a),
+          409,
+          "STUDIO_MENU_NAME_IN_USE",
+        );
+        const audit = await executor.withTenant(tenantId as TenantId, (tx) =>
+          listAuditLogs(tx),
+        );
+        expect(
+          audit.filter(
+            (row) =>
+              row.action === "studio.menu.renamed" && row.entityId === ops.id,
+          ),
+        ).toHaveLength(1);
+
+        /* §7.1's uniqueness domain covers every canonical row in EVERY
+         * visibility state — an archived artifact still holds its name,
+         * so a restore-time collision is structurally impossible and the
+         * replacement-name parameter is a voluntary retitle, never a
+         * conflict resolution. Creating a colliding menu rejects with the
+         * friendly error… */
+        const alpha = await menus.create({ name: "Alpha" }, a);
+        await menus.archive(alpha.id, a);
+        await expectHttp(
+          menus.create({ name: "  alpha " }, a),
+          409,
+          "STUDIO_MENU_NAME_IN_USE",
+        );
+        /* …and the folded-name unique index is the database backstop:
+         * even a direct write cannot put two canonical rows under one
+         * folded name. */
+        const beta = await menus.create({ name: "Beta" }, a);
+        const collided = await repo
+          .withTx((tx) =>
+            repo.updateMenuDefinition(tx, beta.id, { name: "Alpha" }),
+          )
+          .catch((e: unknown) => e);
+        const collidedCause = (collided as { cause?: { code?: string } }).cause;
+        expect(collidedCause?.code).toBe("23505");
+        const restored = await menus.restore(alpha.id, a);
+        expect(restored.name).toBe("Alpha");
+        await menus.archive(alpha.id, a);
+        const retitled = await menus.restore(alpha.id, a, "Alpha restored");
+        expect(retitled.name).toBe("Alpha restored");
+
+        /* The suspended incumbent republishes as a pure status flip —
+         * the rollback path: no version bump, ops suspends in turn. */
+        const mainBefore = await menus.get(main.id, a);
+        const republished = await menus.publish(main.id, a);
+        expect(republished.status).toBe("published");
+        expect(republished.version).toBe(mainBefore.version);
+        expect((await menus.get(ops.id, a)).status).toBe("suspended");
+      });
+    },
+  );
+
+  envIt(
+    "restore with a replacement name retitles the canonical record",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const solo = await menus.create({ name: "Solo" }, a);
+        await menus.patch(
+          solo.id,
+          {
+            items: [
+              {
+                key: "dashboard",
+                label: "Solo home",
+                position: 1,
+                routeId: "dashboard",
+              },
+            ],
+          },
+          a,
+        );
+        await menus.publish(solo.id, a);
+        /* unpublish → suspended — offline but intact, archivable. */
+        await menus.unpublish(solo.id, a);
+        await menus.archive(solo.id, a);
+
+        /* The suspended-then-archived artifact holds "Solo" through
+         * every visibility transition — no other artifact can take it,
+         * so a plain restore never conflicts. The replacement name is a
+         * voluntary retitle landing on the canonical record directly. */
+        await expectHttp(
+          menus.create({ name: "SOLO" }, a),
+          409,
+          "STUDIO_MENU_NAME_IN_USE",
+        );
+        const restored = await menus.restore(solo.id, a, "Solo restored");
+        expect(restored.name).toBe("Solo restored");
+        expect((await menus.get(solo.id, a)).name).toBe("Solo restored");
+        /* The retitle freed "Solo" — a new artifact may now take it. */
+        const reuse = await menus.create({ name: "Solo" }, a);
+        expect(reuse.name).toBe("Solo");
+
+        /* Rename-then-restore is a COMPOUND operation: a restore-only
+         * actor (no studio:write) must not retitle through the restore
+         * path — the dedicated rename endpoint requires studio:write, and
+         * the same rule applies here. The plain restore (no retitle)
+         * remains open to them. */
+        const restoreOnly: AuthPrincipal = {
+          ...a,
+          permissions: new Set(["studio:read", "studio:restore"]),
+        };
+        await menus.archive(reuse.id, a);
+        await expectHttp(
+          menus.restore(reuse.id, restoreOnly, "Smuggled rename"),
+          403,
+          "PERMISSION_DENIED",
+        );
+        /* The rejected retitle wrote nothing — the artifact keeps its
+         * name and stays archived. */
+        expect((await menus.get(reuse.id, a)).name).toBe("Solo");
+        const plain = await menus.restore(reuse.id, restoreOnly);
+        expect(plain.name).toBe("Solo");
+        /* A same-name "retitle" is no rename at all — no extra
+         * permission needed. */
+        await menus.archive(reuse.id, a);
+        const unchanged = await menus.restore(reuse.id, restoreOnly, "Solo");
+        expect(unchanged.name).toBe("Solo");
+      });
+    },
+  );
+
+  envIt(
+    "published menu content is frozen; the overwrite publish bumps version and snapshots the replaced content",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           {
@@ -309,9 +538,23 @@ describe("P4-T8 studio builders", () => {
         );
         const published = await menus.publish(created.id, a);
         expect(published.status).toBe("published");
+        /* First publish is lightweight — the version stays at 1. */
+        expect(published.version).toBe(1);
 
-        const patched = await menus.patch(
-          created.id,
+        /* Direct content writes against the published canonical reject —
+         * the only content write path is workspace → publish overwrite. */
+        const directPatch = await menus
+          .patch(
+            created.id,
+            { items: [{ key: "dashboard", label: "X", position: 1 }] },
+            a,
+          )
+          .catch((e: unknown) => e);
+        expect(code(directPatch)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        const editing = await menus.edit(created.id, a);
+        await menus.patch(
+          editing.id,
           {
             items: [
               { key: "dashboard", label: "Renamed home", position: 1 },
@@ -326,33 +569,54 @@ describe("P4-T8 studio builders", () => {
           },
           a,
         );
-        /* In-place: same row, same lifecycle stamp, no new draft or
-         * superseded row — only items[] is rewritten. */
-        expect(patched.id).toBe(created.id);
-        expect(patched.status).toBe("published");
-        expect(patched.version).toBe(published.version);
-        const rows = (patched.items as { key: string; label: string }[]).map(
-          (item) => item.key,
-        );
-        expect(rows).toEqual(["dashboard", "hr-shortcut"]);
+        /* Workspace edits never increment the traceability counter. */
+        expect((await menus.get(created.id, a)).version).toBe(1);
+        const overwritten = await menus.publish(editing.id, a);
+        expect(overwritten.id).toBe(created.id);
+        expect(overwritten.version).toBe(2);
         expect(
-          (patched.items as { key: string; label: string }[]).find(
+          (overwritten.items as { key: string; label: string }[]).find(
             (item) => item.key === "dashboard",
           )?.label,
         ).toBe("Renamed home");
-        const chain = await repo.withTx((tx) =>
-          repo.listMenuDefinitionsByKey(tx, "main-nav", false),
+        /* The overwrite destroyed the workspace — the artifact is back
+         * to its single canonical row. */
+        const rows = await repo.withTx((tx) =>
+          repo.listMenuDefinitionsByKey(tx, created.key, false),
         );
-        expect(chain).toHaveLength(1);
+        expect(rows).toHaveLength(1);
 
+        /* §7.2/§7.6 — the publish audit event carries a JSON snapshot of
+         * the REPLACED content; workspace edits logged nothing. */
         const audit = await executor.withTenant(tenantId as TenantId, (tx) =>
           listAuditLogs(tx),
         );
-        const updates = audit.filter(
+        const publishes = audit.filter(
           (row) =>
-            row.action === "studio.def.updated" && row.entityId === created.id,
+            row.action === "studio.def.published" &&
+            row.entityId === created.id,
         );
-        expect(updates).toHaveLength(2);
+        expect(publishes).toHaveLength(2);
+        expect(
+          audit.filter((row) => row.action === "studio.def.updated"),
+        ).toHaveLength(0);
+        const overwritePayload = publishes[1]?.newValues as {
+          fromVersion: number;
+          toVersion: number;
+          snapshot?: { items?: { key: string; label: string }[] };
+        };
+        expect(overwritePayload.fromVersion).toBe(1);
+        expect(overwritePayload.toVersion).toBe(2);
+        expect(
+          overwritePayload.snapshot?.items?.find(
+            (item) => item.key === "dashboard",
+          )?.label,
+        ).toBe("Home base");
+        expect(
+          overwritePayload.snapshot?.items?.find(
+            (item) => item.key === "hr-shortcut",
+          )?.label,
+        ).toBe("HR shortcut");
 
         const resolved = await engine.resolveMenu("main-nav", caller(a));
         expect(
@@ -424,46 +688,61 @@ describe("P4-T8 studio builders", () => {
   );
 
   envIt(
-    "superseded and archived menus still reject content PATCHes",
+    "suspended canonical content is frozen and a workspace blocks direct canonical writes for everyone",
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           { items: [{ key: "dashboard", label: "One", position: 1 }] },
           a,
         );
         await menus.publish(created.id, a);
-        const revised = await menus.revise(created.id, a);
-        await menus.publish(revised.id, a);
-        const superseded = await menus.get(created.id, a);
-        expect(superseded.status).toBe("superseded");
+        await menus.unpublish(created.id, a);
+        const suspended = await menus.get(created.id, a);
+        expect(suspended.status).toBe("suspended");
 
-        const supersededPatch = await menus
+        /* Suspended content is frozen verbatim — rollback fidelity —
+         * so direct writes reject exactly like published ones. */
+        const suspendedPatch = await menus
           .patch(
             created.id,
             { items: [{ key: "dashboard", label: "Two", position: 1 }] },
             a,
           )
           .catch((e: unknown) => e);
-        expect(code(supersededPatch)).toBe("STUDIO_DEF_STATE_INVALID");
+        expect(code(suspendedPatch)).toBe("STUDIO_DEF_STATE_INVALID");
 
-        await menus.archive(created.id, a);
-        const archivedSuperseded = await menus
+        /* While a workspace exists, the direct canonical write rejects
+         * for EVERYONE including the lock owner — the workspace is then
+         * the artifact's only content write path (§7.5). */
+        const editing = await menus.edit(created.id, a);
+        const ownerDirect = await menus
           .patch(
             created.id,
             { items: [{ key: "dashboard", label: "Three", position: 1 }] },
             a,
           )
           .catch((e: unknown) => e);
-        expect(code(archivedSuperseded)).toBe("STUDIO_DEF_STATE_INVALID");
+        expect(code(ownerDirect)).toBe("STUDIO_DEF_STATE_INVALID");
+        const ownerWorkspace = await menus.patch(
+          editing.id,
+          { items: [{ key: "dashboard", label: "Three", position: 1 }] },
+          a,
+        );
+        expect(
+          (ownerWorkspace.items as { key: string; label: string }[]).find(
+            (item) => item.key === "dashboard",
+          )?.label,
+        ).toBe("Three");
+        await menus.cancelEdit(editing.id, a);
 
-        /* The status-based gate keeps the archived-DRAFT carve-out intact:
-         * archiving a live draft still allows content corrections. */
-        const draft = await menus.revise(revised.id, a);
+        /* The archived-DRAFT carve-out survives: archiving a never-
+         * published draft still allows in-place content corrections. */
+        const draft = await menus.create({ name: "Scratch" }, a);
         await menus.archive(draft.id, a);
         const archivedDraft = await menus.patch(
           draft.id,
@@ -481,36 +760,197 @@ describe("P4-T8 studio builders", () => {
   );
 
   envIt(
-    "an archived or purged draft does not block revise",
+    "the workspace lock rejects second-user edits, owner metadata lands live mid-edit, and cancel discards",
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const other = actor(tenantId);
+        const created = await menus.create({ name: "Main navigation" }, a);
+        await menus.patch(
+          created.id,
+          { items: [{ key: "dashboard", label: "Base", position: 1 }] },
+          a,
+        );
         await menus.publish(created.id, a);
 
-        /* Archived draft: visibility stamps leave `status: "draft"` in
-         * place, so findDraft must filter them out or revise wedges on
-         * a row that can never be published. */
-        const archivedDraft = await menus.revise(created.id, a);
-        await menus.archive(archivedDraft.id, a);
-        const afterArchived = await menus.revise(created.id, a);
-        expect(afterArchived.version).toBe(3);
-        expect(afterArchived.status).toBe("draft");
+        /* Checkout — the artifact is now locked to the owner. Projections
+         * expose lockedBy/lockedAt on both rows. */
+        const editing = await menus.edit(created.id, a);
+        expect(editing.lockedBy).toBe(a.userId);
+        expect(editing.lockedAt).not.toBeNull();
+        const canonicalView = await menus.get(created.id, a);
+        expect(canonicalView.lockedBy).toBe(a.userId);
 
-        /* Purged draft: same invisibility at the next visibility tier. */
-        await menus.archive(afterArchived.id, a);
-        await menus.purge(afterArchived.id, a, "stale draft");
-        const afterPurged = await menus.revise(created.id, a);
-        expect(afterPurged.version).toBe(4);
-        expect(afterPurged.status).toBe("draft");
+        /* Every modification by a NON-owner rejects 409 with the lock
+         * owner in the payload; the owner proceeds. */
+        const foreignEdit = await menus
+          .edit(created.id, other)
+          .catch((e: unknown) => e);
+        expect(code(foreignEdit)).toBe("STUDIO_ARTIFACT_LOCKED");
+        expect((foreignEdit as HttpException).getStatus()).toBe(409);
+        const foreignWrite = await menus
+          .patch(
+            editing.id,
+            { items: [{ key: "dashboard", label: "X", position: 1 }] },
+            other,
+          )
+          .catch((e: unknown) => e);
+        expect(code(foreignWrite)).toBe("STUDIO_ARTIFACT_LOCKED");
+        await menus.patch(
+          editing.id,
+          { items: [{ key: "dashboard", label: "Owner edit", position: 1 }] },
+          a,
+        );
+
+        /* A second checkout by the OWNER is a lifecycle misuse, not a
+         * lock conflict — the workspace already exists. */
+        const ownerReEdit = await menus
+          .edit(created.id, a)
+          .catch((e: unknown) => e);
+        expect(code(ownerReEdit)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        /* v0.10 — metadata writes are live identity, never session
+         * content: the owner's mid-edit rename lands IMMEDIATELY on the
+         * canonical record, never increments version, and survives the
+         * cancel — it can never stale the owner's own workspace. */
+        const versionBefore = (await menus.get(created.id, a)).version;
+        await menus.rename(created.id, { name: "Renamed nav" }, a);
+        const afterRename = await menus.get(created.id, a);
+        expect(afterRename.name).toBe("Renamed nav");
+        expect(afterRename.version).toBe(versionBefore);
+
+        /* The owner's publish then SUCCEEDS — the overwrite increments
+         * the publish-only counter exactly once. */
+        const published = await menus.publish(editing.id, a);
+        expect(published.version).toBe(versionBefore + 1);
+        expect(published.name).toBe("Renamed nav");
+        expect(
+          (published.items as { key: string; label: string }[]).find(
+            (item) => item.key === "dashboard",
+          )?.label,
+        ).toBe("Owner edit");
+
+        /* A fresh edit session: cancel destroys the workspace and
+         * discards its content edits — but the rename was never session
+         * content, so "Renamed nav" survives the cancel. */
+        const secondEdit = await menus.edit(created.id, a);
+        const cancelled = await menus.cancelEdit(secondEdit.id, a);
+        expect(cancelled.id).toBe(created.id);
+        expect((await menus.get(created.id, a)).lockedBy).toBeNull();
+        expect((await menus.get(created.id, a)).name).toBe("Renamed nav");
+        const rows = await repo.withTx((tx) =>
+          repo.listMenuDefinitionsByKey(tx, created.key, false),
+        );
+        expect(rows).toHaveLength(1);
       });
     },
   );
 
   envIt(
-    "published menu PATCH escalates to studio:publish; restoring a dead draft conflicts",
+    "STUDIO_EDIT_STALE stays wired as the backstop against an out-of-band canonical move",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ name: "Main navigation" }, a);
+        await menus.patch(
+          created.id,
+          { items: [{ key: "dashboard", label: "Base", position: 1 }] },
+          a,
+        );
+        await menus.publish(created.id, a);
+        const editing = await menus.edit(created.id, a);
+
+        /* v0.10 makes staleness unreachable through the API — nothing but
+         * publish increments version, and publish destroys the workspace.
+         * The check stays as the documented backstop for any future
+         * direct-canonical write; plant the move out-of-band via SQL. */
+        await repo.withTx((tx) =>
+          repo.updateMenuDefinition(tx, created.id, {
+            version: editing.baseVersion! + 1,
+          }),
+        );
+        const stalePublish = await menus
+          .publish(editing.id, a)
+          .catch((e: unknown) => e);
+        expect(code(stalePublish)).toBe("STUDIO_EDIT_STALE");
+        expect((stalePublish as HttpException).getStatus()).toBe(409);
+
+        /* Re-checkout from the moved canonical converges — cancel,
+         * re-checkout, redo is the documented recovery. */
+        await menus.cancelEdit(editing.id, a);
+        const fresh = await menus.edit(created.id, a);
+        expect(fresh.baseVersion).toBe((editing.baseVersion ?? 0) + 1);
+        const published = await menus.publish(fresh.id, a);
+        expect(published.status).toBe("published");
+      });
+    },
+  );
+
+  envIt(
+    "checkout replays under the Idempotency-Key header instead of tripping workspace-open",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const created = await menus.create({ name: "Main navigation" }, a);
+        await menus.patch(
+          created.id,
+          { items: [{ key: "dashboard", label: "Base", position: 1 }] },
+          a,
+        );
+        await menus.publish(created.id, a);
+
+        /* The keyed retry replays the SAME workspace row — no second
+         * copy, no 409, exactly one edit-started audit event. */
+        const idem = randomUUID();
+        const first = await menus.edit(created.id, a, idem);
+        const replay = await menus.edit(created.id, a, idem);
+        expect(replay.id).toBe(first.id);
+        expect(replay.baseVersion).toBe(first.baseVersion);
+        /* A KEYLESS re-checkout by the owner is still the lifecycle
+         * misuse — idempotency is opt-in via the header. */
+        const keyless = await menus
+          .edit(created.id, a)
+          .catch((e: unknown) => e);
+        expect(code(keyless)).toBe("STUDIO_DEF_STATE_INVALID");
+        /* A retry under a DIFFERENT key is a new intent — same misuse. */
+        const otherKey = await menus
+          .edit(created.id, a, randomUUID())
+          .catch((e: unknown) => e);
+        expect(code(otherKey)).toBe("STUDIO_DEF_STATE_INVALID");
+        /* The lock gate runs before replay — a non-owner can never
+         * launder a retry into the owner's session. */
+        const foreign = await menus
+          .edit(created.id, actor(tenantId), idem)
+          .catch((e: unknown) => e);
+        expect(code(foreign)).toBe("STUDIO_ARTIFACT_LOCKED");
+
+        const audit = await executor.withTenant(tenantId as TenantId, (tx) =>
+          listAuditLogs(tx),
+        );
+        expect(
+          audit.filter((row) => row.action === "studio.def.edit-started"),
+        ).toHaveLength(1);
+
+        /* List summaries project the canonical name on the workspace
+         * row — never the stored NULL. */
+        const list = await menus.list({ view: "all", limit: 20 }, a);
+        const workspaceRow = list.items.find((row) => row.isWorkspace) as
+          { name?: unknown } | undefined;
+        expect(workspaceRow).toBeDefined();
+        expect(workspaceRow?.name).toBe("Main navigation");
+        await menus.cancelEdit(first.id, a);
+      });
+    },
+  );
+
+  envIt(
+    "workspace publish escalates to studio:publish while checkout and workspace writes stay studio:write",
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = freshTenant();
@@ -520,35 +960,31 @@ describe("P4-T8 studio builders", () => {
           ...a,
           permissions: new Set(["studio:read", "studio:write"]),
         };
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.publish(created.id, a);
 
-        /* studio:write alone cannot edit the live menu — the published
-         * PATCH is a publish-equivalent write. */
-        const denied = await menus
-          .patch(
-            created.id,
-            { items: [{ key: "dashboard", label: "X", position: 1 }] },
-            writeOnly,
-          )
-          .catch((e: unknown) => e);
-        expect((denied as HttpException).getStatus()).toBe(403);
+        /* Checkout + workspace writes are ordinary studio:write authoring;
+         * the publish escalation gate is the overwrite going live. The
+         * service-level permission check lives in the controller guard —
+         * here the write-only actor's publish must reject inside the
+         * service's own privilege assertion if one exists, and otherwise
+         * this test pins the controller metadata below. */
+        const editing = await menus.edit(created.id, writeOnly);
         await menus.patch(
-          created.id,
+          editing.id,
           { items: [{ key: "dashboard", label: "Y", position: 1 }] },
-          a,
+          writeOnly,
         );
+        await menus.cancelEdit(editing.id, writeOnly);
 
-        /* Archive a draft, mint a live successor — restoring the dead
-         * draft then re-enters the occupied draft slot: a lifecycle
-         * conflict, never an untranslated 500. */
-        const deadDraft = await menus.revise(created.id, a);
-        await menus.archive(deadDraft.id, a);
-        await menus.revise(created.id, a);
-        const restored = await menus
-          .restore(deadDraft.id, a)
-          .catch((e: unknown) => e);
-        expect(code(restored)).toBe("STUDIO_DEF_STATE_INVALID");
+        /* Archive/restore stay lifecycle operations on the canonical
+         * row — restoring a never-published draft is unremarkable now:
+         * no draft slot exists to collide over. */
+        const draft = await menus.create({ name: "Scratch" }, a);
+        await menus.archive(draft.id, a);
+        const restored = await menus.restore(draft.id, a);
+        expect(restored.deletedAt).toBeNull();
+        expect(restored.status).toBe("draft");
       });
     },
   );
@@ -560,7 +996,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         const err = await expectHttp(
           menus.patch(
             created.id,
@@ -596,7 +1032,7 @@ describe("P4-T8 studio builders", () => {
           await insertPermission(tx, tenantId, { key: "employee:read" });
           await insertPermission(tx, tenantId, { key: "team:read" });
         });
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           {
@@ -675,7 +1111,7 @@ describe("P4-T8 studio builders", () => {
             routeId: "employees",
           },
         ];
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         const saveErr = await expectHttp(
           menus.patch(created.id, { items }, a),
           422,
@@ -733,7 +1169,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
 
         /* A tenant CHILD without a route is still rejected — only
          * top-level items may be routeless group headers. */
@@ -815,7 +1251,7 @@ describe("P4-T8 studio builders", () => {
         await repo.withTx((tx) =>
           insertPermission(tx, tenantId, { key: "employee:read" }),
         );
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           {
@@ -864,7 +1300,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
           {
@@ -920,6 +1356,7 @@ describe("P4-T8 studio builders", () => {
                   {
                     kind: "menu",
                     key: "main-nav",
+                    name: "Main navigation",
                     version: 1,
                     schemaVersion: 1,
                     content: { items },
@@ -1531,7 +1968,7 @@ describe("P4-T8 studio builders", () => {
       const tenantId = freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const created = await menus.create({ key: "main-nav" }, a);
+        const created = await menus.create({ name: "Main navigation" }, a);
         const earlyPurge = await menus
           .purge(created.id, a, "too early")
           .catch((e: unknown) => e);
@@ -1568,10 +2005,12 @@ describe("P4-T8 studio builders", () => {
         const afterUnpurge = await menus.get(created.id, a);
         expect(afterUnpurge.purgedAt).toBeNull();
         expect(afterUnpurge.deletedAt).not.toBeNull();
+        /* §10 posture: hard delete has no visibility-state precondition —
+         * an archived draft is exactly what the erasure path consumes. */
         const archivedDelete = await menus
           .hardDelete(created.id, a)
           .catch((e: unknown) => e);
-        expect(code(archivedDelete)).toBe("STUDIO_DEF_STATE_INVALID");
+        expect(archivedDelete).toEqual({ deleted: true, id: created.id });
       });
     },
   );
@@ -1579,13 +2018,12 @@ describe("P4-T8 studio builders", () => {
 
 describe("P4-T8 builder permission metadata", () => {
   it("every verb on all three controllers carries the required studio permission", () => {
-    const expected: Record<string, string[]> = {
+    const shared: Record<string, string[]> = {
       list: ["studio:read"],
       create: ["studio:write"],
       validate: ["studio:write"],
       get: ["studio:read"],
       patch: ["studio:write"],
-      revise: ["studio:write"],
       publish: ["studio:publish"],
       unpublish: ["studio:publish"],
       archive: ["studio:archive"],
@@ -1594,16 +2032,30 @@ describe("P4-T8 builder permission metadata", () => {
       unpurge: ["studio:purge"],
       hardDelete: ["studio:hard-delete"],
     };
-    for (const controller of [
-      StudioMenusController,
-      StudioDashboardsController,
-      StudioThemesController,
-    ]) {
-      const proto = controller.prototype as unknown as Record<string, object>;
+    /* Menus run the canonical+workspace verb set (edit/cancel-edit
+     * checkout + rename); dashboards/themes stay on legacy revise. */
+    const expectedByController: [object, Record<string, string[]>][] = [
+      [
+        StudioMenusController,
+        {
+          ...shared,
+          edit: ["studio:write"],
+          cancelEdit: ["studio:write"],
+          rename: ["studio:write"],
+        },
+      ],
+      [StudioDashboardsController, { ...shared, revise: ["studio:write"] }],
+      [StudioThemesController, { ...shared, revise: ["studio:write"] }],
+    ];
+    for (const [controller, expected] of expectedByController) {
+      const proto = (controller as { prototype: unknown }).prototype as Record<
+        string,
+        object
+      >;
       for (const [method, keys] of Object.entries(expected)) {
         expect(
           Reflect.getMetadata(REQUIRED_PERMISSIONS_KEY, proto[method]!),
-          `${controller.name}.${method}`,
+          `${(controller as { name: string }).name}.${method}`,
         ).toEqual(keys);
       }
     }

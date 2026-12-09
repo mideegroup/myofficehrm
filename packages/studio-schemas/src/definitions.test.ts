@@ -511,6 +511,9 @@ describe("definition grammars", () => {
     const menuDefinition = {
       ...formDefinition,
       key: "main-nav",
+      name: "Main navigation",
+      isWorkspace: false,
+      baseVersion: null,
     };
     const item = {
       tenantId,
@@ -542,10 +545,54 @@ describe("definition grammars", () => {
     ).toBe(false);
   });
 
+  it("enforces the canonical/workspace shape split on menu rows", () => {
+    const canonical = {
+      ...formDefinition,
+      key: "main-nav",
+      name: "Main navigation",
+      isWorkspace: false,
+      baseVersion: null,
+    };
+    expect(menuDefinitionSchema.safeParse(canonical).success).toBe(true);
+    /* Canonical rows must carry a name. */
+    expect(
+      menuDefinitionSchema.safeParse({ ...canonical, name: null }).success,
+    ).toBe(false);
+
+    const workspace = {
+      ...canonical,
+      name: null,
+      status: "draft",
+      isWorkspace: true,
+      baseVersion: 1,
+    };
+    expect(menuDefinitionSchema.safeParse(workspace).success).toBe(true);
+    /* Workspace rows carry no name, no live lifecycle status, and never
+     * lose the checkout baseVersion. */
+    expect(
+      menuDefinitionSchema.safeParse({ ...workspace, name: "Named" }).success,
+    ).toBe(false);
+    expect(
+      menuDefinitionSchema.safeParse({ ...workspace, baseVersion: null })
+        .success,
+    ).toBe(false);
+    expect(
+      menuDefinitionSchema.safeParse({ ...workspace, status: "published" })
+        .success,
+    ).toBe(false);
+    expect(
+      menuDefinitionSchema.safeParse({ ...workspace, status: "suspended" })
+        .success,
+    ).toBe(false);
+  });
+
   it("validates menu parent references, cycles, and depth 2", () => {
     const menuDefinition = menuDefinitionSchema.parse({
       ...formDefinition,
       key: "main-nav",
+      name: "Main navigation",
+      isWorkspace: false,
+      baseVersion: null,
     });
     const root = menuItemSchema.parse({
       tenantId,
@@ -588,6 +635,9 @@ describe("definition grammars", () => {
     const menuDefinition = menuDefinitionSchema.parse({
       ...formDefinition,
       key: "main-nav",
+      name: "Main navigation",
+      isWorkspace: false,
+      baseVersion: null,
     });
     const item = menuItemSchema.parse({
       tenantId,

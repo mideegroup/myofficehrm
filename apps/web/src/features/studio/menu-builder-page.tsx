@@ -20,9 +20,10 @@ import { MenuLabelsTab } from "./menu-labels-tab";
 import { MenuVersionsGrid } from "./menu-versions-grid";
 import {
   fetchAllMenuVersions,
+  groupArtifacts,
   isArchived,
   isPurged,
-  liveChain,
+  publishedArtifact,
   type MenuView,
 } from "./menu-write-path";
 
@@ -35,10 +36,10 @@ function useRegistry() {
 }
 
 /** `/studio/menus` — the two-tab Menu Builder. Tab 1 manages the
- *  main-nav version chain (grid + hierarchy panel); Tab 2 renames the
- *  merged menu labels. Shared state lives here so a grid action can
- *  load any version into the panel — the panel itself derives
- *  editability from the record's status + permissions. */
+ *  menu artifacts (grid + hierarchy panel); Tab 2 renames the merged
+ *  menu labels. Shared state lives here so a grid action can load any
+ *  row — canonical or workspace — into the panel, which derives
+ *  editability from the record's lifecycle position + the lock. */
 export function MenuBuilderPage() {
   const session = useShell();
   const registry = useRegistry();
@@ -83,30 +84,31 @@ export function MenuBuilderPage() {
 
   /** Which grid bucket a detail record belongs to — computed off the
    *  record itself (not `rows`) so post-action loads are correct even
-   *  before the chain refetch lands. */
+   *  before the artifact refetch lands. */
   const viewOf = (detail: StudioMenuDefinition): MenuView =>
-    isPurged(detail) || isArchived(detail)
-      ? "archived"
-      : detail.status === "superseded"
-        ? "superseded"
-        : "active";
+    isPurged(detail) || isArchived(detail) ? "archived" : "active";
 
   const loadDetail = (detail: StudioMenuDefinition) => {
     setRecord(detail);
-    // A post-action load can land outside the current view (e.g. Revise
-    // from the Superseded view mints a draft) — follow it so the grid
-    // keeps showing the loaded row selected.
+    // A post-action load can land outside the current view (e.g. a
+    // restore from the Archived view) — follow it so the grid keeps
+    // showing the loaded row selected.
     if (detail.id !== record?.id && view !== "all") {
       const dest = viewOf(detail);
       if (dest !== view) setView(dest);
     }
   };
 
-  // First paint lands on the live chain head — published beats draft.
+  // First paint lands on the live published artifact — else the first
+  // live canonical (a never-published draft), else nothing.
   useEffect(() => {
     if (rows === null || record !== null) return;
-    const chain = liveChain(rows);
-    const preferred = chain.published ?? chain.draft ?? null;
+    const artifacts = groupArtifacts(rows);
+    const preferred =
+      publishedArtifact(artifacts)?.canonical ??
+      artifacts.find((a) => !isArchived(a.canonical) && !isPurged(a.canonical))
+        ?.canonical ??
+      null;
     if (preferred !== null) loadRow(preferred);
   }, [rows]);
 
@@ -119,10 +121,10 @@ export function MenuBuilderPage() {
     if (viewOf(record) !== view) setRecord(null);
   }, [record, view]);
 
-  /** Post-mutation refresh — reload the chain, re-resolve live nav, and
+  /** Post-mutation refresh — reload the artifact rows, re-resolve live nav, and
    *  re-read the loaded record (its items/status may have changed). The
    *  refetch applies only while the selection still points at the same
-   *  record — a cross-version action (revise/restore/save-as-draft)
+   *  record — a cross-row action (checkout/publish/restore)
    *  already loaded its own detail, and the stale refetch must not
    *  clobber it when it lands later. */
   const changed = () => {

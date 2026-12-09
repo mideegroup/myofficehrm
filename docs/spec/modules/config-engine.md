@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.8
+version: 0.10
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -33,7 +33,7 @@ depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             modules/leave (§6.4 assertion lane, §13 sweep posture),
             roadmap/development-roadmap (§3 authoring rule — the named
             resolutions), adr/0007
-last-updated: 2026-12-08
+last-updated: 2026-12-09
 -->
 
 Phase-4 build spec per `09` §6. `04` is the canon source — §1–§11 stand;
@@ -140,25 +140,30 @@ lifecycle split is this spec's ruling:
   composite document; its "publication" is binding onto a published form
   (§7), and resolving reads see the live row (a label fix takes effect
   without a republish — audit carries the trail).
-- **Composites (versioned definitions):** `form_definitions` (+
+- **Composites (canonical + workspace — §7):** `form_definitions` (+
   `form_sections`, `form_fields`), `menu_definitions` (+ `menu_items`),
   `dashboard_definitions` (+ `dashboard_widgets`), `theme_definitions`
-  (+ `theme_tokens`) — each logical def is a **chain of version rows**;
-  children are content rows of exactly one version (`ON DELETE CASCADE`
-  — dependent children with no standalone business value, `03` §10).
+  (+ `theme_tokens`) — each logical def is **one canonical record**
+  plus at most **one editing copy**; children are content rows of
+  exactly one record (`ON DELETE CASCADE` — dependent children with no
+  standalone business value, `03` §10). Kinds still on the legacy
+  versioned-chain model during the migration window keep a version row
+  per publish — §7.7.
 
-Composite skeleton (every kind shares it):
+Composite skeleton (every kind on the new lifecycle shares it):
 
 ```text
 <kind>_definitions:
   id, tenant_id, key,               -- the logical def identity
-  version          int,             -- 1,2,3… per (tenant_id, key)
-  status           draft|published|superseded,
+  version          int,             -- traceability counter — §7.1
+  status           draft|published|suspended,
+  is_workspace     bool,            -- true = the ephemeral editing copy
+  base_version     int?,            -- workspace only: checked-out version
   schema_version   int,             -- §8
-  published_at?, published_by?,     -- audit trail on the version row
+  published_at?, published_by?,     -- audit trail on the canonical row
   deleted_at, purged_at, created_by, created_at, updated_at
-UNIQUE (tenant_id, key, version)
-UNIQUE (tenant_id, key) WHERE status='draft'      -- ≤1 open draft
+UNIQUE (tenant_id, key) WHERE NOT is_workspace   -- one canonical record
+UNIQUE (tenant_id, key) WHERE is_workspace       -- ≤1 editing copy
 UNIQUE (tenant_id, <singleton-scope>) WHERE status='published'
 ```
 
@@ -235,13 +240,14 @@ form_fields:     id, tenant_id, form_section_id (CASCADE),
 ### 2.4 `MenuDefinition` / `MenuItem`
 
 ```text
-menu_definitions: the composite skeleton + name (the tenant's chain
-                  label — unique across the tenant's non-hard-deleted
-                  chains, service-enforced); key = a tenant-scoped chain
-                  slug minted from name at create — internal plumbing
-                  only (chain identity, lock scope, audit keys), never
-                  displayed. One live published def per tenant resolves
-                  as the 'main-nav' surface — §7.1's named-target-bound
+menu_definitions: the composite skeleton + name (the tenant's label,
+                  owned by the canonical record — workspace rows carry
+                  no name; unique per tenant across non-hard-deleted
+                  canonical records — §7.1); key = a tenant-scoped slug
+                  minted from name at create — internal plumbing only
+                  (artifact identity, lock scope, audit keys), never
+                  displayed. One published menu per tenant resolves as
+                  the 'main-nav' surface — §7.1's named-target-bound
                   ruling
 menu_items:       id, tenant_id, menu_definition_id (CASCADE),
                   key, label, icon?, position int,
@@ -310,7 +316,7 @@ menu_items:       id, tenant_id, menu_definition_id (CASCADE),
     the subtree root and its destination is a natural landing page for
     the section, with no synthetic child row. The self-row ships
     marked interim so it does not ossify into a design pattern.
-- The published menu def — whichever chain holds it — resolves as
+- The published menu def — whichever artifact holds it — resolves as
   `main-nav` and **merges over the code nav** (`config/
   nav.ts` — P2-T1's nav-as-data): tenant items add/reorder within the
   gated groups; they cannot remove or re-gate code items (a code item's
@@ -708,7 +714,7 @@ allowlist — a def narrows it, never widens, `07` §5's gate is code).
   the no-def fallback (§7.3).
 - `FORM_TARGETS` (`['employee']`) · `MENU_TARGETS` (`['main-nav']` —
   the RESOLVE SURFACE vocabulary only; menu def keys are tenant-minted
-  chain slugs per §7.1, never constrained to it) ·
+  slugs per §7.1, never constrained to it) ·
   `DASHBOARD_TARGETS` (`['home']`) · `LAYOUTS` (§2.7's four) ·
   `SCHEME_NAMES` (`17` §3's names — sourced from `packages/theme`'s
   colourmap, never a second copy) · `ICON_SET` (the bounded lucide-name
@@ -748,97 +754,145 @@ The two halves of `04` §9's graceful-degradation rule are asymmetric:
   removed-option and §8.1's below-floor cases degrade the same way —
   raw-key render, "upgrade required" state, never a hard fail.
 
-## 7. Definition Lifecycle — `draft → published → superseded` [DECIDED]
+## 7. Definition Lifecycle — canonical record + editing copy [DECIDED]
 
 `04` is silent on draft-vs-live; the answer shapes every write path —
-decided: **composite defs are versioned; a tenant's live surface is the
-published version; drafts are mutable working state.**
+decided **[2026-12-09 owner ruling, superseding the versioned-chain
+model]**: each composite artifact is **one canonical record**;
+lifecycle transitions update it in place; content edits to a published
+artifact happen in an ephemeral **editing copy**; the audit trail is
+the sole historical record (the employee-record model — a record
+carries its current values; audit carries who changed what, when,
+from→to). Version retention — a row per publish with `superseded`
+history — is abolished platform-wide as the direction.
+
+> **Migration posture (§7.7):** menus implement this model now;
+> forms/dashboards/themes remain on the legacy versioned-chain model
+> until their consumers satisfy the consumer-snapshot rule — the two
+> machines coexist deliberately through the migration window.
 
 ### 7.1 The machine
 
 ```text
-            create            ┌────────┐  revise(published)  ┌────────┐
- ───────────────────────────▶ │  draft │ ──────────────────▶ │  draft │ (v=n+1)
-                              └───┬────┘                     └───┬────┘
-                        publish   │                        publish│
-                                  ▼                              ▼
-   ┌────────────┐  superseded◀── │ published │ ◀─────────────────┘
-   │ superseded │ (same tx)      └─────┬─────┘
-   └────────────┘                      │ unpublish → superseded
+            create        ┌───────┐   first publish    ┌───────────┐
+ ───────────────────────▶ │ draft │ ─────────────────▶ │ published │
+                          └───────┘                    └─────┬─────┘
+                                                             │   ▲
+                                       unpublish             │   │ republish
+                                                             ▼   │
+                                                        ┌───────────┐
+                                                        │ suspended │
+                                                        └───────────┘
+
+   published ── start editing ─▶ workspace ── publish ──▶ published
+                (checkout)       (copy row)   (overwrites the
+                                └─ cancel ─▶ destroyed   canonical)
 ```
 
-- `draft` — mutable: `PATCH` replaces the content tree (sections/fields
-  in one tx — children are content rows of the version); at most ONE
-  draft per `(tenant_id, key)` (the partial unique). `revise` on a
-  published def mints `version+1` draft with the published content
-  copied — the published row never mutates.
-- `published` — **immutable content** (the leave §3.1 posture: a change
-  is a new version, never an in-place edit — concurrent consumers read a
-  stable shape mid-edit). Publish = one tx: draft → `published` (+ audit
-  fields), incumbent published → `superseded`. The race resolves on the
-  partial uniques (loser → `409 STUDIO_PUBLISH_CONFLICT`).
-- `superseded` — immutable history: the audit trail + the rollback
-  source (revise a superseded version to re-publish it). `unpublish`
-  demotes `published → superseded` — the surface falls back to built-in
-  default (§7.3); nothing depends on a def existing.
-- **Target-bound kinds** (forms, dashboards) carry the
-  singleton-publish unique per `(tenant_id, key)` — publish IS apply.
+The **workspace** is not a lifecycle state — it is a second row under
+the same `key` (`is_workspace`, §2.1) created by "start editing" on a
+published artifact: a copy of the canonical content plus
+`base_version` = the canonical's `version` at checkout. It carries no
+metadata — identity lives only on the canonical record — and it
+persists until publish merges it, cancel destroys it, or the parent's
+lifecycle removal destroys it (no expiry; same discipline as drafts).
+
+- `draft` — a never-published canonical record, edited **in place**
+  (nothing live to protect — the editing-copy concept does not apply).
+- `published` — the live configuration, frozen between publishes: the
+  only content write path is workspace → publish overwrite (§7.2);
+  metadata may update in place (§7.5).
+- `suspended` — offline-but-intact: content preserved verbatim,
+  nothing serves. `unpublish` targets `suspended`; for menus a
+  cross-chain publish suspends the incumbent the same way — the
+  incumbent's content is untouched, so republishing it is the
+  lightweight operational rollback.
+- `version` — a monotonic **traceability counter** on the canonical
+  row: increments ONLY when a publish overwrites live configuration
+  (workspace → canonical, §7.2). Metadata writes — rename,
+  import-applied names — are immediate, audited, and NEVER increment
+  it; workspace edits and lifecycle transitions never increment it
+  either. It is metadata, not a row identity — no historical rows
+  exist behind it; §7.6 carries the history.
+- §10 visibility is orthogonal: records archive/purge/hard-delete
+  under the `studio:*` lifecycle keys; a `published` record must be
+  unpublished first (archive ≠ unpublish — the one-published invariant
+  stays meaningful). Hard delete follows §10 — privilege + zero
+  references, no visibility-state precondition; the non-published
+  status gate still applies.
 - **Menus are named-target-bound [DECIDED — 2026-12-08 owner ruling,
-  refined 2026-12-08]:**
-  a tenant may hold multiple named menu chains — `name` is the tenant's
-  label for the chain, `key` is a slug minted from it at create and
-  thereafter internal-only (chain identity/lock scope/audit keys —
-  renames never rewrite it).
+  refined 2026-12-09]:** a tenant may hold multiple named menu
+  artifacts — `name` is the tenant's label, `key` a slug minted from
+  it at create and thereafter internal-only (artifact identity, lock
+  scope, audit keys — renames never rewrite it).
+  - `name` lives on the canonical record only — a single current
+    value, like an employee's name; the `studio.menu.renamed {key,
+    from, to}` audit event is the history. Workspace rows carry no
+    name; **no frozen name snapshots exist anywhere**.
   - **Uniqueness domain**: `name` is unique per tenant across **all
-    non-hard-deleted chains** — active, archived, AND purged-restorable
-    chains hold their names (a chain that still exists owns its name;
-    only hard delete frees it). Enforced service-side at create and
-    rename.
+    non-hard-deleted canonical records** — active, archived, AND
+    purged-restorable artifacts hold their names; only hard delete
+    frees one. Enforced service-side at create/rename (the friendly
+    `409 STUDIO_MENU_NAME_IN_USE`) and backstopped structurally by
+    `UNIQUE (tenant_id, lower(btrim(name))) WHERE NOT is_workspace`.
   - **Restore collision**: restoring an archived (or, for permitted
-    actors, unpurging a purged) chain whose name has since been taken
-    is **rejected until renamed** — the restore/unpurge path accepts a
-    new `name` (rename-then-restore); there is no silent dedupe.
-  - **Rename writes live rows only**: the published row and any live
-    draft take the new name in place; `superseded` rows keep the name
-    they were published under — they are frozen history snapshots, the
-    same immutability posture as their content. Audit entries are
-    immutable too — a rename appends ONE event
-    (`studio.menu.renamed {key, from, to}`); history is never rewritten.
-    A chain's current name reads from its newest version row.
-  - **Singleton publish per tenant**: the live-published unique moves
-    from per-key to per-tenant; publish supersedes the incumbent
-    **across chains** in the same tx. The publish dialog warns
-    explicitly that publishing replaces the named live menu — the
-    operation itself auto-supersedes (already `studio:publish`-gated;
-    no confirm flag).
-  - `resolve/menu` answers "the published menu" regardless of chain;
-    `'main-nav'` survives solely as the resolve-target constant — the
-    API surface and cache key — never user-visible. Drafts, revise,
-    and the one-live-draft-per-chain invariant stay per-`key`
-    (unchanged); the only cross-chain invariants are singleton publish
-    and name uniqueness.
-- **Named kinds** (themes) allow multiple published defs — `key` is the
-  tenant's name, `studio.activeTheme` selects among them (§2.6);
-  publishing a theme never supersedes a sibling.
-- §10 visibility is orthogonal: `draft`/`superseded` rows may be
-  archived/purged/hard-deleted under the `studio:*` lifecycle keys; a
-  `published` row must be unpublished first (archive ≠ unpublish — the
-  one-published invariant stays meaningful). Hard delete gates on zero
-  references per §10 — a published/superseded def referenced by stored
-  history (audited submissions under it) is archive-not-delete.
-- Atoms (`custom_field_definitions`) have no versions — §2.1.
+    actors, unpurging a purged) artifact whose name has since been
+    taken is **rejected until renamed** — the restore/unpurge path
+    accepts a new `name` (rename-then-restore); there is no silent
+    dedupe.
+  - **Rename writes the canonical record only** + one audit event —
+    the rename is live immediately and NEVER increments `version`
+    (name is identity metadata; §7.6's event carries the
+    traceability). Correct in every visibility state by
+    construction; there are no version-row write sets and no
+    historical rows to protect.
+  - **Singleton publish per tenant**: at most one published menu.
+    Publishing menu B **suspends** the incumbent A in the same tx —
+    a status flip only; A's content is never touched. The publish
+    dialog warns explicitly that publishing takes the named live menu
+    offline (already `studio:publish`-gated; no confirm flag).
+  - `resolve/menu` answers "the published menu" regardless of
+    artifact; `'main-nav'` survives solely as the resolve-target
+    constant — the API surface and cache key — never user-visible.
+    The one-workspace-per-artifact invariant stays per-`key`; the only
+    cross-artifact invariants are singleton publish and name
+    uniqueness.
+- **Target-bound kinds** (forms, dashboards — post-migration) carry
+  the singleton-publish unique per `(tenant_id, key)`.
+- **Named kinds** (themes) allow multiple published artifacts — the
+  label is the tenant's name, `studio.activeTheme` selects among them
+  (§2.6); publishing a theme never suspends a sibling.
 
 ### 7.2 Publish — the transaction
 
 Publish validates the COMPLETE def against the current grammar +
-registries (a draft written under grammar v1 publishes at whatever is
-current — the migrate chain runs first, §8.2) → status flips + incumbent
-supersession + audit (`studio.def.published` carrying
-`{kind,key,fromVersion,toVersion}`) in one tx. A publish that would
-dangle a reference — e.g. a bound `custom_field_definitions` row
-archived mid-draft — is a `422` at publish, not a runtime surprise
-(draft→published re-checks liveness, `03` §10's reference-validation
-rule applied to config).
+registries (a workspace checked out under grammar v1 publishes at
+whatever is current — the migrate chain runs first, §8.2), then in
+ONE tx:
+
+- **Workspace → canonical overwrite:** the canonical record's content
+  is replaced in place with the workspace's content; the workspace row
+  is destroyed; `version` increments; the audit event carries a JSON
+  snapshot of the REPLACED content (§7.6's snapshot rule).
+- **Draft → published** (first publish): the status flips; nothing was
+  replaced — the event is lightweight, no snapshot.
+- **Menus:** the tenant's incumbent published menu flips to
+  `suspended` in the same tx — its row otherwise untouched.
+- **Optimistic concurrency — fail loud [DECIDED]:** a workspace
+  publish rejects `409 STUDIO_EDIT_STALE` when the canonical's
+  `version` no longer equals the workspace's `base_version`.
+  There is no merge: cancel, re-checkout, redo. Under the
+  publish-counter rule nothing can increment `version` while a
+  workspace exists (the only bumping write — publish — destroys the
+  workspace in the same tx), so staleness is unreachable by
+  construction; the check stays as the backstop for any future
+  direct-canonical write, not as a reachable guard.
+- The publish race resolves on the partial uniques (loser →
+  `409 STUDIO_PUBLISH_CONFLICT`).
+- A publish that would dangle a reference — e.g. a bound
+  `custom_field_definitions` row archived mid-edit — is a `422` at
+  publish, not a runtime surprise (liveness re-checked at publish —
+  `03` §10's reference-validation rule applied to config).
 
 ### 7.3 Built-in default — the no-def surface [DECIDED]
 
@@ -860,6 +914,101 @@ full-then-hidden), registry metadata resolved (component titles, option
 labels, ref display names), `unresolved` marks per §6.3. Tenant-scoped
 config cache with invalidation-on-write (`02` §9) — defs are hot reads
 by definition.
+
+### 7.5 The editing copy — workspace + record lock [DECIDED]
+
+- The workspace's existence **IS the artifact's edit lock** — no
+  separate lock table: the owner is the copy's `created_by`, the
+  locked-at is its `created_at`; projections expose `lockedBy`/
+  `lockedAt` so surfaces can name the holder.
+- **The lock is ownership-scoped [DECIDED — 2026-12-09 owner
+  ruling]:** the workspace's creator retains every write path
+  (workspace edits, metadata, publish, cancel); every OTHER user's
+  modifications to that artifact — start-editing, workspace writes,
+  rename, import — reject `409 STUDIO_ARTIFACT_LOCKED` with the lock
+  owner in the payload.
+- **Lifecycle transitions are exempt from the lock** — a status flip
+  is not an edit: a sibling artifact's publish may suspend a locked
+  artifact (the singleton invariant applies to everyone), and §10
+  visibility transitions still apply. The lock gates direct writes to
+  the artifact, not platform-invariant status effects.
+- **Canonical content writes are workspace-scoped:** while a
+  workspace exists, direct canonical content writes are blocked for
+  EVERYONE — including the owner — because the workspace is then the
+  artifact's only content write path (a canonical write the later
+  publish overwrites would be silently lost). The labels-tab in-place
+  label edits on a published menu fall under this rule — blocked
+  while a workspace exists, and the surface names the lock owner
+  ("currently being edited by User A" — "you have an open editing
+  session" to the owner).
+- **Metadata vs content [DECIDED]:** metadata (`name`, description,
+  labels) applies DIRECTLY to the canonical record — even while
+  published — landing an audit event but NEVER incrementing
+  `version` (name is identity metadata; the event is the
+  traceability). The lock owner keeps metadata writes mid-edit — they
+  are live config, not session content, so a rename takes effect
+  immediately and survives a later cancel; because it cannot move
+  `version`, it can never stale the owner's own workspace.
+  Content changes always route through the workspace.
+- **Never-published artifacts have no workspace concept** — the
+  canonical record is simply `draft`, edited directly.
+- **Record locking is a platform capability** — reusable by all
+  builders and non-builder records; the editing copy is its first
+  consumer. **Deferred [DECIDED]:** a **Locked Records**
+  administration screen — view current locks (record, owner,
+  locked-at) and force-unlock (destroys the workspace +
+  `edit-force-unlocked` audit row — the verb is reserved in §7.6; the
+  surface lands with the platform locking card).
+
+### 7.6 Audit — the event catalog [DECIDED — 2026-12-09]
+
+Audit is the sole historical source of truth — lifecycle/business
+events only, one row per event, same-tx as the state write:
+
+`created` · `edit-started` · `edit-cancelled` · `metadata-updated` ·
+`renamed` (name-bearing kinds — `{key, from, to}`) · `published` ·
+`unpublished` · `suspended` · `archived` · `restored` · `purged` ·
+`unpurged` · `hard-deleted` · `edit-force-unlocked` (reserved — §7.5's
+deferred admin surface).
+
+- `published` carries `{key, fromVersion, toVersion, actor, at}` —
+  plus a **JSON snapshot of the replaced content** when the publish
+  overwrote live content. First publish replaces nothing →
+  lightweight event. Snapshots answer destruction: suspend/unpublish
+  retain the artifact intact and stay lightweight.
+- `edit-cancelled` is lightweight (copy discarded, lock released) —
+  no content snapshot, by the same logic.
+- **NO audit rows for individual workspace edits** — intermediate
+  states never affected the business; per-edit audit would recreate
+  version history through the audit system, which this model
+  deliberately abandons.
+
+### 7.7 Per-kind cardinality & migration posture [DECIDED]
+
+| Kind | Publish cardinality | Lifecycle model |
+|---|---|---|
+| menus | ≤1 published per tenant — publish suspends the incumbent | **canonical + workspace — now** |
+| themes | many published (named library; `studio.activeTheme` selects) | legacy versioned — until migrated |
+| forms | 1 published per `(tenant_id, key)` target | legacy — migrates ONLY under the consumer-snapshot rule below |
+| dashboards | 1 published per `(tenant_id, key)` target | legacy — until migrated |
+
+- **Consumer-snapshot rule [DECIDED]:** a composite kind migrates to
+  this lifecycle only after its consumers snapshot consumed content
+  at consumption time — historical-fidelity consumers must never rely
+  on a def row being frozen. Forms therefore wait for submission-time
+  form snapshots before migrating; menus/themes/dashboards have no
+  retained-history consumer.
+- **The legacy model** (pre-migration kinds): a row per version —
+  `draft → published → superseded`; `revise` mints `version+1` with
+  the published content copied; `superseded` rows are immutable
+  retained history and the rollback source; `unpublish` demotes to
+  `superseded`. `superseded` is a state of the legacy machine only —
+  the new model has no counterpart and mints no version rows.
+- Menus leave the shared versioned-composite machinery — the new
+  lifecycle lands on a generic canonical+workspace service built to
+  absorb the other kinds as they migrate (shared concerns — advisory
+  locks, audit writes, idempotency, visibility transitions — are
+  extracted as reusable helpers, not duplicated).
 
 ## 8. `schemaVersion` & Config Lifecycle (`04` §9)
 
@@ -908,19 +1057,28 @@ versioned step functions (expand-contract inside the payload — the `14`
 
 - `GET /studio/definitions/export?kinds=` → `{formatVersion:1,
   exportedAt, tenantId, defs:[{kind,key,version,schemaVersion,content,
-  publishedAt}]} — **published defs only** (drafts are working state;
-  the promotable artifact is the live surface). Menu defs additionally
-  carry `name` (the chain label); on import the name lands as stored —
-  live-chain uniqueness is enforced at create/rename, never as a bundle
-  invariant. Row-scoped by RLS — a
+  publishedAt}]} — **published defs only** (workspaces/drafts are
+  working state; the promotable artifact is the live surface). Menu
+  defs additionally carry `name` read from the canonical record; on
+  import the name lands as stored — live uniqueness is enforced at
+  create/rename, never as a bundle invariant. Row-scoped by RLS — a
   tenant's own rows, never cross-tenant.
 - `POST /studio/definitions/import` `{bundle, mode:'dry-run'|'apply'}`:
   dry-run validates the whole bundle against current grammars +
-  registries and reports per-def `{key, action:'create-draft'|
-  'replace-draft', migrated, errors[]}`; apply lands every def as a
-  **draft** — importing never live-flips a tenant's forms (publish stays
-  a tenant act). An existing draft for the key is replaced (drafts are
-  disposable); published defs are untouched.
+  registries and reports per-def `{key, action:'create'|'replace',
+  migrated, errors[]}`; apply routes each def through the artifact's
+  lifecycle — on the canonical model an existing workspace takes the
+  imported content, no workspace → one is checked out from the
+  canonical record, and a never-published artifact's draft canonical
+  is updated directly. The imported name applies to the canonical
+  record IMMEDIATELY under §7.1's uniqueness rules — audited via
+  `renamed`, permanent (it survives a later cancel: it was never
+  session content), and never increments `version` — so the name
+  write must land BEFORE a fresh workspace is minted and can never
+  stale an existing one. Import honors the §7.5 lock — a non-owner's
+  import of a locked artifact rejects `STUDIO_ARTIFACT_LOCKED`. Import never live-flips a tenant's config
+  (publish stays a tenant act); legacy-model kinds keep their
+  draft-landing semantics until migrated.
 - The bundle carries `formatVersion` (the envelope's own version — the
   `14` §5 export precedent), never tenant ids inside `content` —
   defs promote env-to-env key-stable (field `key`s, not uuids, are the
@@ -1013,13 +1171,16 @@ GET/POST /studio/fields · GET/PATCH /studio/fields/:id
   + DELETE (§10 gate — zero form-bindings AND zero stored values)
 GET/POST /studio/forms · GET /studio/forms/:id
   + POST /studio/forms/:id/revise        -- published → new draft version
+                                           (legacy-kind verb — menus use /edit, §7.7)
   + PATCH /studio/forms/:id              -- draft content save (one tx tree)
   + POST /studio/forms/:id/publish · /:id/unpublish
   + POST /studio/forms/validate          -- dry-run grammar check
-  + lifecycle verbs + DELETE on draft/superseded
-GET/POST /studio/menus · …same verb set — create is name-bearing
-  (`{name}` → chain slug + v1 draft); multiple named chains per tenant,
-  one published across them (§7.1)
+  + lifecycle verbs + DELETE per §10 (non-published records)
+GET/POST /studio/menus · GET /studio/menus/:id — create is
+  name-bearing (`{name}` → slug + draft canonical); the new-lifecycle
+  verb set: POST /:id/edit · /:id/cancel-edit · /:id/publish ·
+  /:id/unpublish — multiple named artifacts per tenant, one published
+  across them (§7.1); the §7.5 lock applies
 GET/POST /studio/dashboards · …same verb set (key 'home')
 GET/POST /studio/themes · …same verb set + POST /:id/apply
 GET/PUT /studio/layout                   -- the §2.7 selection
@@ -1061,8 +1222,14 @@ resolution).
 `permission-unknown` · `module-unknown` · `hidden-field` ·
 `read-only-field` · `unbound-field` · `group-denied`) ·
 `STUDIO_DEF_NOT_FOUND` · `STUDIO_DEF_STATE_INVALID` (409 — edit a
-non-draft, publish a non-draft, revise under a live draft) ·
+non-draft, publish a non-draft, start-editing under a live
+workspace) ·
 `STUDIO_PUBLISH_CONFLICT` (409 — the partial-unique race) ·
+`STUDIO_EDIT_STALE` (409 — canonical `version` moved past the
+workspace's `base_version`, §7.2; unreachable under the
+publish-counter rule, retained as the backstop) · `STUDIO_ARTIFACT_LOCKED` (409 —
+another user holds the artifact's edit lock, §7.5; payload names the
+owner) · `STUDIO_MENU_NAME_IN_USE` (409 — §7.1's name domain) ·
 `STUDIO_FIELD_KEY_IN_USE` (409 — across all visibility states, §10) ·
 `STUDIO_FIELD_FROZEN` (422 — §3.2 frozen axes) · `STUDIO_FIELD_REFERENCED`
 (409 — the hard-delete gate) · `SCHEMA_VERSION_UNSUPPORTED` (422 — §8.1)
@@ -1132,8 +1299,12 @@ with the consumer card per the leave.md `13`-v0.6/v0.7 precedent;
   names "config changes" audit content; `04` §9 mandates it):
   `studio.field.{created,updated,activated,deactivated,archived,
   restored,purged,hard-deleted,unpurged}` · `studio.def.{created,
-  updated,published,unpublished,archived,restored,purged,hard-deleted,
-  unpurged,schema-upgraded}` (per-kind `entityType`) ·
+  updated,metadata-updated,renamed,edit-started,edit-cancelled,published,
+  unpublished,suspended,archived,restored,purged,unpurged,hard-deleted,
+  schema-upgraded}` (per-kind `entityType` — §7.6's catalog governs the
+  canonical model; `updated`/revise-era semantics remain for legacy
+  kinds until §7.7 migration) · `studio.def.edit-force-unlocked`
+  reserved — §7.5's deferred admin surface ·
   `studio.layout.changed` · `studio.theme.applied` ·
   `studio.definitions.{exported,imported}` · `employee.customfield.read`
   (non-owner grouped reads — §4.4) · value writes ride the host's own
@@ -1157,12 +1328,13 @@ consumer (the P3-T6 domain lane; findings journal to
 |---|---|---|
 | S1 | Stored def payload fails decode under its recorded `schema_version` — grammar drift/integrity | error |
 | S2 | Published def references unresolvable registry members (`component_id`/`route_id`/`binding`/`icon`/`scheme` — the registry shrank under it) — §6.3's tolerance renders, the finding names it for repair | warning |
-| S3 | One-published invariant — >1 `published` per `(tenant_id, kind, key)` (the partial unique is the guarantee; this is the belt) | error |
+| S3 | One-published invariant — >1 `published` per the kind's cardinality scope (`(tenant_id, key)` target-bound, tenant-wide for menus — §7.7; the partial unique is the guarantee, this is the belt) | error |
 | S4 | Orphaned values — `custom_fields` keys with no live `custom_field_definitions` row (def archived → warning; hard-deleted → the values are permanently orphaned) | warning |
 | S5 | Value-vs-def conformance — stored values failing the live def's current type/options (§3.2's shrink-safe drift; `type` can't drift — it's frozen) | warning |
 | S6 | Dangling settings — `studio.layout`/`studio.activeTheme` naming no enum member/published def (the §8.4 fallback engaged) | warning |
 | S7 | Def `schema_version` below the decode floor — "upgrade required" rendered (§8.1) | error |
 | S8 | File refs inside `custom_fields` blobs pointing at non-clean/deleted `file_objects` — §4.3's serving gate | warning |
+| S9 | Canonical/workspace shape — >1 canonical or >1 workspace per `(tenant_id, kind, key)`; a workspace without its canonical record; `name` on a workspace row (§7.5) | error |
 
 Findings → `last_error` + the findings surface — never silent (the
 leave §6.4/P3-T6 posture).
@@ -1187,15 +1359,20 @@ leave §6.4/P3-T6 posture).
   inside `config`/`overrides`/blobs are value refs, no FK (the same
   posture as any JSONB content).
 - **Uniques [DECIDED]:** `custom_field_definitions (tenant_id, target,
-  key_normalized)` forever-reserved; every def kind `(tenant_id, key,
-  version)`; `(tenant_id, key) WHERE status='draft'`; singleton-publish
-  `(tenant_id, key) WHERE status='published'` on the target-bound kinds
-  (themes hold named published defs — §7.1); `theme_tokens
+  key_normalized)` forever-reserved; canonical-model kinds: `(tenant_id,
+  key) WHERE NOT is_workspace` (one canonical record), `(tenant_id, key)
+  WHERE is_workspace` (≤1 editing copy), `menu_definitions` folded
+  `(tenant_id, lower(btrim(name))) WHERE NOT is_workspace` (§7.1's name
+  domain), singleton-publish `(tenant_id) WHERE status='published'` for
+  menus / `(tenant_id, key)` for target-bound kinds (themes hold named
+  published defs — §7.1); legacy-model kinds keep `(tenant_id, key,
+  version)` + the one-draft partial unique until migrated (§7.7); `theme_tokens
   (theme_definition_id, token)`; `menu_items`/`form_sections`/
   `form_fields`/`dashboard_widgets` per-parent `key` unique.
 - **Grant postures [DECIDED]:** standard DML on all nine (defs are
-  admin content — no append-only ledgers; `superseded` immutability is
-  app-enforced, the `04` §9 audit trail is in `audit_logs`).
+  admin content — no append-only ledgers; canonical frozen-between-publishes +
+  workspace ephemerality are app-enforced, the `04` §9 audit trail is
+  in `audit_logs`).
 - `schema_version NOT NULL` on every def table — `03` §7's rule,
   children included (they decode under their version row's grammar; the
   column is uniform).
@@ -1223,6 +1400,11 @@ leave §6.4/P3-T6 posture).
   collection.
 - **Cache**: tenant-scoped config cache + invalidation-on-write (`02`
   §9); cache keys tenant-prefixed.
+- **Record locking**: §7.5 — the workspace row IS the lock record
+  (owner + locked-at); ownership-scoped, platform-reusable; the Locked
+  Records admin surface is a deferred consumer.
+- **Consumer snapshots**: §7.7's rule — a composite kind migrates only
+  after its consumers snapshot consumed content at consumption time.
 - **Metering**: none — `14` §4's metric set unchanged.
 - **WCAG**: builder output meets the AA target (`04` §3, `08` §7) —
   rendered forms carry labels/help-text/ARIA from the descriptor.
@@ -1247,6 +1429,8 @@ leave §6.4/P3-T6 posture).
   splits (§9.1).
 - Generic page-builder architecture, unrestricted low-code, arbitrary
   CSS/JS/SQL/HTML — permanent (`00` §5), restated as the spec's floor.
+- The **Locked Records** administration screen (§7.5) · per-kind
+  lifecycle migrations (§7.7 — forms await submission-time snapshots).
 - `03`/`04`/`00`/`09`/`13` canon EDITS — findings live in §19 and the
   phase-4 backlog's deferred section, never edits here.
 

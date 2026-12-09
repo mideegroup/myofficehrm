@@ -3402,17 +3402,22 @@ export const formFields = business.table(
     }).onDelete("restrict"),
   ],
 );
-/** config-engine §2.4/§7 — the versioned tenant layer over the code
- *  nav. `key` is the MENU_TARGETS member ('main-nav' in Phase 4);
- *  publish IS apply, hence the singleton-publish partial unique. */
+/** config-engine §2.4/§7 — ONE canonical menu artifact per key plus at
+ *  most one ephemeral workspace row. `key` is the server-minted artifact
+ *  slug (internal only); `name` is the tenant-visible label on canonical
+ *  rows only. Publish IS apply across artifacts, hence the per-tenant
+ *  singleton-publish partial unique. */
 export const menuDefinitions = business.table(
   "menu_definitions",
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     key: text("key").notNull(),
+    name: text("name"),
     version: integer("version").notNull(),
     status: text("status").notNull().default("draft"),
+    isWorkspace: boolean("is_workspace").notNull().default(false),
+    baseVersion: integer("base_version"),
     schemaVersion: integer("schema_version").notNull(),
     idempotencyKey: text("idempotency_key"),
     idempotencyFingerprint: text("idempotency_fingerprint"),
@@ -3430,19 +3435,18 @@ export const menuDefinitions = business.table(
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
-    unique("menu_definitions_tenant_key_version_key").on(
-      t.tenantId,
-      t.key,
-      t.version,
-    ),
-    uniqueIndex("menu_definitions_one_draft_per_key")
+    uniqueIndex("menu_definitions_one_canonical_per_key")
       .on(t.tenantId, t.key)
-      .where(
-        sql`${t.status} = 'draft' AND ${t.deletedAt} IS NULL AND ${t.purgedAt} IS NULL`,
-      ),
-    uniqueIndex("menu_definitions_one_published_per_key")
+      .where(sql`NOT ${t.isWorkspace}`),
+    uniqueIndex("menu_definitions_one_workspace_per_key")
       .on(t.tenantId, t.key)
+      .where(sql`${t.isWorkspace}`),
+    uniqueIndex("menu_definitions_one_published_per_tenant")
+      .on(t.tenantId)
       .where(sql`${t.status} = 'published'`),
+    uniqueIndex("menu_definitions_folded_name_per_tenant")
+      .on(sql`${t.tenantId}`, sql`lower(btrim(${t.name}))`)
+      .where(sql`NOT ${t.isWorkspace}`),
     uniqueIndex("menu_definitions_tenant_idempotency_key")
       .on(t.tenantId, t.idempotencyKey)
       .where(isNotNull(t.idempotencyKey)),
@@ -3450,10 +3454,22 @@ export const menuDefinitions = business.table(
       "menu_definitions_key_check",
       sql`${t.key} ~ '^[a-z][a-z0-9-]{0,63}$'`,
     ),
+    check(
+      "menu_definitions_name_check",
+      sql`(${t.isWorkspace} AND ${t.name} IS NULL) OR (NOT ${t.isWorkspace} AND ${t.name} IS NOT NULL AND length(btrim(${t.name})) BETWEEN 1 AND 200)`,
+    ),
+    check(
+      "menu_definitions_workspace_base_version_check",
+      sql`(${t.isWorkspace} AND ${t.baseVersion} IS NOT NULL AND ${t.baseVersion} > 0) OR (NOT ${t.isWorkspace} AND ${t.baseVersion} IS NULL)`,
+    ),
+    check(
+      "menu_definitions_workspace_status_check",
+      sql`NOT ${t.isWorkspace} OR ${t.status} = 'draft'`,
+    ),
     check("menu_definitions_version_check", sql`${t.version} > 0`),
     check(
       "menu_definitions_status_check",
-      sql`${t.status} IN ('draft', 'published', 'superseded')`,
+      sql`${t.status} IN ('draft', 'published', 'suspended')`,
     ),
     check("menu_definitions_schema_version_check", sql`${t.schemaVersion} > 0`),
   ],

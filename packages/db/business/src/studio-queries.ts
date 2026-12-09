@@ -234,14 +234,25 @@ export async function listCustomFieldDefinitionsByKeys(
 
 export interface InsertCompositeDefinitionInput {
   key: string;
+  /** Menus only — the tenant-visible artifact label (§7.1). */
+  name?: string | null | undefined;
   version: number;
-  status?: "draft" | "published" | "superseded" | undefined;
+  status?: "draft" | "published" | "superseded" | "suspended" | undefined;
   schemaVersion: number;
   publishedAt?: Date | null | undefined;
   publishedBy?: string | null | undefined;
   createdBy?: string | null | undefined;
   idempotencyKey?: string | null | undefined;
   idempotencyFingerprint?: string | null | undefined;
+}
+
+/** Menu canonical+workspace rows. Canonical inserts carry the artifact
+ *  name and no baseVersion; workspace inserts carry no name and the
+ *  canonical version they checked out (§7.5). */
+export interface InsertMenuDefinitionInput extends InsertCompositeDefinitionInput {
+  name: string | null;
+  isWorkspace?: boolean | undefined;
+  baseVersion?: number | null | undefined;
 }
 
 async function insertReturning<T>(rows: T[], table: string): Promise<T> {
@@ -555,7 +566,7 @@ export async function listFormFieldsBySectionIds(
 export async function insertMenuDefinition(
   tx: BusinessTx,
   tenantId: string,
-  input: InsertCompositeDefinitionInput,
+  input: InsertMenuDefinitionInput,
 ): Promise<MenuDefinitionRow> {
   return insertReturning(
     await tx
@@ -568,17 +579,11 @@ export async function insertMenuDefinition(
 
 export async function findPublishedMenuDefinition(
   tx: BusinessTx,
-  key: string,
 ): Promise<MenuDefinitionRow | undefined> {
   const rows = await tx
     .select()
     .from(menuDefinitions)
-    .where(
-      and(
-        eq(menuDefinitions.key, key),
-        eq(menuDefinitions.status, "published"),
-      ),
-    )
+    .where(eq(menuDefinitions.status, "published"))
     .limit(1);
   return rows[0];
 }
@@ -859,7 +864,7 @@ export async function listMenuDefinitionsByKey(
     .select()
     .from(menuDefinitions)
     .where(eq(menuDefinitions.key, key))
-    .orderBy(asc(menuDefinitions.version));
+    .orderBy(asc(menuDefinitions.isWorkspace), asc(menuDefinitions.version));
   return forUpdate ? q.for("update") : q;
 }
 
@@ -944,7 +949,9 @@ export async function deleteThemeTokensForDefinition(
 }
 
 export interface UpdateCompositeDefinitionPatch {
-  status?: "draft" | "published" | "superseded" | undefined;
+  status?: "draft" | "published" | "superseded" | "suspended" | undefined;
+  name?: string | null | undefined;
+  version?: number | undefined;
   schemaVersion?: number | undefined;
   publishedAt?: Date | null | undefined;
   publishedBy?: string | null | undefined;
@@ -956,7 +963,8 @@ export async function updateMenuDefinition(
   tx: BusinessTx,
   id: string,
   patch: UpdateCompositeDefinitionPatch,
-  expectedStatus?: "draft" | "published" | "superseded" | undefined,
+  expectedStatus?:
+    "draft" | "published" | "superseded" | "suspended" | undefined,
 ): Promise<MenuDefinitionRow | undefined> {
   const rows = await tx
     .update(menuDefinitions)
@@ -1130,23 +1138,23 @@ export async function listMenuDefinitions(
     .orderBy(asc(menuDefinitions.key), asc(menuDefinitions.version));
 }
 
-export async function supersedePublishedMenuDefinitions(
+/** Canonical-model menus suspend the incumbent by status flip ONLY —
+ *  content, version, and published audit stamps stay untouched so a later
+ *  republish is the lightweight rollback (config-engine §7.1). */
+export async function suspendPublishedMenuDefinitions(
   tx: BusinessTx,
-  key: string,
   exceptId: string,
 ): Promise<MenuDefinitionRow[]> {
   return tx
     .update(menuDefinitions)
     .set({
-      status: "superseded",
-      publishedAt: null,
-      publishedBy: null,
+      status: "suspended",
       updatedAt: new Date(),
     })
     .where(
       and(
-        eq(menuDefinitions.key, key),
         eq(menuDefinitions.status, "published"),
+        eq(menuDefinitions.isWorkspace, false),
         ne(menuDefinitions.id, exceptId),
       ),
     )
