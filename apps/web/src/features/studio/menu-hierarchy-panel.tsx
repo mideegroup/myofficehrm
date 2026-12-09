@@ -245,22 +245,28 @@ export function MenuHierarchyPanel({
    *  — a buffer belonging to another record would overwrite this record's
    *  items wholesale on apply+save — and when the buffer is unmodified,
    *  so refetches can't silently stale it. An EDITED buffer survives
-   *  same-record updates only. */
+   *  same-record updates only — and clearing the field IS an edit, so the
+   *  effect deliberately does NOT depend on jsonText: reseeds are driven
+   *  by source changes (record/items/view) and never by the user's own
+   *  typing, or Select All–Delete would resurrect the items being
+   *  replaced. The current text is read through the liveState mirror,
+   *  which the earlier-declared sync effect refreshes first. */
   useEffect(() => {
     if (view !== "json") return;
     const recordId = record?.id ?? null;
     const decision = jsonBufferReseed({
       bufferRecordId: jsonRecordId.current,
       recordId,
-      bufferText: jsonText,
+      bufferText: liveState.current.jsonText,
       seedText: jsonSeed.current,
       itemsText: JSON.stringify(items, null, 2),
     });
-    if (decision === null) return;
+    if (decision === null || decision.text === liveState.current.jsonText)
+      return;
     jsonRecordId.current = recordId;
     jsonSeed.current = decision.text;
     setJsonText(decision.text);
-  }, [items, view, record, jsonText]);
+  }, [items, view, record]);
 
   const persistItems = async (patch: () => Promise<unknown>) => {
     setSaving(true);

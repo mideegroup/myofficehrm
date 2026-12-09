@@ -26,18 +26,23 @@ export interface JsonBufferReseedArgs {
  *  Rules:
  *  - a buffer belonging to a DIFFERENT record always reseeds — even one
  *    the user edited, because those edits describe another record's
- *    content and can never validly apply here;
+ *    content and can never validly apply here. This rule also covers
+ *    initialization: an unstamped buffer (null owner) never matches the
+ *    displayed record, so first seeding needs no separate signal;
  *  - an UNMODIFIED buffer reseeds even for the same record — there is no
  *    user-authored content to preserve, so the buffer follows refetches
  *    and save round-trips instead of going silently stale;
  *  - an EDITED buffer survives same-record updates — the user's unapplied
  *    edits are never clobbered by a refetch of the record they belong to.
+ *    EMPTY text is an edit like any other: seeds are always non-empty
+ *    serializations, so a blank buffer is necessarily user-authored
+ *    (Select All–Delete) and must survive — reseeding it would resurrect
+ *    the items the user is trying to replace.
  */
 export function jsonBufferReseed(
   args: JsonBufferReseedArgs,
 ): { text: string } | null {
   if (args.bufferRecordId !== args.recordId) return { text: args.itemsText };
-  if (args.bufferText === "" || args.bufferText === args.seedText)
-    return { text: args.itemsText };
+  if (args.bufferText === args.seedText) return { text: args.itemsText };
   return null;
 }

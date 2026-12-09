@@ -73,7 +73,11 @@ describe("jsonBufferReseed", () => {
     expect(decision).toBeNull();
   });
 
-  it("reseeds an empty buffer regardless of ownership", () => {
+  it("preserves a user-cleared buffer on the same record — Select All–Delete stays blank", () => {
+    /* Seeds are always non-empty serializations, so a blank buffer is
+     * necessarily user-authored: the editor cleared the field to type a
+     * replacement. Reseeding it would resurrect the very items being
+     * replaced — the blank field must survive same-record activity. */
     const decision = jsonBufferReseed({
       bufferRecordId: "alpha-id",
       recordId: "alpha-id",
@@ -81,7 +85,34 @@ describe("jsonBufferReseed", () => {
       seedText: ALPHA_ITEMS,
       itemsText: ALPHA_ITEMS,
     });
-    expect(decision).toEqual({ text: ALPHA_ITEMS });
+    expect(decision).toBeNull();
+  });
+
+  it("a user-cleared buffer survives even a same-record refetch while the user edits", () => {
+    const refetched = JSON.stringify(
+      [{ key: "alpha-link", label: "Alpha renamed", position: 1 }],
+      null,
+      2,
+    );
+    const decision = jsonBufferReseed({
+      bufferRecordId: "alpha-id",
+      recordId: "alpha-id",
+      bufferText: "",
+      seedText: ALPHA_ITEMS,
+      itemsText: refetched,
+    });
+    expect(decision).toBeNull();
+  });
+
+  it("a blank buffer still reseeds on a record switch — safety dominates preservation", () => {
+    const decision = jsonBufferReseed({
+      bufferRecordId: "alpha-id",
+      recordId: "beta-id",
+      bufferText: "",
+      seedText: ALPHA_ITEMS,
+      itemsText: BETA_ITEMS,
+    });
+    expect(decision).toEqual({ text: BETA_ITEMS });
   });
 
   it("reseeds a never-stamped buffer onto the current record", () => {
