@@ -7,6 +7,7 @@ CREATE TABLE business.role_permissions (
   id            uuid NOT NULL DEFAULT gen_random_uuid(),
   role_id       uuid NOT NULL,
   permission_id uuid NOT NULL,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, role_id, permission_id),

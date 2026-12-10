@@ -1,5 +1,5 @@
 -- vN−1 query surface — lifecycle_events (append-only, §3.1): the event
--- record INSERT + pending read, plus the 0055 recorded seam — the
+-- record INSERT + pending read, plus the lifecycle_events.applied_at recorded seam — the
 -- pending-apply sweep's UPDATE on the bounded column grant
 -- (applied_at). The UPDATE shape is the grant's regression gate: if the
 -- column grant ever lapses this replay fails loudly.

@@ -19,7 +19,7 @@ import {
  * hash from the edit forward) and nothing here disagrees. The chain is
  * tamper-EVIDENCE against ordinary edits, not tamper-PROOF against an
  * attacker who owns the database — that bound is why the runtime role
- * lost UPDATE/DELETE on these tables (migration 0025).
+ * lost UPDATE/DELETE on these tables (the audit-chain grant posture).
  */
 
 /** The stored-row shape both audit tables satisfy for verification. */

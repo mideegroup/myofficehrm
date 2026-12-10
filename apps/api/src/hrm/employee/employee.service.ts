@@ -3470,7 +3470,7 @@ export class EmployeeService {
    * never a parallel write path, so latest-mover rules bind identically.
    * Each event is its own tx (one event's failure rolls back only
    * itself — a bad row doesn't wedge the queue); `applied_at` marking
-   * rides the recorded `UPDATE (applied_at)` column grant (0055).
+   * rides the recorded `UPDATE (applied_at)` column grant on lifecycle_events.applied_at.
    * The record-time outbox row already emitted `employee.<verb>`
    * (pending:true) — apply writes the audit pair, not a second
    * emission (§3.4: one event, one outbox row).

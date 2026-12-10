@@ -2190,7 +2190,7 @@ export class WorkflowCoreService {
     // before authority: same task + same decision → the recorded
     // outcome (no re-write); same task + different decision → the key
     // is claimed by another shape → 409. The store is SHAPE-scoped,
-    // not actor-scoped (the 0059/ledger precedent — the key is claimed
+    // not actor-scoped (the employee_documents/ledger idempotency precedent — the key is claimed
     // by the write's shape, `createdBy` is never compared): `(task +
     // key + decision)` is the capability — a replay can only READ BACK
     // the recorded outcome, never write through it.

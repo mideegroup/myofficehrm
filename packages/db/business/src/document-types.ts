@@ -1,6 +1,6 @@
 /**
  * `documentType` starter vocabulary (employee-core §5.2 [DECIDED],
- * mirrored by migration 0044's CHECK) — schema-domain canon, same
+ * mirrored by the employee_documents CHECK) — schema-domain canon, same
  * posture as `seed.ts`: the Phase-2 column is plain text against the
  * starter enum; tenant-extensible types arrive via the Phase-4 config
  * layer (`04` entities), never by writing a new literal into a row.

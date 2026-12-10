@@ -384,7 +384,7 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
               ($1, $3, '2025-01-02', 90000, 'LKR', 'monthly', 'hire')`,
       [tenantId, e1, e2],
     );
-    // A correction chain — 0056's CHECK makes supersedes_id
+    // A correction chain — the compensation_records CHECK makes supersedes_id
     // non-nullable on corrections (why the manifest can't selfNull
     // it); the row proves a whole-set delete passes the NO ACTION FK.
     await q(

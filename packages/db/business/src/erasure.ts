@@ -615,7 +615,8 @@ export async function eraseSubjectRows(
     for (const rel of ERASURE_MANIFEST.subjectRelease) {
       if (rel.scope !== "employee") continue;
       await client.query(
-        `UPDATE business.${rel.table} SET ${rel.column} = NULL
+        `UPDATE business.${rel.table}
+           SET ${rel.column} = NULL, rowversion = rowversion + 1
           WHERE tenant_id = $1 AND ${rel.column} = $2`,
         [tenantId, subject.employeeId],
       );
@@ -670,7 +671,8 @@ export async function eraseSubjectRows(
     );
     const cancelledExports = await client.query(
       `UPDATE business.report_executions
-          SET status = 'cancelled', completed_at = now(), updated_at = now()
+          SET status = 'cancelled', completed_at = now(), updated_at = now(),
+               rowversion = rowversion + 1
         WHERE tenant_id = $1 AND status IN ('queued', 'running')`,
       [tenantId],
     );
@@ -688,7 +690,8 @@ export async function eraseSubjectRows(
           WHERE x.tenant_id = $1 AND x.file_object_id IS NOT NULL
        ), unlinked AS (
          UPDATE business.report_executions x
-            SET file_object_id = NULL, updated_at = now()
+            SET file_object_id = NULL, updated_at = now(),
+               rowversion = rowversion + 1
            FROM doomed d
           WHERE x.tenant_id = $1 AND x.id = d.execution_id
        )
@@ -973,7 +976,8 @@ export async function eraseTenantRows(
       if (entry.tenant !== "delete") continue;
       for (const col of entry.selfNull ?? []) {
         await client.query(
-          `UPDATE business.${entry.table} SET ${col} = NULL
+          `UPDATE business.${entry.table}
+             SET ${col} = NULL, rowversion = rowversion + 1
             WHERE tenant_id = $1 AND ${col} IS NOT NULL`,
           [tenant.id],
         );

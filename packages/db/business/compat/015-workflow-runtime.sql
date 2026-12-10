@@ -1,5 +1,5 @@
 -- vN−1 query surface — the Phase-3 workflow runtime shapes (leave.md
--- §7.1) exactly as the previous release writes them. 0099 adds pinned
+-- §7.1) exactly as the previous release writes them. the consolidated workflow runtime shape adds pinned
 -- version/node linkage, SLA/manual-task fields, bounded context, and the
 -- additive `completed` status; every added column must stay nullable or
 -- defaulted so these old INSERT/UPDATE/SELECT shapes keep working.

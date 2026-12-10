@@ -107,7 +107,12 @@ export async function claimDueJobs(
     .$dynamic();
   return tx
     .update(scheduledJobs)
-    .set({ status: "running", lockedAt: now, lastError: null })
+    .set({
+      rowversion: sql`${scheduledJobs.rowversion} + 1`,
+      status: "running",
+      lockedAt: now,
+      lastError: null,
+    })
     .where(inArray(scheduledJobs.id, due))
     .returning();
 }
@@ -122,6 +127,7 @@ export async function reclaimStaleJobs(
   return tx
     .update(scheduledJobs)
     .set({
+      rowversion: sql`${scheduledJobs.rowversion} + 1`,
       status: "pending",
       attempts: sql`${scheduledJobs.attempts} + 1`,
       lastError: "runner lost the claim",
@@ -163,7 +169,10 @@ export async function touchJobHeartbeat(
 ): Promise<boolean> {
   const rows = await tx
     .update(scheduledJobs)
-    .set({ lockedAt: at })
+    .set({
+      rowversion: sql`${scheduledJobs.rowversion} + 1`,
+      lockedAt: at,
+    })
     .where(claimFence(id, generation))
     .returning({ id: scheduledJobs.id });
   return rows.length > 0;
@@ -181,6 +190,7 @@ export async function completeJob(
   const rows = await tx
     .update(scheduledJobs)
     .set({
+      rowversion: sql`${scheduledJobs.rowversion} + 1`,
       status: "done",
       lastRunAt: at,
       lockedAt: null,
@@ -208,6 +218,7 @@ export async function rescheduleJob(
   const rows = await tx
     .update(scheduledJobs)
     .set({
+      rowversion: sql`${scheduledJobs.rowversion} + 1`,
       status: "pending",
       runAt: nextRunAt,
       lastRunAt: at,
@@ -239,6 +250,7 @@ export async function failJobAttempt(
   const rows = await tx
     .update(scheduledJobs)
     .set({
+      rowversion: sql`${scheduledJobs.rowversion} + 1`,
       status: nextRunAt === null ? "failed" : "pending",
       attempts: sql`${scheduledJobs.attempts} + 1`,
       runAt: nextRunAt ?? undefined,
@@ -295,7 +307,13 @@ export async function ensureSweepJob(
   if (row.status === "failed" || row.status === "cancelled") {
     await tx
       .update(scheduledJobs)
-      .set({ status: "pending", runAt, attempts: 0, lockedAt: null })
+      .set({
+        rowversion: sql`${scheduledJobs.rowversion} + 1`,
+        status: "pending",
+        runAt,
+        attempts: 0,
+        lockedAt: null,
+      })
       .where(eq(scheduledJobs.id, row.id));
   }
 }
@@ -384,7 +402,11 @@ export async function updateImportJob(
 ): Promise<ImportJobRow | undefined> {
   const rows = await tx
     .update(importJobs)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${importJobs.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(importJobs.id, id))
     .returning();
   return rows[0];

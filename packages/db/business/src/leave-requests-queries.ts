@@ -398,7 +398,11 @@ export async function updateLeaveRequest(
 ): Promise<LeaveRequestRow | undefined> {
   const rows = await tx
     .update(leaveRequests)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${leaveRequests.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(leaveRequests.id, id))
     .returning();
   return rows[0];

@@ -7,6 +7,7 @@ CREATE TABLE business.password_history (
   id            uuid        NOT NULL DEFAULT gen_random_uuid(),
   user_id       uuid        NOT NULL,
   password_hash text        NOT NULL,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, user_id)

@@ -22,6 +22,7 @@ CREATE TABLE business.user_tokens (
   accepted_at timestamptz,                 -- invite only
   status      text        NOT NULL
               CHECK (status IN ('pending', 'used', 'revoked', 'expired')),
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, token_hash),

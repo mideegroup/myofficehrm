@@ -715,7 +715,12 @@ export async function claimReportExecution(
   return (
     await tx
       .update(reportExecutions)
-      .set({ status: "running", startedAt: at, updatedAt: at })
+      .set({
+        rowversion: sql`${reportExecutions.rowversion} + 1`,
+        status: "running",
+        startedAt: at,
+        updatedAt: at,
+      })
       .where(
         and(
           eq(reportExecutions.id, id),
@@ -758,7 +763,12 @@ export async function rependNextQueuedReportExportJob(
   if (next[0] === undefined) return;
   await tx
     .update(scheduledJobs)
-    .set({ status: "pending", runAt: new Date(), lockedAt: null })
+    .set({
+      rowversion: sql`${scheduledJobs.rowversion} + 1`,
+      status: "pending",
+      runAt: new Date(),
+      lockedAt: null,
+    })
     .where(
       and(
         eq(scheduledJobs.type, "report.export"),
@@ -774,7 +784,12 @@ export async function cancelReportExecution(
   return (
     await tx
       .update(reportExecutions)
-      .set({ status: "cancelled", completedAt: at, updatedAt: at })
+      .set({
+        rowversion: sql`${reportExecutions.rowversion} + 1`,
+        status: "cancelled",
+        completedAt: at,
+        updatedAt: at,
+      })
       .where(
         and(
           eq(reportExecutions.id, id),
@@ -793,6 +808,7 @@ export async function completeReportExecution(
     await tx
       .update(reportExecutions)
       .set({
+        rowversion: sql`${reportExecutions.rowversion} + 1`,
         status: "completed",
         rowCount: patch.rowCount,
         byteSize: patch.byteSize,
@@ -820,6 +836,7 @@ export async function failReportExecution(
     await tx
       .update(reportExecutions)
       .set({
+        rowversion: sql`${reportExecutions.rowversion} + 1`,
         status: "failed",
         errorCode: patch.code,
         errorMessage: patch.message.slice(0, 1000),
@@ -870,7 +887,11 @@ export async function clearReportExecutionArtifact(
 ): Promise<void> {
   await tx
     .update(reportExecutions)
-    .set({ fileObjectId: null, updatedAt: at })
+    .set({
+      rowversion: sql`${reportExecutions.rowversion} + 1`,
+      fileObjectId: null,
+      updatedAt: at,
+    })
     .where(eq(reportExecutions.id, id));
 }
 export async function deleteReportArtifactFile(
@@ -983,7 +1004,7 @@ export async function findReportDefinitionByKey(
 }
 
 /** First-mint replay lookup — the draft version row is the receipt
- *  carrier (the workflow-version precedent, 0101). */
+ *  carrier (the workflow_versions idempotency precedent). */
 export async function findReportDefinitionByIdempotencyKey(
   tx: BusinessTx,
   key: string,
@@ -1023,7 +1044,11 @@ export async function updateReportDefinition(
 ): Promise<ReportDefinitionRow | undefined> {
   const rows = await tx
     .update(reportDefinitions)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${reportDefinitions.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(reportDefinitions.id, id),

@@ -20,6 +20,7 @@ CREATE TABLE business.authentication_events (
   failure_reason text,
   ip             inet,
   user_agent     text,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at     timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id)
 );

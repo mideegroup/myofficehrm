@@ -888,6 +888,7 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
       name: "Validation menu",
       version: 1,
       status: "draft",
+      rowversion: 1,
       isWorkspace: false,
       baseVersion: null,
       schemaVersion: SCHEMA_VERSIONS.menu,

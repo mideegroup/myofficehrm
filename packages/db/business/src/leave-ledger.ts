@@ -349,6 +349,7 @@ export async function recomputeLeaveBalance(
   const rows = await tx
     .update(leaveBalances)
     .set({
+      rowversion: sql`${leaveBalances.rowversion} + 1`,
       entitled: sql`coalesce((
         select sum(${leaveEntitlements.amount}) from ${leaveEntitlements}
         where ${leaveEntitlements.employeeId} = ${key.employeeId}

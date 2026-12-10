@@ -158,6 +158,7 @@ export async function updateWebhookSubscription(
     .update(webhookSubscriptions)
     .set({
       ...patch,
+      rowversion: sql`${webhookSubscriptions.rowversion} + 1`,
       ...(patch.events === undefined ? {} : { events: [...patch.events] }),
       updatedAt: new Date(),
     })
@@ -388,7 +389,11 @@ export async function claimDueWebhookDeliveries(
   if (rows.length === 0) return [];
   return tx
     .update(webhookDeliveries)
-    .set({ nextAttemptAt: leaseUntil, updatedAt: now })
+    .set({
+      rowversion: sql`${webhookDeliveries.rowversion} + 1`,
+      nextAttemptAt: leaseUntil,
+      updatedAt: now,
+    })
     .where(
       and(
         eq(webhookDeliveries.tenantId, tenantId),
@@ -447,6 +452,7 @@ export async function markWebhookDeliveryDelivered(
   const rows = await tx
     .update(webhookDeliveries)
     .set({
+      rowversion: sql`${webhookDeliveries.rowversion} + 1`,
       status: "delivered",
       attempts: sql`${webhookDeliveries.attempts} + 1`,
       nextAttemptAt: null,
@@ -481,6 +487,7 @@ export async function markWebhookDeliveryAttemptFailed(
   const rows = await tx
     .update(webhookDeliveries)
     .set({
+      rowversion: sql`${webhookDeliveries.rowversion} + 1`,
       status: input.terminal ? "failed" : "pending",
       attempts: sql`${webhookDeliveries.attempts} + 1`,
       nextAttemptAt: input.nextAttemptAt,

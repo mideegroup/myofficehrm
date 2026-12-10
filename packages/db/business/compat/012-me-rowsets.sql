@@ -1,6 +1,6 @@
--- vN−1 query surface — the §6 employee-owned row set pre-0060 shape:
+-- vN−1 query surface — the §6 employee-owned row set pre-idempotency_key shape:
 -- emergency_contacts + employee_dependants INSERTs (idempotency_key did
--- not exist — 0060 added it for the `me/` ESS create dedupe), the
+-- not exist — the rowset consolidation carries it for the `me/` ESS create dedupe), the
 -- `me/` reads, notes, and the catalog-backed skills/qualifications rows.
 INSERT INTO business.emergency_contacts
   (tenant_id, employee_id, name, relationship, phone, is_primary)

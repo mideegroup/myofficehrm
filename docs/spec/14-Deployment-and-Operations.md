@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.9
+version: 0.10
 class: normative
 owner: product owner
 depends-on: 00 (F3, F6–F8, F13, D4, D8, D19), 03 (catalog schema, §11 RLS/migration rules),
             adr/0007 (placement + isolation tiers), 12 (procurement assets)
-last-updated: 2026-11-30
+last-updated: 2026-12-10
 -->
 
 Deployment topology and the operations layer for all three modes. One
@@ -120,6 +120,11 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
 - **How far behind can an instance be?** Any distance — the runner catches
   up sequentially through every intermediate migration; no version
   skipping.
+- **Applied-migration immutability becomes absolute at the first tagged
+  release:** the pre-release consolidation/renumbering landing with the
+  `rowversion` schema convention is the final sanctioned renumber; after
+  the first tagged release, applied migration bytes are immutable without
+  exception.
 
 ## 4. Metering & Entitlement Ops
 

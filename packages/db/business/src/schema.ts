@@ -55,6 +55,7 @@ export const users = business.table(
     mfaEnabled: boolean("mfa_enabled").notNull().default(false),
     totpSecret: text("totp_secret"),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -83,6 +84,7 @@ export const passwordHistory = business.table(
     id: uuid("id").notNull().defaultRandom(),
     userId: uuid("user_id").notNull(),
     passwordHash: text("password_hash").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -112,6 +114,7 @@ export const userTokens = business.table(
     invitedBy: uuid("invited_by"), // value ref to a User id
     acceptedAt: timestamp("accepted_at", { withTimezone: true }),
     status: text("status").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -144,6 +147,7 @@ export const roles = business.table(
     name: text("name").notNull(),
     description: text("description"),
     isSystem: boolean("is_system").notNull().default(false),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -162,6 +166,7 @@ export const permissions = business.table(
     key: text("key").notNull(), // resource:action — employee:read,
     // compensation:read, field:salary:read
     description: text("description"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -179,6 +184,7 @@ export const rolePermissions = business.table(
     id: uuid("id").notNull().defaultRandom(),
     roleId: uuid("role_id").notNull(),
     permissionId: uuid("permission_id").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -212,6 +218,7 @@ export const userRoles = business.table(
     scopeLocationId: uuid("scope_location_id"),
     scopeManagerId: uuid("scope_manager_id"),
     scopeGroupId: uuid("scope_group_id"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -272,6 +279,7 @@ export const scopeGroups = business.table(
     description: text("description"),
     active: boolean("active").notNull().default(true),
     createdBy: uuid("created_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -308,6 +316,7 @@ export const scopeGroupMembers = business.table(
     scopeGroupId: uuid("scope_group_id").notNull(),
     departmentId: uuid("department_id"),
     locationId: uuid("location_id"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -361,6 +370,7 @@ export const sessions = business.table(
     deviceInfo: text("device_info"),
     userAgent: text("user_agent"),
     ip: inet("ip"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -391,6 +401,7 @@ export const mfaRecoveryCodes = business.table(
     userId: uuid("user_id").notNull(),
     codeHash: text("code_hash").notNull(),
     usedAt: timestamp("used_at", { withTimezone: true }),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -416,6 +427,7 @@ export const apiKeys = business.table(
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     createdBy: uuid("created_by").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -426,7 +438,7 @@ export const apiKeys = business.table(
     foreignKey({
       columns: [t.tenantId, t.createdBy],
       foreignColumns: [users.tenantId, users.id],
-      // policy choice (migration 0019): a key dies with its creator —
+      // policy choice (the api_keys create migration): a key dies with its creator —
       // CASCADE, not SET NULL/RESTRICT. Revisit if "who created this"
       // must outlive the creator's deletion.
     }).onDelete("cascade"),
@@ -445,6 +457,7 @@ export const authenticationEvents = business.table(
     failureReason: text("failure_reason"),
     ip: inet("ip"),
     userAgent: text("user_agent"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -473,6 +486,7 @@ export const tenantSettings = business.table(
     tenantId: uuid("tenant_id").notNull(),
     key: text("key").notNull(),
     value: jsonb("value").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -499,6 +513,7 @@ export const passwordPolicies = business.table(
     historyCount: integer("history_count").notNull(),
     lockoutAttempts: integer("lockout_attempts").notNull(),
     lockoutDurationMinutes: integer("lockout_duration_minutes").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -520,7 +535,7 @@ export const passwordPolicies = business.table(
  * unique per tenant so a lock-skipping writer collides rather than
  * forking. `timestamp` is writer-supplied too (no DEFAULT — a hashed
  * value must be reproducible by the verifier). Append-only posture:
- * migration 0025 grants app_runtime SELECT+INSERT only (UPDATE/DELETE
+ * the business.audit_logs grant posture gives app_runtime SELECT+INSERT only (UPDATE/DELETE
  * are the tamper vectors — policy-coverage.json grantExceptions).
  */
 export const auditLogs = business.table(
@@ -543,6 +558,7 @@ export const auditLogs = business.table(
     userAgent: text("user_agent"),
     prevHash: text("prev_hash"),
     hash: text("hash").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -555,7 +571,7 @@ export const auditLogs = business.table(
   ],
 );
 
-// ── Org structure (spec 03 §4, P2-T5 — migrations 0028–0036) ──────────
+// ── Org structure (spec 03 §4, P2-T5 — migrations 0025–0033) ──────────
 //
 // The org scaffold every later module hangs off. Three conventions the
 // spec decisions carry that plain Drizzle can't fully express (the SQL
@@ -589,6 +605,7 @@ export const legalEntities = business.table(
     timezone: text("timezone").notNull(),
     parentEntityId: uuid("parent_entity_id"),
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -628,6 +645,7 @@ export const departments = business.table(
     parentDepartmentId: uuid("parent_department_id"),
     managerId: uuid("manager_id"), // value ref → Employee (lands P2-T6)
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -668,6 +686,7 @@ export const grades = business.table(
     name: text("name").notNull(),
     rank: integer("rank").notNull(),
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -692,6 +711,7 @@ export const positions = business.table(
     departmentId: uuid("department_id"),
     gradeId: uuid("grade_id"),
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -729,6 +749,7 @@ export const costCenters = business.table(
     name: text("name").notNull(),
     legalEntityId: uuid("legal_entity_id"),
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -770,6 +791,7 @@ export const locations = business.table(
     timezone: text("timezone").notNull(),
     address: text("address"),
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -802,6 +824,7 @@ export const workSchedules = business.table(
     }).notNull(),
     timezone: text("timezone").notNull(),
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -824,6 +847,7 @@ export const holidayCalendars = business.table(
     country: text("country").notNull(),
     region: text("region"),
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -848,6 +872,7 @@ export const holidays = business.table(
     type: text("type").notNull(), // tenant-meaningful label (public/
     // company/regional…) — a date may hold several entries across types
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -869,7 +894,7 @@ export const holidays = business.table(
   ],
 );
 
-// ── People (spec 03 §5 + employee-core §§2–3, P2-T6 — migrations 0037–0042) ──
+// ── People (spec 03 §5 + employee-core §§2–3, P2-T6 — migrations 0034–0039) ──
 //
 // The first DOMAIN entities — §10's two-layer record model: the domain
 // lifecycle (`status`, moved only by §3.2 lifecycle events) is
@@ -911,6 +936,7 @@ export const employees = business.table(
      *  field value store, keyed by custom_field_definitions.key. Values
      *  die with the host row (no erasure-manifest row). */
     customFields: jsonb("custom_fields").notNull().default({}),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -987,6 +1013,7 @@ export const isoCountries = business.table(
     alpha3: text("alpha3").notNull(),
     numeric: text("numeric").notNull(),
     name: text("name").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1010,6 +1037,7 @@ export const isoSubdivisions = business.table(
     countryAlpha2: text("country_alpha2").notNull(),
     name: text("name").notNull(),
     type: text("type"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1050,6 +1078,7 @@ export const addresses = business.table(
     /** P4-T11 expand-contract shape marker: 1 = legacy writer shape
      *  (default for N−1 binaries), 2 = hardened required-fields shape. */
     shapeVersion: integer("shape_version").notNull().default(1),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1115,6 +1144,7 @@ export const employments = business.table(
     costCenterId: uuid("cost_center_id"),
     locationId: uuid("location_id"),
     managerId: uuid("manager_id"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1184,7 +1214,7 @@ export const employments = business.table(
 );
 
 /** `lifecycle_events` — append-only (§3.1): SELECT+INSERT for
- *  app_runtime (migration 0040 + grantExceptions). `appliedAt` NULL =
+ *  app_runtime (business.lifecycle_events + grantExceptions). `appliedAt` NULL =
  *  recorded-pending (§3.3 future-dated); the P2-T9 sweep consumes it. */
 export const lifecycleEvents = business.table(
   "lifecycle_events",
@@ -1198,6 +1228,7 @@ export const lifecycleEvents = business.table(
     reason: text("reason"),
     actorId: uuid("actor_id"), // value ref → users
     appliedAt: timestamp("applied_at", { withTimezone: true }),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1234,6 +1265,7 @@ export const terminations = business.table(
     noticePeriodDays: integer("notice_period_days"),
     actorId: uuid("actor_id"), // value ref → users
     workflowInstanceId: uuid("workflow_instance_id"), // Phase-3 seam
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1262,6 +1294,7 @@ export const outboxEvents = business.table(
     dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
     attempts: integer("attempts").notNull().default(0),
     lastError: text("last_error"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1272,7 +1305,7 @@ export const outboxEvents = business.table(
 );
 
 // ── Documents (spec 03 §8 FileObject + §5 EmployeeDocument, P2-T7 —
-//    migrations 0043–0044) ──────────────────────────────────────────
+//    migrations 0040–0041) ──────────────────────────────────────────
 //
 // `file_objects` is the byte-side record: `storageKey` is generated
 // (never derived from `originalName` — display-only untrusted text);
@@ -1296,9 +1329,10 @@ export const fileObjects = business.table(
     sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
     status: text("status").notNull().default("uploaded"),
     uploadedBy: uuid("uploaded_by"), // value ref → users
-    // The verdict's own timestamp (P2-T9, migration 0054) — the 30-day
+    // The verdict's own timestamp (P2-T9, the file_objects quarantine timestamp) — the 30-day
     // quarantine-purge sweep ages by THIS, not `created_at`.
     quarantinedAt: timestamp("quarantined_at", { withTimezone: true }),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1334,6 +1368,7 @@ export const employeeDocuments = business.table(
     // NULL = the request carried no key; the partial unique below
     // makes only key-bearing rows compete.
     idempotencyKey: text("idempotency_key"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1397,6 +1432,7 @@ export const employeeNotes = business.table(
     authorId: uuid("author_id").notNull(),
     body: text("body").notNull(),
     pinned: boolean("pinned").notNull().default(false),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1430,8 +1466,9 @@ export const emergencyContacts = business.table(
     email: text("email"),
     isPrimary: boolean("is_primary").notNull().default(false),
     /** §13 §5's dedupe column — the ESS create's `Idempotency-Key`;
-     *  partial unique per (tenant, employee) (0060). */
+     *  partial unique per (tenant, employee). */
     idempotencyKey: text("idempotency_key"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1474,8 +1511,9 @@ export const employeeDependants = business.table(
     coversFrom: date("covers_from"),
     coversTo: date("covers_to"),
     /** §13 §5's dedupe column — the ESS create's `Idempotency-Key`;
-     *  partial unique per (tenant, employee) (0060). */
+     *  partial unique per (tenant, employee). */
     idempotencyKey: text("idempotency_key"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1503,7 +1541,7 @@ export const employeeDependants = business.table(
   ],
 );
 
-// ── §6 catalogs (the tenant-catalog pattern — migrations 0048/0049) ──
+// ── §6 catalogs (the tenant-catalog pattern — migrations 0045/0046) ──
 //
 // A curatable catalog per domain — TWO concrete tables, never one
 // polymorphic catalog. Shared shape:
@@ -1541,6 +1579,7 @@ export const skills = business.table(
     mergedSkillId: uuid("merged_skill_id"),
     active: boolean("active").notNull().default(true),
     createdBy: uuid("created_by"), // value ref → users; null = system/seed
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1583,6 +1622,7 @@ export const qualificationTypes = business.table(
     mergedTypeId: uuid("merged_type_id"),
     active: boolean("active").notNull().default(true),
     createdBy: uuid("created_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1622,6 +1662,7 @@ export const employeeSkills = business.table(
     skillId: uuid("skill_id").notNull(),
     level: text("level").notNull(),
     yearsOfExperience: numeric("years_of_experience"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1674,6 +1715,7 @@ export const employeeQualifications = business.table(
     completedAt: date("completed_at"),
     expiryDate: date("expiry_date"),
     attachmentFileObjectId: uuid("attachment_file_object_id"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1728,6 +1770,7 @@ export const delegations = business.table(
     toDate: date("to_date").notNull(),
     actorId: uuid("actor_id").notNull(),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1756,7 +1799,7 @@ export const delegations = business.table(
 );
 
 // ── Jobs & imports (spec 03 §8 ScheduledJob + ImportJob, P2-T9 —
-//    migrations 0052–0053) ───────────────────────────────────────────
+//    migrations 0049–0050) ───────────────────────────────────────────
 //
 // `scheduled_jobs` is the tenant-scoped job queue — adr/0007 cond 11's
 // first background surface. `payload` carries the job's only tenant
@@ -1781,6 +1824,7 @@ export const scheduledJobs = business.table(
     lockedAt: timestamp("locked_at", { withTimezone: true }),
     lastRunAt: timestamp("last_run_at", { withTimezone: true }),
     lastError: text("last_error"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1814,6 +1858,7 @@ export const importJobs = business.table(
     status: text("status").notNull().default("staged"),
     summary: jsonb("summary"),
     actorId: uuid("actor_id").notNull(), // value ref → users
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1843,7 +1888,7 @@ export const importJobs = business.table(
  *  half-open; `effective_to` NULL = open-ended = the current row.
  *  Corrections supersede (`supersedes_id`), never edit — the only
  *  writable column post-insert is `effective_to` (the recorded
- *  window-close seam, 0056). `actor_id` is a value ref → users. */
+ *  window-close seam). `actor_id` is a value ref → users. */
 export const compensationRecords = business.table(
   "compensation_records",
   {
@@ -1858,6 +1903,7 @@ export const compensationRecords = business.table(
     reason: text("reason").notNull(),
     supersedesId: uuid("supersedes_id"),
     actorId: uuid("actor_id"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1916,6 +1962,7 @@ export const bankAccounts = business.table(
     bankName: text("bank_name"),
     currencyCode: char("currency_code", { length: 3 }),
     isPrimary: boolean("is_primary").notNull().default(false),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -1954,6 +2001,7 @@ export const taxIdentifiers = business.table(
     type: text("type").notNull(),
     value: text("value").notNull(),
     expiryDate: date("expiry_date", { mode: "string" }),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2011,6 +2059,7 @@ export const leaveTypes = business.table(
       .default(false),
     unit: text("unit").notNull().default("day"),
     active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2066,6 +2115,7 @@ export const leavePolicies = business.table(
     eligibility: jsonb("eligibility"),
     effectiveFrom: date("effective_from", { mode: "string" }).notNull(),
     effectiveTo: date("effective_to", { mode: "string" }),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2130,6 +2180,7 @@ export const workflowDefinitions = business.table(
     type: text("type").notNull(),
     subjectType: text("subject_type").notNull(),
     createdBy: uuid("created_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2172,6 +2223,7 @@ export const workflowVersions = business.table(
     idempotencyKey: text("idempotency_key"),
     idempotencyFingerprint: text("idempotency_fingerprint"),
     createdBy: uuid("created_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2233,6 +2285,7 @@ export const workflowNodes = business.table(
     config: jsonb("config").notNull().default({}),
     schemaVersion: integer("schema_version").notNull(),
     createdBy: uuid("created_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2289,6 +2342,7 @@ export const workflowTransitions = business.table(
     outcome: text("outcome").notNull(),
     schemaVersion: integer("schema_version").notNull(),
     createdBy: uuid("created_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2378,6 +2432,7 @@ export const reportDefinitions = business.table(
     idempotencyKey: text("idempotency_key"),
     idempotencyFingerprint: text("idempotency_fingerprint"),
     createdBy: uuid("created_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2451,6 +2506,7 @@ export const reportExecutions = business.table(
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
     idempotencyKey: text("idempotency_key"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2541,6 +2597,7 @@ export const workflowInstances = business.table(
     status: text("status").notNull().default("pending"),
     currentNodeId: uuid("current_node_id"), // additive value ref; NULL after terminal
     context: jsonb("context").notNull().default({}),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2596,7 +2653,7 @@ export const workflowInstances = business.table(
  *  decisions keep the actual actor — §7.3). `comment` is REQUIRED on
  *  reject (§7.3 — the CHECK binds the decided-state invariant).
  *  `decision_idempotency_key` is the F-LEAVE-3 replay seam (the
- *  employee_documents 0059 precedent — a replayed decision returns
+ *  employee_documents idempotency precedent — a replayed decision returns
  *  the recorded outcome). */
 export const workflowTasks = business.table(
   "workflow_tasks",
@@ -2625,6 +2682,7 @@ export const workflowTasks = business.table(
     completedBy: uuid("completed_by"), // value ref → users; NULL = system
     completedAt: timestamp("completed_at", { withTimezone: true }),
     decisionIdempotencyKey: text("decision_idempotency_key"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2712,6 +2770,7 @@ export const leaveEntitlements = business.table(
     carriedOver: numeric("carried_over", { precision: 10, scale: 2 }),
     sourcePolicyId: uuid("source_policy_id"),
     idempotencyKey: text("idempotency_key"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2780,6 +2839,7 @@ export const leaveBalances = business.table(
     adjusted: numeric("adjusted", { precision: 10, scale: 2 })
       .notNull()
       .default("0"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2827,7 +2887,7 @@ export const leaveBalances = business.table(
  *  (the existence-check precedent — §11). `decidedBy`/`decidedAt`
  *  are the decision stamp (value ref → users). `idempotency_key` is
  *  the F-LEAVE-3 replay seam — partial unique, same-key replay
- *  returns the first mint (the employee_documents 0059 precedent). */
+ *  returns the first mint (the employee_documents idempotency precedent). */
 export const leaveRequests = business.table(
   "leave_requests",
   {
@@ -2849,6 +2909,7 @@ export const leaveRequests = business.table(
     decidedBy: uuid("decided_by"), // value ref → users
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     idempotencyKey: text("idempotency_key"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2925,6 +2986,7 @@ export const leaveAdjustments = business.table(
     reason: text("reason").notNull(),
     actorId: uuid("actor_id"), // value ref → users; NULL = system sweep
     idempotencyKey: text("idempotency_key"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -2979,6 +3041,7 @@ export const notifications = business.table(
     payload: jsonb("payload").notNull(),
     readAt: timestamp("read_at", { withTimezone: true }),
     deliveryStatus: text("delivery_status"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3021,6 +3084,7 @@ export const notificationPreferences = business.table(
     category: text("category").notNull(),
     channel: text("channel").notNull(),
     enabled: boolean("enabled").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3071,6 +3135,7 @@ export const notificationTemplates = business.table(
     locale: text("locale").notNull(),
     subject: text("subject"),
     body: text("body").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3135,6 +3200,7 @@ export const consistencyFindings = business.table(
       .notNull()
       .defaultNow(),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3191,6 +3257,7 @@ export const customFieldDefinitions = business.table(
     idempotencyFingerprint: text("idempotency_fingerprint"),
     active: boolean("active").notNull().default(true),
     schemaVersion: integer("schema_version").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3247,6 +3314,7 @@ export const formDefinitions = business.table(
     idempotencyFingerprint: text("idempotency_fingerprint"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3304,6 +3372,7 @@ export const formSections = business.table(
     collapsible: boolean("collapsible").notNull().default(false),
     visibility: jsonb("visibility"),
     schemaVersion: integer("schema_version").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3354,6 +3423,7 @@ export const formFields = business.table(
     customFieldDefinitionId: uuid("custom_field_definition_id"),
     overrides: jsonb("overrides").notNull().default({}),
     schemaVersion: integer("schema_version").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3423,6 +3493,7 @@ export const menuDefinitions = business.table(
     idempotencyFingerprint: text("idempotency_fingerprint"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3496,6 +3567,7 @@ export const menuItems = business.table(
     requiredPermission: text("required_permission"),
     requiredModule: text("required_module"),
     schemaVersion: integer("schema_version").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3551,6 +3623,7 @@ export const dashboardDefinitions = business.table(
     idempotencyFingerprint: text("idempotency_fingerprint"),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3614,6 +3687,7 @@ export const dashboardWidgets = business.table(
     requiredPermission: text("required_permission"),
     requiredModule: text("required_module"),
     schemaVersion: integer("schema_version").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3669,6 +3743,7 @@ export const themeDefinitions = business.table(
     modeDefault: text("mode_default").notNull(),
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3728,6 +3803,7 @@ export const themeTokens = business.table(
     token: text("token").notNull(),
     value: text("value").notNull(),
     schemaVersion: integer("schema_version").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3770,6 +3846,7 @@ export const studioImportOperations = business.table(
     idempotencyKey: text("idempotency_key").notNull(),
     idempotencyFingerprint: text("idempotency_fingerprint").notNull(),
     result: jsonb("result").notNull(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3801,6 +3878,7 @@ export const webhookSubscriptions = business.table(
     idempotencyKey: text("idempotency_key"),
     idempotencyFingerprint: text("idempotency_fingerprint"),
     createdBy: uuid("created_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -3850,6 +3928,7 @@ export const webhookDeliveries = business.table(
     lastError: text("last_error"),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     createdBy: uuid("created_by"),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

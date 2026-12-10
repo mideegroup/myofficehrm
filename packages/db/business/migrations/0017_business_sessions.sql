@@ -2,6 +2,14 @@
 -- business.sessions — spec 03 §3 Session: expiry + rotation on use;
 -- revocation sets revokedAt + revokedReason. Admin "active sessions"
 -- views and security-event audit read this table (07).
+--
+-- Consolidated expand-contract decisions folded into this create migration:
+-- business.sessions.revoked_reason gains 'credential-change' — the
+-- honest reason for session termination on password change/reset
+-- (P1-T4; spec 03 §3 Session comment updated to match). Expand-only:
+-- every value N-1 code can write still satisfies the widened CHECK,
+-- so running old code against the new constraint is safe.
+
 CREATE TABLE business.sessions (
   tenant_id          uuid        NOT NULL,
   id                 uuid        NOT NULL DEFAULT gen_random_uuid(),
@@ -10,13 +18,14 @@ CREATE TABLE business.sessions (
   device_info        text,
   user_agent         text,
   ip                 inet,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at         timestamptz NOT NULL DEFAULT now(),
   last_used_at       timestamptz,
   expires_at         timestamptz NOT NULL,
   revoked_at         timestamptz,          -- null while active
   revoked_reason     text
                      CHECK (revoked_reason IS NULL OR revoked_reason IN
-                       ('user-signout', 'admin-revoke', 'reuse-detected', 'expired')),
+                       ('user-signout', 'admin-revoke', 'reuse-detected', 'expired', 'credential-change')),
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, user_id)
     REFERENCES business.users (tenant_id, id)

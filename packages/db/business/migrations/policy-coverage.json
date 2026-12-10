@@ -41,14 +41,14 @@
       "columns": {
         "applied_at": ["UPDATE"]
       },
-      "reason": "append-only transition log (P2-T6, employee-core §3.1 — the AuditLog stance): a correction is a new event naming the superseded row (payload.correctsEventId), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: 0055's recorded seam — app_runtime holds column-level UPDATE (applied_at) so the pending-event sweep marks application without a table-level UPDATE grant"
+      "reason": "append-only transition log (P2-T6, employee-core §3.1 — the AuditLog stance): a correction is a new event naming the superseded row (payload.correctsEventId), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: the lifecycle_events.applied_at recorded seam — app_runtime holds column-level UPDATE (applied_at) so the pending-event sweep marks application without a table-level UPDATE grant"
     },
     "business.compensation_records": {
       "privileges": ["SELECT", "INSERT"],
       "columns": {
         "effective_to": ["UPDATE"]
       },
-      "reason": "append-only compensation log (P2-T10, employee-core §2.3 — the AuditLog stance): a correction is a new row naming the superseded one (supersedes_id), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: 0056's recorded seam — app_runtime holds column-level UPDATE (effective_to) so a succession write closes the open-ended predecessor's window in the same tx"
+      "reason": "append-only compensation log (P2-T10, employee-core §2.3 — the AuditLog stance): a correction is a new row naming the superseded one (supersedes_id), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: the compensation_records.effective_to recorded seam — app_runtime holds column-level UPDATE (effective_to) so a succession write closes the open-ended predecessor's window in the same tx"
     },
     "business.leave_entitlements": {
       "privileges": ["SELECT", "INSERT"],
@@ -63,7 +63,7 @@
       "columns": {
         "effective_to": ["UPDATE"]
       },
-      "reason": "effective-dated policy versioning (P3-T1, leave.md §3.1/§14 — the compensation_records stance): criteria/rate fields on a live window are immutable — a change is a new version; the narrow UPDATE(effective_to) column grant is the succession write's window-close seam (0062)"
+      "reason": "effective-dated policy versioning (P3-T1, leave.md §3.1/§14 — the compensation_records stance): criteria/rate fields on a live window are immutable — a change is a new version; the narrow UPDATE(effective_to) column grant is the succession write's window-close seam"
     },
     "business.leave_requests": {
       "privileges": ["SELECT", "INSERT", "UPDATE"],

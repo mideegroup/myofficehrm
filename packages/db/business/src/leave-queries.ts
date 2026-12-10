@@ -445,7 +445,11 @@ export async function updateLeaveType(
 ): Promise<LeaveTypeRow | undefined> {
   const rows = await tx
     .update(leaveTypes)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${leaveTypes.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(leaveTypes.id, id))
     .returning();
   return rows[0];
@@ -688,7 +692,10 @@ export async function updateLeavePolicyEffectiveTo(
 ): Promise<LeavePolicyRow | undefined> {
   const rows = await tx
     .update(leavePolicies)
-    .set({ effectiveTo })
+    .set({
+      rowversion: sql`${leavePolicies.rowversion} + 1`,
+      effectiveTo,
+    })
     .where(eq(leavePolicies.id, id))
     .returning();
   return rows[0];
