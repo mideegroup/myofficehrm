@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.7
+version: 0.8
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007
-last-updated: 2026-12-09
+last-updated: 2026-12-10
 -->
 
 ## 1. Architecture Principles
@@ -225,7 +225,11 @@ precondition, not a lock:
   `UPDATE … AND rowversion = expected` inside the existing
   row-locked transaction — so check-and-write is atomic; zero rows
   → `409 <DOMAIN>_CONCURRENT_MODIFICATION` (404 vs 409 stays
-  distinguishable because the row resolves first).
+  distinguishable because the row resolves first). The 409 body
+  carries `error` plus `current` — the row re-serialized through
+  the endpoint's normal read projection, so the conflict payload is
+  exactly the shape the client loaded and the merge needs no
+  re-fetch round trip.
 - **Hard rejection, no server merge [DECIDED]:** any version move
   rejects the whole save — no per-field server-side merging (the
   config-engine §7.2 posture: simplicity beats merge logic for a
@@ -233,14 +237,19 @@ precondition, not a lock:
   precondition — a system write ruled always-wins — declare it
   per-endpoint, never silently.
 - **Client contract — never lose edits [DECIDED]:** forms hold the
-  load-time baseline + draft; on 409 they re-fetch and three-way
-  merge (baseline/draft/fresh): fields the user dirtied where the
-  server did not move auto-apply; fields BOTH sides changed go to a
-  modal naming the last writer with per-field keep-mine/take-theirs
-  — then the save retries with the fresh `rowversion`. The merged
-  state is applied BEFORE the modal opens; a conflict resolution is
-  never whole-record either/or. A shared `useConcurrentRecord`
-  primitive (§11) implements the loop once for every surface.
+  load-time baseline + draft; on 409 the embedded `current` record
+  IS the fresh side of a three-way merge (baseline/draft/fresh —
+  no re-fetch): fields the user dirtied where the server did not
+  move auto-apply; fields BOTH sides changed go to a modal naming
+  the last writer. The modal offers record-level take-theirs
+  (discard the draft, adopt `current`) or keep-mine, which lands
+  the auto-merged state and leaves the true conflicts as per-field
+  keep-mine/take-theirs — then the save retries with the fresh
+  `rowversion`. The merged state is applied BEFORE the modal
+  opens; a conflict resolution is never whole-record either/or. A
+  shared `useConcurrentRecord` primitive (§11) implements the
+  loop once for every surface — a host-provided capability modules
+  invoke (§14), never reimplement.
 - **Lock is optional, not load-bearing [DECIDED]:** a pessimistic
   edit-lock (config-engine §7.5's platform capability, first
   consumer the Studio workspace) may layer on surfaces where wasted
@@ -268,7 +277,9 @@ single-flight session refresh. The transport calls the api same-origin at
 `/api` — the serving tier proxies it (`14` §1, `00` §6 D19). Shared
 write-path primitives live in `hooks/`: `useConcurrentRecord` owns
 §10.1's baseline/draft/fresh merge + conflict modal so every form gets
-identical never-lose-edits behavior for a load/save pair.
+identical never-lose-edits behavior for a load/save pair. Module
+surfaces invoke the same host-provided capability (§14) rather than
+bundling a copy.
 
 ## 12. Deployment
 
@@ -281,3 +292,64 @@ for SaaS edge scaling.
 Module→table ownership is documented (`03` splits, this doc's module list);
 events decouple modules async; the BFF is already a separately deployable
 boundary. Services split only on proven need (`00` non-negotiable).
+
+## 14. Module Extension Model [DECIDED — 2026-12-10]
+
+The premium seam (`00` §6 D3/D17/D21) generalizes into ONE extension
+contract for every module kind — core, premium, partner, and
+customer-developed (self-hosted). Modules consume published packages
+and invoke platform capabilities; they never reimplement platform
+services.
+
+- **Published artifacts [DECIDED]:** `sdk` (the contract — types,
+  provider interfaces, module/capability registration), `ui`
+  (primitives), `theme` (tokens), `contracts` (wire shapes). A
+  module's shipped code pins these as versioned dependencies —
+  never source references into this repo, which would couple it to
+  internals far wider than the sdk seam and produce version skew
+  against the deployed platform. Publishing these four artifacts is
+  a consequence the model commits to — semver discipline lands with
+  the first external consumer.
+- **Host-provided capabilities [DECIDED]:** the conflict modal and
+  `useConcurrentRecord` merge loop, record-lock UI, the App
+  Launcher, slide-over sheets, platform workflows — and future
+  platform capabilities — are rendered BY the host and invoked or
+  slotted through the sdk's client contract. A capability embeds
+  platform behavior (merge machine, permission gates, lock state);
+  a vendored copy could fork or go stale, so a module never bundles
+  one. Invocation is imperative for dialogs/pickers
+  (`platform.ui.*`), a declarative component ref for inline
+  widgets (e.g. the lock indicator). Compose the published
+  primitives for module-local UI; invoke the host for anything
+  platform-standard — "publish what modules compose, host what
+  modules invoke."
+- **One React runtime [DECIDED]:** module UI bundles declare React
+  and the sdk client as externals — the shell owns the single
+  React runtime; a vendored copy is a build-time defect, not a
+  runtime discovery (two-Reacts failure modes look like platform
+  bugs). Module-local styling consumes the theme's runtime CSS
+  custom properties — no package import needed.
+- **Module manifest [DECIDED]:** a module registers id, version,
+  `minPlatformVersion`, owned tables, permission keys,
+  `recordType`s, nav entries, and the platform capabilities it
+  requires — the sdk's module/capability-registration interface
+  (D21's named prerequisite). The platform enforces the version
+  contract at install/enable; a module built against a newer
+  contract than the host runs is refused, never silently degraded.
+- **Module tables [DECIDED]:** module-owned business tables carry a
+  module-scoped name prefix and obey every business-table
+  invariant — `tenant_id` + RLS + FORCE, `rowversion`, the
+  erasure manifest, the grant posture — verified by the same
+  coverage/drift/posture checks, so module schema quality is
+  structural, not review-dependent.
+- **Failure isolation [DECIDED]:** a module that fails to load or
+  migrate disables that module — its routes and nav entries vanish
+  behind an error boundary — never the platform. A failed module
+  migration leaves the platform's own migration set intact.
+- **Trust boundary [DECIDED]:** in-process backend modules execute
+  with full tenant-DB access — the plugin model, acceptable on
+  self-host where the installer chose it; any hosted catalog gates
+  module publication behind review/signing.
+- **Dogfooding [DECIDED]:** core modules consume the same contract
+  surfaces the sdk publishes — the contract cannot rot where the
+  platform itself does not use it.
