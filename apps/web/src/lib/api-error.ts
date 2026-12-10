@@ -1,3 +1,5 @@
+import { isConcurrentModificationCode } from "@myofficehrm/contracts";
+
 import { t } from "../i18n";
 import { ApiError } from "../services/api";
 
@@ -66,6 +68,10 @@ export function friendlyError(error: unknown): string {
   if (error instanceof ApiError) {
     const known = t(`errors.${error.code}`);
     if (known !== `errors.${error.code}`) return known;
+    // Every domain's `<DOMAIN>_CONCURRENT_MODIFICATION` shares one line.
+    if (isConcurrentModificationCode(error.code)) {
+      return t("errors.CONCURRENT_MODIFICATION");
+    }
     if (error.message !== "") return error.message;
     return t("errors.PROTOCOL_ERROR");
   }

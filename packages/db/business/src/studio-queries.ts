@@ -2,6 +2,12 @@ import { and, asc, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import {
+  rowversionPredicate,
+  settlePreconditionedUpdate,
+  type PreconditionedUpdateResult,
+  type RowversionPrecondition,
+} from "./precondition.js";
+import {
   customFieldDefinitions,
   dashboardDefinitions,
   dashboardWidgets,
@@ -991,13 +997,48 @@ export interface UpdateCompositeDefinitionPatch {
   purgedAt?: Date | null | undefined;
 }
 
+export type MenuDefinitionStatus =
+  "draft" | "published" | "superseded" | "suspended";
+
+/** The preconditioned form's guard — `02` §10.1's `expectedRowversion`
+ *  plus the existing lifecycle-status guard. */
+export interface MenuDefinitionUpdateGuard extends RowversionPrecondition {
+  expectedStatus?: MenuDefinitionStatus | undefined;
+}
+
+/**
+ * §10.1 reference implementation of the precondition pattern.
+ *
+ * - Legacy form (`expectedStatus?` positional): unchanged — returns the
+ *   updated row or `undefined`; existing callers keep working.
+ * - Preconditioned form (a {@link MenuDefinitionUpdateGuard} object):
+ *   `expectedRowversion`, when present, joins the WHERE as
+ *   `rowversion = expected`, and the call settles into
+ *   `updated | notFound | conflict` — never a silent zero-rows.
+ */
+export function updateMenuDefinition(
+  tx: BusinessTx,
+  id: string,
+  patch: UpdateCompositeDefinitionPatch,
+  expectedStatus?: MenuDefinitionStatus | undefined,
+): Promise<MenuDefinitionRow | undefined>;
+export function updateMenuDefinition(
+  tx: BusinessTx,
+  id: string,
+  patch: UpdateCompositeDefinitionPatch,
+  guard: MenuDefinitionUpdateGuard,
+): Promise<PreconditionedUpdateResult<MenuDefinitionRow>>;
 export async function updateMenuDefinition(
   tx: BusinessTx,
   id: string,
   patch: UpdateCompositeDefinitionPatch,
-  expectedStatus?:
-    "draft" | "published" | "superseded" | "suspended" | undefined,
-): Promise<MenuDefinitionRow | undefined> {
+  guard?: MenuDefinitionStatus | MenuDefinitionUpdateGuard | undefined,
+): Promise<
+  MenuDefinitionRow | undefined | PreconditionedUpdateResult<MenuDefinitionRow>
+> {
+  const preconditioned = typeof guard === "object";
+  const { expectedStatus, expectedRowversion }: MenuDefinitionUpdateGuard =
+    preconditioned ? guard : { expectedStatus: guard };
   const rows = await tx
     .update(menuDefinitions)
     .set({
@@ -1011,10 +1052,12 @@ export async function updateMenuDefinition(
         ...(expectedStatus === undefined
           ? []
           : [eq(menuDefinitions.status, expectedStatus)]),
+        ...rowversionPredicate(menuDefinitions.rowversion, expectedRowversion),
       ),
     )
     .returning();
-  return rows[0];
+  if (!preconditioned) return rows[0];
+  return settlePreconditionedUpdate(rows, () => findMenuDefinitionById(tx, id));
 }
 
 export async function updateDashboardDefinition(

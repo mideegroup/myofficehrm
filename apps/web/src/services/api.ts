@@ -4,7 +4,11 @@ import type {
   DataEnvelope,
   ErrorEnvelope,
 } from "@myofficehrm/contracts";
-import { AUTH_ERROR_CODES, REQUEST_ID_HEADER } from "@myofficehrm/contracts";
+import {
+  AUTH_ERROR_CODES,
+  isConcurrentModificationError,
+  REQUEST_ID_HEADER,
+} from "@myofficehrm/contracts";
 
 /**
  * The api transport — spec `02` §10 + `13` §5 canon (envelope unwrap,
@@ -79,6 +83,30 @@ export class ApiError extends Error {
   is(code: string): boolean {
     return this.code === code;
   }
+}
+
+/**
+ * `409 <DOMAIN>_CONCURRENT_MODIFICATION` (`02` §10.1) — keeps the body's
+ * `current` (the endpoint's read DTO as it stands now) so
+ * `useConcurrentRecord` can merge without a re-fetch. Never flatten this
+ * into a generic error toast: it is the fresh side of the merge.
+ */
+export class ConcurrentModificationApiError<T = unknown> extends ApiError {
+  readonly current: T;
+
+  constructor(
+    init: ConstructorParameters<typeof ApiError>[0] & { current: T },
+  ) {
+    super(init);
+    this.name = "ConcurrentModificationApiError";
+    this.current = init.current;
+  }
+}
+
+export function isConcurrentModificationApiError(
+  error: unknown,
+): error is ConcurrentModificationApiError {
+  return error instanceof ConcurrentModificationApiError;
 }
 
 // ── Memory-held credentials (D7) ─────────────────────────────────────
@@ -164,7 +192,7 @@ async function unwrap<T>(response: Response): Promise<{
 
   if (!response.ok || isErrorEnvelope(payload)) {
     const error = isErrorEnvelope(payload) ? payload.error : undefined;
-    throw new ApiError({
+    const init = {
       code:
         error?.code ??
         (response.status === 401
@@ -175,7 +203,13 @@ async function unwrap<T>(response: Response): Promise<{
       requestId: error?.requestId ?? headerRequestId,
       details: error?.details,
       retryAfterSeconds: retryAfterSeconds ?? detailRetryAfter(error?.details),
-    });
+    };
+    throw isConcurrentModificationError(payload)
+      ? new ConcurrentModificationApiError({
+          ...init,
+          current: payload.current,
+        })
+      : new ApiError(init);
   }
 
   if (!isDataEnvelope<T>(payload)) {
