@@ -311,6 +311,27 @@ export const en: TranslationDictionary = {
     other: "{{count}}",
   },
 
+  // ── Concurrent-edit conflict modal (`02` §10.1) ───────────────────
+  "concurrency.title": "This record changed while you were editing",
+  "concurrency.changedBy": "{{name}} saved changes after you opened it.",
+  "concurrency.changedByUnknown":
+    "Another user saved changes after you opened it.",
+  "concurrency.autoApplied": {
+    one: "{{count}} of your changes merged cleanly with theirs.",
+    other: "{{count}} of your changes merged cleanly with theirs.",
+  },
+  "concurrency.noConflicts":
+    "None of your changes overlap theirs — keep yours to save the merged record.",
+  "concurrency.conflictsIntro": {
+    one: "{{count}} field was changed on both sides — choose which value to keep:",
+    other:
+      "{{count}} fields were changed on both sides — choose which value to keep for each:",
+  },
+  "concurrency.mine": "Keep mine",
+  "concurrency.theirs": "Take theirs",
+  "concurrency.takeTheirs": "Discard my changes",
+  "concurrency.keepMine": "Keep mine and save",
+
   // ── Named server codes → friendly lines (leave.md §10.2's error
   //    vocabulary + the auth/transport set). The raw code still shows
   //    next to the line where the surface reports errors. ────────────
@@ -322,6 +343,8 @@ export const en: TranslationDictionary = {
   "errors.NETWORK_ERROR": "The server is unreachable — check your connection.",
   "errors.PROTOCOL_ERROR": "The server returned an unexpected response.",
   "errors.NOT_FOUND": "That record doesn't exist or isn't visible to you.",
+  "errors.CONCURRENT_MODIFICATION":
+    "Someone else saved this record while you were editing.",
   "errors.EMPLOYEE_NOT_LINKED":
     "Your account isn't linked to an employee record — contact HR.",
   "errors.LEAVE_TYPE_CODE_IN_USE": "That code is already in use.",

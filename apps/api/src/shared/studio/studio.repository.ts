@@ -105,6 +105,10 @@ import {
   type InsertMenuItemInput,
   type InsertThemeDefinitionInput,
   type InsertThemeTokenInput,
+  type MenuDefinitionRow,
+  type MenuDefinitionStatus,
+  type MenuDefinitionUpdateGuard,
+  type PreconditionedUpdateResult,
   type UpdateCompositeDefinitionPatch,
   type UpdateCustomFieldDefinitionPatch,
   type UpdateFormDefinitionPatch,
@@ -477,14 +481,30 @@ export class StudioRepository {
   listThemeDefinitions(tx: BusinessTx) {
     return listThemeDefinitions(tx);
   }
+  /** `02` §10.1 — the guard-object form is the preconditioned write
+   *  (`expectedRowversion`) settling into `updated | notFound |
+   *  conflict`; the positional form is the legacy unguarded write. */
   updateMenuDefinition(
     tx: BusinessTx,
     id: string,
     patch: UpdateCompositeDefinitionPatch,
-    expectedStatus?:
-      "draft" | "published" | "superseded" | "suspended" | undefined,
+    expectedStatus?: MenuDefinitionStatus | undefined,
+  ): Promise<MenuDefinitionRow | undefined>;
+  updateMenuDefinition(
+    tx: BusinessTx,
+    id: string,
+    patch: UpdateCompositeDefinitionPatch,
+    guard: MenuDefinitionUpdateGuard,
+  ): Promise<PreconditionedUpdateResult<MenuDefinitionRow>>;
+  updateMenuDefinition(
+    tx: BusinessTx,
+    id: string,
+    patch: UpdateCompositeDefinitionPatch,
+    guard?: MenuDefinitionStatus | MenuDefinitionUpdateGuard | undefined,
   ) {
-    return updateMenuDefinition(tx, id, patch, expectedStatus);
+    return typeof guard === "object"
+      ? updateMenuDefinition(tx, id, patch, guard)
+      : updateMenuDefinition(tx, id, patch, guard);
   }
   updateDashboardDefinition(
     tx: BusinessTx,

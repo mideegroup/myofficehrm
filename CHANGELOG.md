@@ -7,6 +7,34 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Platform optimistic-concurrency primitive — `rowversion` wire +
+  client contract** (2026-12-10, on `feature/platform-rowversion-contract`
+  — uncommitted pending owner review): the `02` §10.1 contract end to end,
+  without surface wiring. `packages/contracts` adds the read-DTO mixin
+  `RowversionedView` (`rowversion` + optional `updatedBy {id,name}`), the
+  request-body mixin `ExpectedRowversion`, and the 409 body
+  `ConcurrentModificationError<T>` — `{ error: { code:
+  "<DOMAIN>_CONCURRENT_MODIFICATION", … }, current: T }` with `current` the
+  endpoint's normal read DTO. db-business gains the precondition primitive
+  (`rowversionPredicate` + `settlePreconditionedUpdate` →
+  `updated | notFound | conflict`, never a silent zero-rows); the reference
+  implementation is `updateMenuDefinition`'s new guard-object form
+  (`{ expectedRowversion?, expectedStatus? }`) — the legacy positional form
+  is unchanged — with a non-DB unit test asserting the emitted WHERE/params
+  and all three outcomes. The api adds `ConcurrentModificationException`
+  plus the shared `resolvePreconditionedUpdate` / `assertExpectedRowversion`
+  helpers (row resolves first: missing → domain 404, stale → 409 with
+  `current` through the read serializer), and `CanonExceptionFilter` lifts
+  `current` beside the canon `error`. The web adds `mergeDraft` (per-field
+  three-way merge), the `useConcurrentRecord` hook over a framework-free
+  controller (409 → merge applied before the modal → keep-mine retries with
+  the fresh rowversion / take-theirs adopts `current`), the host-rendered
+  `ConflictModal` (names the last writer, per-field keep-mine/take-theirs),
+  and a typed `ConcurrentModificationApiError` so the transport propagates
+  `current` instead of flattening it into a toast. Wiring
+  `expectedRowversion` into the menu endpoints/UI (and DB-gated coverage)
+  is the follow-up task.
+
 - **Spec: universal module extension model + 409 current-record payload** (2026-12-10, on `spec/platform-extension-model` — uncommitted pending owner review): `00` D22 + `02` v0.8 §14 — one extension contract for all module kinds (core/premium/partner/customer): modules pin published `sdk`/`ui`/`theme`/`contracts` as versioned deps; platform capabilities (conflict modal, record-lock UI, App Launcher, slide-over sheets, workflows) are host-rendered and invoked/slotted via the sdk client contract, never vendored; module manifest + module-scoped table prefix + full business-table invariants + one-React externals + failure isolation + hosted-catalog review gate + core dogfooding. `02` §10.1: the 409 body embeds `current` (the row re-serialized through the endpoint's normal read projection — no re-fetch), and the conflict modal offers record-level take-theirs or keep-mine-merge with per-field resolution.
 
 

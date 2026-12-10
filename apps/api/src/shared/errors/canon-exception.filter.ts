@@ -1,6 +1,7 @@
 import {
   REQUEST_ID_HEADER,
   type ApiError,
+  type ConcurrentModificationError,
   type ErrorEnvelope,
   type RequestId,
 } from "@myofficehrm/contracts";
@@ -8,6 +9,7 @@ import type { ArgumentsHost, ExceptionFilter } from "@nestjs/common";
 import { Catch, HttpException, HttpStatus, Logger } from "@nestjs/common";
 import type { Response } from "express";
 
+import { ConcurrentModificationException } from "./concurrent-modification.js";
 import {
   resolveRequestId,
   type RequestWithId,
@@ -82,7 +84,15 @@ export class CanonExceptionFilter implements ExceptionFilter {
       error = { code: FALLBACK_CODE, message: FALLBACK_MESSAGE, requestId };
     }
 
-    const envelope: ErrorEnvelope = { error };
+    // `02` §10.1 — the conflict body carries the fresh read DTO beside
+    // the canon error so the client merges without a re-fetch.
+    const envelope: ErrorEnvelope | ConcurrentModificationError =
+      exception instanceof ConcurrentModificationException
+        ? {
+            error: error as ConcurrentModificationError["error"],
+            current: exception.current,
+          }
+        : { error };
     response.status(status).json(envelope);
   }
 }

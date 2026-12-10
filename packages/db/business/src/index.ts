@@ -9,6 +9,7 @@ export { sql } from "drizzle-orm";
 
 export * from "./schema.js";
 export * from "./executor.js";
+export * from "./precondition.js";
 export * from "./queries.js";
 export * from "./org-queries.js";
 export * from "./employee-queries.js";

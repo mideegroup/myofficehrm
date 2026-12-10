@@ -7,7 +7,9 @@ import {
   applyTokens,
   clearTokens,
   CLIENT_ERROR_CODES,
+  isConcurrentModificationApiError,
   onSessionCleared,
+  type ConcurrentModificationApiError,
 } from "./api";
 
 /**
@@ -358,6 +360,59 @@ describe("CSRF recovery", () => {
     const urls = fetchMock.mock.calls.map(([input]) => input as string);
     expect(urls).toEqual(["/api/x", "/api/auth/csrf", "/api/x"]);
     expect(lastCall(fetchMock).headers.get("X-CSRF-Token")).toBe("csrf-2");
+  });
+});
+
+describe("409 concurrent modification (02 §10.1)", () => {
+  it("propagates `current` on a typed error instead of flattening it", async () => {
+    applyTokens(TOKENS);
+    const current = { id: "m1", name: "Theirs", rowversion: 7 };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse(409, {
+          error: {
+            code: "STUDIO_MENU_CONCURRENT_MODIFICATION",
+            message: "modified",
+            requestId: "req-409",
+          },
+          current,
+        }),
+      ),
+    );
+
+    const err = await api("/studio/menus/m1", {
+      method: "PATCH",
+      body: { name: "Mine", expectedRowversion: 6 },
+    }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(isConcurrentModificationApiError(err)).toBe(true);
+    const conflict = err as ConcurrentModificationApiError;
+    expect(conflict).toBeInstanceOf(ApiError);
+    expect(conflict.status).toBe(409);
+    expect(conflict.code).toBe("STUDIO_MENU_CONCURRENT_MODIFICATION");
+    expect(conflict.requestId).toBe("req-409");
+    expect(conflict.current).toEqual(current);
+  });
+
+  it("other 409 codes stay a plain ApiError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          jsonResponse(409, errorEnvelope("STUDIO_MENU_NAME_IN_USE")),
+        ),
+    );
+
+    const err = await api("/x", { method: "POST", body: {} }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(err).toBeInstanceOf(ApiError);
+    expect(isConcurrentModificationApiError(err)).toBe(false);
   });
 });
 
