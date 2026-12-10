@@ -1333,7 +1333,7 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.delete(terminations);
   // P2-T10 — the sensitive trio is CASCADE-parented (valueless-child).
   // compensation_records is NOT deleted here: its app_runtime grant is
-  // SELECT,INSERT + UPDATE(effective_to) — append-only like
+  // SELECT,INSERT + UPDATE(effective_to, rowversion) — append-only like
   // lifecycle_events, so the REVOKE holds even for fixtures and its
   // rows stay with the (surviving) employees row. bank/tax ARE
   // mutable rows — the deletes are lawful.
@@ -1448,8 +1448,8 @@ export async function listDueLifecycleEvents(
 
 /** §3.3 (P2-T9) — the recorded applied_at seam (the lifecycle_events.applied_at seam): the
  *  table stays SELECT+INSERT append-only for app_runtime and the sweep
- *  marks application through the narrow `UPDATE (applied_at)` column
- *  grant. The event row is immutable otherwise — only its application
+ *  marks application through the narrow `UPDATE (applied_at, rowversion)`
+ *  column grant. The event row is immutable otherwise — only its application
  *  timestamp is a live value. */
 export async function markLifecycleEventApplied(
   tx: BusinessTx,

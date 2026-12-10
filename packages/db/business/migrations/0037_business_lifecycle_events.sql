@@ -9,10 +9,10 @@
 -- the P2-T9 ScheduledJob sweep); set at write time once the apply pass
 -- ran. It is written ONLY at INSERT under this card — the append-only
 -- grant (SELECT, INSERT — policy-coverage.json grantExceptions, the
--- AuditLog stance) keeps app_runtime from UPDATE; if the P2-T9 sweep
--- marks application on this column it amends the grant exception with
--- its own review (a narrow UPDATE(applied_at) column grant is the
--- recorded seam), or tracks application in its own job bookkeeping.
+-- AuditLog stance) keeps app_runtime from a table-level UPDATE; the
+-- P2-T9 sweep marks application through the recorded narrow
+-- UPDATE(applied_at, rowversion) column grant — the business column
+-- plus the mandatory optimistic-concurrency token companion.
 --
 -- `actor_id` is a VALUE ref → users (nullable — system-originated
 -- writes have none, same convention as AuditLog.actorId §8): a
@@ -27,13 +27,13 @@
 -- with a narrow column grant or tracks application in its own
 -- bookkeeping. The recorded seam is the column grant — written here.
 --
--- `GRANT UPDATE (applied_at)` is a COLUMN-level privilege (attacl, not
--- relacl): the table-level ACL stays SELECT+INSERT, so the append-only
--- posture, the coverage gate, and the drift audit all see the same
--- grant set as before — the exception's reason text stays truthful.
--- Postgres authorizes `UPDATE ... SET applied_at` under it while every
--- other column stays unwritable; the RLS tenant policy binds the write
--- scope as always.
+-- `GRANT UPDATE (applied_at, rowversion)` is a COLUMN-level privilege
+-- (attacl, not relacl): the table-level ACL stays SELECT+INSERT, so the
+-- append-only posture, the coverage gate, and the drift audit all see
+-- the same table-level grant set as before — the exception's reason text stays
+-- truthful. Postgres authorizes the applied_at/rowversion write under
+-- it while every other column stays unwritable; the RLS tenant policy
+-- binds the write scope as always.
 
 CREATE TABLE business.lifecycle_events (
   tenant_id      uuid NOT NULL,
@@ -73,4 +73,4 @@ CREATE POLICY lifecycle_events_tenant_isolation ON business.lifecycle_events
 GRANT SELECT, INSERT ON business.lifecycle_events TO app_runtime;
 REVOKE UPDATE, DELETE ON business.lifecycle_events FROM app_runtime;
 
-GRANT UPDATE (applied_at) ON business.lifecycle_events TO app_runtime;
+GRANT UPDATE (applied_at, rowversion) ON business.lifecycle_events TO app_runtime;

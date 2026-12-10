@@ -2090,7 +2090,7 @@ export const leaveTypes = business.table(
  *  overlap — app-enforced under a per-type advisory lock (§14: no
  *  exclusion constraint this card); NULL `effective_to` = open-ended
  *  = the current policy. Grant posture: SELECT, INSERT +
- *  UPDATE(effective_to) — criteria/rate fields on a LIVE window are
+ *  UPDATE(effective_to, rowversion) — criteria/rate fields on a LIVE window are
  *  immutable (a change is a new version); the narrow column grant is
  *  the succession write's window-close seam (§14). `accrualRate`
  *  stays NULL-able — a `none` policy legitimately has no per-tick

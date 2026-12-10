@@ -11,8 +11,9 @@
 --     is a new version that closes the live predecessor's
 --     `effective_to` in the same transaction (the §3.1 succession
 --     seam). Fields on a FUTURE window may still edit.
--- Grant posture (§14): SELECT, INSERT + UPDATE(effective_to) — the
--- narrow column grant is exactly the window-close write (the
+-- Grant posture (§14): SELECT, INSERT + UPDATE(effective_to, rowversion) —
+-- the narrow column grant is exactly the window-close write plus its
+-- mandatory optimistic-concurrency token companion (the
 -- lifecycle_events.applied_at / compensation_records.effective_to
 -- precedent). UPDATE/DELETE are the history-rewrite vectors
 -- the runtime role never holds on an effective-dated table.
@@ -83,4 +84,4 @@ CREATE POLICY leave_policies_tenant_isolation ON business.leave_policies
 -- baseline in policy-coverage.json records it).
 GRANT SELECT, INSERT ON business.leave_policies TO app_runtime;
 REVOKE UPDATE, DELETE ON business.leave_policies FROM app_runtime;
-GRANT UPDATE (effective_to) ON business.leave_policies TO app_runtime;
+GRANT UPDATE (effective_to, rowversion) ON business.leave_policies TO app_runtime;

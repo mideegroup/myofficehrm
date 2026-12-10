@@ -393,28 +393,28 @@ describe("posture drift audit (adr/0007 cond 5, spec 14 §6)", () => {
   );
 
   envIt(
-    "the two legitimate column grants enumerate — revocation is drift too (both directions)",
+    "the narrow column grants enumerate — revocation is drift too (both directions)",
     async () => {
       const client = await connect(config.migrationUrl);
       try {
         const posture = await inspectPosture(client);
         // Baseline grants visible (enumeration, not inference).
-        expect(posture.columnGrants).toContainEqual(
-          expect.objectContaining({
-            table: "lifecycle_events",
-            column: "applied_at",
-            grantee: "app_runtime",
-            privilege: "UPDATE",
-          }),
-        );
-        expect(posture.columnGrants).toContainEqual(
-          expect.objectContaining({
-            table: "compensation_records",
-            column: "effective_to",
-            grantee: "app_runtime",
-            privilege: "UPDATE",
-          }),
-        );
+        for (const expected of [
+          { table: "lifecycle_events", column: "applied_at" },
+          { table: "lifecycle_events", column: "rowversion" },
+          { table: "compensation_records", column: "effective_to" },
+          { table: "compensation_records", column: "rowversion" },
+          { table: "leave_policies", column: "effective_to" },
+          { table: "leave_policies", column: "rowversion" },
+        ]) {
+          expect(posture.columnGrants).toContainEqual(
+            expect.objectContaining({
+              ...expected,
+              grantee: "app_runtime",
+              privilege: "UPDATE",
+            }),
+          );
+        }
         // …and removing one is grant-missing drift, the removal-
         // direction blind spot the review recorded.
         await client.query(

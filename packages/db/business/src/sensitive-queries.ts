@@ -93,8 +93,8 @@ export async function findCompensationSuperseder(
   return rows[0];
 }
 
-/** The recorded window-close seam (UPDATE(effective_to) column
- *  grant): a succession write ends the open-ended predecessor at the
+/** The recorded window-close seam (UPDATE(effective_to, rowversion)
+ *  column grant): a succession write ends the open-ended predecessor at the
  *  successor's `effective_from`. The ONLY update this table takes. */
 export async function closeCompensationWindow(
   tx: BusinessTx,

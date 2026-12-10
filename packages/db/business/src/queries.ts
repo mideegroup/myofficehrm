@@ -338,7 +338,11 @@ export async function upsertTenantSetting(
     .values({ tenantId, key, value })
     .onConflictDoUpdate({
       target: [tenantSettings.tenantId, tenantSettings.key],
-      set: { value, updatedAt: new Date() },
+      set: {
+        value,
+        rowversion: sql`${tenantSettings.rowversion} + 1`,
+        updatedAt: new Date(),
+      },
     });
 }
 

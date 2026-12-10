@@ -131,6 +131,7 @@ export async function upsertConsistencyFinding(
         subjectEmployeeId: input.subjectEmployeeId ?? null,
         lastSeenAt: sql`now()`,
         resolvedAt: null,
+        rowversion: sql`${consistencyFindings.rowversion} + 1`,
         updatedAt: sql`now()`,
       },
     });
