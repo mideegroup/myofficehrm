@@ -10,6 +10,7 @@ CREATE TABLE business.api_keys (
   expires_at   timestamptz,
   last_used_at timestamptz,
   created_by   uuid        NOT NULL,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at   timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, key_hash),

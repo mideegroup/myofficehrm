@@ -13,7 +13,7 @@ depends-on: 03 §2 (ProvisioningJob), 03 §11 (never CREATE DATABASE),
 last-updated: 2026-11-24
 landed: P1-T5 — apps/api/src/catalog/provisioning/,
         apps/api/src/shared/provisioning/,
-        packages/db/business/src/seed.ts, migration 0023
+        packages/db/business/src/seed.ts, the provisioning_jobs unique index
 -->
 
 P1-T5 built the first flow that spans BOTH executors: `ProvisioningService`
@@ -59,7 +59,7 @@ source.
 
 `insertTenant` lands inside one tx: `tenants` row (`status=
 'provisioning'`) + the six ledger rows, `insertTenant` itself marked
-`done`. Migration `0023` makes `(tenant_id, step)` UNIQUE so every later
+`done`. The provisioning_jobs unique index makes `(tenant_id, step)` UNIQUE so every later
 step is a compare-and-set on exactly one row:
 
 - **claim** — `UPDATE … SET status='running', attempts=attempts+1` where

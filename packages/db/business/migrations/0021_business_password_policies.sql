@@ -14,6 +14,7 @@ CREATE TABLE business.password_policies (
   history_count            integer     NOT NULL,
   lockout_attempts         integer     NOT NULL,
   lockout_duration_minutes integer     NOT NULL,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at               timestamptz NOT NULL DEFAULT now(),
   updated_at               timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),

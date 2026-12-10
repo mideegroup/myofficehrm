@@ -9,6 +9,7 @@ CREATE TABLE business.mfa_recovery_codes (
   code_hash  text        NOT NULL,         -- hashed at rest; raw code
                                            -- never stored
   used_at    timestamptz,                  -- null until consumed
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, user_id)

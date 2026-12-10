@@ -4,8 +4,28 @@
 -- tenant-lifecycle changes). Same hash-chained shape as the tenant
 -- AuditLog (§8): prev_hash links each row to its predecessor so a tamper
 -- breaks the chain.
+--
+-- Consolidated expand-contract decisions folded into this create migration:
+-- catalog.platform_audit_logs amendments for the P1-T7 writer:
+--
+-- `seq` — the per-chain sequence, matching business.audit_logs.
+-- Nullable is the honest expand: the table shipped in its original create migration with no
+-- writer, so every real deployment holds zero rows — but a hand-inserted
+-- row is the one case expand-contract must not break. New writes always
+-- carry seq; the unique index admits any number of NULL (pre-chain)
+-- rows while making a forked head a constraint violation. Verifiers
+-- treat a NULL seq as divergence (a chain row can never lack order).
+--
+-- Grant posture — same P1-T7 append-only exception as business.audit_logs: the original
+-- GRANT handed app_runtime full DML. UPDATE is the tamper vector the
+-- hash chain exists to detect and a tail DELETE is the tamper it CANNOT
+-- detect (no anchor) — the runtime role must hold neither. Owner
+-- (app_migration) and superuser rights are unaffected; fixture teardown
+-- and any future retention job run owner credentials.
+
 CREATE TABLE catalog.platform_audit_logs (
   id              uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+  seq             bigint,
   actor_id        uuid,                      -- null: pre-auth/system events
   actor_type      text        NOT NULL
                   CHECK (actor_type IN ('user', 'apikey', 'system')),
@@ -26,4 +46,8 @@ CREATE TABLE catalog.platform_audit_logs (
 CREATE INDEX platform_audit_logs_timestamp_idx
   ON catalog.platform_audit_logs ("timestamp");
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON catalog.platform_audit_logs TO app_runtime;
+CREATE UNIQUE INDEX platform_audit_logs_seq_key
+  ON catalog.platform_audit_logs (seq);
+
+GRANT SELECT, INSERT ON catalog.platform_audit_logs TO app_runtime;
+REVOKE UPDATE, DELETE ON catalog.platform_audit_logs FROM app_runtime;

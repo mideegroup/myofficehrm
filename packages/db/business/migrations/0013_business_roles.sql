@@ -7,6 +7,7 @@ CREATE TABLE business.roles (
   name        text        NOT NULL,
   description text,
   is_system   boolean     NOT NULL DEFAULT false,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, key)

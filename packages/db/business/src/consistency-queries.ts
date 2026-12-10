@@ -131,6 +131,7 @@ export async function upsertConsistencyFinding(
         subjectEmployeeId: input.subjectEmployeeId ?? null,
         lastSeenAt: sql`now()`,
         resolvedAt: null,
+        rowversion: sql`${consistencyFindings.rowversion} + 1`,
         updatedAt: sql`now()`,
       },
     });
@@ -145,7 +146,11 @@ export async function resolveConsistencyFindingsNotIn(
 ): Promise<number> {
   const res = await tx
     .update(consistencyFindings)
-    .set({ resolvedAt: sql`now()`, updatedAt: sql`now()` })
+    .set({
+      rowversion: sql`${consistencyFindings.rowversion} + 1`,
+      resolvedAt: sql`now()`,
+      updatedAt: sql`now()`,
+    })
     .where(
       and(
         isNull(consistencyFindings.resolvedAt),

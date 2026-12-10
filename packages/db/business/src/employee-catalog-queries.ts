@@ -153,7 +153,11 @@ export async function updateSkill(
 ): Promise<SkillRow | undefined> {
   const rows = await tx
     .update(skills)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${skills.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(skills.id, id))
     .returning();
   return rows[0];
@@ -235,14 +239,23 @@ export async function repointEmployeeSkills(
           : target.yearsOfExperience;
     await tx
       .update(employeeSkills)
-      .set({ level, yearsOfExperience: years, updatedAt: new Date() })
+      .set({
+        rowversion: sql`${employeeSkills.rowversion} + 1`,
+        level,
+        yearsOfExperience: years,
+        updatedAt: new Date(),
+      })
       .where(eq(employeeSkills.id, target.id));
     await tx.delete(employeeSkills).where(eq(employeeSkills.id, loser.id));
     deduped++;
   }
   const repointed = await tx
     .update(employeeSkills)
-    .set({ skillId: toSkillId, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${employeeSkills.rowversion} + 1`,
+      skillId: toSkillId,
+      updatedAt: new Date(),
+    })
     .where(eq(employeeSkills.skillId, fromSkillId))
     .returning({ id: employeeSkills.id });
   return { repointed: repointed.length, deduped };
@@ -266,7 +279,11 @@ export async function repointSkillAliases(
 ): Promise<number> {
   const rows = await tx
     .update(skills)
-    .set({ mergedSkillId: toSkillId, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${skills.rowversion} + 1`,
+      mergedSkillId: toSkillId,
+      updatedAt: new Date(),
+    })
     .where(and(eq(skills.mergedSkillId, fromSkillId), ne(skills.id, toSkillId)))
     .returning({ id: skills.id });
   return rows.length;
@@ -395,7 +412,11 @@ export async function updateQualificationType(
 ): Promise<QualificationTypeRow | undefined> {
   const rows = await tx
     .update(qualificationTypes)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${qualificationTypes.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(qualificationTypes.id, id))
     .returning();
   return rows[0];
@@ -442,7 +463,11 @@ export async function repointEmployeeQualifications(
 ): Promise<number> {
   const rows = await tx
     .update(employeeQualifications)
-    .set({ qualificationTypeId: toTypeId, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${employeeQualifications.rowversion} + 1`,
+      qualificationTypeId: toTypeId,
+      updatedAt: new Date(),
+    })
     .where(eq(employeeQualifications.qualificationTypeId, fromTypeId))
     .returning({ id: employeeQualifications.id });
   return rows.length;
@@ -457,7 +482,11 @@ export async function repointQualificationTypeAliases(
 ): Promise<number> {
   const rows = await tx
     .update(qualificationTypes)
-    .set({ mergedTypeId: toTypeId, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${qualificationTypes.rowversion} + 1`,
+      mergedTypeId: toTypeId,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(qualificationTypes.mergedTypeId, fromTypeId),

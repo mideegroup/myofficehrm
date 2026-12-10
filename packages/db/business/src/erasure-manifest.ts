@@ -46,7 +46,7 @@
  *             employees.manager_id, departments/legal_entities
  *             parents, skills/qualification_types merge tombstones).
  *             compensation_records.supersedes_id is deliberately NOT
- *             here — migration 0056's CHECK rejects the NULL; its
+ *             here — the compensation_records CHECK rejects the NULL; its
  *             NO ACTION self-FK passes on a whole-set delete.
  *   subjectRelease — inbound pointer columns OTHER entities hold at
  *             the subject: nulled where they equal the subject id
@@ -234,7 +234,7 @@ export const ERASURE_MANIFEST = {
     {
       table: "compensation_records",
       tenant: "delete",
-      // NO selfNull on supersedes_id: migration 0056's CHECK
+      // NO selfNull on supersedes_id: the compensation_records CHECK
       // ((reason='correction') = (supersedes_id IS NOT NULL)) rejects
       // the NULL itself. The self-FK is ON DELETE NO ACTION, so a
       // whole-set delete (correction + target in one statement)
@@ -426,7 +426,7 @@ export const ERASURE_MANIFEST = {
           scope: "user",
           mode: "delete",
           via: { kind: "column", column: "created_by" },
-          note: "a key dies with its creator — migration 0019's recorded CASCADE policy",
+          note: "a key dies with its creator — the api_keys recorded CASCADE policy",
         },
       ],
     },

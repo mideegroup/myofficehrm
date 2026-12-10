@@ -6,6 +6,7 @@ CREATE TABLE business.permissions (
   id          uuid        NOT NULL DEFAULT gen_random_uuid(),
   key         text        NOT NULL,
   description text,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at  timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, key)

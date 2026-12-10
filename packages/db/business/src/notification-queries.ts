@@ -88,7 +88,11 @@ export async function markNotificationRead(
 ): Promise<NotificationRow | undefined> {
   const rows = await tx
     .update(notifications)
-    .set({ readAt: new Date(), updatedAt: new Date() })
+    .set({
+      rowversion: sql`${notifications.rowversion} + 1`,
+      readAt: new Date(),
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(notifications.id, args.id),

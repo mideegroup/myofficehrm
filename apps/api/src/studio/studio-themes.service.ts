@@ -406,6 +406,7 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
       key,
       version: 1,
       status: "draft",
+      rowversion: 1,
       schemaVersion: SCHEMA_VERSIONS.theme,
       idempotencyKey: null,
       idempotencyFingerprint: null,

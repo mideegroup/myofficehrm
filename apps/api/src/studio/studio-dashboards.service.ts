@@ -350,6 +350,7 @@ export class StudioDashboardsService extends StudioCompositeDefinitionService<
       key,
       version: 1,
       status: "draft",
+      rowversion: 1,
       schemaVersion: SCHEMA_VERSIONS.dashboard,
       idempotencyKey: null,
       idempotencyFingerprint: null,

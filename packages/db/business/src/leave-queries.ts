@@ -215,7 +215,7 @@ export async function deleteLeaveTypes(tx: BusinessTx): Promise<void> {
 // The service-layer halves (`LeaveRepository`/`LeaveService`) compose
 // these inside `withTenant()`; RLS scopes every statement. Deliberate
 // absences: NO `deleteLeavePolicies` fixture seam — `leave_policies`
-// grants `SELECT, INSERT + UPDATE(effective_to)` only (§14), so even a
+// grants `SELECT, INSERT + UPDATE(effective_to, rowversion)` only (§14), so even a
 // fixture delete would violate the posture; spec teardown rides the
 // owner-tier client (`erasure.ts`'s `connectErasure` — the erase spec's
 // own seam). No policy lifecycle ops either — §10.1 mounts the §10
@@ -445,7 +445,11 @@ export async function updateLeaveType(
 ): Promise<LeaveTypeRow | undefined> {
   const rows = await tx
     .update(leaveTypes)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${leaveTypes.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(leaveTypes.id, id))
     .returning();
   return rows[0];
@@ -671,15 +675,16 @@ export async function insertLeavePolicy(
 
 /**
  * THE ONLY UPDATE `leave_policies` takes — the §14 column grant's
- * whole purpose: `UPDATE(effective_to)`. Two call sites:
+ * whole purpose: `UPDATE(effective_to, rowversion)`. Two call sites:
  *   1. the §3.1 succession write (POST closes the live predecessor at
  *      the successor's `effective_from`, same tx), and
  *   2. the window-close PATCH (early-close a live window, or reshape a
  *      FUTURE window's end).
  * Legality lives in the service (which rows may close, which edits
  * are §3.1 violations); this seam is deliberately mechanism-only —
- * no `updated_at` bump either (the grant is single-column; the audit
- * row carries the fact).
+ * no `updated_at` bump either (the grant is limited to the window-close
+ *  column plus the mandatory rowversion token; the audit row carries the
+ *  fact).
  */
 export async function updateLeavePolicyEffectiveTo(
   tx: BusinessTx,
@@ -688,7 +693,10 @@ export async function updateLeavePolicyEffectiveTo(
 ): Promise<LeavePolicyRow | undefined> {
   const rows = await tx
     .update(leavePolicies)
-    .set({ effectiveTo })
+    .set({
+      rowversion: sql`${leavePolicies.rowversion} + 1`,
+      effectiveTo,
+    })
     .where(eq(leavePolicies.id, id))
     .returning();
   return rows[0];

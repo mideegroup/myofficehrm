@@ -1,4 +1,4 @@
-import { and, asc, count, eq, isNull } from "drizzle-orm";
+import { and, asc, count, eq, isNull, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import { scopeGroupMembers, scopeGroups, userRoles } from "./schema.js";
@@ -120,7 +120,11 @@ export async function updateScopeGroup(
 ): Promise<ScopeGroupRow | undefined> {
   const rows = await tx
     .update(scopeGroups)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${scopeGroups.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(scopeGroups.id, id))
     .returning();
   return rows[0];

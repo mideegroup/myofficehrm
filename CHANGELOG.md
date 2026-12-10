@@ -8,6 +8,20 @@ versioning follows SemVer once tagged releases begin.
 
 ### Features
 
+- **Migration consolidation + business-table `rowversion`** (2026-12-10,
+  on `feature/migrations-consolidate-rowversion` — uncommitted pending owner
+  review): the pre-release migration set is consolidated so each table's
+  final shape lands in its create migration, the coordinated catalog/business
+  sequence is renumbered contiguously, and historical migration-number
+  citations are re-pointed at tables/files (older CHANGELOG/docs history
+  still cites pre-consolidation numbers). Every business-schema table now
+  carries `rowversion bigint NOT NULL DEFAULT 1` (append-only ledgers and
+  ISO reference tables included; catalog tables excluded), mirrored in the
+  Drizzle schema; every db-business update helper bumps
+  `rowversion = rowversion + 1` inside its UPDATE per `02` §10.1.
+  Applied-migration immutability becomes absolute at the first tagged
+  release — this consolidation is the last sanctioned renumber.
+
 - **Spec: platform optimistic concurrency — `rowversion`** (2026-12-09,
   on `spec/platform-optimistic-concurrency` — uncommitted pending owner
   review): `02` v0.7 §10.1 rules the write-path contract — every mutable

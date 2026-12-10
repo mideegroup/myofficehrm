@@ -3,7 +3,7 @@
 -- CONFLICT target is the SIX-column scope key. PostgreSQL infers the
 -- arbiter by exact column match, so this shape fails loudly if an
 -- expand drops the old unique before its contract phase — the
--- regression gate for 0051's dual-arbiter window.
+-- regression gate for the user_roles scope-group dual-arbiter window.
 INSERT INTO business.roles (tenant_id, key, name)
 VALUES (nullif(current_setting('app.current_tenant_id', true), '')::uuid,
         'compat-probe-role', 'Compat Probe Role')

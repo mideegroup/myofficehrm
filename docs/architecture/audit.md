@@ -28,7 +28,7 @@ cannot prove.
   platform action (provisioning lifecycle, entitlement/license changes —
   spec `14` §6's "no silent operator access" is about exactly these).
 - Both are append-only at the grant level: `app_runtime` holds
-  `SELECT, INSERT` — **not** UPDATE/DELETE (migration 0025/0026,
+  `SELECT, INSERT` — **not** UPDATE/DELETE (the audit-chain table grants,
   `grantExceptions` in `policy-coverage.json`, enforced by
   `migrate drift`). Row mutation is the tamper vector the chain exists
   to detect, so the runtime role cannot reach it at all.

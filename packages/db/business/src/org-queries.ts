@@ -212,7 +212,11 @@ export async function updateLegalEntity(
 ): Promise<LegalEntityRow | undefined> {
   const rows = await tx
     .update(legalEntities)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${legalEntities.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(legalEntities.id, id))
     .returning();
   return rows[0];
@@ -319,7 +323,11 @@ export async function updateDepartment(
 ): Promise<DepartmentRow | undefined> {
   const rows = await tx
     .update(departments)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${departments.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(departments.id, id))
     .returning();
   return rows[0];
@@ -400,7 +408,11 @@ export async function updateGrade(
 ): Promise<GradeRow | undefined> {
   const rows = await tx
     .update(grades)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${grades.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(grades.id, id))
     .returning();
   return rows[0];
@@ -476,7 +488,11 @@ export async function updatePosition(
 ): Promise<PositionRow | undefined> {
   const rows = await tx
     .update(positions)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${positions.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(positions.id, id))
     .returning();
   return rows[0];
@@ -560,7 +576,11 @@ export async function updateCostCenter(
 ): Promise<CostCenterRow | undefined> {
   const rows = await tx
     .update(costCenters)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${costCenters.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(costCenters.id, id))
     .returning();
   return rows[0];
@@ -647,7 +667,11 @@ export async function updateLocation(
 ): Promise<LocationRow | undefined> {
   const rows = await tx
     .update(locations)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${locations.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(locations.id, id))
     .returning();
   return rows[0];
@@ -735,7 +759,11 @@ export async function updateWorkSchedule(
 ): Promise<WorkScheduleRow | undefined> {
   const rows = await tx
     .update(workSchedules)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${workSchedules.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(workSchedules.id, id))
     .returning();
   return rows[0];
@@ -822,7 +850,11 @@ export async function updateHolidayCalendar(
 ): Promise<HolidayCalendarRow | undefined> {
   const rows = await tx
     .update(holidayCalendars)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${holidayCalendars.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(holidayCalendars.id, id))
     .returning();
   return rows[0];
@@ -896,7 +928,11 @@ export async function updateHoliday(
 ): Promise<HolidayRow | undefined> {
   const rows = await tx
     .update(holidays)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${holidays.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(holidays.id, id))
     .returning();
   return rows[0];
@@ -1162,14 +1198,20 @@ export async function countHolidaysByCalendar(
 export async function purgeOrgData(tx: BusinessTx): Promise<void> {
   await tx.delete(holidays);
   await tx.delete(positions);
-  await tx.update(departments).set({ parentDepartmentId: null });
+  await tx.update(departments).set({
+    rowversion: sql`${departments.rowversion} + 1`,
+    parentDepartmentId: null,
+  });
   await tx.delete(departments);
   await tx.delete(costCenters);
   await tx.delete(grades);
   await tx.delete(locations);
   await tx.delete(workSchedules);
   await tx.delete(holidayCalendars);
-  await tx.update(legalEntities).set({ parentEntityId: null });
+  await tx.update(legalEntities).set({
+    rowversion: sql`${legalEntities.rowversion} + 1`,
+    parentEntityId: null,
+  });
   await tx.delete(legalEntities);
 }
 

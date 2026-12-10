@@ -602,7 +602,7 @@ export class DocumentService {
     return this.repo.withTx(async (tx) => {
       const updated = await this.repo.updateFileObject(tx, file.id, {
         status,
-        // 07 §8's 30-day purge clock starts at the VERDICT (0054 —
+        // 07 §8's 30-day purge clock starts at the VERDICT (the file_objects quarantine timestamp —
         // never created_at: a 60-day-old file quarantined today hasn't
         // aged at all).
         ...(status === "quarantined" ? { quarantinedAt: new Date() } : {}),

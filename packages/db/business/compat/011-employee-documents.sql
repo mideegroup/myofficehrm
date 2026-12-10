@@ -1,5 +1,5 @@
--- vN−1 query surface — employee_documents pre-0059 shape: the document
--- bind INSERT (idempotency_key did not exist — 0059 added it for
+-- vN−1 query surface — employee_documents pre-idempotency_key shape: the document
+-- bind INSERT (idempotency_key did not exist — the employee_documents consolidation carries it for
 -- `13` §5 ESS upload dedupe) + the document list read + the archive
 -- (soft-delete) UPDATE.
 INSERT INTO business.employee_documents

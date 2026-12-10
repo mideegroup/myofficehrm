@@ -45,7 +45,7 @@ export class PlatformAuditWriter {
   /**
    * THE write path — call inside the `platform.transaction()` carrying
    * the audited write. Chain-head lock → seq + 1 → prevHash bind →
-   * canonical hash → insert; the `UNIQUE (seq)` index (migration 0026)
+   * canonical hash → insert; the `UNIQUE (seq)` index (the platform_audit_logs create migration)
    * is the fork backstop if the lock is ever skipped.
    */
   async append(

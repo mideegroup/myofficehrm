@@ -391,7 +391,11 @@ export async function updateEmployee(
 ): Promise<EmployeeRow | undefined> {
   const rows = await tx
     .update(employees)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${employees.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(employees.id, id))
     .returning();
   return rows[0];
@@ -414,7 +418,11 @@ export async function updateEmployeeOnLeaveEdge(
   const from = to === "onLeave" ? "active" : "onLeave";
   const rows = await tx
     .update(employees)
-    .set({ status: to, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${employees.rowversion} + 1`,
+      status: to,
+      updatedAt: new Date(),
+    })
     .where(and(eq(employees.id, employeeId), eq(employees.status, from)))
     .returning();
   return rows[0];
@@ -678,7 +686,11 @@ export async function updateEmployment(
 ): Promise<EmploymentRow | undefined> {
   const rows = await tx
     .update(employments)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${employments.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(employments.id, id))
     .returning();
   return rows[0];
@@ -997,7 +1009,12 @@ export async function upsertAddress(
   if (existing[0] !== undefined) {
     const rows = await tx
       .update(addresses)
-      .set({ ...body, shapeVersion: 2, updatedAt: new Date() })
+      .set({
+        ...body,
+        rowversion: sql`${addresses.rowversion} + 1`,
+        shapeVersion: 2,
+        updatedAt: new Date(),
+      })
       .where(eq(addresses.id, existing[0].id))
       .returning();
     return rows[0]!;
@@ -1114,7 +1131,11 @@ export async function markOutboxEventDispatched(
 ): Promise<void> {
   await tx
     .update(outboxEvents)
-    .set({ dispatchedAt: new Date(), lastError: null })
+    .set({
+      rowversion: sql`${outboxEvents.rowversion} + 1`,
+      dispatchedAt: new Date(),
+      lastError: null,
+    })
     .where(eq(outboxEvents.id, id));
 }
 
@@ -1125,7 +1146,11 @@ export async function recordOutboxEventFailure(
 ): Promise<void> {
   await tx
     .update(outboxEvents)
-    .set({ attempts: sql`${outboxEvents.attempts} + 1`, lastError: error })
+    .set({
+      rowversion: sql`${outboxEvents.rowversion} + 1`,
+      attempts: sql`${outboxEvents.attempts} + 1`,
+      lastError: error,
+    })
     .where(eq(outboxEvents.id, id));
 }
 
@@ -1308,7 +1333,7 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.delete(terminations);
   // P2-T10 — the sensitive trio is CASCADE-parented (valueless-child).
   // compensation_records is NOT deleted here: its app_runtime grant is
-  // SELECT,INSERT + UPDATE(effective_to) — append-only like
+  // SELECT,INSERT + UPDATE(effective_to, rowversion) — append-only like
   // lifecycle_events, so the REVOKE holds even for fixtures and its
   // rows stay with the (surviving) employees row. bank/tax ARE
   // mutable rows — the deletes are lawful.
@@ -1324,7 +1349,10 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   // their shred path. But leave_requests' attachment ref RESTRICTs its
   // FileObject, so it releases (UPDATE is granted) before the file row
   // set below — the same pointer-release stance as the employees row.
-  await tx.update(leaveRequests).set({ attachmentFileObjectId: null });
+  await tx.update(leaveRequests).set({
+    rowversion: sql`${leaveRequests.rowversion} + 1`,
+    attachmentFileObjectId: null,
+  });
   // P2-T8 — the §6 row set is CASCADE-parented (valueless without the
   // employee); the qualification's FileObject RESTRICTs, so the qual
   // rows release their file references first.
@@ -1344,10 +1372,14 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   // (UPDATE is granted) so the file row set can die, and the execution
   // + definition rows simply stay in the disposable test tenant — the
   // same stance compensation_records/lifecycle_events already take.
-  await tx.update(reportExecutions).set({ fileObjectId: null });
+  await tx.update(reportExecutions).set({
+    rowversion: sql`${reportExecutions.rowversion} + 1`,
+    fileObjectId: null,
+  });
   await tx.delete(fileObjects);
   await tx.delete(employments);
   await tx.update(employees).set({
+    rowversion: sql`${employees.rowversion} + 1`,
     legalEntityId: null,
     departmentId: null,
     positionId: null,
@@ -1414,10 +1446,10 @@ export async function listDueLifecycleEvents(
     );
 }
 
-/** §3.3 (P2-T9) — the recorded applied_at seam (migration 0055): the
+/** §3.3 (P2-T9) — the recorded applied_at seam (the lifecycle_events.applied_at seam): the
  *  table stays SELECT+INSERT append-only for app_runtime and the sweep
- *  marks application through the narrow `UPDATE (applied_at)` column
- *  grant. The event row is immutable otherwise — only its application
+ *  marks application through the narrow `UPDATE (applied_at, rowversion)`
+ *  column grant. The event row is immutable otherwise — only its application
  *  timestamp is a live value. */
 export async function markLifecycleEventApplied(
   tx: BusinessTx,
@@ -1426,7 +1458,10 @@ export async function markLifecycleEventApplied(
 ): Promise<void> {
   await tx
     .update(lifecycleEvents)
-    .set({ appliedAt })
+    .set({
+      rowversion: sql`${lifecycleEvents.rowversion} + 1`,
+      appliedAt,
+    })
     .where(eq(lifecycleEvents.id, id));
 }
 

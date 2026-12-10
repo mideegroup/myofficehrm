@@ -90,7 +90,11 @@ export async function updateEmployeeNote(
 ): Promise<EmployeeNoteRow | undefined> {
   const rows = await tx
     .update(employeeNotes)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${employeeNotes.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(employeeNotes.id, id))
     .returning();
   return rows[0];
@@ -195,7 +199,11 @@ export async function updateEmergencyContact(
 ): Promise<EmergencyContactRow | undefined> {
   const rows = await tx
     .update(emergencyContacts)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${emergencyContacts.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(emergencyContacts.id, id))
     .returning();
   return rows[0];
@@ -296,7 +304,11 @@ export async function updateEmployeeDependant(
 ): Promise<EmployeeDependantRow | undefined> {
   const rows = await tx
     .update(employeeDependants)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${employeeDependants.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(employeeDependants.id, id))
     .returning();
   return rows[0];
@@ -398,7 +410,11 @@ export async function updateEmployeeSkill(
 ): Promise<EmployeeSkillRow | undefined> {
   const rows = await tx
     .update(employeeSkills)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${employeeSkills.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(employeeSkills.id, id))
     .returning();
   return rows[0];
@@ -504,7 +520,11 @@ export async function updateEmployeeQualification(
 ): Promise<EmployeeQualificationRow | undefined> {
   const rows = await tx
     .update(employeeQualifications)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${employeeQualifications.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(employeeQualifications.id, id))
     .returning();
   return rows[0];
@@ -703,7 +723,11 @@ export async function revokeDelegation(
 ): Promise<DelegationRow | undefined> {
   const rows = await tx
     .update(delegations)
-    .set({ revokedAt: at, updatedAt: at })
+    .set({
+      rowversion: sql`${delegations.rowversion} + 1`,
+      revokedAt: at,
+      updatedAt: at,
+    })
     .where(eq(delegations.id, id))
     .returning();
   return rows[0];

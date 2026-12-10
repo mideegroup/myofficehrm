@@ -1,5 +1,5 @@
--- vN−1 query surface — file_objects pre-0054 shape: the upload INSERT
--- (quarantined_at did not exist — 0054 added it for the 30-day
+-- vN−1 query surface — file_objects pre-quarantined_at shape: the upload INSERT
+-- (quarantined_at did not exist — the file_objects consolidation carries it for the 30-day
 -- quarantine-purge sweep) + the document-pipeline reads + the scan
 -- verdict UPDATE.
 INSERT INTO business.file_objects

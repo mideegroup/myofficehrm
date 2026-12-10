@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.9.1
+version: 0.9.2
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             D14, D18, §9 change control), 01 (§4 V1 scope), 02 (§2
@@ -24,7 +24,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             import, §8 permission model, §10 ESS subset),
             roadmap/development-roadmap (§2 approval-core split, §3
             authoring rule), adr/0007 (conds 6–8, 11–12)
-last-updated: 2026-11-30
+last-updated: 2026-12-10
 -->
 
 Phase-3 build spec per `09` §5. Entity shapes live in `03` §6 — they are
@@ -530,7 +530,7 @@ LeaveAdjustment:  id, tenant_id, employeeId, leaveTypeId, period,
     schedule/calendar edit between submit and decide — the frozen
     amount IS what `pending`/`taken` move). Recorded in §17.
   - **[DECIDED + FINDING F-LEAVE-3]** — `idempotency_key` for the §10/
-    `13` §5 replay contract (the `employee_documents` 0059 precedent):
+    `13` §5 replay contract (the `employee_documents` idempotency precedent):
     partial `UNIQUE (tenant_id, idempotency_key)` — same-key replay
     returns the first mint; a foreign-key reuse → `409
     LEAVE_IDEMPOTENCY_CONFLICT`.
@@ -1278,7 +1278,7 @@ registry, never bespoke runners):
 |---|---|---|
 | F-LEAVE-1 | `03` §6 `LeaveType` carries no `unit` — the type is the only coherent denomination point (§2.2). | `03` §6 amendment: `leave_types.unit (day|hour) NOT NULL DEFAULT 'day'` — additive expand-contract; lands with the first Phase-3 migration if approved. Fallback recorded §2.2. |
 | F-LEAVE-2 | `03` §6 `LeaveRequest` carries no materialized charge — `pending`/`taken` movement must not re-derive under schedule drift (§6.1). | `03` §6 amendment: `leave_requests.amount numeric(10,2)` — frozen at submit. |
-| F-LEAVE-3 | `13` §5's `Idempotency-Key` contract needs a store column `03` §6 doesn't carry. | `03` §6 amendment: `leave_requests.idempotency_key` (+ `workflow_tasks.decision_idempotency_key`) partial unique — the `employee_documents` 0059 precedent. |
+| F-LEAVE-3 | `13` §5's `Idempotency-Key` contract needs a store column `03` §6 doesn't carry. | `03` §6 amendment: `leave_requests.idempotency_key` (+ `workflow_tasks.decision_idempotency_key`) partial unique — the `employee_documents` idempotency precedent. |
 | F-LEAVE-4 | `03` §7 lists `WorkflowInstance`/`WorkflowTask` by name only — the column detail lands in §7.1 here. | Recorded: the module spec owns the detail per the authoring rule (same latitude `employee-core` used for §6 row-set shapes) — `03` §7 SHOULD mirror the shapes at its next edit. |
 | F-LEAVE-5 | `leave_requests` carries no materialized `period` — the column is spec-DERIVED (`leavePeriodStart(yearStart, startDate)`) at read, so a `yearStart` mutation on an in-use `LeaveType` silently re-buckets open requests into a different period than their balance reservation charged. | `03` §6 amendment: `leave_requests.period text` materialized at write (the F-LEAVE-2 frozen-axis posture — derive once, never re-derive), OR a type-edit rule freezing `yearStart` once referenced. Deferred to the schema change it needs — recorded here so the drift window is a named decision, not an oversight. |
 | F-LEAVE-6 | §6.4's §8.4-mirror assertion reads ONE business date (UTC today) while the presence sweep converges per-employee-timezone — an employee at a tz-shifted boundary can read as drift for up to a day against the sweep's own truth. | Canon note in §6.4: the assertion's business date SHOULD resolve per employee (`businessTodayFor`) — the shipped checker approximates with UTC (recorded in the P3-T6 evidence; the finding self-resolves at the next run once both lanes agree). |

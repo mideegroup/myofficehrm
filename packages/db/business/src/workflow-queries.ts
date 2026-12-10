@@ -53,7 +53,7 @@ import {
  *    (existence-disclosure — the helper returns the unbounded set,
  *    the core intersects it with the caller's bound).
  *  • F-LEAVE-3 — `decision_idempotency_key` is a STORE check: the
- *    recorded decision answers a replay, never a re-decide (the 0059
+ *    recorded decision answers a replay, never a re-decide (the employee_documents idempotency
  *    partial-unique precedent).
  *  • §14 — SELECT/INSERT/UPDATE grants only; decision and derivation
  *    writes touch exactly their own columns. `updated_at` bumps on
@@ -529,6 +529,7 @@ export async function updateWorkflowTaskDecision(
   const rows = await tx
     .update(workflowTasks)
     .set({
+      rowversion: sql`${workflowTasks.rowversion} + 1`,
       status: patch.status,
       decidedBy: patch.decidedBy,
       decidedAt: patch.decidedAt,
@@ -551,7 +552,11 @@ export async function stampWorkflowTaskReminder(
 ): Promise<WorkflowTaskRow | undefined> {
   const rows = await tx
     .update(workflowTasks)
-    .set({ remindedAt, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${workflowTasks.rowversion} + 1`,
+      remindedAt,
+      updatedAt: new Date(),
+    })
     .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.remindedAt)))
     .returning();
   return rows[0];
@@ -565,7 +570,11 @@ export async function stampWorkflowTaskTimeout(
 ): Promise<WorkflowTaskRow | undefined> {
   const rows = await tx
     .update(workflowTasks)
-    .set({ timedOutAt, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${workflowTasks.rowversion} + 1`,
+      timedOutAt,
+      updatedAt: new Date(),
+    })
     .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.timedOutAt)))
     .returning();
   return rows[0];
@@ -586,6 +595,7 @@ export async function stampWorkflowTaskEscalation(
   const rows = await tx
     .update(workflowTasks)
     .set({
+      rowversion: sql`${workflowTasks.rowversion} + 1`,
       escalatedAt: patch.escalatedAt,
       escalationTarget: patch.escalationTarget,
       escalatedToEmployeeId: patch.escalatedToEmployeeId,
@@ -611,7 +621,10 @@ export async function updateWorkflowTaskCreatedAt(
 ): Promise<void> {
   await tx
     .update(workflowTasks)
-    .set({ createdAt: sql`${isoWithMicros}::timestamptz` })
+    .set({
+      rowversion: sql`${workflowTasks.rowversion} + 1`,
+      createdAt: sql`${isoWithMicros}::timestamptz`,
+    })
     .where(eq(workflowTasks.id, id));
 }
 
@@ -629,7 +642,7 @@ export async function updateWorkflowTaskSlaSchedule(
   if ("timeoutDueAt" in patch) set["timeoutDueAt"] = patch.timeoutDueAt ?? null;
   const rows = await tx
     .update(workflowTasks)
-    .set(set)
+    .set({ ...set, rowversion: sql`${workflowTasks.rowversion} + 1` })
     .where(eq(workflowTasks.id, id))
     .returning();
   return rows[0];
@@ -645,7 +658,11 @@ export async function updateWorkflowNodeConfig(
 ): Promise<WorkflowNodeRow | undefined> {
   const rows = await tx
     .update(workflowNodes)
-    .set({ config, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${workflowNodes.rowversion} + 1`,
+      config,
+      updatedAt: new Date(),
+    })
     .where(eq(workflowNodes.id, id))
     .returning();
   return rows[0];
@@ -660,7 +677,11 @@ export async function cancelPendingWorkflowTasks(
 ): Promise<WorkflowTaskRow[]> {
   return tx
     .update(workflowTasks)
-    .set({ status: "cancelled", updatedAt: new Date() })
+    .set({
+      rowversion: sql`${workflowTasks.rowversion} + 1`,
+      status: "cancelled",
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(workflowTasks.workflowInstanceId, workflowInstanceId),
@@ -684,6 +705,7 @@ export async function updateWorkflowInstanceStatus(
   const rows = await tx
     .update(workflowInstances)
     .set({
+      rowversion: sql`${workflowInstances.rowversion} + 1`,
       status: patch.status,
       completedAt: patch.completedAt,
       currentNodeId: null,
@@ -776,7 +798,11 @@ export async function updateWorkflowDefinition(
 ): Promise<WorkflowDefinitionRow | undefined> {
   const rows = await tx
     .update(workflowDefinitions)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${workflowDefinitions.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(workflowDefinitions.id, id))
     .returning();
   return rows[0];
@@ -888,7 +914,11 @@ export async function updateWorkflowVersion(
 ): Promise<WorkflowVersionRow | undefined> {
   const rows = await tx
     .update(workflowVersions)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${workflowVersions.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(workflowVersions.id, id),
@@ -1146,7 +1176,7 @@ export async function updateWorkflowInstanceRuntime(
   if ("context" in patch) set["context"] = patch.context ?? {};
   const rows = await tx
     .update(workflowInstances)
-    .set(set)
+    .set({ ...set, rowversion: sql`${workflowInstances.rowversion} + 1` })
     .where(eq(workflowInstances.id, id))
     .returning();
   return rows[0];
@@ -1166,6 +1196,7 @@ export async function updateWorkflowInstanceTerminal(
   const rows = await tx
     .update(workflowInstances)
     .set({
+      rowversion: sql`${workflowInstances.rowversion} + 1`,
       status: patch.status,
       completedAt: patch.completedAt,
       currentNodeId: null,
@@ -1202,6 +1233,7 @@ export async function completeWorkflowTask(
   const rows = await tx
     .update(workflowTasks)
     .set({
+      rowversion: sql`${workflowTasks.rowversion} + 1`,
       status: "completed",
       completedBy: patch.completedBy ?? null,
       completedAt: patch.completedAt,
@@ -1260,6 +1292,7 @@ export async function backfillWorkflowInstancePins(
   const rows = await tx
     .update(workflowInstances)
     .set({
+      rowversion: sql`${workflowInstances.rowversion} + 1`,
       workflowDefinitionId: patch.workflowDefinitionId,
       workflowVersionId: patch.workflowVersionId,
       currentNodeId: patch.currentNodeId,
@@ -1283,7 +1316,11 @@ export async function backfillWorkflowTaskNode(
 ): Promise<WorkflowTaskRow | undefined> {
   const rows = await tx
     .update(workflowTasks)
-    .set({ workflowNodeId, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${workflowTasks.rowversion} + 1`,
+      workflowNodeId,
+      updatedAt: new Date(),
+    })
     .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.workflowNodeId)))
     .returning();
   return rows[0];

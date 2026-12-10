@@ -24,6 +24,7 @@ CREATE TABLE business.users (
   mfa_enabled             boolean     NOT NULL DEFAULT false,
   totp_secret             text,                 -- encrypted at rest (§9)
   last_login_at           timestamptz,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at              timestamptz NOT NULL DEFAULT now(),
   updated_at              timestamptz NOT NULL DEFAULT now(),
   deleted_at              timestamptz,          -- soft delete (§10)

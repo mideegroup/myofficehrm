@@ -123,7 +123,11 @@ export async function updateUserLoginState(
 ): Promise<void> {
   await tx
     .update(users)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${users.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(users.id, userId));
 }
 
@@ -140,6 +144,7 @@ export async function setUserPassword(
   await tx
     .update(users)
     .set({
+      rowversion: sql`${users.rowversion} + 1`,
       passwordHash,
       lastPasswordChangeAt: changedAt,
       failedLoginAttempts: 0,
@@ -156,7 +161,11 @@ export async function setUserStatus(
 ): Promise<void> {
   await tx
     .update(users)
-    .set({ status, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${users.rowversion} + 1`,
+      status,
+      updatedAt: new Date(),
+    })
     .where(eq(users.id, userId));
 }
 
@@ -167,7 +176,11 @@ export async function setUserEmailVerified(
 ): Promise<void> {
   await tx
     .update(users)
-    .set({ emailVerifiedAt: at, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${users.rowversion} + 1`,
+      emailVerifiedAt: at,
+      updatedAt: new Date(),
+    })
     .where(eq(users.id, userId));
 }
 
@@ -178,7 +191,11 @@ export async function setUserMfa(
 ): Promise<void> {
   await tx
     .update(users)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${users.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(users.id, userId));
 }
 
@@ -194,7 +211,11 @@ export async function setUserMfaEnabled(
 ): Promise<void> {
   await tx
     .update(users)
-    .set({ mfaEnabled, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${users.rowversion} + 1`,
+      mfaEnabled,
+      updatedAt: new Date(),
+    })
     .where(eq(users.id, userId));
 }
 
@@ -213,7 +234,11 @@ export async function setUserTotpSecretIfMatch(
 ): Promise<boolean> {
   const rows = await tx
     .update(users)
-    .set({ totpSecret: next, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${users.rowversion} + 1`,
+      totpSecret: next,
+      updatedAt: new Date(),
+    })
     .where(and(eq(users.id, userId), eq(users.totpSecret, expected)))
     .returning({ id: users.id });
   return rows.length > 0;
@@ -313,7 +338,11 @@ export async function upsertTenantSetting(
     .values({ tenantId, key, value })
     .onConflictDoUpdate({
       target: [tenantSettings.tenantId, tenantSettings.key],
-      set: { value, updatedAt: new Date() },
+      set: {
+        value,
+        rowversion: sql`${tenantSettings.rowversion} + 1`,
+        updatedAt: new Date(),
+      },
     });
 }
 
@@ -445,7 +474,10 @@ export async function rotateSessionToken(
   sessionId: string,
   patch: { refreshTokenHash: string; lastUsedAt: Date },
 ): Promise<void> {
-  await tx.update(sessions).set(patch).where(eq(sessions.id, sessionId));
+  await tx
+    .update(sessions)
+    .set({ ...patch, rowversion: sql`${sessions.rowversion} + 1` })
+    .where(eq(sessions.id, sessionId));
 }
 
 /**
@@ -460,7 +492,11 @@ export async function revokeSession(
 ): Promise<void> {
   await tx
     .update(sessions)
-    .set({ revokedAt: at, revokedReason: reason })
+    .set({
+      rowversion: sql`${sessions.rowversion} + 1`,
+      revokedAt: at,
+      revokedReason: reason,
+    })
     .where(eq(sessions.id, sessionId));
 }
 
@@ -478,7 +514,11 @@ export async function revokeSessionsForUser(
   }
   await tx
     .update(sessions)
-    .set({ revokedAt: at, revokedReason: reason })
+    .set({
+      rowversion: sql`${sessions.rowversion} + 1`,
+      revokedAt: at,
+      revokedReason: reason,
+    })
     .where(and(...conditions));
 }
 
@@ -560,7 +600,10 @@ export async function markUserToken(
     acceptedAt?: Date;
   },
 ): Promise<void> {
-  await tx.update(userTokens).set(patch).where(eq(userTokens.id, tokenId));
+  await tx
+    .update(userTokens)
+    .set({ ...patch, rowversion: sql`${userTokens.rowversion} + 1` })
+    .where(eq(userTokens.id, tokenId));
 }
 
 /** Re-issue semantics: older pending tokens of the same type die first. */
@@ -572,7 +615,11 @@ export async function revokePendingUserTokens(
 ): Promise<void> {
   await tx
     .update(userTokens)
-    .set({ status: "revoked", usedAt: at })
+    .set({
+      rowversion: sql`${userTokens.rowversion} + 1`,
+      status: "revoked",
+      usedAt: at,
+    })
     .where(
       and(
         eq(userTokens.userId, userId),
@@ -1066,7 +1113,10 @@ export async function markRecoveryCodeUsed(
 ): Promise<void> {
   await tx
     .update(mfaRecoveryCodes)
-    .set({ usedAt: at })
+    .set({
+      rowversion: sql`${mfaRecoveryCodes.rowversion} + 1`,
+      usedAt: at,
+    })
     .where(eq(mfaRecoveryCodes.id, codeId));
 }
 
@@ -1211,7 +1261,13 @@ export async function attemptAuditRowUpdate(
   id: string,
   newValues: unknown,
 ): Promise<void> {
-  await tx.update(auditLogs).set({ newValues }).where(eq(auditLogs.id, id));
+  await tx
+    .update(auditLogs)
+    .set({
+      rowversion: sql`${auditLogs.rowversion} + 1`,
+      newValues,
+    })
+    .where(eq(auditLogs.id, id));
 }
 
 export async function attemptAuditRowDelete(

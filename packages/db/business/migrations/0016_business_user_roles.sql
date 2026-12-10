@@ -13,6 +13,7 @@ CREATE TABLE business.user_roles (
   scope_department_id uuid,
   scope_location_id   uuid,
   scope_manager_id    uuid,
+  rowversion    bigint      NOT NULL DEFAULT 1,
   created_at          timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   -- NULLS NOT DISTINCT: an unscoped (all-NULL) assignment is still one

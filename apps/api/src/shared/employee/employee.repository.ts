@@ -247,7 +247,7 @@ export class EmployeeRepository {
   listDueLifecycleEvents(tx: BusinessTx, today: string) {
     return listDueLifecycleEvents(tx, today);
   }
-  /** §3.3 (P2-T9) — the applied_at seam (migration 0055's column
+  /** §3.3 (P2-T9) — the applied_at seam (lifecycle_events.applied_at's column
    *  grant): the sweep's only permitted UPDATE on the append-only
    *  table. */
   markLifecycleEventApplied(tx: BusinessTx, id: string, appliedAt: Date) {

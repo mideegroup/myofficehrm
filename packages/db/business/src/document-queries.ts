@@ -119,7 +119,7 @@ export async function updateFileObject(
 ): Promise<FileObjectRow | undefined> {
   const rows = await tx
     .update(fileObjects)
-    .set(patch)
+    .set({ ...patch, rowversion: sql`${fileObjects.rowversion} + 1` })
     .where(eq(fileObjects.id, id))
     .returning();
   return rows[0];
@@ -326,7 +326,11 @@ export async function updateEmployeeDocument(
 ): Promise<EmployeeDocumentRow | undefined> {
   const rows = await tx
     .update(employeeDocuments)
-    .set({ ...patch, updatedAt: patch.updatedAt ?? new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${employeeDocuments.rowversion} + 1`,
+      updatedAt: patch.updatedAt ?? new Date(),
+    })
     .where(eq(employeeDocuments.id, id))
     .returning();
   return rows[0];
@@ -344,7 +348,7 @@ export async function updateEmployeeDocumentVisibility(
 ): Promise<EmployeeDocumentRow | undefined> {
   const rows = await tx
     .update(employeeDocuments)
-    .set(patch)
+    .set({ ...patch, rowversion: sql`${employeeDocuments.rowversion} + 1` })
     .where(eq(employeeDocuments.id, id))
     .returning();
   return rows[0];

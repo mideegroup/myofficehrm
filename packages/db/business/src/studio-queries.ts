@@ -85,7 +85,11 @@ export async function updateCustomFieldDefinition(
 ): Promise<CustomFieldDefinitionRow | undefined> {
   const rows = await tx
     .update(customFieldDefinitions)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${customFieldDefinitions.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(customFieldDefinitions.id, id))
     .returning();
   return rows[0];
@@ -387,7 +391,11 @@ export async function updateFormDefinition(
 ): Promise<FormDefinitionRow | undefined> {
   const rows = await tx
     .update(formDefinitions)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${formDefinitions.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(formDefinitions.id, id),
@@ -409,7 +417,11 @@ export async function supersedePublishedFormDefinitions(
 ): Promise<FormDefinitionRow[]> {
   return tx
     .update(formDefinitions)
-    .set({ status: "superseded", updatedAt: new Date() })
+    .set({
+      rowversion: sql`${formDefinitions.rowversion} + 1`,
+      status: "superseded",
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(formDefinitions.key, key),
@@ -480,7 +492,11 @@ export async function updateFormSectionSchemaVersion(
 ): Promise<void> {
   await tx
     .update(formSections)
-    .set({ schemaVersion, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${formSections.rowversion} + 1`,
+      schemaVersion,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(formSections.id, id),
@@ -545,7 +561,11 @@ export async function updateFormFieldSchemaVersion(
 ): Promise<void> {
   await tx
     .update(formFields)
-    .set({ schemaVersion, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${formFields.rowversion} + 1`,
+      schemaVersion,
+      updatedAt: new Date(),
+    })
     .where(
       and(eq(formFields.id, id), ne(formFields.schemaVersion, schemaVersion)),
     );
@@ -625,7 +645,11 @@ export async function updateMenuItemSchemaVersion(
 ): Promise<void> {
   await tx
     .update(menuItems)
-    .set({ schemaVersion, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${menuItems.rowversion} + 1`,
+      schemaVersion,
+      updatedAt: new Date(),
+    })
     .where(
       and(eq(menuItems.id, id), ne(menuItems.schemaVersion, schemaVersion)),
     );
@@ -708,7 +732,11 @@ export async function updateDashboardWidgetSchemaVersion(
 ): Promise<void> {
   await tx
     .update(dashboardWidgets)
-    .set({ schemaVersion, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${dashboardWidgets.rowversion} + 1`,
+      schemaVersion,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(dashboardWidgets.id, id),
@@ -794,7 +822,11 @@ export async function updateThemeTokenSchemaVersion(
 ): Promise<void> {
   await tx
     .update(themeTokens)
-    .set({ schemaVersion, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${themeTokens.rowversion} + 1`,
+      schemaVersion,
+      updatedAt: new Date(),
+    })
     .where(
       and(eq(themeTokens.id, id), ne(themeTokens.schemaVersion, schemaVersion)),
     );
@@ -968,7 +1000,11 @@ export async function updateMenuDefinition(
 ): Promise<MenuDefinitionRow | undefined> {
   const rows = await tx
     .update(menuDefinitions)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${menuDefinitions.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(menuDefinitions.id, id),
@@ -989,7 +1025,11 @@ export async function updateDashboardDefinition(
 ): Promise<DashboardDefinitionRow | undefined> {
   const rows = await tx
     .update(dashboardDefinitions)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${dashboardDefinitions.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(dashboardDefinitions.id, id),
@@ -1013,7 +1053,11 @@ export async function updateThemeDefinition(
 ): Promise<ThemeDefinitionRow | undefined> {
   const rows = await tx
     .update(themeDefinitions)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${themeDefinitions.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(themeDefinitions.id, id),
@@ -1148,6 +1192,7 @@ export async function suspendPublishedMenuDefinitions(
   return tx
     .update(menuDefinitions)
     .set({
+      rowversion: sql`${menuDefinitions.rowversion} + 1`,
       status: "suspended",
       updatedAt: new Date(),
     })
@@ -1225,6 +1270,7 @@ export async function supersedePublishedDashboardDefinitions(
   return tx
     .update(dashboardDefinitions)
     .set({
+      rowversion: sql`${dashboardDefinitions.rowversion} + 1`,
       status: "superseded",
       publishedAt: null,
       publishedBy: null,
@@ -1340,6 +1386,7 @@ export async function supersedePublishedThemeDefinitions(
   return tx
     .update(themeDefinitions)
     .set({
+      rowversion: sql`${themeDefinitions.rowversion} + 1`,
       status: "superseded",
       publishedAt: null,
       publishedBy: null,

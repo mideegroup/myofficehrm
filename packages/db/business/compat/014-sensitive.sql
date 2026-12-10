@@ -1,5 +1,5 @@
 -- vN−1 query surface — the §2.3 sensitive row set (P2-T10):
--- compensation_records INSERT + the 0056 recorded seam (the only
+-- compensation_records INSERT + the compensation_records.effective_to recorded seam (the only
 -- writable column post-insert is effective_to — the window-close the
 -- column grant bounds) + bank_accounts + tax_identifiers shapes.
 INSERT INTO business.compensation_records

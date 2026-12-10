@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 1.13
+version: 1.14
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
-last-updated: 2026-12-09
+last-updated: 2026-12-10
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -296,7 +296,7 @@ UserRole:       id, tenant_id, userId, roleId,
                 --   scope_department_id, scope_location_id, scope_manager_id,
                 --   scope_group_id) is NULLS NOT DISTINCT — identical
                 --   bindings collapse.
-                -- TRANSITION (0051, expand-contract): the prior
+                -- TRANSITION (user_roles scope-group expand-contract): the prior
                 --   six-column unique (no scope_group_id) is KEPT as a
                 --   second arbiter — old writers' ON CONFLICT infers
                 --   by exact column match, so dropping it mid-rollout

@@ -93,8 +93,8 @@ export async function findCompensationSuperseder(
   return rows[0];
 }
 
-/** The recorded window-close seam (UPDATE(effective_to) column
- *  grant): a succession write ends the open-ended predecessor at the
+/** The recorded window-close seam (UPDATE(effective_to, rowversion)
+ *  column grant): a succession write ends the open-ended predecessor at the
  *  successor's `effective_from`. The ONLY update this table takes. */
 export async function closeCompensationWindow(
   tx: BusinessTx,
@@ -103,7 +103,10 @@ export async function closeCompensationWindow(
 ): Promise<void> {
   await tx
     .update(compensationRecords)
-    .set({ effectiveTo })
+    .set({
+      rowversion: sql`${compensationRecords.rowversion} + 1`,
+      effectiveTo,
+    })
     .where(
       and(
         eq(compensationRecords.id, id),
@@ -174,7 +177,11 @@ export async function demotePrimaryBankAccounts(
 ): Promise<void> {
   await tx
     .update(bankAccounts)
-    .set({ isPrimary: false, updatedAt: new Date() })
+    .set({
+      rowversion: sql`${bankAccounts.rowversion} + 1`,
+      isPrimary: false,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(bankAccounts.employeeId, employeeId),
@@ -226,7 +233,11 @@ export async function updateBankAccount(
 ): Promise<BankAccountRow | undefined> {
   const rows = await tx
     .update(bankAccounts)
-    .set({ ...patch, updatedAt: new Date() })
+    .set({
+      ...patch,
+      rowversion: sql`${bankAccounts.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(bankAccounts.id, id))
     .returning();
   return rows[0];
@@ -309,7 +320,10 @@ export async function updateTaxIdentifier(
 ): Promise<TaxIdentifierRow | undefined> {
   const rows = await tx
     .update(taxIdentifiers)
-    .set({ ...patch })
+    .set({
+      ...patch,
+      rowversion: sql`${taxIdentifiers.rowversion} + 1`,
+    })
     .where(eq(taxIdentifiers.id, id))
     .returning();
   return rows[0];
