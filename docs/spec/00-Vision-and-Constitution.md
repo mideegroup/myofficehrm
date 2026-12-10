@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.5.8
+version: 0.5.9
 owner: product owner
-last-updated: 2026-11-30
+last-updated: 2026-12-10
 -->
 
 This is the read-first document — the product's constitution. Everything else in
@@ -180,6 +180,7 @@ must resolve by deadline.
 | D19 | Web↔api reachability | decided | same-origin `/api/` reverse proxy in every web serving tier — the bundle carries no api URL and calls `/api/*`; `vite dev` proxies to `API_UPSTREAM` (default `http://localhost:3000`), the web image's nginx envsubsts `API_UPSTREAM` (default `http://api:3000`) with `proxy_cookie_path / /api/` re-scoping the auth cookies; `VITE_API_URL` = optional bundle-baked **browser-facing** api base — browser-direct needs api-side CORS + cross-site cookies, deliberately absent (deferred, no consumer). Rejected: build-time bake (URL married to the image; still honored as the escape hatch), runtime `config.js` injection (machinery for a value the proxy already knows), `enableCors` allowlist (widens surface — the absent CORS policy is itself a csrf-guard defence) | `02`,`13`,`14` |
 | D20 | Employee identity matching | narrowed | shipped semantics decided (D-P2-1 mirror): `employeeNumber` lives on the EMPLOYMENT PERIOD (`employments.employee_number`, tenant-unique — the schema expresses `reuse_employee_number_on_rehire = false` only); sign-in identity is `users.normalized_email` bound 1:1 via `employees.user_id` partial-unique (no stored `sign_in_email`); import anchors agree-or-error (`conflicting-keys`), never precedence-pick — >1 resolution → `ambiguous-ref`; import never creates periods for existing employees; a contradictory period pointer never retargets (strict employment-field rule). Open remainder: `work_email` uniqueness policy, `reuse_employee_number_on_rehire = true` (needs an `employee_numbers` entity), `sign_in_email` derived anchor column — D-P2-1, Phase-3 | `employee-core` §§2–3,7.3 |
 | D21 | "Ask MiDee AI" | decided | rulings recorded (D-P2-2 mirror, V2): core product feature AND closed-source — private package `@myofficehrm/premium-midee-ai` (name TBD) registered via `packages/sdk`; AGPL artifact ships zero midee-ai code, `capabilities` (`13` §3) advertises `ask` only when registered; execution never bypasses `AuthPrincipal → ScopeResolver → domain service → withTenant/RLS` (no AI-bypass context; deny mirrors UI disclose-order); intent catalog, never NL→SQL — parameterized calls into published domain surfaces; AGPL side owns `LlmProvider` (sdk provider family) + ask wire types in `contracts` + thin ask controllers (`/bff/v1/ask` + platform-REST); `/bff/v1/` is first-party `13` namespace ONLY — third-party consumers get their own surface + machine principals later; the sdk module/capability-registration interface is the real prerequisite (today: provider interfaces only) | `12`,`13`,`02` |
+| D22 | Module extension model | decided | ONE extension contract for every module kind (core/premium/partner/customer-developed): modules pin published `sdk`/`ui`/`theme`/`contracts` as versioned deps — never source refs into this repo; platform capabilities (concurrency UI, record-lock UI, App Launcher, slide-over sheets, workflows + future) are host-rendered and invoked/slotted via the sdk client contract, never vendored; module manifest declares id/version/`minPlatformVersion`/owned tables/permission keys/`recordType`s/nav/required capabilities; module tables carry a module-scoped prefix + every business-table invariant (tenant_id+RLS+FORCE, `rowversion`, erasure manifest, grant posture — checked structurally); one React runtime via externals enforced at module build; module load/migration failure isolates to the module; hosted catalog gates on review/signing; core modules dogfood the same contract | `02` §14 |
 
 ### Superseded (kept so alternatives are never re-litigated blindly)
 

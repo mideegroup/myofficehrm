@@ -7,6 +7,8 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Spec: universal module extension model + 409 current-record payload** (2026-12-10, on `spec/platform-extension-model` — uncommitted pending owner review): `00` D22 + `02` v0.8 §14 — one extension contract for all module kinds (core/premium/partner/customer): modules pin published `sdk`/`ui`/`theme`/`contracts` as versioned deps; platform capabilities (conflict modal, record-lock UI, App Launcher, slide-over sheets, workflows) are host-rendered and invoked/slotted via the sdk client contract, never vendored; module manifest + module-scoped table prefix + full business-table invariants + one-React externals + failure isolation + hosted-catalog review gate + core dogfooding. `02` §10.1: the 409 body embeds `current` (the row re-serialized through the endpoint's normal read projection — no re-fetch), and the conflict modal offers record-level take-theirs or keep-mine-merge with per-field resolution.
+
 
 - **Migration consolidation + business-table `rowversion`** (2026-12-10,
   on `feature/migrations-consolidate-rowversion` — uncommitted pending owner
