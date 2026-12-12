@@ -7,6 +7,33 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Tenant security principals, uniform audit tails, actor
+  integrity, and explicit role scopes** (2026-12-12, on
+  `feature/tenant-principals` — uncommitted pending owner review):
+  implements ADR 0009 across the business schema while keeping the
+  pre-PR-C credential model operational. `business.users` becomes the
+  tenant security principal (`user_type`, nullable contact identity,
+  `platform_user_id` value reference, visibility/status CHECKs, partial
+  uniques, and the constant per-tenant system principal);
+  `user_roles.scope_type` becomes explicit (`all`/`self`/`scoped`) with
+  NULL-safe dedupe and deferred composite scope FKs; `api_keys` binds a
+  generated `api_user` principal type and drops its parallel scopes
+  blob; every tenant-scoped business table carries the canonical
+  `rowversion, created_by, created_at, updated_by, updated_at,
+  deleted_by, deleted_at` tail with composite actor FKs. Runtime writers
+  stamp acting principals (system work stamps `SYSTEM_PRINCIPAL_ID`),
+  interactive auth excludes non-human principals, `self` scope resolves
+  only the principal's own linked employee (including separated alumni),
+  `app_runtime` loses DELETE on principals, subject erasure anonymises
+  rather than deletes them (scrubbing the transitional credential
+  columns to the never-matching placeholder hash, no TOTP secret, MFA
+  off), owner-tier fixture teardown moves behind
+  migration-owner credentials (the manifest delete order now clears
+  user_roles ahead of the employee cluster — the deferred
+  scope_manager FK otherwise made manager-scoped tenants unerasable), and migration/behavior checks cover the
+  principal matrix, actor-FK rejection, grants, scope shape, API-key
+  type FK, erasure, and teardown.
+
 - **Spec: core identity architecture — global Accounts, tenant security
   principals, actor integrity, placement seam** (2026-12-12, on
   `feature/core-identity-spec` — uncommitted pending owner review; docs

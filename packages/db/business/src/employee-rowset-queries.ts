@@ -64,6 +64,8 @@ export interface InsertEmployeeNoteInput {
   authorId: string;
   body: string;
   pinned?: boolean | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertEmployeeNote(
@@ -81,6 +83,8 @@ export async function insertEmployeeNote(
 export interface UpdateEmployeeNotePatch {
   body?: string | undefined;
   pinned?: boolean | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateEmployeeNote(
@@ -148,6 +152,8 @@ export interface InsertEmergencyContactInput {
   email?: string | null | undefined;
   isPrimary?: boolean | undefined;
   idempotencyKey?: string | null | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertEmergencyContact(
@@ -190,6 +196,8 @@ export interface UpdateEmergencyContactPatch {
   altPhone?: string | null | undefined;
   email?: string | null | undefined;
   isPrimary?: boolean | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateEmergencyContact(
@@ -256,6 +264,8 @@ export interface InsertEmployeeDependantInput {
   coversFrom?: string | null | undefined;
   coversTo?: string | null | undefined;
   idempotencyKey?: string | null | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertEmployeeDependant(
@@ -295,6 +305,8 @@ export interface UpdateEmployeeDependantPatch {
   dateOfBirth?: string | undefined;
   coversFrom?: string | null | undefined;
   coversTo?: string | null | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateEmployeeDependant(
@@ -383,6 +395,8 @@ export interface InsertEmployeeSkillInput {
   skillId: string;
   level: SkillLevel;
   yearsOfExperience?: string | null | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertEmployeeSkill(
@@ -401,6 +415,8 @@ export interface UpdateEmployeeSkillPatch {
   skillId?: string | undefined;
   level?: SkillLevel | undefined;
   yearsOfExperience?: string | null | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateEmployeeSkill(
@@ -490,6 +506,8 @@ export interface InsertEmployeeQualificationInput {
   completedAt?: string | null | undefined;
   expiryDate?: string | null | undefined;
   attachmentFileObjectId?: string | null | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertEmployeeQualification(
@@ -511,6 +529,8 @@ export interface UpdateEmployeeQualificationPatch {
   completedAt?: string | null | undefined;
   expiryDate?: string | null | undefined;
   attachmentFileObjectId?: string | null | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateEmployeeQualification(
@@ -702,6 +722,8 @@ export interface InsertDelegationInput {
   fromDate: string;
   toDate: string;
   actorId: string;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertDelegation(
@@ -720,12 +742,14 @@ export async function revokeDelegation(
   tx: BusinessTx,
   id: string,
   at: Date,
+  actorId?: string,
 ): Promise<DelegationRow | undefined> {
   const rows = await tx
     .update(delegations)
     .set({
       rowversion: sql`${delegations.rowversion} + 1`,
       revokedAt: at,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: at,
     })
     .where(eq(delegations.id, id))

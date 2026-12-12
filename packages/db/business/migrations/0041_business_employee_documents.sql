@@ -45,24 +45,38 @@ CREATE TABLE business.employee_documents (
   expiry_date     date,
   sensitive       boolean NOT NULL DEFAULT false,
   idempotency_key text,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at      timestamptz NOT NULL DEFAULT now(),
-  updated_at      timestamptz NOT NULL DEFAULT now(),
-  created_by      uuid, -- value ref → business.users (§10 hard-delete prong)
-  deleted_at      timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at       timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, file_object_id),
   CHECK (document_type IN ('contract', 'idCopy', 'visa',
-                           'certification', 'policy', 'other')),
+                             'certification', 'policy', 'other')),
   -- §10 FK posture: lifecycle entities RESTRICT — the doc anchors its
-  -- employee AND its file (a file never outlives its document row).
-  FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE RESTRICT,
+    -- employee AND its file (a file never outlives its document row).
+    FOREIGN KEY (tenant_id, employee_id)
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, file_object_id)
-    REFERENCES business.file_objects (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.file_objects (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_documents_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_documents_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_documents_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX employee_documents_tenant_employee_idx

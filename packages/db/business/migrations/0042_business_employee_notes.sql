@@ -3,9 +3,9 @@
 -- the `notes` field-group entity — the body IS the restricted field,
 -- so every read/write of this table is scoped + audited (`03` §9's
 -- restricted-group posture; `notebody` is already an audit-redaction
--- deny-key). `author_id` is a value ref → business.users (the actor
--- that recorded the note — user lifecycle never blocks note
--- retention, same convention as `actor_id` on lifecycle_events).
+-- deny-key). `author_id` is a composite actor FK → business.users
+-- (adr/0009 — the principal that recorded the note; principals are
+-- never hard-deleted at runtime, so attribution never dangles).
 -- ON DELETE CASCADE: employee-parented, valueless without the parent
 -- (the `addresses` precedent — NO §10 visibility columns; it dies
 -- with the employee).
@@ -16,13 +16,33 @@ CREATE TABLE business.employee_notes (
   author_id    uuid NOT NULL,
   body         text NOT NULL,
   pinned       boolean NOT NULL DEFAULT false,
-  rowversion    bigint      NOT NULL DEFAULT 1,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
   created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
   updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT employee_notes_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_notes_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_notes_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_notes_author_id_actor_fkey
+    FOREIGN KEY (tenant_id, author_id)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX employee_notes_tenant_employee_idx

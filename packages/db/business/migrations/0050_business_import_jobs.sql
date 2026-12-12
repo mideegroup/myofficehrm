@@ -20,16 +20,37 @@ CREATE TABLE business.import_jobs (
   mapping        jsonb       NOT NULL,
   status         text        NOT NULL DEFAULT 'staged',
   summary        jsonb,
-  actor_id       uuid        NOT NULL, -- value ref → business.users
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now(),
+  -- value ref → business.users
+  actor_id       uuid        NOT NULL,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (type IN ('employees')),
   CHECK (status IN ('staged', 'validating', 'importing', 'done', 'failed')),
   FOREIGN KEY (tenant_id, file_object_id)
-    REFERENCES business.file_objects (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.file_objects (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT import_jobs_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT import_jobs_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT import_jobs_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT import_jobs_actor_id_actor_fkey
+    FOREIGN KEY (tenant_id, actor_id)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- §7.4's single-active contract as a DB backstop: at most ONE import

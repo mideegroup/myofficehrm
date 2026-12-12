@@ -36,7 +36,13 @@ import {
   type StudioCaller,
 } from "./shared/studio/studio-engine.service.js";
 import { StudioRepository } from "./shared/studio/studio.repository.js";
+import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+  TEST_STRANGER_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 import { StudioFieldsService } from "./studio/studio-fields.service.js";
 
 /**
@@ -76,6 +82,7 @@ const TEST_TIMEOUT = 60_000;
 
 let app: INestApplicationContext;
 let context: TenantContext;
+let authRepo: AuthRepository;
 let engine: StudioEngineService;
 let studioRepo: StudioRepository;
 let employeeRepo: EmployeeRepository;
@@ -83,9 +90,10 @@ let orgRepo: OrgRepository;
 let fieldsService: StudioFieldsService;
 
 const tenantIds: string[] = [];
-function freshTenant(): string {
+async function freshTenant(): Promise<string> {
   const id = randomUUID();
   tenantIds.push(id);
+  await run(id, () => seedActorPrincipalFixtures(authRepo));
   return id;
 }
 
@@ -131,6 +139,8 @@ function actor(
     {
       roleKey: "spec",
       keys: permissions,
+      scopeType: "all",
+
       scopeDepartmentId: null,
       scopeLocationId: null,
       scopeManagerId: null,
@@ -138,7 +148,7 @@ function actor(
     },
   ];
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -321,6 +331,7 @@ beforeAll(async () => {
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await bootStudioContext();
   context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
   engine = app.get(StudioEngineService);
   studioRepo = app.get(StudioRepository);
   employeeRepo = app.get(EmployeeRepository);
@@ -364,7 +375,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "no def resolves source:'builtin' with the canonical form, never an error",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const descriptor = await run(tenantId, () =>
         engine.resolveForm("employee", "admin", adminCaller(tenantId)),
       );
@@ -383,7 +394,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "tenant label overrides reach canonical address labels through studio.labels",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const caller: StudioCaller = {
         principal: actor(tenantId, {
           roles: ["tenant-admin"],
@@ -420,7 +431,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "published def in-lines custom atoms + canonical fallback fills unbound builtins",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "nickname", type: "text", config: { maxLength: 40 } },
       ]);
@@ -447,7 +458,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "axis filtering omits permission-gated + group-gated fields (born-filtered)",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         {
           key: "secret_note",
@@ -504,7 +515,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "dangling custom binding marks unresolved, never crashes (§6.3)",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "ghost_field", type: "text", dangling: true },
       ]);
@@ -523,7 +534,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "newer-than-current def marks unresolved at resolve — never a 422 on a read",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [], { formSchemaVersion: 99 });
       const descriptor = await run(tenantId, () =>
         engine.resolveForm("employee", "admin", adminCaller(tenantId)),
@@ -538,7 +549,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "canonical fallback never duplicates a key a configured field claims",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, () =>
         studioRepo.withTx(async (tx) => {
           const form = await studioRepo.insertFormDefinition(tx, {
@@ -601,7 +612,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "stored reference values resolve {id, displayName} per request (§4.3)",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "mentor", type: "employee-ref" },
       ]);
@@ -660,7 +671,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "menu merge: an override for a code item the caller cannot see never surfaces as a new link",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, () =>
         studioRepo.withTx(async (tx) => {
           const menu = await studioRepo.insertMenuDefinition(tx, {
@@ -700,7 +711,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "menu merge: a tenant-specified gate cannot suppress the display override of a visible code item",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, () =>
         studioRepo.withTx(async (tx) => {
           const menu = await studioRepo.insertMenuDefinition(tx, {
@@ -746,7 +757,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "menu: no def → builtin nav; dangling route_id marks unresolved",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const builtin = await run(tenantId, () =>
         engine.resolveMenu("main-nav", adminCaller(tenantId)),
       );
@@ -774,7 +785,10 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
         }),
       );
       const descriptor = await run(tenantId, () =>
-        engine.resolveMenu("main-nav", adminCaller(tenantId)),
+        engine.resolveMenu(
+          "main-nav",
+          adminCaller(tenantId, { userId: TEST_STRANGER_PRINCIPAL_ID }),
+        ),
       );
       expect(descriptor.source).toBe("definition");
       const item = descriptor.groups
@@ -789,7 +803,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "dashboard: unknown componentId marks unresolved; no def → empty builtin",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const builtin = await run(tenantId, () =>
         engine.resolveDashboard("home", adminCaller(tenantId)),
       );
@@ -815,7 +829,10 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
         }),
       );
       const descriptor = await run(tenantId, () =>
-        engine.resolveDashboard("home", adminCaller(tenantId)),
+        engine.resolveDashboard(
+          "home",
+          adminCaller(tenantId, { userId: TEST_STRANGER_PRINCIPAL_ID }),
+        ),
       );
       const widget = descriptor.widgets.find((w) => w.key === "w1");
       expect(widget?.unresolved).toBe(true);
@@ -827,7 +844,7 @@ describe("resolve — §7.3 built-in fallback + §7.4 composition", () => {
     "theme + layout: built-in fallbacks when no setting exists",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const theme = await run(tenantId, () =>
         engine.resolveTheme(adminCaller(tenantId)),
       );
@@ -847,7 +864,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "accepts valid values + merges per-key without materializing defaults",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "nickname", type: "text", overrides: { default: "Ace" } },
         { key: "lucky_number", type: "number" },
@@ -867,7 +884,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "unbound-field 422 — a key the resolved form never bound",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [{ key: "nickname", type: "text" }]);
       const employee = await seedEmployee(tenantId);
       await expectValidationError(
@@ -881,7 +898,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "hidden-field 422 — visibility evaluates false over the candidate record",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "toggle_on", type: "boolean" },
         {
@@ -911,7 +928,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "read-only-field 422 — boolean + condition readOnly both reject",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "locked", type: "text", overrides: { readOnly: true } },
       ]);
@@ -927,7 +944,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "type shape rejects coercion — '5' for number is bad-value-type",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [{ key: "count", type: "number" }]);
       const employee = await seedEmployee(tenantId);
       await expectValidationError(
@@ -943,7 +960,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "required constraint + null-clear posture (null is a clear, not a value)",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "must_have", type: "text", overrides: { required: true } },
       ]);
@@ -959,7 +976,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "reference liveness — archived department rejects, live department resolves {id,displayName}",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "home_dept", type: "department-ref" },
       ]);
@@ -982,7 +999,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "malformed reference/file ids reject as typed bad-value-type — never a database error",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "home_dept", type: "department-ref" },
         { key: "contract_scan", type: "file" },
@@ -1006,12 +1023,12 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "file provenance — another uploader's file rejects; own file passes (§4.3)",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "contract_scan", type: "file" },
       ]);
       const employee = await seedEmployee(tenantId);
-      const writerId = randomUUID();
+      const writerId = TEST_ACTOR_PRINCIPAL_ID;
       const foreignFile = await run(tenantId, () =>
         studioRepo.withTx((tx) =>
           insertFileObject(tx, tenantId, {
@@ -1022,7 +1039,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
             mimeDetected: "application/pdf",
             sizeBytes: 100,
             status: "clean",
-            uploadedBy: randomUUID(),
+            uploadedBy: TEST_STRANGER_PRINCIPAL_ID,
           }),
         ),
       );
@@ -1063,7 +1080,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "group-denied — a grouped field rejects a writer missing <group>:write",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [
         { key: "salary_note", type: "text", fieldGroup: "compensation" },
       ]);
@@ -1092,7 +1109,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "newer-than-current form def → SCHEMA_VERSION_UNSUPPORTED 422 at write",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [], { formSchemaVersion: 99 });
       const employee = await seedEmployee(tenantId);
       const err = await validate(tenantId, employee.id, {
@@ -1108,7 +1125,7 @@ describe("validateValues — §4.2's write order end-to-end", () => {
     "host row not found → NOT_FOUND canon error",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [{ key: "nickname", type: "text" }]);
       const err = await validate(tenantId, randomUUID(), {
         nickname: "x",
@@ -1125,7 +1142,7 @@ describe("the 02 §9 tenant-scoped config cache", () => {
     "second resolve performs zero def queries",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [{ key: "nickname", type: "text" }]);
       const spy = vi.spyOn(studioRepo, "findPublishedFormDefinition");
       const caller = adminCaller(tenantId);
@@ -1144,10 +1161,52 @@ describe("the 02 §9 tenant-scoped config cache", () => {
   );
 
   envIt(
+    "the caller-axis cache key separates all and self scopeType grants",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = await freshTenant();
+      const base = actor(tenantId, {
+        roles: ["tenant-admin"],
+        permissions: ["identity:read"],
+      });
+      const allCaller: StudioCaller = { principal: base };
+      const selfCaller: StudioCaller = {
+        principal: {
+          ...base,
+          scope: {
+            grants: base.scope.grants.map((grant) => ({
+              ...grant,
+              scopeType: "self" as const,
+            })),
+          },
+        },
+      };
+      const hasIdentityField = (descriptor: {
+        sections: { fields: { bindingRef: string }[] }[];
+      }) =>
+        descriptor.sections
+          .flatMap((section) => section.fields)
+          .some((field) => field.bindingRef === "personalEmail");
+
+      const all = await run(tenantId, () =>
+        engine.resolveForm("employee", "admin", allCaller),
+      );
+      expect(hasIdentityField(all)).toBe(true);
+      // Same user/role/permission/unbound scope columns — only the explicit
+      // mode changed. A cache key that serializes the old implicit shape
+      // would reuse the tenant-wide descriptor and leak the identity group.
+      const self = await run(tenantId, () =>
+        engine.resolveForm("employee", "admin", selfCaller),
+      );
+      expect(hasIdentityField(self)).toBe(false);
+    },
+  );
+
+  envIt(
     "a def mutation + invalidation hook re-loads the next resolve",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [{ key: "nickname", type: "text" }]);
       const caller = adminCaller(tenantId);
       const first = await run(tenantId, () =>
@@ -1184,8 +1243,8 @@ describe("the 02 §9 tenant-scoped config cache", () => {
     "cache keys are tenant-prefixed — one tenant's entries never serve another",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantA = freshTenant();
-      const tenantB = freshTenant();
+      const tenantA = await freshTenant();
+      const tenantB = await freshTenant();
       await seedPublishedForm(tenantA, [{ key: "nickname", type: "text" }]);
       const a = await run(tenantA, () =>
         engine.resolveForm("employee", "admin", adminCaller(tenantA)),
@@ -1203,7 +1262,7 @@ describe("the 02 §9 tenant-scoped config cache", () => {
     "invalidateDefinition evicts the active theme whatever the mutated def's key",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const theme = await run(tenantId, () =>
         studioRepo.withTx(async (tx) => {
           const row = await studioRepo.insertThemeDefinition(tx, {
@@ -1248,7 +1307,7 @@ describe("the 02 §9 tenant-scoped config cache", () => {
     "a resolve inside a rolled-back tx never pollutes the cache",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [{ key: "nickname", type: "text" }]);
       const caller = adminCaller(tenantId);
       const atom = await run(tenantId, () =>
@@ -1283,7 +1342,7 @@ describe("the 02 §9 tenant-scoped config cache", () => {
     "a resolve riding a caller's tx reads the cache but never writes it",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedPublishedForm(tenantId, [{ key: "nickname", type: "text" }]);
       const caller = adminCaller(tenantId);
       const spy = vi.spyOn(studioRepo, "findPublishedFormDefinition");
@@ -1321,7 +1380,7 @@ describe("P4-T4 /studio/fields service — create replay, forever keys, referenc
     "create replays the first idempotent mint, foreign key reuse 409s, normalized keys stay reserved",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId, { roles: ["tenant-admin"] });
       const body = {
         key: "flight_number",
@@ -1389,7 +1448,7 @@ describe("P4-T4 /studio/fields service — create replay, forever keys, referenc
     "type patch succeeds unreferenced but freezes under a form binding or a stored value",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId, { roles: ["tenant-admin"] });
       const free = await run(tenantId, () =>
         fieldsService.create(
@@ -1501,7 +1560,7 @@ describe("P4-T4 visibility semantics — archived edits + purged view gate", () 
     "an archived field still takes label edits; the purged view is sysadmin-role-gated",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const admin = actor(tenantId, { roles: ["tenant-admin"] });
       const created = await run(tenantId, () =>
         fieldsService.create(

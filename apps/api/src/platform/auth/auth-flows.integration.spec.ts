@@ -37,6 +37,11 @@ import {
   totpCode,
 } from "./totp.js";
 import { UserTokenService } from "./user-token.service.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import {
+  seedSystemPrincipalFixture,
+  SYSTEM_PRINCIPAL_ID,
+} from "../../shared/testing/principal-fixtures.js";
 
 /**
  * Auth flow acceptance suite (P1-T4, `08` §4): login, rotation-on-use,
@@ -63,7 +68,9 @@ import { UserTokenService } from "./user-token.service.js";
  * by design, 03 §3).
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -233,6 +240,9 @@ beforeAll(async () => {
   tokens = app.get(AuthTokenService);
   // useExisting registration: the same instance the pipeline runs.
   guard = app.get(AuthGuard);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedSystemPrincipalFixture(repo));
+  }
 });
 
 afterAll(async () => {
@@ -240,9 +250,7 @@ afterAll(async () => {
   try {
     for (const tenantId of [tenantA, tenantB]) {
       await run(tenantId, async () => {
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await repo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         for (const id of seededRoleIds) await repo.deleteRole(id);
         for (const id of seededPermissionIds) {
           await repo.deletePermission(id);
@@ -760,6 +768,7 @@ describe("UserToken flows — invite / reset / verify (03 §3)", () => {
       expect(pending.length).toBe(1);
       // At-rest: sha256 hex — never a raw token.
       expect(pending[0]!.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(pending[0]!.createdBy).toBe(SYSTEM_PRINCIPAL_ID);
 
       // Seed the consume-side credential the mailer would have carried.
       const raw = tokens.mintOpaqueToken();

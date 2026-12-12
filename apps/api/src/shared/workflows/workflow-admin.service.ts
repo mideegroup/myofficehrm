@@ -648,6 +648,7 @@ export class WorkflowAdminService {
         definition.description !== content.definition.description
       ) {
         await this.repo.updateWorkflowDefinition(tx, definition.id, {
+          updatedBy: actor.userId,
           name: content.definition.name,
           description: content.definition.description,
         });
@@ -655,6 +656,7 @@ export class WorkflowAdminService {
       await this.repo.deleteWorkflowGraphForVersion(tx, draft.id);
       await this.insertGraph(tx, draft.id, content, actor);
       await this.repo.updateWorkflowVersion(tx, draft.id, {
+        updatedBy: actor.userId,
         schemaVersion: SCHEMA_VERSIONS.workflow,
       });
       await this.audit(tx, actor, meta, {
@@ -811,7 +813,12 @@ export class WorkflowAdminService {
         const superseded = await this.repo.updateWorkflowVersion(
           tx,
           incumbent.id,
-          { status: "superseded", publishedAt: null, publishedBy: null },
+          {
+            updatedBy: actor.userId,
+            status: "superseded",
+            publishedAt: null,
+            publishedBy: null,
+          },
           "published",
         );
         if (superseded === undefined) throw workflowPublishConflict();
@@ -823,6 +830,7 @@ export class WorkflowAdminService {
           tx,
           draft.id,
           {
+            updatedBy: actor.userId,
             status: "published",
             schemaVersion: SCHEMA_VERSIONS.workflow,
             publishedAt,
@@ -875,7 +883,12 @@ export class WorkflowAdminService {
       const updated = await this.repo.updateWorkflowVersion(
         tx,
         published.id,
-        { status: "superseded", publishedAt: null, publishedBy: null },
+        {
+          updatedBy: actor.userId,
+          status: "superseded",
+          publishedAt: null,
+          publishedBy: null,
+        },
         "published",
       );
       if (updated === undefined) {
@@ -923,18 +936,30 @@ export class WorkflowAdminService {
         if (versions.some((version) => version.status === "published")) {
           throw workflowStateInvalid("archive", "published");
         }
-        await this.repo.updateWorkflowDefinition(tx, id, { deletedAt: now });
+        await this.repo.updateWorkflowDefinition(tx, id, {
+          updatedBy: actor.userId,
+          deletedAt: now,
+          deletedBy: actor.userId,
+        });
         for (const version of versions) {
           await this.repo.updateWorkflowVersion(tx, version.id, {
+            updatedBy: actor.userId,
             deletedAt: now,
+            deletedBy: actor.userId,
           });
         }
       } else if (transition === "restore") {
         if (state !== "archived") throw workflowStateInvalid("restore", state);
-        await this.repo.updateWorkflowDefinition(tx, id, { deletedAt: null });
+        await this.repo.updateWorkflowDefinition(tx, id, {
+          updatedBy: actor.userId,
+          deletedAt: null,
+          deletedBy: null,
+        });
         for (const version of versions) {
           await this.repo.updateWorkflowVersion(tx, version.id, {
+            updatedBy: actor.userId,
             deletedAt: null,
+            deletedBy: null,
           });
         }
       } else if (transition === "purge") {
@@ -944,9 +969,13 @@ export class WorkflowAdminService {
             issue("reason", "bad-value-type", "purge requires a reason"),
           ]);
         }
-        await this.repo.updateWorkflowDefinition(tx, id, { purgedAt: now });
+        await this.repo.updateWorkflowDefinition(tx, id, {
+          updatedBy: actor.userId,
+          purgedAt: now,
+        });
         for (const version of versions) {
           await this.repo.updateWorkflowVersion(tx, version.id, {
+            updatedBy: actor.userId,
             purgedAt: now,
           });
         }
@@ -955,9 +984,13 @@ export class WorkflowAdminService {
         if (!actor.roles.has(SEED_SYSADMIN_ROLE_KEY)) {
           throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
         }
-        await this.repo.updateWorkflowDefinition(tx, id, { purgedAt: null });
+        await this.repo.updateWorkflowDefinition(tx, id, {
+          updatedBy: actor.userId,
+          purgedAt: null,
+        });
         for (const version of versions) {
           await this.repo.updateWorkflowVersion(tx, version.id, {
+            updatedBy: actor.userId,
             purgedAt: null,
           });
         }
@@ -1543,6 +1576,7 @@ export class WorkflowAdminService {
       versionId = draft.id;
       await this.repo.deleteWorkflowGraphForVersion(tx, draft.id);
       await this.repo.updateWorkflowVersion(tx, draft.id, {
+        updatedBy: actor.userId,
         schemaVersion: SCHEMA_VERSIONS.workflow,
       });
     } else {
@@ -1566,6 +1600,7 @@ export class WorkflowAdminService {
       definition.description !== value.definition.description
     ) {
       await this.repo.updateWorkflowDefinition(tx, definition.id, {
+        updatedBy: actor.userId,
         name: value.definition.name,
         description: value.definition.description,
       });

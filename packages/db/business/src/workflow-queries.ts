@@ -14,7 +14,7 @@ import {
 } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
-import { SEED_LEAVE_REQUEST_WORKFLOW } from "./seed.js";
+import { SEED_LEAVE_REQUEST_WORKFLOW, SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import {
   workflowDefinitions,
   workflowInstances,
@@ -115,7 +115,7 @@ export async function insertWorkflowInstance(
       subjectType: input.subjectType,
       subjectId: input.subjectId,
       requestedBy: input.requestedBy ?? null,
-      createdBy: input.createdBy ?? null,
+      createdBy: input.createdBy ?? SYSTEM_PRINCIPAL_ID,
       workflowDefinitionId: input.workflowDefinitionId ?? null,
       workflowVersionId: input.workflowVersionId ?? null,
       currentNodeId: input.currentNodeId ?? null,
@@ -174,7 +174,7 @@ export async function insertWorkflowTask(
       timeoutDueAt: input.timeoutDueAt ?? null,
       completedBy: input.completedBy ?? null,
       completedAt: input.completedAt ?? null,
-      createdBy: input.createdBy ?? null,
+      createdBy: input.createdBy ?? SYSTEM_PRINCIPAL_ID,
       ...(input.createdAt === undefined ? {} : { createdAt: input.createdAt }),
     })
     .returning();
@@ -512,6 +512,8 @@ export interface DecideWorkflowTaskPatch {
   comment?: string | null | undefined;
   /** F-LEAVE-3 — stored once, at the decision write. */
   decisionIdempotencyKey?: string | null | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 /**
@@ -535,6 +537,7 @@ export async function updateWorkflowTaskDecision(
       decidedAt: patch.decidedAt,
       comment: patch.comment ?? null,
       decisionIdempotencyKey: patch.decisionIdempotencyKey ?? null,
+      updatedBy: patch.updatedBy ?? patch.decidedBy,
       updatedAt: new Date(),
     })
     .where(eq(workflowTasks.id, id))
@@ -555,6 +558,7 @@ export async function stampWorkflowTaskReminder(
     .set({
       rowversion: sql`${workflowTasks.rowversion} + 1`,
       remindedAt,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.remindedAt)))
@@ -573,6 +577,7 @@ export async function stampWorkflowTaskTimeout(
     .set({
       rowversion: sql`${workflowTasks.rowversion} + 1`,
       timedOutAt,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.timedOutAt)))
@@ -599,6 +604,7 @@ export async function stampWorkflowTaskEscalation(
       escalatedAt: patch.escalatedAt,
       escalationTarget: patch.escalationTarget,
       escalatedToEmployeeId: patch.escalatedToEmployeeId,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.escalatedAt)))
@@ -624,6 +630,8 @@ export async function updateWorkflowTaskCreatedAt(
     .set({
       rowversion: sql`${workflowTasks.rowversion} + 1`,
       createdAt: sql`${isoWithMicros}::timestamptz`,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: new Date(),
     })
     .where(eq(workflowTasks.id, id));
 }
@@ -636,7 +644,10 @@ export async function updateWorkflowTaskSlaSchedule(
     timeoutDueAt?: Date | null;
   },
 ): Promise<WorkflowTaskRow | undefined> {
-  const set: Record<string, unknown> = { updatedAt: new Date() };
+  const set: Record<string, unknown> = {
+    updatedBy: SYSTEM_PRINCIPAL_ID,
+    updatedAt: new Date(),
+  };
   if ("reminderDueAt" in patch)
     set["reminderDueAt"] = patch.reminderDueAt ?? null;
   if ("timeoutDueAt" in patch) set["timeoutDueAt"] = patch.timeoutDueAt ?? null;
@@ -655,12 +666,14 @@ export async function updateWorkflowNodeConfig(
   tx: BusinessTx,
   id: string,
   config: unknown,
+  actorId?: string,
 ): Promise<WorkflowNodeRow | undefined> {
   const rows = await tx
     .update(workflowNodes)
     .set({
       rowversion: sql`${workflowNodes.rowversion} + 1`,
       config,
+      updatedBy: actorId ?? SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(eq(workflowNodes.id, id))
@@ -674,12 +687,14 @@ export async function updateWorkflowNodeConfig(
 export async function cancelPendingWorkflowTasks(
   tx: BusinessTx,
   workflowInstanceId: string,
+  actorId?: string,
 ): Promise<WorkflowTaskRow[]> {
   return tx
     .update(workflowTasks)
     .set({
       rowversion: sql`${workflowTasks.rowversion} + 1`,
       status: "cancelled",
+      updatedBy: actorId ?? SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(
@@ -701,6 +716,7 @@ export async function updateWorkflowInstanceStatus(
   tx: BusinessTx,
   id: string,
   patch: { status: WorkflowInstanceStatus; completedAt: Date | null },
+  actorId?: string,
 ): Promise<WorkflowInstanceRow | undefined> {
   const rows = await tx
     .update(workflowInstances)
@@ -709,6 +725,7 @@ export async function updateWorkflowInstanceStatus(
       status: patch.status,
       completedAt: patch.completedAt,
       currentNodeId: null,
+      updatedBy: actorId ?? SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(eq(workflowInstances.id, id))
@@ -1167,9 +1184,13 @@ export async function updateWorkflowInstanceRuntime(
   patch: {
     currentNodeId?: string | null | undefined;
     context?: unknown;
+    updatedBy?: string | null | undefined;
   },
 ): Promise<WorkflowInstanceRow | undefined> {
-  const set: Record<string, unknown> = { updatedAt: new Date() };
+  const set: Record<string, unknown> = {
+    updatedBy: patch.updatedBy ?? SYSTEM_PRINCIPAL_ID,
+    updatedAt: new Date(),
+  };
   if ("currentNodeId" in patch) {
     set["currentNodeId"] = patch.currentNodeId ?? null;
   }
@@ -1191,6 +1212,7 @@ export async function updateWorkflowInstanceTerminal(
     status: Exclude<WorkflowInstanceStatus, "pending">;
     completedAt: Date;
     context?: unknown;
+    updatedBy?: string | null | undefined;
   },
 ): Promise<WorkflowInstanceRow | undefined> {
   const rows = await tx
@@ -1201,6 +1223,7 @@ export async function updateWorkflowInstanceTerminal(
       completedAt: patch.completedAt,
       currentNodeId: null,
       ...(patch.context !== undefined ? { context: patch.context } : {}),
+      updatedBy: patch.updatedBy ?? SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(eq(workflowInstances.id, id))
@@ -1228,7 +1251,11 @@ export async function latestWorkflowTaskSequence(
 export async function completeWorkflowTask(
   tx: BusinessTx,
   id: string,
-  patch: { completedBy?: string | null | undefined; completedAt: Date },
+  patch: {
+    completedBy?: string | null | undefined;
+    completedAt: Date;
+    updatedBy?: string | null | undefined;
+  },
 ): Promise<WorkflowTaskRow | undefined> {
   const rows = await tx
     .update(workflowTasks)
@@ -1237,6 +1264,7 @@ export async function completeWorkflowTask(
       status: "completed",
       completedBy: patch.completedBy ?? null,
       completedAt: patch.completedAt,
+      updatedBy: patch.updatedBy ?? patch.completedBy ?? SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(eq(workflowTasks.id, id))
@@ -1297,6 +1325,7 @@ export async function backfillWorkflowInstancePins(
       workflowVersionId: patch.workflowVersionId,
       currentNodeId: patch.currentNodeId,
       context: patch.context,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(
@@ -1319,6 +1348,7 @@ export async function backfillWorkflowTaskNode(
     .set({
       rowversion: sql`${workflowTasks.rowversion} + 1`,
       workflowNodeId,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: new Date(),
     })
     .where(and(eq(workflowTasks.id, id), isNull(workflowTasks.workflowNodeId)))
@@ -1486,7 +1516,7 @@ export async function ensureBuiltInWorkflowGraph(
   );
   definition ??= await insertWorkflowDefinition(tx, tenantId, {
     ...graph.definition,
-    createdBy: null,
+    createdBy: SYSTEM_PRINCIPAL_ID,
   });
 
   const existingVersions = await tx
@@ -1506,8 +1536,8 @@ export async function ensureBuiltInWorkflowGraph(
     schemaVersion: 1,
     status: "published",
     publishedAt: new Date(),
-    publishedBy: null,
-    createdBy: null,
+    publishedBy: SYSTEM_PRINCIPAL_ID,
+    createdBy: SYSTEM_PRINCIPAL_ID,
   });
 
   const nodeIds = new Map<string, WorkflowNodeRow>();
@@ -1530,7 +1560,7 @@ export async function ensureBuiltInWorkflowGraph(
         type: node.type,
         config: node.config,
         schemaVersion: 1,
-        createdBy: null,
+        createdBy: SYSTEM_PRINCIPAL_ID,
       }));
     nodeIds.set(node.key, row);
   }
@@ -1560,7 +1590,7 @@ export async function ensureBuiltInWorkflowGraph(
         toNodeId: to.id,
         outcome: edge.outcome,
         schemaVersion: 1,
-        createdBy: null,
+        createdBy: SYSTEM_PRINCIPAL_ID,
       });
     }
   }

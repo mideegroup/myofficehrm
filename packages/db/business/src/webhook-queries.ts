@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import { webhookDeliveries, webhookSubscriptions } from "./schema.js";
 
 /**
@@ -146,6 +147,8 @@ export type WebhookSubscriptionPatch = {
   idempotencyFingerprint?: string | null;
   deletedAt?: Date | null;
   purgedAt?: Date | null;
+  deletedBy?: string | null;
+  updatedBy?: string | null;
 };
 
 export async function updateWebhookSubscription(
@@ -228,6 +231,7 @@ export async function insertWebhookDeliveryIfAbsent(
       status: "pending",
       attempts: 0,
       nextAttemptAt: input.nextAttemptAt ?? null,
+      createdBy: SYSTEM_PRINCIPAL_ID,
     })
     .onConflictDoNothing({
       target: [
@@ -392,6 +396,7 @@ export async function claimDueWebhookDeliveries(
     .set({
       rowversion: sql`${webhookDeliveries.rowversion} + 1`,
       nextAttemptAt: leaseUntil,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: now,
     })
     .where(
@@ -459,6 +464,7 @@ export async function markWebhookDeliveryDelivered(
       responseStatus,
       lastError: null,
       deliveredAt: at,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: at,
     })
     .where(
@@ -493,6 +499,7 @@ export async function markWebhookDeliveryAttemptFailed(
       nextAttemptAt: input.nextAttemptAt,
       responseStatus: input.responseStatus ?? null,
       lastError: input.lastError,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: input.at,
     })
     .where(

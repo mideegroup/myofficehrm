@@ -24,6 +24,8 @@ import {
 import { TenantDekService } from "../crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "../crypto/tenant-key-store.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
+import { deleteTenantFixtureRows } from "../testing/owner-fixture-teardown.js";
+import { seedActorPrincipalFixtures } from "../testing/principal-fixtures.js";
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
 import { AuditWriter, type AuditEntryInput } from "./audit-writer.js";
 import { REDACTED } from "./redact.js";
@@ -53,7 +55,9 @@ import { REDACTED } from "./redact.js";
  * surface to `audit verify` (whole-deployment) on a reused database.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -105,7 +109,7 @@ function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
 function entry(over: Partial<AuditEntryInput> = {}): AuditEntryInput {
   return {
     action: "spec.probe",
-    actorType: "system",
+    actorType: "system_job",
     entityType: "spec",
     ...over,
   };
@@ -135,9 +139,13 @@ beforeAll(async () => {
   executor = app.get(TENANT_EXECUTOR);
   audit = app.get(AuditWriter);
   repo = app.get(AuthRepository);
+  for (const tenantId of [tenantA, tenantB, tenantFork, tenantTamper]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(repo));
+  }
 });
 
 afterAll(async () => {
+  await deleteTenantFixtureRows([tenantA, tenantB, tenantFork, tenantTamper]);
   await app?.close();
 });
 
@@ -291,8 +299,6 @@ describe("business audit chain (P1-T7)", () => {
         (auditRow!.newValues as Record<string, unknown>).passwordHash,
       ).toBe(REDACTED);
       expect((await audit.verifyFor(tenantB)).ok).toBe(true);
-      // Clean up the spec user — audit row persists by design.
-      await run(tenantB, () => repo.deleteUser(user.id));
     },
     TEST_TIMEOUT,
   );
@@ -335,7 +341,7 @@ describe("business audit chain (P1-T7)", () => {
             id: randomUUID(),
             seq: head === undefined ? 1 : head.seq, // collide on purpose
             actorId: null,
-            actorType: "system",
+            actorType: "system_job",
             action: "spec.forged",
             entityType: null,
             entityId: null,
@@ -380,7 +386,7 @@ describe("business audit chain (P1-T7)", () => {
           id: randomUUID(),
           seq: genesis.seq + 1,
           actorId: null,
-          actorType: "system",
+          actorType: "system_job",
           action: "spec.tampered",
           entityType: null,
           entityId: null,
@@ -406,7 +412,7 @@ describe("business audit chain (P1-T7)", () => {
           id: randomUUID(),
           seq: forgedHash.seq + 1,
           actorId: null,
-          actorType: "system",
+          actorType: "system_job",
           action: "spec.relinked",
           entityType: null,
           entityId: null,
@@ -436,6 +442,7 @@ describe("business audit chain (P1-T7)", () => {
     async () => {
       await audit.recordFor(tenantA, entry({ action: "spec.scope-a" }));
       const freshTenant = randomUUID();
+      await run(freshTenant, () => seedActorPrincipalFixtures(repo));
       const genesis = await audit.recordFor(
         freshTenant,
         entry({ action: "spec.scope-b" }),

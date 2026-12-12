@@ -7,6 +7,7 @@ import {
   type ErasureSubjectRule,
 } from "./erasure-manifest.js";
 import { SUBJECT_TYPE_LEAVE_REQUEST } from "./leave-queries.js";
+import { SEED_PLACEHOLDER_PASSWORD_HASH, SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import { optional, required } from "./migrate/config.js";
 import { connect, tx } from "./migrate/db.js";
 
@@ -462,11 +463,6 @@ export async function exportSubjectRows(
     const catalog: Record<string, Record<string, unknown>[]> = {};
     for (const entry of ERASURE_BUSINESS_ENTRIES) {
       for (const rule of entry.subject ?? []) {
-        if (rule.mode === "anonymize") {
-          throw new Error(
-            `erasure manifest: anonymize not implemented (${entry.table})`,
-          );
-        }
         if (rule.via.kind === "subject_file_refs") continue;
         if (rule.via.kind === "leave_request_subject") continue;
         if (!ruleApplies(rule, subject)) continue;
@@ -570,10 +566,11 @@ export async function exportSubjectRows(
 /**
  * Subject erasure (`erase subject`): the manifest's per-rule walk —
  * every listed row dies except the `leave-append-only` set, which is
- * counted and reported. The linked user's account rows die with the
- * subject; the `users` row itself falls only when no OTHER employee
- * still references it (a shared account is degenerate but safe).
- * Single transaction — the erasure commits as one act.
+ * counted and reported. The linked user's credential/token/session
+ * rows die with the subject; the `users` principal itself is
+ * ANONYMISED (never hard-deleted) when no other employee still links
+ * it, so audit and actor FKs remain valid. Single transaction — the
+ * erasure commits as one act.
  */
 export async function eraseSubjectRows(
   client: pg.Client,
@@ -614,6 +611,31 @@ export async function eraseSubjectRows(
     // the subject's own row delete (self-FKs, scope_manager_id).
     for (const rel of ERASURE_MANIFEST.subjectRelease) {
       if (rel.scope !== "employee") continue;
+      if (rel.table === "user_roles" && rel.column === "scope_manager_id") {
+        // adr/0009's scope-shape CHECK makes a bare NULL release
+        // impossible when the erased manager was the binding's ONLY
+        // scope bound (`scoped` requires at least one scope_* column).
+        // Keeping the row would both RESTRICT-block the employee delete
+        // and — much worse — risk reinterpreting an emptied bound as a
+        // wider grant. The least-privilege release is therefore:
+        // delete sole-manager bindings; NULL the manager arm only when
+        // another explicit bound still carries the scoped row.
+        await client.query(
+          `DELETE FROM business.user_roles
+            WHERE tenant_id = $1 AND scope_manager_id = $2
+              AND scope_department_id IS NULL
+              AND scope_location_id IS NULL
+              AND scope_group_id IS NULL`,
+          [tenantId, subject.employeeId],
+        );
+        await client.query(
+          `UPDATE business.user_roles
+              SET scope_manager_id = NULL, rowversion = rowversion + 1
+            WHERE tenant_id = $1 AND scope_manager_id = $2`,
+          [tenantId, subject.employeeId],
+        );
+        continue;
+      }
       await client.query(
         `UPDATE business.${rel.table}
            SET ${rel.column} = NULL, rowversion = rowversion + 1
@@ -718,9 +740,63 @@ export async function eraseSubjectRows(
       for (const rule of entry.subject ?? []) {
         const key = `business.${entry.table}`;
         if (rule.mode === "anonymize") {
-          throw new Error(
-            `erasure manifest: anonymize not implemented (${entry.table})`,
+          if (
+            entry.table !== "users" ||
+            rule.scope !== "user" ||
+            rule.via.kind !== "self"
+          ) {
+            throw new Error(
+              `erasure manifest: unsupported anonymize shape (${entry.table})`,
+            );
+          }
+          if (subject.userId === null) continue;
+          // A shared login still serving another employee is not this
+          // subject's principal to erase. The erased employee's own row
+          // is already gone at this point in manifest order, so any
+          // surviving link is by definition somebody else's.
+          const links = await client.query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM business.employees
+              WHERE tenant_id = $1 AND user_id = $2`,
+            [tenantId, subject.userId],
           );
+          if ((links.rows[0]?.n ?? 0) > 0) {
+            userRetainedByLink = true;
+            notes.push(
+              `users row ${subject.userId} retained — still referenced ` +
+                `by another employees row (shared account)`,
+            );
+            continue;
+          }
+          const res = await client.query(
+            `UPDATE business.users
+                SET email = NULL,
+                    normalized_email = NULL,
+                    display_name = 'Erased principal',
+                    status = 'revoked',
+                    platform_user_id = NULL,
+                    is_visible = false,
+                    password_hash = $4,
+                    totp_secret = NULL,
+                    mfa_enabled = false,
+                    rowversion = rowversion + 1,
+                    updated_by = $3,
+                    updated_at = now()
+              WHERE tenant_id = $1 AND id = $2`,
+            [
+              tenantId,
+              subject.userId,
+              SYSTEM_PRINCIPAL_ID,
+              SEED_PLACEHOLDER_PASSWORD_HASH,
+            ],
+          );
+          retained[key] = (retained[key] ?? 0) + (res.rowCount ?? 0);
+          if ((res.rowCount ?? 0) > 0) {
+            notes.push(
+              `users row ${subject.userId} anonymised — principal retained ` +
+                `for actor-FK integrity (status='revoked')`,
+            );
+          }
+          continue;
         }
         if (rule.via.kind === "subject_file_refs") {
           if (fileRefs.length > 0) {
@@ -833,24 +909,6 @@ export async function eraseSubjectRows(
           continue;
         }
         if (rule.scope === "user" && subject.userId === null) continue;
-        if (entry.table === "users" && rule.via.kind === "self") {
-          // The account dies only when this subject was its sole
-          // employee link — a shared user serves other employees and
-          // their rows MUST stay (per-scope, not per-account).
-          const links = await client.query<{ n: number }>(
-            `SELECT count(*)::int AS n FROM business.employees
-              WHERE tenant_id = $1 AND user_id = $2`,
-            [tenantId, subject.userId],
-          );
-          if ((links.rows[0]?.n ?? 0) > 0) {
-            userRetainedByLink = true;
-            notes.push(
-              `users row ${subject.userId} retained — still referenced ` +
-                `by another employees row (shared account)`,
-            );
-            continue;
-          }
-        }
         const res = await client.query(
           `DELETE FROM business.${entry.table} WHERE ${pred.where}`,
           [tenantId, ...pred.params],

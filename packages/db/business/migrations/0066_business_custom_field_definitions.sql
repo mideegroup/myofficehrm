@@ -41,22 +41,36 @@ CREATE TABLE business.custom_field_definitions (
   idempotency_fingerprint text,
   active         boolean NOT NULL DEFAULT true,
   schema_version integer NOT NULL,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now(),
-  created_by     uuid, -- value ref → users; NULL = system
-  deleted_at     timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at      timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, target, key_normalized),
   CHECK (key ~ '^[a-z][a-z0-9_]{0,63}$'),
   CHECK (type IN ('text', 'textarea', 'number', 'currency', 'date',
-                  'date-time', 'boolean', 'email', 'phone', 'url',
-                  'select', 'multi-select', 'radio', 'file', 'image',
-                  'employee-ref', 'department-ref', 'location-ref')),
+                    'date-time', 'boolean', 'email', 'phone', 'url',
+                    'select', 'multi-select', 'radio', 'file', 'image',
+                    'employee-ref', 'department-ref', 'location-ref')),
   CHECK (field_group IS NULL OR field_group IN
-         ('compensation', 'financial', 'identity', 'documents', 'notes')),
-  CHECK (schema_version > 0)
+           ('compensation', 'financial', 'identity', 'documents', 'notes')),
+  CHECK (schema_version > 0),
+  CONSTRAINT custom_field_definitions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT custom_field_definitions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT custom_field_definitions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX custom_field_definitions_tenant_idempotency_key

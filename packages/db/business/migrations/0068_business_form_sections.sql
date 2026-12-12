@@ -16,19 +16,33 @@ CREATE TABLE business.form_sections (
   collapsible         boolean NOT NULL DEFAULT false,
   visibility          jsonb,
   schema_version      integer NOT NULL,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at          timestamptz NOT NULL DEFAULT now(),
-  updated_at          timestamptz NOT NULL DEFAULT now(),
-  created_by          uuid, -- value ref → users; NULL = system
-  deleted_at          timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at           timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, form_definition_id, key),
   CHECK (key ~ '^[a-z][a-z0-9-]{0,63}$'),
   CHECK (schema_version > 0),
   FOREIGN KEY (tenant_id, form_definition_id)
-    REFERENCES business.form_definitions (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.form_definitions (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT form_sections_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT form_sections_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT form_sections_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX form_sections_tenant_form_definition_idx

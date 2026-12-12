@@ -25,14 +25,17 @@ CREATE TABLE business.workflow_versions (
   schema_version          integer NOT NULL,
   status                  text NOT NULL DEFAULT 'draft',
   published_at            timestamptz,
-  published_by            uuid, -- value ref → users
+  -- value ref → users
+  published_by            uuid,
   idempotency_key          text,
   idempotency_fingerprint  text,
-  created_by              uuid, -- value ref → users; NULL = system
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at              timestamptz NOT NULL DEFAULT now(),
-  updated_at              timestamptz NOT NULL DEFAULT now(),
-  deleted_at              timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at               timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, workflow_definition_id, version),
@@ -40,8 +43,24 @@ CREATE TABLE business.workflow_versions (
   CHECK (schema_version > 0),
   CHECK (status IN ('draft', 'published', 'superseded')),
   FOREIGN KEY (tenant_id, workflow_definition_id)
-    REFERENCES business.workflow_definitions (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.workflow_definitions (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT workflow_versions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_versions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_versions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_versions_published_by_actor_fkey
+    FOREIGN KEY (tenant_id, published_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX workflow_versions_tenant_definition_idx

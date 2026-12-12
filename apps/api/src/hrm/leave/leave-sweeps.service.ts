@@ -7,6 +7,7 @@ import {
 import type { BusinessTx } from "../../shared/db/tenant-executor.js";
 import {
   EmployeeRepository,
+  SYSTEM_PRINCIPAL_ID,
   type EmploymentRow,
 } from "../../shared/employee/employee.repository.js";
 import {
@@ -61,10 +62,10 @@ import { LeaveService } from "./leave.service.js";
  * Per-item tx granularity (§4.2/§13): each (employee, type, period)
  * unit commits inside its own `ctx.withTx` — a bad row lands
  * `last_error` + retries the still-due set; already-posted items are
- * idempotent no-ops on the rerun. Sweep writes carry `actorType
- * 'system'` + NULL actor (`actorId NULL` on expiry adjustments is
- * §6.1's own rule — a user post never writes NULL, a sweep never
- * writes a user).
+ * idempotent no-ops on the rerun. Sweep audit entries carry
+ * `actorType 'system_job'`; `leave_adjustments.actor_id` stays NULL on
+ * expiry/carry rows under §6.1's domain-actor rule, while the uniform
+ * write tail stamps SYSTEM_PRINCIPAL_ID.
  */
 
 // ── Business-date arithmetic (integer epoch days — §4.1's "no floats"
@@ -383,7 +384,7 @@ function roundHalfUp(num: bigint, den: bigint): bigint {
   return (2n * num + den) / (2n * den);
 }
 
-/** The sweep's audit actor — `actorType 'system'` + no actorId
+/** The sweep's audit actor — `actorType 'system_job'` + no actorId
  *  (§6.1/§12's posture; the per-item tx may also carry the
  *  write-path's own rows — cancelLeg audits itself). */
 function sweepAuditEntry(
@@ -392,7 +393,7 @@ function sweepAuditEntry(
   entityId: string,
   newValues: Record<string, unknown>,
 ): AuditEntryInput {
-  return { action, actorType: "system", entityType, entityId, newValues };
+  return { action, actorType: "system_job", entityType, entityId, newValues };
 }
 
 @Injectable()
@@ -484,7 +485,7 @@ export class LeaveSweepsService implements OnModuleInit {
     };
     // The §6.3 serialization point — insert-or-read + FOR UPDATE; the
     // delta reads AFTER the lock so a racing post can't double-land.
-    await this.repo.ensureLeaveBalance(tx, key, null);
+    await this.repo.ensureLeaveBalance(tx, key, SYSTEM_PRINCIPAL_ID);
     const postedQuanta = amountToQuanta(
       type.unit,
       await this.repo.sumLeaveAccruedEntitlements(tx, key),
@@ -498,9 +499,14 @@ export class LeaveSweepsService implements OnModuleInit {
       ...key,
       amount: quantaToAmount(type.unit, Number(delta)),
       sourcePolicyId: points[points.length - 1]!.policy.id,
-      createdBy: null,
+      createdBy: SYSTEM_PRINCIPAL_ID,
     });
-    await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+    await this.repo.recomputeLeaveBalance(
+      tx,
+      key,
+      yearStart,
+      SYSTEM_PRINCIPAL_ID,
+    );
     await this.outbox.append(tx, tenantId, {
       type: "leave.entitlement.posted",
       payload: {
@@ -685,7 +691,11 @@ export class LeaveSweepsService implements OnModuleInit {
     const months = livePolicy?.carryoverExpiryMonths;
     if (months === null || months === undefined) return;
     if (today < addLeaveMonths(key.period, months)) return;
-    const balance = await this.repo.ensureLeaveBalance(tx, key, null);
+    const balance = await this.repo.ensureLeaveBalance(
+      tx,
+      key,
+      SYSTEM_PRINCIPAL_ID,
+    );
     const carriedQ = BigInt(
       amountToQuanta(type.unit, await this.repo.sumLeaveCarriedOver(tx, key)),
     );
@@ -709,9 +719,14 @@ export class LeaveSweepsService implements OnModuleInit {
       amount: quantaToAmount(type.unit, -Number(postQ)),
       reason: LEAVE_ADJUSTMENT_REASON_CARRYOVER_EXPIRY,
       actorId: null,
-      createdBy: null,
+      createdBy: SYSTEM_PRINCIPAL_ID,
     });
-    await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+    await this.repo.recomputeLeaveBalance(
+      tx,
+      key,
+      yearStart,
+      SYSTEM_PRINCIPAL_ID,
+    );
     await this.outbox.append(tx, tenantId, {
       type: "leave.adjusted",
       payload: {
@@ -784,7 +799,11 @@ export class LeaveSweepsService implements OnModuleInit {
       });
       // Locked column read — settleExpiry already holds the row
       // (ensureLeaveBalance's FOR UPDATE); re-read for the values.
-      const balance = await this.repo.ensureLeaveBalance(tx, key, null);
+      const balance = await this.repo.ensureLeaveBalance(
+        tx,
+        key,
+        SYSTEM_PRINCIPAL_ID,
+      );
       const availableAtCloseQ =
         BigInt(amountToQuanta(type.unit, balance.entitled)) +
         BigInt(amountToQuanta(type.unit, balance.adjusted)) -
@@ -825,7 +844,11 @@ export class LeaveSweepsService implements OnModuleInit {
           leaveTypeId: type.id,
           period: successor,
         };
-        await this.repo.ensureLeaveBalance(tx, successorKey, null);
+        await this.repo.ensureLeaveBalance(
+          tx,
+          successorKey,
+          SYSTEM_PRINCIPAL_ID,
+        );
         // Delta-posting on the Σ carriedOver marker — a rerun (or a
         // manual carry post) converges instead of doubling. The
         // target restores the PRE-carry residue: the debit legs below
@@ -860,9 +883,14 @@ export class LeaveSweepsService implements OnModuleInit {
             amount,
             carriedOver: amount,
             sourcePolicyId: rolloverPolicy?.id ?? null,
-            createdBy: null,
+            createdBy: SYSTEM_PRINCIPAL_ID,
           });
-          await this.repo.recomputeLeaveBalance(tx, successorKey, yearStart);
+          await this.repo.recomputeLeaveBalance(
+            tx,
+            successorKey,
+            yearStart,
+            SYSTEM_PRINCIPAL_ID,
+          );
           await this.outbox.append(tx, tenantId, {
             type: "leave.entitlement.posted",
             payload: {
@@ -911,9 +939,14 @@ export class LeaveSweepsService implements OnModuleInit {
             amount: quantaToAmount(type.unit, -Number(postQ)),
             reason: LEAVE_ADJUSTMENT_REASON_CARRYOVER,
             actorId: null,
-            createdBy: null,
+            createdBy: SYSTEM_PRINCIPAL_ID,
           });
-          await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+          await this.repo.recomputeLeaveBalance(
+            tx,
+            key,
+            yearStart,
+            SYSTEM_PRINCIPAL_ID,
+          );
           await this.outbox.append(tx, tenantId, {
             type: "leave.adjusted",
             payload: {
@@ -1135,6 +1168,7 @@ export class LeaveSweepsService implements OnModuleInit {
               tx,
               employee.id,
               "onLeave",
+              SYSTEM_PRINCIPAL_ID,
             );
             if (flippedRow === undefined) return false;
             await this.outbox.append(tx, tenantId, {
@@ -1168,6 +1202,7 @@ export class LeaveSweepsService implements OnModuleInit {
               tx,
               employee.id,
               "active",
+              SYSTEM_PRINCIPAL_ID,
             );
             if (flippedRow === undefined) return false;
             await this.outbox.append(tx, tenantId, {

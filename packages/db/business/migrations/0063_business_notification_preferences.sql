@@ -16,18 +16,32 @@ CREATE TABLE business.notification_preferences (
   category   text NOT NULL,
   channel    text NOT NULL,
   enabled    boolean NOT NULL DEFAULT true,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  created_by uuid, -- value ref → users
-  deleted_at timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at  timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, user_id, category, channel),
   CHECK (channel IN ('inapp', 'email', 'push')),
   FOREIGN KEY (tenant_id, user_id)
-    REFERENCES business.users (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT notification_preferences_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT notification_preferences_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT notification_preferences_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX notification_preferences_tenant_user_idx

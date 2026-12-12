@@ -16,23 +16,37 @@ CREATE TABLE business.workflow_nodes (
   type                 text NOT NULL,
   config               jsonb NOT NULL DEFAULT '{}'::jsonb,
   schema_version       integer NOT NULL,
-  created_by           uuid, -- value ref → users; NULL = system
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at           timestamptz NOT NULL DEFAULT now(),
-  updated_at           timestamptz NOT NULL DEFAULT now(),
-  deleted_at           timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at            timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, workflow_version_id, key),
   UNIQUE (tenant_id, workflow_version_id, id),
   CHECK (btrim(key) <> ''),
   CHECK (type IN ('trigger', 'condition', 'approval', 'notification',
-                  'update-field', 'create-task', 'reject', 'complete',
-                  'timeout', 'escalate')),
+                    'update-field', 'create-task', 'reject', 'complete',
+                    'timeout', 'escalate')),
   CHECK (schema_version > 0),
   FOREIGN KEY (tenant_id, workflow_version_id)
-    REFERENCES business.workflow_versions (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.workflow_versions (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT workflow_nodes_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_nodes_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_nodes_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX workflow_nodes_tenant_version_idx

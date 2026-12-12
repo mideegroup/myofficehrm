@@ -40,6 +40,12 @@ import {
 } from "./employee.service.js";
 import { ORG_ERROR_CODES } from "../org/org.errors.js";
 import type { OrgRequestMeta } from "../org/org.service.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+  TEST_STRANGER_PRINCIPAL_ID,
+} from "../../shared/testing/principal-fixtures.js";
 
 /**
  * Employee acceptance suite (P2-T6 — employee-core §§2–4, §8 + spec
@@ -89,7 +95,9 @@ import type { OrgRequestMeta } from "../org/org.service.js";
  * append-only by grant posture).
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -192,7 +200,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -210,6 +218,8 @@ function actor(
         {
           roleKey: "spec",
           keys: permissions,
+          scopeType: "all",
+
           scopeDepartmentId: null,
           scopeLocationId: null,
           scopeManagerId: null,
@@ -450,6 +460,9 @@ beforeAll(async () => {
   authRepo = app.get(AuthRepository);
   tokens = app.get(AuthTokenService);
   guard = app.get(AuthGuard);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 });
 
 afterAll(async () => {
@@ -461,9 +474,7 @@ afterAll(async () => {
         // teardown (spec 03 §5's composite FK), so people rows go
         // before auth rows.
         await repo.withTx((tx) => repo.purgeEmployeeData(tx));
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await authRepo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         for (const id of seededRoleIds) await authRepo.deleteRole(id);
         for (const id of seededPermissionIds) {
           await authRepo.deletePermission(id);
@@ -1540,6 +1551,7 @@ describe("two-layer lifecycle — archive/purge never touch status (§10)", () =
       );
       const outsider = actor(tenantA, {
         permissions: ["employee:read", "employee:write"],
+        userId: TEST_STRANGER_PRINCIPAL_ID,
       }); // no employee:hard-delete, not the creator, no sysadmin role
       await expectHttpError(
         run(tenantA, () => employees.hardDelete(bare.id, outsider, META)),

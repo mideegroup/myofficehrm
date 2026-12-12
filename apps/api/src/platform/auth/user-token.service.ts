@@ -128,7 +128,7 @@ export class UserTokenService {
       // audit trail's anchor instead (`system` actor, user entity).
       {
         action: "user.password-reset.requested",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "userToken",
         changedFields: ["status"],
         newValues: {
@@ -181,6 +181,9 @@ export class UserTokenService {
     ttlHours: number,
     audit: Parameters<AuthRepository["issueUserToken"]>[1],
   ): Promise<void> {
+    if (user.email === null) {
+      throw invalidUserToken();
+    }
     // Re-issue semantics: older pending tokens of the type die first —
     // in the SAME transaction (revoke+insert+audit is one unit).
     const raw = this.tokens.mintOpaqueToken();
@@ -251,7 +254,7 @@ export class UserTokenService {
       { tokenId: token.id, at: now },
       {
         action: "user.invite.accept",
-        actorType: "system", // the accepting party is unauthenticated
+        actorType: "system_job", // the accepting party is unauthenticated
         entityType: "user",
         changedFields: ["status"],
         previousValues: null,
@@ -445,7 +448,7 @@ export class UserTokenService {
       },
       {
         action: "user.invite.consumed",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "userToken",
         changedFields: ["status"],
         previousValues: { status: "pending" },

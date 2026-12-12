@@ -43,6 +43,10 @@ export interface VisibilityRow {
 export interface VisibilityPatch {
   deletedAt?: Date | null | undefined;
   purgedAt?: Date | null | undefined;
+  /** adr/0009 audit tail — the acting principal beside archive/restore
+   *  and the rowversion bump. */
+  deletedBy?: string | null | undefined;
+  updatedBy?: string | null | undefined;
   /** Reference profile only — domain entities carry no `active` flag. */
   active?: boolean | undefined;
 }
@@ -187,9 +191,15 @@ export async function visibilityArchive<Row extends VisibilityRow, Dto>(
       const refs = await (ops.archiveReferences ?? ops.references)(tx, id);
       if (refs.length > 0) throw ops.errors.referenced(ops.entity, refs);
     }
+    const at = new Date();
     const patch: VisibilityPatch = ops.domainOwnedStatus
-      ? { deletedAt: new Date() }
-      : { deletedAt: new Date(), active: false };
+      ? { deletedAt: at, deletedBy: actor.userId, updatedBy: actor.userId }
+      : {
+          deletedAt: at,
+          deletedBy: actor.userId,
+          updatedBy: actor.userId,
+          active: false,
+        };
     const row = await ops.write(tx, id, patch);
     if (row === undefined) throw ops.errors.notFound(ops.entity);
     const changedFields = ops.domainOwnedStatus
@@ -235,7 +245,10 @@ export async function visibilityPurge<Row extends VisibilityRow, Dto>(
     }
     const trimmed = reason.trim();
     if (trimmed === "") throw ops.errors.purgeReasonRequired(ops.entity);
-    const row = await ops.write(tx, id, { purgedAt: new Date() });
+    const row = await ops.write(tx, id, {
+      purgedAt: new Date(),
+      updatedBy: actor.userId,
+    });
     if (row === undefined) throw ops.errors.notFound(ops.entity);
     await env.audit.append(
       tx,
@@ -307,8 +320,13 @@ export async function visibilityRestoreRows<Row extends VisibilityRow, Dto>(
     const items: Dto[] = [];
     for (const existing of targets) {
       const patch: VisibilityPatch = ops.domainOwnedStatus
-        ? { deletedAt: null }
-        : { deletedAt: null, active };
+        ? { deletedAt: null, deletedBy: null, updatedBy: actor.userId }
+        : {
+            deletedAt: null,
+            deletedBy: null,
+            updatedBy: actor.userId,
+            active,
+          };
       const row = await ops.write(tx, existing.id, patch);
       if (row === undefined) throw ops.errors.notFound(ops.entity);
       // `restoreClearFields` are the descriptor-declared domain fields
@@ -378,7 +396,10 @@ export async function visibilityUnpurge<Row extends VisibilityRow, Dto>(
         stateOf(ops, existing),
       );
     }
-    const row = await ops.write(tx, id, { purgedAt: null });
+    const row = await ops.write(tx, id, {
+      purgedAt: null,
+      updatedBy: actor.userId,
+    });
     if (row === undefined) throw ops.errors.notFound(ops.entity);
     await env.audit.append(
       tx,

@@ -9,6 +9,7 @@ import {
   type ReportDefinitionRow,
   type ReportExecutionRow,
   type ReportQueryCondition,
+  SYSTEM_PRINCIPAL_ID,
 } from "@myofficehrm/db-business";
 import type { StorageProvider } from "@myofficehrm/sdk";
 import {
@@ -26,6 +27,7 @@ import { AuthTokenService } from "../auth/auth.tokens.js";
 import type { Env } from "../config/env.schema.js";
 import { AuthRepository } from "../auth/auth.repository.js";
 import type { AuthPrincipal } from "../auth/principal.js";
+import { isInteractiveUser } from "../auth/rows.js";
 import {
   ScopeResolver,
   scopeCovers,
@@ -666,7 +668,7 @@ export class ReportService {
       actorType:
         actorId !== null && actorId !== ""
           ? ("user" as const)
-          : ("system" as const),
+          : ("system_job" as const),
       entityType: "reportDefinition",
       entityId: prepared.definition.id,
       newValues: {
@@ -818,7 +820,12 @@ export class ReportService {
         throw reportPermissionDenied(["report:export"]);
       }
       const at = new Date();
-      const cancelled = await this.reports.cancelExecution(tx, executionId, at);
+      const cancelled = await this.reports.cancelExecution(
+        tx,
+        executionId,
+        at,
+        principal.userId,
+      );
       if (cancelled !== undefined) {
         await this.reports.rependNextQueuedExportJob(tx);
         await this.outbox.append(tx, tenantId, {
@@ -916,7 +923,7 @@ export class ReportService {
         });
         await this.audit.append(tx, tenantId, {
           action: "report.execution.failed",
-          actorType: "system",
+          actorType: "system_job",
           entityType: "reportExecution",
           entityId: executionId,
           newValues: { errorCode: error.code },
@@ -979,7 +986,7 @@ export class ReportService {
       const loaded = await this.auth.loadPrincipalForUser(
         claimed.requestedBy ?? "",
       );
-      if (loaded === undefined) {
+      if (loaded === undefined || !isInteractiveUser(loaded.user)) {
         throw new ReportExportTerminalError(
           "PERMISSION_DENIED",
           "the requesting user is no longer active",
@@ -1051,6 +1058,7 @@ export class ReportService {
           sizeBytes: csv.byteLength,
           status: "clean", // generated data — clean by construction, no AV state
           uploadedBy: claimed.requestedBy,
+          createdBy: SYSTEM_PRINCIPAL_ID,
         });
         const completed = await this.reports.completeExecution(
           tx,
@@ -1241,7 +1249,7 @@ export class ReportService {
         await this.reports.deleteArtifactFile(tx, file.id);
         await this.audit.append(tx, tenantId, {
           action: "report.artifact-purged",
-          actorType: "system",
+          actorType: "system_job",
           entityType: "reportExecution",
           entityId: execution.id,
           newValues: { fileObjectId: file.id },

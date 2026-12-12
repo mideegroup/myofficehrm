@@ -35,9 +35,9 @@ const fail = (msg: string): never => {
 };
 
 const assertRowSet = (
-  seen: { tenant_id: string; email: string }[],
+  seen: { tenant_id: string; email: string | null }[],
   tenantId: string,
-  expectedEmails: string[],
+  expectedEmails: (string | null)[],
   who: string,
 ): void => {
   const wrongTenant = seen.filter((r) => r.tenant_id !== tenantId);
@@ -65,7 +65,7 @@ async function runtimeLegs(a: TenantFixture, b: TenantFixture): Promise<void> {
         );
         const r = await runtime.query<{
           tenant_id: string;
-          email: string;
+          email: string | null;
         }>("SELECT tenant_id, email FROM business.users ORDER BY email");
         return r.rows;
       });
@@ -152,7 +152,7 @@ async function adminLegsAndTeardown(
   const admin: pg.Client = await connect(config.adminUrl);
   try {
     if (fixtures.length > 0) {
-      const r = await admin.query<{ tenant_id: string; email: string }>(
+      const r = await admin.query<{ tenant_id: string; email: string | null }>(
         `SELECT u.tenant_id, u.email FROM business.users u
           WHERE u.tenant_id = ANY($1)
           ORDER BY u.email`,

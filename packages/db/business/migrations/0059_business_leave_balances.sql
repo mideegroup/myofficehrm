@@ -27,11 +27,13 @@ CREATE TABLE business.leave_balances (
   taken         numeric(10,2) NOT NULL DEFAULT 0,
   pending       numeric(10,2) NOT NULL DEFAULT 0,
   adjusted      numeric(10,2) NOT NULL DEFAULT 0,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at    timestamptz NOT NULL DEFAULT now(),
-  updated_at    timestamptz NOT NULL DEFAULT now(),
-  created_by    uuid, -- value ref → users
-  deleted_at    timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at     timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, employee_id, leave_type_id, period),
@@ -39,11 +41,23 @@ CREATE TABLE business.leave_balances (
   CHECK (taken >= 0),
   CHECK (pending >= 0),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE,
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, leave_type_id)
-    REFERENCES business.leave_types (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.leave_types (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_balances_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_balances_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_balances_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 ALTER TABLE business.leave_balances ENABLE ROW LEVEL SECURITY;

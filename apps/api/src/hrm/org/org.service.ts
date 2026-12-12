@@ -565,7 +565,7 @@ export class OrgService {
         );
       }
       const row = await this.repo
-        .updateLegalEntity(tx, id, patch)
+        .updateLegalEntity(tx, id, { ...patch, updatedBy: actor.userId })
         .catch((e: unknown) => {
           if (isUniqueViolation(e) && patch.code !== undefined) {
             throw orgDuplicateCode("LegalEntity", patch.code);
@@ -722,7 +722,7 @@ export class OrgService {
         );
       }
       const row = await this.repo
-        .updateDepartment(tx, id, patch)
+        .updateDepartment(tx, id, { ...patch, updatedBy: actor.userId })
         .catch((e: unknown) => {
           if (isUniqueViolation(e) && patch.code !== undefined) {
             throw orgDuplicateCode("Department", patch.code);
@@ -1263,7 +1263,8 @@ export class OrgService {
       id,
       patch,
       find: (tx) => this.repo.findGradeById(tx, id, true),
-      update: (tx) => this.repo.updateGrade(tx, id, patch),
+      update: (tx) =>
+        this.repo.updateGrade(tx, id, { ...patch, updatedBy: actor.userId }),
       toDto: toGradeDto,
       references: async (tx) => {
         const positions = await this.repo.countPositionsByGrade(tx, id);
@@ -1325,7 +1326,10 @@ export class OrgService {
             patch.gradeId !== undefined ? patch.gradeId : existing.gradeId,
         });
       }
-      const row = await this.repo.updatePosition(tx, id, patch);
+      const row = await this.repo.updatePosition(tx, id, {
+        ...patch,
+        updatedBy: actor.userId,
+      });
       if (row === undefined) throw orgNotFound("Position");
       await this.audit.append(
         tx,
@@ -1429,7 +1433,7 @@ export class OrgService {
         );
       }
       const row = await this.repo
-        .updateCostCenter(tx, id, patch)
+        .updateCostCenter(tx, id, { ...patch, updatedBy: actor.userId })
         .catch((e: unknown) => {
           if (isUniqueViolation(e) && patch.code !== undefined) {
             throw orgDuplicateCode("CostCenter", patch.code);
@@ -1518,7 +1522,7 @@ export class OrgService {
         );
       }
       const row = await this.repo
-        .updateLocation(tx, id, patch)
+        .updateLocation(tx, id, { ...patch, updatedBy: actor.userId })
         .catch((e: unknown) => {
           if (isUniqueViolation(e) && patch.code !== undefined) {
             throw orgDuplicateCode("Location", patch.code);
@@ -1611,6 +1615,7 @@ export class OrgService {
           : { hoursPerWeek: patch.hoursPerWeek.toFixed(2) }),
         ...(patch.timezone === undefined ? {} : { timezone: patch.timezone }),
         ...(patch.active === undefined ? {} : { active: patch.active }),
+        updatedBy: actor.userId,
       });
       if (row === undefined) throw orgNotFound("WorkSchedule");
       const declared =
@@ -1696,7 +1701,11 @@ export class OrgService {
       id,
       patch,
       find: (tx) => this.repo.findHolidayCalendarById(tx, id, true),
-      update: (tx) => this.repo.updateHolidayCalendar(tx, id, patch),
+      update: (tx) =>
+        this.repo.updateHolidayCalendar(tx, id, {
+          ...patch,
+          updatedBy: actor.userId,
+        }),
       toDto: toHolidayCalendarDto,
       references: async (tx) => {
         const holidays = await this.repo.countHolidaysByCalendar(tx, id);
@@ -1746,7 +1755,10 @@ export class OrgService {
       const existing = await this.repo.findHolidayById(tx, id, true);
       if (existing === undefined) throw orgNotFound("Holiday");
       this.guardPatchable("Holiday", existing, patch);
-      const row = await this.repo.updateHoliday(tx, id, patch);
+      const row = await this.repo.updateHoliday(tx, id, {
+        ...patch,
+        updatedBy: actor.userId,
+      });
       if (row === undefined) throw orgNotFound("Holiday");
       await this.audit.append(
         tx,

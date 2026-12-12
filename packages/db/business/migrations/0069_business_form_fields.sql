@@ -21,25 +21,39 @@ CREATE TABLE business.form_fields (
   custom_field_definition_id  uuid,
   overrides                   jsonb NOT NULL DEFAULT '{}'::jsonb,
   schema_version              integer NOT NULL,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at                  timestamptz NOT NULL DEFAULT now(),
-  updated_at                  timestamptz NOT NULL DEFAULT now(),
-  created_by                  uuid, -- value ref → users; NULL = system
-  deleted_at                  timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at                   timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, form_section_id, key),
   CHECK (key ~ '^[a-z][a-z0-9-]{0,63}$'),
   CHECK (binding_kind IN ('builtin', 'custom')),
   CHECK ((binding_kind = 'custom') =
-         (custom_field_definition_id IS NOT NULL)),
+           (custom_field_definition_id IS NOT NULL)),
   CHECK (schema_version > 0),
   FOREIGN KEY (tenant_id, form_section_id)
-    REFERENCES business.form_sections (tenant_id, id)
-    ON DELETE CASCADE,
+      REFERENCES business.form_sections (tenant_id, id)
+      ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, custom_field_definition_id)
-    REFERENCES business.custom_field_definitions (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.custom_field_definitions (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT form_fields_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT form_fields_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT form_fields_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX form_fields_tenant_form_section_idx

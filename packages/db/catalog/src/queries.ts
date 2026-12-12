@@ -20,6 +20,7 @@ import {
   provisioningJobs,
   tenantDeks,
   tenants,
+  usageRecords,
 } from "./schema.js";
 
 /**
@@ -628,6 +629,9 @@ export async function deleteProvisioningFixtureRows(
   await db
     .delete(entitlements)
     .where(inArray(entitlements.tenantId, tenantIds));
+  await db
+    .delete(usageRecords)
+    .where(inArray(usageRecords.tenantId, tenantIds));
   await db.delete(tenants).where(inArray(tenants.id, tenantIds));
 }
 

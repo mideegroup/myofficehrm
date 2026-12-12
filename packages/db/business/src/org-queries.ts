@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import {
   costCenters,
   departments,
@@ -72,6 +73,8 @@ export interface ListOptions {
 export interface LifecyclePatch {
   deletedAt?: Date | null | undefined;
   purgedAt?: Date | null | undefined;
+  deletedBy?: string | null | undefined;
+  updatedBy?: string | null | undefined;
 }
 
 /** The view → WHERE mapping (§10) — one shared builder so all nine
@@ -1201,6 +1204,8 @@ export async function purgeOrgData(tx: BusinessTx): Promise<void> {
   await tx.update(departments).set({
     rowversion: sql`${departments.rowversion} + 1`,
     parentDepartmentId: null,
+    updatedBy: SYSTEM_PRINCIPAL_ID,
+    updatedAt: new Date(),
   });
   await tx.delete(departments);
   await tx.delete(costCenters);
@@ -1211,6 +1216,8 @@ export async function purgeOrgData(tx: BusinessTx): Promise<void> {
   await tx.update(legalEntities).set({
     rowversion: sql`${legalEntities.rowversion} + 1`,
     parentEntityId: null,
+    updatedBy: SYSTEM_PRINCIPAL_ID,
+    updatedAt: new Date(),
   });
   await tx.delete(legalEntities);
 }

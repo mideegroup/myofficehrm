@@ -57,6 +57,11 @@ import {
   DocumentService,
   type DocumentRequestMeta,
 } from "./document.service.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "../../shared/testing/principal-fixtures.js";
 
 /**
  * Documents acceptance suite (P2-T7 — spec `03` §8/§9/§10 + employee-
@@ -93,7 +98,9 @@ import {
  * CATALOG_DATABASE_URL against a bootstrapped, migrated database.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -273,7 +280,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -293,6 +300,8 @@ function actor(
         {
           roleKey: "spec",
           keys: permissions,
+          scopeType: "all",
+
           scopeDepartmentId: null,
           scopeLocationId: null,
           scopeManagerId: null,
@@ -489,6 +498,9 @@ beforeAll(async () => {
   tokens = app.get(AuthTokenService);
   storage = app.get<StorageProvider>(STORAGE_PROVIDER);
   engine = new StorageProviderMulterEngine(storage);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 }, TEST_TIMEOUT);
 
 afterAll(async () => {
@@ -501,9 +513,7 @@ afterAll(async () => {
         // employee) and orders dependents first.
         const employeeRepo = app.get(EmployeeRepository);
         await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await authRepo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         await orgRepo.withTx((tx) => orgRepo.purgeOrgData(tx));
         await authRepo.deleteAllEvents();
       });

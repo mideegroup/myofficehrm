@@ -14,22 +14,41 @@ CREATE TABLE business.sessions (
   tenant_id          uuid        NOT NULL,
   id                 uuid        NOT NULL DEFAULT gen_random_uuid(),
   user_id            uuid        NOT NULL,
-  refresh_token_hash text        NOT NULL, -- hashed; raw never stored
+  -- hashed; raw never stored
+  refresh_token_hash text        NOT NULL,
   device_info        text,
   user_agent         text,
   ip                 inet,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at         timestamptz NOT NULL DEFAULT now(),
   last_used_at       timestamptz,
   expires_at         timestamptz NOT NULL,
-  revoked_at         timestamptz,          -- null while active
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
+  -- null while active
+  revoked_at         timestamptz,
   revoked_reason     text
-                     CHECK (revoked_reason IS NULL OR revoked_reason IN
-                       ('user-signout', 'admin-revoke', 'reuse-detected', 'expired', 'credential-change')),
+                       CHECK (revoked_reason IS NULL OR revoked_reason IN
+                         ('user-signout', 'admin-revoke', 'reuse-detected', 'expired', 'credential-change')),
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, user_id)
-    REFERENCES business.users (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT sessions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT sessions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT sessions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX sessions_tenant_user_idx

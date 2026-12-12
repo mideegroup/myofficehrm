@@ -31,6 +31,10 @@ import { OrgRepository } from "./shared/org/org.repository.js";
 import { TenantSeedRepository } from "./shared/provisioning/tenant-seed.repository.js";
 import { normalizeEmail } from "./shared/auth/password-policy.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_STRANGER_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 import { EmployeeService } from "./hrm/employee/employee.service.js";
 import { OrgService } from "./hrm/org/org.service.js";
 import { AuthRepository } from "./shared/auth/auth.repository.js";
@@ -54,7 +58,9 @@ import { ReportService } from "./shared/reporting/report.service.js";
  * CATALOG_DATABASE_URL against a migrated local database.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -112,6 +118,15 @@ function grant(
   return {
     roleKey: "spec",
     keys: new Set(keys),
+    scopeType:
+      bounds.scopeType ??
+      (bounds.scopeDepartmentId != null ||
+      bounds.scopeLocationId != null ||
+      bounds.scopeManagerId != null ||
+      bounds.scopeGroupId != null
+        ? "scoped"
+        : "all"),
+
     scopeDepartmentId: bounds.scopeDepartmentId ?? null,
     scopeLocationId: bounds.scopeLocationId ?? null,
     scopeManagerId: bounds.scopeManagerId ?? null,
@@ -131,7 +146,7 @@ function actor(
     extra.permissions ?? ["employee:read", "report:execute", "report:export"],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? adminUserId) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -348,6 +363,7 @@ beforeAll(async () => {
   // proven by invite.integration.spec.ts; here the active row is the
   // precondition, not the subject under test).
   await run(tenantA, () => authRepo.setStatus(adminUserId, "active"));
+  await run(tenantA, () => seedActorPrincipalFixtures(authRepo));
   const refs = await seedOrgRefs(tenantA);
   const empA1 = await hire(tenantA, refs, refs.deptA.id);
   const empA2 = await hire(tenantA, refs, refs.deptA.id);
@@ -853,6 +869,7 @@ describe("§14.1/§14.3 async CSV lifecycle", () => {
       );
       const stranger = actor(tenantA, {
         permissions: ["employee:read", "report:execute"],
+        userId: TEST_STRANGER_PRINCIPAL_ID,
       });
       const err = await run(tenantA, () =>
         reports.authorizeDownload(stranger, execution.id),

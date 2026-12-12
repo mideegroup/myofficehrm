@@ -15,6 +15,8 @@ import { REDACTED } from "../audit/redact.js";
 import { AuthRepository } from "../auth/auth.repository.js";
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
+import { deleteTenantFixtureRows } from "../testing/owner-fixture-teardown.js";
+import { seedActorPrincipalFixtures } from "../testing/principal-fixtures.js";
 import { EnvKmsProvider, parseKmsMasterKey } from "./env-kms.provider.js";
 import { DekNotFoundError, FieldCipherError } from "./errors.js";
 import { InMemoryTenantKeyStore } from "./tenant-key-store.js";
@@ -38,7 +40,9 @@ import { TenantDekService } from "./tenant-dek.service.js";
  */
 
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -117,12 +121,13 @@ beforeAll(async () => {
   dek = app.get(TenantDekService);
   repo = app.get(AuthRepository);
   audit = app.get(AuditWriter);
+  for (const tenantId of [tenantA, tenantB, tenantC]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(repo));
+  }
 });
 
 afterAll(async () => {
-  for (const u of specUsers) {
-    await run(u.tenantId, () => repo.deleteUser(u.userId)).catch(() => {});
-  }
+  await deleteTenantFixtureRows([tenantA, tenantB, tenantC]);
   await app?.close();
 });
 
@@ -221,7 +226,7 @@ describe("P2-T4 — DEK envelope encryption on real business rows", () => {
 
       const input: AuditEntryInput = {
         action: "spec.dek.redaction",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "user",
         changedFields: ["totpSecret", "accountNumber", "note"],
         newValues: {

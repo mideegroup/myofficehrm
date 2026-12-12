@@ -573,9 +573,13 @@ export class ProvisioningService {
         if (admin === undefined) {
           throw new Error("registerStub: seeded admin user not found");
         }
+        if (admin.normalizedEmail === null) {
+          throw new Error("registerStub: seeded admin has no invite email");
+        }
+        const normalizedEmail = admin.normalizedEmail;
         await this.platform.run((db) =>
           upsertIdentityStub(db, {
-            normalizedEmail: admin.normalizedEmail,
+            normalizedEmail,
             tenantId: tenant.id,
             userId: admin.id,
           }),
@@ -613,6 +617,9 @@ export class ProvisioningService {
         const admin = await this.seed.findAdminUser(tenant.id);
         if (admin === undefined) {
           throw new Error("welcome: seeded admin user not found");
+        }
+        if (admin.email === null) {
+          throw new Error("welcome: seeded admin has no contact email");
         }
         await this.welcomeMailer.sendWelcome({
           tenantId: tenant.id,

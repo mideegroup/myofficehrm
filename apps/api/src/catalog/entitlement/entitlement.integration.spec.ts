@@ -8,6 +8,7 @@ import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { PlatformExecutor } from "@myofficehrm/db-catalog";
+import type { TenantId } from "@myofficehrm/types";
 import {
   deleteProvisioningFixtureRows,
   insertEntitlement,
@@ -23,6 +24,10 @@ import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { EntitlementCheckService } from "../../shared/entitlement/entitlement-check.service.js";
 import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
+import { AuthRepository } from "../../shared/auth/auth.repository.js";
+import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import { seedSystemPrincipalFixture } from "../../shared/testing/principal-fixtures.js";
 import { baselineSnapshot } from "../../shared/entitlement/snapshot.js";
 import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import {
@@ -39,7 +44,9 @@ import { EntitlementService } from "./entitlement.service.js";
  * entitlement.self-hosted.spec.ts (its own frozen env).
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 
 // Global like the prod CryptoModule — the suite can't reach
 // catalog/'s CryptoModule (the element matrix); the in-memory key
@@ -64,6 +71,8 @@ const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
 let app: INestApplicationContext;
+let context: TenantContext;
+let authRepo: AuthRepository;
 let platform: PlatformExecutor;
 let entitlement: EntitlementService;
 let check: EntitlementCheckService;
@@ -98,6 +107,8 @@ beforeAll(async () => {
     logger: false,
   });
   await app.init();
+  context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
   platform = app.get<PlatformExecutor>(PLATFORM_EXECUTOR);
   entitlement = app.get(EntitlementService);
   check = app.get(EntitlementCheckService);
@@ -108,6 +119,7 @@ afterAll(async () => {
   if (!DB) return;
   try {
     for (const id of tenantIds) await settings.deleteAllFor(id);
+    await deleteTenantFixtureRows(tenantIds);
     await platform.run((db) => deleteProvisioningFixtureRows(db, tenantIds));
   } finally {
     await app.close();
@@ -116,6 +128,10 @@ afterAll(async () => {
     }
   }
 });
+
+function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+}
 
 async function fixtureTenant(features: Record<string, boolean> = {}) {
   const tenantId = await platform.run((db) =>
@@ -126,6 +142,7 @@ async function fixtureTenant(features: Record<string, boolean> = {}) {
     }),
   );
   tenantIds.push(tenantId);
+  await run(tenantId, () => seedSystemPrincipalFixture(authRepo));
   await platform.run((db) =>
     insertEntitlement(db, { tenantId, planCode: "pro" }),
   );
@@ -209,6 +226,7 @@ describe("SaaS resolve — catalog row → TenantSetting snapshot", () => {
         }),
       );
       tenantIds.push(tenantId);
+      await run(tenantId, () => seedSystemPrincipalFixture(authRepo));
       const snapshot = await entitlement.refreshSnapshot(tenantId);
       expect(snapshot.planCode).toBe("free");
       expect(snapshot.features).toEqual({});
@@ -238,6 +256,8 @@ describe("zero-catalog-read proof — the check path (spec 14 §4)", () => {
       const isolatedCheck = isolated.get(EntitlementCheckService);
       const isolatedRepo = isolated.get(EntitlementRepository);
       const tenantId = randomUUID(); // needs no catalog row — pure business path
+      tenantIds.push(tenantId);
+      await run(tenantId, () => seedSystemPrincipalFixture(authRepo));
       const snap = baselineSnapshot("catalog", "pro", new Date());
       snap.features = { "module:payroll-lk": true };
       await isolatedRepo.writeSnapshotFor(tenantId, snap);

@@ -39,6 +39,11 @@ import { parseBody } from "./employee.dto.js";
 import { dependantBody, skillBody } from "./rowset.dto.js";
 import { RowsetService } from "./rowset.service.js";
 import type { RowsetRequestMeta } from "./rowset.service.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "../../shared/testing/principal-fixtures.js";
 
 /**
  * The employee-core §6 row set + P2-T8's two system-wide halves,
@@ -69,7 +74,9 @@ import type { RowsetRequestMeta } from "./rowset.service.js";
  * inside `TenantContext.run` — RLS scoping is the production path.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -143,6 +150,15 @@ function grant(
   return {
     roleKey: "spec",
     keys: new Set(keys),
+    scopeType:
+      bounds.scopeType ??
+      (bounds.scopeDepartmentId != null ||
+      bounds.scopeLocationId != null ||
+      bounds.scopeManagerId != null ||
+      bounds.scopeGroupId != null
+        ? "scoped"
+        : "all"),
+
     scopeDepartmentId: bounds.scopeDepartmentId ?? null,
     scopeLocationId: bounds.scopeLocationId ?? null,
     scopeManagerId: bounds.scopeManagerId ?? null,
@@ -183,7 +199,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -359,6 +375,9 @@ beforeAll(async () => {
   authRepo = app.get(AuthRepository);
   tokens = app.get(AuthTokenService);
   seeds = app.get(TenantSeedRepository);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 });
 
 afterAll(async () => {
@@ -367,9 +386,7 @@ afterAll(async () => {
     for (const tenantId of [tenantA, tenantB]) {
       await run(tenantId, async () => {
         await repo.withTx((tx) => repo.purgeEmployeeData(tx));
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await authRepo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         for (const id of seededRoleIds) await authRepo.deleteRole(id);
         for (const id of seededPermissionIds) {
           await authRepo.deletePermission(id);
@@ -662,6 +679,7 @@ describe("row scope — `team:read` subtree + `scope_*` bounds (03 §3)", () => 
         await authRepo.assignUserRole({
           userId: user.id,
           roleId: role.id,
+          scopeType: "scoped",
           scopeDepartmentId: refs.department.id,
         });
       });

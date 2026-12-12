@@ -3,6 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import {
   deleteTenantSettings,
   getTenantSetting,
+  SYSTEM_PRINCIPAL_ID,
   upsertTenantSetting,
 } from "@myofficehrm/db-business";
 
@@ -62,7 +63,13 @@ export class EntitlementRepository {
     snapshot: EntitlementSnapshot,
   ): Promise<void> {
     return this.executor.withTenant(tenantId, (tx) =>
-      upsertTenantSetting(tx, tenantId, ENTITLEMENT_SNAPSHOT_KEY, snapshot),
+      upsertTenantSetting(
+        tx,
+        tenantId,
+        ENTITLEMENT_SNAPSHOT_KEY,
+        snapshot,
+        SYSTEM_PRINCIPAL_ID,
+      ),
     );
   }
 
@@ -99,10 +106,16 @@ export class EntitlementRepository {
     uploadedAt: Date,
   ): Promise<void> {
     return this.executor.withTenant(tenantId, (tx) =>
-      upsertTenantSetting(tx, tenantId, ENTITLEMENT_LICENSE_KEY, {
-        token,
-        uploadedAt: uploadedAt.toISOString(),
-      }),
+      upsertTenantSetting(
+        tx,
+        tenantId,
+        ENTITLEMENT_LICENSE_KEY,
+        {
+          token,
+          uploadedAt: uploadedAt.toISOString(),
+        },
+        SYSTEM_PRINCIPAL_ID,
+      ),
     );
   }
 

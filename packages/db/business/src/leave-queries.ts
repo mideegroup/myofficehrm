@@ -682,20 +682,22 @@ export async function insertLeavePolicy(
  *      FUTURE window's end).
  * Legality lives in the service (which rows may close, which edits
  * are §3.1 violations); this seam is deliberately mechanism-only —
- * no `updated_at` bump either (the grant is limited to the window-close
- *  column plus the mandatory rowversion token; the audit row carries the
- *  fact).
+ * the narrow grant admits only the window close plus the rowversion and
+ * actor-tail bookkeeping.
  */
 export async function updateLeavePolicyEffectiveTo(
   tx: BusinessTx,
   id: string,
   effectiveTo: string | null,
+  actorId?: string,
 ): Promise<LeavePolicyRow | undefined> {
   const rows = await tx
     .update(leavePolicies)
     .set({
       rowversion: sql`${leavePolicies.rowversion} + 1`,
       effectiveTo,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
+      updatedAt: new Date(),
     })
     .where(eq(leavePolicies.id, id))
     .returning();

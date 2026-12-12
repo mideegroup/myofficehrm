@@ -32,6 +32,11 @@ import { ReportAdminService } from "./shared/reporting/report-admin.service.js";
 import { ReportRepository } from "./shared/reporting/report.repository.js";
 import { ReportService } from "./shared/reporting/report.service.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+  TEST_STRANGER_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 import { StudioDefinitionsService } from "./studio/studio-definitions.service.js";
 
 /**
@@ -60,7 +65,9 @@ import { StudioDefinitionsService } from "./studio/studio-definitions.service.js
  * DB-gated: BUSINESS_DATABASE_URL + CATALOG_DATABASE_URL.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -125,6 +132,15 @@ function grant(
   return {
     roleKey: "spec",
     keys: new Set(keys),
+    scopeType:
+      bounds.scopeType ??
+      (bounds.scopeDepartmentId != null ||
+      bounds.scopeLocationId != null ||
+      bounds.scopeManagerId != null ||
+      bounds.scopeGroupId != null
+        ? "scoped"
+        : "all"),
+
     scopeDepartmentId: bounds.scopeDepartmentId ?? null,
     scopeLocationId: bounds.scopeLocationId ?? null,
     scopeManagerId: bounds.scopeManagerId ?? null,
@@ -159,7 +175,7 @@ function actor(
 ): AuthPrincipal {
   const permissions = new Set(extra.permissions ?? ADMIN_KEYS);
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? adminUserId) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -303,6 +319,7 @@ beforeAll(async () => {
   });
   adminUserId = seedResult.adminUserId;
   await run(tenantA, () => authRepo.setStatus(adminUserId, "active"));
+  await run(tenantA, () => seedActorPrincipalFixtures(authRepo));
 
   const seedActor = actor(tenantA, {
     permissions: [
@@ -826,6 +843,7 @@ describe("§15 canon errors — honest failures, never silent degradation", () =
       );
       const stranger = actor(tenantA, {
         permissions: ["employee:read", "report:execute"],
+        userId: TEST_STRANGER_PRINCIPAL_ID,
       });
       await expectHttpError(
         run(tenantA, () => reports.issueDownload(stranger, execution.id)),
@@ -835,6 +853,7 @@ describe("§15 canon errors — honest failures, never silent degradation", () =
       // the requester-or-key posture, not requester-only.
       const auditor = actor(tenantA, {
         permissions: ["report:export"],
+        userId: TEST_ACTOR_PRINCIPAL_ID,
       });
       const issued = await run(tenantA, () =>
         reports.issueDownload(auditor, execution.id),

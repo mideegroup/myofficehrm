@@ -280,6 +280,7 @@ export class ScopeGroupService {
             ? {}
             : { description: input.description }),
           ...(input.active === undefined ? {} : { active: input.active }),
+          updatedBy: actor.userId,
         })
         .catch((error: unknown) => {
           if (isUniqueViolation(error)) {
@@ -345,6 +346,7 @@ export class ScopeGroupService {
       }
       const member = await this.repo.insertScopeGroupMember(tx, {
         scopeGroupId: groupId,
+        createdBy: actor.userId,
         ...(input.departmentId === undefined
           ? { locationId: input.locationId }
           : { departmentId: input.departmentId }),

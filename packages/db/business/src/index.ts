@@ -47,6 +47,7 @@ export {
   type DriftReport,
 } from "./migrate/drift.js";
 export { loadCoverageConfig, type CoverageConfig } from "./migrate/coverage.js";
+export { deleteBusinessRowsForTenants } from "./migrate/fixtures.js";
 
 // P2-T14 / adr/0007 cond 12 — the erasure manifest (the enumerated
 // contract Phase-3 tables register into) + the owner-tier erasure

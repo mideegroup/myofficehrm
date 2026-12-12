@@ -111,6 +111,8 @@ export interface UpdateScopeGroupPatch {
   active?: boolean | undefined;
   deletedAt?: Date | null | undefined;
   purgedAt?: Date | null | undefined;
+  deletedBy?: string | null | undefined;
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateScopeGroup(
@@ -192,6 +194,8 @@ export interface InsertScopeGroupMemberInput {
   scopeGroupId: string;
   departmentId?: string | undefined;
   locationId?: string | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 /** Exactly one bound per row — enforced at the CHECK and at the
@@ -209,6 +213,7 @@ export async function insertScopeGroupMember(
       scopeGroupId: input.scopeGroupId,
       departmentId: input.departmentId ?? null,
       locationId: input.locationId ?? null,
+      createdBy: input.createdBy ?? null,
     })
     .onConflictDoNothing()
     .returning();

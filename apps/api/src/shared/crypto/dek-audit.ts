@@ -19,10 +19,16 @@ import type { AuditEntryInput } from "../audit/audit-writer.js";
  */
 export const DEK_AUDIT = "DEK_AUDIT";
 
+/** Platform-chain input shape without importing the catalog module —
+ *  DEK lifecycle entries keep the pre-PR-C platform actor vocabulary. */
+export type DekAuditEntry = Omit<AuditEntryInput, "actorType"> & {
+  actorType: "user" | "apikey" | "system";
+};
+
 export interface DekAudit {
   /** Append one `tenant.dek.*` row — own-tx; failures propagate to
    *  the caller (a failed audit is louder than a missing one). */
-  record(entry: AuditEntryInput): Promise<void>;
+  record(entry: DekAuditEntry): Promise<void>;
 }
 
 export const NOOP_DEK_AUDIT: DekAudit = {

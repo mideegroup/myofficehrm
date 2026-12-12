@@ -114,6 +114,7 @@ export class WebhookRepository {
     tx: BusinessTx,
     id: string,
     plaintextSecret: string,
+    actorId?: string,
   ): Promise<void> {
     const secret = await this.dek.encryptField({
       tenantId: this.tenantId(),
@@ -122,6 +123,7 @@ export class WebhookRepository {
     });
     const row = await updateWebhookSubscription(tx, this.tenantId(), id, {
       secret,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
     });
     if (row === undefined)
       throw new Error("webhook subscription rotation lost");

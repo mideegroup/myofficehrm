@@ -97,8 +97,13 @@ export class SensitiveRepository {
   findCompensationSuperseder(tx: BusinessTx, id: string) {
     return findCompensationSuperseder(tx, id);
   }
-  closeCompensationWindow(tx: BusinessTx, id: string, effectiveTo: string) {
-    return closeCompensationWindow(tx, id, effectiveTo);
+  closeCompensationWindow(
+    tx: BusinessTx,
+    id: string,
+    effectiveTo: string,
+    actorId?: string,
+  ) {
+    return closeCompensationWindow(tx, id, effectiveTo, actorId);
   }
   insertCompensation(
     tx: BusinessTx,
@@ -113,6 +118,7 @@ export class SensitiveRepository {
       reason: CompensationReason;
       supersedesId?: string | null | undefined;
       actorId?: string | null | undefined;
+      createdBy?: string | null | undefined;
     },
   ) {
     return insertCompensationRecord(tx, this.tenantId(), input);
@@ -126,8 +132,12 @@ export class SensitiveRepository {
   findBankAccountById(tx: BusinessTx, id: string, forUpdate = false) {
     return findBankAccountById(tx, id, forUpdate);
   }
-  demotePrimaryBankAccounts(tx: BusinessTx, employeeId: string) {
-    return demotePrimaryBankAccounts(tx, employeeId);
+  demotePrimaryBankAccounts(
+    tx: BusinessTx,
+    employeeId: string,
+    actorId?: string,
+  ) {
+    return demotePrimaryBankAccounts(tx, employeeId, actorId);
   }
   /** Plaintext credentials in → ciphertext row out. */
   async insertBankAccount(
@@ -140,6 +150,7 @@ export class SensitiveRepository {
       bankName?: string | null | undefined;
       currencyCode?: string | null | undefined;
       isPrimary?: boolean | undefined;
+      createdBy?: string | null | undefined;
     },
   ) {
     const accountNumber = await this.seal(
@@ -170,6 +181,7 @@ export class SensitiveRepository {
       bankName?: string | null | undefined;
       currencyCode?: string | null | undefined;
       isPrimary?: boolean | undefined;
+      updatedBy?: string | null | undefined;
     },
   ) {
     const sealed: UpdateBankAccountPatch = {
@@ -177,6 +189,7 @@ export class SensitiveRepository {
       bankName: patch.bankName,
       currencyCode: patch.currencyCode,
       isPrimary: patch.isPrimary,
+      updatedBy: patch.updatedBy,
     };
     if (patch.accountNumber !== undefined) {
       sealed.accountNumber = await this.seal(
@@ -213,6 +226,7 @@ export class SensitiveRepository {
       type: TaxIdentifierType;
       value: string;
       expiryDate?: string | null | undefined;
+      createdBy?: string | null | undefined;
     },
   ) {
     const value = await this.seal("tax_identifiers.value", input.value);
@@ -224,10 +238,12 @@ export class SensitiveRepository {
     patch: {
       value?: string | undefined;
       expiryDate?: string | null | undefined;
+      updatedBy?: string | null | undefined;
     },
   ) {
     const sealed: UpdateTaxIdentifierPatch = {
       expiryDate: patch.expiryDate,
+      updatedBy: patch.updatedBy,
     };
     if (patch.value !== undefined) {
       sealed.value = await this.seal("tax_identifiers.value", patch.value);

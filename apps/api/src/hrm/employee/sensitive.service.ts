@@ -454,7 +454,12 @@ export class SensitiveService {
         r.effectiveTo === null &&
         r.effectiveFrom < input.effectiveFrom
       ) {
-        await this.repo.closeCompensationWindow(tx, r.id, input.effectiveFrom);
+        await this.repo.closeCompensationWindow(
+          tx,
+          r.id,
+          input.effectiveFrom,
+          actor.userId,
+        );
         continue;
       }
       throw compensationOverlap();
@@ -472,6 +477,7 @@ export class SensitiveService {
         reason: input.reason,
         supersedesId: input.supersedesId ?? null,
         actorId: input.actorId ?? actor.userId,
+        createdBy: input.actorId ?? actor.userId,
       });
     } catch (err) {
       if (isUniqueViolation(err)) throw compensationOverlap();
@@ -613,7 +619,7 @@ export class SensitiveService {
       }
       // §2.3 — a new primary clears the old IN THE SAME TX.
       if (body.isPrimary === true) {
-        await this.repo.demotePrimaryBankAccounts(tx, employeeId);
+        await this.repo.demotePrimaryBankAccounts(tx, employeeId, actor.userId);
       }
       let row: BankAccountRow;
       try {
@@ -625,6 +631,7 @@ export class SensitiveService {
           bankName: body.bankName ?? null,
           currencyCode: body.currencyCode ?? null,
           isPrimary: body.isPrimary ?? false,
+          createdBy: actor.userId,
         });
       } catch (err) {
         if (isUniqueViolation(err)) throw bankPrimaryConflict();
@@ -703,7 +710,7 @@ export class SensitiveService {
         };
       }
       if (patch.isPrimary === true && !existing.isPrimary) {
-        await this.repo.demotePrimaryBankAccounts(tx, employeeId);
+        await this.repo.demotePrimaryBankAccounts(tx, employeeId, actor.userId);
       }
       let row: BankAccountRow | undefined;
       try {
@@ -714,6 +721,7 @@ export class SensitiveService {
           bankName: patch.bankName,
           currencyCode: patch.currencyCode,
           isPrimary: patch.isPrimary,
+          updatedBy: actor.userId,
         });
       } catch (err) {
         if (isUniqueViolation(err)) throw bankPrimaryConflict();
@@ -909,6 +917,7 @@ export class SensitiveService {
           type: body.type,
           value: body.value,
           expiryDate: body.expiryDate ?? null,
+          createdBy: actor.userId,
         });
       } catch (err) {
         if (isUniqueViolation(err)) throw taxIdentifierExists();
@@ -980,6 +989,7 @@ export class SensitiveService {
       const row = await this.repo.updateTaxIdentifier(tx, identifierId, {
         value: patch.value,
         expiryDate: patch.expiryDate,
+        updatedBy: actor.userId,
       });
       if (row === undefined) throw sensitiveNotFound("TaxIdentifier");
       await this.audit.append(

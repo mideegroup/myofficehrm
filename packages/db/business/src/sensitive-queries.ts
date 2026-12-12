@@ -100,12 +100,15 @@ export async function closeCompensationWindow(
   tx: BusinessTx,
   id: string,
   effectiveTo: string,
+  actorId?: string,
 ): Promise<void> {
   await tx
     .update(compensationRecords)
     .set({
       rowversion: sql`${compensationRecords.rowversion} + 1`,
       effectiveTo,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
+      updatedAt: new Date(),
     })
     .where(
       and(
@@ -126,6 +129,8 @@ export interface InsertCompensationInput {
   reason: CompensationReason;
   supersedesId?: string | null | undefined;
   actorId?: string | null | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertCompensationRecord(
@@ -174,12 +179,14 @@ export async function findBankAccountById(
 export async function demotePrimaryBankAccounts(
   tx: BusinessTx,
   employeeId: string,
+  actorId?: string,
 ): Promise<void> {
   await tx
     .update(bankAccounts)
     .set({
       rowversion: sql`${bankAccounts.rowversion} + 1`,
       isPrimary: false,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(
@@ -201,6 +208,8 @@ export interface InsertBankAccountInput {
   bankName?: string | null | undefined;
   currencyCode?: string | null | undefined;
   isPrimary?: boolean | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertBankAccount(
@@ -224,6 +233,8 @@ export interface UpdateBankAccountPatch {
   bankName?: string | null | undefined;
   currencyCode?: string | null | undefined;
   isPrimary?: boolean | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateBankAccount(
@@ -293,6 +304,8 @@ export interface InsertTaxIdentifierInput {
   /** `dek1.` ciphertext — the repository encrypts before this layer. */
   value: string;
   expiryDate?: string | null | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertTaxIdentifier(
@@ -311,6 +324,8 @@ export interface UpdateTaxIdentifierPatch {
   /** `dek1.` ciphertext — set only when the identifier value rotates. */
   value?: string | undefined;
   expiryDate?: string | null | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateTaxIdentifier(
@@ -323,6 +338,7 @@ export async function updateTaxIdentifier(
     .set({
       ...patch,
       rowversion: sql`${taxIdentifiers.rowversion} + 1`,
+      updatedAt: new Date(),
     })
     .where(eq(taxIdentifiers.id, id))
     .returning();

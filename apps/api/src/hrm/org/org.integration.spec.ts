@@ -42,6 +42,12 @@ import {
 } from "./org.dto.js";
 import { ORG_ERROR_CODES } from "./org.errors.js";
 import { OrgService, type OrgRequestMeta } from "./org.service.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+  TEST_STRANGER_PRINCIPAL_ID,
+} from "../../shared/testing/principal-fixtures.js";
 
 /**
  * Org-structure acceptance suite (P2-T5, spec `03` §4 + §10 +
@@ -75,7 +81,9 @@ import { OrgService, type OrgRequestMeta } from "./org.service.js";
  * (audit rows stay — append-only by grant posture).
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -169,7 +177,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -189,6 +197,8 @@ function actor(
         {
           roleKey: "spec",
           keys: permissions,
+          scopeType: "all",
+
           scopeDepartmentId: null,
           scopeLocationId: null,
           scopeManagerId: null,
@@ -346,6 +356,9 @@ beforeAll(async () => {
   authRepo = app.get(AuthRepository);
   tokens = app.get(AuthTokenService);
   guard = app.get(AuthGuard);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 });
 
 afterAll(async () => {
@@ -353,9 +366,7 @@ afterAll(async () => {
   try {
     for (const tenantId of [tenantA, tenantB]) {
       await run(tenantId, async () => {
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await authRepo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         for (const id of seededRoleIds) await authRepo.deleteRole(id);
         for (const id of seededPermissionIds) {
           await authRepo.deletePermission(id);
@@ -886,6 +897,7 @@ describe("departments — §4.2 forest + entity-consistent ancestry + §4.3 reti
         authRepo.assignUserRole({
           userId: user.id,
           roleId: role.id,
+          scopeType: "scoped",
           scopeDepartmentId: scoped.id,
         }),
       );
@@ -1187,6 +1199,7 @@ describe("cost centers + locations — CRUD + retirement posture", () => {
         authRepo.assignUserRole({
           userId: user.id,
           roleId: role.id,
+          scopeType: "scoped",
           scopeLocationId: scoped.item.id,
         }),
       );
@@ -1705,6 +1718,7 @@ describe("lifecycle — §10 four-state transition matrix", () => {
       // A stranger: other user id, no org:hard-delete, no sysadmin role.
       const stranger = actor(tenantA, {
         permissions: ["org:read", "org:write"],
+        userId: TEST_STRANGER_PRINCIPAL_ID,
       });
       await expectHttpError(
         run(tenantA, () =>

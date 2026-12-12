@@ -19,9 +19,13 @@ import {
   selectPlatformAuditHead,
 } from "@myofficehrm/db-catalog";
 
+import { AuthRepository } from "../../shared/auth/auth.repository.js";
+import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { seedSystemPrincipalFixture } from "../../shared/testing/principal-fixtures.js";
 import { EntitlementService } from "../entitlement/entitlement.service.js";
 import { PLATFORM_EXECUTOR } from "../platform-executor.js";
 import type { PlatformExecutor } from "@myofficehrm/db-catalog";
+import type { TenantId } from "@myofficehrm/types";
 import { PlatformAuditWriter } from "./platform-audit-writer.js";
 
 /**
@@ -42,7 +46,9 @@ import { PlatformAuditWriter } from "./platform-audit-writer.js";
  * the production chain stays genuinely global.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 const SLUG_PREFIX = `audit-spec-${randomUUID().slice(0, 8)}-`;
@@ -52,6 +58,8 @@ let app: INestApplicationContext;
 let platform: PlatformExecutor;
 let platformAudit: PlatformAuditWriter;
 let entitlement: EntitlementService;
+let context: TenantContext;
+let authRepo: AuthRepository;
 const fixtureTenantIds: string[] = [];
 const fixtureSlugs: string[] = [];
 
@@ -89,7 +97,13 @@ beforeAll(async () => {
   platform = app.get(PLATFORM_EXECUTOR);
   platformAudit = app.get(PlatformAuditWriter);
   entitlement = app.get(EntitlementService);
+  context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
 });
+
+function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+}
 
 afterAll(async () => {
   if (ambientFixedId !== undefined)
@@ -142,21 +156,23 @@ describe("platform audit chain (P1-T7)", () => {
       // produce an auditable row in the same commit — "no silent
       // operator access" is about exactly these writes.
       const slug = `${SLUG_PREFIX}entitlement`;
-      const tenantId = await platform.transaction(async (tx) => {
-        const id = await insertTenant(tx, {
+      const tenantId = await platform.transaction(async (tx) =>
+        insertTenant(tx, {
           slug,
           name: "Audit Spec Tenant",
           status: "active",
-        });
+        }),
+      );
+      fixtureTenantIds.push(tenantId);
+      fixtureSlugs.push(slug);
+      await run(tenantId, () => seedSystemPrincipalFixture(authRepo));
+      await platform.transaction(async (tx) => {
         await entitlement.updateCatalogEntitlement(
-          id,
+          tenantId,
           { planCode: "spec-plan", features: { "spec.feature": true } },
           tx,
         );
-        return id;
       });
-      fixtureTenantIds.push(tenantId);
-      fixtureSlugs.push(slug);
 
       const rows = await platform.run((db) => listPlatformAuditLogs(db));
       const row = rows.find(

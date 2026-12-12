@@ -38,6 +38,11 @@ import type { EmployeeRequestMeta } from "./employee.service.js";
 import { SENSITIVE_ERROR_CODES } from "./sensitive.errors.js";
 import { SensitiveService } from "./sensitive.service.js";
 import type { SensitiveRequestMeta } from "./sensitive.service.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "../../shared/testing/principal-fixtures.js";
 
 /**
  * employee-core §2.3's sensitive trio (P2-T10), proven end-to-end —
@@ -73,7 +78,9 @@ import type { SensitiveRequestMeta } from "./sensitive.service.js";
  * `hrm/` can't reach catalog's CryptoModule.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -146,6 +153,15 @@ function grant(
   return {
     roleKey: "spec",
     keys: new Set(keys),
+    scopeType:
+      bounds.scopeType ??
+      (bounds.scopeDepartmentId != null ||
+      bounds.scopeLocationId != null ||
+      bounds.scopeManagerId != null ||
+      bounds.scopeGroupId != null
+        ? "scoped"
+        : "all"),
+
     scopeDepartmentId: bounds.scopeDepartmentId ?? null,
     scopeLocationId: bounds.scopeLocationId ?? null,
     scopeManagerId: bounds.scopeManagerId ?? null,
@@ -178,7 +194,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -328,6 +344,9 @@ beforeAll(async () => {
   authRepo = app.get(AuthRepository);
   seeds = app.get(TenantSeedRepository);
   dek = app.get(TenantDekService);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 });
 
 afterAll(async () => {
@@ -336,9 +355,7 @@ afterAll(async () => {
     for (const tenantId of [tenantA, tenantB]) {
       await run(tenantId, async () => {
         await repo.withTx((tx) => repo.purgeEmployeeData(tx));
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await authRepo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         for (const id of seededRoleIds) await authRepo.deleteRole(id);
         for (const id of seededPermissionIds) {
           await authRepo.deletePermission(id);

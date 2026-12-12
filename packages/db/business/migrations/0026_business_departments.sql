@@ -17,22 +17,37 @@ CREATE TABLE business.departments (
   code                 text NOT NULL,
   code_normalized      text GENERATED ALWAYS AS (upper(btrim(code))) STORED,
   parent_department_id uuid,
-  manager_id           uuid, -- value ref → Employee (lands P2-T6)
+  -- value ref → Employee (lands P2-T6)
+  manager_id           uuid,
   active               boolean NOT NULL DEFAULT true,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at           timestamptz NOT NULL DEFAULT now(),
-  updated_at           timestamptz NOT NULL DEFAULT now(),
-  created_by           uuid, -- value ref → users (audit value; nullable for seed/system)
-  deleted_at           timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at            timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, code_normalized),
   FOREIGN KEY (tenant_id, legal_entity_id)
-    REFERENCES business.legal_entities (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.legal_entities (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, parent_department_id)
-    REFERENCES business.departments (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.departments (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT departments_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT departments_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT departments_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX departments_tenant_parent_idx
@@ -49,3 +64,12 @@ CREATE POLICY departments_tenant_isolation ON business.departments
   WITH CHECK (tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid);
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON business.departments TO app_runtime;
+
+-- Scope-FK ordering exception (adr/0009): user_roles is created before
+-- departments, so this composite target FK cannot be declared inline in
+-- 0016. It lands here, in the referencing target's create migration.
+ALTER TABLE business.user_roles
+  ADD CONSTRAINT user_roles_scope_department_fkey
+    FOREIGN KEY (tenant_id, scope_department_id)
+    REFERENCES business.departments (tenant_id, id)
+    ON DELETE RESTRICT;

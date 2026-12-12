@@ -389,6 +389,8 @@ export interface UpdateLeaveRequestPatch {
   hours?: string | null | undefined;
   unit?: string | undefined;
   attachmentFileObjectId?: string | null | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateLeaveRequest(

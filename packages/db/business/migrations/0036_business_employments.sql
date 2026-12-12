@@ -35,36 +35,52 @@ CREATE TABLE business.employments (
   cost_center_id          uuid,
   location_id             uuid,
   manager_id              uuid,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at              timestamptz NOT NULL DEFAULT now(),
-  updated_at              timestamptz NOT NULL DEFAULT now(),
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, employee_number_normalized),
   CHECK (status IN ('active', 'future', 'ended')),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, legal_entity_id)
-    REFERENCES business.legal_entities (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.legal_entities (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, department_id)
-    REFERENCES business.departments (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.departments (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, position_id)
-    REFERENCES business.positions (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.positions (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, grade_id)
-    REFERENCES business.grades (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.grades (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, cost_center_id)
-    REFERENCES business.cost_centers (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.cost_centers (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, location_id)
-    REFERENCES business.locations (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.locations (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, manager_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employments_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employments_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employments_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- One ACTIVE employment per employee (§2.1) — the structural backstop

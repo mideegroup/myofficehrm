@@ -130,6 +130,24 @@ export class ScopeResolver {
     };
     const grants: ResolvedGrant[] = [];
     for (const grant of actor.scope.grants) {
+      // adr/0009's explicit modes — never infer meaning from NULL shape.
+      // `self` is exactly the principal's linked employee row (the lookup
+      // intentionally carries separated employees; alumni keep their own
+      // record) and never widens into team or tenant visibility.
+      if (grant.scopeType === "self") {
+        grants.push({
+          keys: grant.keys,
+          employees:
+            ownEmployeeId === undefined
+              ? new Set<string>()
+              : new Set([ownEmployeeId]),
+          teamEmployees: grant.keys.has("team:read")
+            ? new Set<string>()
+            : undefined,
+        });
+        continue;
+      }
+
       const bounds: ReadonlySet<string>[] = [];
       if (grant.scopeManagerId !== null) {
         bounds.push(await subtreeOf(grant.scopeManagerId));
@@ -166,7 +184,12 @@ export class ScopeResolver {
       }
       grants.push({
         keys: grant.keys,
-        employees: bounds.length === 0 ? "all" : intersect(bounds),
+        employees:
+          grant.scopeType === "all"
+            ? "all"
+            : bounds.length === 0
+              ? new Set<string>()
+              : intersect(bounds),
         teamEmployees,
       });
     }

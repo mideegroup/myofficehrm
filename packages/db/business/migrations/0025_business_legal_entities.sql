@@ -17,23 +17,39 @@ CREATE TABLE business.legal_entities (
   code_normalized              text GENERATED ALWAYS AS (upper(btrim(code))) STORED,
   business_registration_number text,
   tax_number                   text,
-  logo_file_object_id          uuid, -- value ref → FileObject (lands P2-T7)
+  -- value ref → FileObject (lands P2-T7)
+  logo_file_object_id          uuid,
   country                      text NOT NULL,
   currency_code                text NOT NULL,
   timezone                     text NOT NULL,
   parent_entity_id             uuid,
   active                       boolean NOT NULL DEFAULT true,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at                   timestamptz NOT NULL DEFAULT now(),
-  updated_at                   timestamptz NOT NULL DEFAULT now(),
-  created_by                   uuid, -- value ref → users (audit value; nullable for seed/system)
-  deleted_at                   timestamptz, -- Archived: set + active=false (§10)
-  purged_at                    timestamptz, -- Purged: retention-terminal marker (§10)
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
+  -- Purged: retention-terminal marker (§10)
+  purged_at                    timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, code_normalized),
   FOREIGN KEY (tenant_id, parent_entity_id)
-    REFERENCES business.legal_entities (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.legal_entities (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT legal_entities_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT legal_entities_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT legal_entities_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX legal_entities_tenant_parent_idx

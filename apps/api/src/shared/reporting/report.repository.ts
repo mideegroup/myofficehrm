@@ -77,8 +77,8 @@ export class ReportRepository {
   rependNextQueuedExportJob(tx: BusinessTx) {
     return rependNextQueuedReportExportJob(tx);
   }
-  cancelExecution(tx: BusinessTx, id: string, at: Date) {
-    return cancelReportExecution(tx, id, at);
+  cancelExecution(tx: BusinessTx, id: string, at: Date, actorId?: string) {
+    return cancelReportExecution(tx, id, at, actorId);
   }
   completeExecution(
     tx: BusinessTx,

@@ -85,11 +85,21 @@ export class CatalogRepository {
   countEmployeeSkillsBySkill(tx: BusinessTx, skillId: string) {
     return countEmployeeSkillsBySkill(tx, skillId);
   }
-  repointEmployeeSkills(tx: BusinessTx, fromId: string, toId: string) {
-    return repointEmployeeSkills(tx, fromId, toId);
+  repointEmployeeSkills(
+    tx: BusinessTx,
+    fromId: string,
+    toId: string,
+    actorId?: string,
+  ) {
+    return repointEmployeeSkills(tx, fromId, toId, actorId);
   }
-  repointSkillAliases(tx: BusinessTx, fromId: string, toId: string) {
-    return repointSkillAliases(tx, fromId, toId);
+  repointSkillAliases(
+    tx: BusinessTx,
+    fromId: string,
+    toId: string,
+    actorId?: string,
+  ) {
+    return repointSkillAliases(tx, fromId, toId, actorId);
   }
   countSkillAliases(tx: BusinessTx, skillId: string) {
     return countSkillAliases(tx, skillId);
@@ -131,15 +141,21 @@ export class CatalogRepository {
   countEmployeeQualificationsByType(tx: BusinessTx, typeId: string) {
     return countEmployeeQualificationsByType(tx, typeId);
   }
-  repointEmployeeQualifications(tx: BusinessTx, fromId: string, toId: string) {
-    return repointEmployeeQualifications(tx, fromId, toId);
+  repointEmployeeQualifications(
+    tx: BusinessTx,
+    fromId: string,
+    toId: string,
+    actorId?: string,
+  ) {
+    return repointEmployeeQualifications(tx, fromId, toId, actorId);
   }
   repointQualificationTypeAliases(
     tx: BusinessTx,
     fromId: string,
     toId: string,
+    actorId?: string,
   ) {
-    return repointQualificationTypeAliases(tx, fromId, toId);
+    return repointQualificationTypeAliases(tx, fromId, toId, actorId);
   }
   countQualificationTypeAliases(tx: BusinessTx, typeId: string) {
     return countQualificationTypeAliases(tx, typeId);

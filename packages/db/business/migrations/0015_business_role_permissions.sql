@@ -7,16 +7,33 @@ CREATE TABLE business.role_permissions (
   id            uuid NOT NULL DEFAULT gen_random_uuid(),
   role_id       uuid NOT NULL,
   permission_id uuid NOT NULL,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at    timestamptz NOT NULL DEFAULT now(),
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, role_id, permission_id),
   FOREIGN KEY (tenant_id, role_id)
-    REFERENCES business.roles (tenant_id, id)
-    ON DELETE CASCADE,
+      REFERENCES business.roles (tenant_id, id)
+      ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, permission_id)
-    REFERENCES business.permissions (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.permissions (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT role_permissions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT role_permissions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT role_permissions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 ALTER TABLE business.role_permissions ENABLE ROW LEVEL SECURITY;

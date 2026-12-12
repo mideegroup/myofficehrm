@@ -29,7 +29,13 @@ import { OrgRepository } from "./shared/org/org.repository.js";
 import type { RequestWithId } from "./shared/request-id/request-id.interceptor.js";
 import { StudioRepository } from "./shared/studio/studio.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+  TEST_STRANGER_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 import { StudioFieldsController } from "./studio/studio-fields.controller.js";
+import { deleteTenantFixtureRows } from "./shared/testing/owner-fixture-teardown.js";
 
 /**
  * P4-T4 acceptance surface — the DB-gated proofs the card names:
@@ -49,7 +55,9 @@ import { StudioFieldsController } from "./studio/studio-fields.controller.js";
  * teardown walks studio → people → org/auth like the sibling suites.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 if (DB && !process.env.KMS_MASTER_KEY)
   process.env.KMS_MASTER_KEY = "ab".repeat(32);
 const envIt = DB ? it : it.skip;
@@ -70,9 +78,10 @@ const seededUsers: { tenantId: string; userId: string }[] = [];
 const seededRoleIds: string[] = [];
 const seededPermissionIds: string[] = [];
 
-function freshTenant(): string {
+async function freshTenant(): Promise<string> {
   const id = randomUUID();
   tenantIds.push(id);
+  await run(id, () => seedActorPrincipalFixtures(authRepo));
   return id;
 }
 
@@ -132,7 +141,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -150,6 +159,8 @@ function actor(
         {
           roleKey: "spec",
           keys: permissions,
+          scopeType: "all",
+
           scopeDepartmentId: null,
           scopeLocationId: null,
           scopeManagerId: null,
@@ -381,9 +392,7 @@ afterAll(async () => {
       await run(tenantId, async () => {
         await studioRepo.withTx((tx) => studioRepo.purgeStudioData(tx));
         await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
-        for (const row of seededUsers.filter((u) => u.tenantId === tenantId)) {
-          await authRepo.deleteUser(row.userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         for (const id of seededRoleIds) await authRepo.deleteRole(id);
         for (const id of seededPermissionIds)
           await authRepo.deletePermission(id);
@@ -420,7 +429,7 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
     "§4.2 rejects hidden/read-only/unbound/group-denied/foreign-uploader through the real PATCH handler",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedAcceptanceForm(tenantId);
       const employee = await seedEmployee(tenantId);
       const writer = adminActor(tenantId);
@@ -463,7 +472,7 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
             mimeDetected: "application/pdf",
             sizeBytes: 100,
             status: "clean",
-            uploadedBy: randomUUID(),
+            uploadedBy: TEST_STRANGER_PRINCIPAL_ID,
           }),
         ),
       );
@@ -491,7 +500,7 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
     "write-only grouped edits fail closed on protected rule inputs instead of evaluating them server-side",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       /* The editor holds identity:write but NOT identity:read — a grouped
        * field they can write but cannot read. write-only-via-axis is
        * schema-invalid (write ⊆ read), so the group grant is the only way
@@ -568,7 +577,7 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
     "ordered section rules over type-invalid candidate values yield per-field denials, never a 500",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       /* The reviewer's scenario: the editor reads amount (compensation:read)
        * but cannot write it; note is writable yet its read-only rule
        * references an unreadable identity sibling. The section visibility
@@ -639,7 +648,7 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
     "successful PATCH writes per-key audit; GET omits denied groups and audits non-owner grouped reads",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedAcceptanceForm(tenantId);
       const employee = await seedEmployee(tenantId);
       const writer = adminActor(tenantId);
@@ -719,7 +728,7 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
     "two concurrent PATCHes on different keys both land — neither merge clobbers the other",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await seedAcceptanceForm(tenantId);
       const employee = await seedEmployee(tenantId);
       const writer = adminActor(tenantId);
@@ -773,7 +782,7 @@ describe("P4-T4 /studio/fields deny matrix — real guard + controller metadata"
     "every verb carries its §9.1 key; unauthenticated 401s, manager/self-shaped and key-less callers 403 on every verb",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const proto = StudioFieldsController.prototype as unknown as Record<
         string,
         (...args: never[]) => unknown

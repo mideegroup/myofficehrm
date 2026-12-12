@@ -14,14 +14,28 @@ CREATE TABLE business.locations (
   timezone        text NOT NULL,
   address         text,
   active          boolean NOT NULL DEFAULT true,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at      timestamptz NOT NULL DEFAULT now(),
-  updated_at      timestamptz NOT NULL DEFAULT now(),
-  created_by      uuid, -- value ref → users (audit value; nullable for seed/system)
-  deleted_at      timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at       timestamptz,
   PRIMARY KEY (tenant_id, id),
-  UNIQUE (tenant_id, code_normalized)
+  UNIQUE (tenant_id, code_normalized),
+  CONSTRAINT locations_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT locations_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT locations_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 ALTER TABLE business.locations ENABLE ROW LEVEL SECURITY;
@@ -33,3 +47,12 @@ CREATE POLICY locations_tenant_isolation ON business.locations
   WITH CHECK (tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid);
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON business.locations TO app_runtime;
+
+-- Scope-FK ordering exception (adr/0009): user_roles is created before
+-- locations, so this composite target FK cannot be declared inline in
+-- 0016. It lands here, in the referencing target's create migration.
+ALTER TABLE business.user_roles
+  ADD CONSTRAINT user_roles_scope_location_fkey
+    FOREIGN KEY (tenant_id, scope_location_id)
+    REFERENCES business.locations (tenant_id, id)
+    ON DELETE RESTRICT;

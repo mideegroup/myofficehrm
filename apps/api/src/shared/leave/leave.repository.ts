@@ -249,8 +249,9 @@ export class LeaveRepository {
     tx: BusinessTx,
     id: string,
     effectiveTo: string | null,
+    actorId?: string,
   ) {
-    return updateLeavePolicyEffectiveTo(tx, id, effectiveTo);
+    return updateLeavePolicyEffectiveTo(tx, id, effectiveTo, actorId);
   }
 
   /** §3.1's per-type serialization — `hashtext(tenant|type)`; two
@@ -290,8 +291,9 @@ export class LeaveRepository {
     tx: BusinessTx,
     key: LeaveBalanceKey,
     yearStart: string,
+    actorId?: string,
   ) {
-    return recomputeLeaveBalance(tx, key, yearStart);
+    return recomputeLeaveBalance(tx, key, yearStart, actorId);
   }
 
   // ── Ledger reads ──────────────────────────────────────────────────

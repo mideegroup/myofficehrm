@@ -24,7 +24,12 @@ import { InMemoryTenantKeyStore } from "./shared/crypto/tenant-key-store.js";
 import { SEED_SYSADMIN_ROLE_KEY } from "./shared/org/org.repository.js";
 import { StudioEngineService } from "./shared/studio/studio-engine.service.js";
 import { StudioRepository } from "./shared/studio/studio.repository.js";
+import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 import { StudioDefinitionsController } from "./studio/studio-definitions.controller.js";
 import { StudioDefinitionsService } from "./studio/studio-definitions.service.js";
 import type { PatchFormBody } from "./studio/studio-forms.dto.js";
@@ -33,12 +38,15 @@ import { StudioLayoutService } from "./studio/studio-layout.service.js";
 import { StudioSurfaceController } from "./studio/studio-surface.controller.js";
 
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
 let app: INestApplicationContext;
 let context: TenantContext;
+let authRepo: AuthRepository;
 let forms: StudioFormsService;
 let definitions: StudioDefinitionsService;
 let layout: StudioLayoutService;
@@ -48,9 +56,10 @@ let surfaceController: StudioSurfaceController;
 let definitionsController: StudioDefinitionsController;
 const tenantIds: string[] = [];
 
-function freshTenant(): string {
+async function freshTenant(): Promise<string> {
   const id = randomUUID();
   tenantIds.push(id);
+  await run(id, () => seedActorPrincipalFixtures(authRepo));
   return id;
 }
 
@@ -90,7 +99,7 @@ function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
 
 function actor(tenantId: string): AuthPrincipal {
   return {
-    userId: randomUUID() as UserId,
+    userId: TEST_ACTOR_PRINCIPAL_ID as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -251,6 +260,7 @@ beforeAll(async () => {
   process.env.KMS_MASTER_KEY ??= "cd".repeat(32);
   app = await boot();
   context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
   forms = app.get(StudioFormsService);
   definitions = app.get(StudioDefinitionsService);
   layout = app.get(StudioLayoutService);
@@ -327,7 +337,7 @@ describe("P4-T7 studio admin surface", () => {
     "registry is code-projected, resolve queries are closed, and layout selection round-trips",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const palette = surfaceController.registry(request) as {
@@ -387,7 +397,7 @@ describe("P4-T7 studio admin surface", () => {
     "resolve routes serve a permissionless member born-filtered descriptors (the ungated-route protection)",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         await seedPublishedLibrary(tenantId, admin);
@@ -501,8 +511,8 @@ describe("P4-T7 studio admin surface", () => {
     "export → dry-run → apply round-trips across two tenants; apply is keyed and drafts-only",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const sourceTenant = freshTenant();
-      const targetTenant = freshTenant();
+      const sourceTenant = await freshTenant();
+      const targetTenant = await freshTenant();
       const sourceAdmin = actor(sourceTenant);
       const targetAdmin = actor(targetTenant);
 
@@ -645,7 +655,7 @@ describe("P4-T7 studio admin surface", () => {
     "import replacement is lifecycle-safe, in-place, and grammar-equivalent",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const validBundle = {
@@ -1110,7 +1120,7 @@ describe("P4-T7 studio admin surface", () => {
     "envelope formatVersion is checked first; newer per-def schema versions fail only that def",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const malformed = await definitions
@@ -1175,7 +1185,7 @@ describe("P4-T7 studio admin surface", () => {
     "import validation carries the registry vocabulary as per-def detail codes",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const report = await definitions.import(

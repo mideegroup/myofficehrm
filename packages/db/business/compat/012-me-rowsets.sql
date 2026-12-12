@@ -34,7 +34,8 @@ VALUES
   (nullif(current_setting('app.current_tenant_id', true), '')::uuid,
    (SELECT id FROM business.employees
      WHERE employee_number_normalized = 'COMPAT-1'),
-   '00000000-0000-0000-0000-000000000000', 'compat probe note');
+   (SELECT id FROM business.users
+     WHERE normalized_email = 'compat-probe@compat.invalid'), 'compat probe note');
 
 SELECT id, employee_id, author_id, body, pinned, created_at, updated_at
   FROM business.employee_notes

@@ -12,7 +12,8 @@ CREATE TABLE business.report_executions (
   id                    uuid NOT NULL DEFAULT gen_random_uuid(),
   report_definition_id  uuid NOT NULL,
   report_version        integer NOT NULL,
-  requested_by          uuid, -- value ref → users
+  -- value ref → users
+  requested_by          uuid,
   format                text NOT NULL DEFAULT 'csv',
   status                text NOT NULL DEFAULT 'queued',
   row_count             bigint,
@@ -21,13 +22,15 @@ CREATE TABLE business.report_executions (
   error_code            text,
   error_message         text,
   idempotency_key       text,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at            timestamptz NOT NULL DEFAULT now(),
   started_at            timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   completed_at          timestamptz,
-  created_by            uuid, -- value ref → users; NULL = system
-  updated_at            timestamptz NOT NULL DEFAULT now(),
-  deleted_at            timestamptz,
   purged_at             timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (report_version > 0),
@@ -36,11 +39,27 @@ CREATE TABLE business.report_executions (
   CHECK (row_count IS NULL OR row_count >= 0),
   CHECK (byte_size IS NULL OR byte_size >= 0),
   FOREIGN KEY (tenant_id, report_definition_id)
-    REFERENCES business.report_definitions (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.report_definitions (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, file_object_id)
-    REFERENCES business.file_objects (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.file_objects (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT report_executions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT report_executions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT report_executions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT report_executions_requested_by_actor_fkey
+    FOREIGN KEY (tenant_id, requested_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- First-mint replay: only key-bearing rows compete (the employee_documents

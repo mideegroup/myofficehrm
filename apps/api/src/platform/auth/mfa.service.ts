@@ -10,6 +10,7 @@ import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
 import type { Env } from "../../shared/config/env.schema.js";
 import { mfaFailed, unauthenticated } from "../../shared/auth/errors.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import { isInteractiveUser } from "../../shared/auth/rows.js";
 import { DEK_FIELD_VERSION } from "../../shared/crypto/envelope.js";
 import { DekNotFoundError } from "../../shared/crypto/errors.js";
 import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
@@ -254,7 +255,12 @@ export class MfaService {
     }
 
     const user = await this.repository.findUserById(claims.sub);
-    if (user === undefined || !user.mfaEnabled || user.status !== "active") {
+    if (
+      user === undefined ||
+      !user.mfaEnabled ||
+      user.status !== "active" ||
+      !isInteractiveUser(user)
+    ) {
       await this.repository.recordAuthEvent({
         eventType: "mfa-verify",
         success: false,
@@ -320,7 +326,7 @@ export class MfaService {
     const unused = await this.repository.listUnusedRecoveryCodes(userId);
     const match = unused.find((row) => row.codeHash === hash);
     if (match === undefined) return false;
-    await this.repository.markRecoveryCodeUsed(match.id, new Date());
+    await this.repository.markRecoveryCodeUsed(match.id, new Date(), userId);
     return true;
   }
 

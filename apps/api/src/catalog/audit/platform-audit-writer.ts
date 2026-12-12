@@ -8,16 +8,16 @@ import {
   type PlatformTx,
 } from "@myofficehrm/db-catalog";
 
-import {
-  AuditWriter,
-  type AuditEntryInput,
-} from "../../shared/audit/audit-writer.js";
+import { AuditWriter } from "../../shared/audit/audit-writer.js";
 import {
   verifyChain,
   type ChainVerifyResult,
 } from "../../shared/audit/verify.js";
 import { PLATFORM_EXECUTOR } from "../platform-executor.js";
-import { appendPlatformAuditEntry } from "./platform-audit-entry.js";
+import {
+  appendPlatformAuditEntry,
+  type PlatformAuditEntryInput,
+} from "./platform-audit-entry.js";
 
 /**
  * The catalog-side audit writer (P1-T7, spec 03 §8 PlatformAuditLog):
@@ -50,13 +50,13 @@ export class PlatformAuditWriter {
    */
   async append(
     tx: PlatformTx,
-    input: AuditEntryInput,
+    input: PlatformAuditEntryInput,
   ): Promise<PlatformAuditLogRow> {
     return appendPlatformAuditEntry(tx, input);
   }
 
   /** Own-tx convenience — a platform write that isn't joining one. */
-  async record(input: AuditEntryInput): Promise<PlatformAuditLogRow> {
+  async record(input: PlatformAuditEntryInput): Promise<PlatformAuditLogRow> {
     return this.executor.transaction((tx) => this.append(tx, input));
   }
 

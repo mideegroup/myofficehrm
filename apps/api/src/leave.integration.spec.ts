@@ -21,6 +21,7 @@ import {
   insertFileObject,
   listOutboxEvents,
   upsertTenantSetting,
+  SYSTEM_PRINCIPAL_ID,
 } from "@myofficehrm/db-business";
 import {
   todayIn,
@@ -73,6 +74,12 @@ import { OutboxService } from "./shared/outbox/outbox.service.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
 import { WorkflowCoreService } from "./shared/workflows/workflow-core.service.js";
 import { WorkflowRepository } from "./shared/workflows/workflow.repository.js";
+import { deleteTenantFixtureRows } from "./shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+  TEST_STRANGER_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 
 /**
  * Leave admin acceptance suite (P3-T2 — leave.md §2/§3/§10.1, `03`
@@ -250,7 +257,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -268,6 +275,8 @@ function actor(
         {
           roleKey: "spec",
           keys: permissions,
+          scopeType: "all",
+
           scopeDepartmentId: null,
           scopeLocationId: null,
           scopeManagerId: null,
@@ -878,6 +887,9 @@ beforeAll(async () => {
   tokens = app.get(AuthTokenService);
   guard = app.get(AuthGuard);
   owner = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
   // P5-T3 fixture provisioning — random spec tenants do not pass through the
   // tenant seed path, so they explicitly receive the same built-in published
   // graph a provisioned tenant owns. Runtime submission itself stays
@@ -922,9 +934,7 @@ afterAll(async () => {
         // People rows before auth rows — employees.userId RESTRICTs
         // user teardown (spec 03 §5's composite FK).
         await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await authRepo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         for (const id of seededRoleIds) await authRepo.deleteRole(id);
         for (const id of seededPermissionIds) {
           await authRepo.deletePermission(id);
@@ -964,6 +974,11 @@ describe("leave types — §2 CRUD + the forever code-reservation", () => {
         leave.updateType(created.id, { name: "Renamed" }, a, META),
       );
       expect(patched.item.name).toBe("Renamed");
+      const stored = await run(tenantA, () =>
+        leaveRepo.withTx((tx) => leaveRepo.findLeaveTypeById(tx, created.id)),
+      );
+      expect(stored?.createdBy).toBe(a.userId);
+      expect(stored?.updatedBy).toBe(a.userId);
 
       const logs = await auditLog(tenantA);
       for (const action of ["leave.type.created", "leave.type.updated"]) {
@@ -1281,6 +1296,7 @@ describe("leave type lifecycle — §10 four-state transition set", () => {
       // visibility (a denied actor learns nothing about the graph).
       const nobody = actor(tenantA, {
         permissions: ["leave:read", "leave:write"],
+        userId: TEST_STRANGER_PRINCIPAL_ID,
       });
       await expectHttpError(
         run(tenantA, () => leave.hardDeleteType(free.id, nobody, META)),
@@ -1311,7 +1327,7 @@ describe("leave type lifecycle — §10 four-state transition set", () => {
 
       // Creator prong — a principal whose ONLY standing is having
       // created the row (no leave:* keys at all).
-      const creatorUserId = randomUUID() as UserId;
+      const creatorUserId = TEST_STRANGER_PRINCIPAL_ID as UserId;
       const byCreator = await seedType(
         tenantA,
         {},
@@ -2506,6 +2522,17 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
       expect(b!.pending).toBe(1.5); // Σ submitted requests in the window
       // §6.2 — derived, never stored: 10 + 1.5 − 2.5 − 1.5 − 0.
       expect(b!.available).toBe(7.5);
+      const storedBalance = await run(tenantA, () =>
+        leaveRepo.withTx((tx) =>
+          leaveRepo.findLeaveBalance(tx, {
+            employeeId: emp.id,
+            leaveTypeId: t.id,
+            period,
+          }),
+        ),
+      );
+      expect(storedBalance?.createdBy).toBe(a.userId);
+      expect(storedBalance?.updatedBy).toBe(a.userId);
 
       // Outbox — the §12.1 types + payload shapes land once per post.
       const posted = await run(tenantA, () =>
@@ -3786,6 +3813,8 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
           {
             roleKey: "spec-mgr",
             keys: new Set(["leave:read"]),
+            scopeType: "scoped",
+
             scopeDepartmentId: null,
             scopeLocationId: null,
             scopeManagerId: mgr.id,
@@ -3835,6 +3864,8 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
           {
             roleKey: "spec-team",
             keys: new Set(["team:read"]),
+            scopeType: "scoped",
+
             scopeDepartmentId: null,
             scopeLocationId: null,
             scopeManagerId: mgr.id,
@@ -3933,6 +3964,8 @@ describe("P3-T3 — the ledger engine (§4.1/§4.6/§6.1–§6.3, §9.2, §10.1,
           {
             roleKey: "spec-mgr-w",
             keys: new Set(["leave:read", "leave:write"]),
+            scopeType: "scoped",
+
             scopeDepartmentId: null,
             scopeLocationId: null,
             scopeManagerId: mgr.id,
@@ -5341,7 +5374,7 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
           (r) => r.action === "leave.request.cancelled" && r.entityId === id,
         );
         expect(log, `system-actor cancel audit for ${id}`).toBeDefined();
-        expect(log!.actorType).toBe("system");
+        expect(log!.actorType).toBe("system_job");
       }
       // The workflow-side audit propagates the system stamp too — no
       // synthetic "user" row on `workflow.instance.cancelled` (scoped
@@ -5360,8 +5393,8 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
           log,
           `system cancel audit for instance ${instanceId}`,
         ).toBeDefined();
-        expect(log!.actorType).toBe("system");
-        expect(log!.actorId).toBeNull();
+        expect(log!.actorType).toBe("system_job");
+        expect(log!.actorId).toBe(SYSTEM_PRINCIPAL_ID);
       }
 
       // A TERMINATED event on a different employee flows the same
@@ -5507,7 +5540,11 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
       // The key alone isn't the credential — a principal who isn't
       // the original decider and carries no read axis gets the same
       // 404 an absent row returns, even presenting the valid key.
-      const outsider = actor(tenantA, { permissions: [], grants: [] });
+      const outsider = actor(tenantA, {
+        permissions: [],
+        grants: [],
+        userId: TEST_STRANGER_PRINCIPAL_ID,
+      });
       await expectHttpError(
         run(tenantA, () =>
           leave.decideRequest(r1.id, { decision: "approved" }, outsider, META, {
@@ -5660,7 +5697,7 @@ describe("P3-T5 — LeaveRequest write paths (§5, §8.1–§8.4, §11, §12)", 
             originalName: "x.pdf",
             sizeBytes: 4,
             status: "clean",
-            uploadedBy: randomUUID(),
+            uploadedBy: TEST_STRANGER_PRINCIPAL_ID,
           }),
         ),
       );

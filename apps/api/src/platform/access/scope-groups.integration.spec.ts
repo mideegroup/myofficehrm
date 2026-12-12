@@ -36,6 +36,11 @@ import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import { SCOPE_GROUP_ERROR_CODES } from "./scope-group.errors.js";
 import { ScopeGroupService } from "./scope-group.service.js";
 import type { ScopeGroupRequestMeta } from "./scope-group.service.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "../../shared/testing/principal-fixtures.js";
 
 /**
  * The scope-group extension of P2-T8's scope model (`03` §3's fourth
@@ -65,7 +70,9 @@ import type { ScopeGroupRequestMeta } from "./scope-group.service.js";
  * Nest DI tree inside TenantContext — RLS is the production path.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -138,6 +145,15 @@ function grant(
   return {
     roleKey: "spec",
     keys: new Set(keys),
+    scopeType:
+      bounds.scopeType ??
+      (bounds.scopeDepartmentId != null ||
+      bounds.scopeLocationId != null ||
+      bounds.scopeManagerId != null ||
+      bounds.scopeGroupId != null
+        ? "scoped"
+        : "all"),
+
     scopeDepartmentId: bounds.scopeDepartmentId ?? null,
     scopeLocationId: bounds.scopeLocationId ?? null,
     scopeManagerId: bounds.scopeManagerId ?? null,
@@ -166,7 +182,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -328,6 +344,7 @@ async function seedScopedGrant(
     await authRepo.assignUserRole({
       userId: user.id,
       roleId: role.id,
+      scopeType: "scoped",
       ...bounds,
     });
   });
@@ -349,6 +366,9 @@ beforeAll(async () => {
   authRepo = app.get(AuthRepository);
   tokens = app.get(AuthTokenService);
   seeds = app.get(TenantSeedRepository);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 });
 
 afterAll(async () => {
@@ -359,9 +379,7 @@ afterAll(async () => {
         await repo.withTx((tx) => repo.purgeEmployeeData(tx));
         // user deletes cascade user_roles — they must precede the
         // group deletes (user_roles.scope_group_id RESTRICTs).
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await authRepo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         for (const id of seededRoleIds) await authRepo.deleteRole(id);
         // scope_group_members RESTRICT — groups release org refs
         // before the org purge; members die with the group rows here.
@@ -422,6 +440,13 @@ describe("scope groups — CRUD + members + lifecycle", () => {
         scopeGroups.update(groupId, { name: "Branch Offices" }, a, META),
       );
       expect(renamed.item.name).toBe("Branch Offices");
+      const stored = await run(tenantA, () =>
+        scopeGroupRepo.withTx((tx) =>
+          scopeGroupRepo.findScopeGroupById(tx, groupId),
+        ),
+      );
+      expect(stored?.createdBy).toBe(a.userId);
+      expect(stored?.updatedBy).toBe(a.userId);
 
       // The bound must name a live org node (§10 write-side reference
       // validation) — a fabricated id is a domain 422, not a raw FK.
@@ -463,6 +488,12 @@ describe("scope groups — CRUD + members + lifecycle", () => {
         ),
       );
       expect(again.item.id).toBe(deptMember.item.id);
+      const storedMember = await run(tenantA, () =>
+        scopeGroupRepo.withTx((tx) =>
+          scopeGroupRepo.findScopeGroupMemberById(tx, deptMember.item.id),
+        ),
+      );
+      expect(storedMember?.createdBy).toBe(a.userId);
 
       const got = await run(tenantA, () => scopeGroups.get(groupId));
       expect(got.item.id).toBe(groupId);
@@ -554,6 +585,7 @@ describe("scope groups — CRUD + members + lifecycle", () => {
         authRepo.assignUserRole({
           userId: user.id,
           roleId: role.id,
+          scopeType: "scoped",
           scopeGroupId: group.item.id,
         }),
       );
@@ -572,8 +604,9 @@ describe("scope groups — CRUD + members + lifecycle", () => {
       );
 
       // Release the binding (the user_roles row cascades with the
-      // user) → archive now lands.
-      await run(tenantA, () => authRepo.deleteUser(user.id));
+      // role) → archive now lands. Principals themselves are never
+      // hard-deleted through the runtime role.
+      await run(tenantA, () => authRepo.deleteRole(role.id));
       const archived = await run(tenantA, () =>
         scopeGroups.archive(group.item.id, a, META),
       );
@@ -825,6 +858,84 @@ describe("scope-group expansion — live member bounds", () => {
       expect(scopeCovers(resolved3, inDeptNotLoc.id, "employee:read")).toBe(
         true,
       );
+    },
+  );
+
+  envIt(
+    "scope_type='self' resolves the linked SEPARATED employee only — team keys never widen it",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const user = await seedUser(tenantA);
+      const role = await run(tenantA, () =>
+        authRepo.createRole({ key: `spec-${num("SELF")}`, name: "Self Spec" }),
+      );
+      seededRoleIds.push(role.id);
+      for (const key of ["employee:read", "team:read"] as const) {
+        let permission = await run(tenantA, () =>
+          authRepo.findPermissionByKey(key),
+        );
+        if (permission === undefined) {
+          permission = await run(tenantA, () =>
+            authRepo.createPermission({ key }),
+          );
+          seededPermissionIds.push(permission.id);
+        }
+        await run(tenantA, () =>
+          authRepo.grantPermissionToRole(role.id, permission.id),
+        );
+      }
+      await run(tenantA, () =>
+        authRepo.assignUserRole({
+          userId: user.id,
+          roleId: role.id,
+          scopeType: "self",
+        }),
+      );
+
+      // Alumni are exactly the case adr/0009 names: the employee row is
+      // separated, the principal stays active, and self scope still
+      // resolves the row. A direct report exists solely to prove the
+      // self grant never widens into team visibility.
+      const own = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          repo.insertEmployee(tx, {
+            firstName: "Alum",
+            lastName: `Self-${num("N")}`,
+            employeeNumber: num("ALU"),
+            status: "separated",
+            userId: user.id,
+          }),
+        ),
+      );
+      const report = await run(tenantA, () =>
+        repo.withTx((tx) =>
+          repo.insertEmployee(tx, {
+            firstName: "Report",
+            lastName: `Self-${num("N")}`,
+            employeeNumber: num("REP"),
+            managerId: own.id,
+          }),
+        ),
+      );
+
+      const principal = await loadScopedActor(tenantA, user);
+      expect(principal.scope.grants[0]?.scopeType).toBe("self");
+      const resolved = await run(tenantA, () =>
+        scopeGroupRepo.withTx((tx) => scope.resolve(tx, principal)),
+      );
+      // findEmployeeByUserId carrying separated rows is the load-bearing
+      // alumni behavior — ownEmployeeId is present precisely because the
+      // lookup did not filter the lifecycle state out.
+      expect(resolved.ownEmployeeId).toBe(own.id);
+      expect(scopeCovers(resolved, own.id, "employee:read")).toBe(true);
+      expect(scopeCovers(resolved, report.id, "employee:read")).toBe(false);
+      expect(scopeCovers(resolved, report.id, "team:read")).toBe(false);
+      const visible = scopeVisibleIds(resolved, ["employee:read"]);
+      expect(visible).not.toBe("all");
+      expect([...(visible as ReadonlySet<string>)]).toEqual([own.id]);
+      const teamVisible = scopeVisibleIds(resolved, ["team:read"]);
+      expect(teamVisible).not.toBe("all");
+      expect((teamVisible as ReadonlySet<string>).size).toBe(0);
     },
   );
 

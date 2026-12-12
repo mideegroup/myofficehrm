@@ -61,7 +61,12 @@ export class StudioLayoutService {
   async put(layout: Layout, actor: AuthPrincipal, meta: StudioRequestMeta) {
     await this.repo.withTx(async (tx) => {
       const previous = await this.repo.getTenantSetting(tx, "studio.layout");
-      await this.repo.upsertTenantSetting(tx, "studio.layout", layout);
+      await this.repo.upsertTenantSetting(
+        tx,
+        "studio.layout",
+        layout,
+        actor.userId,
+      );
       await this.audit(tx, actor, meta, {
         action: "studio.layout.changed",
         entityType: "tenantSetting",
@@ -99,7 +104,12 @@ export class StudioLayoutService {
         tx,
         STUDIO_LABELS_SETTING_KEY,
       );
-      await this.repo.upsertTenantSetting(tx, STUDIO_LABELS_SETTING_KEY, clean);
+      await this.repo.upsertTenantSetting(
+        tx,
+        STUDIO_LABELS_SETTING_KEY,
+        clean,
+        actor.userId,
+      );
       await this.audit(tx, actor, meta, {
         action: "studio.labels.changed",
         entityType: "tenantSetting",

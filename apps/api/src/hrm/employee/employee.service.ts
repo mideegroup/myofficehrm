@@ -29,6 +29,7 @@ import {
   EmployeeRepository,
   type AddressBody,
   type AddressType,
+  SYSTEM_PRINCIPAL_ID,
   type DirectoryEntryRow,
   type EmployeeRow,
   type EmployeeStatus,
@@ -971,6 +972,7 @@ export class EmployeeService {
         employeeId,
         type,
         writeBody,
+        actor.userId,
       );
       await this.audit.append(
         tx,
@@ -1233,6 +1235,7 @@ export class EmployeeService {
     tx: BusinessTx,
     employeeId: string,
     employment: EmploymentRow,
+    actorId?: string,
   ): Promise<EmployeeRow> {
     const row = await this.repo.updateEmployee(tx, employeeId, {
       employeeNumber: employment.employeeNumber,
@@ -1241,6 +1244,7 @@ export class EmployeeService {
       positionId: employment.positionId,
       locationId: employment.locationId,
       managerId: employment.managerId,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
     });
     if (row === undefined) throw employeeNotFound("Employee");
     return row;
@@ -1299,6 +1303,7 @@ export class EmployeeService {
     employment: EmploymentRow,
     effectiveDate: string,
     fields: Record<string, string | null>,
+    actorId?: string,
   ): Promise<{
     applied: Record<string, { from: unknown; to: unknown }>;
     superseded: Record<string, { from: unknown; to: unknown }>;
@@ -1319,7 +1324,10 @@ export class EmployeeService {
       }
     }
     if (Object.keys(patch).length > 0) {
-      await this.repo.updateEmployment(tx, employment.id, patch);
+      await this.repo.updateEmployment(tx, employment.id, {
+        ...patch,
+        ...(actorId === undefined ? {} : { updatedBy: actorId }),
+      });
     }
     return { applied, superseded };
   }
@@ -1336,6 +1344,7 @@ export class EmployeeService {
     employment: EmploymentRow,
     effectiveDate: string,
     to: string,
+    actorId?: string,
   ): Promise<boolean> {
     const movers = await this.moverMap(tx, employee.id);
     const mover = movers.get(`${employment.id}:employee-status`);
@@ -1344,6 +1353,7 @@ export class EmployeeService {
     }
     await this.repo.updateEmployee(tx, employee.id, {
       status: to as EmployeeStatus,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
     });
     return true;
   }
@@ -1507,7 +1517,13 @@ export class EmployeeService {
           country: opts.homeAddress.country ?? null,
         };
         await validateAddressWriteShape(this.repo, tx, homeAddress, "address");
-        await this.repo.upsertAddress(tx, employee.id, "home", homeAddress);
+        await this.repo.upsertAddress(
+          tx,
+          employee.id,
+          "home",
+          homeAddress,
+          actor.userId,
+        );
       }
       const employment = await this.repo.insertEmployment(tx, {
         employeeId: employee.id,
@@ -1526,12 +1542,14 @@ export class EmployeeService {
         costCenterId: input.costCenterId ?? null,
         locationId: input.locationId ?? null,
         managerId,
+
+        createdBy: actor.userId,
       });
       let row = employee;
       // Mirrors sync only once the employment is the CURRENT row — a
       // `future` hire activates on its start date (§2.1/§3.3).
       if (employmentStatus === "active") {
-        row = await this.syncMirrors(tx, employee.id, employment);
+        row = await this.syncMirrors(tx, employee.id, employment, actor.userId);
       }
       const event = await this.repo.insertLifecycleEvent(tx, {
         employeeId: employee.id,
@@ -1540,6 +1558,8 @@ export class EmployeeService {
         payload: { employmentId: employment.id, employment: employment },
         actorId: actor.userId,
         appliedAt: new Date(), // the §3.2 mutation ran — the row exists
+
+        createdBy: actor.userId,
       });
       await this.outbox.append(tx, tenantId, {
         type: "employee.hired",
@@ -1752,7 +1772,10 @@ export class EmployeeService {
     }
     let row;
     try {
-      row = await this.repo.updateEmployee(tx, id, write);
+      row = await this.repo.updateEmployee(tx, id, {
+        ...write,
+        updatedBy: actor.userId,
+      });
     } catch (error) {
       if (isUniqueViolation(error)) throw employeeUserLinked();
       throw error;
@@ -2091,6 +2114,8 @@ export class EmployeeService {
         reason: input.reason ?? null,
         actorId: actor.userId,
         appliedAt: pending ? null : new Date(),
+
+        createdBy: actor.userId,
       });
       const verb = EVENT_VERB[input.type];
       // The event's employment id: bound at plan time for
@@ -2238,6 +2263,7 @@ export class EmployeeService {
               employment,
               input.effectiveDate,
               { probationEndDate: input.probationEndDate },
+              actor.userId,
             );
           },
         };
@@ -2262,6 +2288,7 @@ export class EmployeeService {
               employment,
               input.effectiveDate,
               { confirmationDate: input.confirmationDate },
+              actor.userId,
             );
           },
         };
@@ -2356,6 +2383,7 @@ export class EmployeeService {
               employment,
               input.effectiveDate,
               fields,
+              actor.userId,
             );
             const current = await this.repo.findEmploymentById(
               t,
@@ -2365,7 +2393,7 @@ export class EmployeeService {
             // event on an ended interval mutates history, never the
             // denormalized present.
             if (current !== undefined && current.status === "active") {
-              await this.syncMirrors(t, employee.id, current);
+              await this.syncMirrors(t, employee.id, current, actor.userId);
             }
             // The §2.3 no-overlap guard runs INSIDE this tx — a
             // retroactive promotion colliding with an existing window
@@ -2435,6 +2463,7 @@ export class EmployeeService {
               employment,
               input.effectiveDate,
               fields,
+              actor.userId,
             );
             const current = await this.repo.findEmploymentById(
               t,
@@ -2444,7 +2473,7 @@ export class EmployeeService {
             // event on an ended interval mutates history, never the
             // denormalized present.
             if (current !== undefined && current.status === "active") {
-              await this.syncMirrors(t, employee.id, current);
+              await this.syncMirrors(t, employee.id, current, actor.userId);
             }
           },
         };
@@ -2477,6 +2506,7 @@ export class EmployeeService {
               employment,
               input.effectiveDate,
               "suspended",
+              actor.userId,
             );
           },
         };
@@ -2523,6 +2553,7 @@ export class EmployeeService {
               employment,
               input.effectiveDate,
               "active",
+              actor.userId,
             );
           },
         };
@@ -2700,6 +2731,8 @@ export class EmployeeService {
               costCenterId: input.costCenterId ?? null,
               locationId: input.locationId ?? null,
               managerId,
+
+              createdBy: actor.userId,
             });
             payload["employmentId"] = employment.id;
             if (status === "active") {
@@ -2709,8 +2742,9 @@ export class EmployeeService {
                 employment,
                 input.effectiveDate,
                 "active",
+                actor.userId,
               );
-              await this.syncMirrors(t, employee.id, employment);
+              await this.syncMirrors(t, employee.id, employment, actor.userId);
             }
           },
         };
@@ -2881,6 +2915,7 @@ export class EmployeeService {
       employment,
       input.effectiveDate,
       { endDate: term.terminationDate, status: "ended" },
+      actor.userId,
     );
     await this.repo.insertTermination(tx, {
       employmentId: employment.id,
@@ -2890,6 +2925,8 @@ export class EmployeeService {
       reason: term.reason,
       noticePeriodDays: term.noticePeriodDays,
       actorId: actor.userId,
+
+      createdBy: actor.userId,
     });
     // `separated` is TERMINAL — it writes through the mover map, never
     // around it... except here: a backdated separation can land while a
@@ -2901,6 +2938,8 @@ export class EmployeeService {
     // `separated` — so the terminal write always wins.
     await this.repo.updateEmployee(tx, employee.id, {
       status: "separated",
+
+      updatedBy: actor.userId,
     });
     // §3.2 — active direct reports resolve in the same flow:
     // skip-level default (the departed's own manager), per-report
@@ -2955,10 +2994,15 @@ export class EmployeeService {
       if (to !== null) {
         await this.assertManagerValid(tx, to, report.id, reassignmentDate);
       }
-      await this.repo.updateEmployee(tx, report.id, { managerId: to });
+      await this.repo.updateEmployee(tx, report.id, {
+        managerId: to,
+        updatedBy: actor.userId,
+      });
       if (reportEmployment !== undefined) {
         await this.repo.updateEmployment(tx, reportEmployment.id, {
           managerId: to,
+
+          updatedBy: actor.userId,
         });
         const reassignEvent = await this.repo.insertLifecycleEvent(tx, {
           employeeId: report.id,
@@ -2976,6 +3020,8 @@ export class EmployeeService {
           reason: input.reason ?? null,
           actorId: actor.userId,
           appliedAt: new Date(),
+
+          createdBy: actor.userId,
         });
         // Each report's manager change is a real transfer on their own
         // timeline — consumers of `employee.transferred` must see it.
@@ -3109,6 +3155,8 @@ export class EmployeeService {
       costCenterId: input.costCenterId ?? null,
       locationId: input.locationId ?? null,
       managerId,
+
+      createdBy: actor.userId,
     });
     // The end-of-employment record — real intent when the caller
     // knows it, `historical-record` when the reconstruction doesn't.
@@ -3132,6 +3180,8 @@ export class EmployeeService {
       reason: sep.reason ?? null,
       noticePeriodDays: sep.noticePeriodDays ?? null,
       actorId: actor.userId,
+
+      createdBy: actor.userId,
     });
     // The reconstructed event pair — the log reads as complete
     // history (`historical` distinguishes reconstructed rows from
@@ -3148,6 +3198,8 @@ export class EmployeeService {
       },
       actorId: actor.userId,
       appliedAt: new Date(),
+
+      createdBy: actor.userId,
     });
     const separationEvent = await this.repo.insertLifecycleEvent(tx, {
       employeeId: employee.id,
@@ -3161,6 +3213,8 @@ export class EmployeeService {
       },
       actorId: actor.userId,
       appliedAt: new Date(),
+
+      createdBy: actor.userId,
     });
     const sepVerb = EVENT_VERB[sepType];
     await this.outbox.append(tx, tenantId, {
@@ -3242,10 +3296,7 @@ export class EmployeeService {
       hardDeletePermission: "employee:hard-delete",
       find: (tx, id) => this.repo.findEmployeeById(tx, id, true),
       write: (tx, id, patch) =>
-        this.repo.updateEmployeeVisibility(tx, id, {
-          deletedAt: patch.deletedAt,
-          purgedAt: patch.purgedAt,
-        }),
+        this.repo.updateEmployeeVisibility(tx, id, patch),
       hardDelete: (tx, id) => this.repo.hardDeleteEmployee(tx, id),
       references: (tx, id) => this.employeeReferences(tx, id),
       toDto: (r) => this.employeeDto(r, scope),
@@ -3441,14 +3492,13 @@ export class EmployeeService {
 
   // ── P2-T9 — the §3.3 pending-apply sweep + the §7 import write path ─
 
-  /** The sweep's apply principal — `actorId` is the event's author (the
-   *  system applies what the recorder authored; attribution stays).
-   *  `null` has no source today (only user writes record events) — a
-   *  zero uuid stands in so the audit row is never actor-less. */
-  private jobActor(actorId: string | null): AuthPrincipal {
+  /** The sweep's apply principal. adr/0009 attributes the job's
+   *  mutations to the tenant automation principal; the recorder stays
+   *  durable on `lifecycle_events.actor_id` and in the outbox payload. */
+  private jobActor(): AuthPrincipal {
     return {
-      userId: (actorId ?? SYSTEM_JOB_USER_ID) as UserId,
-      sessionId: SYSTEM_JOB_USER_ID as SessionId,
+      userId: SYSTEM_PRINCIPAL_ID as UserId,
+      sessionId: SYSTEM_PRINCIPAL_ID as SessionId,
       tenantId: this.tenantId() as TenantId,
       user: {
         email: "",
@@ -3509,7 +3559,7 @@ export class EmployeeService {
             frozen = true;
             return;
           }
-          const actor = this.jobActor(event.actorId);
+          const actor = this.jobActor();
           const input = this.eventToInput(event);
           const plan = await this.planEvent(tx, employee, input, actor, meta);
           await plan.apply(tx);
@@ -3793,11 +3843,15 @@ export class EmployeeService {
         passwordHash: SEED_PLACEHOLDER_PASSWORD_HASH,
         displayName: `${input.firstName} ${input.lastName}`.trim(),
         status: "invited",
+        createdBy: actor.userId,
       });
       userId = user.id;
     }
     try {
-      await this.repo.updateEmployee(tx, employeeId, { userId });
+      await this.repo.updateEmployee(tx, employeeId, {
+        userId,
+        updatedBy: actor.userId,
+      });
     } catch (error) {
       if (isUniqueViolation(error)) throw employeeUserLinked();
       throw error;
@@ -3810,6 +3864,7 @@ export class EmployeeService {
       userId,
       "invite",
       new Date(),
+      actor.userId,
     );
     const raw = this.tokens.mintOpaqueToken();
     await this.authRepo.insertUserTokenInTx(tx, {
@@ -3819,6 +3874,7 @@ export class EmployeeService {
       tokenHash: this.tokens.hashToken(raw),
       expiresAt: new Date(Date.now() + IMPORT_INVITE_TTL_MS),
       invitedBy: actor.userId,
+      createdBy: actor.userId,
       employeeId,
     });
     await this.audit.append(
@@ -3991,11 +4047,10 @@ export class EmployeeService {
         if (Object.keys(empWrite).length > 0) {
           let written;
           try {
-            written = await this.repo.updateEmployment(
-              tx,
-              employment.id,
-              empWrite,
-            );
+            written = await this.repo.updateEmployment(tx, employment.id, {
+              ...empWrite,
+              updatedBy: actor.userId,
+            });
           } catch (error) {
             if (isUniqueViolation(error)) {
               throw employeeNumberTaken(
@@ -4005,7 +4060,12 @@ export class EmployeeService {
             throw error;
           }
           if (written !== undefined) {
-            mirrorRow = await this.syncMirrors(tx, employeeId, written);
+            mirrorRow = await this.syncMirrors(
+              tx,
+              employeeId,
+              written,
+              actor.userId,
+            );
           }
         }
       }
@@ -4035,7 +4095,10 @@ export class EmployeeService {
         personChanged[f] = { from, to };
       }
       if (Object.keys(write).length > 0) {
-        await this.repo.updateEmployee(tx, employeeId, write);
+        await this.repo.updateEmployee(tx, employeeId, {
+          ...write,
+          updatedBy: actor.userId,
+        });
       }
 
       const changed: Record<string, { from: unknown; to: unknown }> = {
@@ -4071,7 +4134,13 @@ export class EmployeeService {
           merged.country !== home.country;
         if (differs) {
           await validateAddressWriteShape(this.repo, tx, merged, "address");
-          await this.repo.upsertAddress(tx, employeeId, "home", merged);
+          await this.repo.upsertAddress(
+            tx,
+            employeeId,
+            "home",
+            merged,
+            actor.userId,
+          );
           changed["address"] = {
             from:
               home === undefined
@@ -4138,9 +4207,4 @@ export class EmployeeService {
   }
 }
 
-/** The §3.3 sweep's apply actor — the recorded `actorId` is the event's
- *  author (the system applies it; attribution stays with the recorder).
- *  `null` actorId has no source today (only user writes record events);
- *  a zero uuid stands in so the audit row is never actor-less. */
-const SYSTEM_JOB_USER_ID = "00000000-0000-0000-0000-000000000000";
 const IMPORT_INVITE_TTL_MS = 72 * 60 * 60 * 1000;

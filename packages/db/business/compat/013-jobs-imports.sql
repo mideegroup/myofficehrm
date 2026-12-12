@@ -23,7 +23,8 @@ VALUES
    (SELECT id FROM business.file_objects
      WHERE original_name = 'compat-probe.pdf'),
    '{"employee_number":"employee_number"}'::jsonb,
-   '00000000-0000-0000-0000-000000000000', 'staged');
+   (SELECT id FROM business.users
+     WHERE normalized_email = 'compat-probe@compat.invalid'), 'staged');
 
 SELECT id, type, file_object_id, mapping, status, summary, actor_id,
        created_at, updated_at
@@ -32,7 +33,8 @@ SELECT id, type, file_object_id, mapping, status, summary, actor_id,
 
 UPDATE business.import_jobs
    SET status = 'failed'
- WHERE actor_id = '00000000-0000-0000-0000-000000000000'
+ WHERE actor_id = (SELECT id FROM business.users
+                     WHERE normalized_email = 'compat-probe@compat.invalid')
    AND status = 'staged';
 
 SELECT id, delegator_id, delegate_id, scope, from_date, to_date,

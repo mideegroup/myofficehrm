@@ -162,6 +162,7 @@ export class ImportService {
           sizeBytes: file.size,
           status: "scanning",
           uploadedBy: actor.userId,
+          createdBy: actor.userId,
         });
         let job: ImportJobRow;
         try {
@@ -169,6 +170,7 @@ export class ImportService {
             fileObjectId: fileRow.id,
             mapping: mapping as unknown as Record<string, unknown>,
             actorId: actor.userId,
+            createdBy: actor.userId,
           });
         } catch (error) {
           // §7.4's floor — a concurrent stage raced the friendly check.
@@ -231,6 +233,7 @@ export class ImportService {
         throw importInvalidState("confirm", j.status);
       }
       const updated = await this.jobRepo.updateImportJob(tx, id, {
+        updatedBy: actor.userId,
         status: "importing",
       });
       await this.jobRepo.insertScheduledJob(tx, {
@@ -330,6 +333,7 @@ export class ImportService {
           });
         }
         await this.jobRepo.updateImportJob(tx, job.id, {
+          updatedBy: actor.userId,
           status: "failed",
           summary: summary as unknown as Record<string, unknown>,
         });
@@ -349,6 +353,7 @@ export class ImportService {
           message: `file carries ${parsed.rows.length} data rows — the §7.4 cap is ${IMPORT_MAX_ROWS}`,
         });
         await this.jobRepo.updateImportJob(tx, job.id, {
+          updatedBy: actor.userId,
           status: "failed",
           summary: summary as unknown as Record<string, unknown>,
         });
@@ -371,6 +376,7 @@ export class ImportService {
         (p) => p.action === "skip" || p.action === "error",
       ).length;
       await this.jobRepo.updateImportJob(tx, job.id, {
+        updatedBy: actor.userId,
         status: "validating",
         summary: summary as unknown as Record<string, unknown>,
       });
@@ -552,6 +558,7 @@ export class ImportService {
       const job = await this.jobRepo.findImportJobById(tx, importJobId, true);
       if (job === undefined || job.status !== "importing") return;
       await this.jobRepo.updateImportJob(tx, job.id, {
+        updatedBy: actor.userId,
         status: "done",
         summary: summary as unknown as Record<string, unknown>,
       });
@@ -625,6 +632,7 @@ export class ImportService {
         next.rowErrors.push({ row: 0, code: "import-failed", message: reason });
       }
       await this.jobRepo.updateImportJob(tx, job.id, {
+        updatedBy: actor.userId,
         status: "failed",
         summary: next as unknown as Record<string, unknown>,
       });
@@ -666,6 +674,7 @@ export class ImportService {
       }
       const actor = await this.importActor(tx, row.actorId);
       await this.jobRepo.updateImportJob(tx, row.id, {
+        updatedBy: actor.userId,
         status: "failed",
       });
       await this.audit.append(

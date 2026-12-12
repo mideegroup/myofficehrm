@@ -16,17 +16,31 @@ CREATE TABLE business.webhook_subscriptions (
   active                  boolean NOT NULL DEFAULT true,
   idempotency_key         text,
   idempotency_fingerprint text,
-  created_by              uuid, -- value ref → users; NULL = system
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at              timestamptz NOT NULL DEFAULT now(),
-  updated_at              timestamptz NOT NULL DEFAULT now(),
-  deleted_at              timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at               timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (btrim(url) <> ''),
   CHECK (length(url) <= 2048),
   CHECK (btrim(secret) <> ''),
-  CHECK (jsonb_typeof(events) = 'array')
+  CHECK (jsonb_typeof(events) = 'array'),
+  CONSTRAINT webhook_subscriptions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT webhook_subscriptions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT webhook_subscriptions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX webhook_subscriptions_tenant_idempotency_key

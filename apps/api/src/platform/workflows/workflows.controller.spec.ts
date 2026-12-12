@@ -43,6 +43,8 @@ const INSTANCE_ROW = {
   updatedAt: new Date("2026-11-29T10:00:00.000Z"),
   completedAt: null,
   createdBy: randomUUID(),
+  updatedBy: null,
+  deletedBy: null,
   deletedAt: null,
   purgedAt: null,
 };
@@ -76,6 +78,8 @@ const TASK_ROW = {
   createdAt: new Date("2026-11-29T10:00:00.000Z"),
   updatedAt: new Date("2026-11-29T10:00:00.000Z"),
   createdBy: null,
+  updatedBy: null,
+  deletedBy: null,
   deletedAt: null,
   purgedAt: null,
 };

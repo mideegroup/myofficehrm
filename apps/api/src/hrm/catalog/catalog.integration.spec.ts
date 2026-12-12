@@ -36,14 +36,20 @@ import type { OrgRequestMeta } from "../org/org.service.js";
 import { CATALOG_ERROR_CODES } from "./catalog.errors.js";
 import { CatalogService } from "./catalog.service.js";
 import type { CatalogRequestMeta, SkillDto } from "./catalog.service.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  SYSTEM_PRINCIPAL_ID,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "../../shared/testing/principal-fixtures.js";
 
 /**
  * The §6 tenant-catalog pattern (P2-T8 retrofit), proven end-to-end on
  * a real seeded tenant (employee-core §6 + `03` §6/§10):
  *
  *  • `skills` starts EMPTY; `qualification_types` is provisioned with
- *    the canon starter vocabulary (8 rows, is_default, created_by=NULL
- *    — the system convention).
+ *    the canon starter vocabulary (8 rows, is_default, created_by=SYSTEM_PRINCIPAL_ID
+ *    — the adr/0009 system convention).
  *  • Reuse-on-write — a typed name normalizes to the SAME catalog row
  *    across employees (one row serves N); an archived-merged name
  *    re-typed redirects one hop to its merge target, zero new rows;
@@ -64,7 +70,9 @@ import type { CatalogRequestMeta, SkillDto } from "./catalog.service.js";
  * CATALOG_DATABASE_URL; the real Nest DI tree under `TenantContext.run`.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -138,6 +146,15 @@ function grant(
   return {
     roleKey: "spec",
     keys: new Set(keys),
+    scopeType:
+      bounds.scopeType ??
+      (bounds.scopeDepartmentId != null ||
+      bounds.scopeLocationId != null ||
+      bounds.scopeManagerId != null ||
+      bounds.scopeGroupId != null
+        ? "scoped"
+        : "all"),
+
     scopeDepartmentId: bounds.scopeDepartmentId ?? null,
     scopeLocationId: bounds.scopeLocationId ?? null,
     scopeManagerId: bounds.scopeManagerId ?? null,
@@ -182,7 +199,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -305,6 +322,9 @@ beforeAll(async () => {
   orgRepo = app.get(OrgRepository);
   authRepo = app.get(AuthRepository);
   seeds = app.get(TenantSeedRepository);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 });
 
 afterAll(async () => {
@@ -313,9 +333,7 @@ afterAll(async () => {
     for (const tenantId of [tenantA, tenantB]) {
       await run(tenantId, async () => {
         await repo.withTx((tx) => repo.purgeEmployeeData(tx));
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await authRepo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         await orgRepo.withTx((tx) => orgRepo.purgeOrgData(tx));
         await authRepo.deleteAllEvents();
       });
@@ -329,7 +347,7 @@ afterAll(async () => {
 
 describe("§6 catalogs — provisioning state", () => {
   envIt(
-    "seedTenant writes the 8 default qualification types (is_default, created_by=NULL); skills stays empty",
+    "seedTenant writes the 8 default qualification types stamped by the system principal; skills stays empty",
     { timeout: TEST_TIMEOUT },
     async () => {
       const seeded = await seeds.seedTenant(tenantB, {
@@ -345,7 +363,7 @@ describe("§6 catalogs — provisioning state", () => {
       expect(types).toHaveLength(8);
       for (const t of types) {
         expect(t.isDefault).toBe(true);
-        expect(t.createdBy).toBeNull();
+        expect(t.createdBy).toBe(SYSTEM_PRINCIPAL_ID);
         expect(t.deletedAt).toBeNull();
       }
       expect(types.map((t) => t.name).sort()).toEqual([

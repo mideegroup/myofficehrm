@@ -67,6 +67,8 @@ export interface UpdateCustomFieldDefinitionPatch {
   schemaVersion?: number | undefined;
   deletedAt?: Date | null | undefined;
   purgedAt?: Date | null | undefined;
+  deletedBy?: string | null | undefined;
+  updatedBy?: string | null | undefined;
 }
 
 export async function insertCustomFieldDefinition(
@@ -387,6 +389,8 @@ export interface UpdateFormDefinitionPatch {
   publishedBy?: string | null | undefined;
   deletedAt?: Date | null | undefined;
   purgedAt?: Date | null | undefined;
+  deletedBy?: string | null | undefined;
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateFormDefinition(
@@ -420,12 +424,14 @@ export async function supersedePublishedFormDefinitions(
   tx: BusinessTx,
   key: string,
   exceptId: string,
+  actorId?: string,
 ): Promise<FormDefinitionRow[]> {
   return tx
     .update(formDefinitions)
     .set({
       rowversion: sql`${formDefinitions.rowversion} + 1`,
       status: "superseded",
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(
@@ -495,12 +501,14 @@ export async function updateFormSectionSchemaVersion(
   tx: BusinessTx,
   id: string,
   schemaVersion: number,
+  actorId?: string,
 ): Promise<void> {
   await tx
     .update(formSections)
     .set({
       rowversion: sql`${formSections.rowversion} + 1`,
       schemaVersion,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(
@@ -564,12 +572,14 @@ export async function updateFormFieldSchemaVersion(
   tx: BusinessTx,
   id: string,
   schemaVersion: number,
+  actorId?: string,
 ): Promise<void> {
   await tx
     .update(formFields)
     .set({
       rowversion: sql`${formFields.rowversion} + 1`,
       schemaVersion,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(
@@ -648,12 +658,14 @@ export async function updateMenuItemSchemaVersion(
   tx: BusinessTx,
   id: string,
   schemaVersion: number,
+  actorId?: string,
 ): Promise<void> {
   await tx
     .update(menuItems)
     .set({
       rowversion: sql`${menuItems.rowversion} + 1`,
       schemaVersion,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(
@@ -735,12 +747,14 @@ export async function updateDashboardWidgetSchemaVersion(
   tx: BusinessTx,
   id: string,
   schemaVersion: number,
+  actorId?: string,
 ): Promise<void> {
   await tx
     .update(dashboardWidgets)
     .set({
       rowversion: sql`${dashboardWidgets.rowversion} + 1`,
       schemaVersion,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(
@@ -825,12 +839,14 @@ export async function updateThemeTokenSchemaVersion(
   tx: BusinessTx,
   id: string,
   schemaVersion: number,
+  actorId?: string,
 ): Promise<void> {
   await tx
     .update(themeTokens)
     .set({
       rowversion: sql`${themeTokens.rowversion} + 1`,
       schemaVersion,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(
@@ -995,6 +1011,8 @@ export interface UpdateCompositeDefinitionPatch {
   publishedBy?: string | null | undefined;
   deletedAt?: Date | null | undefined;
   purgedAt?: Date | null | undefined;
+  deletedBy?: string | null | undefined;
+  updatedBy?: string | null | undefined;
 }
 
 export type MenuDefinitionStatus =
@@ -1231,12 +1249,14 @@ export async function listMenuDefinitions(
 export async function suspendPublishedMenuDefinitions(
   tx: BusinessTx,
   exceptId: string,
+  actorId?: string,
 ): Promise<MenuDefinitionRow[]> {
   return tx
     .update(menuDefinitions)
     .set({
       rowversion: sql`${menuDefinitions.rowversion} + 1`,
       status: "suspended",
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(
@@ -1309,6 +1329,7 @@ export async function supersedePublishedDashboardDefinitions(
   tx: BusinessTx,
   key: string,
   exceptId: string,
+  actorId?: string,
 ): Promise<DashboardDefinitionRow[]> {
   return tx
     .update(dashboardDefinitions)
@@ -1317,6 +1338,7 @@ export async function supersedePublishedDashboardDefinitions(
       status: "superseded",
       publishedAt: null,
       publishedBy: null,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(
@@ -1425,6 +1447,7 @@ export async function supersedePublishedThemeDefinitions(
   tx: BusinessTx,
   key: string,
   exceptId: string,
+  actorId?: string,
 ): Promise<ThemeDefinitionRow[]> {
   return tx
     .update(themeDefinitions)
@@ -1433,6 +1456,7 @@ export async function supersedePublishedThemeDefinitions(
       status: "superseded",
       publishedAt: null,
       publishedBy: null,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(

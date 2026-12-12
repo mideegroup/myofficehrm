@@ -1,6 +1,7 @@
 import { and, asc, eq, isNotNull, sql, type SQL } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import {
   fileObjects,
   reportDefinitions,
@@ -719,6 +720,7 @@ export async function claimReportExecution(
         rowversion: sql`${reportExecutions.rowversion} + 1`,
         status: "running",
         startedAt: at,
+        updatedBy: SYSTEM_PRINCIPAL_ID,
         updatedAt: at,
       })
       .where(
@@ -768,6 +770,8 @@ export async function rependNextQueuedReportExportJob(
       status: "pending",
       runAt: new Date(),
       lockedAt: null,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: new Date(),
     })
     .where(
       and(
@@ -780,6 +784,7 @@ export async function cancelReportExecution(
   tx: BusinessTx,
   id: string,
   at: Date,
+  actorId?: string,
 ): Promise<ReportExecutionRow | undefined> {
   return (
     await tx
@@ -788,6 +793,7 @@ export async function cancelReportExecution(
         rowversion: sql`${reportExecutions.rowversion} + 1`,
         status: "cancelled",
         completedAt: at,
+        ...(actorId === undefined ? {} : { updatedBy: actorId }),
         updatedAt: at,
       })
       .where(
@@ -817,6 +823,7 @@ export async function completeReportExecution(
         updatedAt: patch.at,
         errorCode: null,
         errorMessage: null,
+        updatedBy: SYSTEM_PRINCIPAL_ID,
       })
       .where(
         and(
@@ -841,6 +848,7 @@ export async function failReportExecution(
         errorCode: patch.code,
         errorMessage: patch.message.slice(0, 1000),
         completedAt: patch.at,
+        updatedBy: SYSTEM_PRINCIPAL_ID,
         updatedAt: patch.at,
       })
       .where(
@@ -890,6 +898,7 @@ export async function clearReportExecutionArtifact(
     .set({
       rowversion: sql`${reportExecutions.rowversion} + 1`,
       fileObjectId: null,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: at,
     })
     .where(eq(reportExecutions.id, id));
@@ -1031,6 +1040,8 @@ export type ReportDefinitionPatch = {
   idempotencyFingerprint?: string | null;
   deletedAt?: Date | null;
   purgedAt?: Date | null;
+  deletedBy?: string | null;
+  updatedBy?: string | null;
 };
 
 /** Lifecycle write with an optional optimistic status guard — publish/

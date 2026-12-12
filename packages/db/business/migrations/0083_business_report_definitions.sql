@@ -32,14 +32,17 @@ CREATE TABLE business.report_definitions (
   data_source    text NOT NULL,
   definition     jsonb NOT NULL,
   published_at   timestamptz,
-  published_by   uuid, -- value ref → users
+  -- value ref → users
+  published_by   uuid,
   idempotency_key text,
   idempotency_fingerprint text,
-  created_by     uuid, -- value ref → users; NULL = system
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now(),
-  deleted_at     timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at      timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, key_normalized, version),
@@ -48,7 +51,23 @@ CREATE TABLE business.report_definitions (
   CHECK (schema_version > 0),
   CHECK (status IN ('draft', 'published', 'superseded')),
   CHECK (data_source ~ '^[a-z][a-z0-9-]{0,63}$'),
-  CHECK (btrim(name) <> '')
+  CHECK (btrim(name) <> ''),
+  CONSTRAINT report_definitions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT report_definitions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT report_definitions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT report_definitions_published_by_actor_fkey
+    FOREIGN KEY (tenant_id, published_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX report_definitions_tenant_data_source_idx

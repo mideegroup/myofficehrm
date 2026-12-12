@@ -175,6 +175,7 @@ export abstract class StudioCanonicalDefinitionService<
     tx: BusinessTx,
     key: string,
     exceptId: string,
+    actor: Actor,
   ): Promise<Row[]>;
 
   protected abstract validateContent(
@@ -193,6 +194,7 @@ export abstract class StudioCanonicalDefinitionService<
   protected abstract normalizeContentSchemaVersion(
     tx: BusinessTx,
     content: ChildRow,
+    actor: Actor,
   ): Promise<void>;
   protected abstract copyContent(
     tx: BusinessTx,
@@ -673,6 +675,7 @@ export abstract class StudioCanonicalDefinitionService<
       tx,
       canonical.key,
       canonical.id,
+      actor,
     );
     for (const incumbent of incumbents) {
       await this.writeAudit(tx, actor, {
@@ -734,12 +737,13 @@ export abstract class StudioCanonicalDefinitionService<
             this.contentInputFromStored(canonical, stored),
             actor,
           );
-          await this.normalizeContentSchemaVersion(tx, stored);
+          await this.normalizeContentSchemaVersion(tx, stored, actor);
           await this.suspendAndAudit(tx, canonical, actor);
           const updated = await this.updateDefinition(
             tx,
             canonical.id,
             {
+              updatedBy: actor.userId,
               status: "published",
               schemaVersion: this.currentSchemaVersion(),
               publishedAt,
@@ -785,6 +789,7 @@ export abstract class StudioCanonicalDefinitionService<
             tx,
             canonical.id,
             {
+              updatedBy: actor.userId,
               status: "published",
               publishedAt,
               publishedBy: actor.userId,
@@ -839,6 +844,7 @@ export abstract class StudioCanonicalDefinitionService<
         await this.suspendAndAudit(tx, canonical, actor);
         const toVersion = canonical.version + 1;
         const updated = await this.updateDefinition(tx, canonical.id, {
+          updatedBy: actor.userId,
           status: "published",
           version: toVersion,
           schemaVersion: this.currentSchemaVersion(),
@@ -887,7 +893,10 @@ export abstract class StudioCanonicalDefinitionService<
       const updated = await this.updateDefinition(
         tx,
         canonical.id,
-        { status: "suspended" },
+        {
+          updatedBy: actor.userId,
+          status: "suspended",
+        },
         "published",
       );
       if (updated === undefined)
@@ -937,15 +946,22 @@ export abstract class StudioCanonicalDefinitionService<
         if (state !== "live") throw studioDefStateInvalid("archive", state);
         workspaceDiscarded = await this.destroyWorkspace(tx, workspace);
         await this.updateDefinition(tx, canonical.id, {
+          updatedBy: actor.userId,
           deletedAt: new Date(),
+          deletedBy: actor.userId,
         });
       } else if (transition === "restore") {
         if (state !== "archived") throw studioDefStateInvalid("restore", state);
-        await this.updateDefinition(tx, canonical.id, { deletedAt: null });
+        await this.updateDefinition(tx, canonical.id, {
+          updatedBy: actor.userId,
+          deletedAt: null,
+          deletedBy: null,
+        });
       } else if (transition === "purge") {
         if (state !== "archived") throw studioDefStateInvalid("purge", state);
         workspaceDiscarded = await this.destroyWorkspace(tx, workspace);
         await this.updateDefinition(tx, canonical.id, {
+          updatedBy: actor.userId,
           purgedAt: new Date(),
         });
       } else {
@@ -953,7 +969,10 @@ export abstract class StudioCanonicalDefinitionService<
         if (actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true) {
           throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
         }
-        await this.updateDefinition(tx, canonical.id, { purgedAt: null });
+        await this.updateDefinition(tx, canonical.id, {
+          updatedBy: actor.userId,
+          purgedAt: null,
+        });
       }
       const action = {
         archive: "studio.def.archived",

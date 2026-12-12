@@ -290,8 +290,9 @@ export class StudioRepository {
     tx: BusinessTx,
     key: string,
     exceptId: string,
+    actorId?: string,
   ) {
-    return supersedePublishedFormDefinitions(tx, key, exceptId);
+    return supersedePublishedFormDefinitions(tx, key, exceptId, actorId);
   }
   deleteFormDefinition(tx: BusinessTx, id: string) {
     return deleteFormDefinition(tx, id);
@@ -306,8 +307,9 @@ export class StudioRepository {
     tx: BusinessTx,
     id: string,
     schemaVersion: number,
+    actorId?: string,
   ) {
-    return updateFormSectionSchemaVersion(tx, id, schemaVersion);
+    return updateFormSectionSchemaVersion(tx, id, schemaVersion, actorId);
   }
   insertFormField(tx: BusinessTx, input: InsertFormFieldInput) {
     return insertFormField(tx, this.tenantId(), input);
@@ -316,8 +318,9 @@ export class StudioRepository {
     tx: BusinessTx,
     id: string,
     schemaVersion: number,
+    actorId?: string,
   ) {
-    return updateFormFieldSchemaVersion(tx, id, schemaVersion);
+    return updateFormFieldSchemaVersion(tx, id, schemaVersion, actorId);
   }
   insertMenuDefinition(tx: BusinessTx, input: InsertMenuDefinitionInput) {
     return insertMenuDefinition(tx, this.tenantId(), input);
@@ -329,8 +332,9 @@ export class StudioRepository {
     tx: BusinessTx,
     id: string,
     schemaVersion: number,
+    actorId?: string,
   ) {
-    return updateMenuItemSchemaVersion(tx, id, schemaVersion);
+    return updateMenuItemSchemaVersion(tx, id, schemaVersion, actorId);
   }
   insertDashboardDefinition(
     tx: BusinessTx,
@@ -345,8 +349,9 @@ export class StudioRepository {
     tx: BusinessTx,
     id: string,
     schemaVersion: number,
+    actorId?: string,
   ) {
-    return updateDashboardWidgetSchemaVersion(tx, id, schemaVersion);
+    return updateDashboardWidgetSchemaVersion(tx, id, schemaVersion, actorId);
   }
   insertThemeDefinition(tx: BusinessTx, input: InsertThemeDefinitionInput) {
     return insertThemeDefinition(tx, this.tenantId(), input);
@@ -358,11 +363,17 @@ export class StudioRepository {
     tx: BusinessTx,
     id: string,
     schemaVersion: number,
+    actorId?: string,
   ) {
-    return updateThemeTokenSchemaVersion(tx, id, schemaVersion);
+    return updateThemeTokenSchemaVersion(tx, id, schemaVersion, actorId);
   }
-  upsertTenantSetting(tx: BusinessTx, key: string, value: unknown) {
-    return upsertTenantSetting(tx, this.tenantId(), key, value);
+  upsertTenantSetting(
+    tx: BusinessTx,
+    key: string,
+    value: unknown,
+    actorId?: string | null,
+  ) {
+    return upsertTenantSetting(tx, this.tenantId(), key, value, actorId);
   }
   listPermissionKeys(tx: BusinessTx) {
     return listPermissionKeys(tx);
@@ -440,8 +451,12 @@ export class StudioRepository {
   listMenuDefinitions(tx: BusinessTx) {
     return listMenuDefinitions(tx);
   }
-  suspendPublishedMenuDefinitions(tx: BusinessTx, exceptId: string) {
-    return suspendPublishedMenuDefinitions(tx, exceptId);
+  suspendPublishedMenuDefinitions(
+    tx: BusinessTx,
+    exceptId: string,
+    actorId?: string,
+  ) {
+    return suspendPublishedMenuDefinitions(tx, exceptId, actorId);
   }
   findDashboardDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
     return findDashboardDefinitionById(tx, id, forUpdate);
@@ -459,15 +474,17 @@ export class StudioRepository {
     tx: BusinessTx,
     key: string,
     exceptId: string,
+    actorId?: string,
   ) {
-    return supersedePublishedDashboardDefinitions(tx, key, exceptId);
+    return supersedePublishedDashboardDefinitions(tx, key, exceptId, actorId);
   }
   supersedePublishedThemeDefinitions(
     tx: BusinessTx,
     key: string,
     exceptId: string,
+    actorId?: string,
   ) {
-    return supersedePublishedThemeDefinitions(tx, key, exceptId);
+    return supersedePublishedThemeDefinitions(tx, key, exceptId, actorId);
   }
   findThemeDefinitionById(tx: BusinessTx, id: string, forUpdate = false) {
     return findThemeDefinitionById(tx, id, forUpdate);

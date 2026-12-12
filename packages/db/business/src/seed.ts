@@ -11,6 +11,14 @@
  * source). Everything is fictional/demo-safe (00 §3, 08 §9).
  */
 
+/**
+ * The one system-job principal every tenant carries (adr/0009). The
+ * composite `(tenant_id, id)` primary key keeps the constant unique per
+ * tenant; provisioning inserts it first with `created_by` pointing at
+ * itself, and system-authored writes stamp it thereafter.
+ */
+export const SYSTEM_PRINCIPAL_ID = "00000000-0000-0000-0000-000000000001";
+
 /** The seeded administrator role — the seed binds the initial admin to it. */
 export const SEED_ADMIN_ROLE_KEY = "tenant-admin";
 
@@ -35,6 +43,16 @@ export const SEED_SYSADMIN_ROLE_KEY = "system-administrator";
  * `user_roles`, optionally carrying `scope_*` bounds.
  */
 export const SEED_MANAGER_ROLE_KEY = "manager";
+
+/**
+ * The alumni role (adr/0009) — separated employees who keep sign-in
+ * access receive it with explicit `scopeType='self'` grants. It carries
+ * only the read keys that sit OUTSIDE employee-core §8.3's implicit
+ * self column; own-profile reads remain implicit and are not RBAC
+ * grants. A payslip module has not landed yet, so there is no payslip
+ * key to seed in PR-B.
+ */
+export const SEED_ALUMNI_ROLE_KEY = "alumni";
 
 export interface SeedRole {
   key: string;
@@ -61,6 +79,7 @@ export const SEED_ROLES: readonly SeedRole[] = [
     isSystem: true,
   },
   { key: SEED_MANAGER_ROLE_KEY, name: "Manager", isSystem: true },
+  { key: SEED_ALUMNI_ROLE_KEY, name: "Alumni", isSystem: true },
 ];
 
 /**
@@ -243,12 +262,21 @@ export const SEED_MANAGER_ROLE_PERMISSIONS: readonly string[] = [
   "org:read",
 ];
 
+/**
+ * Alumni's explicit self-scoped read surface. `leave:read` is not part
+ * of employee-core §8.3's implicit own-profile matrix, so adr/0009's
+ * alumni posture requires it as an RBAC grant even though resolution
+ * still narrows the rows to the linked employee.
+ */
+export const SEED_ALUMNI_ROLE_PERMISSIONS: readonly string[] = ["leave:read"];
+
 export const SEED_ROLE_PERMISSIONS: Readonly<
   Record<string, readonly string[]>
 > = {
   [SEED_ADMIN_ROLE_KEY]: SEED_PERMISSIONS,
   [SEED_SYSADMIN_ROLE_KEY]: SEED_PERMISSIONS,
   [SEED_MANAGER_ROLE_KEY]: SEED_MANAGER_ROLE_PERMISSIONS,
+  [SEED_ALUMNI_ROLE_KEY]: SEED_ALUMNI_ROLE_PERMISSIONS,
 };
 
 /**
@@ -282,9 +310,9 @@ export const SEED_PLACEHOLDER_PASSWORD_HASH =
 /**
  * The qualification-type catalog's starter vocabulary (employee-core §6,
  * catalog pattern) — written at tenant provisioning by the `seed` step.
- * All rows are `is_default=true` (picker-suggested) and `created_by=NULL`
- * (system write — the `createdBy: null` convention the demo fixtures
- * share). `skills` deliberately starts EMPTY: first-entered skill rows
+ * All rows are `is_default=true` (picker-suggested) and stamp
+ * `SYSTEM_PRINCIPAL_ID` (adr/0009's system-write actor). `skills`
+ * deliberately starts EMPTY: first-entered skill rows
  * are non-default until an admin promotes them — there is no canon
  * skill vocabulary.
  */
@@ -312,7 +340,7 @@ export interface SeedLeaveType {
 
 /**
  * The leave catalog's §2.1 starter set — written at tenant provisioning
- * by the `seed` step, `created_by=NULL` (system write — the
+ * by the `seed` step, stamped with `SYSTEM_PRINCIPAL_ID` (the
  * SEED_QUALIFICATION_TYPES precedent): ANNUAL + SICK paid with
  * half-day support; UNPAID carries `allow_negative_balance` (§2.1's
  * explicit exception — an unpaid request may draw a balance below
@@ -359,8 +387,8 @@ export interface SeedNotificationTemplate {
 
 /**
  * §12.2's derivation copy — one `inapp`/`en` template per consumed
- * outbox type, written at tenant provisioning (`created_by=NULL`,
- * the same system-write convention). Placeholders are `{{key}}`
+ * outbox type, written at tenant provisioning and stamped with
+ * `SYSTEM_PRINCIPAL_ID`. Placeholders are `{{key}}`
  * tokens the consumer's tiny renderer substitutes from the event
  * payload (no template engine). The ensure pass is all-states like
  * the leave-type seeds — a tenant-edited or deleted template is

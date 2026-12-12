@@ -307,6 +307,7 @@ export class StudioFormsService {
     tx: RepoTx,
     sections: FormSectionRow[],
     fields: FormFieldRow[],
+    actor: Actor,
   ): Promise<void> {
     this.assertTreeSchemaVersionsSupported(sections, fields);
     for (const section of sections) {
@@ -314,6 +315,7 @@ export class StudioFormsService {
         tx,
         section.id,
         SCHEMA_VERSIONS.form,
+        actor.userId,
       );
     }
     for (const field of fields) {
@@ -321,6 +323,7 @@ export class StudioFormsService {
         tx,
         field.id,
         SCHEMA_VERSIONS.form,
+        actor.userId,
       );
     }
   }
@@ -853,6 +856,7 @@ export class StudioFormsService {
         );
       }
       const updated = await this.repo.updateFormDefinition(tx, row.id, {
+        updatedBy: actor.userId,
         schemaVersion: SCHEMA_VERSIONS.form,
       });
       if (updated === undefined) throw studioDefNotFound();
@@ -1091,17 +1095,19 @@ export class StudioFormsService {
         await this.prepareTree(tx, row, candidate, {
           lockCustomBindings: true,
         });
-        await this.normalizeTreeSchemaVersion(tx, sections, fields);
+        await this.normalizeTreeSchemaVersion(tx, sections, fields, actor);
         const incumbents = await this.repo.supersedePublishedFormDefinitions(
           tx,
           row.key,
           row.id,
+          actor.userId,
         );
         const publishedAt = new Date();
         const published = await this.repo.updateFormDefinition(
           tx,
           row.id,
           {
+            updatedBy: actor.userId,
             status: "published",
             schemaVersion: SCHEMA_VERSIONS.form,
             publishedAt,
@@ -1162,7 +1168,10 @@ export class StudioFormsService {
       const updated = await this.repo.updateFormDefinition(
         tx,
         row.id,
-        { status: "superseded" },
+        {
+          updatedBy: actor.userId,
+          status: "superseded",
+        },
         "published",
       );
       if (updated === undefined)
@@ -1206,7 +1215,9 @@ export class StudioFormsService {
         if (action === "archive") {
           if (state !== "live") throw studioDefStateInvalid("archive", state);
           const updated = await this.repo.updateFormDefinition(tx, id, {
+            updatedBy: actor.userId,
             deletedAt: new Date(),
+            deletedBy: actor.userId,
           });
           if (updated === undefined) throw studioDefNotFound();
           await this.audit(tx, actor, meta, {
@@ -1229,7 +1240,9 @@ export class StudioFormsService {
               throw studioDefStateInvalid("restore", "a live draft exists");
           }
           const updated = await this.repo.updateFormDefinition(tx, id, {
+            updatedBy: actor.userId,
             deletedAt: null,
+            deletedBy: null,
           });
           if (updated === undefined) throw studioDefNotFound();
           await this.audit(tx, actor, meta, {
@@ -1243,6 +1256,7 @@ export class StudioFormsService {
         if (action === "purge") {
           if (state !== "archived") throw studioDefStateInvalid("purge", state);
           const updated = await this.repo.updateFormDefinition(tx, id, {
+            updatedBy: actor.userId,
             purgedAt: new Date(),
           });
           if (updated === undefined) throw studioDefNotFound();
@@ -1259,6 +1273,7 @@ export class StudioFormsService {
           throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
         }
         const updated = await this.repo.updateFormDefinition(tx, id, {
+          updatedBy: actor.userId,
           purgedAt: null,
         });
         if (updated === undefined) throw studioDefNotFound();

@@ -2,8 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import type { PlatformExecutor } from "@myofficehrm/db-catalog";
 
-import type { AuditEntryInput } from "../../shared/audit/audit-writer.js";
-import type { DekAudit } from "../../shared/crypto/dek-audit.js";
+import type { DekAudit, DekAuditEntry } from "../../shared/crypto/dek-audit.js";
 import { appendPlatformAuditEntry } from "../audit/platform-audit-entry.js";
 import { PLATFORM_EXECUTOR } from "../platform-executor.js";
 
@@ -27,7 +26,7 @@ export class CatalogDekAudit implements DekAudit {
 
   /** Own-tx append — DEK lifecycle ops are system actions, not caller-
    *  tx joins (the audited write already committed elsewhere). */
-  record(entry: AuditEntryInput): Promise<void> {
+  record(entry: DekAuditEntry): Promise<void> {
     return this.executor
       .transaction((tx) => appendPlatformAuditEntry(tx, entry))
       .then(() => undefined);

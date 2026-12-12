@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import type { LeavePolicyRow, LeaveTypeRow } from "./leave-queries.js";
 import {
   leaveAdjustments,
@@ -344,6 +345,7 @@ export async function recomputeLeaveBalance(
   tx: BusinessTx,
   key: LeaveBalanceKey,
   yearStart: string,
+  actorId: string = SYSTEM_PRINCIPAL_ID,
 ): Promise<LeaveBalanceRow> {
   const periodEnd = leavePeriodEnd(yearStart, key.period);
   const rows = await tx
@@ -386,6 +388,7 @@ export async function recomputeLeaveBalance(
           and ${leaveRequests.deletedAt} is null
           and ${leaveRequests.purgedAt} is null
       ), 0)`,
+      updatedBy: actorId,
       updatedAt: new Date(),
     })
     .where(

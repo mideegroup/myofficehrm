@@ -386,7 +386,10 @@ export class WebhookService implements OnModuleInit {
       const row =
         changedFields.length === 0
           ? existing
-          : await this.repo.updateSubscription(tx, id, patch);
+          : await this.repo.updateSubscription(tx, id, {
+              ...patch,
+              updatedBy: actor.userId,
+            });
       if (row === undefined) throw webhookNotFound();
       if (changedFields.length > 0) {
         await this.audit.append(
@@ -421,7 +424,10 @@ export class WebhookService implements OnModuleInit {
       if (existing.active === active) {
         return this.detailFor(tx, existing);
       }
-      const row = await this.repo.updateSubscription(tx, id, { active });
+      const row = await this.repo.updateSubscription(tx, id, {
+        active,
+        updatedBy: actor.userId,
+      });
       if (row === undefined) throw webhookNotFound();
       await this.audit.append(
         tx,
@@ -468,7 +474,7 @@ export class WebhookService implements OnModuleInit {
       if (existing.purgedAt !== null) {
         throw webhookStateInvalid("rotate-secret", "purged");
       }
-      await this.repo.rotateSecret(tx, id, plaintextSecret);
+      await this.repo.rotateSecret(tx, id, plaintextSecret, actor.userId);
       const row = await this.repo.findSubscription(tx, id);
       if (row === undefined) throw webhookNotFound();
       await this.audit.append(
@@ -499,15 +505,19 @@ export class WebhookService implements OnModuleInit {
       if (existing === undefined) throw webhookNotFound();
       const state = visibilityState(existing);
       const now = new Date();
-      let patch: { deletedAt?: Date | null; purgedAt?: Date | null };
+      let patch: {
+        deletedAt?: Date | null;
+        purgedAt?: Date | null;
+        deletedBy?: string | null;
+      };
       if (transition === "archive") {
         if (state !== "active" && state !== "inactive") {
           throw webhookStateInvalid("archive", state);
         }
-        patch = { deletedAt: now };
+        patch = { deletedAt: now, deletedBy: actor.userId };
       } else if (transition === "restore") {
         if (state !== "archived") throw webhookStateInvalid("restore", state);
-        patch = { deletedAt: null };
+        patch = { deletedAt: null, deletedBy: null };
       } else if (transition === "purge") {
         if (state !== "archived") throw webhookStateInvalid("purge", state);
         if (reason === undefined || reason.trim() === "") {
@@ -523,7 +533,10 @@ export class WebhookService implements OnModuleInit {
         }
         patch = { purgedAt: null };
       }
-      const row = await this.repo.updateSubscription(tx, id, patch);
+      const row = await this.repo.updateSubscription(tx, id, {
+        ...patch,
+        updatedBy: actor.userId,
+      });
       if (row === undefined) throw webhookNotFound();
       await this.audit.append(
         tx,
@@ -847,7 +860,7 @@ export class WebhookService implements OnModuleInit {
           action: terminal
             ? "webhook.delivery.exhausted"
             : "webhook.delivery.failed",
-          actorType: "system",
+          actorType: "system_job",
           entityType: "webhookDelivery",
           entityId: delivery.id,
           changedFields: [

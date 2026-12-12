@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import type { EmployeeRow, EmploymentRow } from "./employee-queries.js";
 import type {
   LeaveBalanceRow,
@@ -121,6 +122,7 @@ export async function upsertConsistencyFinding(
       detail: input.detail,
       subjectEmployeeId: input.subjectEmployeeId ?? null,
       lastSeenAt: sql`now()`,
+      createdBy: SYSTEM_PRINCIPAL_ID,
     })
     .onConflictDoUpdate({
       target: [consistencyFindings.tenantId, consistencyFindings.fingerprint],
@@ -132,6 +134,7 @@ export async function upsertConsistencyFinding(
         lastSeenAt: sql`now()`,
         resolvedAt: null,
         rowversion: sql`${consistencyFindings.rowversion} + 1`,
+        updatedBy: SYSTEM_PRINCIPAL_ID,
         updatedAt: sql`now()`,
       },
     });
@@ -149,6 +152,7 @@ export async function resolveConsistencyFindingsNotIn(
     .set({
       rowversion: sql`${consistencyFindings.rowversion} + 1`,
       resolvedAt: sql`now()`,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
       updatedAt: sql`now()`,
     })
     .where(

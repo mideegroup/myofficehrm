@@ -453,6 +453,7 @@ export class RowsetService {
         throw permissionDenied(["notes:write"]);
       }
       const row = await this.repo.insertEmployeeNote(tx, {
+        createdBy: actor.userId,
         employeeId,
         authorId: actor.userId,
         body: body.body,
@@ -494,7 +495,10 @@ export class RowsetService {
       if (existing === undefined || existing.employeeId !== employeeId) {
         throw rowsetNotFound("EmployeeNote");
       }
-      const row = await this.repo.updateEmployeeNote(tx, noteId, patch);
+      const row = await this.repo.updateEmployeeNote(tx, noteId, {
+        ...patch,
+        updatedBy: actor.userId,
+      });
       if (row === undefined) throw rowsetNotFound("EmployeeNote");
       await this.audit.append(
         tx,
@@ -609,6 +613,7 @@ export class RowsetService {
     }
     try {
       row = await this.repo.insertEmergencyContact(tx, {
+        createdBy: actor.userId,
         employeeId,
         ...body,
         idempotencyKey: idempotencyKey ?? null,
@@ -650,7 +655,10 @@ export class RowsetService {
     }
     let row;
     try {
-      row = await this.repo.updateEmergencyContact(tx, contactId, patch);
+      row = await this.repo.updateEmergencyContact(tx, contactId, {
+        ...patch,
+        updatedBy: actor.userId,
+      });
     } catch (error) {
       if (isUniqueViolation(error)) throw contactPrimaryConflict();
       throw error;
@@ -873,6 +881,7 @@ export class RowsetService {
       if (replayed !== undefined) return replayed;
     }
     const row = await this.repo.insertEmployeeDependant(tx, {
+      createdBy: actor.userId,
       employeeId,
       ...body,
       idempotencyKey: idempotencyKey ?? null,
@@ -923,7 +932,10 @@ export class RowsetService {
         },
       ]);
     }
-    const row = await this.repo.updateEmployeeDependant(tx, dependantId, patch);
+    const row = await this.repo.updateEmployeeDependant(tx, dependantId, {
+      ...patch,
+      updatedBy: actor.userId,
+    });
     if (row === undefined) throw rowsetNotFound("EmployeeDependant");
     await this.audit.append(
       tx,
@@ -1138,6 +1150,7 @@ export class RowsetService {
       );
       const row = await this.repo
         .insertEmployeeSkill(tx, {
+          createdBy: actor.userId,
           employeeId,
           skillId: resolution.row.id,
           level: body.level,
@@ -1201,6 +1214,7 @@ export class RowsetService {
       }
       const row = await this.repo
         .updateEmployeeSkill(tx, skillId, {
+          updatedBy: actor.userId,
           ...(nextSkillId === undefined ? {} : { skillId: nextSkillId }),
           ...(patch.level === undefined ? {} : { level: patch.level }),
           ...(patch.yearsOfExperience === undefined
@@ -1311,6 +1325,7 @@ export class RowsetService {
         await this.assertAttachmentExists(tx, body.attachmentFileObjectId);
       }
       const row = await this.repo.insertEmployeeQualification(tx, {
+        createdBy: actor.userId,
         employeeId,
         qualificationTypeId: resolution.row.id,
         title: body.title,
@@ -1380,6 +1395,7 @@ export class RowsetService {
         tx,
         qualificationId,
         {
+          updatedBy: actor.userId,
           ...(nextTypeId === undefined
             ? {}
             : { qualificationTypeId: nextTypeId }),
@@ -1537,6 +1553,7 @@ export class RowsetService {
       });
       if (overlap !== undefined) throw delegationOverlap();
       const row = await this.repo.insertDelegation(tx, {
+        createdBy: actor.userId,
         delegatorId,
         delegateId: body.delegateId,
         scope: body.scope,
@@ -1627,7 +1644,12 @@ export class RowsetService {
       if (row.revokedAt !== null) {
         throw rowsetNotFound("Delegation");
       }
-      const revoked = await this.repo.revokeDelegation(tx, id, new Date());
+      const revoked = await this.repo.revokeDelegation(
+        tx,
+        id,
+        new Date(),
+        actor.userId,
+      );
       if (revoked === undefined) throw rowsetNotFound("Delegation");
       await this.audit.append(
         tx,

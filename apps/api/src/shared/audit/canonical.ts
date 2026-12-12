@@ -26,7 +26,8 @@ import { createHash } from "node:crypto";
  *                 platform rows (the column does not exist there)
  *   seq           the chain position, integer starting at 1
  *   actorId       lowercase uuid text | null
- *   actorType     "user" | "apikey" | "system"
+ *   actorType     business: "user" | "api_user" | "system_job" | "support";
+ *                 platform chain (pre-PR-C): "user" | "apikey" | "system"
  *   action        the action string, verbatim
  *   entityType    string | null
  *   entityId      lowercase uuid text | null
@@ -64,7 +65,8 @@ export interface AuditEnvelope {
   tenantId: string | null;
   seq: number;
   actorId: string | null;
-  actorType: "user" | "apikey" | "system";
+  actorType:
+    "user" | "api_user" | "system_job" | "support" | "apikey" | "system";
   action: string;
   entityType: string | null;
   entityId: string | null;

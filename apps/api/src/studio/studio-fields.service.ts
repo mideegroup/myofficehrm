@@ -444,11 +444,10 @@ export class StudioFieldsService {
           : {}),
         ...(input.config !== undefined ? { config: input.config } : {}),
       };
-      const updated = await this.repo.updateCustomFieldDefinition(
-        tx,
-        id,
-        patch,
-      );
+      const updated = await this.repo.updateCustomFieldDefinition(tx, id, {
+        ...patch,
+        updatedBy: actor.userId,
+      });
       if (updated === undefined) throw studioFieldNotFound();
       const changedFields = Object.keys(patch).filter(
         (key) =>
@@ -500,6 +499,7 @@ export class StudioFieldsService {
       let patch: {
         active?: boolean;
         deletedAt?: Date | null;
+        deletedBy?: string | null;
         purgedAt?: Date | null;
       };
       if (verb === "deactivated") {
@@ -514,11 +514,15 @@ export class StudioFieldsService {
         if (state !== "active" && state !== "inactive") {
           throw studioFieldStateInvalid("archive", state);
         }
-        patch = { deletedAt: new Date(), active: false };
+        patch = {
+          deletedAt: new Date(),
+          deletedBy: actor.userId,
+          active: false,
+        };
       } else if (verb === "restored") {
         if (state !== "archived")
           throw studioFieldStateInvalid("restore", state);
-        patch = { deletedAt: null, active: true };
+        patch = { deletedAt: null, deletedBy: null, active: true };
       } else if (verb === "purged") {
         if (state !== "archived") throw studioFieldStateInvalid("purge", state);
         patch = { purgedAt: new Date() };
@@ -526,11 +530,10 @@ export class StudioFieldsService {
         if (state !== "purged") throw studioFieldStateInvalid("unpurge", state);
         patch = { purgedAt: null };
       }
-      const updated = await this.repo.updateCustomFieldDefinition(
-        tx,
-        id,
-        patch,
-      );
+      const updated = await this.repo.updateCustomFieldDefinition(tx, id, {
+        ...patch,
+        updatedBy: actor.userId,
+      });
       if (updated === undefined) throw studioFieldNotFound();
       const changedFields = Object.keys(patch);
       await this.audit.append(

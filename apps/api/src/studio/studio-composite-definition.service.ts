@@ -149,6 +149,7 @@ export abstract class StudioCompositeDefinitionService<
     tx: BusinessTx,
     key: string,
     exceptId: string,
+    actor: Actor,
   ): Promise<Row[]>;
 
   protected abstract validateContent(
@@ -169,6 +170,7 @@ export abstract class StudioCompositeDefinitionService<
   protected abstract normalizeContentSchemaVersion(
     tx: BusinessTx,
     content: ChildRow,
+    actor: Actor,
   ): Promise<void>;
   protected abstract copyContent(
     tx: BusinessTx,
@@ -579,17 +581,23 @@ export abstract class StudioCompositeDefinitionService<
           this.contentInputFromStored(row, stored),
           actor,
         );
-        await this.normalizeContentSchemaVersion(tx, stored);
+        await this.normalizeContentSchemaVersion(tx, stored, actor);
 
         // The adapter owns the kind-conditional semantics: target-bound kinds
         // supersede their target incumbent; theme's adapter supersedes only
         // rows of the same logical key, never sibling named themes.
-        const incumbents = await this.supersedePublished(tx, row.key, row.id);
+        const incumbents = await this.supersedePublished(
+          tx,
+          row.key,
+          row.id,
+          actor,
+        );
         const publishedAt = new Date();
         const updated = await this.updateDefinition(
           tx,
           row.id,
           {
+            updatedBy: actor.userId,
             status: "published",
             schemaVersion: this.currentSchemaVersion(),
             publishedAt,
@@ -643,7 +651,12 @@ export abstract class StudioCompositeDefinitionService<
       const updated = await this.updateDefinition(
         tx,
         row.id,
-        { status: "superseded", publishedAt: null, publishedBy: null },
+        {
+          updatedBy: actor.userId,
+          status: "superseded",
+          publishedAt: null,
+          publishedBy: null,
+        },
         "published",
       );
       if (updated === undefined)
@@ -681,7 +694,11 @@ export abstract class StudioCompositeDefinitionService<
         const state = this.visibilityState(row);
         if (transition === "archive") {
           if (state !== "live") throw studioDefStateInvalid("archive", state);
-          await this.updateDefinition(tx, row.id, { deletedAt: new Date() });
+          await this.updateDefinition(tx, row.id, {
+            updatedBy: actor.userId,
+            deletedAt: new Date(),
+            deletedBy: actor.userId,
+          });
         } else if (transition === "restore") {
           if (state !== "archived")
             throw studioDefStateInvalid("restore", state);
@@ -693,16 +710,26 @@ export abstract class StudioCompositeDefinitionService<
             if (live !== undefined && live.id !== row.id)
               throw studioDefStateInvalid("restore", "a live draft exists");
           }
-          await this.updateDefinition(tx, row.id, { deletedAt: null });
+          await this.updateDefinition(tx, row.id, {
+            updatedBy: actor.userId,
+            deletedAt: null,
+            deletedBy: null,
+          });
         } else if (transition === "purge") {
           if (state !== "archived") throw studioDefStateInvalid("purge", state);
-          await this.updateDefinition(tx, row.id, { purgedAt: new Date() });
+          await this.updateDefinition(tx, row.id, {
+            updatedBy: actor.userId,
+            purgedAt: new Date(),
+          });
         } else {
           if (state !== "purged") throw studioDefStateInvalid("unpurge", state);
           if (actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true) {
             throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
           }
-          await this.updateDefinition(tx, row.id, { purgedAt: null });
+          await this.updateDefinition(tx, row.id, {
+            updatedBy: actor.userId,
+            purgedAt: null,
+          });
         }
         const action = {
           archive: "studio.def.archived",
