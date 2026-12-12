@@ -22,19 +22,39 @@ CREATE TABLE business.delegations (
   from_date    date NOT NULL,
   to_date      date NOT NULL,
   actor_id     uuid NOT NULL,
-  revoked_at   timestamptz,
-  rowversion    bigint      NOT NULL DEFAULT 1,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
   created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
   updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
+  revoked_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (scope IN ('leaveApprovals', 'attendanceApprovals', 'all')),
   CHECK (to_date >= from_date),
   FOREIGN KEY (tenant_id, delegator_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE,
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, delegate_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT delegations_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT delegations_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT delegations_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT delegations_actor_id_actor_fkey
+    FOREIGN KEY (tenant_id, actor_id)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX delegations_tenant_delegator_idx

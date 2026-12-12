@@ -549,6 +549,7 @@ export class ReportAdminService {
         throw reportDefStateInvalid("patch", "purged");
       const content = await this.validateContent(tx, input.content);
       await this.repo.updateDefinition(tx, draft.id, {
+        updatedBy: actor.userId,
         name: input.name ?? draft.name,
         description:
           input.description === undefined
@@ -705,7 +706,12 @@ export class ReportAdminService {
         const superseded = await this.repo.updateDefinition(
           tx,
           incumbent.id,
-          { status: "superseded", publishedAt: null, publishedBy: null },
+          {
+            updatedBy: actor.userId,
+            status: "superseded",
+            publishedAt: null,
+            publishedBy: null,
+          },
           "published",
         );
         if (superseded === undefined) throw reportPublishConflict();
@@ -717,6 +723,7 @@ export class ReportAdminService {
           tx,
           draft.id,
           {
+            updatedBy: actor.userId,
             status: "published",
             schemaVersion: SCHEMA_VERSIONS.report,
             publishedAt,
@@ -759,7 +766,12 @@ export class ReportAdminService {
       const updated = await this.repo.updateDefinition(
         tx,
         published.id,
-        { status: "superseded", publishedAt: null, publishedBy: null },
+        {
+          updatedBy: actor.userId,
+          status: "superseded",
+          publishedAt: null,
+          publishedBy: null,
+        },
         "published",
       );
       if (updated === undefined) {
@@ -798,12 +810,20 @@ export class ReportAdminService {
           throw reportDefStateInvalid("archive", "published");
         }
         for (const row of family) {
-          await this.repo.updateDefinition(tx, row.id, { deletedAt: now });
+          await this.repo.updateDefinition(tx, row.id, {
+            updatedBy: actor.userId,
+            deletedAt: now,
+            deletedBy: actor.userId,
+          });
         }
       } else if (transition === "restore") {
         if (state !== "archived") throw reportDefStateInvalid("restore", state);
         for (const row of family) {
-          await this.repo.updateDefinition(tx, row.id, { deletedAt: null });
+          await this.repo.updateDefinition(tx, row.id, {
+            updatedBy: actor.userId,
+            deletedAt: null,
+            deletedBy: null,
+          });
         }
       } else if (transition === "purge") {
         if (state !== "archived") throw reportDefStateInvalid("purge", state);
@@ -813,7 +833,10 @@ export class ReportAdminService {
           ]);
         }
         for (const row of family) {
-          await this.repo.updateDefinition(tx, row.id, { purgedAt: now });
+          await this.repo.updateDefinition(tx, row.id, {
+            updatedBy: actor.userId,
+            purgedAt: now,
+          });
         }
       } else {
         if (state !== "purged") throw reportDefStateInvalid("unpurge", state);
@@ -821,7 +844,10 @@ export class ReportAdminService {
           throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
         }
         for (const row of family) {
-          await this.repo.updateDefinition(tx, row.id, { purgedAt: null });
+          await this.repo.updateDefinition(tx, row.id, {
+            updatedBy: actor.userId,
+            purgedAt: null,
+          });
         }
       }
       await this.audit(tx, actor, meta, {
@@ -1363,6 +1389,7 @@ export class ReportAdminService {
       versionNumber = draft.version;
       rowId = draft.id;
       await this.repo.updateDefinition(tx, draft.id, {
+        updatedBy: actor.userId,
         name,
         description,
         dataSource: validated.dataSource,

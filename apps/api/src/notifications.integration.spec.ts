@@ -35,6 +35,11 @@ import { OrgRepository } from "./shared/org/org.repository.js";
 import { OutboxService } from "./shared/outbox/outbox.service.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
 import { WorkflowRepository } from "./shared/workflows/workflow.repository.js";
+import { deleteTenantFixtureRows } from "./shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 
 /**
  * P3-T8 derivation acceptance suite (leave.md §12.2 + `03` §8) — the
@@ -200,7 +205,7 @@ function actor(
     extra.permissions ?? ["leave:read", "leave:write", "leave:approve"],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -218,6 +223,8 @@ function actor(
         {
           roleKey: "spec",
           keys: permissions,
+          scopeType: "all",
+
           scopeDepartmentId: null,
           scopeLocationId: null,
           scopeManagerId: null,
@@ -496,6 +503,7 @@ beforeAll(async () => {
   authRepo = app.get(AuthRepository);
   runner = app.get(JobRunnerService);
   owner = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+  await run(tenantA, () => seedActorPrincipalFixtures(authRepo));
   await run(tenantA, () =>
     workflowRepo.withTx((tx) => workflowRepo.ensureBuiltInWorkflowGraph(tx)),
   );
@@ -506,9 +514,7 @@ afterAll(async () => {
   try {
     await run(tenantA, async () => {
       await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
-      for (const { tenantId: t, userId } of seededUserIds) {
-        if (t === tenantA) await authRepo.deleteUser(userId);
-      }
+      await deleteTenantFixtureRows([tenantA]);
       await orgRepo.withTx((tx) => orgRepo.purgeOrgData(tx));
       await authRepo.deleteAllEvents();
     });

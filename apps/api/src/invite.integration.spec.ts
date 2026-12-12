@@ -17,14 +17,6 @@ import {
   deleteProvisioningFixtureRows,
   selectTenantBySlug,
 } from "@myofficehrm/db-catalog";
-import {
-  SEED_ADMIN_ROLE_KEY,
-  SEED_MANAGER_ROLE_KEY,
-  SEED_PERMISSIONS,
-  SEED_SYSADMIN_ROLE_KEY,
-  deleteQualificationType,
-  listQualificationTypes,
-} from "@myofficehrm/db-business";
 import type { TenantId } from "@myofficehrm/types";
 
 import type { RequestMeta } from "./platform/auth/auth.service.js";
@@ -32,12 +24,8 @@ import { UserTokenService } from "./platform/auth/user-token.service.js";
 import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { AuthTokenService } from "./shared/auth/auth.tokens.js";
 import { normalizeEmail } from "./shared/auth/password-policy.js";
-import {
-  TENANT_EXECUTOR,
-  type TenantExecutor,
-} from "./shared/db/tenant-executor.js";
-import { EntitlementRepository } from "./shared/entitlement/entitlement.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { deleteTenantFixtureRows } from "./shared/testing/owner-fixture-teardown.js";
 
 /**
  * Operator `invite.js` coverage (P2-T13 review follow-up) — the review's
@@ -61,7 +49,9 @@ import { TenantContext } from "./shared/tenancy/tenant-context.js";
  * run works on a non-virgin catalog).
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 // The operator script suite provisions a fresh SaaS-topology tenant. A
 // fixed-tenant shell would re-point every resolution at the deployment
 // tenant, so beforeAll temporarily removes TENANT_FIXED_ID before the
@@ -156,8 +146,6 @@ let tokens: AuthTokenService;
 let userTokens: UserTokenService;
 let config: ConfigService;
 let platform: SpecPlatformExecutor;
-let executor: TenantExecutor;
-let entitlementRepo: EntitlementRepository;
 
 const meta: RequestMeta = { userAgent: "invite.integration.spec" };
 const PASSWORD = "W1nd0w!Fixture-Long-Password-2026";
@@ -207,8 +195,6 @@ beforeAll(async () => {
   userTokens = app.get(UserTokenService);
   config = app.get(ConfigService);
   platform = app.get<SpecPlatformExecutor>("PLATFORM_EXECUTOR");
-  executor = app.get<TenantExecutor>(TENANT_EXECUTOR);
-  entitlementRepo = app.get(EntitlementRepository);
 });
 
 afterAll(async () => {
@@ -219,37 +205,11 @@ afterAll(async () => {
     await app?.close();
     return;
   }
-  await inTenant(async () => {
-    // seedTenant's full surface — 3 roles + the whole SEED_PERMISSIONS
-    // set + the qualification-type vocabulary; grant rows cascade with
-    // the role/permission/user deletes.
-    for (const email of [ADMIN_EMAIL, NEW_EMAIL]) {
-      const user = await repo.findUserByNormalizedEmail(normalizeEmail(email));
-      if (user !== undefined) await repo.deleteUser(user.id);
-    }
-    for (const key of [
-      SEED_ADMIN_ROLE_KEY,
-      SEED_SYSADMIN_ROLE_KEY,
-      SEED_MANAGER_ROLE_KEY,
-    ]) {
-      const role = await repo.findRoleByKey(key);
-      if (role !== undefined) await repo.deleteRole(role.id);
-    }
-    for (const key of SEED_PERMISSIONS) {
-      const perm = await repo.findPermissionByKey(key);
-      if (perm !== undefined) await repo.deletePermission(perm.id);
-    }
-    for (const qt of await executor.withTenant(tenantId, (tx) =>
-      listQualificationTypes(tx),
-    )) {
-      await executor.withTenant(tenantId, (tx) =>
-        deleteQualificationType(tx, qt.id),
-      );
-    }
-    await repo.deletePasswordPolicy();
-    await repo.deleteAllEvents();
-    await entitlementRepo.deleteAllFor(tenantId);
-  });
+  // Business rows go through the owner-tier fixture seam: principals
+  // and every actor-stamped row they anchor are undeletable through the
+  // runtime role by design. The catalog half stays on the platform
+  // executor's fixture helper below.
+  await deleteTenantFixtureRows([tenantId]);
   await platform.run((db) => deleteProvisioningFixtureRows(db, [tenantId]));
   await app?.close();
 });

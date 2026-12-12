@@ -16,13 +16,29 @@ CREATE TABLE business.employee_notes (
   author_id    uuid NOT NULL,
   body         text NOT NULL,
   pinned       boolean NOT NULL DEFAULT false,
-  rowversion    bigint      NOT NULL DEFAULT 1,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
   created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
   updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT employee_notes_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_notes_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_notes_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX employee_notes_tenant_employee_idx

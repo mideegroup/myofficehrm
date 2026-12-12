@@ -28,11 +28,10 @@ import {
 import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
 import type { TenantId } from "@myofficehrm/types";
 
 import { EntitlementCheckService } from "../../shared/entitlement/entitlement-check.service.js";
-import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
-import { TenantSeedRepository } from "../../shared/provisioning/tenant-seed.repository.js";
 import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import { EntitlementService } from "../entitlement/entitlement.service.js";
 import {
@@ -71,7 +70,9 @@ import {
  * controllable input, not a function of test ordering.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 120_000;
 const SETUP_TOKEN = "spec-setup-token-0123456789abcdef";
@@ -120,8 +121,6 @@ let mailer: RecordingWelcomeMailer;
 let context: TenantContext;
 let repo: AuthRepository;
 let entitlementCheck: EntitlementCheckService;
-let entitlementRepo: EntitlementRepository;
-let seedRepo: TenantSeedRepository;
 // Second context for the TENANT_FIXED_ID suite — shares the URL-keyed
 // runtime pool, so it stays open until the outer afterAll (closing it
 // early would end the pool the main context still uses).
@@ -221,12 +220,36 @@ async function assertConvergedOnce(
     );
     expect(admin).toBeDefined();
     expect(admin!.status).toBe("invited");
+    expect(admin!.userType).toBe("user");
+    expect(admin!.platformUserId).toBeNull();
+    expect(admin!.email).toBe(inp.adminEmail);
+
+    // adr/0009's bootstrap principal is the first tenant row and the
+    // honest author of every seed write. The literal is the contract —
+    // catalog tests deliberately do not import the business package.
+    const systemPrincipalId = "00000000-0000-0000-0000-000000000001";
+    const system = await repo.findUserById(systemPrincipalId);
+    expect(system).toBeDefined();
+    expect(system).toMatchObject({
+      id: systemPrincipalId,
+      userType: "system_job",
+      platformUserId: null,
+      isVisible: false,
+      status: "active",
+      createdBy: systemPrincipalId,
+    });
+    expect(admin!.createdBy).toBe(systemPrincipalId);
 
     const invites = await repo.listUserTokensForUser(admin!.id, "invite");
     expect(invites.filter((t) => t.status === "pending")).toHaveLength(1);
 
     const role = await repo.findRoleByKey("tenant-admin");
     expect(role).toBeDefined();
+    expect(role!.createdBy).toBe(systemPrincipalId);
+    const alumni = await repo.findRoleByKey("alumni");
+    expect(alumni).toBeDefined();
+    expect(alumni!.isSystem).toBe(true);
+    expect(alumni!.createdBy).toBe(systemPrincipalId);
     for (const key of SEED_PERMISSION_KEYS) {
       expect(await repo.findPermissionByKey(key), key).toBeDefined();
     }
@@ -255,29 +278,8 @@ async function assertConvergedOnce(
   );
 }
 
-async function cleanupTenant(
-  tenantId: string,
-  adminEmail: string,
-): Promise<void> {
-  await run(tenantId, async () => {
-    const admin = await repo.findUserByNormalizedEmail(
-      normalizeEmail(adminEmail),
-    );
-    if (admin !== undefined) await repo.deleteUser(admin.id);
-    const role = await repo.findRoleByKey("tenant-admin");
-    if (role !== undefined) await repo.deleteRole(role.id);
-    for (const key of SEED_PERMISSION_KEYS) {
-      const perm = await repo.findPermissionByKey(key);
-      if (perm !== undefined) await repo.deletePermission(perm.id);
-    }
-    await repo.deletePasswordPolicy();
-    await repo.deleteAllEvents();
-    await entitlementRepo.deleteAllFor(tenantId);
-    // The seeded vocabulary (leave types + qualification types) —
-    // seed-written catalogs no domain repo owns; orphaned rows would
-    // be invisible to the catalog-tenant sweep on later runs.
-    await seedRepo.deleteSeededVocabulary(tenantId);
-  });
+async function cleanupTenant(tenantId: string): Promise<void> {
+  await deleteTenantFixtureRows([tenantId]);
   await platform.run((db) => deleteProvisioningFixtureRows(db, [tenantId]));
 }
 
@@ -300,15 +302,13 @@ beforeAll(async () => {
   context = app.get(TenantContext);
   repo = app.get(AuthRepository);
   entitlementCheck = app.get(EntitlementCheckService);
-  entitlementRepo = app.get(EntitlementRepository);
-  seedRepo = app.get(TenantSeedRepository);
 
   // Self-healing sweep: any spec-prefixed tenant left by a crashed run
   // goes away before the gate can see it.
   const stale = await platform.run((db) => listTenants(db));
   for (const t of stale) {
     if (SPEC_PREFIXES.some((p) => t.slug.startsWith(p))) {
-      await cleanupTenant(t.id, `admin-${t.slug}@spec.invalid`);
+      await cleanupTenant(t.id);
     }
   }
 });
@@ -320,8 +320,8 @@ beforeAll(async () => {
 afterEach(async () => {
   if (!DB) return;
   while (fixtureTenants.length > 0) {
-    const { tenantId, adminEmail } = fixtureTenants.pop()!;
-    await cleanupTenant(tenantId, adminEmail);
+    const { tenantId } = fixtureTenants.pop()!;
+    await cleanupTenant(tenantId);
   }
 });
 
@@ -329,8 +329,8 @@ afterAll(async () => {
   if (!DB) return;
   try {
     while (fixtureTenants.length > 0) {
-      const { tenantId, adminEmail } = fixtureTenants.pop()!;
-      await cleanupTenant(tenantId, adminEmail);
+      const { tenantId } = fixtureTenants.pop()!;
+      await cleanupTenant(tenantId);
     }
   } finally {
     delete process.env.PROVISIONING_SETUP_TOKEN;

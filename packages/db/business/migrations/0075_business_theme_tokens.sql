@@ -15,18 +15,32 @@ CREATE TABLE business.theme_tokens (
   token                text NOT NULL,
   value                text NOT NULL,
   schema_version       integer NOT NULL,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at           timestamptz NOT NULL DEFAULT now(),
-  updated_at           timestamptz NOT NULL DEFAULT now(),
-  created_by           uuid, -- value ref → users; NULL = system
-  deleted_at           timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at            timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, theme_definition_id, token),
   CHECK (schema_version > 0),
   FOREIGN KEY (tenant_id, theme_definition_id)
-    REFERENCES business.theme_definitions (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.theme_definitions (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT theme_tokens_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT theme_tokens_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT theme_tokens_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX theme_tokens_tenant_theme_definition_idx

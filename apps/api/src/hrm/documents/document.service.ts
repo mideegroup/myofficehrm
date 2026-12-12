@@ -388,6 +388,7 @@ export class DocumentService {
           sizeBytes: file.size,
           status: "scanning",
           uploadedBy: actor.userId,
+          createdBy: actor.userId,
         });
         const doc = await this.repo.insertEmployeeDocument(tx, {
           employeeId: targetId,
@@ -602,6 +603,7 @@ export class DocumentService {
     return this.repo.withTx(async (tx) => {
       const updated = await this.repo.updateFileObject(tx, file.id, {
         status,
+        updatedBy: actor.userId,
         // 07 §8's 30-day purge clock starts at the VERDICT (the file_objects quarantine timestamp —
         // never created_at: a 60-day-old file quarantined today hasn't
         // aged at all).
@@ -895,7 +897,10 @@ export class DocumentService {
             v !== undefined && existing[k as keyof typeof existing] !== v,
         ),
       );
-      const row = await this.repo.updateEmployeeDocument(tx, id, patch);
+      const row = await this.repo.updateEmployeeDocument(tx, id, {
+        ...patch,
+        updatedBy: actor.userId,
+      });
       if (row === undefined) throw documentNotFound("EmployeeDocument");
       await this.audit.append(
         tx,
@@ -1142,10 +1147,7 @@ export class DocumentService {
       hardDeletePermission: "documents:hard-delete",
       find: (tx, id) => this.repo.findEmployeeDocumentById(tx, id, true),
       write: (tx, id, patch) =>
-        this.repo.updateEmployeeDocumentVisibility(tx, id, {
-          deletedAt: patch.deletedAt,
-          purgedAt: patch.purgedAt,
-        }),
+        this.repo.updateEmployeeDocumentVisibility(tx, id, patch),
       // Doc → file row, in that order — the RESTRICT FKs demand it.
       // The BYTES retire post-commit in `hardDelete` (storage is not
       // transactional; an orphaned object is the honest edge, never a

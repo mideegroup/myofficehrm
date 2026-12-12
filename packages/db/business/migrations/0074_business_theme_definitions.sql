@@ -29,12 +29,15 @@ CREATE TABLE business.theme_definitions (
   scheme         text NOT NULL,
   mode_default   text NOT NULL,
   published_at   timestamptz,
-  published_by   uuid, -- value ref → users
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now(),
-  created_by     uuid, -- value ref → users; NULL = system
-  deleted_at     timestamptz,
+  -- value ref → users
+  published_by   uuid,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at      timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, key, version),
@@ -42,7 +45,23 @@ CREATE TABLE business.theme_definitions (
   CHECK (version > 0),
   CHECK (status IN ('draft', 'published', 'superseded')),
   CHECK (schema_version > 0),
-  CHECK (mode_default IN ('light', 'dark', 'system'))
+  CHECK (mode_default IN ('light', 'dark', 'system')),
+  CONSTRAINT theme_definitions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT theme_definitions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT theme_definitions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT theme_definitions_published_by_actor_fkey
+    FOREIGN KEY (tenant_id, published_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- §7.1: at most ONE open draft per logical def — live-only predicate:

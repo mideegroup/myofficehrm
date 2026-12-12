@@ -31,24 +31,54 @@
 CREATE TABLE business.audit_logs (
   tenant_id       uuid        NOT NULL,
   id              uuid        NOT NULL DEFAULT gen_random_uuid(),
-  seq             bigint      NOT NULL,          -- per-tenant chain order
-  actor_id        uuid,                          -- null: system events
+  -- per-tenant chain order
+  seq             bigint      NOT NULL,
+  -- null: system events
+  actor_id        uuid,
   actor_type      text        NOT NULL
-                  CHECK (actor_type IN ('user', 'apikey', 'system')),
+    CHECK (actor_type IN ('user', 'api_user', 'system_job', 'support')),
   action          text        NOT NULL,
   entity_type     text,
   entity_id       uuid,
-  "timestamp"     timestamptz NOT NULL,          -- writer-supplied (see header)
-  changed_fields  jsonb,                         -- sorted field-name list
-  previous_values jsonb,                         -- redacted: never secrets
-  new_values      jsonb,                         -- redacted: never secrets
+  -- writer-supplied (see header)
+  "timestamp"     timestamptz NOT NULL,
+  -- sorted field-name list
+  changed_fields  jsonb,
+  -- redacted: never secrets
+  previous_values jsonb,
+  -- redacted: never secrets
+  new_values      jsonb,
   request_id      text,
   ip              inet,
   user_agent      text,
-  prev_hash       text,                          -- hash of the previous row
-  hash            text        NOT NULL,          -- this row's chain hash
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  PRIMARY KEY (tenant_id, id)
+  -- hash of the previous row
+  prev_hash       text,
+  -- this row's chain hash
+  hash            text        NOT NULL,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
+  PRIMARY KEY (tenant_id, id),
+  CONSTRAINT audit_logs_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT audit_logs_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT audit_logs_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT audit_logs_actor_id_actor_fkey
+    FOREIGN KEY (tenant_id, actor_id)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- The fork backstop: one seq per (tenant, chain position). The advisory

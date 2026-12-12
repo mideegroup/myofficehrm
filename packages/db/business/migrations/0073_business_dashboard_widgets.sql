@@ -18,19 +18,33 @@ CREATE TABLE business.dashboard_widgets (
   required_permission      text,
   required_module          text,
   schema_version           integer NOT NULL,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at               timestamptz NOT NULL DEFAULT now(),
-  updated_at               timestamptz NOT NULL DEFAULT now(),
-  created_by               uuid, -- value ref → users; NULL = system
-  deleted_at               timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at                timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, dashboard_definition_id, key),
   CHECK (key ~ '^[a-z][a-z0-9-]{0,63}$'),
   CHECK (schema_version > 0),
   FOREIGN KEY (tenant_id, dashboard_definition_id)
-    REFERENCES business.dashboard_definitions (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.dashboard_definitions (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT dashboard_widgets_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT dashboard_widgets_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT dashboard_widgets_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX dashboard_widgets_tenant_dashboard_definition_idx

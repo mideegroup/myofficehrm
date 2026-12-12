@@ -47,6 +47,8 @@ const ROW: MenuDefinitionRow = {
   createdAt: NOW,
   updatedAt: NOW,
   createdBy: null,
+  updatedBy: null,
+  deletedBy: null,
   deletedAt: null,
   purgedAt: null,
 };

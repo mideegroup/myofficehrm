@@ -22,6 +22,7 @@ import {
   findTenantForErasure,
   resolveEraseSubject,
   SUBJECT_TYPE_LEAVE_REQUEST,
+  SYSTEM_PRINCIPAL_ID,
   WORKFLOW_TYPE_LEAVE_REQUEST,
   type ErasureSubject,
   type ErasureTenant,
@@ -41,7 +42,8 @@ import { STORAGE_PROVIDER } from "./shared/documents/storage-provider.js";
  *    (engine assertions here cover the artifact's `tables`/`files`
  *    payload; the filesystem write itself is erase.ts's thin shell)
  *  • `subject` — every `employeeId`-keyed row dies FK-complete, the
- *    linked user's account dies, the sibling employee is untouched,
+ *    linked user's credential/session rows die, their principal is
+ *    anonymised rather than deleted, the sibling employee is untouched,
  *    `audit_logs` stays (leave-append-only), the tenant DEK survives
  *  • `tenant` — every tenant-keyed row dies, the tenant tombstones,
  *    the DEK shreds (post-shred ciphertext → DekNotFoundError), the
@@ -189,6 +191,7 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
 
   const u1 = randomUUID();
   const u2 = randomUUID();
+  const uApi = randomUUID();
   const e1 = randomUUID();
   const e2 = randomUUID();
   const d1 = randomUUID();
@@ -229,12 +232,25 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     await q("SELECT set_config('app.current_tenant_id', $1::text, true)", [
       tenantId,
     ]);
-    // users — u1 carries a sealed totp; e1→u1, e2→u2.
+    // users — the invariant-carrying principal set: the tenant's
+    // system_job principal first (erasure stamps it as the anonymising
+    // actor), then u1/u2 with the pre-PR-C self-id platform placeholder,
+    // plus one api_user to own the API key. u1 carries a sealed totp;
+    // e1→u1, e2→u2.
     await q(
       `INSERT INTO business.users
-         (tenant_id, id, email, normalized_email, password_hash, display_name, status, totp_secret)
-       VALUES ($1, $2, $3, $3, 'spec-hash', 'Era One', 'active', $4),
-              ($1, $5, $6, $6, 'spec-hash', 'Era Two', 'active', NULL)`,
+         (tenant_id, id, user_type, platform_user_id, is_visible,
+          email, normalized_email, password_hash, display_name, status, created_by)
+       VALUES ($1, $2, 'system_job', NULL, false,
+               NULL, NULL, 'spec-hash', 'System Job', 'active', $2)`,
+      [tenantId, SYSTEM_PRINCIPAL_ID],
+    );
+    await q(
+      `INSERT INTO business.users
+         (tenant_id, id, platform_user_id, email, normalized_email,
+          password_hash, display_name, status, totp_secret)
+       VALUES ($1, $2, $2, $3, $3, 'spec-hash', 'Era One', 'active', $4),
+              ($1, $5, $5, $6, $6, 'spec-hash', 'Era Two', 'active', NULL)`,
       [
         tenantId,
         u1,
@@ -243,6 +259,14 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
         u2,
         `e2@${seedSlug}.invalid`,
       ],
+    );
+    await q(
+      `INSERT INTO business.users
+         (tenant_id, id, user_type, platform_user_id, email, normalized_email,
+          password_hash, display_name, status)
+       VALUES ($1, $2, 'api_user', NULL, NULL, NULL,
+               'spec-hash', 'Spec API', 'active')`,
+      [tenantId, uApi],
     );
     // Org nodes first — employees FKs them; departments.manager_id
     // backfills after employees exist (the circular is the same one
@@ -487,8 +511,9 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
       [tenantId, sg1, d1],
     );
     await q(
-      `INSERT INTO business.user_roles (tenant_id, user_id, role_id, scope_manager_id)
-       VALUES ($1, $2, $3, $4)`,
+      `INSERT INTO business.user_roles
+         (tenant_id, user_id, role_id, scope_type, scope_manager_id)
+       VALUES ($1, $2, $3, 'scoped', $4)`,
       [tenantId, u1, r1, e1],
     );
     await q(
@@ -512,9 +537,9 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
       [tenantId, u1],
     );
     await q(
-      `INSERT INTO business.api_keys (tenant_id, name, key_hash, created_by)
-       VALUES ($1, 'spec-key', 'key-hash', $2)`,
-      [tenantId, u1],
+      `INSERT INTO business.api_keys (tenant_id, user_id, name, key_hash, created_by)
+       VALUES ($1, $2, 'spec-key', 'key-hash', $3)`,
+      [tenantId, uApi, u1],
     );
     await q(
       `INSERT INTO business.authentication_events (tenant_id, user_id, event_type, success)
@@ -898,7 +923,9 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           `${table} still holds subject rows`,
         ).toBe(0);
       }
-      // The subject's own rows + linked account are gone.
+      // The subject's employee row is gone; the linked principal is
+      // ANONYMISED, never deleted (adr/0009) — every actor FK elsewhere
+      // still resolves to it.
       expect(
         await count(t, "business.employees", "tenant_id=$1 AND id=$2", [
           t,
@@ -910,7 +937,35 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           t,
           seed.userId1,
         ]),
-      ).toBe(0);
+      ).toBe(1);
+      const principal = await sel<{
+        email: string | null;
+        normalized_email: string | null;
+        display_name: string;
+        status: string;
+        platform_user_id: string | null;
+        is_visible: boolean;
+        updated_by: string | null;
+      }>(
+        t,
+        `SELECT email, normalized_email, display_name, status,
+                platform_user_id, is_visible, updated_by
+           FROM business.users
+          WHERE tenant_id=$1 AND id=$2`,
+        [t, seed.userId1],
+      );
+      expect(principal).toHaveLength(1);
+      expect(principal[0]).toMatchObject({
+        email: null,
+        normalized_email: null,
+        display_name: "Erased principal",
+        status: "revoked",
+        platform_user_id: null,
+        is_visible: false,
+        updated_by: SYSTEM_PRINCIPAL_ID,
+      });
+      expect(result.deleted["business.users"] ?? 0).toBe(0);
+      expect(result.retained["business.users"]).toBe(1);
       for (const table of [
         "sessions",
         "user_tokens",
@@ -927,12 +982,16 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           `${table} still holds the subject's user rows`,
         ).toBe(0);
       }
+      // API keys belong to their api_user principal, not the human
+      // operator who created them (adr/0009) — subject erasure leaves
+      // the key row, and its created_by actor pointer remains FK-valid
+      // against the anonymised principal.
       expect(
         await count(t, "business.api_keys", "tenant_id=$1 AND created_by=$2", [
           t,
           seed.userId1,
         ]),
-      ).toBe(0);
+      ).toBe(1);
       expect(
         await count(t, "business.import_jobs", "tenant_id=$1 AND actor_id=$2", [
           t,
@@ -1165,6 +1224,16 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       expect(await count(t, "business.audit_logs", "tenant_id=$1", [t])).toBe(
         2,
       );
+      expect(
+        await count(
+          t,
+          "business.audit_logs",
+          `tenant_id=$1 AND actor_id=$2 AND EXISTS (
+             SELECT 1 FROM business.users u
+              WHERE u.tenant_id=$1 AND u.id=$2)`,
+          [t, seed.userId1],
+        ),
+      ).toBe(1);
       // ── The DEK survives — the sibling's ciphertext still opens ──
       const sibCipher = (
         await sel<{ value: string }>(

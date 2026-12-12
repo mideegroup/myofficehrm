@@ -30,10 +30,27 @@ CREATE TABLE business.scheduled_jobs (
   locked_at   timestamptz,
   last_run_at timestamptz,
   last_error  text,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at  timestamptz NOT NULL DEFAULT now(),
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
-  CHECK (status IN ('pending', 'running', 'done', 'failed', 'cancelled'))
+  CHECK (status IN ('pending', 'running', 'done', 'failed', 'cancelled')),
+  CONSTRAINT scheduled_jobs_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT scheduled_jobs_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT scheduled_jobs_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- The claim set: due pending rows in schedule order. The runner claims

@@ -37,7 +37,12 @@ import { DocumentRepository } from "./shared/documents/document.repository.js";
 import { EmployeeRepository } from "./shared/employee/employee.repository.js";
 import { StudioEngineService } from "./shared/studio/studio-engine.service.js";
 import { StudioRepository } from "./shared/studio/studio.repository.js";
+import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 import { StudioFormsService } from "./studio/studio-forms.service.js";
 import { StudioMenusService } from "./studio/studio-menus.service.js";
 
@@ -70,6 +75,7 @@ const TEST_TIMEOUT = 120_000;
 
 let app: INestApplicationContext;
 let context: TenantContext;
+let authRepo: AuthRepository;
 let consistency: ConsistencyService;
 let consistencyRepo: ConsistencyRepository;
 let studioRepo: StudioRepository;
@@ -81,9 +87,10 @@ let engine: StudioEngineService;
 let owner: Awaited<ReturnType<typeof connectErasure>> | undefined;
 const tenantIds: string[] = [];
 
-function freshTenant(): string {
+async function freshTenant(): Promise<string> {
   const id = randomUUID();
   tenantIds.push(id);
+  await run(id, () => seedActorPrincipalFixtures(authRepo));
   return id;
 }
 
@@ -128,7 +135,7 @@ function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
 
 function actor(tenantId: string): AuthPrincipal {
   return {
-    userId: randomUUID() as UserId,
+    userId: TEST_ACTOR_PRINCIPAL_ID as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -422,6 +429,7 @@ beforeAll(async () => {
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await boot();
   context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
   consistency = app.get(ConsistencyService);
   consistencyRepo = app.get(ConsistencyRepository);
   studioRepo = app.get(StudioRepository);
@@ -481,7 +489,7 @@ describe("P4-T10 consistency.check — config-engine §14 planted drift", () => 
     "S1–S8 journal with their severities + fingerprints; a fixed finding resolves by absence",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId);
       const employee = await seedEmployee(tenantId);
       await allowSchemaVersionZero(tenantId, ["custom_field_definitions"]);
@@ -769,7 +777,7 @@ describe("P4-T10 consistency.check — config-engine §14 planted drift", () => 
     "synthetic v0 form publishes at v1 with the schema-upgraded audit row",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId);
       await allowSchemaVersionZero(tenantId, [
         "form_definitions",
@@ -851,7 +859,7 @@ describe("P4-T10 consistency.check — config-engine §14 planted drift", () => 
     "synthetic v0 menu publish migrates and normalizes child rows through the composite machine",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId);
       await allowSchemaVersionZero(tenantId, [
         "menu_definitions",
@@ -916,7 +924,7 @@ describe("P4-T10 consistency.check — config-engine §14 planted drift", () => 
     "newer-than-current defs mark at resolve and reject SCHEMA_VERSION_UNSUPPORTED at write/publish",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId);
       const employee = await seedEmployee(tenantId);
       const seeded = await run(tenantId, () =>
@@ -973,7 +981,7 @@ describe("P4-T10 consistency.check — config-engine §14 planted drift", () => 
     "§8.4 degradation matrix: below-floor, dangling refs/settings, unknown component, removed option",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId);
       await allowSchemaVersionZero(tenantId, ["form_definitions"]);
       await run(tenantId, () =>
@@ -1079,7 +1087,7 @@ describe("P4-T10 consistency.check — config-engine §14 planted drift", () => 
     "dangling form binding marks unresolved while a shrunken select keeps authoritative current options",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId);
       const employee = await seedEmployee(tenantId);
       await run(tenantId, () =>
@@ -1170,7 +1178,7 @@ describe("P4-T10 review round — child inventory + file posture", () => {
     "content rows journal S1/S7 with per-child fingerprints while registry drift stays S2",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await allowSchemaVersionZero(tenantId, ["form_fields"]);
       await seedPublishedRegistryDrift(tenantId);
       await run(tenantId, () =>
@@ -1275,7 +1283,7 @@ describe("P4-T10 review round — child inventory + file posture", () => {
     "tightened file config journals S5; uppercase references are not deletions; purge keeps S8 open",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId);
       const employee = await seedEmployee(tenantId);
       await insertCustomField(tenantId, {
@@ -1382,7 +1390,7 @@ describe("P4-T10 review round — child inventory + file posture", () => {
     "newer-than-current content rows reject publish and revise with SCHEMA_VERSION_UNSUPPORTED",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       const principal = actor(tenantId);
       const seeded = await run(tenantId, () =>
         studioRepo.withTx(async (tx) => {
@@ -1465,7 +1473,7 @@ describe("P4-T10 review round — child inventory + file posture", () => {
       expect(errorCode(formPublish)).toBe("SCHEMA_VERSION_UNSUPPORTED");
 
       // Revise needs a chain without a live draft — a separate tenant.
-      const reviseTenant = freshTenant();
+      const reviseTenant = await freshTenant();
       const revisePrincipal = actor(reviseTenant);
       const reviseSource = await run(reviseTenant, () =>
         studioRepo.withTx(async (tx) => {

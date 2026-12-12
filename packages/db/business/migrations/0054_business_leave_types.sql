@@ -41,18 +41,32 @@ CREATE TABLE business.leave_types (
   allow_negative_balance boolean NOT NULL DEFAULT false,
   unit                   text NOT NULL DEFAULT 'day',
   active                 boolean NOT NULL DEFAULT true,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at             timestamptz NOT NULL DEFAULT now(),
-  updated_at             timestamptz NOT NULL DEFAULT now(),
-  created_by             uuid, -- value ref → users; NULL = system/seed
-  deleted_at             timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at              timestamptz,
   PRIMARY KEY (tenant_id, id),
   -- §2.1 + §10: the code is reserved FOREVER — archived/purged rows
-  -- still hold it (NOT a partial unique).
-  UNIQUE (tenant_id, code_normalized),
+    -- still hold it (NOT a partial unique).
+    UNIQUE (tenant_id, code_normalized),
   CHECK (unit IN ('day', 'hour')),
-  CHECK (color IS NULL OR color ~ '^#[0-9a-fA-F]{6}$')
+  CHECK (color IS NULL OR color ~ '^#[0-9a-fA-F]{6}$'),
+  CONSTRAINT leave_types_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_types_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_types_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 ALTER TABLE business.leave_types ENABLE ROW LEVEL SECURITY;

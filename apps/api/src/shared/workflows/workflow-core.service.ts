@@ -3,6 +3,7 @@ import type { z } from "zod";
 
 import {
   SEED_LEAVE_REQUEST_WORKFLOW,
+  SYSTEM_PRINCIPAL_ID,
   type WorkflowGraphRows,
 } from "@myofficehrm/db-business";
 
@@ -419,7 +420,7 @@ export class WorkflowCoreService {
     const system = opts?.system === true;
     return {
       action,
-      actorType: system ? "system" : "user",
+      actorType: system ? "system_job" : "user",
       ...(system ? {} : { actorId: actor.userId }),
       entityType,
       entityId,
@@ -605,7 +606,7 @@ export class WorkflowCoreService {
       action: "workflow.instance.started",
       ...(startedActorId !== null
         ? { actorId: startedActorId, actorType: "user" as const }
-        : { actorType: "system" as const }),
+        : { actorType: "system_job" as const }),
       entityType: "workflowInstance",
       entityId: instance.id,
       newValues: {
@@ -1214,7 +1215,7 @@ export class WorkflowCoreService {
         if (updated === undefined) throw workflowNotFound("WorkflowInstance");
         await this.audit.append(tx, this.tenantId(), {
           action: "workflow.task.assigned",
-          actorType: "system",
+          actorType: "system_job",
           entityType: "workflowTask",
           entityId: waitTask.id,
           newValues: {
@@ -1289,7 +1290,7 @@ export class WorkflowCoreService {
         });
         await this.audit.append(tx, this.tenantId(), {
           action: "workflow.task.completed",
-          actorType: "system",
+          actorType: "system_job",
           entityType: "workflowTask",
           entityId: record.id,
           newValues: {
@@ -1376,7 +1377,7 @@ export class WorkflowCoreService {
         });
         await this.audit.append(tx, this.tenantId(), {
           action: "workflow.task.completed",
-          actorType: "system",
+          actorType: "system_job",
           entityType: "workflowTask",
           entityId: record.id,
           newValues: {
@@ -1456,7 +1457,7 @@ export class WorkflowCoreService {
             : "workflow.instance.completed";
         await this.audit.append(tx, this.tenantId(), {
           action: terminalEvent,
-          actorType: cause.actor === undefined ? "system" : "user",
+          actorType: cause.actor === undefined ? "system_job" : "user",
           ...(cause.actor === undefined ? {} : { actorId: cause.actor.userId }),
           entityType: "workflowInstance",
           entityId: terminal.id,
@@ -1774,7 +1775,7 @@ export class WorkflowCoreService {
         : null;
     await this.audit.append(tx, tenantId, {
       action: input.action,
-      actorType: "system",
+      actorType: "system_job",
       entityType: "workflowTask",
       entityId: task.id,
       newValues: input.values,
@@ -1870,7 +1871,7 @@ export class WorkflowCoreService {
         });
         await this.audit.append(tx, this.tenantId(), {
           action: "workflow.task.completed",
-          actorType: "system",
+          actorType: "system_job",
           entityType: "workflowTask",
           entityId: record.id,
           newValues: {
@@ -2308,6 +2309,7 @@ export class WorkflowCoreService {
         decidedAt,
         comment,
         decisionIdempotencyKey: input.idempotencyKey ?? null,
+        updatedBy: actor.userId,
       })
       .catch((error: unknown) => {
         if (isUniqueViolation(error)) {
@@ -2726,10 +2728,13 @@ export class WorkflowCoreService {
       throw workflowInstanceState(instance.status);
     }
     const cancelledAt = new Date();
+    const writeActorId =
+      opts?.system === true ? SYSTEM_PRINCIPAL_ID : actor.userId;
     const updated = await this.repo.updateWorkflowInstanceStatus(
       tx,
       instance.id,
       { status: "cancelled", completedAt: cancelledAt },
+      writeActorId,
     );
     if (updated === undefined) throw workflowNotFound("WorkflowInstance");
     // Pending tasks cascade; decided/skipped rows keep their record —
@@ -2738,6 +2743,7 @@ export class WorkflowCoreService {
     const cancelledTasks = await this.repo.cancelPendingWorkflowTasks(
       tx,
       instance.id,
+      writeActorId,
     );
     await this.audit.append(
       tx,

@@ -654,6 +654,7 @@ function canonicalAxisHash(caller: StudioCaller): string {
   const grants = p.scope.grants.map((g) => ({
     roleKey: g.roleKey,
     keys: [...g.keys].sort(),
+    scopeType: g.scopeType,
     scopeDepartmentId: g.scopeDepartmentId,
     scopeLocationId: g.scopeLocationId,
     scopeManagerId: g.scopeManagerId,

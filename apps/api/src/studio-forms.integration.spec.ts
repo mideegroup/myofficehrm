@@ -27,13 +27,20 @@ import {
   type StudioCaller,
 } from "./shared/studio/studio-engine.service.js";
 import { StudioRepository } from "./shared/studio/studio.repository.js";
+import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 import { StudioFormsController } from "./studio/studio-forms.controller.js";
 import { StudioFormsService } from "./studio/studio-forms.service.js";
 import type { PatchFormBody } from "./studio/studio-forms.dto.js";
 
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 // Self-provision the KMS fixture key exactly like the sibling specs —
 // nothing in CI sets it, and relying on another spec's process-wide env
 // leak makes this file's pass/fail a function of vitest worker ordering.
@@ -45,14 +52,16 @@ const TEST_TIMEOUT = 60_000;
 
 let app: INestApplicationContext;
 let context: TenantContext;
+let authRepo: AuthRepository;
 let forms: StudioFormsService;
 let engine: StudioEngineService;
 let studioRepo: StudioRepository;
 const tenantIds: string[] = [];
 
-function freshTenant(): string {
+async function freshTenant(): Promise<string> {
   const id = randomUUID();
   tenantIds.push(id);
+  await run(id, () => seedActorPrincipalFixtures(authRepo));
   return id;
 }
 
@@ -97,7 +106,7 @@ function actor(tenantId: string, sysadmin = false): AuthPrincipal {
     "studio:publish",
   ]);
   return {
-    userId: randomUUID() as UserId,
+    userId: TEST_ACTOR_PRINCIPAL_ID as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -198,6 +207,7 @@ beforeAll(async () => {
   process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   app = await boot();
   context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
   forms = app.get(StudioFormsService);
   engine = app.get(StudioEngineService);
   studioRepo = app.get(StudioRepository);
@@ -221,7 +231,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "round-trips create → tree save → publish → revise → publish → unpublish, feeding resolveForm",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const created = await forms.create(
@@ -272,7 +282,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "create idempotency replays the original mint and rejects a foreign payload",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const key = `idem-${randomUUID()}`;
@@ -296,7 +306,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "invalid trees 422 at save and dry-run validate, leaving the prior committed tree intact",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const created = await forms.create(
@@ -342,7 +352,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "publish re-checks custom-field liveness after a mid-draft deactivation",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const key = `cf_${randomUUID().slice(0, 8).replace(/-/g, "x")}`;
@@ -387,7 +397,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "tighten-only overrides reject at save and stale-loose rows reject again at publish",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const created = await forms.create(
@@ -446,7 +456,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "concurrent double-publish on the same draft yields exactly one STUDIO_PUBLISH_CONFLICT",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const created = await forms.create(
@@ -481,7 +491,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "publishing an already-published row is the caller's own state error, not a race conflict",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const created = await forms.create(
@@ -509,7 +519,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "published rows cannot archive; superseded rows archive/restore/purge/unpurge and drafts hard-delete",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId, true);
         const created = await forms.create(
@@ -543,7 +553,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "archived drafts accept content corrections while purged drafts stay frozen",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId, true);
         const created = await forms.create(
@@ -577,7 +587,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "rejects a repeated bindingRef at save — one placement per binding",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const created = await forms.create(
@@ -616,7 +626,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "revise replays its Idempotency-Key instead of conflicting on the live draft",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         const created = await forms.create(
@@ -640,7 +650,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "a revise retry replays even after the source version is archived",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId, true);
         const created = await forms.create(
@@ -675,7 +685,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "the purged list view is sysadmin-only",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const admin = actor(tenantId);
         await expectHttpError(
@@ -697,7 +707,7 @@ describe("P4-T5 /studio/forms — tree + lifecycle + resolved descriptors", () =
     "a revoked custom-field axis wins over the frozen published override at resolve time",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         // The admin axis holds only for admin-role callers — the spec actor
         // needs tenant-admin here or the field filters regardless.

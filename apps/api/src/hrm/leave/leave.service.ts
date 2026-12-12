@@ -38,6 +38,7 @@ import type { StoredUpload } from "../../shared/documents/upload-storage.engine.
 import {
   type DirectoryEntryRow,
   EmployeeRepository,
+  SYSTEM_PRINCIPAL_ID,
 } from "../../shared/employee/employee.repository.js";
 import { EmployeeRowsetRepository } from "../../shared/employee/rowset.repository.js";
 import {
@@ -768,7 +769,10 @@ export class LeaveService implements OnModuleInit {
         }
       }
 
-      const row = await this.repo.updateLeaveType(tx, id, patch);
+      const row = await this.repo.updateLeaveType(tx, id, {
+        ...patch,
+        updatedBy: actor.userId,
+      });
       if (row === undefined) throw leaveNotFound("LeaveType");
 
       const warnings =
@@ -1020,6 +1024,7 @@ export class LeaveService implements OnModuleInit {
           tx,
           predecessor.id,
           input.effectiveFrom,
+          actor.userId,
         );
       }
       const row = await this.repo.insertLeavePolicy(tx, {
@@ -1227,7 +1232,12 @@ export class LeaveService implements OnModuleInit {
         }
       }
 
-      const row = await this.repo.updateLeavePolicyEffectiveTo(tx, id, newTo);
+      const row = await this.repo.updateLeavePolicyEffectiveTo(
+        tx,
+        id,
+        newTo,
+        actor.userId,
+      );
       if (row === undefined) throw leaveNotFound("LeavePolicy");
       await this.audit.append(
         tx,
@@ -1724,7 +1734,7 @@ export class LeaveService implements OnModuleInit {
           idempotencyKey: opts.idempotencyKey ?? null,
           createdBy: actor.userId,
         });
-        await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+        await this.repo.recomputeLeaveBalance(tx, key, yearStart, actor.userId);
         await this.outbox.append(tx, tenantId, {
           type: "leave.entitlement.posted",
           payload: {
@@ -1928,7 +1938,7 @@ export class LeaveService implements OnModuleInit {
           idempotencyKey: opts.idempotencyKey ?? null,
           createdBy: actor.userId,
         });
-        await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+        await this.repo.recomputeLeaveBalance(tx, key, yearStart, actor.userId);
         await this.outbox.append(tx, tenantId, {
           type: "leave.adjusted",
           payload: {
@@ -2413,10 +2423,11 @@ export class LeaveService implements OnModuleInit {
     // unique race rolls the SUBMIT back), instance id backfilled.
     let updated = await this.repo.updateLeaveRequest(tx, request.id, {
       status: "submitted",
+      updatedBy: actor.userId,
       amount: quantaToAmount(type.unit, amountQuanta),
     });
     if (updated === undefined) throw leaveRequestNotFound();
-    await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+    await this.repo.recomputeLeaveBalance(tx, key, yearStart, actor.userId);
     const employee = await this.employees.findEmployeeById(
       tx,
       request.employeeId,
@@ -2451,6 +2462,7 @@ export class LeaveService implements OnModuleInit {
     }
     updated = await this.repo.updateLeaveRequest(tx, request.id, {
       workflowInstanceId: instance.id,
+      updatedBy: actor.userId,
     });
     if (updated === undefined) throw leaveRequestNotFound();
     await this.outbox.append(tx, tenantId, {
@@ -2520,6 +2532,7 @@ export class LeaveService implements OnModuleInit {
     tx: BusinessTx,
     request: LeaveRequestRow,
     today: string,
+    actorId?: string,
   ): Promise<boolean> {
     if (request.unit !== "day") return false;
     if (request.startDate > today || request.endDate < today) return false;
@@ -2527,6 +2540,7 @@ export class LeaveService implements OnModuleInit {
       tx,
       request.employeeId,
       "onLeave",
+      actorId,
     );
     if (flipped === undefined) return false;
     await this.outbox.append(tx, this.tenantId(), {
@@ -2548,6 +2562,7 @@ export class LeaveService implements OnModuleInit {
     tx: BusinessTx,
     request: LeaveRequestRow,
     today: string,
+    actorId?: string,
   ): Promise<boolean> {
     if (request.unit !== "day") return false;
     const covering = await this.repo.listApprovedDayRequestsCovering(
@@ -2560,6 +2575,7 @@ export class LeaveService implements OnModuleInit {
       tx,
       request.employeeId,
       "active",
+      actorId,
     );
     if (flipped === undefined) return false;
     await this.outbox.append(tx, this.tenantId(), {
@@ -2593,6 +2609,7 @@ export class LeaveService implements OnModuleInit {
     const today = await this.businessTodayFor(tx, request.employeeId);
     const updated = await this.repo.updateLeaveRequest(tx, request.id, {
       status: "cancelled",
+      updatedBy: actor.userId,
     });
     if (updated === undefined) throw leaveRequestNotFound();
     // Σ re-assert — `pending` (submitted) or `taken` (approved) drops;
@@ -2604,7 +2621,7 @@ export class LeaveService implements OnModuleInit {
         period: leavePeriodStart(yearStart, request.startDate),
       };
       await this.repo.ensureLeaveBalance(tx, key, actor.userId);
-      await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+      await this.repo.recomputeLeaveBalance(tx, key, yearStart, actor.userId);
     }
     if (request.workflowInstanceId !== null) {
       await this.core.cancel(tx, request.workflowInstanceId, actor, meta, {
@@ -2613,7 +2630,12 @@ export class LeaveService implements OnModuleInit {
     }
     let onLeaveApplied = false;
     if (request.status === "approved") {
-      onLeaveApplied = await this.reevaluateOnLeaveEdge(tx, request, today);
+      onLeaveApplied = await this.reevaluateOnLeaveEdge(
+        tx,
+        request,
+        today,
+        actor.userId,
+      );
     }
     const period =
       request.amount === null
@@ -2632,7 +2654,7 @@ export class LeaveService implements OnModuleInit {
     });
     const entry: AuditEntryInput = {
       action: "leave.request.cancelled",
-      actorType: args.system === true ? "system" : "user",
+      actorType: args.system === true ? "system_job" : "user",
       ...(args.system === true ? {} : { actorId: actor.userId }),
       entityType: "leaveRequest",
       entityId: request.id,
@@ -2652,7 +2674,7 @@ export class LeaveService implements OnModuleInit {
   /**
    * §8.3's consumer — `employee.resigned`/`employee.terminated` ride
    * this on the outbox dispatch tx: every open request takes the §8.1
-   * cancel spine (`reason 'separation'`, `actorType 'system'` audit).
+   * cancel spine (`reason 'separation'`, `actorType 'system_job'` audit).
    * `deletedAt` archive deliberately does NOT cascade — no handler is
    * registered for it (the recorded posture).
    */
@@ -2676,10 +2698,10 @@ export class LeaveService implements OnModuleInit {
     await this.employees.findEmployeeByIdForNoKeyUpdate(tx, data.employeeId);
     // `core.cancel`'s signature still takes an AuthPrincipal — with
     // `system: true` the workflow-side audit stamps actorType
-    // 'system' and reads no `.userId` (the principal is vestigial,
-    // kept for the call shape).
+    // 'system_job', while the leave row's write tail uses this same
+    // system principal id.
     const actor = {
-      userId: data.actorId ?? "00000000-0000-0000-0000-000000000000",
+      userId: data.actorId ?? SYSTEM_PRINCIPAL_ID,
     } as AuthPrincipal;
     for (const request of requests) {
       // The list read is unlocked — a concurrent submit could have
@@ -2711,7 +2733,7 @@ export class LeaveService implements OnModuleInit {
    * P3-T6 / §4.4's stale-pending rule — the carryover sweep's seam:
    * every still-`submitted` request on the pair whose derived period
    * precedes `beforePeriod` takes the §8.1 cancel spine
-   * (`reason 'period-rollover'`, `actorType 'system'` audit,
+   * (`reason 'period-rollover'`, `actorType 'system_job'` audit,
    * `leave.cancelled` outbox) inside the caller's per-(employee,type)
    * tx. Each row locks FOR UPDATE and re-checks `submitted` — a
    * concurrent decide/cancel that landed between the sweep's
@@ -2735,10 +2757,10 @@ export class LeaveService implements OnModuleInit {
     );
     if (stale.length === 0) return [];
     // Same system principal as the §8.3 consumer — `system: true`
-    // makes the workflow-side audit actorType 'system' and reads no
-    // `.userId` (vestigial for the call shape).
+    // makes the workflow-side audit actorType 'system_job', while the
+    // leave row's write tail uses this same principal id.
     const actor = {
-      userId: "00000000-0000-0000-0000-000000000000",
+      userId: SYSTEM_PRINCIPAL_ID,
     } as AuthPrincipal;
     const cancelled: string[] = [];
     for (const row of stale) {
@@ -3219,12 +3241,18 @@ export class LeaveService implements OnModuleInit {
     const decidedAt = task.decidedAt ?? new Date();
     const updated = await this.repo.updateLeaveRequest(tx, id, {
       status: "approved",
+      updatedBy: actorId,
       decidedBy: actorId,
       decidedAt,
     });
     if (updated === undefined) throw leaveRequestNotFound();
-    await this.repo.recomputeLeaveBalance(tx, key, yearStart);
-    const onLeaveApplied = await this.applyOnLeaveEdge(tx, updated, today);
+    await this.repo.recomputeLeaveBalance(tx, key, yearStart, actorId);
+    const onLeaveApplied = await this.applyOnLeaveEdge(
+      tx,
+      updated,
+      today,
+      actorId,
+    );
     await this.outbox.append(tx, tenantId, {
       type: "leave.approved",
       payload: {
@@ -3305,11 +3333,12 @@ export class LeaveService implements OnModuleInit {
     const decidedAt = task.decidedAt ?? new Date();
     const updated = await this.repo.updateLeaveRequest(tx, id, {
       status: "rejected",
+      updatedBy: actorId,
       decidedBy: actorId,
       decidedAt,
     });
     if (updated === undefined) throw leaveRequestNotFound();
-    await this.repo.recomputeLeaveBalance(tx, key, yearStart);
+    await this.repo.recomputeLeaveBalance(tx, key, yearStart, actorId);
     await this.outbox.append(tx, tenantId, {
       type: "leave.rejected",
       payload: {
@@ -3863,6 +3892,7 @@ export class LeaveService implements OnModuleInit {
       }
       const updated = await this.repo.updateLeaveRequest(tx, id, {
         leaveTypeId: typeId,
+        updatedBy: actor.userId,
         startDate: merged.startDate,
         endDate: merged.endDate,
         startHalf: type.unit === "day" ? merged.startHalf : null,
@@ -4244,6 +4274,7 @@ export class LeaveService implements OnModuleInit {
           sizeBytes: file.size,
           status: "scanning",
           uploadedBy: actor.userId,
+          createdBy: actor.userId,
         }),
       // §11's "same MIME/size gates" — a request attachment is an
       // upload, not an import: §5.1's allowlist + mismatch gates apply.

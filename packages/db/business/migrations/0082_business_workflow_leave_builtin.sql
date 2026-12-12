@@ -5,6 +5,8 @@
 -- a parallel run: no task is re-minted, no decision replayed, and no
 -- notification re-emitted. The updates are idempotent conversion writes —
 -- already-pinned rows are untouched, and a re-run converges to a no-op.
+-- Conversion is tenant automation, so every minted or converted row stamps
+-- the constant system principal (adr/0009), not NULL.
 DO $$
 DECLARE
   tenant uuid;
@@ -25,12 +27,30 @@ BEGIN
   FOR tenant IN SELECT id FROM catalog.tenants WHERE status <> 'deleting' LOOP
     PERFORM set_config('app.current_tenant_id', tenant::text, true);
 
+    -- PR-B introduces the per-tenant system principal in the same migration
+    -- sequence that performs this conversion. Provisioning still seeds it
+    -- first for NEW tenants; this convergent insert is the upgrade-time
+    -- guarantee for tenants that already existed when 0082 ran. The
+    -- pre-PR-C password_hash column is still mandatory, so the row carries
+    -- the same well-formed-but-unusable argon2id placeholder provisioning
+    -- uses — never a real credential. created_by is the principal itself.
+    INSERT INTO business.users
+      (tenant_id, id, user_type, platform_user_id, is_visible,
+       email, normalized_email, password_hash, display_name, status,
+       created_by)
+    VALUES
+      (tenant, '00000000-0000-0000-0000-000000000001', 'system_job', NULL, false,
+       NULL, NULL,
+       '$argon2id$v=19$m=65536,t=3,p=4$b+J4iARNfe3P59DuRMNlfw$JIZwfwBSHQj45pwWGAgHgDEaZoCvSY99gCohG49c8xk',
+       'System Job', 'active', '00000000-0000-0000-0000-000000000001')
+    ON CONFLICT DO NOTHING;
+
     INSERT INTO business.workflow_definitions
       (tenant_id, key, name, description, type, subject_type, created_by)
     VALUES
       (tenant, 'leave-request', 'Leave request approval',
        'Built-in Phase-3 leave approval flow converted to a pinned workflow graph.',
-       'leave.request', 'leaveRequest', NULL)
+       'leave.request', 'leaveRequest', '00000000-0000-0000-0000-000000000001')
     ON CONFLICT (tenant_id, type) DO NOTHING;
 
     SELECT id INTO definition_id
@@ -46,7 +66,9 @@ BEGIN
       (tenant_id, workflow_definition_id, version, schema_version, status,
        published_at, published_by, created_by)
     VALUES
-      (tenant, definition_id, 1, 1, 'published', now(), NULL, NULL)
+      (tenant, definition_id, 1, 1, 'published', now(),
+       '00000000-0000-0000-0000-000000000001',
+       '00000000-0000-0000-0000-000000000001')
     ON CONFLICT (tenant_id, workflow_definition_id, version) DO NOTHING;
 
     SELECT id INTO version_id
@@ -63,19 +85,26 @@ BEGIN
       (tenant_id, workflow_version_id, key, type, config, schema_version, created_by)
     VALUES
       (tenant, version_id, 'leave-requested', 'trigger',
-       '{"eventType":"leave.requested","delivery":"transactional"}'::jsonb, 1, NULL),
+       '{"eventType":"leave.requested","delivery":"transactional"}'::jsonb, 1,
+       '00000000-0000-0000-0000-000000000001'),
       (tenant, version_id, 'manager-approval', 'approval',
-       '{"assignee":{"type":"subject-manager"}}'::jsonb, 1, NULL),
+       '{"assignee":{"type":"subject-manager"}}'::jsonb, 1,
+       '00000000-0000-0000-0000-000000000001'),
       (tenant, version_id, 'apply-approval', 'update-field',
-       '{"target":"leave.request.apply-approval","value":null}'::jsonb, 1, NULL),
+       '{"target":"leave.request.apply-approval","value":null}'::jsonb, 1,
+       '00000000-0000-0000-0000-000000000001'),
       (tenant, version_id, 'notify-approved', 'notification',
-       '{"templateKey":"leave.approved","recipients":[{"type":"requester"}]}'::jsonb, 1, NULL),
+       '{"templateKey":"leave.approved","recipients":[{"type":"requester"}]}'::jsonb, 1,
+       '00000000-0000-0000-0000-000000000001'),
       (tenant, version_id, 'approved', 'complete',
-       '{"outcome":"approved"}'::jsonb, 1, NULL),
+       '{"outcome":"approved"}'::jsonb, 1,
+       '00000000-0000-0000-0000-000000000001'),
       (tenant, version_id, 'notify-rejected', 'notification',
-       '{"templateKey":"leave.rejected","recipients":[{"type":"requester"}]}'::jsonb, 1, NULL),
+       '{"templateKey":"leave.rejected","recipients":[{"type":"requester"}]}'::jsonb, 1,
+       '00000000-0000-0000-0000-000000000001'),
       (tenant, version_id, 'rejected', 'reject',
-       '{"reason":"Leave request rejected"}'::jsonb, 1, NULL)
+       '{"reason":"Leave request rejected"}'::jsonb, 1,
+       '00000000-0000-0000-0000-000000000001')
     ON CONFLICT (tenant_id, workflow_version_id, key) DO NOTHING;
 
     SELECT id INTO trigger_node FROM business.workflow_nodes
@@ -103,12 +132,18 @@ BEGIN
       (tenant_id, workflow_version_id, from_node_id, to_node_id, outcome,
        schema_version, created_by)
     VALUES
-      (tenant, version_id, trigger_node, approval_node, 'always', 1, NULL),
-      (tenant, version_id, approval_node, apply_node, 'approved', 1, NULL),
-      (tenant, version_id, apply_node, notify_approved_node, 'always', 1, NULL),
-      (tenant, version_id, notify_approved_node, complete_node, 'always', 1, NULL),
-      (tenant, version_id, approval_node, notify_rejected_node, 'rejected', 1, NULL),
-      (tenant, version_id, notify_rejected_node, reject_node, 'always', 1, NULL)
+      (tenant, version_id, trigger_node, approval_node, 'always', 1,
+       '00000000-0000-0000-0000-000000000001'),
+      (tenant, version_id, approval_node, apply_node, 'approved', 1,
+       '00000000-0000-0000-0000-000000000001'),
+      (tenant, version_id, apply_node, notify_approved_node, 'always', 1,
+       '00000000-0000-0000-0000-000000000001'),
+      (tenant, version_id, notify_approved_node, complete_node, 'always', 1,
+       '00000000-0000-0000-0000-000000000001'),
+      (tenant, version_id, approval_node, notify_rejected_node, 'rejected', 1,
+       '00000000-0000-0000-0000-000000000001'),
+      (tenant, version_id, notify_rejected_node, reject_node, 'always', 1,
+       '00000000-0000-0000-0000-000000000001')
     ON CONFLICT (tenant_id, workflow_version_id, from_node_id, outcome) DO NOTHING;
 
     -- Runtime backfill. The context is a bounded witness: subject identity,
@@ -148,7 +183,9 @@ BEGIN
              'nodes', '{}'::jsonb,
              'migration', jsonb_build_object('legacyBackfill', true, 'migration', '0082')
            ),
-           updated_at = now()
+           updated_by = '00000000-0000-0000-0000-000000000001',
+           updated_at = now(),
+           rowversion = wi.rowversion + 1
       FROM business.leave_requests lr
       LEFT JOIN business.leave_types lt
         ON lt.tenant_id = lr.tenant_id AND lt.id = lr.leave_type_id
@@ -199,7 +236,9 @@ BEGIN
              'nodes', '{}'::jsonb,
              'migration', jsonb_build_object('legacyBackfill', true, 'migration', '0082', 'danglingSubject', true)
            ),
-           updated_at = now()
+           updated_by = '00000000-0000-0000-0000-000000000001',
+           updated_at = now(),
+           rowversion = wi.rowversion + 1
      WHERE wi.tenant_id = tenant
        AND wi.type = 'leave.request'
        AND wi.subject_type = 'leaveRequest'
@@ -207,7 +246,9 @@ BEGIN
 
     UPDATE business.workflow_tasks wt
        SET workflow_node_id = approval_node,
-           updated_at = now()
+           updated_by = '00000000-0000-0000-0000-000000000001',
+           updated_at = now(),
+           rowversion = wt.rowversion + 1
       FROM business.workflow_instances wi
      WHERE wt.tenant_id = tenant
        AND wi.tenant_id = tenant

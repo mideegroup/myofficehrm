@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   SEED_ADMIN_ROLE_KEY,
+  SEED_ALUMNI_ROLE_KEY,
   SEED_MANAGER_ROLE_KEY,
   SEED_MANAGER_ROLE_PERMISSIONS,
   SEED_PERMISSIONS,
   SEED_ROLE_PERMISSIONS,
   SEED_SYSADMIN_ROLE_KEY,
+  SYSTEM_PRINCIPAL_ID,
 } from "./seed.js";
 
 /** P5-T1 — workflow-reporting §9.1's seed contract. */
@@ -72,5 +74,20 @@ describe("workflow permission seeds", () => {
       expect(SEED_ROLE_PERMISSIONS[SEED_SYSADMIN_ROLE_KEY]).toContain(key);
       expect(SEED_MANAGER_ROLE_PERMISSIONS).not.toContain(key);
     }
+  });
+});
+
+describe("adr/0009 seed principals and alumni self surface", () => {
+  it("pins the constant tenant system principal id", () => {
+    expect(SYSTEM_PRINCIPAL_ID).toBe("00000000-0000-0000-0000-000000000001");
+  });
+
+  it("seeds alumni as a system role with only the explicit self-service read surface", () => {
+    expect(SEED_ROLE_PERMISSIONS[SEED_ALUMNI_ROLE_KEY]).toBeDefined();
+    expect(SEED_ROLE_PERMISSIONS[SEED_ALUMNI_ROLE_KEY]).toEqual(["leave:read"]);
+    expect(SEED_PERMISSIONS).toContain("leave:read");
+    expect(SEED_ROLE_PERMISSIONS[SEED_ADMIN_ROLE_KEY]).not.toEqual(
+      SEED_ROLE_PERMISSIONS[SEED_ALUMNI_ROLE_KEY],
+    );
   });
 });

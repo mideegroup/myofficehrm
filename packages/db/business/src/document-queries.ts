@@ -82,6 +82,8 @@ export interface InsertFileObjectInput {
   sizeBytes: number;
   status?: FileObjectStatus | undefined;
   uploadedBy?: string | null | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertFileObject(
@@ -101,6 +103,7 @@ export async function insertFileObject(
       sizeBytes: input.sizeBytes,
       status: input.status ?? "uploaded",
       uploadedBy: input.uploadedBy ?? null,
+      createdBy: input.createdBy ?? input.uploadedBy ?? null,
     })
     .returning();
   return rows[0]!;
@@ -110,6 +113,8 @@ export interface UpdateFileObjectPatch {
   mimeDetected?: string | null | undefined;
   status?: FileObjectStatus | undefined;
   quarantinedAt?: Date | null | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateFileObject(
@@ -119,7 +124,11 @@ export async function updateFileObject(
 ): Promise<FileObjectRow | undefined> {
   const rows = await tx
     .update(fileObjects)
-    .set({ ...patch, rowversion: sql`${fileObjects.rowversion} + 1` })
+    .set({
+      ...patch,
+      rowversion: sql`${fileObjects.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(fileObjects.id, id))
     .returning();
   return rows[0];
@@ -317,6 +326,8 @@ export interface UpdateEmployeeDocumentPatch {
   expiryDate?: string | null | undefined;
   sensitive?: boolean | undefined;
   updatedAt?: Date | undefined;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateEmployeeDocument(
@@ -339,6 +350,8 @@ export async function updateEmployeeDocument(
 export interface EmployeeDocumentVisibilityPatch {
   deletedAt?: Date | null | undefined;
   purgedAt?: Date | null | undefined;
+  deletedBy?: string | null | undefined;
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateEmployeeDocumentVisibility(
@@ -348,7 +361,11 @@ export async function updateEmployeeDocumentVisibility(
 ): Promise<EmployeeDocumentRow | undefined> {
   const rows = await tx
     .update(employeeDocuments)
-    .set({ ...patch, rowversion: sql`${employeeDocuments.rowversion} + 1` })
+    .set({
+      ...patch,
+      rowversion: sql`${employeeDocuments.rowversion} + 1`,
+      updatedAt: new Date(),
+    })
     .where(eq(employeeDocuments.id, id))
     .returning();
   return rows[0];

@@ -18,15 +18,38 @@ CREATE TABLE business.terminations (
   reason_code          text NOT NULL,
   reason               text,
   notice_period_days   integer,
-  actor_id             uuid, -- value ref → users (who performed it)
-  workflow_instance_id uuid, -- value ref → WorkflowInstance (Phase 3+)
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at           timestamptz NOT NULL DEFAULT now(),
+  -- value ref → users (who performed it)
+  actor_id             uuid,
+  -- value ref → WorkflowInstance (Phase 3+)
+  workflow_instance_id uuid,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, employment_id),
   FOREIGN KEY (tenant_id, employment_id)
-    REFERENCES business.employments (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.employments (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT terminations_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT terminations_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT terminations_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT terminations_actor_id_actor_fkey
+    FOREIGN KEY (tenant_id, actor_id)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 ALTER TABLE business.terminations ENABLE ROW LEVEL SECURITY;

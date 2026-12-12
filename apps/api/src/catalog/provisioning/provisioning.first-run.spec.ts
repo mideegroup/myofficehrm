@@ -15,18 +15,14 @@ import {
   selectTenantBySlug,
 } from "@myofficehrm/db-catalog";
 
-import { AuthRepository } from "../../shared/auth/auth.repository.js";
-import { normalizeEmail } from "../../shared/auth/password-policy.js";
 import {
   EnvKmsProvider,
   parseKmsMasterKey,
 } from "../../shared/crypto/env-kms.provider.js";
 import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
-import { TenantContext } from "../../shared/tenancy/tenant-context.js";
-import type { TenantId } from "@myofficehrm/types";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
 
-import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
 import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import { EntitlementService } from "../entitlement/entitlement.service.js";
 import {
@@ -81,9 +77,6 @@ let ambientFixedId: string | undefined;
 let app: INestApplicationContext;
 let platform: PlatformExecutor;
 let provisioner: ProvisioningService;
-let context: TenantContext;
-let repo: AuthRepository;
-let entitlementRepo: EntitlementRepository;
 
 const fixtureTenants: { tenantId: string; adminEmail: string }[] = [];
 
@@ -105,35 +98,8 @@ function errorCode(error: unknown): string | undefined {
     : undefined;
 }
 
-async function cleanupTenant(
-  tenantId: string,
-  adminEmail: string,
-): Promise<void> {
-  await context.run(
-    { tenantId: tenantId as TenantId, source: "job" },
-    async () => {
-      const admin = await repo.findUserByNormalizedEmail(
-        normalizeEmail(adminEmail),
-      );
-      if (admin !== undefined) await repo.deleteUser(admin.id);
-      const role = await repo.findRoleByKey("tenant-admin");
-      if (role !== undefined) await repo.deleteRole(role.id);
-      for (const key of [
-        "user:invite",
-        "team:read",
-        "employee:read",
-        "compensation:read",
-        "field:salary:read",
-        "settings:write",
-      ]) {
-        const perm = await repo.findPermissionByKey(key);
-        if (perm !== undefined) await repo.deletePermission(perm.id);
-      }
-      await repo.deletePasswordPolicy();
-      await repo.deleteAllEvents();
-      await entitlementRepo.deleteAllFor(tenantId);
-    },
-  );
+async function cleanupTenant(tenantId: string): Promise<void> {
+  await deleteTenantFixtureRows([tenantId]);
   await platform.run((db) => deleteProvisioningFixtureRows(db, [tenantId]));
 }
 
@@ -184,9 +150,6 @@ beforeAll(async () => {
   await app.init();
   platform = app.get<PlatformExecutor>(PLATFORM_EXECUTOR);
   provisioner = app.get(ProvisioningService);
-  context = app.get(TenantContext);
-  repo = app.get(AuthRepository);
-  entitlementRepo = app.get(EntitlementRepository);
 
   // Virgin catalog required — the gate counts EVERY non-deleted tenant.
   // Files run serially, so sweeping all leftovers here is safe; business
@@ -203,8 +166,8 @@ beforeAll(async () => {
 // tenant's birth, so every test needs a virgin catalog of its own.
 afterEach(async () => {
   while (fixtureTenants.length > 0) {
-    const { tenantId, adminEmail } = fixtureTenants.pop()!;
-    await cleanupTenant(tenantId, adminEmail);
+    const { tenantId } = fixtureTenants.pop()!;
+    await cleanupTenant(tenantId);
   }
   // Belt: rows a bug-under-test leaves behind (e.g. a race that births
   // two tenants) must not leak into the next test's virgin catalog.

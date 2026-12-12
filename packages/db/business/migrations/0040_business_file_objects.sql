@@ -34,19 +34,44 @@ CREATE TABLE business.file_objects (
   id            uuid NOT NULL DEFAULT gen_random_uuid(),
   storage_key   uuid NOT NULL DEFAULT gen_random_uuid(),
   bucket        text NOT NULL,
-  original_name text NOT NULL, -- display only — never trusted, never a path segment
-  mime_declared text,          -- client claim (multipart Content-Type) — untrusted
-  mime_detected text,          -- sniffed truth — governs serveability
+  -- display only — never trusted, never a path segment
+  original_name text NOT NULL,
+  -- client claim (multipart Content-Type) — untrusted
+  mime_declared text,
+  -- sniffed truth — governs serveability
+  mime_detected text,
   size_bytes    bigint NOT NULL,
   status        text NOT NULL DEFAULT 'uploaded',
   quarantined_at timestamptz,
-  uploaded_by   uuid,          -- value ref → business.users (audit value)
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at    timestamptz NOT NULL DEFAULT now(),
+  -- value ref → business.users (audit value)
+  uploaded_by   uuid,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, storage_key),
   CHECK (status IN ('uploaded', 'scanning', 'clean', 'quarantined')),
-  CHECK (size_bytes >= 0)
+  CHECK (size_bytes >= 0),
+  CONSTRAINT file_objects_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT file_objects_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT file_objects_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT file_objects_uploaded_by_actor_fkey
+    FOREIGN KEY (tenant_id, uploaded_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- The retention sweep's work set (P2-T9): quarantined rows by age; and

@@ -34,20 +34,42 @@ CREATE TABLE business.compensation_records (
   pay_frequency  text NOT NULL,
   reason         text NOT NULL,
   supersedes_id  uuid,
-  actor_id       uuid, -- value ref → users
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
+  -- value ref → users
+  actor_id       uuid,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (pay_frequency IN ('hourly', 'monthly', 'annual')),
   CHECK (reason IN ('hire', 'review', 'promotion', 'correction')),
   CHECK (effective_to IS NULL OR effective_to > effective_from),
   CHECK ((reason = 'correction') = (supersedes_id IS NOT NULL)),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE,
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, supersedes_id)
-    REFERENCES business.compensation_records (tenant_id, id)
-    ON DELETE NO ACTION
+      REFERENCES business.compensation_records (tenant_id, id)
+      ON DELETE NO ACTION,
+  CONSTRAINT compensation_records_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT compensation_records_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT compensation_records_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT compensation_records_actor_id_actor_fkey
+    FOREIGN KEY (tenant_id, actor_id)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX compensation_records_tenant_employee_idx
@@ -70,4 +92,4 @@ CREATE POLICY compensation_records_tenant_isolation ON business.compensation_rec
 -- the lifecycle_events.applied_at seam; the grantExceptions reason records it).
 GRANT SELECT, INSERT ON business.compensation_records TO app_runtime;
 REVOKE UPDATE, DELETE ON business.compensation_records FROM app_runtime;
-GRANT UPDATE (effective_to, rowversion) ON business.compensation_records TO app_runtime;
+GRANT UPDATE (effective_to, rowversion, updated_by, updated_at) ON business.compensation_records TO app_runtime;

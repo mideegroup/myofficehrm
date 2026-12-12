@@ -176,7 +176,7 @@ async function main(): Promise<void> {
               },
               {
                 action: "user.invite.issue",
-                actorType: "system",
+                actorType: "system_job",
                 entityType: "userToken",
                 changedFields: ["status"],
                 newValues: {
@@ -206,7 +206,7 @@ async function main(): Promise<void> {
               },
               {
                 action: "user.invite.issue",
-                actorType: "system",
+                actorType: "system_job",
                 entityType: "userToken",
                 changedFields: ["status"],
                 newValues: {
@@ -274,7 +274,7 @@ async function main(): Promise<void> {
           },
           {
             action: "user.password-reset.requested",
-            actorType: "system",
+            actorType: "system_job",
             entityType: "userToken",
             changedFields: ["status"],
             newValues: {

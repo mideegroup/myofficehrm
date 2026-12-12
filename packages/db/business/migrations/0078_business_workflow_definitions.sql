@@ -38,21 +38,35 @@ CREATE TABLE business.workflow_definitions (
   description    text,
   type           text NOT NULL,
   subject_type   text NOT NULL,
-  created_by     uuid, -- value ref → users; NULL = system
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now(),
-  deleted_at     timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at      timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, key_normalized),
   UNIQUE (tenant_id, type),
   CHECK (btrim(key) <> ''),
   CONSTRAINT workflow_definitions_type_subject_shape_check
-    CHECK (
-      type ~ '^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$'
-      AND subject_type ~ '^[a-z][A-Za-z0-9]{0,63}$'
-    )
+      CHECK (
+        type ~ '^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$'
+        AND subject_type ~ '^[a-z][A-Za-z0-9]{0,63}$'
+      ),
+  CONSTRAINT workflow_definitions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_definitions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_definitions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 ALTER TABLE business.workflow_definitions ENABLE ROW LEVEL SECURITY;

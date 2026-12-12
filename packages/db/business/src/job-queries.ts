@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import { importJobs, scheduledJobs } from "./schema.js";
 
 /**
@@ -25,6 +26,8 @@ export interface InsertScheduledJobInput {
   runAt?: Date;
   cronExpr?: string | null;
   payload: Record<string, unknown>;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertScheduledJob(
@@ -41,6 +44,7 @@ export async function insertScheduledJob(
       cronExpr: input.cronExpr ?? null,
       payload: input.payload,
       status: "pending",
+      createdBy: input.createdBy ?? SYSTEM_PRINCIPAL_ID,
     })
     .returning();
   const row = rows[0];
@@ -112,6 +116,8 @@ export async function claimDueJobs(
       status: "running",
       lockedAt: now,
       lastError: null,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: now,
     })
     .where(inArray(scheduledJobs.id, due))
     .returning();
@@ -132,6 +138,8 @@ export async function reclaimStaleJobs(
       attempts: sql`${scheduledJobs.attempts} + 1`,
       lastError: "runner lost the claim",
       lockedAt: null,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: new Date(),
     })
     .where(
       and(
@@ -172,6 +180,8 @@ export async function touchJobHeartbeat(
     .set({
       rowversion: sql`${scheduledJobs.rowversion} + 1`,
       lockedAt: at,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: at,
     })
     .where(claimFence(id, generation))
     .returning({ id: scheduledJobs.id });
@@ -195,6 +205,8 @@ export async function completeJob(
       lastRunAt: at,
       lockedAt: null,
       lastError: null,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: at,
     })
     .where(
       generation === undefined
@@ -224,6 +236,8 @@ export async function rescheduleJob(
       lastRunAt: at,
       lockedAt: null,
       lastError: null,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: at,
     })
     .where(
       generation === undefined
@@ -256,6 +270,8 @@ export async function failJobAttempt(
       runAt: nextRunAt ?? undefined,
       lockedAt: null,
       lastError: error.slice(0, 4000),
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: new Date(),
     })
     .where(
       generation === undefined
@@ -313,6 +329,8 @@ export async function ensureSweepJob(
         runAt,
         attempts: 0,
         lockedAt: null,
+        updatedBy: SYSTEM_PRINCIPAL_ID,
+        updatedAt: new Date(),
       })
       .where(eq(scheduledJobs.id, row.id));
   }
@@ -324,6 +342,8 @@ export interface InsertImportJobInput {
   fileObjectId: string;
   mapping: Record<string, unknown>;
   actorId: string;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertImportJob(
@@ -340,6 +360,7 @@ export async function insertImportJob(
       mapping: input.mapping,
       status: "staged",
       actorId: input.actorId,
+      createdBy: input.createdBy ?? input.actorId,
     })
     .returning();
   const row = rows[0];
@@ -393,6 +414,8 @@ export interface UpdateImportJobPatch {
   status?: ImportJobStatus;
   summary?: Record<string, unknown>;
   mapping?: Record<string, unknown>;
+
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateImportJob(

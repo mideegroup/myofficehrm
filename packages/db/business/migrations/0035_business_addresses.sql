@@ -56,17 +56,33 @@ CREATE TABLE business.addresses (
   postal_code  text,
   country      text,
   shape_version integer NOT NULL DEFAULT 1,
-  rowversion    bigint      NOT NULL DEFAULT 1,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
   created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
   updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, employee_id, type),
   CHECK (type IN ('home', 'mailing', 'work')),
   CONSTRAINT addresses_shape_version_check
-    CHECK (shape_version IN (1, 2)),
+      CHECK (shape_version IN (1, 2)),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT addresses_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT addresses_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT addresses_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 ALTER TABLE business.addresses

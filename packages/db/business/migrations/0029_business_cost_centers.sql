@@ -13,17 +13,31 @@ CREATE TABLE business.cost_centers (
   name             text NOT NULL,
   legal_entity_id  uuid,
   active           boolean NOT NULL DEFAULT true,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at       timestamptz NOT NULL DEFAULT now(),
-  updated_at       timestamptz NOT NULL DEFAULT now(),
-  created_by       uuid, -- value ref → users (audit value; nullable for seed/system)
-  deleted_at       timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at        timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, code_normalized),
   FOREIGN KEY (tenant_id, legal_entity_id)
-    REFERENCES business.legal_entities (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.legal_entities (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT cost_centers_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT cost_centers_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT cost_centers_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX cost_centers_tenant_legal_entity_idx

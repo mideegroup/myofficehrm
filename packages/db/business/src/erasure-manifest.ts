@@ -35,11 +35,10 @@
  *                                     seq/prev_hash linkage and is
  *                                     indistinguishable from tamper)
  *            "anonymize"           — row survives, identifying
- *                                     columns scrubbed (reserved —
- *                                     no table uses it at Phase 2;
- *                                     e.g. payroll-derived rows whose
- *                                     aggregate value outlives the
- *                                     person are the intended case)
+ *                                     columns scrubbed (the principal
+ *                                     contract: users rows are never
+ *                                     hard-deleted at subject scope, so
+ *                                     actor FKs remain valid)
  *   selfNull — self-FK columns NULL-ed before the table's delete:
  *             RESTRICT/NO ACTION self-references can't mass-delete
  *             mid-statement (the dropTenantFixtures precedent —
@@ -51,10 +50,11 @@
  *   subjectRelease — inbound pointer columns OTHER entities hold at
  *             the subject: nulled where they equal the subject id
  *             (the surviving row keeps its data; the dangling
- *             manager/scope pointer is scrubbed). Value-ref actor
- *             columns (createdBy/actorId/authorId/uploadedBy/
- *             invitedBy) are NOT listed — they dangle by recorded
- *             design ("telemetry survives user delete").
+ *             manager/scope pointer is scrubbed). Principal actor
+ *             columns (createdBy/updatedBy/deletedBy/actorId/
+ *             uploadedBy/invitedBy/…) are NEVER listed — adr/0009 makes
+ *             them RESTRICT FKs to users rows that subject erasure
+ *             anonymises rather than deletes.
  */
 
 export type ErasureTenantDisposition =
@@ -421,23 +421,11 @@ export const ERASURE_MANIFEST = {
     {
       table: "api_keys",
       tenant: "delete",
-      subject: [
-        {
-          scope: "user",
-          mode: "delete",
-          via: { kind: "column", column: "created_by" },
-          note: "a key dies with its creator — the api_keys recorded CASCADE policy",
-        },
-      ],
+      note: "keys belong to their api_user principal (adr/0009), never to the human operator who created them — no created_by subject rule; tenant teardown still removes the tenant's keys",
     },
     { table: "role_permissions", tenant: "delete" },
     { table: "roles", tenant: "delete" },
     { table: "permissions", tenant: "delete" },
-    {
-      table: "users",
-      tenant: "delete",
-      subject: [{ scope: "user", mode: "delete", via: { kind: "self" } }],
-    },
     { table: "tenant_settings", tenant: "delete" },
     {
       table: "iso_countries",
@@ -501,6 +489,25 @@ export const ERASURE_MANIFEST = {
       table: "legal_entities",
       tenant: "delete",
       selfNull: ["parent_entity_id"],
+    },
+    // Principals are the referent of every actor tail and every domain
+    // actor FK, so tenant teardown reaches them only after every other
+    // business table has released its rows. Their self-references are
+    // deliberately NOT selfNull-ed: adr/0009 chose NO ACTION there so
+    // the whole principal set can die in one statement. Subject erasure
+    // never takes this delete leg — the anonymize rule above is the
+    // subject path.
+    {
+      table: "users",
+      tenant: "delete",
+      subject: [
+        {
+          scope: "user",
+          mode: "anonymize",
+          via: { kind: "self" },
+          note: "tenant principals are never hard-deleted at subject scope (adr/0009): contact/display identity is scrubbed, status becomes revoked, platform_user_id clears, and the row survives so every actor FK stays valid",
+        },
+      ],
     },
   ] as const satisfies readonly ErasureTableEntry[],
 

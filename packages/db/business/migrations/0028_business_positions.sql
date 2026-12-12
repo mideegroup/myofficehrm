@@ -13,19 +13,33 @@ CREATE TABLE business.positions (
   department_id uuid,
   grade_id      uuid,
   active        boolean NOT NULL DEFAULT true,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at    timestamptz NOT NULL DEFAULT now(),
-  updated_at    timestamptz NOT NULL DEFAULT now(),
-  created_by    uuid, -- value ref → users (audit value; nullable for seed/system)
-  deleted_at    timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at     timestamptz,
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, department_id)
-    REFERENCES business.departments (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.departments (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, grade_id)
-    REFERENCES business.grades (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.grades (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT positions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT positions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT positions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX positions_tenant_department_idx

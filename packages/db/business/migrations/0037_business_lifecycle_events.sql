@@ -27,13 +27,14 @@
 -- with a narrow column grant or tracks application in its own
 -- bookkeeping. The recorded seam is the column grant — written here.
 --
--- `GRANT UPDATE (applied_at, rowversion)` is a COLUMN-level privilege
--- (attacl, not relacl): the table-level ACL stays SELECT+INSERT, so the
--- append-only posture, the coverage gate, and the drift audit all see
--- the same table-level grant set as before — the exception's reason text stays
--- truthful. Postgres authorizes the applied_at/rowversion write under
--- it while every other column stays unwritable; the RLS tenant policy
--- binds the write scope as always.
+-- `GRANT UPDATE (applied_at, rowversion, updated_by, updated_at)` is a
+-- COLUMN-level privilege (attacl, not relacl): the table-level ACL stays
+-- SELECT+INSERT, so the append-only posture, the coverage gate, and the
+-- drift audit all see the same table-level grant set as before — the
+-- exception's reason text stays truthful. Postgres authorizes the
+-- applied_at/concurrency/audit-tail write under it while every other
+-- column stays unwritable; the RLS tenant policy binds the write scope
+-- as always.
 
 CREATE TABLE business.lifecycle_events (
   tenant_id      uuid NOT NULL,
@@ -43,17 +44,40 @@ CREATE TABLE business.lifecycle_events (
   effective_date date NOT NULL,
   payload        jsonb,
   reason         text,
-  actor_id       uuid, -- value ref → users
-  applied_at     timestamptz, -- NULL = pending (§3.3 future-dated)
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
+  -- value ref → users
+  actor_id       uuid,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
+  -- NULL = pending (§3.3 future-dated)
+  applied_at     timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (type IN ('hire', 'probation', 'confirmation', 'promotion',
-                  'transfer', 'suspension', 'reinstatement',
-                  'resignation', 'termination', 'rehire')),
+                    'transfer', 'suspension', 'reinstatement',
+                    'resignation', 'termination', 'rehire')),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT lifecycle_events_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT lifecycle_events_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT lifecycle_events_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT lifecycle_events_actor_id_actor_fkey
+    FOREIGN KEY (tenant_id, actor_id)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX lifecycle_events_tenant_employee_idx
@@ -73,4 +97,4 @@ CREATE POLICY lifecycle_events_tenant_isolation ON business.lifecycle_events
 GRANT SELECT, INSERT ON business.lifecycle_events TO app_runtime;
 REVOKE UPDATE, DELETE ON business.lifecycle_events FROM app_runtime;
 
-GRANT UPDATE (applied_at, rowversion) ON business.lifecycle_events TO app_runtime;
+GRANT UPDATE (applied_at, rowversion, updated_by, updated_at) ON business.lifecycle_events TO app_runtime;

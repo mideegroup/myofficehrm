@@ -11,6 +11,12 @@ import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
 import type { AuthPrincipal } from "./shared/auth/principal.js";
 
+import { AuthRepository } from "./shared/auth/auth.repository.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
+
 import { ConsistencyService } from "./hrm/consistency/consistency.service.js";
 import { LeaveService } from "./hrm/leave/leave.service.js";
 import { LeaveSweepsService } from "./hrm/leave/leave-sweeps.service.js";
@@ -91,6 +97,7 @@ const directoryProvider = specTenantDirectory([
 
 let app: INestApplicationContext;
 let context: TenantContext;
+let authRepo: AuthRepository;
 let runner: JobRunnerService;
 let jobRepo: JobRepository;
 let employeeRepo: EmployeeRepository;
@@ -198,7 +205,7 @@ const META = { requestId: randomUUID() } as const;
 function specActor(tenantId: TenantId): AuthPrincipal {
   const permissions = new Set(["leave:read", "leave:write"]);
   return {
-    userId: randomUUID() as UserId,
+    userId: TEST_ACTOR_PRINCIPAL_ID as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId,
     user: {
@@ -216,6 +223,8 @@ function specActor(tenantId: TenantId): AuthPrincipal {
         {
           roleKey: "spec",
           keys: permissions,
+          scopeType: "all",
+
           scopeDepartmentId: null,
           scopeLocationId: null,
           scopeManagerId: null,
@@ -394,6 +403,7 @@ beforeAll(async () => {
   process.env.JOBS_RUNNER_ENABLED = "false";
   app = await boot();
   context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
   runner = app.get(JobRunnerService);
   jobRepo = app.get(JobRepository);
   employeeRepo = app.get(EmployeeRepository);
@@ -401,6 +411,7 @@ beforeAll(async () => {
   orgRepo = app.get(OrgRepository);
   consistencyRepo = app.get(ConsistencyRepository);
   owner = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+  await run(tenantA, () => seedActorPrincipalFixtures(authRepo));
   // The flush tick — ensures every sweep row ONCE so subsequent
   // `markDue` ticks run exactly the job under test.
   await runner.tickTenant(tenantA);
@@ -631,6 +642,7 @@ describe("leave.carryover (§4.4 rollover)", () => {
 
       await markDue("leave.carryover");
       await runner.tickTenant(tenantA);
+      expect(await jobError("leave.carryover")).toBeNull();
 
       const carried = await run(tenantA, () =>
         leaveRepo.withTx((tx) =>

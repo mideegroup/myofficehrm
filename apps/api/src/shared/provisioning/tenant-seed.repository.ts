@@ -21,6 +21,7 @@ import {
   findArchivedMergedQualificationTypeByNormalized,
   findQualificationTypeById,
   findRoleByKey,
+  findUserById,
   findUserByNormalizedEmail,
   findUserByRoleKey,
   findWorkScheduleByName,
@@ -67,6 +68,7 @@ import {
   SEED_PLACEHOLDER_PASSWORD_HASH,
   SEED_ROLE_PERMISSIONS,
   SEED_ROLES,
+  SYSTEM_PRINCIPAL_ID,
   type UserRow,
 } from "@myofficehrm/db-business";
 
@@ -134,18 +136,44 @@ export class TenantSeedRepository {
    */
   async seedTenant(tenantId: string, spec: SeedAdminSpec): Promise<SeedResult> {
     return this.executor.withTenant(tenantId, async (tx) => {
+      // 0. The tenant's system-job principal comes FIRST (adr/0009):
+      // every seed row below can honestly stamp its actor, and the row's
+      // own `created_by` self-reference is the bootstrap exception the
+      // NO ACTION self-FK permits inside one INSERT.
+      const systemPrincipal = await findUserById(tx, SYSTEM_PRINCIPAL_ID);
+      if (systemPrincipal === undefined) {
+        await insertUser(tx, tenantId, {
+          id: SYSTEM_PRINCIPAL_ID,
+          userType: "system_job",
+          platformUserId: null,
+          isVisible: false,
+          email: null,
+          normalizedEmail: null,
+          passwordHash: SEED_PLACEHOLDER_PASSWORD_HASH,
+          displayName: "System Job",
+          status: "active",
+          createdBy: SYSTEM_PRINCIPAL_ID,
+        });
+      }
+
       // 1. Canonical RBAC (07 §2 — resource:action keys).
       const roleIds = new Map<string, string>();
       for (const role of SEED_ROLES) {
         const row =
           (await findRoleByKey(tx, role.key)) ??
-          (await insertRole(tx, tenantId, role));
+          (await insertRole(tx, tenantId, {
+            ...role,
+            createdBy: SYSTEM_PRINCIPAL_ID,
+          }));
         roleIds.set(role.key, row.id);
       }
       for (const key of SEED_PERMISSIONS) {
         const perm =
           (await findPermissionByKey(tx, key)) ??
-          (await insertPermission(tx, tenantId, { key }));
+          (await insertPermission(tx, tenantId, {
+            key,
+            createdBy: SYSTEM_PRINCIPAL_ID,
+          }));
         for (const [roleKey, keys] of Object.entries(SEED_ROLE_PERMISSIONS)) {
           if (!keys.includes(key)) continue;
           const roleId = roleIds.get(roleKey);
@@ -153,13 +181,17 @@ export class TenantSeedRepository {
             await ensureRolePermission(tx, tenantId, {
               roleId,
               permissionId: perm.id,
+              createdBy: SYSTEM_PRINCIPAL_ID,
             });
           }
         }
       }
 
       // 2. The tenant PasswordPolicy singleton.
-      await ensurePasswordPolicy(tx, tenantId, { ...SEED_PASSWORD_POLICY });
+      await ensurePasswordPolicy(tx, tenantId, {
+        ...SEED_PASSWORD_POLICY,
+        createdBy: SYSTEM_PRINCIPAL_ID,
+      });
 
       // 2b. The qualification-type catalog's canon starter vocabulary
       //     (employee-core §6, catalog pattern — all is_default, system-
@@ -190,7 +222,7 @@ export class TenantSeedRepository {
         await ensureQualificationType(tx, tenantId, {
           name,
           isDefault: true,
-          createdBy: null,
+          createdBy: SYSTEM_PRINCIPAL_ID,
         });
       }
 
@@ -211,7 +243,7 @@ export class TenantSeedRepository {
           requiresAttachment: t.requiresAttachment ?? false,
           allowHalfDay: t.allowHalfDay ?? false,
           allowNegativeBalance: t.allowNegativeBalance ?? false,
-          createdBy: null,
+          createdBy: SYSTEM_PRINCIPAL_ID,
         });
       }
       await ensureTenantSetting(
@@ -219,6 +251,7 @@ export class TenantSeedRepository {
         tenantId,
         SEED_LEAVE_YEAR_START_KEY,
         SEED_LEAVE_YEAR_START,
+        SYSTEM_PRINCIPAL_ID,
       );
 
       // 2d. The notification copy's starter set (P3-T8 — `03` §8 +
@@ -235,7 +268,7 @@ export class TenantSeedRepository {
           locale: t.locale,
           subject: t.subject,
           body: t.body,
-          createdBy: null,
+          createdBy: SYSTEM_PRINCIPAL_ID,
         });
       }
 
@@ -256,6 +289,7 @@ export class TenantSeedRepository {
         passwordHash: SEED_PLACEHOLDER_PASSWORD_HASH,
         displayName: spec.displayName,
         status: "invited",
+        createdBy: SYSTEM_PRINCIPAL_ID,
       });
       const adminRoleId = roleIds.get(SEED_ADMIN_ROLE_KEY);
       const sysadminRoleId = roleIds.get(SEED_SYSADMIN_ROLE_KEY);
@@ -270,7 +304,14 @@ export class TenantSeedRepository {
         [SEED_ADMIN_ROLE_KEY, adminRoleId],
         [SEED_SYSADMIN_ROLE_KEY, sysadminRoleId],
       ] as const) {
-        if (await ensureUserRole(tx, tenantId, { userId: admin.id, roleId })) {
+        if (
+          await ensureUserRole(tx, tenantId, {
+            userId: admin.id,
+            roleId,
+            scopeType: "all",
+            createdBy: SYSTEM_PRINCIPAL_ID,
+          })
+        ) {
           grantedKeys.push(key);
         }
       }
@@ -282,7 +323,7 @@ export class TenantSeedRepository {
       if (adminCreated) {
         await this.audit.append(tx, tenantId, {
           action: "tenant.seeded",
-          actorType: "system",
+          actorType: "system_job",
           entityType: "tenant",
           entityId: tenantId,
           newValues: {
@@ -335,6 +376,9 @@ export class TenantSeedRepository {
       const user = await lockUserById(tx, adminUserId);
       if (user === undefined) {
         throw new Error("issueAdminInvite: admin user not found");
+      }
+      if (user.email === null) {
+        throw new Error("issueAdminInvite: invited admin has no contact email");
       }
       return this.mintInvite(tx, tenantId, user, user.email);
     });
@@ -410,6 +454,8 @@ export class TenantSeedRepository {
               ...(e.parentCode === undefined
                 ? {}
                 : { parentEntityId: entityIds.get(e.parentCode) }),
+
+              createdBy: SYSTEM_PRINCIPAL_ID,
             }));
           entityIds.set(e.code, row.id);
           if (existing === undefined) bump("legalEntities");
@@ -435,6 +481,8 @@ export class TenantSeedRepository {
                 d.parentCode === undefined
                   ? null
                   : (departmentIds.get(d.parentCode) ?? null),
+
+              createdBy: SYSTEM_PRINCIPAL_ID,
             }));
           departmentIds.set(d.code, row.id);
           if (existing === undefined) bump("departments");
@@ -446,7 +494,11 @@ export class TenantSeedRepository {
         const existing = await findGradeByName(tx, g.name);
         const row =
           existing ??
-          (await insertGrade(tx, tenantId, { name: g.name, rank: g.rank }));
+          (await insertGrade(tx, tenantId, {
+            name: g.name,
+            rank: g.rank,
+            createdBy: SYSTEM_PRINCIPAL_ID,
+          }));
         gradeIds.set(g.name, row.id);
         if (existing === undefined) bump("grades");
       }
@@ -475,6 +527,8 @@ export class TenantSeedRepository {
               p.gradeName === undefined
                 ? null
                 : (gradeIds.get(p.gradeName) ?? null),
+
+            createdBy: SYSTEM_PRINCIPAL_ID,
           });
           bump("positions");
         }
@@ -490,6 +544,8 @@ export class TenantSeedRepository {
               c.entityCode === undefined
                 ? null
                 : (entityIds.get(c.entityCode) ?? null),
+
+            createdBy: SYSTEM_PRINCIPAL_ID,
           });
           bump("costCenters");
         }
@@ -504,6 +560,8 @@ export class TenantSeedRepository {
             country: l.country,
             timezone: l.timezone,
             ...(l.address === undefined ? {} : { address: l.address }),
+
+            createdBy: SYSTEM_PRINCIPAL_ID,
           });
           bump("locations");
         }
@@ -517,6 +575,8 @@ export class TenantSeedRepository {
             timezone: w.timezone,
             weeklyPattern: w.weeklyPattern,
             hoursPerWeek: w.hoursPerWeek,
+
+            createdBy: SYSTEM_PRINCIPAL_ID,
           });
           bump("workSchedules");
         }
@@ -530,6 +590,8 @@ export class TenantSeedRepository {
             name: cal.name,
             country: cal.country,
             ...(cal.region === undefined ? {} : { region: cal.region }),
+
+            createdBy: SYSTEM_PRINCIPAL_ID,
           }));
         if (existingCal === undefined) bump("holidayCalendars");
         for (const h of SEED_DEMO_ORG.holidays) {
@@ -548,6 +610,8 @@ export class TenantSeedRepository {
             date: h.date,
             name: h.name,
             type: h.type,
+
+            createdBy: SYSTEM_PRINCIPAL_ID,
           });
           bump("holidays");
         }
@@ -572,14 +636,14 @@ export class TenantSeedRepository {
         );
         if (bound !== undefined) {
           // The number binds — but only OUR fixture may be reused.
-          // Seed-created employees carry `createdBy = null`; a bound
-          // number on a real (user-entered) employee is a collision,
-          // and applying fixture history to it would be the exact
-          // "seed mutates real data" defect 08 §9 forbids. Skip the
-          // fixture AND its events — the maps stay empty, so the
+          // Seed-created employees are stamped by the system principal;
+          // a bound number on a real (user-entered) employee is a
+          // collision, and applying fixture history to it would be the
+          // exact "seed mutates real data" defect 08 §9 forbids. Skip
+          // the fixture AND its events — the maps stay empty, so the
           // event loop below can't reach that employment either.
           const owner = await findEmployeeById(tx, bound.employeeId);
-          if (owner === undefined || owner.createdBy !== null) {
+          if (owner === undefined || owner.createdBy !== SYSTEM_PRINCIPAL_ID) {
             collisions.push(e.employeeNumber);
             continue;
           }
@@ -616,7 +680,7 @@ export class TenantSeedRepository {
           positionId,
           locationId,
           managerId: managerEmployeeId,
-          createdBy: null,
+          createdBy: SYSTEM_PRINCIPAL_ID,
         });
         const employment = await insertEmployment(tx, tenantId, {
           employeeId: employee.id,
@@ -630,13 +694,16 @@ export class TenantSeedRepository {
           positionId,
           locationId,
           managerId: managerEmployeeId,
+          createdBy: SYSTEM_PRINCIPAL_ID,
         });
         await insertLifecycleEvent(tx, tenantId, {
           employeeId: employee.id,
           type: "hire",
           effectiveDate: e.startDate,
           payload: { employmentId: employment.id, employment },
+          actorId: SYSTEM_PRINCIPAL_ID,
           appliedAt: new Date(),
+          createdBy: SYSTEM_PRINCIPAL_ID,
         });
         employeeIds.set(e.employeeNumber, employee.id);
         employmentIds.set(e.employeeNumber, employment.id);
@@ -717,10 +784,16 @@ export class TenantSeedRepository {
           }
         }
         if (Object.keys(patch).length > 0) {
-          await updateEmployment(tx, employmentId, patch);
+          await updateEmployment(tx, employmentId, {
+            ...patch,
+            updatedBy: SYSTEM_PRINCIPAL_ID,
+          });
         }
         if (Object.keys(employeePatch).length > 0) {
-          await updateEmployee(tx, employeeId, employeePatch);
+          await updateEmployee(tx, employeeId, {
+            ...employeePatch,
+            updatedBy: SYSTEM_PRINCIPAL_ID,
+          });
         }
         await insertLifecycleEvent(tx, tenantId, {
           employeeId,
@@ -728,7 +801,9 @@ export class TenantSeedRepository {
           effectiveDate: ev.effectiveDate,
           payload: { employmentId, changes },
           reason: ev.reason ?? null,
+          actorId: SYSTEM_PRINCIPAL_ID,
           appliedAt: new Date(),
+          createdBy: SYSTEM_PRINCIPAL_ID,
         });
         bump("lifecycleEvents");
       }
@@ -739,7 +814,7 @@ export class TenantSeedRepository {
       if (total > 0) {
         await this.audit.append(tx, tenantId, {
           action: "org.demo.seeded",
-          actorType: "system",
+          actorType: "system_job",
           entityType: "tenant",
           entityId: tenantId,
           newValues: {
@@ -766,7 +841,7 @@ export class TenantSeedRepository {
   ): Promise<unknown> {
     return this.audit.append(tx, tenantId, {
       action: "tenant.seed.role-granted",
-      actorType: "system",
+      actorType: "system_job",
       entityType: "user",
       entityId: adminId,
       newValues: { roleKeys },
@@ -785,7 +860,13 @@ export class TenantSeedRepository {
     email: string,
   ): Promise<{ raw: string; expiresAt: Date }> {
     const now = new Date();
-    await revokePendingUserTokens(tx, user.id, "invite", now);
+    await revokePendingUserTokens(
+      tx,
+      user.id,
+      "invite",
+      now,
+      SYSTEM_PRINCIPAL_ID,
+    );
     const raw = this.tokens.mintOpaqueToken();
     const expiresAt = new Date(now.getTime() + INVITE_TTL_HOURS * 3_600_000);
     const row = await insertUserToken(tx, tenantId, {
@@ -794,6 +875,8 @@ export class TenantSeedRepository {
       type: "invite",
       tokenHash: this.tokens.hashToken(raw),
       expiresAt,
+      invitedBy: SYSTEM_PRINCIPAL_ID,
+      createdBy: SYSTEM_PRINCIPAL_ID,
     });
     // Invite issuance is a credential-bearing write — audited in the
     // same commit (revoke+mint+audit; the raw value is NEVER recorded —
@@ -801,7 +884,7 @@ export class TenantSeedRepository {
     // and `*tokenHash` is denylisted anyway).
     await this.audit.append(tx, tenantId, {
       action: "user.invite.issue",
-      actorType: "system",
+      actorType: "system_job",
       entityType: "userToken",
       entityId: row.id,
       changedFields: ["status"],

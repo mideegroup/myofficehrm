@@ -121,8 +121,18 @@ export class StudioDashboardsService extends StudioCompositeDefinitionService<
   protected deleteContent(tx: BusinessTx, row: DashboardDefinitionRow) {
     return this.repo.deleteDashboardWidgetsForDefinition(tx, row.id);
   }
-  protected supersedePublished(tx: BusinessTx, key: string, exceptId: string) {
-    return this.repo.supersedePublishedDashboardDefinitions(tx, key, exceptId);
+  protected supersedePublished(
+    tx: BusinessTx,
+    key: string,
+    exceptId: string,
+    actor: Actor,
+  ) {
+    return this.repo.supersedePublishedDashboardDefinitions(
+      tx,
+      key,
+      exceptId,
+      actor.userId,
+    );
   }
 
   protected async validateContent(
@@ -233,12 +243,14 @@ export class StudioDashboardsService extends StudioCompositeDefinitionService<
   protected async normalizeContentSchemaVersion(
     tx: BusinessTx,
     content: DashboardWidgetRow[],
+    actor: Actor,
   ): Promise<void> {
     for (const row of content) {
       await this.repo.updateDashboardWidgetSchemaVersion(
         tx,
         row.id,
         SCHEMA_VERSIONS.dashboard,
+        actor.userId,
       );
     }
   }
@@ -359,6 +371,8 @@ export class StudioDashboardsService extends StudioCompositeDefinitionService<
       createdAt: now,
       updatedAt: now,
       createdBy: null,
+      updatedBy: null,
+      deletedBy: null,
       deletedAt: null,
       purgedAt: null,
     };

@@ -24,6 +24,10 @@
     }
   ],
   "grantExceptions": {
+    "business.users": {
+      "privileges": ["SELECT", "INSERT", "UPDATE"],
+      "reason": "tenant security principals are never hard-deleted at runtime (adr/0009): revoked/anonymised rows preserve referential actor integrity; owner-tier tenant teardown and erasure orchestration remain unaffected"
+    },
     "business.report_executions": {
       "privileges": ["SELECT", "INSERT", "UPDATE"],
       "reason": "async CSV execution lifecycle only (P5-T7, workflow-reporting §14.1/§14.3): INSERT mints the queued row and UPDATE moves queued→running→terminal or clears retired artifact linkage; DELETE never — execution metadata is retained and owner-tier erasure walks the manifest"
@@ -40,17 +44,21 @@
       "privileges": ["SELECT", "INSERT"],
       "columns": {
         "applied_at": ["UPDATE"],
-        "rowversion": ["UPDATE"]
+        "rowversion": ["UPDATE"],
+        "updated_by": ["UPDATE"],
+        "updated_at": ["UPDATE"]
       },
-      "reason": "append-only transition log (P2-T6, employee-core §3.1 — the AuditLog stance): a correction is a new event naming the superseded row (payload.correctsEventId), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: the lifecycle_events.applied_at recorded seam — app_runtime holds column-level UPDATE (applied_at, rowversion) so the pending-event sweep marks application and advances the optimistic-concurrency token without a table-level UPDATE grant"
+      "reason": "append-only transition log (P2-T6, employee-core §3.1 — the AuditLog stance): a correction is a new event naming the superseded row (payload.correctsEventId), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: the lifecycle_events.applied_at recorded seam — app_runtime holds column-level UPDATE (applied_at, rowversion, updated_by, updated_at) so the pending-event sweep marks application and advances the optimistic-concurrency token and actor tail without a table-level UPDATE grant"
     },
     "business.compensation_records": {
       "privileges": ["SELECT", "INSERT"],
       "columns": {
         "effective_to": ["UPDATE"],
-        "rowversion": ["UPDATE"]
+        "rowversion": ["UPDATE"],
+        "updated_by": ["UPDATE"],
+        "updated_at": ["UPDATE"]
       },
-      "reason": "append-only compensation log (P2-T10, employee-core §2.3 — the AuditLog stance): a correction is a new row naming the superseded one (supersedes_id), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: the compensation_records.effective_to recorded seam — app_runtime holds column-level UPDATE (effective_to, rowversion) so a succession write closes the open-ended predecessor's window and advances the optimistic-concurrency token in the same tx"
+      "reason": "append-only compensation log (P2-T10, employee-core §2.3 — the AuditLog stance): a correction is a new row naming the superseded one (supersedes_id), never an edit — UPDATE/DELETE are the history-rewrite vectors. columns: the compensation_records.effective_to recorded seam — app_runtime holds column-level UPDATE (effective_to, rowversion, updated_by, updated_at) so a succession write closes the open-ended predecessor's window and advances the optimistic-concurrency token and actor tail in the same tx"
     },
     "business.leave_entitlements": {
       "privileges": ["SELECT", "INSERT"],
@@ -64,9 +72,11 @@
       "privileges": ["SELECT", "INSERT"],
       "columns": {
         "effective_to": ["UPDATE"],
-        "rowversion": ["UPDATE"]
+        "rowversion": ["UPDATE"],
+        "updated_by": ["UPDATE"],
+        "updated_at": ["UPDATE"]
       },
-      "reason": "effective-dated policy versioning (P3-T1, leave.md §3.1/§14 — the compensation_records stance): criteria/rate fields on a live window are immutable — a change is a new version; the narrow UPDATE(effective_to, rowversion) column grant is the succession write's window-close seam plus the mandatory optimistic-concurrency token bump"
+      "reason": "effective-dated policy versioning (P3-T1, leave.md §3.1/§14 — the compensation_records stance): criteria/rate fields on a live window are immutable — a change is a new version; the narrow UPDATE(effective_to, rowversion, updated_by, updated_at) column grant is the succession write's window-close seam plus the mandatory optimistic-concurrency token and actor-tail bump"
     },
     "business.leave_requests": {
       "privileges": ["SELECT", "INSERT", "UPDATE"],

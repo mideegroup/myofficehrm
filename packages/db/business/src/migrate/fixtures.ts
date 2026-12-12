@@ -1,6 +1,7 @@
 import type pg from "pg";
 
 import { ERASURE_BUSINESS_ENTRIES } from "../erasure-manifest.js";
+import { SYSTEM_PRINCIPAL_ID } from "../seed.js";
 import { tx } from "./db.js";
 
 /**
@@ -18,7 +19,7 @@ export const FIXTURE_SLUG_PREFIX = "chk-";
 export interface TenantFixture {
   id: string;
   slug: string;
-  emails: string[];
+  emails: (string | null)[];
 }
 
 /** INSERT a fixture tenant + users as app_runtime — the provision shape. */
@@ -53,14 +54,35 @@ export async function seedTenantFixture(
       "SELECT set_config('app.current_tenant_id', $1::text, true)",
       [tenantId],
     );
-    const emails = [`admin@${slug}.invalid`, `member@${slug}.invalid`];
-    for (const [i, email] of emails.entries()) {
+    // adr/0009's first row in EVERY tenant — the automation principal
+    // owner-tier writes stamp. Keep it in the fixture (not just in the
+    // production seed): query helpers under test legitimately write
+    // SYSTEM_PRINCIPAL_ID into actor columns, and the composite actor
+    // FKs correctly refuse it otherwise.
+    await runtime.query(
+      `INSERT INTO business.users
+         (tenant_id, id, user_type, platform_user_id, is_visible,
+          password_hash, display_name, status, created_by)
+       VALUES ($1, $2, 'system_job', NULL, false,
+               'check-fixture-not-a-real-hash', 'System Job', 'active', $2)
+       ON CONFLICT DO NOTHING`,
+      [tenantId, SYSTEM_PRINCIPAL_ID],
+    );
+    const emails: (string | null)[] = [
+      null,
+      `admin@${slug}.invalid`,
+      `member@${slug}.invalid`,
+    ];
+    for (const [i, email] of emails.slice(1).entries()) {
+      const id = `00000000-0000-0000-0000-00000000010${i + 1}`;
       await runtime.query(
         `INSERT INTO business.users
-           (tenant_id, email, normalized_email, password_hash, display_name, status)
-         VALUES ($1, $2, lower($2), 'check-fixture-not-a-real-hash', $3, 'active')
-         ON CONFLICT (tenant_id, normalized_email) DO NOTHING`,
-        [tenantId, email, i === 0 ? "Tenant Admin" : "Tenant Member"],
+           (tenant_id, id, platform_user_id, email, normalized_email,
+            password_hash, display_name, status, created_by)
+         VALUES ($1, $2, $2, lower($3), lower($3),
+                 'check-fixture-not-a-real-hash', $4, 'active', $2)
+         ON CONFLICT DO NOTHING`,
+        [tenantId, id, email, i === 0 ? "Tenant Admin" : "Tenant Member"],
       );
     }
     return { id: tenantId, slug, emails };
@@ -93,34 +115,59 @@ export async function dropTenantFixtures(
   );
   const ids = tenants.rows.map((r) => r.id);
   if (ids.length === 0) return;
-  // The delete walk is `ERASURE_MANIFEST.business` (P2-T14): the same
-  // enumerated ordering the erasure engine and the export table list
-  // consume — one registry, three readers, no drift. Manifest order IS
-  // the FK-safe order: user children cascade from users,
-  // authentication_events has no FK by design (listed explicitly —
-  // telemetry would otherwise survive), audit_logs/lifecycle_events/
-  // compensation_records are append-only for app_runtime but the
-  // ADMIN-owned teardown keeps full rights so fixture chain rows still
-  // die with their tenant, employee tables precede users
-  // (employees.user_id RESTRICTs), dependents order before referents,
-  // and the org tail deletes what the head's references RESTRICT.
-  // `selfNull` columns are NULL-ed before their table's delete — the
-  // RESTRICT/NO ACTION self-FKs (employees.manager_id, departments/
-  // legal_entities parents, merge tombstones, supersedes chains)
-  // can't mass-delete mid-statement.
-  for (const entry of ERASURE_BUSINESS_ENTRIES) {
-    if (entry.tenant !== "delete") continue;
-    for (const col of entry.selfNull ?? []) {
-      await admin.query(
-        `UPDATE business.${entry.table} SET ${col} = NULL
-          WHERE tenant_id = ANY($1) AND ${col} IS NOT NULL`,
-        [ids],
-      );
-    }
-    await admin.query(
-      `DELETE FROM business.${entry.table} WHERE tenant_id = ANY($1)`,
-      [ids],
-    );
-  }
+  await deleteBusinessRowsForTenants(admin, ids);
   await admin.query(`DELETE FROM catalog.tenants WHERE id = ANY($1)`, [ids]);
+}
+
+/**
+ * Delete every tenant-scoped business row for the supplied tenant ids,
+ * in manifest order, using an owner-tier client. This is fixture /
+ * teardown infrastructure only: `app_runtime` must never hold the
+ * DELETE grants this walk relies on, and product flows erase by
+ * anonymisation rather than principal deletion.
+ *
+ * The delete walk is `ERASURE_MANIFEST.business` (P2-T14): the same
+ * enumerated ordering the erasure engine and the export table list
+ * consume — one registry, three readers, no drift. Manifest order IS
+ * the FK-safe order: user children cascade from users,
+ * authentication_events is listed explicitly, audit_logs/
+ * lifecycle_events/compensation_records are append-only for
+ * app_runtime but the owner-tier teardown keeps full rights so fixture
+ * chain rows still die with their tenant, employee tables precede
+ * users (employees.user_id RESTRICTs), dependents order before
+ * referents, and the org tail deletes what the head's references
+ * RESTRICT. `selfNull` columns are NULL-ed before their table's
+ * delete — the RESTRICT/NO ACTION self-FKs (employees.manager_id,
+ * departments/legal_entities parents, merge tombstones, supersedes
+ * chains, and the principal actor columns) can't mass-delete
+ * mid-statement.
+ */
+export async function deleteBusinessRowsForTenants(
+  admin: pg.Client,
+  tenantIds: string[],
+): Promise<void> {
+  for (const tenantId of tenantIds) {
+    await tx(admin, async () => {
+      // FORCE RLS binds the migration owner too — pin the tenant in
+      // the same transaction exactly like the erasure engine does.
+      await admin.query(
+        "SELECT set_config('app.current_tenant_id', $1::text, true)",
+        [tenantId],
+      );
+      for (const entry of ERASURE_BUSINESS_ENTRIES) {
+        if (entry.tenant !== "delete") continue;
+        for (const col of entry.selfNull ?? []) {
+          await admin.query(
+            `UPDATE business.${entry.table} SET ${col} = NULL
+              WHERE tenant_id = $1 AND ${col} IS NOT NULL`,
+            [tenantId],
+          );
+        }
+        await admin.query(
+          `DELETE FROM business.${entry.table} WHERE tenant_id = $1`,
+          [tenantId],
+        );
+      }
+    });
+  }
 }

@@ -47,24 +47,38 @@ CREATE TABLE business.leave_policies (
   eligibility             jsonb,
   effective_from          date NOT NULL,
   effective_to            date,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at              timestamptz NOT NULL DEFAULT now(),
-  updated_at              timestamptz NOT NULL DEFAULT now(),
-  created_by              uuid, -- value ref → users
-  deleted_at              timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at               timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (accrual_frequency IN ('none', 'monthly', 'yearly', 'perPeriod')),
   CHECK (proration_rule IN ('none', 'daily', 'completed-months')),
   -- §3.1: the rate ↔ frequency biconditional — a `none` policy carries
-  -- NO rate (a stray rate would be dead config nobody reads); an
-  -- accruing frequency requires one.
-  CHECK ((accrual_frequency = 'none') = (accrual_rate IS NULL)),
+    -- NO rate (a stray rate would be dead config nobody reads); an
+    -- accruing frequency requires one.
+    CHECK ((accrual_frequency = 'none') = (accrual_rate IS NULL)),
   CHECK (carryover_expiry_months IS NULL OR carryover_expiry_months > 0),
   CHECK (effective_to IS NULL OR effective_to > effective_from),
   FOREIGN KEY (tenant_id, leave_type_id)
-    REFERENCES business.leave_types (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.leave_types (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_policies_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_policies_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_policies_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX leave_policies_tenant_type_idx
@@ -84,4 +98,4 @@ CREATE POLICY leave_policies_tenant_isolation ON business.leave_policies
 -- baseline in policy-coverage.json records it).
 GRANT SELECT, INSERT ON business.leave_policies TO app_runtime;
 REVOKE UPDATE, DELETE ON business.leave_policies FROM app_runtime;
-GRANT UPDATE (effective_to, rowversion) ON business.leave_policies TO app_runtime;
+GRANT UPDATE (effective_to, rowversion, updated_by, updated_at) ON business.leave_policies TO app_runtime;

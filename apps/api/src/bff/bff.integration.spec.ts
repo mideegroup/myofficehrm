@@ -54,6 +54,11 @@ import { EssLeaveController } from "./ess-leave.controller.js";
 import { EssMeController } from "./ess-me.controller.js";
 import { EssNotificationsController } from "./ess-notifications.controller.js";
 import { NOTIFICATION_ERROR_CODES } from "../hrm/notifications/notifications.errors.js";
+import { deleteTenantFixtureRows } from "../shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "../shared/testing/principal-fixtures.js";
 
 /**
  * P2-T11 ESS acceptance suite (`13` §1/§3/§5 + employee-core §10) —
@@ -80,7 +85,9 @@ import { NOTIFICATION_ERROR_CODES } from "../hrm/notifications/notifications.err
  * DB-gated identically to the documents spec.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -229,7 +236,7 @@ function actor(
     ],
   );
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -247,6 +254,8 @@ function actor(
         {
           roleKey: "spec",
           keys: permissions,
+          scopeType: "all",
+
           scopeDepartmentId: null,
           scopeLocationId: null,
           scopeManagerId: null,
@@ -594,6 +603,7 @@ beforeAll(async () => {
   studioRepo = app.get(StudioRepository);
   authRepo = app.get(AuthRepository);
   workflowRepo = app.get(WorkflowRepository);
+  await run(tenantA, () => seedActorPrincipalFixtures(authRepo));
   await run(tenantA, () =>
     workflowRepo.withTx((tx) => workflowRepo.ensureBuiltInWorkflowGraph(tx)),
   );
@@ -607,9 +617,7 @@ afterAll(async () => {
     await run(tenantA, async () => {
       await studioRepo.withTx((tx) => studioRepo.purgeStudioData(tx));
       await employeeRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
-      for (const { tenantId: t, userId } of seededUserIds) {
-        if (t === tenantA) await authRepo.deleteUser(userId);
-      }
+      await deleteTenantFixtureRows([tenantA]);
       await orgRepo.withTx((tx) => orgRepo.purgeOrgData(tx));
       await authRepo.deleteAllEvents();
     });
@@ -662,7 +670,7 @@ describe("P2-T11 ESS surface", () => {
       expect(res.data.tenant.id).toBe(tenantA);
 
       const unlinked = actor(tenantA, {
-        userId: randomUUID() as UserId,
+        userId: TEST_ACTOR_PRINCIPAL_ID as UserId,
         permissions: [],
         grants: [],
       });
@@ -1648,6 +1656,8 @@ describe("P2-T11 ESS surface", () => {
           {
             roleKey: "manager",
             keys: new Set(["team:read"]),
+            scopeType: "all",
+
             scopeDepartmentId: null,
             scopeLocationId: null,
             scopeManagerId: null,
@@ -2485,6 +2495,8 @@ describe("P3-T7 ESS leave + approvals", () => {
           {
             roleKey: "manager",
             keys: new Set(["team:read"]),
+            scopeType: "all",
+
             scopeDepartmentId: null,
             scopeLocationId: null,
             scopeManagerId: null,

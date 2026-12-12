@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
@@ -5,7 +7,6 @@ import {
   deletePasswordPolicy,
   deletePermission,
   deleteRole,
-  deleteUser,
   findPermissionByKey,
   findRoleByKey,
   findSessionById,
@@ -46,6 +47,7 @@ import {
   setUserPassword,
   setUserStatus,
   setUserTotpSecretIfMatch,
+  SYSTEM_PRINCIPAL_ID,
   updateUserLoginState,
   type AuthenticationEventRow,
   type BusinessTx,
@@ -61,6 +63,7 @@ import {
   type SessionRow,
   type UserRoleRow,
   type UserRow,
+  type UserStatus,
   type UserTokenRow,
 } from "@myofficehrm/db-business";
 
@@ -70,6 +73,9 @@ import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
 import { isPasswordExpired, toPolicyView } from "./password-policy.js";
 import type { ScopedGrant } from "./principal.js";
+import { isInteractiveUser, type InteractiveUserRow } from "./rows.js";
+
+type MutableScopedGrant = Omit<ScopedGrant, "keys"> & { keys: Set<string> };
 
 /**
  * Persistence seam for the auth surface (P1-T4): every identity/access
@@ -97,6 +103,13 @@ export class AuthRepository {
 
   private tenantId(): string {
     return this.context.require().tenantId;
+  }
+
+  private actorForAudit(audit: AuditEntryInput | undefined): string | null {
+    return (
+      audit?.actorId ??
+      (audit?.actorType === "system_job" ? SYSTEM_PRINCIPAL_ID : null)
+    );
   }
 
   // ── Users ───────────────────────────────────────────────────────────
@@ -143,7 +156,7 @@ export class AuthRepository {
     );
   }
 
-  setStatus(userId: string, status: string): Promise<void> {
+  setStatus(userId: string, status: UserStatus): Promise<void> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, (tx) =>
       setUserStatus(tx, userId, status),
@@ -155,12 +168,6 @@ export class AuthRepository {
     return this.executor.withTenant(tenantId, (tx) =>
       setUserEmailVerified(tx, userId, at),
     );
-  }
-
-  /** Cascades user-scoped children; telemetry rows survive (03 §3). */
-  deleteUser(userId: string): Promise<void> {
-    const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) => deleteUser(tx, userId));
   }
 
   setMfa(
@@ -269,25 +276,51 @@ export class AuthRepository {
         decision.action === "rotate" &&
         decision.newRefreshTokenHash !== undefined
       ) {
-        await rotateSessionToken(tx, sessionId, {
-          refreshTokenHash: decision.newRefreshTokenHash,
-          lastUsedAt: decision.now,
-        });
+        if (session === undefined) {
+          throw new Error("rotateSession: rotate decision without a session");
+        }
+        await rotateSessionToken(
+          tx,
+          sessionId,
+          {
+            refreshTokenHash: decision.newRefreshTokenHash,
+            lastUsedAt: decision.now,
+          },
+          session.userId,
+        );
       } else if (
         decision.action === "revoke" &&
         decision.revokeReason !== undefined
       ) {
-        await revokeSession(tx, sessionId, decision.revokeReason, decision.now);
+        if (session === undefined) {
+          throw new Error("rotateSession: revoke decision without a session");
+        }
+        await revokeSession(
+          tx,
+          sessionId,
+          decision.revokeReason,
+          decision.now,
+          session.userId,
+        );
       }
       return decision.result;
     });
   }
 
-  revokeSession(sessionId: string, reason: string, at: Date): Promise<void> {
+  revokeSession(
+    sessionId: string,
+    reason: string,
+    at: Date,
+    actorId?: string,
+  ): Promise<void> {
     const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) =>
-      revokeSession(tx, sessionId, reason, at),
-    );
+    return this.executor.withTenant(tenantId, async (tx) => {
+      const actor = actorId ?? (await findSessionById(tx, sessionId))?.userId;
+      if (actor === undefined) {
+        throw new Error("revokeSession: cannot stamp an unknown session actor");
+      }
+      await revokeSession(tx, sessionId, reason, at, actor);
+    });
   }
 
   revokeUserSessions(
@@ -311,17 +344,10 @@ export class AuthRepository {
   loadPrincipal(sessionId: string): Promise<
     | {
         session: SessionRow;
-        user: UserRow;
+        user: InteractiveUserRow;
         permissions: string[];
         roles: string[];
-        grants: {
-          roleKey: string;
-          keys: ReadonlySet<string>;
-          scopeDepartmentId: string | null;
-          scopeLocationId: string | null;
-          scopeManagerId: string | null;
-          scopeGroupId: string | null;
-        }[];
+        grants: ScopedGrant[];
         passwordChangeRequired: boolean;
       }
     | undefined
@@ -337,7 +363,13 @@ export class AuthRepository {
         return undefined;
       }
       const user = await findUserById(tx, session.userId);
-      if (user === undefined || user.status !== "active") return undefined;
+      if (
+        user === undefined ||
+        user.status !== "active" ||
+        !isInteractiveUser(user)
+      ) {
+        return undefined;
+      }
       const [permissionKeys, roleKeys, grantRows, policyRow] =
         await Promise.all([
           listPermissionKeysForUser(tx, user.id),
@@ -347,23 +379,14 @@ export class AuthRepository {
         ]);
       // Fold the flat (binding × permission) join rows into one grant
       // per user_roles binding — the principal's scope descriptor.
-      const grants = new Map<
-        string,
-        {
-          roleKey: string;
-          keys: Set<string>;
-          scopeDepartmentId: string | null;
-          scopeLocationId: string | null;
-          scopeManagerId: string | null;
-          scopeGroupId: string | null;
-        }
-      >();
+      const grants = new Map<string, MutableScopedGrant>();
       for (const row of grantRows) {
         let grant = grants.get(row.userRoleId);
         if (grant === undefined) {
           grant = {
             roleKey: row.roleKey,
             keys: new Set(),
+            scopeType: row.scopeType,
             scopeDepartmentId: row.scopeDepartmentId,
             scopeLocationId: row.scopeLocationId,
             scopeManagerId: row.scopeManagerId,
@@ -401,14 +424,7 @@ export class AuthRepository {
         user: UserRow;
         permissions: string[];
         roles: string[];
-        grants: {
-          roleKey: string;
-          keys: ReadonlySet<string>;
-          scopeDepartmentId: string | null;
-          scopeLocationId: string | null;
-          scopeManagerId: string | null;
-          scopeGroupId: string | null;
-        }[];
+        grants: ScopedGrant[];
       }
     | undefined
   > {
@@ -421,23 +437,14 @@ export class AuthRepository {
         listRoleKeysForUser(tx, user.id),
         listScopedUserGrants(tx, user.id),
       ]);
-      const grants = new Map<
-        string,
-        {
-          roleKey: string;
-          keys: Set<string>;
-          scopeDepartmentId: string | null;
-          scopeLocationId: string | null;
-          scopeManagerId: string | null;
-          scopeGroupId: string | null;
-        }
-      >();
+      const grants = new Map<string, MutableScopedGrant>();
       for (const row of grantRows) {
         let grant = grants.get(row.userRoleId);
         if (grant === undefined) {
           grant = {
             roleKey: row.roleKey,
             keys: new Set(),
+            scopeType: row.scopeType,
             scopeDepartmentId: row.scopeDepartmentId,
             scopeLocationId: row.scopeLocationId,
             scopeManagerId: row.scopeManagerId,
@@ -484,7 +491,13 @@ export class AuthRepository {
   }): Promise<void> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      await setUserPassword(tx, input.userId, input.newPasswordHash, input.at);
+      await setUserPassword(
+        tx,
+        input.userId,
+        input.newPasswordHash,
+        input.at,
+        input.userId,
+      );
       await insertPasswordHistory(
         tx,
         tenantId,
@@ -496,18 +509,26 @@ export class AuthRepository {
         input.userId,
         "credential-change",
         input.at,
-        input.exceptSessionId === undefined
-          ? undefined
-          : { exceptSessionId: input.exceptSessionId },
+        {
+          ...(input.exceptSessionId === undefined
+            ? {}
+            : { exceptSessionId: input.exceptSessionId }),
+          actorId: input.userId,
+        },
       );
       if (input.consumeToken !== undefined) {
-        await markUserToken(tx, input.consumeToken.tokenId, {
-          status: "used",
-          usedAt: input.at,
-          ...(input.consumeToken.acceptedAt === undefined
-            ? {}
-            : { acceptedAt: input.consumeToken.acceptedAt }),
-        });
+        await markUserToken(
+          tx,
+          input.consumeToken.tokenId,
+          {
+            status: "used",
+            usedAt: input.at,
+            ...(input.consumeToken.acceptedAt === undefined
+              ? {}
+              : { acceptedAt: input.consumeToken.acceptedAt }),
+          },
+          input.userId,
+        );
       }
       await this.audit.append(tx, tenantId, input.audit);
     });
@@ -529,22 +550,36 @@ export class AuthRepository {
   }): Promise<void> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      await setUserPassword(tx, input.userId, input.newPasswordHash, input.at);
-      await setUserStatus(tx, input.userId, "active");
-      await setUserEmailVerified(tx, input.userId, input.at);
+      await setUserPassword(
+        tx,
+        input.userId,
+        input.newPasswordHash,
+        input.at,
+        input.userId,
+      );
+      await setUserStatus(tx, input.userId, "active", input.userId);
+      await setUserEmailVerified(tx, input.userId, input.at, input.userId);
       await revokeSessionsForUser(
         tx,
         input.userId,
         "credential-change",
         input.at,
+        {
+          actorId: input.userId,
+        },
       );
-      await markUserToken(tx, input.consumeToken.tokenId, {
-        status: "used",
-        usedAt: input.at,
-        ...(input.consumeToken.acceptedAt === undefined
-          ? {}
-          : { acceptedAt: input.consumeToken.acceptedAt }),
-      });
+      await markUserToken(
+        tx,
+        input.consumeToken.tokenId,
+        {
+          status: "used",
+          usedAt: input.at,
+          ...(input.consumeToken.acceptedAt === undefined
+            ? {}
+            : { acceptedAt: input.consumeToken.acceptedAt }),
+        },
+        input.userId,
+      );
       await this.audit.append(tx, tenantId, input.audit);
     });
   }
@@ -561,12 +596,22 @@ export class AuthRepository {
   ): Promise<UserRow> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      const user = await insertUser(tx, tenantId, input);
-      await markUserToken(tx, consumeToken.tokenId, {
-        status: "used",
-        usedAt: consumeToken.at,
-        acceptedAt: consumeToken.at,
+      const userId = input.id ?? randomUUID();
+      const user = await insertUser(tx, tenantId, {
+        ...input,
+        id: userId,
+        createdBy: input.createdBy ?? userId,
       });
+      await markUserToken(
+        tx,
+        consumeToken.tokenId,
+        {
+          status: "used",
+          usedAt: consumeToken.at,
+          acceptedAt: consumeToken.at,
+        },
+        user.id,
+      );
       await this.audit.append(tx, tenantId, {
         ...audit,
         entityId: user.id,
@@ -587,11 +632,16 @@ export class AuthRepository {
   }): Promise<void> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      await setUserEmailVerified(tx, input.userId, input.at);
-      await markUserToken(tx, input.consumeTokenId, {
-        status: "used",
-        usedAt: input.at,
-      });
+      await setUserEmailVerified(tx, input.userId, input.at, input.userId);
+      await markUserToken(
+        tx,
+        input.consumeTokenId,
+        {
+          status: "used",
+          usedAt: input.at,
+        },
+        input.userId,
+      );
       await this.audit.append(tx, tenantId, input.audit);
     });
   }
@@ -659,9 +709,19 @@ export class AuthRepository {
           revokeFor.userId,
           revokeFor.type,
           revokeFor.at,
+          audit.actorId ??
+            (audit.actorType === "system_job"
+              ? SYSTEM_PRINCIPAL_ID
+              : revokeFor.userId),
         );
       }
-      const row = await insertUserToken(tx, tenantId, input);
+      const actorId =
+        audit.actorId ??
+        (audit.actorType === "system_job" ? SYSTEM_PRINCIPAL_ID : input.userId);
+      const row = await insertUserToken(tx, tenantId, {
+        ...input,
+        createdBy: input.createdBy ?? actorId ?? null,
+      });
       await this.audit.append(tx, tenantId, { ...audit, entityId: row.id });
       return row;
     });
@@ -701,7 +761,14 @@ export class AuthRepository {
   ): Promise<void> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      await markUserToken(tx, tokenId, patch);
+      await markUserToken(
+        tx,
+        tokenId,
+        patch,
+        audit?.actorId ??
+          (audit?.actorType === "user" ? audit.actorId : undefined) ??
+          SYSTEM_PRINCIPAL_ID,
+      );
       if (audit !== undefined) {
         await this.audit.append(tx, tenantId, { ...audit, entityId: tokenId });
       }
@@ -715,7 +782,7 @@ export class AuthRepository {
   ): Promise<void> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, (tx) =>
-      revokePendingUserTokens(tx, userId, type, at),
+      revokePendingUserTokens(tx, userId, type, at, SYSTEM_PRINCIPAL_ID),
     );
   }
 
@@ -801,13 +868,14 @@ export class AuthRepository {
       listRoleKeysForUser(tx, user.id),
       listScopedUserGrants(tx, user.id),
     ]);
-    const grants = new Map<string, ScopedGrant & { keys: Set<string> }>();
+    const grants = new Map<string, MutableScopedGrant>();
     for (const row of grantRows) {
       let grant = grants.get(row.userRoleId);
       if (grant === undefined) {
         grant = {
           roleKey: row.roleKey,
           keys: new Set(),
+          scopeType: row.scopeType,
           scopeDepartmentId: row.scopeDepartmentId,
           scopeLocationId: row.scopeLocationId,
           scopeManagerId: row.scopeManagerId,
@@ -846,7 +914,10 @@ export class AuthRepository {
   ): Promise<RoleRow> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      const row = await insertRole(tx, tenantId, input);
+      const row = await insertRole(tx, tenantId, {
+        ...input,
+        createdBy: this.actorForAudit(audit),
+      });
       if (audit !== undefined) {
         await this.audit.append(tx, tenantId, { ...audit, entityId: row.id });
       }
@@ -870,7 +941,10 @@ export class AuthRepository {
   ): Promise<PermissionRow> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      const row = await insertPermission(tx, tenantId, input);
+      const row = await insertPermission(tx, tenantId, {
+        ...input,
+        createdBy: this.actorForAudit(audit),
+      });
       if (audit !== undefined) {
         await this.audit.append(tx, tenantId, { ...audit, entityId: row.id });
       }
@@ -885,7 +959,11 @@ export class AuthRepository {
   ): Promise<void> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      await insertRolePermission(tx, tenantId, { roleId, permissionId });
+      await insertRolePermission(tx, tenantId, {
+        roleId,
+        permissionId,
+        createdBy: this.actorForAudit(audit),
+      });
       if (audit !== undefined) {
         await this.audit.append(tx, tenantId, { ...audit, entityId: roleId });
       }
@@ -898,7 +976,10 @@ export class AuthRepository {
   ): Promise<UserRoleRow> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, async (tx) => {
-      const row = await insertUserRole(tx, tenantId, input);
+      const row = await insertUserRole(tx, tenantId, {
+        ...input,
+        createdBy: input.createdBy ?? this.actorForAudit(audit),
+      });
       if (audit !== undefined) {
         await this.audit.append(tx, tenantId, { ...audit, entityId: row.id });
       }
@@ -950,10 +1031,14 @@ export class AuthRepository {
     );
   }
 
-  markRecoveryCodeUsed(codeId: string, at: Date): Promise<void> {
+  markRecoveryCodeUsed(
+    codeId: string,
+    at: Date,
+    actorId: string,
+  ): Promise<void> {
     const tenantId = this.tenantId();
     return this.executor.withTenant(tenantId, (tx) =>
-      markRecoveryCodeUsed(tx, codeId, at),
+      markRecoveryCodeUsed(tx, codeId, at, actorId),
     );
   }
 
@@ -991,7 +1076,8 @@ export class AuthRepository {
     userId: string,
     type: string,
     at: Date,
+    actorId: string = SYSTEM_PRINCIPAL_ID,
   ) {
-    return revokePendingUserTokens(tx, userId, type, at);
+    return revokePendingUserTokens(tx, userId, type, at, actorId);
   }
 }

@@ -7,12 +7,29 @@ CREATE TABLE business.password_history (
   id            uuid        NOT NULL DEFAULT gen_random_uuid(),
   user_id       uuid        NOT NULL,
   password_hash text        NOT NULL,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at    timestamptz NOT NULL DEFAULT now(),
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, user_id)
-    REFERENCES business.users (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT password_history_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT password_history_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT password_history_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX password_history_tenant_user_idx

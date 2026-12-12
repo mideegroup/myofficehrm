@@ -31,26 +31,45 @@ CREATE TABLE business.menu_definitions (
   idempotency_key  text,
   idempotency_fingerprint text,
   published_at   timestamptz,
-  published_by   uuid, -- value ref → users
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now(),
-  created_by     uuid, -- value ref → users; NULL = system
-  deleted_at     timestamptz,
+  -- value ref → users
+  published_by   uuid,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at      timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (key ~ '^[a-z][a-z0-9-]{0,63}$'),
   CONSTRAINT menu_definitions_name_check
-    CHECK ((is_workspace AND name IS NULL) OR
-           (NOT is_workspace AND name IS NOT NULL AND length(btrim(name)) BETWEEN 1 AND 200)),
+      CHECK ((is_workspace AND name IS NULL) OR
+             (NOT is_workspace AND name IS NOT NULL AND length(btrim(name)) BETWEEN 1 AND 200)),
   CONSTRAINT menu_definitions_workspace_base_version_check
-    CHECK ((is_workspace AND base_version IS NOT NULL AND base_version > 0) OR
-           (NOT is_workspace AND base_version IS NULL)),
+      CHECK ((is_workspace AND base_version IS NOT NULL AND base_version > 0) OR
+             (NOT is_workspace AND base_version IS NULL)),
   CONSTRAINT menu_definitions_workspace_status_check
-    CHECK (NOT is_workspace OR status = 'draft'),
+      CHECK (NOT is_workspace OR status = 'draft'),
   CHECK (version > 0),
   CHECK (status IN ('draft', 'published', 'suspended')),
-  CHECK (schema_version > 0)
+  CHECK (schema_version > 0),
+  CONSTRAINT menu_definitions_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT menu_definitions_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT menu_definitions_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT menu_definitions_published_by_actor_fkey
+    FOREIGN KEY (tenant_id, published_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- §7.1/§15: exactly one canonical artifact row per logical key, across

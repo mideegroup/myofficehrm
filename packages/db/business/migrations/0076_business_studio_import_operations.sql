@@ -13,11 +13,27 @@ CREATE TABLE business.studio_import_operations (
   idempotency_key          text NOT NULL,
   idempotency_fingerprint  text NOT NULL,
   result                   jsonb NOT NULL,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at               timestamptz NOT NULL DEFAULT now(),
-  created_by               uuid, -- value ref → users; NULL = system
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
-  UNIQUE (tenant_id, idempotency_key)
+  UNIQUE (tenant_id, idempotency_key),
+  CONSTRAINT studio_import_operations_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT studio_import_operations_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT studio_import_operations_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 ALTER TABLE business.studio_import_operations ENABLE ROW LEVEL SECURITY;

@@ -18,18 +18,32 @@ CREATE TABLE business.scope_groups (
   id              uuid NOT NULL DEFAULT gen_random_uuid(),
   name            text NOT NULL,
   name_normalized text GENERATED ALWAYS AS (
-    lower(btrim(regexp_replace(regexp_replace(name, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))
-  ) STORED,
+      lower(btrim(regexp_replace(regexp_replace(name, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))
+    ) STORED,
   description     text,
   active          boolean NOT NULL DEFAULT true,
-  created_by      uuid,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at      timestamptz NOT NULL DEFAULT now(),
-  updated_at      timestamptz NOT NULL DEFAULT now(),
-  deleted_at      timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at       timestamptz,
   PRIMARY KEY (tenant_id, id),
-  CHECK (name = btrim(name) AND char_length(name) BETWEEN 1 AND 100)
+  CHECK (name = btrim(name) AND char_length(name) BETWEEN 1 AND 100),
+  CONSTRAINT scope_groups_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT scope_groups_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT scope_groups_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX scope_groups_tenant_id_name_normalized_live_key
@@ -59,19 +73,36 @@ CREATE TABLE business.scope_group_members (
   scope_group_id uuid NOT NULL,
   department_id  uuid,
   location_id    uuid,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK ((department_id IS NULL) <> (location_id IS NULL)),
   FOREIGN KEY (tenant_id, scope_group_id)
-    REFERENCES business.scope_groups (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.scope_groups (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, department_id)
-    REFERENCES business.departments (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.departments (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, location_id)
-    REFERENCES business.locations (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.locations (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT scope_group_members_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT scope_group_members_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT scope_group_members_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX scope_group_members_group_department_key
@@ -97,37 +128,15 @@ CREATE POLICY scope_group_members_tenant_isolation ON business.scope_group_membe
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON business.scope_group_members TO app_runtime;
 
--- user_roles gains the fourth scope bound: `scope_group_id` — nullable,
--- composite RESTRICT FK → scope_groups (a grant can't outlive the group
--- it bounds on: group archive is app-gated on zero user_roles, and the
--- FK blocks the physical delete). The scope-unique key gains the column
--- (NULLS NOT DISTINCT precedent — two identical bindings collapse).
---
--- EXPAND-ONLY (14 §3 — a breaking business-schema migration is a
--- defect): the previous release's role-binding upsert arbiters on the
--- SIX-column unique — PostgreSQL infers an ON CONFLICT arbiter by exact
--- column match, so dropping it here fails the still-running N−1 code
--- mid-rollout (tenant provisioning's ensureUserRole dies on inference,
--- not on data). The old unique therefore STAYS as a second arbiter
--- during the transition window: the six-column shape keeps serving old
--- writers while the seven-column shape serves new ones. The deliberate
--- window constraint: one (tenant, user, role, dept, loc, mgr) key
--- admits at most ONE group binding until the CONTRACT step drops the
--- old constraint — a follow-up migration, shipped only after every
--- pre-scope-group writer retires. compat/005-user-roles.sql replays the
--- N−1 upsert shape as the regression gate.
+-- Scope-FK ordering exception (adr/0009): user_roles is created before
+-- scope_groups, so the composite target FK cannot be declared inline in
+-- 0016. It lands here, in the referencing target's create migration.
+-- Pre-release consolidation removes the transitional six-column unique
+-- entirely: 0016 carries only the canonical eight-column NULLS NOT
+-- DISTINCT unique over (tenant_id, user_id, role_id, scope_type,
+-- scope_department_id, scope_location_id, scope_manager_id, scope_group_id).
 ALTER TABLE business.user_roles
-  ADD COLUMN scope_group_id uuid,
   ADD CONSTRAINT user_roles_tenant_scope_group_fkey
     FOREIGN KEY (tenant_id, scope_group_id)
     REFERENCES business.scope_groups (tenant_id, id)
-    ON DELETE RESTRICT,
-  ADD CONSTRAINT user_roles_tenant_id_user_id_role_id_scope_key
-    UNIQUE NULLS NOT DISTINCT (
-      tenant_id, user_id, role_id,
-      scope_department_id, scope_location_id, scope_manager_id,
-      scope_group_id
-    );
-
-CREATE INDEX user_roles_tenant_scope_group_idx
-  ON business.user_roles (tenant_id, scope_group_id);
+    ON DELETE RESTRICT;

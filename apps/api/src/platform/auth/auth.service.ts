@@ -3,7 +3,11 @@ import { Inject, Injectable } from "@nestjs/common";
 import type { AuthTokensData, MeData } from "@myofficehrm/contracts";
 
 import { AuthRepository } from "../../shared/auth/auth.repository.js";
-import type { UserRow } from "../../shared/auth/rows.js";
+import {
+  isInteractiveUser,
+  type InteractiveUserRow,
+  type UserRow,
+} from "../../shared/auth/rows.js";
 import {
   ACCESS_TOKEN_TTL_SECONDS,
   AuthTokenService,
@@ -123,6 +127,16 @@ export class AuthService {
       });
       throw invalidCredentials();
     }
+    if (!isInteractiveUser(user)) {
+      await this.credentials.verifyDummy(input.password);
+      await this.repository.recordAuthEvent({
+        eventType: "login",
+        success: false,
+        meta,
+        failureReason: "bad-credentials",
+      });
+      throw invalidCredentials();
+    }
 
     const policy = toPolicyView(await this.repository.getPasswordPolicy());
     const passwordOk = await this.credentials.verifyPassword(
@@ -171,7 +185,7 @@ export class AuthService {
     await this.repository.updateLoginState(user.id, {
       failedLoginAttempts: 0,
       lockedUntil: null,
-      lastLoginAt: now,
+      lastAccessAt: now,
     });
 
     if (user.mfaEnabled) {
@@ -207,7 +221,7 @@ export class AuthService {
    * endpoint land here so the token pair/cookie shape is identical.
    */
   async issueTokens(
-    user: UserRow,
+    user: InteractiveUserRow,
     meta: RequestMeta,
     policy?: PasswordPolicyView,
   ): Promise<IssuedTokens> {
@@ -373,7 +387,7 @@ export class AuthService {
 }
 
 export function toUserView(
-  user: UserRow,
+  user: InteractiveUserRow,
   policy: PasswordPolicyView,
 ): AuthTokensData["user"] {
   return {

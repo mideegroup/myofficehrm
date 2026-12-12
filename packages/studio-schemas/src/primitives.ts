@@ -20,7 +20,12 @@ export const conditionFieldKeySchema = z
 export const permissionKeySchema = z
   .string()
   .regex(PERMISSION_KEY_PATTERN, "expected resource:action");
-export const uuidSchema = z.string().uuid();
+export const uuidSchema = z
+  .string()
+  .regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    "expected uuid",
+  );
 export const isoDateSchema = z.iso.date();
 export const isoDateTimeSchema = z.iso.datetime({ offset: true });
 

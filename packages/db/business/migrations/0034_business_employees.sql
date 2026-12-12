@@ -38,7 +38,8 @@
 CREATE TABLE business.employees (
   tenant_id             uuid NOT NULL,
   id                    uuid NOT NULL DEFAULT gen_random_uuid(),
-  employee_number       text, -- denormalized mirror (unique lives on employments)
+  -- denormalized mirror (unique lives on employments)
+  employee_number       text,
   employee_number_normalized text GENERATED ALWAYS AS (upper(btrim(employee_number))) STORED,
   user_id               uuid,
   legal_entity_id       uuid,
@@ -47,9 +48,11 @@ CREATE TABLE business.employees (
   last_name             text NOT NULL,
   preferred_name        text,
   work_email            text,
-  personal_email        text, -- identity field group (03 §9)
+  -- identity field group (03 §9)
+  personal_email        text,
   phone                 text,
-  date_of_birth         date, -- identity field group (03 §9)
+  -- identity field group (03 §9)
+  date_of_birth         date,
   status                text NOT NULL DEFAULT 'active',
   department_id         uuid,
   position_id           uuid,
@@ -58,38 +61,53 @@ CREATE TABLE business.employees (
   work_schedule_id      uuid,
   holiday_calendar_id   uuid,
   custom_fields         jsonb NOT NULL DEFAULT '{}'::jsonb,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at            timestamptz NOT NULL DEFAULT now(),
-  updated_at            timestamptz NOT NULL DEFAULT now(),
-  created_by            uuid, -- value ref → users (audit value)
-  deleted_at            timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at             timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (status IN ('active', 'onLeave', 'suspended', 'separated')),
-  FOREIGN KEY (tenant_id, user_id)
-    REFERENCES business.users (tenant_id, id)
-    ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, legal_entity_id)
-    REFERENCES business.legal_entities (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.legal_entities (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, department_id)
-    REFERENCES business.departments (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.departments (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, position_id)
-    REFERENCES business.positions (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.positions (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, location_id)
-    REFERENCES business.locations (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.locations (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, manager_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, work_schedule_id)
-    REFERENCES business.work_schedules (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.work_schedules (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, holiday_calendar_id)
-    REFERENCES business.holiday_calendars (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.holiday_calendars (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employees_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employees_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employees_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employees_user_id_actor_fkey
+    FOREIGN KEY (tenant_id, user_id)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- spec §9: UNIQUE (tenant_id, user_id) WHERE user_id IS NOT NULL — the
@@ -113,3 +131,12 @@ CREATE POLICY employees_tenant_isolation ON business.employees
   WITH CHECK (tenant_id = nullif(current_setting('app.current_tenant_id', true), '')::uuid);
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON business.employees TO app_runtime;
+
+-- Scope-FK ordering exception (adr/0009): user_roles is created before
+-- employees, so this composite target FK cannot be declared inline in
+-- 0016. It lands here, in the referencing target's create migration.
+ALTER TABLE business.user_roles
+  ADD CONSTRAINT user_roles_scope_manager_fkey
+    FOREIGN KEY (tenant_id, scope_manager_id)
+    REFERENCES business.employees (tenant_id, id)
+    ON DELETE RESTRICT;

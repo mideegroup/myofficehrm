@@ -8,7 +8,9 @@ import {
   insertAuditLog,
   listAuditLogs,
   selectAuditChainHead,
+  SYSTEM_PRINCIPAL_ID,
   type AuditLogRow,
+  type BusinessAuditActorType,
 } from "@myofficehrm/db-business";
 
 import {
@@ -36,9 +38,9 @@ import { verifyChain, type ChainVerifyResult } from "./verify.js";
 export interface AuditEntryInput {
   /** `"domain.verb[.detail]"` — e.g. `user.password.change`. */
   action: string;
-  /** The acting user/api key id; omit for system events. */
+  /** The acting principal id; system_job entries default to the system principal. */
   actorId?: string;
-  actorType: "user" | "apikey" | "system";
+  actorType: BusinessAuditActorType;
   entityType?: string;
   entityId?: string;
   /** Field names that changed — the writer stores them sorted. */
@@ -92,6 +94,9 @@ export class AuditWriter {
     const seq = (head?.seq ?? 0) + 1;
     const id = randomUUID();
     const timestamp = input.timestamp ?? new Date();
+    const actorId =
+      input.actorId ??
+      (input.actorType === "system_job" ? SYSTEM_PRINCIPAL_ID : undefined);
     const ip =
       input.ip === undefined ? null : await canonicalInet(tx, input.ip);
     const envelope: AuditEnvelope = {
@@ -100,7 +105,7 @@ export class AuditWriter {
       id: normalizeUuid(id, "id"),
       tenantId: normalizeUuid(tenantId, "tenantId"),
       seq,
-      actorId: normalizeOptionalUuid(input.actorId, "actorId"),
+      actorId: normalizeOptionalUuid(actorId, "actorId"),
       actorType: input.actorType,
       action: input.action,
       entityType: input.entityType ?? null,
@@ -127,7 +132,7 @@ export class AuditWriter {
       id: envelope.id,
       seq,
       actorId: envelope.actorId,
-      actorType: envelope.actorType,
+      actorType: input.actorType,
       action: envelope.action,
       entityType: envelope.entityType,
       entityId: envelope.entityId,
@@ -140,6 +145,7 @@ export class AuditWriter {
       userAgent: envelope.userAgent,
       prevHash: envelope.prevHash,
       hash: computeAuditHash(envelope),
+      createdBy: envelope.actorId,
     });
   }
 

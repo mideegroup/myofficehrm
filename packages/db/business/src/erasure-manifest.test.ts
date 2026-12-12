@@ -229,6 +229,19 @@ describe("erasure manifest (adr/0007 cond 12)", () => {
     expect(selfNull.get("employees")).toContain("manager_id");
     expect(selfNull.get("departments")).toContain("parent_department_id");
     expect(selfNull.get("legal_entities")).toContain("parent_entity_id");
+    // users self-references are deliberately absent too: adr/0009 uses
+    // NO ACTION there precisely so owner-tier teardown deletes the whole
+    // principal set in one statement rather than pre-nulling actor tails.
+    expect(selfNull.has("users")).toBe(false);
+    // users is the referent of every actor FK — every other business
+    // table's rows must be gone before the principal delete runs.
+    expect(pos("users")).toBe(
+      Math.max(
+        ...ERASURE_BUSINESS_ENTRIES.filter((e) => e.tenant === "delete").map(
+          (e) => pos(e.table),
+        ),
+      ),
+    );
     // supersedes_id is deliberately absent: the compensation_records CHECK
     // ((reason='correction') = (supersedes_id IS NOT NULL)) rejects
     // the NULL — the NO ACTION self-FK passes on a whole-set delete.

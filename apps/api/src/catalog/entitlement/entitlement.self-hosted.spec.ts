@@ -9,6 +9,7 @@ import { generateKeyPair, SignJWT, type CryptoKey } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { PlatformExecutor } from "@myofficehrm/db-catalog";
+import type { TenantId } from "@myofficehrm/types";
 import {
   deleteProvisioningFixtureRows,
   findEntitlementByTenant,
@@ -23,6 +24,10 @@ import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { EntitlementCheckService } from "../../shared/entitlement/entitlement-check.service.js";
 import { EntitlementRepository } from "../../shared/entitlement/entitlement.repository.js";
+import { AuthRepository } from "../../shared/auth/auth.repository.js";
+import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import { seedSystemPrincipalFixture } from "../../shared/testing/principal-fixtures.js";
 import {
   LICENSE_ISSUER,
   LICENSE_VERIFICATION_KEY,
@@ -49,6 +54,8 @@ const TEST_TIMEOUT = 60_000;
 const FIXED_TENANT = randomUUID();
 
 let app: INestApplicationContext;
+let context: TenantContext;
+let authRepo: AuthRepository;
 let platform: PlatformExecutor;
 let entitlement: EntitlementService;
 let check: EntitlementCheckService;
@@ -118,6 +125,8 @@ beforeAll(async () => {
     logger: false,
   });
   await app.init();
+  context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
   platform = app.get<PlatformExecutor>(PLATFORM_EXECUTOR);
   entitlement = app.get(EntitlementService);
   check = app.get(EntitlementCheckService);
@@ -133,12 +142,16 @@ beforeAll(async () => {
       planCode: "community",
     }),
   );
+  await context.run({ tenantId: FIXED_TENANT as TenantId, source: "job" }, () =>
+    seedSystemPrincipalFixture(authRepo),
+  );
 });
 
 afterAll(async () => {
   if (!DB) return;
   try {
     await settings.deleteAllFor(FIXED_TENANT);
+    await deleteTenantFixtureRows([FIXED_TENANT]);
     await platform.run((db) =>
       deleteProvisioningFixtureRows(db, [FIXED_TENANT]),
     );

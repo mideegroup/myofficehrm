@@ -273,13 +273,18 @@ export class WorkflowRepository {
     tx: BusinessTx,
     id: string,
     patch: { status: WorkflowInstanceStatus; completedAt: Date | null },
+    actorId?: string,
   ) {
-    return updateWorkflowInstanceStatus(tx, id, patch);
+    return updateWorkflowInstanceStatus(tx, id, patch, actorId);
   }
 
   /** The cancel cascade — the instance's pending tasks → `cancelled`. */
-  cancelPendingWorkflowTasks(tx: BusinessTx, workflowInstanceId: string) {
-    return cancelPendingWorkflowTasks(tx, workflowInstanceId);
+  cancelPendingWorkflowTasks(
+    tx: BusinessTx,
+    workflowInstanceId: string,
+    actorId?: string,
+  ) {
+    return cancelPendingWorkflowTasks(tx, workflowInstanceId, actorId);
   }
 
   ensureBuiltInWorkflowGraph(tx: BusinessTx) {

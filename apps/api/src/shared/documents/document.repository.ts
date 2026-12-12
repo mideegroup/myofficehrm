@@ -174,6 +174,7 @@ export {
   documentTypeDef,
   isDocumentType,
 } from "@myofficehrm/db-business";
+export { SYSTEM_PRINCIPAL_ID } from "@myofficehrm/db-business";
 export type {
   DocumentListOptions,
   DocumentType,

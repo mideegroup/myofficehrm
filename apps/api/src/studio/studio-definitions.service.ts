@@ -1225,6 +1225,7 @@ export class StudioDefinitionsService {
     let version: number;
     if (draft !== undefined) {
       await this.repo.updateFormDefinition(tx, draft.id, {
+        updatedBy: actor.userId,
         schemaVersion: SCHEMA_VERSIONS.form,
       });
       await this.repo.deleteFormSectionsForDefinition(tx, draft.id);
@@ -1709,6 +1710,7 @@ export class StudioDefinitionsService {
     let version: number;
     if (draft !== undefined) {
       await this.repo.updateDashboardDefinition(tx, draft.id, {
+        updatedBy: actor.userId,
         schemaVersion: SCHEMA_VERSIONS.dashboard,
       });
       await this.repo.deleteDashboardWidgetsForDefinition(tx, draft.id);
@@ -1894,6 +1896,7 @@ export class StudioDefinitionsService {
     let version: number;
     if (draft !== undefined) {
       await this.repo.updateThemeDefinition(tx, draft.id, {
+        updatedBy: actor.userId,
         schemaVersion: SCHEMA_VERSIONS.theme,
         scheme: parsed.value.scheme,
         modeDefault: parsed.value.modeDefault,

@@ -12,11 +12,19 @@ import type { RequestWithId } from "../request-id/request-id.interceptor.js";
  * maintained centrally (employee-core §8), and every bound narrows
  * the employee-row set the grant's keys reach (intersection, never
  * union — the group expands to ONE bound in the intersect).
- * All-NULL scopes = unrestricted within the granted permissions.
+ * `scopeType` is explicit (adr/0009): `all` is unbounded within the
+ * granted permissions, `self` resolves only the principal's own linked
+ * employee, and `scoped` consumes the `scope_*` bounds. Scope columns
+ * never infer the mode — an all-NULL `scoped` row is impossible by
+ * database CHECK, and an all-NULL `all` row no longer means anything
+ * other than the explicit mode it declares.
  */
+export type ScopeType = "all" | "self" | "scoped";
+
 export interface ScopedGrant {
   roleKey: string;
   keys: ReadonlySet<string>;
+  scopeType: ScopeType;
   scopeDepartmentId: string | null;
   scopeLocationId: string | null;
   scopeManagerId: string | null;

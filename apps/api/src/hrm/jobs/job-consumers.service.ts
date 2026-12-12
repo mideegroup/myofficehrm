@@ -5,7 +5,10 @@ import type { StorageProvider } from "@myofficehrm/sdk";
 
 import { AuditWriter } from "../../shared/audit/audit-writer.js";
 import type { AuditEntryInput } from "../../shared/audit/audit-writer.js";
-import { DocumentRepository } from "../../shared/documents/document.repository.js";
+import {
+  DocumentRepository,
+  SYSTEM_PRINCIPAL_ID,
+} from "../../shared/documents/document.repository.js";
 import { STORAGE_PROVIDER } from "../../shared/documents/storage-provider.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
 import { JobRepository } from "../../shared/jobs/job.repository.js";
@@ -280,6 +283,7 @@ export class JobConsumersService implements OnModuleInit {
         await this.jobRepo.withTx(async (tx) => {
           await this.docRepo.updateFileObject(tx, file.id, {
             quarantinedAt: null,
+            updatedBy: SYSTEM_PRINCIPAL_ID,
           });
           await this.audit.append(
             tx,
@@ -507,7 +511,7 @@ function parseLeadDays(raw: string | undefined): number[] {
   return unique.length > 0 ? unique : [30];
 }
 
-/** The sweeps' audit actor — system-authored (actorType 'system'; the
+/** The sweeps' audit actor — system-authored (actorType 'system_job'; the
  *  imported rows keep THEIR actor — only sweep bookkeeping lands here). */
 function sweepAuditEntry(
   action: string,
@@ -517,7 +521,7 @@ function sweepAuditEntry(
 ): AuditEntryInput {
   return {
     action,
-    actorType: "system",
+    actorType: "system_job",
     entityType,
     entityId,
     ...extra,

@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listAuditLogs, sql } from "@myofficehrm/db-business";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
+import { AuthRepository } from "./shared/auth/auth.repository.js";
 import type { AuthPrincipal, ScopedGrant } from "./shared/auth/principal.js";
 import {
   EnvKmsProvider,
@@ -34,7 +35,9 @@ import { WebhookService } from "./shared/webhooks/webhook.service.js";
  * rotation disclosure, deactivation, lifecycle, and audit hygiene.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -46,7 +49,9 @@ let webhooks: WebhookService;
 let webhookRepo: WebhookRepository;
 let outbox: OutboxService;
 let seeds: TenantSeedRepository;
+let authRepo: AuthRepository;
 let dek: TenantDekService;
+let adminUserId: string;
 
 async function bootContext(): Promise<INestApplicationContext> {
   const { SharedModule } = await import("./shared/shared.module.js");
@@ -82,6 +87,8 @@ function grant(keys: readonly string[]): ScopedGrant {
   return {
     roleKey: "spec",
     keys: new Set(keys),
+    scopeType: "all",
+
     scopeDepartmentId: null,
     scopeLocationId: null,
     scopeManagerId: null,
@@ -100,7 +107,7 @@ const KEYS = [
 
 function actor(tenantId: string, roles: string[] = []): AuthPrincipal {
   return {
-    userId: randomUUID() as UserId,
+    userId: adminUserId as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -151,13 +158,17 @@ beforeAll(async () => {
   webhookRepo = app.get(WebhookRepository);
   outbox = app.get(OutboxService);
   seeds = app.get(TenantSeedRepository);
+  authRepo = app.get(AuthRepository);
   dek = app.get(TenantDekService);
   const adminEmail = `webhook-admin-${randomUUID()}@spec.invalid`;
-  await seeds.seedTenant(tenantA, {
-    email: adminEmail,
-    normalizedEmail: adminEmail,
-    displayName: "Webhook Spec Admin",
-  });
+  adminUserId = (
+    await seeds.seedTenant(tenantA, {
+      email: adminEmail,
+      normalizedEmail: adminEmail,
+      displayName: "Webhook Spec Admin",
+    })
+  ).adminUserId;
+  await run(tenantA, () => authRepo.setStatus(adminUserId, "active"));
 }, TEST_TIMEOUT);
 
 afterAll(async () => {

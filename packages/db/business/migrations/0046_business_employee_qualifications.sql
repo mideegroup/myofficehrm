@@ -23,22 +23,36 @@ CREATE TABLE business.qualification_types (
   id              uuid NOT NULL DEFAULT gen_random_uuid(),
   name            text NOT NULL,
   name_normalized text GENERATED ALWAYS AS (
-    lower(btrim(regexp_replace(regexp_replace(name, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))
-  ) STORED,
+      lower(btrim(regexp_replace(regexp_replace(name, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))
+    ) STORED,
   is_default      boolean NOT NULL DEFAULT false,
   merged_type_id  uuid,
   active          boolean NOT NULL DEFAULT true,
-  created_by      uuid,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at      timestamptz NOT NULL DEFAULT now(),
-  updated_at      timestamptz NOT NULL DEFAULT now(),
-  deleted_at      timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at       timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (name = btrim(name) AND char_length(name) BETWEEN 1 AND 100),
   FOREIGN KEY (tenant_id, merged_type_id)
-    REFERENCES business.qualification_types (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.qualification_types (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT qualification_types_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT qualification_types_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT qualification_types_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX qualification_types_tenant_id_name_normalized_live_key
@@ -63,22 +77,38 @@ CREATE TABLE business.employee_qualifications (
   title                      text NOT NULL,
   institution                text,
   field                      text,
-  completed_at               date,
   expiry_date                date,
   attachment_file_object_id  uuid,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at                 timestamptz NOT NULL DEFAULT now(),
-  updated_at                 timestamptz NOT NULL DEFAULT now(),
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
+  completed_at               date,
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE,
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, qualification_type_id)
-    REFERENCES business.qualification_types (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.qualification_types (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, attachment_file_object_id)
-    REFERENCES business.file_objects (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.file_objects (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_qualifications_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_qualifications_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_qualifications_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX employee_qualifications_tenant_employee_idx

@@ -10,6 +10,12 @@ import {
 } from "@myofficehrm/db-catalog";
 
 import type { AuditEntryInput } from "../../shared/audit/audit-writer.js";
+
+/** The catalog chain keeps the pre-PR-C platform actor vocabulary; the
+ *  business chain's principal vocabulary is intentionally not valid here. */
+export type PlatformAuditEntryInput = Omit<AuditEntryInput, "actorType"> & {
+  actorType: "user" | "apikey" | "system";
+};
 import {
   computeAuditHash,
   normalizeOptionalUuid,
@@ -33,7 +39,7 @@ import { redactAuditValues } from "../../shared/audit/redact.js";
  */
 export async function appendPlatformAuditEntry(
   tx: PlatformTx,
-  input: AuditEntryInput,
+  input: PlatformAuditEntryInput,
 ): Promise<PlatformAuditLogRow> {
   await acquirePlatformAuditLock(tx);
   const head = await selectPlatformAuditHead(tx);
@@ -73,7 +79,7 @@ export async function appendPlatformAuditEntry(
     id: envelope.id,
     seq,
     actorId: envelope.actorId,
-    actorType: envelope.actorType,
+    actorType: input.actorType,
     action: envelope.action,
     entityType: envelope.entityType,
     entityId: envelope.entityId,

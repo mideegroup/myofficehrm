@@ -18,6 +18,7 @@ import {
 
 import type { BusinessTx } from "./executor.js";
 import type { OrgView } from "./org-queries.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import {
   addresses,
   bankAccounts,
@@ -357,6 +358,8 @@ export async function insertEmployee(
 export interface EmployeeVisibilityPatch {
   deletedAt?: Date | null | undefined;
   purgedAt?: Date | null | undefined;
+  deletedBy?: string | null | undefined;
+  updatedBy?: string | null | undefined;
 }
 
 export interface UpdateEmployeePatch extends EmployeeVisibilityPatch {
@@ -382,6 +385,8 @@ export interface UpdateEmployeePatch extends EmployeeVisibilityPatch {
    *  per-key merge output (config-engine §4.2); never a partial patch
    *  shape, always the whole merged object. */
   customFields?: Record<string, unknown> | undefined;
+  /** The acting principal — stamped beside the rowversion bump. */
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateEmployee(
@@ -414,6 +419,7 @@ export async function updateEmployeeOnLeaveEdge(
   tx: BusinessTx,
   employeeId: string,
   to: "onLeave" | "active",
+  actorId?: string,
 ): Promise<EmployeeRow | undefined> {
   const from = to === "onLeave" ? "active" : "onLeave";
   const rows = await tx
@@ -421,6 +427,7 @@ export async function updateEmployeeOnLeaveEdge(
     .set({
       rowversion: sql`${employees.rowversion} + 1`,
       status: to,
+      ...(actorId === undefined ? {} : { updatedBy: actorId }),
       updatedAt: new Date(),
     })
     .where(and(eq(employees.id, employeeId), eq(employees.status, from)))
@@ -644,6 +651,7 @@ export interface InsertEmploymentInput {
   costCenterId?: string | null | undefined;
   locationId?: string | null | undefined;
   managerId?: string | null | undefined;
+  createdBy?: string | null | undefined;
 }
 
 export async function insertEmployment(
@@ -677,6 +685,8 @@ export interface UpdateEmploymentPatch {
   costCenterId?: string | null | undefined;
   locationId?: string | null | undefined;
   managerId?: string | null | undefined;
+  /** The acting principal — stamped beside the rowversion bump. */
+  updatedBy?: string | null | undefined;
 }
 
 export async function updateEmployment(
@@ -707,6 +717,7 @@ export interface InsertLifecycleEventInput {
   actorId?: string | null | undefined;
   /** NULL = recorded-pending (§3.3 future-dated). */
   appliedAt?: Date | null | undefined;
+  createdBy?: string | null | undefined;
 }
 
 export async function insertLifecycleEvent(
@@ -882,6 +893,7 @@ export interface InsertTerminationInput {
   noticePeriodDays?: number | null | undefined;
   actorId?: string | null | undefined;
   workflowInstanceId?: string | null | undefined;
+  createdBy?: string | null | undefined;
 }
 
 export async function insertTermination(
@@ -1000,6 +1012,7 @@ export async function upsertAddress(
   employeeId: string,
   type: AddressType,
   body: AddressBody,
+  actorId?: string,
 ): Promise<AddressRow> {
   const existing = await tx
     .select()
@@ -1013,6 +1026,7 @@ export async function upsertAddress(
         ...body,
         rowversion: sql`${addresses.rowversion} + 1`,
         shapeVersion: 2,
+        ...(actorId === undefined ? {} : { updatedBy: actorId }),
         updatedAt: new Date(),
       })
       .where(eq(addresses.id, existing[0].id))
@@ -1034,6 +1048,7 @@ export async function upsertAddress(
       ...body,
       line1: body.line1,
       shapeVersion: 2,
+      ...(actorId === undefined ? {} : { createdBy: actorId }),
     })
     .returning();
   return rows[0]!;
@@ -1060,6 +1075,8 @@ export interface InsertOutboxEventInput {
   type: string;
   payload: unknown;
   occurredAt?: Date | undefined;
+
+  createdBy?: string | null | undefined;
 }
 
 export async function insertOutboxEvent(
@@ -1075,6 +1092,7 @@ export async function insertOutboxEvent(
       type: input.type,
       payload: input.payload,
       occurredAt: input.occurredAt ?? new Date(),
+      createdBy: input.createdBy ?? SYSTEM_PRINCIPAL_ID,
     })
     .returning();
   const row = rows[0];
@@ -1135,6 +1153,8 @@ export async function markOutboxEventDispatched(
       rowversion: sql`${outboxEvents.rowversion} + 1`,
       dispatchedAt: new Date(),
       lastError: null,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: new Date(),
     })
     .where(eq(outboxEvents.id, id));
 }
@@ -1150,6 +1170,8 @@ export async function recordOutboxEventFailure(
       rowversion: sql`${outboxEvents.rowversion} + 1`,
       attempts: sql`${outboxEvents.attempts} + 1`,
       lastError: error,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: new Date(),
     })
     .where(eq(outboxEvents.id, id));
 }
@@ -1352,6 +1374,8 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.update(leaveRequests).set({
     rowversion: sql`${leaveRequests.rowversion} + 1`,
     attachmentFileObjectId: null,
+    updatedBy: SYSTEM_PRINCIPAL_ID,
+    updatedAt: new Date(),
   });
   // P2-T8 — the §6 row set is CASCADE-parented (valueless without the
   // employee); the qualification's FileObject RESTRICTs, so the qual
@@ -1375,6 +1399,8 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
   await tx.update(reportExecutions).set({
     rowversion: sql`${reportExecutions.rowversion} + 1`,
     fileObjectId: null,
+    updatedBy: SYSTEM_PRINCIPAL_ID,
+    updatedAt: new Date(),
   });
   await tx.delete(fileObjects);
   await tx.delete(employments);
@@ -1387,6 +1413,8 @@ export async function purgeEmployeeData(tx: BusinessTx): Promise<void> {
     workScheduleId: null,
     holidayCalendarId: null,
     userId: null,
+    updatedBy: SYSTEM_PRINCIPAL_ID,
+    updatedAt: new Date(),
   });
 }
 
@@ -1461,6 +1489,8 @@ export async function markLifecycleEventApplied(
     .set({
       rowversion: sql`${lifecycleEvents.rowversion} + 1`,
       appliedAt,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: appliedAt,
     })
     .where(eq(lifecycleEvents.id, id));
 }

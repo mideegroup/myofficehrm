@@ -21,23 +21,37 @@ CREATE TABLE business.skills (
   id              uuid NOT NULL DEFAULT gen_random_uuid(),
   name            text NOT NULL,
   name_normalized text GENERATED ALWAYS AS (
-    lower(btrim(regexp_replace(regexp_replace(name, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))
-  ) STORED,
+      lower(btrim(regexp_replace(regexp_replace(name, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))
+    ) STORED,
   category        text,
   is_default      boolean NOT NULL DEFAULT false,
   merged_skill_id uuid,
   active          boolean NOT NULL DEFAULT true,
-  created_by      uuid,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at      timestamptz NOT NULL DEFAULT now(),
-  updated_at      timestamptz NOT NULL DEFAULT now(),
-  deleted_at      timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at       timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (name = btrim(name) AND char_length(name) BETWEEN 1 AND 100),
   FOREIGN KEY (tenant_id, merged_skill_id)
-    REFERENCES business.skills (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.skills (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT skills_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT skills_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT skills_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX skills_tenant_id_name_normalized_live_key
@@ -61,18 +75,34 @@ CREATE TABLE business.employee_skills (
   skill_id            uuid NOT NULL,
   level               text NOT NULL,
   years_of_experience numeric,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at          timestamptz NOT NULL DEFAULT now(),
-  updated_at          timestamptz NOT NULL DEFAULT now(),
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, employee_id, skill_id),
   CHECK (level IN ('beginner', 'intermediate', 'advanced', 'expert')),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE,
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, skill_id)
-    REFERENCES business.skills (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.skills (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_skills_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_skills_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_skills_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX employee_skills_tenant_employee_idx

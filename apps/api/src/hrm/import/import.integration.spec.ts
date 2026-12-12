@@ -34,6 +34,8 @@ import { JobRunnerService } from "../../shared/jobs/job-runner.service.js";
 import { specTenantDirectory } from "../../shared/jobs/spec-tenant-directory.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import { seedActorPrincipalFixtures } from "../../shared/testing/principal-fixtures.js";
 import { JobConsumersService } from "../jobs/job-consumers.service.js";
 import { EmployeeService } from "../employee/employee.service.js";
 import type { EmployeeRequestMeta } from "../employee/employee.service.js";
@@ -76,7 +78,9 @@ import { importJobDto, type ImportSummary } from "./import.dto.js";
  * DB-gated: BUSINESS_DATABASE_URL + CATALOG_DATABASE_URL.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 90_000;
 
@@ -167,6 +171,8 @@ function actor(tenantId: string, userId: string): AuthPrincipal {
         {
           roleKey: "spec-import",
           keys: permissions,
+          scopeType: "all",
+
           scopeDepartmentId: null,
           scopeLocationId: null,
           scopeManagerId: null,
@@ -274,6 +280,9 @@ beforeAll(async () => {
   outbox = app.get(OutboxService);
   storage = app.get(STORAGE_PROVIDER);
   runner = app.get(JobRunnerService);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 });
 
 afterAll(async () => {
@@ -285,6 +294,7 @@ afterAll(async () => {
     await run(tenantB, () =>
       jobRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx)),
     );
+    await deleteTenantFixtureRows([tenantA, tenantB]);
   } finally {
     await app.close();
     if (storageRoot !== undefined) {

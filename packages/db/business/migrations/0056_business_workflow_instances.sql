@@ -48,27 +48,50 @@ CREATE TABLE business.workflow_instances (
   tenant_id              uuid NOT NULL,
   id                     uuid NOT NULL DEFAULT gen_random_uuid(),
   type                   text NOT NULL,
-  workflow_definition_id uuid, -- value ref → workflow_definitions
-  workflow_version_id    uuid, -- value ref → workflow_versions
+  -- value ref → workflow_definitions
+  workflow_definition_id uuid,
+  -- value ref → workflow_versions
+  workflow_version_id    uuid,
   subject_type           text NOT NULL,
-  subject_id             uuid NOT NULL, -- polymorphic value ref — NO FK
-  requested_by           uuid, -- value ref → users; NULL = system
+  -- polymorphic value ref — NO FK
+  subject_id             uuid NOT NULL,
+  -- value ref → users; NULL = system
+  requested_by           uuid,
   status                 text NOT NULL DEFAULT 'pending',
-  current_node_id        uuid, -- value ref → workflow_nodes
+  -- value ref → workflow_nodes
+  current_node_id        uuid,
   context                jsonb NOT NULL DEFAULT '{}'::jsonb,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at             timestamptz NOT NULL DEFAULT now(),
-  updated_at             timestamptz NOT NULL DEFAULT now(),
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   completed_at           timestamptz,
-  created_by             uuid, -- value ref → users
-  deleted_at             timestamptz,
   purged_at              timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (status IN ('pending', 'approved', 'rejected', 'completed',
-                    'cancelled')),
+                      'cancelled')),
   CHECK ((status = 'pending') = (completed_at IS NULL)),
   CONSTRAINT workflow_instances_context_size_check
-    CHECK (octet_length(context::text) <= 32768)
+      CHECK (octet_length(context::text) <= 32768),
+  CONSTRAINT workflow_instances_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_instances_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_instances_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_instances_requested_by_actor_fkey
+    FOREIGN KEY (tenant_id, requested_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX workflow_instances_tenant_subject_idx

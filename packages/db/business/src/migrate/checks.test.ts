@@ -10,6 +10,7 @@ import { drift } from "./drift.js";
 import { isolation } from "./isolation.js";
 import { compat } from "./compat.js";
 import { inspectPosture } from "./posture.js";
+import { SYSTEM_PRINCIPAL_ID } from "../seed.js";
 
 /**
  * DB-gated integration checks — these run the productized assertions
@@ -29,6 +30,22 @@ const DB =
   !!process.env.BUSINESS_DATABASE_URL &&
   !!process.env.MIGRATION_ADMIN_URL;
 const envIt = DB ? it : it.skip;
+
+/** Run statements inside one tenant-pinned transaction — the same
+ *  fail-closed RLS posture the runtime executor enforces. */
+async function inTenant<T>(
+  client: Awaited<ReturnType<typeof connect>>,
+  tenantId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return tx(client, async () => {
+    await client.query(
+      "SELECT set_config('app.current_tenant_id', $1::text, true)",
+      [tenantId],
+    );
+    return fn();
+  });
+}
 
 describe("P4-T11 address expand-contract shape", () => {
   envIt(
@@ -294,6 +311,318 @@ describe("schema-policy coverage (adr/0007 cond 4)", () => {
   );
 });
 
+describe("adr/0009 tenant principals, actor FKs, and scope_type", () => {
+  envIt("enforces the principal CHECK matrix and partial uniques", async () => {
+    const slug = `chk-principal-${randomUUID().slice(0, 8)}`;
+    const runtime = await connect(config.runtimeUrl);
+    const admin = await connect(config.adminUrl);
+    try {
+      const fixture = await seedTenantFixture(runtime, slug, "Principal Check");
+      const insertUser = async (input: {
+        id: string;
+        userType?: string;
+        platformUserId?: string | null;
+        email?: string | null;
+        status?: string;
+        isVisible?: boolean;
+      }) =>
+        inTenant(runtime, fixture.id, () =>
+          runtime.query(
+            `INSERT INTO business.users
+               (tenant_id, id, user_type, platform_user_id, is_visible,
+                email, normalized_email, password_hash, display_name, status)
+             VALUES ($1, $2, $3, $4, $5, $6, lower($6),
+                     'check-not-a-real-hash', 'Principal Probe', $7)`,
+            [
+              fixture.id,
+              input.id,
+              input.userType ?? "user",
+              input.platformUserId ?? null,
+              input.isVisible ?? true,
+              input.email ?? null,
+              input.status ?? "active",
+            ],
+          ),
+        );
+      const expectUserRejected = async (
+        input: Parameters<typeof insertUser>[0],
+        constraint: RegExp,
+      ) => {
+        await expect(insertUser(input)).rejects.toThrow(constraint);
+      };
+
+      // Valid matrix representatives — including the fixture's constant
+      // system principal and the pre-PR-C self-id Account placeholder shape.
+      const systemRows = await inTenant(runtime, fixture.id, () =>
+        runtime.query<{
+          user_type: string;
+          platform_user_id: string | null;
+          is_visible: boolean;
+          created_by: string;
+        }>(
+          `SELECT user_type, platform_user_id, is_visible, created_by
+             FROM business.users WHERE tenant_id = $1 AND id = $2`,
+          [fixture.id, SYSTEM_PRINCIPAL_ID],
+        ),
+      );
+      expect(systemRows.rows[0]).toMatchObject({
+        user_type: "system_job",
+        platform_user_id: null,
+        is_visible: false,
+        created_by: SYSTEM_PRINCIPAL_ID,
+      });
+      const supportId = randomUUID();
+      await insertUser({
+        id: supportId,
+        userType: "support",
+        platformUserId: supportId,
+      });
+      await insertUser({
+        id: randomUUID(),
+        status: "invited",
+        email: `invited-${randomUUID().slice(0, 8)}@${slug}.invalid`,
+      });
+
+      await expectUserRejected(
+        {
+          id: randomUUID(),
+          userType: "api_user",
+          platformUserId: randomUUID(),
+        },
+        /users_nonhuman_account_check/,
+      );
+      await expectUserRejected(
+        { id: randomUUID(), userType: "system_job", isVisible: true },
+        /users_system_job_visibility_check/,
+      );
+      await expectUserRejected(
+        { id: randomUUID(), status: "invited" },
+        /users_invited_shape_check/,
+      );
+      await expectUserRejected(
+        { id: randomUUID() },
+        /users_active_account_check/,
+      );
+
+      // One principal per Account per tenant, and the live-email
+      // namespace rejects duplicates while a revoked row releases it.
+      const fixturePlatformId = "00000000-0000-0000-0000-000000000101";
+      await expectUserRejected(
+        {
+          id: randomUUID(),
+          userType: "support",
+          platformUserId: fixturePlatformId,
+        },
+        /users_tenant_platform_user_key/,
+      );
+      const duplicateEmailId = randomUUID();
+      await expectUserRejected(
+        {
+          id: duplicateEmailId,
+          platformUserId: duplicateEmailId,
+          email: `admin@${slug}.invalid`,
+        },
+        /users_tenant_normalized_email_live_key/,
+      );
+      await insertUser({
+        id: randomUUID(),
+        status: "revoked",
+        email: `admin@${slug}.invalid`,
+      });
+    } finally {
+      await dropTenantFixtures(admin, [slug]).catch(() => {});
+      await runtime.end().catch(() => {});
+      await admin.end().catch(() => {});
+    }
+  });
+
+  envIt(
+    "enforces the explicit user_roles scope_type shape and NULLS NOT DISTINCT arbiter",
+    async () => {
+      const slug = `chk-scope-${randomUUID().slice(0, 8)}`;
+      const runtime = await connect(config.runtimeUrl);
+      const admin = await connect(config.adminUrl);
+      try {
+        const fixture = await seedTenantFixture(runtime, slug, "Scope Check");
+        const userId = "00000000-0000-0000-0000-000000000101";
+        const { roleId, departmentId } = await inTenant(
+          runtime,
+          fixture.id,
+          async () => {
+            const role = await runtime.query<{ id: string }>(
+              `INSERT INTO business.roles (tenant_id, key, name, created_by)
+             VALUES ($1, 'scope-probe', 'Scope Probe', $2) RETURNING id`,
+              [fixture.id, userId],
+            );
+            const department = await runtime.query<{ id: string }>(
+              `INSERT INTO business.departments
+               (tenant_id, name, code, created_by)
+             VALUES ($1, 'Scope Probe Dept', 'scope-probe', $2) RETURNING id`,
+              [fixture.id, userId],
+            );
+            return {
+              roleId: role.rows[0]!.id,
+              departmentId: department.rows[0]!.id,
+            };
+          },
+        );
+        const insertBinding = (scopeType: string, department: string | null) =>
+          inTenant(runtime, fixture.id, () =>
+            runtime.query(
+              `INSERT INTO business.user_roles
+               (tenant_id, user_id, role_id, scope_type, scope_department_id)
+             VALUES ($1, $2, $3, $4, $5)`,
+              [fixture.id, userId, roleId, scopeType, department],
+            ),
+          );
+
+        await insertBinding("all", null);
+        await insertBinding("self", null);
+        await insertBinding("scoped", departmentId);
+        await expect(insertBinding("all", null)).rejects.toThrow(
+          /user_roles_tenant_id_user_id_role_id_scope_key/,
+        );
+        await expect(insertBinding("all", departmentId)).rejects.toThrow(
+          /user_roles_scope_shape_check/,
+        );
+        await expect(insertBinding("self", departmentId)).rejects.toThrow(
+          /user_roles_scope_shape_check/,
+        );
+        await expect(insertBinding("scoped", null)).rejects.toThrow(
+          /user_roles_scope_shape_check/,
+        );
+      } finally {
+        await dropTenantFixtures(admin, [slug]).catch(() => {});
+        await runtime.end().catch(() => {});
+        await admin.end().catch(() => {});
+      }
+    },
+  );
+});
+
+describe("adr/0009 actor integrity and teardown", () => {
+  envIt(
+    "rejects a bogus created_by actor and forbids app_runtime DELETE on business.users",
+    async () => {
+      const slug = `chk-actor-${randomUUID().slice(0, 8)}`;
+      const runtime = await connect(config.runtimeUrl);
+      const admin = await connect(config.adminUrl);
+      try {
+        const fixture = await seedTenantFixture(runtime, slug, "Actor Check");
+        await expect(
+          inTenant(runtime, fixture.id, () =>
+            runtime.query(
+              `INSERT INTO business.roles (tenant_id, key, name, created_by)
+             VALUES ($1, 'bogus-actor', 'Bogus Actor', $2)`,
+              [fixture.id, randomUUID()],
+            ),
+          ),
+        ).rejects.toThrow(/roles_created_by_actor_fkey/);
+
+        await expect(
+          inTenant(runtime, fixture.id, () =>
+            runtime.query(`DELETE FROM business.users WHERE tenant_id = $1`, [
+              fixture.id,
+            ]),
+          ),
+        ).rejects.toThrow(/permission denied for (table|relation) users/);
+        const remaining = await inTenant(runtime, fixture.id, () =>
+          runtime.query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM business.users WHERE tenant_id = $1`,
+            [fixture.id],
+          ),
+        );
+        expect(remaining.rows[0]?.n).toBe(3);
+      } finally {
+        await dropTenantFixtures(admin, [slug]).catch(() => {});
+        await runtime.end().catch(() => {});
+        await admin.end().catch(() => {});
+      }
+    },
+  );
+
+  envIt(
+    "enforces api_keys.user_id as an api_user principal through the generated-type FK",
+    async () => {
+      const slug = `chk-apikey-${randomUUID().slice(0, 8)}`;
+      const runtime = await connect(config.runtimeUrl);
+      const admin = await connect(config.adminUrl);
+      try {
+        const fixture = await seedTenantFixture(runtime, slug, "Api Key Check");
+        const apiPrincipalId = randomUUID();
+        await inTenant(runtime, fixture.id, async () => {
+          await runtime.query(
+            `INSERT INTO business.users
+             (tenant_id, id, user_type, password_hash, display_name, status)
+           VALUES ($1, $2, 'api_user', 'check-not-a-real-hash', 'API Principal', 'active')`,
+            [fixture.id, apiPrincipalId],
+          );
+          await runtime.query(
+            `INSERT INTO business.api_keys
+             (tenant_id, user_id, name, key_hash, created_by)
+           VALUES ($1, $2, 'valid-api-key', 'valid-key-hash', $2)`,
+            [fixture.id, apiPrincipalId],
+          );
+        });
+
+        await expect(
+          inTenant(runtime, fixture.id, () =>
+            runtime.query(
+              `INSERT INTO business.api_keys
+               (tenant_id, user_id, name, key_hash, created_by)
+             VALUES ($1, $2, 'human-key', 'human-key-hash', $2)`,
+              [fixture.id, "00000000-0000-0000-0000-000000000101"],
+            ),
+          ),
+        ).rejects.toThrow(/api_keys_user_principal_type_fkey/);
+      } finally {
+        await dropTenantFixtures(admin, [slug]).catch(() => {});
+        await runtime.end().catch(() => {});
+        await admin.end().catch(() => {});
+      }
+    },
+  );
+
+  envIt(
+    "owner-tier teardown deletes the principal set in one pass (users self-FKs are NO ACTION)",
+    async () => {
+      const slug = `chk-teardown-${randomUUID().slice(0, 8)}`;
+      const runtime = await connect(config.runtimeUrl);
+      const admin = await connect(config.adminUrl);
+      try {
+        const fixture = await seedTenantFixture(
+          runtime,
+          slug,
+          "Teardown Check",
+        );
+        // seedTenantFixture's created_by=self rows are the self-reference
+        // proof. Add one downstream row stamped by a principal too, so the
+        // manifest ordering (all actor-FK children before users) is the
+        // path under test, not just an empty tenant.
+        await inTenant(runtime, fixture.id, () =>
+          runtime.query(
+            `INSERT INTO business.roles (tenant_id, key, name, created_by)
+           VALUES ($1, 'teardown-probe', 'Teardown Probe', $2)`,
+            [fixture.id, "00000000-0000-0000-0000-000000000101"],
+          ),
+        );
+        await expect(
+          dropTenantFixtures(admin, [slug]),
+        ).resolves.toBeUndefined();
+        const tenants = await admin.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM catalog.tenants WHERE slug = $1`,
+          [slug],
+        );
+        expect(tenants.rows[0]?.n).toBe(0);
+      } finally {
+        await dropTenantFixtures(admin, [slug]).catch(() => {});
+        await runtime.end().catch(() => {});
+        await admin.end().catch(() => {});
+      }
+    },
+  );
+});
+
 describe("RLS isolation (adr/0007 cond 1 + 9)", () => {
   envIt(
     "per-tenant visibility, fail-closed unset GUC, owner-under-FORCE zero, admin sees all",
@@ -402,10 +731,16 @@ describe("posture drift audit (adr/0007 cond 5, spec 14 §6)", () => {
         for (const expected of [
           { table: "lifecycle_events", column: "applied_at" },
           { table: "lifecycle_events", column: "rowversion" },
+          { table: "lifecycle_events", column: "updated_by" },
+          { table: "lifecycle_events", column: "updated_at" },
           { table: "compensation_records", column: "effective_to" },
           { table: "compensation_records", column: "rowversion" },
+          { table: "compensation_records", column: "updated_by" },
+          { table: "compensation_records", column: "updated_at" },
           { table: "leave_policies", column: "effective_to" },
           { table: "leave_policies", column: "rowversion" },
+          { table: "leave_policies", column: "updated_by" },
+          { table: "leave_policies", column: "updated_at" },
         ]) {
           expect(posture.columnGrants).toContainEqual(
             expect.objectContaining({

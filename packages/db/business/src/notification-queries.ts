@@ -10,6 +10,7 @@ import {
 } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import {
   notificationPreferences,
   notifications,
@@ -48,6 +49,8 @@ export interface InsertNotificationInput {
    *  stored, never re-rendered (a later template edit doesn't rewrite
    *  delivered rows). */
   payload: unknown;
+
+  createdBy?: string | null | undefined;
 }
 
 /** §12.2's per-recipient fan-out — one batched insert per event.
@@ -72,7 +75,13 @@ export async function insertNotifications(
   if (inputs.length === 0) return [];
   const rows = await tx
     .insert(notifications)
-    .values(inputs.map((input) => ({ tenantId, ...input })))
+    .values(
+      inputs.map((input) => ({
+        tenantId,
+        ...input,
+        createdBy: input.createdBy ?? SYSTEM_PRINCIPAL_ID,
+      })),
+    )
     .onConflictDoNothing()
     .returning();
   return rows;
@@ -91,6 +100,7 @@ export async function markNotificationRead(
     .set({
       rowversion: sql`${notifications.rowversion} + 1`,
       readAt: new Date(),
+      updatedBy: args.userId,
       updatedAt: new Date(),
     })
     .where(

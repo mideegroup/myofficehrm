@@ -48,6 +48,10 @@ import { LeaveRepository } from "./shared/leave/leave.repository.js";
 import { JobRunnerService } from "./shared/jobs/job-runner.service.js";
 import { specTenantDirectory } from "./shared/jobs/spec-tenant-directory.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 import { WebhookRepository } from "./shared/webhooks/webhook.repository.js";
 import { WebhookService } from "./shared/webhooks/webhook.service.js";
 import { WorkflowAdminService } from "./shared/workflows/workflow-admin.service.js";
@@ -203,6 +207,15 @@ function grant(
   return {
     roleKey: "spec",
     keys: new Set(keys),
+    scopeType:
+      bounds.scopeType ??
+      (bounds.scopeDepartmentId != null ||
+      bounds.scopeLocationId != null ||
+      bounds.scopeManagerId != null ||
+      bounds.scopeGroupId != null
+        ? "scoped"
+        : "all"),
+
     scopeDepartmentId: bounds.scopeDepartmentId ?? null,
     scopeLocationId: bounds.scopeLocationId ?? null,
     scopeManagerId: bounds.scopeManagerId ?? null,
@@ -216,7 +229,7 @@ function actor(
 ): AuthPrincipal {
   const permissions = new Set(extra.permissions ?? []);
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -400,6 +413,7 @@ async function fixture(
   } = {},
 ) {
   const tenantId = opts.tenantId ?? randomUUID();
+  await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
   const assigneeUser = await seedUser(tenantId);
   const nextUser = await seedUser(tenantId);
   const delegateUser = await seedUser(tenantId);
@@ -534,6 +548,7 @@ beforeAll(async () => {
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "cd".repeat(32);
+  process.env.JOBS_RUNNER_ENABLED = "false";
   process.env.JOBS_MAX_ATTEMPTS = "2";
   process.env.WORKFLOW_SLA_BATCH = "1";
   process.env.CONSISTENCY_SCAN_PAGE = "1";
@@ -769,6 +784,7 @@ describe("workflow.sla — deterministic reminder/timeout/escalation sweep", () 
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = randomUUID();
+      await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
       const assigneeUser = await seedUser(tenantId);
       const assignee = await seedEmployee(tenantId, {
         userId: assigneeUser.id,
@@ -2050,6 +2066,7 @@ describe("workflow review round — pin lifecycle, attribution, legacy payloads"
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = randomUUID();
+      await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
       const submitter = await seedUser(tenantId);
       const beneficiaryUser = await seedUser(tenantId);
       const assigneeUser = await seedUser(tenantId);
@@ -2113,6 +2130,7 @@ describe("workflow review round — pin lifecycle, attribution, legacy payloads"
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = randomUUID();
+      await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
       const assigneeUser = await seedUser(tenantId);
       const assignee = await seedEmployee(tenantId, {
         userId: assigneeUser.id,

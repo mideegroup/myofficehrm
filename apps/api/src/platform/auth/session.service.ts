@@ -2,7 +2,11 @@ import { Inject, Injectable } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 
 import { AuthRepository } from "../../shared/auth/auth.repository.js";
-import type { SessionRow, UserRow } from "../../shared/auth/rows.js";
+import {
+  isInteractiveUser,
+  type InteractiveUserRow,
+  type SessionRow,
+} from "../../shared/auth/rows.js";
 import {
   AuthTokenService,
   REFRESH_TOKEN_TTL_DAYS,
@@ -63,7 +67,10 @@ export class SessionService {
     private readonly tokens: AuthTokenService,
   ) {}
 
-  async issueSession(user: UserRow, meta: SessionMeta): Promise<IssuedSession> {
+  async issueSession(
+    user: InteractiveUserRow,
+    meta: SessionMeta,
+  ): Promise<IssuedSession> {
     const now = new Date();
     const sessionId = randomUUID();
     const refreshToken = this.tokens.mintRefreshToken(sessionId);
@@ -89,7 +96,11 @@ export class SessionService {
   async rotate(
     presentedToken: string,
     meta: SessionMeta,
-  ): Promise<{ session: SessionRow; user: UserRow; refreshToken: string }> {
+  ): Promise<{
+    session: SessionRow;
+    user: InteractiveUserRow;
+    refreshToken: string;
+  }> {
     const parsed = this.tokens.parseRefreshToken(presentedToken);
     if (parsed === undefined) {
       await this.repository.recordAuthEvent({
@@ -175,7 +186,11 @@ export class SessionService {
     }
 
     const user = await this.repository.findUserById(outcome.session.userId);
-    if (user === undefined || user.status !== "active") {
+    if (
+      user === undefined ||
+      user.status !== "active" ||
+      !isInteractiveUser(user)
+    ) {
       await this.repository.revokeSession(
         outcome.session.id,
         "admin-revoke",

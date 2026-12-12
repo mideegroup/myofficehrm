@@ -141,6 +141,12 @@ describe("definition grammars", () => {
     expect(formDefinitionSchema.parse(formDefinition)).toEqual(formDefinition);
     expect(formSectionSchema.parse(formSection)).toEqual(formSection);
     expect(formFieldSchema.parse(builtinField)).toEqual(builtinField);
+    expect(
+      formDefinitionSchema.safeParse({
+        ...formDefinition,
+        createdBy: "00000000-0000-0000-0000-000000000001",
+      }).success,
+    ).toBe(true);
   });
 
   it("requires customFieldDefinitionId exactly for custom bindings", () => {

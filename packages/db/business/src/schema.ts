@@ -38,15 +38,25 @@ export const business = pgSchema("business");
 export const users = business.table(
   "users",
   {
-    tenantId: uuid("tenant_id").notNull(), // value ref to catalog.tenants —
+    tenantId: uuid("tenant_id").notNull(),
+    // value ref to catalog.tenants —
     // spec 03 §12: no cross-domain FKs
     id: uuid("id").notNull().defaultRandom(),
-    email: text("email").notNull(),
-    normalizedEmail: text("normalized_email").notNull(),
+    userType: text("user_type", {
+      enum: ["user", "api_user", "system_job", "support"],
+    })
+      .notNull()
+      .default("user"),
+    platformUserId: uuid("platform_user_id"),
+    isVisible: boolean("is_visible").notNull().default(true),
+    email: text("email"),
+    normalizedEmail: text("normalized_email"),
     emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
     passwordHash: text("password_hash").notNull(),
     displayName: text("display_name").notNull(),
-    status: text("status").notNull(),
+    status: text("status", {
+      enum: ["invited", "active", "disabled", "revoked"],
+    }).notNull(),
     failedLoginAttempts: integer("failed_login_attempts").notNull().default(0),
     lockedUntil: timestamp("locked_until", { withTimezone: true }),
     lastPasswordChangeAt: timestamp("last_password_change_at", {
@@ -54,26 +64,69 @@ export const users = business.table(
     }),
     mfaEnabled: boolean("mfa_enabled").notNull().default(false),
     totpSecret: text("totp_secret"),
-    lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    lastAccessAt: timestamp("last_access_at", { withTimezone: true }),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
-    unique("users_tenant_id_normalized_email_key").on(
-      t.tenantId,
-      t.normalizedEmail,
+    unique("users_tenant_id_id_user_type_key").on(t.tenantId, t.id, t.userType),
+    uniqueIndex("users_tenant_platform_user_key")
+      .on(t.tenantId, t.platformUserId)
+      .where(isNotNull(t.platformUserId)),
+    uniqueIndex("users_tenant_normalized_email_live_key")
+      .on(t.tenantId, t.normalizedEmail)
+      .where(
+        sql`${t.status} <> 'revoked' AND ${t.normalizedEmail} IS NOT NULL`,
+      ),
+    check(
+      "users_user_type_check",
+      sql`${t.userType} IN ('user', 'api_user', 'system_job', 'support')`,
     ),
     check(
       "users_status_check",
-      sql`${t.status} IN ('invited', 'active', 'disabled')`,
+      sql`${t.status} IN ('invited', 'active', 'disabled', 'revoked')`,
     ),
+    check(
+      "users_nonhuman_account_check",
+      sql`${t.userType} NOT IN ('api_user', 'system_job') OR ${t.platformUserId} IS NULL`,
+    ),
+    check(
+      "users_system_job_visibility_check",
+      sql`${t.userType} <> 'system_job' OR NOT ${t.isVisible}`,
+    ),
+    check(
+      "users_invited_shape_check",
+      sql`${t.status} <> 'invited' OR (${t.userType} = 'user' AND ${t.platformUserId} IS NULL AND ${t.email} IS NOT NULL)`,
+    ),
+    check(
+      "users_active_account_check",
+      sql`${t.status} <> 'active' OR ${t.userType} NOT IN ('user', 'support') OR ${t.platformUserId} IS NOT NULL`,
+    ),
+    foreignKey({
+      name: "users_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete("no action"),
+    foreignKey({
+      name: "users_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete("no action"),
+    foreignKey({
+      name: "users_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [t.tenantId, t.id],
+    }).onDelete("no action"),
   ],
 );
 
@@ -85,9 +138,16 @@ export const passwordHistory = business.table(
     userId: uuid("user_id").notNull(),
     passwordHash: text("password_hash").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -96,6 +156,21 @@ export const passwordHistory = business.table(
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("cascade"),
     index("password_history_tenant_user_idx").on(t.tenantId, t.userId),
+    foreignKey({
+      name: "password_history_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "password_history_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "password_history_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -104,20 +179,30 @@ export const userTokens = business.table(
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
-    userId: uuid("user_id"), // nullable — an invite may precede the User row
+    userId: uuid("user_id"),
+    // nullable — an invite may precede the User row
     email: text("email"),
-    employeeId: uuid("employee_id"), // value ref — Employee lands with org schema
+    employeeId: uuid("employee_id"),
+    // value ref — Employee lands with org schema
     type: text("type").notNull(),
     tokenHash: text("token_hash").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-    usedAt: timestamp("used_at", { withTimezone: true }),
-    invitedBy: uuid("invited_by"), // value ref to a User id
-    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    invitedBy: uuid("invited_by"),
     status: text("status").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    // value ref to a User id
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -135,6 +220,26 @@ export const userTokens = business.table(
       sql`${t.status} IN ('pending', 'used', 'revoked', 'expired')`,
     ),
     index("user_tokens_tenant_user_idx").on(t.tenantId, t.userId),
+    foreignKey({
+      name: "user_tokens_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "user_tokens_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "user_tokens_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "user_tokens_invited_by_actor_fkey",
+      columns: [t.tenantId, t.invitedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -148,13 +253,35 @@ export const roles = business.table(
     description: text("description"),
     isSystem: boolean("is_system").notNull().default(false),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
     unique("roles_tenant_id_key_key").on(t.tenantId, t.key),
+    foreignKey({
+      name: "roles_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "roles_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "roles_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -163,17 +290,40 @@ export const permissions = business.table(
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
-    key: text("key").notNull(), // resource:action — employee:read,
+    key: text("key").notNull(),
+    // resource:action — employee:read,
     // compensation:read, field:salary:read
     description: text("description"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
     unique("permissions_tenant_id_key_key").on(t.tenantId, t.key),
+    foreignKey({
+      name: "permissions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "permissions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "permissions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -185,9 +335,16 @@ export const rolePermissions = business.table(
     roleId: uuid("role_id").notNull(),
     permissionId: uuid("permission_id").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -204,6 +361,21 @@ export const rolePermissions = business.table(
       columns: [t.tenantId, t.permissionId],
       foreignColumns: [permissions.tenantId, permissions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "role_permissions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "role_permissions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "role_permissions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -214,28 +386,27 @@ export const userRoles = business.table(
     id: uuid("id").notNull().defaultRandom(),
     userId: uuid("user_id").notNull(),
     roleId: uuid("role_id").notNull(),
+    scopeType: text("scope_type", { enum: ["all", "self", "scoped"] })
+      .notNull()
+      .default("all"),
     scopeDepartmentId: uuid("scope_department_id"),
     scopeLocationId: uuid("scope_location_id"),
     scopeManagerId: uuid("scope_manager_id"),
     scopeGroupId: uuid("scope_group_id"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
-    unique("user_roles_tenant_id_user_id_role_id_scope_key")
-      .on(
-        t.tenantId,
-        t.userId,
-        t.roleId,
-        t.scopeDepartmentId,
-        t.scopeLocationId,
-        t.scopeManagerId,
-        t.scopeGroupId,
-      )
-      .nullsNotDistinct(),
     foreignKey({
       columns: [t.tenantId, t.userId],
       foreignColumns: [users.tenantId, users.id],
@@ -245,11 +416,62 @@ export const userRoles = business.table(
       foreignColumns: [roles.tenantId, roles.id],
     }).onDelete("cascade"),
     foreignKey({
+      name: "user_roles_tenant_scope_group_fkey",
       columns: [t.tenantId, t.scopeGroupId],
       foreignColumns: [scopeGroups.tenantId, scopeGroups.id],
     }).onDelete("restrict"),
     index("user_roles_tenant_user_idx").on(t.tenantId, t.userId),
     index("user_roles_tenant_scope_group_idx").on(t.tenantId, t.scopeGroupId),
+    unique("user_roles_tenant_id_user_id_role_id_scope_key")
+      .on(
+        t.tenantId,
+        t.userId,
+        t.roleId,
+        t.scopeType,
+        t.scopeDepartmentId,
+        t.scopeLocationId,
+        t.scopeManagerId,
+        t.scopeGroupId,
+      )
+      .nullsNotDistinct(),
+    check(
+      "user_roles_scope_type_check",
+      sql`${t.scopeType} IN ('all', 'self', 'scoped')`,
+    ),
+    check(
+      "user_roles_scope_shape_check",
+      sql`(${t.scopeType} IN ('all', 'self') AND ${t.scopeDepartmentId} IS NULL AND ${t.scopeLocationId} IS NULL AND ${t.scopeManagerId} IS NULL AND ${t.scopeGroupId} IS NULL) OR (${t.scopeType} = 'scoped' AND (${t.scopeDepartmentId} IS NOT NULL OR ${t.scopeLocationId} IS NOT NULL OR ${t.scopeManagerId} IS NOT NULL OR ${t.scopeGroupId} IS NOT NULL))`,
+    ),
+    foreignKey({
+      name: "user_roles_scope_department_fkey",
+      columns: [t.tenantId, t.scopeDepartmentId],
+      foreignColumns: [departments.tenantId, departments.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "user_roles_scope_location_fkey",
+      columns: [t.tenantId, t.scopeLocationId],
+      foreignColumns: [locations.tenantId, locations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "user_roles_scope_manager_fkey",
+      columns: [t.tenantId, t.scopeManagerId],
+      foreignColumns: [employees.tenantId, employees.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "user_roles_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "user_roles_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "user_roles_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -278,14 +500,16 @@ export const scopeGroups = business.table(
     ),
     description: text("description"),
     active: boolean("active").notNull().default(true),
-    createdBy: uuid("created_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -298,6 +522,21 @@ export const scopeGroups = business.table(
       "scope_groups_name_check",
       sql`${t.name} = btrim(${t.name}) and char_length(${t.name}) between 1 and 100`,
     ),
+    foreignKey({
+      name: "scope_groups_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "scope_groups_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "scope_groups_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -317,9 +556,16 @@ export const scopeGroupMembers = business.table(
     departmentId: uuid("department_id"),
     locationId: uuid("location_id"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -357,6 +603,21 @@ export const scopeGroupMembers = business.table(
       columns: [t.tenantId, t.locationId],
       foreignColumns: [locations.tenantId, locations.id],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "scope_group_members_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "scope_group_members_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "scope_group_members_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -370,12 +631,19 @@ export const sessions = business.table(
     deviceInfo: text("device_info"),
     userAgent: text("user_agent"),
     ip: inet("ip"),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     revokedReason: text("revoked_reason"),
   },
@@ -390,6 +658,21 @@ export const sessions = business.table(
       sql`${t.revokedReason} IS NULL OR ${t.revokedReason} IN ('user-signout', 'admin-revoke', 'reuse-detected', 'expired', 'credential-change')`,
     ),
     index("sessions_tenant_user_idx").on(t.tenantId, t.userId),
+    foreignKey({
+      name: "sessions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "sessions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "sessions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -400,11 +683,18 @@ export const mfaRecoveryCodes = business.table(
     id: uuid("id").notNull().defaultRandom(),
     userId: uuid("user_id").notNull(),
     codeHash: text("code_hash").notNull(),
-    usedAt: timestamp("used_at", { withTimezone: true }),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    usedAt: timestamp("used_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -413,6 +703,21 @@ export const mfaRecoveryCodes = business.table(
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("cascade"),
     index("mfa_recovery_codes_tenant_user_idx").on(t.tenantId, t.userId),
+    foreignKey({
+      name: "mfa_recovery_codes_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "mfa_recovery_codes_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "mfa_recovery_codes_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -421,28 +726,47 @@ export const apiKeys = business.table(
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
+    userId: uuid("user_id").notNull(),
+    principalType: text("principal_type").generatedAlwaysAs(sql`'api_user'`),
     name: text("name").notNull(),
     keyHash: text("key_hash").notNull(),
-    scopes: jsonb("scopes").notNull().default([]),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
-    createdBy: uuid("created_by").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
     unique("api_keys_tenant_id_key_hash_key").on(t.tenantId, t.keyHash),
     foreignKey({
+      name: "api_keys_user_principal_type_fkey",
+      columns: [t.tenantId, t.userId, t.principalType],
+      foreignColumns: [users.tenantId, users.id, users.userType],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "api_keys_created_by_actor_fkey",
       columns: [t.tenantId, t.createdBy],
       foreignColumns: [users.tenantId, users.id],
-      // policy choice (the api_keys create migration): a key dies with its creator —
-      // CASCADE, not SET NULL/RESTRICT. Revisit if "who created this"
-      // must outlive the creator's deletion.
-    }).onDelete("cascade"),
-    index("api_keys_tenant_created_by_idx").on(t.tenantId, t.createdBy),
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "api_keys_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "api_keys_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -451,24 +775,50 @@ export const authenticationEvents = business.table(
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
-    userId: uuid("user_id"), // value ref — telemetry survives user delete
+    userId: uuid("user_id"),
     eventType: text("event_type").notNull(),
     success: boolean("success").notNull(),
     failureReason: text("failure_reason"),
     ip: inet("ip"),
     userAgent: text("user_agent"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
-    index("authentication_events_tenant_user_idx").on(t.tenantId, t.userId),
     index("authentication_events_tenant_created_idx").on(
       t.tenantId,
       t.createdAt,
     ),
+    foreignKey({
+      name: "authentication_events_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "authentication_events_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "authentication_events_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "authentication_events_user_id_actor_fkey",
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -487,14 +837,35 @@ export const tenantSettings = business.table(
     key: text("key").notNull(),
     value: jsonb("value").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
-  (t) => [primaryKey({ columns: [t.tenantId, t.key] })],
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.key] }),
+    foreignKey({
+      name: "tenant_settings_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "tenant_settings_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "tenant_settings_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+  ],
 );
 
 // spec 03 §3 models this as THE tenant-level policy — a singleton per
@@ -514,16 +885,35 @@ export const passwordPolicies = business.table(
     lockoutAttempts: integer("lockout_attempts").notNull(),
     lockoutDurationMinutes: integer("lockout_duration_minutes").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
     unique("password_policies_tenant_id_key").on(t.tenantId),
+    foreignKey({
+      name: "password_policies_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "password_policies_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "password_policies_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -545,7 +935,9 @@ export const auditLogs = business.table(
     id: uuid("id").notNull().defaultRandom(),
     seq: bigint("seq", { mode: "number" }).notNull(),
     actorId: uuid("actor_id"),
-    actorType: text("actor_type").notNull(),
+    actorType: text("actor_type", {
+      enum: ["user", "api_user", "system_job", "support"],
+    }).notNull(),
     action: text("action").notNull(),
     entityType: text("entity_type"),
     entityId: uuid("entity_id"),
@@ -559,15 +951,45 @@ export const auditLogs = business.table(
     prevHash: text("prev_hash"),
     hash: text("hash").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
     uniqueIndex("audit_logs_tenant_seq_key").on(t.tenantId, t.seq),
+    index("audit_logs_tenant_timestamp_idx").on(t.tenantId, t.timestamp),
     check(
       "audit_logs_actor_type_check",
-      sql`${t.actorType} IN ('user', 'apikey', 'system')`,
+      sql`${t.actorType} IN ('user', 'api_user', 'system_job', 'support')`,
     ),
-    index("audit_logs_tenant_timestamp_idx").on(t.tenantId, t.timestamp),
+    foreignKey({
+      name: "audit_logs_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "audit_logs_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "audit_logs_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "audit_logs_actor_id_actor_fkey",
+      columns: [t.tenantId, t.actorId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -598,7 +1020,8 @@ export const legalEntities = business.table(
     ),
     businessRegistrationNumber: text("business_registration_number"),
     taxNumber: text("tax_number"),
-    logoFileObjectId: uuid("logo_file_object_id"), // value ref → FileObject
+    logoFileObjectId: uuid("logo_file_object_id"),
+    // value ref → FileObject
     // (P2-T7) — same forward-ref convention as user_tokens.employee_id
     country: text("country").notNull(),
     currencyCode: text("currency_code").notNull(),
@@ -606,14 +1029,15 @@ export const legalEntities = business.table(
     parentEntityId: uuid("parent_entity_id"),
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // value ref → users (audit value;
-    // nullable for seed/system writes)
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -628,6 +1052,21 @@ export const legalEntities = business.table(
       foreignColumns: [t.tenantId, t.id],
     }).onDelete("restrict"),
     index("legal_entities_tenant_parent_idx").on(t.tenantId, t.parentEntityId),
+    foreignKey({
+      name: "legal_entities_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "legal_entities_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "legal_entities_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -643,16 +1082,19 @@ export const departments = business.table(
       (): SQL => sql`upper(btrim(${departments.code}))`,
     ),
     parentDepartmentId: uuid("parent_department_id"),
-    managerId: uuid("manager_id"), // value ref → Employee (lands P2-T6)
+    managerId: uuid("manager_id"),
+    // value ref → Employee (lands P2-T6)
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -675,6 +1117,21 @@ export const departments = business.table(
       t.tenantId,
       t.legalEntityId,
     ),
+    foreignKey({
+      name: "departments_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "departments_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "departments_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -687,17 +1144,36 @@ export const grades = business.table(
     rank: integer("rank").notNull(),
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
-  (t) => [primaryKey({ columns: [t.tenantId, t.id] })],
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    foreignKey({
+      name: "grades_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "grades_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "grades_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+  ],
 );
 
 export const positions = business.table(
@@ -706,19 +1182,22 @@ export const positions = business.table(
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     title: text("title").notNull(),
-    code: text("code").notNull(), // dept-scoped — no unique (§4.3 names
+    code: text("code").notNull(),
+    // dept-scoped — no unique (§4.3 names
     // the convention for the four lookup-keyed entities only)
     departmentId: uuid("department_id"),
     gradeId: uuid("grade_id"),
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -734,6 +1213,21 @@ export const positions = business.table(
     }).onDelete("restrict"),
     index("positions_tenant_department_idx").on(t.tenantId, t.departmentId),
     index("positions_tenant_grade_idx").on(t.tenantId, t.gradeId),
+    foreignKey({
+      name: "positions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "positions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "positions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -750,13 +1244,15 @@ export const costCenters = business.table(
     legalEntityId: uuid("legal_entity_id"),
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -774,6 +1270,21 @@ export const costCenters = business.table(
       t.tenantId,
       t.legalEntityId,
     ),
+    foreignKey({
+      name: "cost_centers_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "cost_centers_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "cost_centers_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -792,13 +1303,15 @@ export const locations = business.table(
     address: text("address"),
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -808,6 +1321,21 @@ export const locations = business.table(
       t.tenantId,
       t.codeNormalized,
     ),
+    foreignKey({
+      name: "locations_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "locations_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "locations_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -825,17 +1353,36 @@ export const workSchedules = business.table(
     timezone: text("timezone").notNull(),
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
-  (t) => [primaryKey({ columns: [t.tenantId, t.id] })],
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    foreignKey({
+      name: "work_schedules_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "work_schedules_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "work_schedules_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+  ],
 );
 
 export const holidayCalendars = business.table(
@@ -848,17 +1395,36 @@ export const holidayCalendars = business.table(
     region: text("region"),
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
-  (t) => [primaryKey({ columns: [t.tenantId, t.id] })],
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    foreignKey({
+      name: "holiday_calendars_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "holiday_calendars_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "holiday_calendars_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+  ],
 );
 
 export const holidays = business.table(
@@ -869,17 +1435,20 @@ export const holidays = business.table(
     calendarId: uuid("calendar_id").notNull(),
     date: date("date", { mode: "string" }).notNull(),
     name: text("name").notNull(),
-    type: text("type").notNull(), // tenant-meaningful label (public/
+    type: text("type").notNull(),
+    // tenant-meaningful label (public/
     // company/regional…) — a date may hold several entries across types
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -888,9 +1457,25 @@ export const holidays = business.table(
     foreignKey({
       columns: [t.tenantId, t.calendarId],
       foreignColumns: [holidayCalendars.tenantId, holidayCalendars.id],
-    }).onDelete("restrict"), // §10 — holidays are lifecycle entities,
+    }).onDelete("restrict"),
+    // §10 — holidays are lifecycle entities,
     // not cascade children (feed leave/attendance/payroll calcs)
     index("holidays_tenant_calendar_idx").on(t.tenantId, t.calendarId),
+    foreignKey({
+      name: "holidays_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "holidays_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "holidays_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -922,9 +1507,11 @@ export const employees = business.table(
     lastName: text("last_name").notNull(),
     preferredName: text("preferred_name"),
     workEmail: text("work_email"),
-    personalEmail: text("personal_email"), // identity field group (§9)
+    personalEmail: text("personal_email"),
+    // identity field group (§9)
     phone: text("phone"),
-    dateOfBirth: date("date_of_birth", { mode: "string" }), // identity (§9)
+    dateOfBirth: date("date_of_birth", { mode: "string" }),
+    // identity (§9)
     status: text("status").notNull().default("active"),
     departmentId: uuid("department_id"),
     positionId: uuid("position_id"),
@@ -937,13 +1524,15 @@ export const employees = business.table(
      *  die with the host row (no erasure-manifest row). */
     customFields: jsonb("custom_fields").notNull().default({}),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -958,10 +1547,6 @@ export const employees = business.table(
       "employees_status_check",
       sql`${t.status} IN ('active', 'onLeave', 'suspended', 'separated')`,
     ),
-    foreignKey({
-      columns: [t.tenantId, t.userId],
-      foreignColumns: [users.tenantId, users.id],
-    }).onDelete("restrict"),
     foreignKey({
       columns: [t.tenantId, t.legalEntityId],
       foreignColumns: [legalEntities.tenantId, legalEntities.id],
@@ -996,6 +1581,26 @@ export const employees = business.table(
       t.tenantId,
       t.employeeNumberNormalized,
     ),
+    foreignKey({
+      name: "employees_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employees_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employees_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employees_user_id_actor_fkey",
+      columns: [t.tenantId, t.userId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1079,12 +1684,16 @@ export const addresses = business.table(
      *  (default for N−1 binaries), 2 = hardened required-fields shape. */
     shapeVersion: integer("shape_version").notNull().default(1),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1103,17 +1712,33 @@ export const addresses = business.table(
     check(
       "addresses_required_fields_check",
       sql`${t.shapeVersion} = 1 OR (
-        ${t.city} IS NOT NULL AND btrim(${t.city}) <> ''
-        AND ${t.state} IS NOT NULL AND btrim(${t.state}) <> ''
-        AND ${t.postalCode} IS NOT NULL AND btrim(${t.postalCode}) <> ''
-        AND ${t.country} IS NOT NULL AND btrim(${t.country}) <> ''
-      )`,
+            ${t.city} IS NOT NULL AND btrim(${t.city}) <> ''
+            AND ${t.state} IS NOT NULL AND btrim(${t.state}) <> ''
+            AND ${t.postalCode} IS NOT NULL AND btrim(${t.postalCode}) <> ''
+            AND ${t.country} IS NOT NULL AND btrim(${t.country}) <> ''
+          )`,
     ),
     foreignKey({
       columns: [t.tenantId, t.employeeId],
       foreignColumns: [employees.tenantId, employees.id],
-    }).onDelete("cascade"), // dependent child — PII dies with the row (§10)
+    }).onDelete("cascade"),
+    // dependent child — PII dies with the row (§10)
     index("addresses_tenant_employee_idx").on(t.tenantId, t.employeeId),
+    foreignKey({
+      name: "addresses_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "addresses_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "addresses_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1145,12 +1770,16 @@ export const employments = business.table(
     locationId: uuid("location_id"),
     managerId: uuid("manager_id"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1210,6 +1839,21 @@ export const employments = business.table(
       t.tenantId,
       t.legalEntityId,
     ),
+    foreignKey({
+      name: "employments_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employments_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employments_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1226,20 +1870,28 @@ export const lifecycleEvents = business.table(
     effectiveDate: date("effective_date", { mode: "string" }).notNull(),
     payload: jsonb("payload"),
     reason: text("reason"),
-    actorId: uuid("actor_id"), // value ref → users
-    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    actorId: uuid("actor_id"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    // value ref → users
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
     check(
       "lifecycle_events_type_check",
       sql`${t.type} IN ('hire', 'probation', 'confirmation', 'promotion',
-                        'transfer', 'suspension', 'reinstatement',
-                        'resignation', 'termination', 'rehire')`,
+                            'transfer', 'suspension', 'reinstatement',
+                            'resignation', 'termination', 'rehire')`,
     ),
     foreignKey({
       columns: [t.tenantId, t.employeeId],
@@ -1249,6 +1901,26 @@ export const lifecycleEvents = business.table(
     index("lifecycle_events_tenant_pending_idx")
       .on(t.tenantId, t.appliedAt)
       .where(isNull(t.appliedAt)),
+    foreignKey({
+      name: "lifecycle_events_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "lifecycle_events_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "lifecycle_events_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "lifecycle_events_actor_id_actor_fkey",
+      columns: [t.tenantId, t.actorId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1263,12 +1935,20 @@ export const terminations = business.table(
     reasonCode: text("reason_code").notNull(),
     reason: text("reason"),
     noticePeriodDays: integer("notice_period_days"),
-    actorId: uuid("actor_id"), // value ref → users
-    workflowInstanceId: uuid("workflow_instance_id"), // Phase-3 seam
+    actorId: uuid("actor_id"),
+    // value ref → users
+    workflowInstanceId: uuid("workflow_instance_id"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1277,6 +1957,26 @@ export const terminations = business.table(
     foreignKey({
       columns: [t.tenantId, t.employmentId],
       foreignColumns: [employments.tenantId, employments.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "terminations_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "terminations_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "terminations_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "terminations_actor_id_actor_fkey",
+      columns: [t.tenantId, t.actorId],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );
@@ -1291,16 +1991,41 @@ export const outboxEvents = business.table(
     type: text("type").notNull(),
     payload: jsonb("payload").notNull(),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
-    dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
     attempts: integer("attempts").notNull().default(0),
     lastError: text("last_error"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
     index("outbox_events_tenant_pending_idx")
       .on(t.tenantId, t.occurredAt)
       .where(isNull(t.dispatchedAt)),
+    foreignKey({
+      name: "outbox_events_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "outbox_events_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "outbox_events_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1328,14 +2053,21 @@ export const fileObjects = business.table(
     mimeDetected: text("mime_detected"),
     sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
     status: text("status").notNull().default("uploaded"),
-    uploadedBy: uuid("uploaded_by"), // value ref → users
     // The verdict's own timestamp (P2-T9, the file_objects quarantine timestamp) — the 30-day
     // quarantine-purge sweep ages by THIS, not `created_at`.
     quarantinedAt: timestamp("quarantined_at", { withTimezone: true }),
+    uploadedBy: uuid("uploaded_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1349,6 +2081,26 @@ export const fileObjects = business.table(
     index("file_objects_tenant_quarantined_idx")
       .on(t.tenantId, t.quarantinedAt)
       .where(sql`${t.status} = 'quarantined'`),
+    foreignKey({
+      name: "file_objects_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "file_objects_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "file_objects_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "file_objects_uploaded_by_actor_fkey",
+      columns: [t.tenantId, t.uploadedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1369,13 +2121,15 @@ export const employeeDocuments = business.table(
     // makes only key-bearing rows compete.
     idempotencyKey: text("idempotency_key"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -1390,12 +2144,13 @@ export const employeeDocuments = business.table(
     check(
       "employee_documents_document_type_check",
       sql`${t.documentType} IN ('contract', 'idCopy', 'visa',
-                               'certification', 'policy', 'other')`,
+                                   'certification', 'policy', 'other')`,
     ),
     foreignKey({
       columns: [t.tenantId, t.employeeId],
       foreignColumns: [employees.tenantId, employees.id],
-    }).onDelete("restrict"), // §10 — lifecycle entity, not a cascade child
+    }).onDelete("restrict"),
+    // §10 — lifecycle entity, not a cascade child
     foreignKey({
       columns: [t.tenantId, t.fileObjectId],
       foreignColumns: [fileObjects.tenantId, fileObjects.id],
@@ -1407,6 +2162,21 @@ export const employeeDocuments = business.table(
     uniqueIndex("employee_documents_tenant_idempotency_key")
       .on(t.tenantId, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} is not null`),
+    foreignKey({
+      name: "employee_documents_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_documents_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_documents_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1433,12 +2203,16 @@ export const employeeNotes = business.table(
     body: text("body").notNull(),
     pinned: boolean("pinned").notNull().default(false),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1447,6 +2221,21 @@ export const employeeNotes = business.table(
       columns: [t.tenantId, t.employeeId],
       foreignColumns: [employees.tenantId, employees.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "employee_notes_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_notes_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_notes_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1469,12 +2258,16 @@ export const emergencyContacts = business.table(
      *  partial unique per (tenant, employee). */
     idempotencyKey: text("idempotency_key"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1492,6 +2285,21 @@ export const emergencyContacts = business.table(
       columns: [t.tenantId, t.employeeId],
       foreignColumns: [employees.tenantId, employees.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "emergency_contacts_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "emergency_contacts_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "emergency_contacts_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1514,12 +2322,16 @@ export const employeeDependants = business.table(
      *  partial unique per (tenant, employee). */
     idempotencyKey: text("idempotency_key"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1538,6 +2350,21 @@ export const employeeDependants = business.table(
       columns: [t.tenantId, t.employeeId],
       foreignColumns: [employees.tenantId, employees.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "employee_dependants_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_dependants_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_dependants_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1578,14 +2405,16 @@ export const skills = business.table(
     isDefault: boolean("is_default").notNull().default(false),
     mergedSkillId: uuid("merged_skill_id"),
     active: boolean("active").notNull().default(true),
-    createdBy: uuid("created_by"), // value ref → users; null = system/seed
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -1601,6 +2430,21 @@ export const skills = business.table(
     foreignKey({
       columns: [t.tenantId, t.mergedSkillId],
       foreignColumns: [t.tenantId, t.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "skills_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "skills_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "skills_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );
@@ -1621,14 +2465,16 @@ export const qualificationTypes = business.table(
     isDefault: boolean("is_default").notNull().default(false),
     mergedTypeId: uuid("merged_type_id"),
     active: boolean("active").notNull().default(true),
-    createdBy: uuid("created_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -1644,6 +2490,21 @@ export const qualificationTypes = business.table(
     foreignKey({
       columns: [t.tenantId, t.mergedTypeId],
       foreignColumns: [t.tenantId, t.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "qualification_types_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "qualification_types_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "qualification_types_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );
@@ -1663,12 +2524,16 @@ export const employeeSkills = business.table(
     level: text("level").notNull(),
     yearsOfExperience: numeric("years_of_experience"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1691,6 +2556,21 @@ export const employeeSkills = business.table(
       columns: [t.tenantId, t.skillId],
       foreignColumns: [skills.tenantId, skills.id],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_skills_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_skills_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_skills_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1712,16 +2592,20 @@ export const employeeQualifications = business.table(
     title: text("title").notNull(),
     institution: text("institution"),
     field: text("field"),
-    completedAt: date("completed_at"),
     expiryDate: date("expiry_date"),
     attachmentFileObjectId: uuid("attachment_file_object_id"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    completedAt: date("completed_at"),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1744,6 +2628,21 @@ export const employeeQualifications = business.table(
     foreignKey({
       columns: [t.tenantId, t.attachmentFileObjectId],
       foreignColumns: [fileObjects.tenantId, fileObjects.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_qualifications_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_qualifications_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_qualifications_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );
@@ -1769,14 +2668,18 @@ export const delegations = business.table(
     fromDate: date("from_date").notNull(),
     toDate: date("to_date").notNull(),
     actorId: uuid("actor_id").notNull(),
-    revokedAt: timestamp("revoked_at", { withTimezone: true }),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1795,6 +2698,26 @@ export const delegations = business.table(
       columns: [t.tenantId, t.delegateId],
       foreignColumns: [employees.tenantId, employees.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "delegations_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegations_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegations_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "delegations_actor_id_actor_fkey",
+      columns: [t.tenantId, t.actorId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1825,9 +2748,16 @@ export const scheduledJobs = business.table(
     lastRunAt: timestamp("last_run_at", { withTimezone: true }),
     lastError: text("last_error"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1838,6 +2768,21 @@ export const scheduledJobs = business.table(
     index("scheduled_jobs_tenant_pending_idx")
       .on(t.tenantId, t.runAt)
       .where(sql`${t.status} = 'pending'`),
+    foreignKey({
+      name: "scheduled_jobs_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "scheduled_jobs_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "scheduled_jobs_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1857,14 +2802,18 @@ export const importJobs = business.table(
     mapping: jsonb("mapping").notNull(),
     status: text("status").notNull().default("staged"),
     summary: jsonb("summary"),
-    actorId: uuid("actor_id").notNull(), // value ref → users
+    actorId: uuid("actor_id").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1880,6 +2829,26 @@ export const importJobs = business.table(
     uniqueIndex("import_jobs_tenant_active_key")
       .on(t.tenantId)
       .where(sql`${t.status} IN ('staged', 'validating', 'importing')`),
+    foreignKey({
+      name: "import_jobs_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "import_jobs_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "import_jobs_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "import_jobs_actor_id_actor_fkey",
+      columns: [t.tenantId, t.actorId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1904,9 +2873,16 @@ export const compensationRecords = business.table(
     supersedesId: uuid("supersedes_id"),
     actorId: uuid("actor_id"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1941,6 +2917,26 @@ export const compensationRecords = business.table(
       columns: [t.tenantId, t.supersedesId],
       foreignColumns: [t.tenantId, t.id],
     }).onDelete("no action"),
+    foreignKey({
+      name: "compensation_records_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "compensation_records_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "compensation_records_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "compensation_records_actor_id_actor_fkey",
+      columns: [t.tenantId, t.actorId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -1963,12 +2959,16 @@ export const bankAccounts = business.table(
     currencyCode: char("currency_code", { length: 3 }),
     isPrimary: boolean("is_primary").notNull().default(false),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -1984,6 +2984,21 @@ export const bankAccounts = business.table(
       columns: [t.tenantId, t.employeeId],
       foreignColumns: [employees.tenantId, employees.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "bank_accounts_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "bank_accounts_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "bank_accounts_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2002,9 +3017,16 @@ export const taxIdentifiers = business.table(
     value: text("value").notNull(),
     expiryDate: date("expiry_date", { mode: "string" }),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -2023,6 +3045,21 @@ export const taxIdentifiers = business.table(
       columns: [t.tenantId, t.employeeId],
       foreignColumns: [employees.tenantId, employees.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "tax_identifiers_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "tax_identifiers_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "tax_identifiers_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2060,13 +3097,15 @@ export const leaveTypes = business.table(
     unit: text("unit").notNull().default("day"),
     active: boolean("active").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // value ref → users; NULL = system/seed
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2081,6 +3120,21 @@ export const leaveTypes = business.table(
       "leave_types_color_check",
       sql`${t.color} IS NULL OR ${t.color} ~ '^#[0-9a-fA-F]{6}$'`,
     ),
+    foreignKey({
+      name: "leave_types_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_types_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_types_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2116,13 +3170,15 @@ export const leavePolicies = business.table(
     effectiveFrom: date("effective_from", { mode: "string" }).notNull(),
     effectiveTo: date("effective_to", { mode: "string" }),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // value ref → users
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2132,7 +3188,7 @@ export const leavePolicies = business.table(
     check(
       "leave_policies_accrual_frequency_check",
       sql`${t.accrualFrequency} IN ('none', 'monthly', 'yearly',
-                                  'perPeriod')`,
+                                      'perPeriod')`,
     ),
     check(
       "leave_policies_proration_rule_check",
@@ -2153,6 +3209,21 @@ export const leavePolicies = business.table(
     foreignKey({
       columns: [t.tenantId, t.leaveTypeId],
       foreignColumns: [leaveTypes.tenantId, leaveTypes.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_policies_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_policies_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_policies_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );
@@ -2179,14 +3250,16 @@ export const workflowDefinitions = business.table(
     description: text("description"),
     type: text("type").notNull(),
     subjectType: text("subject_type").notNull(),
-    createdBy: uuid("created_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2202,6 +3275,21 @@ export const workflowDefinitions = business.table(
       "workflow_definitions_type_subject_shape_check",
       sql`${t.type} ~ '^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$' AND ${t.subjectType} ~ '^[a-z][A-Za-z0-9]{0,63}$'`,
     ),
+    foreignKey({
+      name: "workflow_definitions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_definitions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_definitions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2222,14 +3310,16 @@ export const workflowVersions = business.table(
     publishedBy: uuid("published_by"),
     idempotencyKey: text("idempotency_key"),
     idempotencyFingerprint: text("idempotency_fingerprint"),
-    createdBy: uuid("created_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2266,6 +3356,26 @@ export const workflowVersions = business.table(
       columns: [t.tenantId, t.workflowDefinitionId],
       foreignColumns: [workflowDefinitions.tenantId, workflowDefinitions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "workflow_versions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_versions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_versions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_versions_published_by_actor_fkey",
+      columns: [t.tenantId, t.publishedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2284,14 +3394,16 @@ export const workflowNodes = business.table(
     type: text("type").notNull(),
     config: jsonb("config").notNull().default({}),
     schemaVersion: integer("schema_version").notNull(),
-    createdBy: uuid("created_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2315,14 +3427,29 @@ export const workflowNodes = business.table(
     check(
       "workflow_nodes_type_check",
       sql`${t.type} IN ('trigger', 'condition', 'approval', 'notification',
-                        'update-field', 'create-task', 'reject', 'complete',
-                        'timeout', 'escalate')`,
+                            'update-field', 'create-task', 'reject', 'complete',
+                            'timeout', 'escalate')`,
     ),
     check("workflow_nodes_schema_version_check", sql`${t.schemaVersion} > 0`),
     foreignKey({
       columns: [t.tenantId, t.workflowVersionId],
       foreignColumns: [workflowVersions.tenantId, workflowVersions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "workflow_nodes_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_nodes_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_nodes_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2341,14 +3468,16 @@ export const workflowTransitions = business.table(
     toNodeId: uuid("to_node_id").notNull(),
     outcome: text("outcome").notNull(),
     schemaVersion: integer("schema_version").notNull(),
-    createdBy: uuid("created_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2377,7 +3506,7 @@ export const workflowTransitions = business.table(
     check(
       "workflow_transitions_outcome_check",
       sql`${t.outcome} IN ('always', 'true', 'false', 'approved', 'rejected',
-                           'timeout')`,
+                               'timeout')`,
     ),
     check(
       "workflow_transitions_schema_version_check",
@@ -2402,6 +3531,21 @@ export const workflowTransitions = business.table(
         workflowNodes.workflowVersionId,
         workflowNodes.id,
       ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_transitions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_transitions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_transitions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );
@@ -2431,14 +3575,16 @@ export const reportDefinitions = business.table(
     publishedBy: uuid("published_by"),
     idempotencyKey: text("idempotency_key"),
     idempotencyFingerprint: text("idempotency_fingerprint"),
-    createdBy: uuid("created_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2480,6 +3626,26 @@ export const reportDefinitions = business.table(
       sql`${t.dataSource} ~ '^[a-z][a-z0-9-]{0,63}$'`,
     ),
     check("report_definitions_name_check", sql`btrim(${t.name}) <> ''`),
+    foreignKey({
+      name: "report_definitions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "report_definitions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "report_definitions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "report_definitions_published_by_actor_fkey",
+      columns: [t.tenantId, t.publishedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2506,17 +3672,19 @@ export const reportExecutions = business.table(
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
     idempotencyKey: text("idempotency_key"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    startedAt: timestamp("started_at", { withTimezone: true }),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-    createdBy: uuid("created_by"),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
   (t) => [
@@ -2565,6 +3733,26 @@ export const reportExecutions = business.table(
       "report_executions_byte_size_check",
       sql`${t.byteSize} IS NULL OR ${t.byteSize} >= 0`,
     ),
+    foreignKey({
+      name: "report_executions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "report_executions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "report_executions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "report_executions_requested_by_actor_fkey",
+      columns: [t.tenantId, t.requestedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2589,24 +3777,31 @@ export const workflowInstances = business.table(
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     type: text("type").notNull(),
-    workflowDefinitionId: uuid("workflow_definition_id"), // value ref — FK tightening waits for convergence
-    workflowVersionId: uuid("workflow_version_id"), // additive value ref — pinned at mint
+    workflowDefinitionId: uuid("workflow_definition_id"),
+    // value ref — FK tightening waits for convergence
+    workflowVersionId: uuid("workflow_version_id"),
+    // additive value ref — pinned at mint
     subjectType: text("subject_type").notNull(),
-    subjectId: uuid("subject_id").notNull(), // polymorphic value ref — NO FK
-    requestedBy: uuid("requested_by"), // value ref → users; NULL = system
+    subjectId: uuid("subject_id").notNull(),
+    // polymorphic value ref — NO FK
+    requestedBy: uuid("requested_by"),
+    // value ref → users; NULL = system
     status: text("status").notNull().default("pending"),
-    currentNodeId: uuid("current_node_id"), // additive value ref; NULL after terminal
+    currentNodeId: uuid("current_node_id"),
+    // additive value ref; NULL after terminal
     context: jsonb("context").notNull().default({}),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-    createdBy: uuid("created_by"), // value ref → users
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
   (t) => [
@@ -2626,7 +3821,7 @@ export const workflowInstances = business.table(
     check(
       "workflow_instances_status_check",
       sql`${t.status} IN ('pending', 'approved', 'rejected', 'completed',
-                          'cancelled')`,
+                              'cancelled')`,
     ),
     check(
       "workflow_instances_completed_check",
@@ -2636,6 +3831,26 @@ export const workflowInstances = business.table(
       "workflow_instances_context_size_check",
       sql`octet_length(${t.context}::text) <= 32768`,
     ),
+    foreignKey({
+      name: "workflow_instances_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_instances_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_instances_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_instances_requested_by_actor_fkey",
+      columns: [t.tenantId, t.requestedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2661,12 +3876,15 @@ export const workflowTasks = business.table(
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     workflowInstanceId: uuid("workflow_instance_id").notNull(),
-    workflowNodeId: uuid("workflow_node_id"), // additive value ref — pinned graph node
+    workflowNodeId: uuid("workflow_node_id"),
+    // additive value ref — pinned graph node
     sequence: integer("sequence").notNull(),
     kind: text("kind").notNull(),
-    title: text("title"), // create-task human work
+    title: text("title"),
+    // create-task human work
     instructions: text("instructions"),
-    assigneeEmployeeId: uuid("assignee_employee_id"), // value ref → employees; NULL = parked (§7.3)
+    assigneeEmployeeId: uuid("assignee_employee_id"),
+    // value ref → employees; NULL = parked (§7.3)
     status: text("status").notNull().default("pending"),
     dueAt: timestamp("due_at", { withTimezone: true }),
     reminderDueAt: timestamp("reminder_due_at", { withTimezone: true }),
@@ -2675,22 +3893,27 @@ export const workflowTasks = business.table(
     timedOutAt: timestamp("timed_out_at", { withTimezone: true }),
     escalatedAt: timestamp("escalated_at", { withTimezone: true }),
     escalationTarget: text("escalation_target"),
-    escalatedToEmployeeId: uuid("escalated_to_employee_id"), // value ref → employees
-    decidedBy: uuid("decided_by"), // value ref → users — the real actor
+    escalatedToEmployeeId: uuid("escalated_to_employee_id"),
+    // value ref → employees
+    decidedBy: uuid("decided_by"),
+    // value ref → users — the real actor
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     comment: text("comment"),
-    completedBy: uuid("completed_by"), // value ref → users; NULL = system
-    completedAt: timestamp("completed_at", { withTimezone: true }),
+    completedBy: uuid("completed_by"),
     decisionIdempotencyKey: text("decision_idempotency_key"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // value ref → users
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    // value ref → users; NULL = system
+    completedAt: timestamp("completed_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
   (t) => [
@@ -2721,7 +3944,7 @@ export const workflowTasks = business.table(
     check(
       "workflow_tasks_status_check",
       sql`${t.status} IN ('pending', 'approved', 'rejected', 'completed',
-                          'skipped', 'cancelled')`,
+                              'skipped', 'cancelled')`,
     ),
     check("workflow_tasks_sequence_check", sql`${t.sequence} > 0`),
     check(
@@ -2744,6 +3967,26 @@ export const workflowTasks = business.table(
       columns: [t.tenantId, t.workflowInstanceId],
       foreignColumns: [workflowInstances.tenantId, workflowInstances.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "workflow_tasks_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_tasks_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_tasks_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_tasks_decided_by_actor_fkey",
+      columns: [t.tenantId, t.decidedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2771,10 +4014,15 @@ export const leaveEntitlements = business.table(
     sourcePolicyId: uuid("source_policy_id"),
     idempotencyKey: text("idempotency_key"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // posting actor — NULL for system sweeps
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2796,7 +4044,7 @@ export const leaveEntitlements = business.table(
     check(
       "leave_entitlements_carried_over_check",
       sql`${t.carriedOver} IS NULL OR (${t.carriedOver} >= 0 AND
-           ${t.carriedOver} <= ${t.amount})`,
+               ${t.carriedOver} <= ${t.amount})`,
     ),
     foreignKey({
       columns: [t.tenantId, t.employeeId],
@@ -2809,6 +4057,21 @@ export const leaveEntitlements = business.table(
     foreignKey({
       columns: [t.tenantId, t.sourcePolicyId],
       foreignColumns: [leavePolicies.tenantId, leavePolicies.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_entitlements_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_entitlements_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_entitlements_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );
@@ -2840,13 +4103,15 @@ export const leaveBalances = business.table(
       .notNull()
       .default("0"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // value ref → users
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2868,6 +4133,21 @@ export const leaveBalances = business.table(
     foreignKey({
       columns: [t.tenantId, t.leaveTypeId],
       foreignColumns: [leaveTypes.tenantId, leaveTypes.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_balances_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_balances_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_balances_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );
@@ -2902,21 +4182,25 @@ export const leaveRequests = business.table(
     unit: text("unit").notNull().default("day"),
     hours: numeric("hours", { precision: 10, scale: 2 }),
     amount: numeric("amount", { precision: 10, scale: 2 }),
-    reason: text("reason"), // required non-empty AT SUBMIT — app gate; NULL legal on drafts
+    reason: text("reason"),
+    // required non-empty AT SUBMIT — app gate; NULL legal on drafts
     attachmentFileObjectId: uuid("attachment_file_object_id"),
     status: text("status").notNull().default("draft"),
     workflowInstanceId: uuid("workflow_instance_id"),
-    decidedBy: uuid("decided_by"), // value ref → users
+    decidedBy: uuid("decided_by"),
+    // value ref → users
     decidedAt: timestamp("decided_at", { withTimezone: true }),
     idempotencyKey: text("idempotency_key"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // the filing user (self or leave:write clerk) — §8.1
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -2934,16 +4218,16 @@ export const leaveRequests = business.table(
     check(
       "leave_requests_status_check",
       sql`${t.status} IN ('draft', 'submitted', 'approved', 'rejected',
-                          'cancelled')`,
+                              'cancelled')`,
     ),
     check("leave_requests_unit_check", sql`${t.unit} IN ('day', 'hour')`),
     check("leave_requests_window_check", sql`${t.endDate} >= ${t.startDate}`),
     check(
       "leave_requests_shape_check",
       sql`(${t.unit} = 'day' AND ${t.hours} IS NULL)
-          OR (${t.unit} = 'hour' AND ${t.hours} IS NOT NULL
-              AND ${t.hours} > 0 AND ${t.startDate} = ${t.endDate}
-              AND ${t.startHalf} IS NULL AND ${t.endHalf} IS NULL)`,
+              OR (${t.unit} = 'hour' AND ${t.hours} IS NOT NULL
+                  AND ${t.hours} > 0 AND ${t.startDate} = ${t.endDate}
+                  AND ${t.startHalf} IS NULL AND ${t.endHalf} IS NULL)`,
     ),
     check(
       "leave_requests_amount_check",
@@ -2965,6 +4249,26 @@ export const leaveRequests = business.table(
       columns: [t.tenantId, t.workflowInstanceId],
       foreignColumns: [workflowInstances.tenantId, workflowInstances.id],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_requests_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_requests_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_requests_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_requests_decided_by_actor_fkey",
+      columns: [t.tenantId, t.decidedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -2984,13 +4288,19 @@ export const leaveAdjustments = business.table(
     period: date("period", { mode: "string" }).notNull(),
     amount: numeric("amount", { precision: 10, scale: 2 }).notNull(),
     reason: text("reason").notNull(),
-    actorId: uuid("actor_id"), // value ref → users; NULL = system sweep
+    actorId: uuid("actor_id"),
+    // value ref → users; NULL = system sweep
     idempotencyKey: text("idempotency_key"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // §10 visibility layer
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3014,6 +4324,26 @@ export const leaveAdjustments = business.table(
     foreignKey({
       columns: [t.tenantId, t.leaveTypeId],
       foreignColumns: [leaveTypes.tenantId, leaveTypes.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_adjustments_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_adjustments_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_adjustments_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "leave_adjustments_actor_id_actor_fkey",
+      columns: [t.tenantId, t.actorId],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );
@@ -3042,13 +4372,15 @@ export const notifications = business.table(
     readAt: timestamp("read_at", { withTimezone: true }),
     deliveryStatus: text("delivery_status"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // value ref → users
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3066,6 +4398,21 @@ export const notifications = business.table(
       columns: [t.tenantId, t.userId],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "notifications_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "notifications_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "notifications_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3085,13 +4432,15 @@ export const notificationPreferences = business.table(
     channel: text("channel").notNull(),
     enabled: boolean("enabled").notNull().default(true),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // value ref → users
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3112,6 +4461,21 @@ export const notificationPreferences = business.table(
       columns: [t.tenantId, t.userId],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "notification_preferences_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "notification_preferences_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "notification_preferences_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3136,13 +4500,15 @@ export const notificationTemplates = business.table(
     subject: text("subject"),
     body: text("body").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"), // value ref → users
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3158,6 +4524,21 @@ export const notificationTemplates = business.table(
       "notification_templates_channel_check",
       sql`${t.channel} IN ('inapp', 'email', 'push')`,
     ),
+    foreignKey({
+      name: "notification_templates_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "notification_templates_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "notification_templates_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3201,12 +4582,16 @@ export const consistencyFindings = business.table(
       .defaultNow(),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -3226,6 +4611,21 @@ export const consistencyFindings = business.table(
       "consistency_findings_severity_check",
       sql`${t.severity} IN ('drift', 'warning', 'error')`,
     ),
+    foreignKey({
+      name: "consistency_findings_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "consistency_findings_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "consistency_findings_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3258,13 +4658,15 @@ export const customFieldDefinitions = business.table(
     active: boolean("active").notNull().default(true),
     schemaVersion: integer("schema_version").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3294,6 +4696,21 @@ export const customFieldDefinitions = business.table(
       "custom_field_definitions_schema_version_check",
       sql`${t.schemaVersion} > 0`,
     ),
+    foreignKey({
+      name: "custom_field_definitions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "custom_field_definitions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "custom_field_definitions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3315,13 +4732,15 @@ export const formDefinitions = business.table(
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3353,6 +4772,26 @@ export const formDefinitions = business.table(
       sql`${t.status} IN ('draft', 'published', 'superseded')`,
     ),
     check("form_definitions_schema_version_check", sql`${t.schemaVersion} > 0`),
+    foreignKey({
+      name: "form_definitions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "form_definitions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "form_definitions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "form_definitions_published_by_actor_fkey",
+      columns: [t.tenantId, t.publishedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 /** config-engine §2.3 — one section content row of exactly one form
@@ -3373,13 +4812,15 @@ export const formSections = business.table(
     visibility: jsonb("visibility"),
     schemaVersion: integer("schema_version").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3400,6 +4841,21 @@ export const formSections = business.table(
       columns: [t.tenantId, t.formDefinitionId],
       foreignColumns: [formDefinitions.tenantId, formDefinitions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "form_sections_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "form_sections_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "form_sections_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3424,13 +4880,15 @@ export const formFields = business.table(
     overrides: jsonb("overrides").notNull().default({}),
     schemaVersion: integer("schema_version").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3470,6 +4928,21 @@ export const formFields = business.table(
         customFieldDefinitions.id,
       ],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "form_fields_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "form_fields_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "form_fields_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 /** config-engine §2.4/§7 — ONE canonical menu artifact per key plus at
@@ -3494,13 +4967,15 @@ export const menuDefinitions = business.table(
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3543,6 +5018,26 @@ export const menuDefinitions = business.table(
       sql`${t.status} IN ('draft', 'published', 'suspended')`,
     ),
     check("menu_definitions_schema_version_check", sql`${t.schemaVersion} > 0`),
+    foreignKey({
+      name: "menu_definitions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "menu_definitions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "menu_definitions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "menu_definitions_published_by_actor_fkey",
+      columns: [t.tenantId, t.publishedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3568,13 +5063,15 @@ export const menuItems = business.table(
     requiredModule: text("required_module"),
     schemaVersion: integer("schema_version").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3605,6 +5102,21 @@ export const menuItems = business.table(
       columns: [t.tenantId, t.menuDefinitionId, t.parentItemId],
       foreignColumns: [t.tenantId, t.menuDefinitionId, t.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "menu_items_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "menu_items_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "menu_items_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 /** config-engine §2.5/§7 — the versioned dashboard def. `key` is the
@@ -3624,13 +5136,15 @@ export const dashboardDefinitions = business.table(
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3665,6 +5179,26 @@ export const dashboardDefinitions = business.table(
       "dashboard_definitions_schema_version_check",
       sql`${t.schemaVersion} > 0`,
     ),
+    foreignKey({
+      name: "dashboard_definitions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "dashboard_definitions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "dashboard_definitions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "dashboard_definitions_published_by_actor_fkey",
+      columns: [t.tenantId, t.publishedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3688,13 +5222,15 @@ export const dashboardWidgets = business.table(
     requiredModule: text("required_module"),
     schemaVersion: integer("schema_version").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3721,6 +5257,21 @@ export const dashboardWidgets = business.table(
       columns: [t.tenantId, t.dashboardDefinitionId],
       foreignColumns: [dashboardDefinitions.tenantId, dashboardDefinitions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "dashboard_widgets_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "dashboard_widgets_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "dashboard_widgets_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 /** config-engine §2.6/§7 — a NAMED theme def, NOT a target-bound
@@ -3744,13 +5295,15 @@ export const themeDefinitions = business.table(
     publishedAt: timestamp("published_at", { withTimezone: true }),
     publishedBy: uuid("published_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3786,6 +5339,26 @@ export const themeDefinitions = business.table(
       "theme_definitions_mode_default_check",
       sql`${t.modeDefault} IN ('light', 'dark', 'system')`,
     ),
+    foreignKey({
+      name: "theme_definitions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "theme_definitions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "theme_definitions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "theme_definitions_published_by_actor_fkey",
+      columns: [t.tenantId, t.publishedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3804,13 +5377,15 @@ export const themeTokens = business.table(
     value: text("value").notNull(),
     schemaVersion: integer("schema_version").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3830,6 +5405,21 @@ export const themeTokens = business.table(
       columns: [t.tenantId, t.themeDefinitionId],
       foreignColumns: [themeDefinitions.tenantId, themeDefinitions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      name: "theme_tokens_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "theme_tokens_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "theme_tokens_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3847,10 +5437,16 @@ export const studioImportOperations = business.table(
     idempotencyFingerprint: text("idempotency_fingerprint").notNull(),
     result: jsonb("result").notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
-    createdBy: uuid("created_by"),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -3858,6 +5454,21 @@ export const studioImportOperations = business.table(
       t.tenantId,
       t.idempotencyKey,
     ),
+    foreignKey({
+      name: "studio_import_operations_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "studio_import_operations_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "studio_import_operations_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3877,14 +5488,16 @@ export const webhookSubscriptions = business.table(
     active: boolean("active").notNull().default(true),
     idempotencyKey: text("idempotency_key"),
     idempotencyFingerprint: text("idempotency_fingerprint"),
-    createdBy: uuid("created_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
@@ -3906,6 +5519,21 @@ export const webhookSubscriptions = business.table(
       "webhook_subscriptions_events_check",
       sql`jsonb_typeof(${t.events}) = 'array'`,
     ),
+    foreignKey({
+      name: "webhook_subscriptions_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "webhook_subscriptions_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "webhook_subscriptions_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3926,16 +5554,18 @@ export const webhookDeliveries = business.table(
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
     responseStatus: integer("response_status"),
     lastError: text("last_error"),
-    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
-    createdBy: uuid("created_by"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    updatedBy: uuid("updated_by"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
+    deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     purgedAt: timestamp("purged_at", { withTimezone: true }),
   },
   (t) => [
@@ -3973,6 +5603,21 @@ export const webhookDeliveries = business.table(
     foreignKey({
       columns: [t.tenantId, t.webhookSubscriptionId],
       foreignColumns: [webhookSubscriptions.tenantId, webhookSubscriptions.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "webhook_deliveries_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "webhook_deliveries_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "webhook_deliveries_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
 );

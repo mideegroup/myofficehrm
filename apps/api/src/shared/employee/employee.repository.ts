@@ -25,6 +25,7 @@ import {
   findUserById,
   hardDeleteEmployee,
   HIERARCHY_LOCK_MANAGERS,
+  SYSTEM_PRINCIPAL_ID,
   acquireHierarchyLock,
   insertEmployee,
   insertEmployment,
@@ -171,8 +172,9 @@ export class EmployeeRepository {
     tx: BusinessTx,
     employeeId: string,
     to: "onLeave" | "active",
+    actorId?: string,
   ) {
-    return updateEmployeeOnLeaveEdge(tx, employeeId, to);
+    return updateEmployeeOnLeaveEdge(tx, employeeId, to, actorId);
   }
   updateEmployeeVisibility(
     tx: BusinessTx,
@@ -308,8 +310,9 @@ export class EmployeeRepository {
     employeeId: string,
     type: AddressType,
     body: AddressBody,
+    actorId?: string,
   ) {
-    return upsertAddress(tx, this.tenantId(), employeeId, type, body);
+    return upsertAddress(tx, this.tenantId(), employeeId, type, body, actorId);
   }
   deleteAddress(tx: BusinessTx, employeeId: string, type: AddressType) {
     return deleteAddress(tx, employeeId, type);
@@ -368,6 +371,7 @@ export class EmployeeRepository {
 
 export {
   HIERARCHY_LOCK_MANAGERS,
+  SYSTEM_PRINCIPAL_ID,
   type AddressBody,
   type AddressRow,
   type AddressType,

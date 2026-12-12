@@ -39,7 +39,13 @@ import {
 } from "./shared/studio/studio-engine.service.js";
 import { StudioRepository } from "./shared/studio/studio.repository.js";
 import { EmployeeRepository } from "./shared/employee/employee.repository.js";
+import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedActorPrincipalFixtures,
+  TEST_ACTOR_PRINCIPAL_ID,
+  TEST_STRANGER_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
 import { DOCUMENT_ERROR_CODES } from "./hrm/documents/document.errors.js";
 import { DocumentService } from "./hrm/documents/document.service.js";
 import {
@@ -54,7 +60,9 @@ import { StudioMenusService } from "./studio/studio-menus.service.js";
 import { StudioThemesService } from "./studio/studio-themes.service.js";
 
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 if (DB && !process.env.KMS_MASTER_KEY)
   process.env.KMS_MASTER_KEY = "ab".repeat(32);
 const envIt = DB ? it : it.skip;
@@ -62,6 +70,7 @@ const TEST_TIMEOUT = 60_000;
 
 let app: INestApplicationContext;
 let context: TenantContext;
+let authRepo: AuthRepository;
 let menus: StudioMenusService;
 let dashboards: StudioDashboardsService;
 let themes: StudioThemesService;
@@ -73,9 +82,10 @@ let repo: StudioRepository;
 let documents: DocumentService;
 let employeeRepo: EmployeeRepository;
 const tenantIds: string[] = [];
-const freshTenant = () => {
+const freshTenant = async (): Promise<string> => {
   const id = randomUUID();
   tenantIds.push(id);
+  await run(id, () => seedActorPrincipalFixtures(authRepo));
   return id;
 };
 
@@ -116,9 +126,13 @@ async function boot() {
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
   return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
 }
-function actor(tenantId: string, sysadmin = false): AuthPrincipal {
+function actor(
+  tenantId: string,
+  sysadmin = false,
+  userId: string = TEST_ACTOR_PRINCIPAL_ID,
+): AuthPrincipal {
   return {
-    userId: randomUUID() as UserId,
+    userId: userId as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -178,6 +192,7 @@ beforeAll(async () => {
   process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   app = await boot();
   context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
   menus = app.get(StudioMenusService);
   dashboards = app.get(StudioDashboardsService);
   themes = app.get(StudioThemesService);
@@ -207,7 +222,7 @@ describe("P4-T8 studio builders", () => {
     "menus round-trip lifecycle, replay creation, and prove the display-only merge",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const logoErr = await expectHttp(
@@ -316,7 +331,7 @@ describe("P4-T8 studio builders", () => {
     "named multi-menu chains publish tenant-wide, rename live rows, and restore with replacement names",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const main = await menus.create({ name: "Main navigation" }, a);
@@ -444,7 +459,7 @@ describe("P4-T8 studio builders", () => {
     "restore with a replacement name retitles the canonical record",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const solo = await menus.create({ name: "Solo" }, a);
@@ -516,7 +531,7 @@ describe("P4-T8 studio builders", () => {
     "published menu content is frozen; the overwrite publish bumps version and snapshots the replaced content",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const created = await menus.create({ name: "Main navigation" }, a);
@@ -637,7 +652,7 @@ describe("P4-T8 studio builders", () => {
     "published PATCH stays draft-only on dashboards, themes, and forms",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const meta = {
@@ -691,7 +706,7 @@ describe("P4-T8 studio builders", () => {
     "suspended canonical content is frozen and a workspace blocks direct canonical writes for everyone",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const created = await menus.create({ name: "Main navigation" }, a);
@@ -763,10 +778,10 @@ describe("P4-T8 studio builders", () => {
     "the workspace lock rejects second-user edits, owner metadata lands live mid-edit, and cancel discards",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
-        const other = actor(tenantId);
+        const other = actor(tenantId, false, TEST_STRANGER_PRINCIPAL_ID);
         const created = await menus.create({ name: "Main navigation" }, a);
         await menus.patch(
           created.id,
@@ -852,7 +867,7 @@ describe("P4-T8 studio builders", () => {
     "STUDIO_EDIT_STALE stays wired as the backstop against an out-of-band canonical move",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const created = await menus.create({ name: "Main navigation" }, a);
@@ -894,7 +909,7 @@ describe("P4-T8 studio builders", () => {
     "checkout replays under the Idempotency-Key header instead of tripping workspace-open",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const created = await menus.create({ name: "Main navigation" }, a);
@@ -926,7 +941,11 @@ describe("P4-T8 studio builders", () => {
         /* The lock gate runs before replay — a non-owner can never
          * launder a retry into the owner's session. */
         const foreign = await menus
-          .edit(created.id, actor(tenantId), idem)
+          .edit(
+            created.id,
+            actor(tenantId, false, TEST_STRANGER_PRINCIPAL_ID),
+            idem,
+          )
           .catch((e: unknown) => e);
         expect(code(foreign)).toBe("STUDIO_ARTIFACT_LOCKED");
 
@@ -953,7 +972,7 @@ describe("P4-T8 studio builders", () => {
     "workspace publish escalates to studio:publish while checkout and workspace writes stay studio:write",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const writeOnly: AuthPrincipal = {
@@ -993,7 +1012,7 @@ describe("P4-T8 studio builders", () => {
     "menu write validation loudly rejects re-gating a key-matched code item",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const created = await menus.create({ name: "Main navigation" }, a);
@@ -1025,7 +1044,7 @@ describe("P4-T8 studio builders", () => {
     "menu display-only overrides may omit code-owned routes and gates",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         await repo.withTx(async (tx) => {
@@ -1084,7 +1103,7 @@ describe("P4-T8 studio builders", () => {
     "menu leaf validation rejects children below the builtin employee leaf at save and publish",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         await repo.withTx((tx) =>
@@ -1166,7 +1185,7 @@ describe("P4-T8 studio builders", () => {
     "menu routeless tenant roots act as group headers and empty routeless roots do not render",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const created = await menus.create({ name: "Main navigation" }, a);
@@ -1245,7 +1264,7 @@ describe("P4-T8 studio builders", () => {
     "menu leaf validation keeps depth-1 parenting valid and resolves the child",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         await repo.withTx((tx) =>
@@ -1297,7 +1316,7 @@ describe("P4-T8 studio builders", () => {
     "menu leaf validation keeps unrelated edits saving and publishing cleanly",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const created = await menus.create({ name: "Main navigation" }, a);
@@ -1338,7 +1357,7 @@ describe("P4-T8 studio builders", () => {
     "menu import normalizes builtin overrides so imported drafts can publish",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         await repo.withTx((tx) =>
@@ -1419,7 +1438,7 @@ describe("P4-T8 studio builders", () => {
     "dashboards round-trip lifecycle and enforce registry, propSchema, and grid bounds",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const createIdem = randomUUID();
@@ -1494,7 +1513,7 @@ describe("P4-T8 studio builders", () => {
     "themes coexist as a named library, supersede only the same key, and apply the active selection",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const first = await themes.create(
@@ -1566,7 +1585,7 @@ describe("P4-T8 studio builders", () => {
     "theme validation distinguishes unknown and non-permitted tokens; idempotency conflicts on changed mints",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         for (const [token, expected] of [
@@ -1622,7 +1641,7 @@ describe("P4-T8 studio builders", () => {
               mimeDetected: "image/png",
               sizeBytes: 128,
               status: "clean",
-              uploadedBy: randomUUID(),
+              uploadedBy: TEST_STRANGER_PRINCIPAL_ID,
             }),
           ),
           await repo.withTx((tx) =>
@@ -1710,10 +1729,10 @@ describe("P4-T8 studio builders", () => {
     "theme logo handoff revalidates existence without requiring publisher ownership",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const alice = actor(tenantId);
-        const bob = actor(tenantId);
+        const bob = actor(tenantId, false, TEST_STRANGER_PRINCIPAL_ID);
         const logo = await repo.withTx((tx) =>
           insertFileObject(tx, tenantId, {
             storageKey: randomUUID(),
@@ -1758,7 +1777,7 @@ describe("P4-T8 studio builders", () => {
     "document hard delete refuses a file still used as a published theme logo",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const uploader = actor(tenantId);
         const employee = await repo.withTx((tx) =>
@@ -1848,7 +1867,7 @@ describe("P4-T8 studio builders", () => {
     "theme publication and document hard deletion serialize on the logo file row",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const uploader = actor(tenantId);
         const employee = await repo.withTx((tx) =>
@@ -1965,7 +1984,7 @@ describe("P4-T8 studio builders", () => {
     "composite lifecycle visibility freezes purged rows and follows archive→purge gates",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const tenantId = freshTenant();
+      const tenantId = await freshTenant();
       await run(tenantId, async () => {
         const a = actor(tenantId);
         const created = await menus.create({ name: "Main navigation" }, a);

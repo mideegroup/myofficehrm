@@ -141,10 +141,16 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
     _tx: BusinessTx,
     _key: string,
     _exceptId: string,
+    actor: Actor,
   ): Promise<ThemeDefinitionRow[]> {
     // §7.1: supersede prior versions of this logical key only — sibling named
     // themes are the tenant library and are never touched.
-    return this.repo.supersedePublishedThemeDefinitions(_tx, _key, _exceptId);
+    return this.repo.supersedePublishedThemeDefinitions(
+      _tx,
+      _key,
+      _exceptId,
+      actor.userId,
+    );
   }
 
   protected async validateContent(
@@ -291,12 +297,14 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
   protected async normalizeContentSchemaVersion(
     tx: BusinessTx,
     content: ThemeTokenRow[],
+    actor: Actor,
   ): Promise<void> {
     for (const row of content) {
       await this.repo.updateThemeTokenSchemaVersion(
         tx,
         row.id,
         SCHEMA_VERSIONS.theme,
+        actor.userId,
       );
     }
   }
@@ -417,6 +425,8 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
       createdAt: now,
       updatedAt: now,
       createdBy: null,
+      updatedBy: null,
+      deletedBy: null,
       deletedAt: null,
       purgedAt: null,
     };
@@ -442,7 +452,12 @@ export class StudioThemesService extends StudioCompositeDefinitionService<
       ) {
         throw studioThemeNotPublished();
       }
-      await this.repo.upsertTenantSetting(tx, "studio.activeTheme", row.key);
+      await this.repo.upsertTenantSetting(
+        tx,
+        "studio.activeTheme",
+        row.key,
+        actor.userId,
+      );
       await this.auditWriter.append(tx, this.tenantId(), {
         action: "studio.theme.applied",
         actorId: actor.userId,

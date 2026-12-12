@@ -13,11 +13,29 @@ CREATE TABLE business.outbox_events (
   type          text NOT NULL,
   payload       jsonb NOT NULL,
   occurred_at   timestamptz NOT NULL,
-  dispatched_at timestamptz,
   attempts      integer NOT NULL DEFAULT 0,
   last_error    text,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  PRIMARY KEY (tenant_id, id)
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
+  dispatched_at timestamptz,
+  PRIMARY KEY (tenant_id, id),
+  CONSTRAINT outbox_events_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT outbox_events_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT outbox_events_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 -- The dispatcher's work set: undispatched rows in occurred order.

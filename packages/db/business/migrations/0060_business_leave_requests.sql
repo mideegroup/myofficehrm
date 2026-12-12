@@ -45,41 +45,61 @@ CREATE TABLE business.leave_requests (
   unit                       text NOT NULL DEFAULT 'day',
   hours                      numeric(10,2),
   amount                     numeric(10,2),
-  reason                     text, -- required non-empty AT SUBMIT — app gate
+  -- required non-empty AT SUBMIT — app gate
+  reason                     text,
   attachment_file_object_id  uuid,
   status                     text NOT NULL DEFAULT 'draft',
   workflow_instance_id       uuid,
-  decided_by                 uuid, -- value ref → users
+  -- value ref → users
+  decided_by                 uuid,
   decided_at                 timestamptz,
   idempotency_key            text,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at                 timestamptz NOT NULL DEFAULT now(),
-  updated_at                 timestamptz NOT NULL DEFAULT now(),
-  created_by                 uuid, -- the filing user (self or leave:write clerk) — §8.1
-  deleted_at                 timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at                  timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (status IN ('draft', 'submitted', 'approved', 'rejected',
-                    'cancelled')),
+                      'cancelled')),
   CHECK (unit IN ('day', 'hour')),
   CHECK (end_date >= start_date),
   CHECK ((unit = 'day' AND hours IS NULL)
-         OR (unit = 'hour' AND hours IS NOT NULL AND hours > 0
-             AND start_date = end_date
-             AND start_half IS NULL AND end_half IS NULL)),
+           OR (unit = 'hour' AND hours IS NOT NULL AND hours > 0
+               AND start_date = end_date
+               AND start_half IS NULL AND end_half IS NULL)),
   CHECK (amount IS NULL OR amount >= 0),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE,
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, leave_type_id)
-    REFERENCES business.leave_types (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.leave_types (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, attachment_file_object_id)
-    REFERENCES business.file_objects (tenant_id, id)
-    ON DELETE RESTRICT,
+      REFERENCES business.file_objects (tenant_id, id)
+      ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, workflow_instance_id)
-    REFERENCES business.workflow_instances (tenant_id, id)
-    ON DELETE RESTRICT
+      REFERENCES business.workflow_instances (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_requests_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_requests_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_requests_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT leave_requests_decided_by_actor_fkey
+    FOREIGN KEY (tenant_id, decided_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX leave_requests_tenant_employee_idx

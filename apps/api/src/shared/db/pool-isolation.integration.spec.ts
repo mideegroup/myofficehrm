@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -75,8 +77,11 @@ async function seedTenant(slug: string, name: string): Promise<string> {
 
 async function seedUser(tenantId: string, email: string): Promise<void> {
   await executor.withTenant(tenantId, async (tx) => {
+    const id = randomUUID();
     await tx.insert(users).values({
+      id,
       tenantId,
+      platformUserId: id,
       email,
       normalizedEmail: email,
       passwordHash: "check-fixture-not-a-real-hash",
@@ -92,8 +97,22 @@ async function visibleEmails(tenantId: string): Promise<string[]> {
       .select({ email: users.email })
       .from(users)
       .orderBy(users.email);
-    return rows.map((r) => r.email);
+    return rows
+      .map((r) => r.email)
+      .filter((email): email is string => email !== null);
   });
+}
+
+/** Walk the drizzle cause chain for a pg error code. */
+function pgCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current !== null; depth += 1) {
+    if (typeof current !== "object") return undefined;
+    const code = (current as { code?: string }).code;
+    if (typeof code === "string") return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
 }
 
 beforeAll(async () => {
@@ -270,8 +289,11 @@ describe("deny matrix through the executor path (spec 07 §3 / 08 §4)", () => {
     async () => {
       await expect(
         executor.withTenant(tenantA, async (tx) => {
+          const id = randomUUID();
           await tx.insert(users).values({
+            id,
             tenantId: tenantB, // mismatched tenant_id under A's context
+            platformUserId: id,
             email: "cross@chk-pool.invalid",
             normalizedEmail: "cross@chk-pool.invalid",
             passwordHash: "x",
@@ -298,7 +320,7 @@ describe("deny matrix through the executor path (spec 07 §3 / 08 §4)", () => {
   );
 
   envIt(
-    "UPDATE/DELETE aimed at the other tenant's rows touch ZERO rows (USING hides them — the read side of the write deny)",
+    "cross-tenant UPDATE touches ZERO rows; principal DELETE is denied outright (adr/0009)",
     async () => {
       const updated = await executor.withTenant(tenantA, async (tx) => {
         return tx
@@ -308,13 +330,21 @@ describe("deny matrix through the executor path (spec 07 §3 / 08 §4)", () => {
           .returning({ id: users.id });
       });
       expect(updated).toEqual([]);
-      const deleted = await executor.withTenant(tenantA, async (tx) => {
-        return tx
-          .delete(users)
-          .where(eq(users.tenantId, tenantB))
-          .returning({ id: users.id });
-      });
-      expect(deleted).toEqual([]);
+      const deleteError = await executor
+        .withTenant(tenantA, async (tx) => {
+          return tx
+            .delete(users)
+            .where(eq(users.tenantId, tenantB))
+            .returning({ id: users.id });
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      // Principals are never runtime-deletable — even a correctly
+      // scoped DELETE is outside app_runtime's grants, so the cross-
+      // tenant attempt fails closed at 42501 before row visibility matters.
+      expect(pgCode(deleteError)).toBe("42501");
       // And B's row is still there — nothing was touched.
       expect(await visibleEmails(tenantB)).toEqual([USER_B]);
     },

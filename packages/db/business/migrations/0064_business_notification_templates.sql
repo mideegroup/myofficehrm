@@ -26,15 +26,29 @@ CREATE TABLE business.notification_templates (
   locale     text NOT NULL,
   subject    text,
   body       text NOT NULL,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  created_by uuid, -- value ref → users
-  deleted_at timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   purged_at  timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, key, channel, locale),
-  CHECK (channel IN ('inapp', 'email', 'push'))
+  CHECK (channel IN ('inapp', 'email', 'push')),
+  CONSTRAINT notification_templates_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT notification_templates_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT notification_templates_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 ALTER TABLE business.notification_templates ENABLE ROW LEVEL SECURITY;

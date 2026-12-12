@@ -224,16 +224,20 @@ export class CatalogService {
         tx,
         from.id,
         to.id,
+        actor.userId,
       );
       const aliasesRepointed = await this.repo.repointSkillAliases(
         tx,
         from.id,
         to.id,
+        actor.userId,
       );
       const row = await this.repo.updateSkill(tx, from.id, {
         mergedSkillId: to.id,
         deletedAt: new Date(),
+        deletedBy: actor.userId,
         active: false,
+        updatedBy: actor.userId,
       });
       if (row === undefined) throw catalogNotFound("Skill");
       await this.audit.append(
@@ -285,7 +289,10 @@ export class CatalogService {
           "archived",
         );
       }
-      const row = await this.repo.updateSkill(tx, id, { isDefault });
+      const row = await this.repo.updateSkill(tx, id, {
+        isDefault,
+        updatedBy: actor.userId,
+      });
       if (row === undefined) throw catalogNotFound("Skill");
       if (row.isDefault !== existing.isDefault) {
         await this.audit.append(
@@ -370,16 +377,20 @@ export class CatalogService {
         tx,
         from.id,
         to.id,
+        actor.userId,
       );
       const aliasesRepointed = await this.repo.repointQualificationTypeAliases(
         tx,
         from.id,
         to.id,
+        actor.userId,
       );
       const row = await this.repo.updateQualificationType(tx, from.id, {
         mergedTypeId: to.id,
         deletedAt: new Date(),
+        deletedBy: actor.userId,
         active: false,
+        updatedBy: actor.userId,
       });
       if (row === undefined) throw catalogNotFound("QualificationType");
       await this.audit.append(
@@ -440,6 +451,7 @@ export class CatalogService {
       }
       const row = await this.repo.updateQualificationType(tx, id, {
         isDefault,
+        updatedBy: actor.userId,
       });
       if (row === undefined) throw catalogNotFound("QualificationType");
       if (row.isDefault !== existing.isDefault) {

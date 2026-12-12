@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { and, count, desc, eq, isNull, ne, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
@@ -78,13 +80,29 @@ export async function lockUserById(
   return rows[0];
 }
 
+export type UserType = "user" | "api_user" | "system_job" | "support";
+export type UserStatus = "invited" | "active" | "disabled" | "revoked";
+
 export interface InsertUserInput {
-  email: string;
-  normalizedEmail: string;
+  /** Explicit ids are for deterministic provisioning/test principals. */
+  id?: string;
+  userType?: UserType;
+  /**
+   * VALUE reference to the catalog Account — never a cross-domain FK
+   * (spec 03 §12). Omitting it on an ACTIVE human principal installs
+   * the principal's own pre-release placeholder so the transitional
+   * credential model keeps working until PR-C binds real Accounts.
+   */
+  platformUserId?: string | null;
+  isVisible?: boolean;
+  /** Tenant contact / invite target — nullable for non-human principals. */
+  email?: string | null;
+  normalizedEmail?: string | null;
   passwordHash: string;
   displayName: string;
-  status: string;
+  status: UserStatus;
   emailVerifiedAt?: Date;
+  createdBy?: string | null;
 }
 
 export async function insertUser(
@@ -92,18 +110,32 @@ export async function insertUser(
   tenantId: string,
   input: InsertUserInput,
 ): Promise<UserRow> {
+  const id = input.id ?? randomUUID();
+  const userType = input.userType ?? "user";
+  const platformUserId =
+    input.platformUserId !== undefined
+      ? input.platformUserId
+      : input.status === "active" &&
+          (userType === "user" || userType === "support")
+        ? id
+        : null;
   const rows = await tx
     .insert(users)
     .values({
       tenantId,
-      email: input.email,
-      normalizedEmail: input.normalizedEmail,
+      id,
+      userType,
+      platformUserId,
+      isVisible: input.isVisible ?? true,
+      email: input.email ?? null,
+      normalizedEmail: input.normalizedEmail ?? null,
       passwordHash: input.passwordHash,
       displayName: input.displayName,
       status: input.status,
       ...(input.emailVerifiedAt === undefined
         ? {}
         : { emailVerifiedAt: input.emailVerifiedAt }),
+      ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
     })
     .returning();
   const row = rows[0];
@@ -111,21 +143,23 @@ export async function insertUser(
   return row;
 }
 
-/** Lockout/failed-attempt state + last-login bookkeeping on the User row. */
+/** Lockout/failed-attempt state + last-access bookkeeping on the User row. */
 export async function updateUserLoginState(
   tx: BusinessTx,
   userId: string,
   patch: {
     failedLoginAttempts?: number;
     lockedUntil?: Date | null;
-    lastLoginAt?: Date;
+    lastAccessAt?: Date;
   },
+  actorId: string = userId,
 ): Promise<void> {
   await tx
     .update(users)
     .set({
       ...patch,
       rowversion: sql`${users.rowversion} + 1`,
+      updatedBy: actorId,
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId));
@@ -140,6 +174,7 @@ export async function setUserPassword(
   userId: string,
   passwordHash: string,
   changedAt: Date,
+  actorId: string = userId,
 ): Promise<void> {
   await tx
     .update(users)
@@ -149,6 +184,7 @@ export async function setUserPassword(
       lastPasswordChangeAt: changedAt,
       failedLoginAttempts: 0,
       lockedUntil: null,
+      updatedBy: actorId,
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId));
@@ -157,13 +193,29 @@ export async function setUserPassword(
 export async function setUserStatus(
   tx: BusinessTx,
   userId: string,
-  status: string,
+  status: UserStatus,
+  actorId: string = userId,
 ): Promise<void> {
   await tx
     .update(users)
     .set({
       rowversion: sql`${users.rowversion} + 1`,
       status,
+      // Pre-PR-C invite completion activates a row that was legally born
+      // with `platform_user_id NULL`. The transitional Account placeholder
+      // is the principal id itself; real Account binding replaces it in
+      // PR-C. Non-human principals explicitly keep NULL (users_nonhuman_account_check).
+      ...(status === "active"
+        ? {
+            platformUserId: sql`CASE
+              WHEN ${users.userType} IN ('user', 'support')
+               AND ${users.platformUserId} IS NULL
+              THEN ${users.id}
+              ELSE ${users.platformUserId}
+            END`,
+          }
+        : {}),
+      updatedBy: actorId,
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId));
@@ -173,12 +225,14 @@ export async function setUserEmailVerified(
   tx: BusinessTx,
   userId: string,
   at: Date,
+  actorId: string = userId,
 ): Promise<void> {
   await tx
     .update(users)
     .set({
       rowversion: sql`${users.rowversion} + 1`,
       emailVerifiedAt: at,
+      updatedBy: actorId,
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId));
@@ -188,12 +242,14 @@ export async function setUserMfa(
   tx: BusinessTx,
   userId: string,
   patch: { mfaEnabled: boolean; totpSecret: string | null },
+  actorId: string = userId,
 ): Promise<void> {
   await tx
     .update(users)
     .set({
       ...patch,
       rowversion: sql`${users.rowversion} + 1`,
+      updatedBy: actorId,
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId));
@@ -208,12 +264,14 @@ export async function setUserMfaEnabled(
   tx: BusinessTx,
   userId: string,
   mfaEnabled: boolean,
+  actorId: string = userId,
 ): Promise<void> {
   await tx
     .update(users)
     .set({
       rowversion: sql`${users.rowversion} + 1`,
       mfaEnabled,
+      updatedBy: actorId,
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId));
@@ -231,30 +289,19 @@ export async function setUserTotpSecretIfMatch(
   userId: string,
   expected: string,
   next: string,
+  actorId: string = userId,
 ): Promise<boolean> {
   const rows = await tx
     .update(users)
     .set({
       rowversion: sql`${users.rowversion} + 1`,
       totpSecret: next,
+      updatedBy: actorId,
       updatedAt: new Date(),
     })
     .where(and(eq(users.id, userId), eq(users.totpSecret, expected)))
     .returning({ id: users.id });
   return rows.length > 0;
-}
-
-/**
- * Row delete — user-scoped children (sessions, history, tokens,
- * role assignments, recovery codes, api keys) cascade. Deliberately
- * leaves `authentication_events`: the schema keeps its `userId` as a
- * value ref so telemetry survives a user delete (03 §3).
- */
-export async function deleteUser(
-  tx: BusinessTx,
-  userId: string,
-): Promise<void> {
-  await tx.delete(users).where(eq(users.id, userId));
 }
 
 // ── PasswordPolicy ────────────────────────────────────────────────────
@@ -332,15 +379,22 @@ export async function upsertTenantSetting(
   tenantId: string,
   key: string,
   value: unknown,
+  actorId?: string | null,
 ): Promise<void> {
   await tx
     .insert(tenantSettings)
-    .values({ tenantId, key, value })
+    .values({
+      tenantId,
+      key,
+      value,
+      ...(actorId === undefined ? {} : { createdBy: actorId }),
+    })
     .onConflictDoUpdate({
       target: [tenantSettings.tenantId, tenantSettings.key],
       set: {
         value,
         rowversion: sql`${tenantSettings.rowversion} + 1`,
+        ...(actorId === undefined ? {} : { updatedBy: actorId }),
         updatedAt: new Date(),
       },
     });
@@ -358,10 +412,16 @@ export async function ensureTenantSetting(
   tenantId: string,
   key: string,
   value: unknown,
+  actorId?: string | null,
 ): Promise<void> {
   await tx
     .insert(tenantSettings)
-    .values({ tenantId, key, value })
+    .values({
+      tenantId,
+      key,
+      value,
+      ...(actorId === undefined ? {} : { createdBy: actorId }),
+    })
     .onConflictDoNothing({
       target: [tenantSettings.tenantId, tenantSettings.key],
     });
@@ -380,7 +440,9 @@ export async function insertPasswordHistory(
   userId: string,
   passwordHash: string,
 ): Promise<void> {
-  await tx.insert(passwordHistory).values({ tenantId, userId, passwordHash });
+  await tx
+    .insert(passwordHistory)
+    .values({ tenantId, userId, passwordHash, createdBy: userId });
 }
 
 /** Newest-first hashes for the reuse check (policy `historyCount`). */
@@ -411,6 +473,8 @@ export interface InsertSessionInput {
   ip?: string;
   lastUsedAt: Date;
   expiresAt: Date;
+  /** Normally derived from the session owner; explicit only for tests. */
+  createdBy?: string | null | undefined;
 }
 
 export async function insertSession(
@@ -432,6 +496,7 @@ export async function insertSession(
       ...(input.ip === undefined ? {} : { ip: input.ip }),
       lastUsedAt: input.lastUsedAt,
       expiresAt: input.expiresAt,
+      createdBy: input.createdBy ?? input.userId,
     })
     .returning();
   const row = rows[0];
@@ -473,10 +538,16 @@ export async function rotateSessionToken(
   tx: BusinessTx,
   sessionId: string,
   patch: { refreshTokenHash: string; lastUsedAt: Date },
+  actorId: string,
 ): Promise<void> {
   await tx
     .update(sessions)
-    .set({ ...patch, rowversion: sql`${sessions.rowversion} + 1` })
+    .set({
+      ...patch,
+      rowversion: sql`${sessions.rowversion} + 1`,
+      updatedBy: actorId,
+      updatedAt: new Date(),
+    })
     .where(eq(sessions.id, sessionId));
 }
 
@@ -489,6 +560,7 @@ export async function revokeSession(
   sessionId: string,
   reason: string,
   at: Date,
+  actorId: string,
 ): Promise<void> {
   await tx
     .update(sessions)
@@ -496,6 +568,8 @@ export async function revokeSession(
       rowversion: sql`${sessions.rowversion} + 1`,
       revokedAt: at,
       revokedReason: reason,
+      updatedBy: actorId,
+      updatedAt: new Date(),
     })
     .where(eq(sessions.id, sessionId));
 }
@@ -506,7 +580,7 @@ export async function revokeSessionsForUser(
   userId: string,
   reason: string,
   at: Date,
-  options?: { exceptSessionId?: string },
+  options?: { exceptSessionId?: string; actorId?: string },
 ): Promise<void> {
   const conditions = [eq(sessions.userId, userId), isNull(sessions.revokedAt)];
   if (options?.exceptSessionId !== undefined) {
@@ -518,6 +592,8 @@ export async function revokeSessionsForUser(
       rowversion: sql`${sessions.rowversion} + 1`,
       revokedAt: at,
       revokedReason: reason,
+      updatedBy: options?.actorId ?? userId,
+      updatedAt: new Date(),
     })
     .where(and(...conditions));
 }
@@ -533,6 +609,7 @@ export interface InsertUserTokenInput {
   tokenHash: string;
   expiresAt: Date;
   invitedBy?: string;
+  createdBy?: string | null;
   employeeId?: string; // §7.4 sendInvite — the token is targeted at the
   // employee it will bind (user_tokens.employee_id forward-ref).
 }
@@ -555,6 +632,11 @@ export async function insertUserToken(
       ...(input.employeeId === undefined
         ? {}
         : { employeeId: input.employeeId }),
+      ...(input.createdBy === undefined
+        ? input.invitedBy === undefined
+          ? {}
+          : { createdBy: input.invitedBy }
+        : { createdBy: input.createdBy }),
       status: "pending",
     })
     .returning();
@@ -599,10 +681,16 @@ export async function markUserToken(
     usedAt?: Date;
     acceptedAt?: Date;
   },
+  actorId: string,
 ): Promise<void> {
   await tx
     .update(userTokens)
-    .set({ ...patch, rowversion: sql`${userTokens.rowversion} + 1` })
+    .set({
+      ...patch,
+      rowversion: sql`${userTokens.rowversion} + 1`,
+      updatedBy: actorId,
+      updatedAt: new Date(),
+    })
     .where(eq(userTokens.id, tokenId));
 }
 
@@ -612,6 +700,7 @@ export async function revokePendingUserTokens(
   userId: string,
   type: string,
   at: Date,
+  actorId: string,
 ): Promise<void> {
   await tx
     .update(userTokens)
@@ -619,6 +708,8 @@ export async function revokePendingUserTokens(
       rowversion: sql`${userTokens.rowversion} + 1`,
       status: "revoked",
       usedAt: at,
+      updatedBy: actorId,
+      updatedAt: new Date(),
     })
     .where(
       and(
@@ -638,6 +729,8 @@ export interface InsertAuthEventInput {
   failureReason?: string;
   ip?: string;
   userAgent?: string;
+  /** Normally derived from the resolved principal when one is known. */
+  createdBy?: string | null | undefined;
 }
 
 /** Login telemetry (`03` §3) — userId nullable: failures may not resolve. */
@@ -656,6 +749,13 @@ export async function insertAuthenticationEvent(
       : { failureReason: input.failureReason }),
     ...(input.ip === undefined ? {} : { ip: input.ip }),
     ...(input.userAgent === undefined ? {} : { userAgent: input.userAgent }),
+    // Login telemetry is written by the auth path on the resolved
+    // principal's behalf; unresolved attempts stay NULL in PR-B.
+    ...(input.createdBy !== undefined
+      ? { createdBy: input.createdBy }
+      : input.userId === undefined
+        ? {}
+        : { createdBy: input.userId }),
   });
 }
 
@@ -759,6 +859,7 @@ export async function listScopedUserGrants(
     userRoleId: string;
     roleKey: string;
     permissionKey: string | null;
+    scopeType: UserRoleScopeType;
     scopeDepartmentId: string | null;
     scopeLocationId: string | null;
     scopeManagerId: string | null;
@@ -770,6 +871,7 @@ export async function listScopedUserGrants(
       userRoleId: userRoles.id,
       roleKey: roles.key,
       permissionKey: permissions.key,
+      scopeType: userRoles.scopeType,
       scopeDepartmentId: userRoles.scopeDepartmentId,
       scopeLocationId: userRoles.scopeLocationId,
       scopeManagerId: userRoles.scopeManagerId,
@@ -839,7 +941,12 @@ export async function findRoleByKey(
 export async function insertRole(
   tx: BusinessTx,
   tenantId: string,
-  input: { key: string; name: string; isSystem?: boolean },
+  input: {
+    key: string;
+    name: string;
+    isSystem?: boolean;
+    createdBy?: string | null;
+  },
 ): Promise<RoleRow> {
   const rows = await tx
     .insert(roles)
@@ -848,6 +955,7 @@ export async function insertRole(
       key: input.key,
       name: input.name,
       isSystem: input.isSystem ?? false,
+      ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
     })
     .returning();
   const row = rows[0];
@@ -875,7 +983,7 @@ export async function findPermissionByKey(
 export async function insertPermission(
   tx: BusinessTx,
   tenantId: string,
-  input: { key: string; description?: string },
+  input: { key: string; description?: string; createdBy?: string | null },
 ): Promise<PermissionRow> {
   const rows = await tx
     .insert(permissions)
@@ -885,6 +993,7 @@ export async function insertPermission(
       ...(input.description === undefined
         ? {}
         : { description: input.description }),
+      ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
     })
     .returning();
   const row = rows[0];
@@ -895,12 +1004,13 @@ export async function insertPermission(
 export async function insertRolePermission(
   tx: BusinessTx,
   tenantId: string,
-  input: { roleId: string; permissionId: string },
+  input: { roleId: string; permissionId: string; createdBy?: string | null },
 ): Promise<void> {
   await tx.insert(rolePermissions).values({
     tenantId,
     roleId: input.roleId,
     permissionId: input.permissionId,
+    ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
   });
 }
 
@@ -912,7 +1022,7 @@ export async function insertRolePermission(
 export async function ensureRolePermission(
   tx: BusinessTx,
   tenantId: string,
-  input: { roleId: string; permissionId: string },
+  input: { roleId: string; permissionId: string; createdBy?: string | null },
 ): Promise<void> {
   await tx
     .insert(rolePermissions)
@@ -920,6 +1030,7 @@ export async function ensureRolePermission(
       tenantId,
       roleId: input.roleId,
       permissionId: input.permissionId,
+      ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
     })
     .onConflictDoNothing({
       target: [
@@ -989,9 +1100,19 @@ export async function deleteAuthenticationEvents(
   await tx.delete(authenticationEvents);
 }
 
+export type UserRoleScopeType = "all" | "self" | "scoped";
+
 export interface InsertUserRoleInput {
   userId: string;
   roleId: string;
+  /**
+   * Explicit scope mode (adr/0009): `all` is unbounded within the role's
+   * keys, `self` is the linked employee only, and `scoped` consumes the
+   * `scope_*` bounds. Defaults to `all` only because legacy/simple
+   * call sites carry no mode; callers binding any scope column must pass
+   * `scoped` explicitly — the database CHECK rejects inference.
+   */
+  scopeType?: UserRoleScopeType;
   scopeDepartmentId?: string;
   scopeLocationId?: string;
   scopeManagerId?: string;
@@ -999,6 +1120,7 @@ export interface InsertUserRoleInput {
    *  grant to the group's live member bounds — maintained centrally,
    *  never repeated per user. */
   scopeGroupId?: string;
+  createdBy?: string | null;
 }
 
 /**
@@ -1016,6 +1138,7 @@ export async function ensureUserRole(
       tenantId,
       userId: input.userId,
       roleId: input.roleId,
+      scopeType: input.scopeType ?? "all",
       ...(input.scopeDepartmentId === undefined
         ? {}
         : { scopeDepartmentId: input.scopeDepartmentId }),
@@ -1028,12 +1151,14 @@ export async function ensureUserRole(
       ...(input.scopeGroupId === undefined
         ? {}
         : { scopeGroupId: input.scopeGroupId }),
+      ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
     })
     .onConflictDoNothing({
       target: [
         userRoles.tenantId,
         userRoles.userId,
         userRoles.roleId,
+        userRoles.scopeType,
         userRoles.scopeDepartmentId,
         userRoles.scopeLocationId,
         userRoles.scopeManagerId,
@@ -1057,6 +1182,7 @@ export async function insertUserRole(
       tenantId,
       userId: input.userId,
       roleId: input.roleId,
+      scopeType: input.scopeType ?? "all",
       ...(input.scopeDepartmentId === undefined
         ? {}
         : { scopeDepartmentId: input.scopeDepartmentId }),
@@ -1069,6 +1195,7 @@ export async function insertUserRole(
       ...(input.scopeGroupId === undefined
         ? {}
         : { scopeGroupId: input.scopeGroupId }),
+      ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
     })
     .returning();
   const row = rows[0];
@@ -1087,9 +1214,14 @@ export async function insertMfaRecoveryCodes(
   codeHashes: string[],
 ): Promise<void> {
   if (codeHashes.length === 0) return;
-  await tx
-    .insert(mfaRecoveryCodes)
-    .values(codeHashes.map((codeHash) => ({ tenantId, userId, codeHash })));
+  await tx.insert(mfaRecoveryCodes).values(
+    codeHashes.map((codeHash) => ({
+      tenantId,
+      userId,
+      codeHash,
+      createdBy: userId,
+    })),
+  );
 }
 
 /** Unused codes for the consume check — newest-first. */
@@ -1110,12 +1242,15 @@ export async function markRecoveryCodeUsed(
   tx: BusinessTx,
   codeId: string,
   at: Date,
+  actorId: string,
 ): Promise<void> {
   await tx
     .update(mfaRecoveryCodes)
     .set({
       rowversion: sql`${mfaRecoveryCodes.rowversion} + 1`,
       usedAt: at,
+      updatedBy: actorId,
+      updatedAt: new Date(),
     })
     .where(eq(mfaRecoveryCodes.id, codeId));
 }
@@ -1194,12 +1329,15 @@ export async function canonicalInet(
   return rows.rows[0]!.ip;
 }
 
+export type BusinessAuditActorType =
+  "user" | "api_user" | "system_job" | "support";
+
 export interface InsertAuditLogInput {
   /** Writer-supplied — the hash binds it, so it must NOT default. */
   id: string;
   seq: number;
   actorId: string | null;
-  actorType: "user" | "apikey" | "system";
+  actorType: BusinessAuditActorType;
   action: string;
   entityType: string | null;
   entityId: string | null;
@@ -1212,6 +1350,8 @@ export interface InsertAuditLogInput {
   userAgent: string | null;
   prevHash: string | null;
   hash: string;
+  /** The append itself is system/user authored — normally the actor id. */
+  createdBy?: string | null;
 }
 
 export async function insertAuditLog(
@@ -1239,6 +1379,7 @@ export async function insertAuditLog(
       userAgent: input.userAgent,
       prevHash: input.prevHash,
       hash: input.hash,
+      ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
     })
     .returning();
   return rows[0]!;

@@ -223,9 +223,18 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
   protected deleteContent(tx: BusinessTx, row: MenuDefinitionRow) {
     return this.repo.deleteMenuItemsForDefinition(tx, row.id);
   }
-  protected suspendPublished(tx: BusinessTx, key: string, exceptId: string) {
+  protected suspendPublished(
+    tx: BusinessTx,
+    key: string,
+    exceptId: string,
+    actor: Actor,
+  ) {
     void key;
-    return this.repo.suspendPublishedMenuDefinitions(tx, exceptId);
+    return this.repo.suspendPublishedMenuDefinitions(
+      tx,
+      exceptId,
+      actor.userId,
+    );
   }
   protected lockPublish(tx: BusinessTx) {
     return this.repo.lockStudioImportNames(tx, ["menu-publish"]);
@@ -363,7 +372,10 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
         `menu-name:${menuNameKey(to)}`,
       ]);
       await this.assertMenuNameAvailable(tx, to, canonical.key);
-      await this.updateDefinition(tx, canonical.id, { name: to });
+      await this.updateDefinition(tx, canonical.id, {
+        updatedBy: actor.userId,
+        name: to,
+      });
       await this.writeAudit(tx, actor, {
         action: "studio.menu.renamed",
         entityType: this.entityType,
@@ -440,10 +452,15 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
           `menu-name:${menuNameKey(to)}`,
         ]);
         await this.assertMenuNameAvailable(tx, to, canonical.key);
-        await this.updateDefinition(tx, canonical.id, { name: to });
+        await this.updateDefinition(tx, canonical.id, {
+          updatedBy: actor.userId,
+          name: to,
+        });
       }
       const patch =
-        operation === "restore" ? { deletedAt: null } : { purgedAt: null };
+        operation === "restore"
+          ? { deletedAt: null, deletedBy: null, updatedBy: actor.userId }
+          : { purgedAt: null, updatedBy: actor.userId };
       const updated = await this.updateDefinition(tx, canonical.id, patch);
       if (updated === undefined)
         throw studioDefStateInvalid(operation, "concurrent");
@@ -530,7 +547,10 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
       canonical.name !== null && canonical.name !== input.name;
     const writeCanonicalName = async () => {
       if (!renameNeeded) return;
-      await this.updateDefinition(tx, canonical.id, { name: input.name });
+      await this.updateDefinition(tx, canonical.id, {
+        updatedBy: actor.userId,
+        name: input.name,
+      });
       await this.writeAudit(tx, actor, {
         action: "studio.menu.renamed",
         entityType: this.entityType,
@@ -750,12 +770,14 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
   protected async normalizeContentSchemaVersion(
     tx: BusinessTx,
     content: MenuItemRow[],
+    actor: Actor,
   ): Promise<void> {
     for (const row of content) {
       await this.repo.updateMenuItemSchemaVersion(
         tx,
         row.id,
         SCHEMA_VERSIONS.menu,
+        actor.userId,
       );
     }
   }
@@ -899,6 +921,8 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
       createdAt: now,
       updatedAt: now,
       createdBy: null,
+      updatedBy: null,
+      deletedBy: null,
       deletedAt: null,
       purgedAt: null,
     };

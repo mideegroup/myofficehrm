@@ -69,7 +69,7 @@ async function main(): Promise<void> {
       return;
     }
     const existing = await seeds.findAdminUser(tenantId);
-    const email = flagValue("--email") ?? existing?.email;
+    const email = flagValue("--email") ?? existing?.email ?? undefined;
     const displayName =
       flagValue("--display-name") ?? existing?.displayName ?? "Tenant Admin";
     if (email === undefined) {

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { sql } from "drizzle-orm";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -65,8 +67,11 @@ async function seedTenant(slug: string, name: string): Promise<string> {
 
 async function seedUser(tenantId: string, email: string): Promise<void> {
   await executor.withTenant(tenantId, async (tx) => {
+    const id = randomUUID();
     await tx.insert(users).values({
+      id,
       tenantId,
+      platformUserId: id,
       email,
       normalizedEmail: email,
       passwordHash: "check-fixture-not-a-real-hash",
@@ -82,7 +87,9 @@ async function visibleEmails(tenantId: string): Promise<string[]> {
       .select({ email: users.email })
       .from(users)
       .orderBy(users.email);
-    return rows.map((r) => r.email);
+    return rows
+      .map((r) => r.email)
+      .filter((email): email is string => email !== null);
   });
 }
 
@@ -133,8 +140,11 @@ describe("withTenant — wrong-context isolation (spec 07 §3)", () => {
     async () => {
       await expect(
         executor.withTenant(tenantA, async (tx) => {
+          const id = randomUUID();
           await tx.insert(users).values({
+            id,
             tenantId: tenantB, // mismatched tenant_id under A's context
+            platformUserId: id,
             email: "cross@chk-exec.invalid",
             normalizedEmail: "cross@chk-exec.invalid",
             passwordHash: "x",
@@ -152,8 +162,11 @@ describe("withTenant — wrong-context isolation (spec 07 §3)", () => {
       const email = "rollback@chk-exec-alpha.invalid";
       await expect(
         executor.withTenant(tenantA, async (tx) => {
+          const id = randomUUID();
           await tx.insert(users).values({
+            id,
             tenantId: tenantA,
+            platformUserId: id,
             email,
             normalizedEmail: email,
             passwordHash: "x",

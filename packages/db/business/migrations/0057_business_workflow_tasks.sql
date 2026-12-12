@@ -46,12 +46,14 @@ CREATE TABLE business.workflow_tasks (
   tenant_id                 uuid NOT NULL,
   id                        uuid NOT NULL DEFAULT gen_random_uuid(),
   workflow_instance_id      uuid NOT NULL,
-  workflow_node_id            uuid, -- value ref → workflow_nodes
+  -- value ref → workflow_nodes
+  workflow_node_id            uuid,
   sequence                  integer NOT NULL,
   kind                      text NOT NULL,
   title                       text,
   instructions                text,
-  assignee_employee_id      uuid, -- value ref → employees; NULL = parked (§7.3)
+  -- value ref → employees; NULL = parked (§7.3)
+  assignee_employee_id      uuid,
   status                    text NOT NULL DEFAULT 'pending',
   due_at                      timestamptz,
   reminder_due_at             timestamptz,
@@ -60,34 +62,55 @@ CREATE TABLE business.workflow_tasks (
   timed_out_at                timestamptz,
   escalated_at                timestamptz,
   escalation_target           text,
-  escalated_to_employee_id    uuid, -- value ref → employees
-  decided_by                uuid, -- value ref → users — the real actor
+  -- value ref → employees
+  escalated_to_employee_id    uuid,
+  -- value ref → users — the real actor
+  decided_by                uuid,
   decided_at                timestamptz,
   comment                   text,
-  completed_by                uuid, -- value ref → users; NULL = system
-  completed_at                timestamptz,
+  -- value ref → users; NULL = system
+  completed_by                uuid,
   decision_idempotency_key  text,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at                timestamptz NOT NULL DEFAULT now(),
-  updated_at                timestamptz NOT NULL DEFAULT now(),
-  created_by                uuid, -- value ref → users
-  deleted_at                timestamptz,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
+  completed_at                timestamptz,
   purged_at                 timestamptz,
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, workflow_instance_id, sequence),
   CHECK (status IN ('pending', 'approved', 'rejected', 'completed',
-                    'skipped', 'cancelled')),
+                      'skipped', 'cancelled')),
   CHECK (sequence > 0),
   CHECK (status NOT IN ('approved', 'rejected') OR decided_at IS NOT NULL),
   CHECK (status <> 'rejected' OR comment IS NOT NULL),
   CONSTRAINT workflow_tasks_completed_check
-    CHECK ((status = 'completed') = (completed_at IS NOT NULL)),
+      CHECK ((status = 'completed') = (completed_at IS NOT NULL)),
   CONSTRAINT workflow_tasks_escalation_target_check
-    CHECK (escalation_target IS NULL OR
-           escalation_target IN ('next-approver', 'delegation')),
+      CHECK (escalation_target IS NULL OR
+             escalation_target IN ('next-approver', 'delegation')),
   FOREIGN KEY (tenant_id, workflow_instance_id)
-    REFERENCES business.workflow_instances (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.workflow_instances (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT workflow_tasks_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_tasks_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_tasks_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_tasks_decided_by_actor_fkey
+    FOREIGN KEY (tenant_id, decided_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX workflow_tasks_tenant_instance_idx

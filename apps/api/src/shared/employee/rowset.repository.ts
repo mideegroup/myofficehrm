@@ -268,8 +268,8 @@ export class EmployeeRowsetRepository {
   insertDelegation(tx: BusinessTx, input: InsertDelegationInput) {
     return insertDelegation(tx, this.tenantId(), input);
   }
-  revokeDelegation(tx: BusinessTx, id: string, at: Date) {
-    return revokeDelegation(tx, id, at);
+  revokeDelegation(tx: BusinessTx, id: string, at: Date, actorId?: string) {
+    return revokeDelegation(tx, id, at, actorId);
   }
 }
 

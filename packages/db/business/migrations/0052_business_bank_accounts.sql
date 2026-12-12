@@ -25,20 +25,39 @@ CREATE TABLE business.bank_accounts (
   id                    uuid NOT NULL DEFAULT gen_random_uuid(),
   employee_id           uuid NOT NULL,
   account_holder        text NOT NULL,
-  account_number        text NOT NULL, -- dek1. envelope (§9 encrypted)
-  account_number_last4  text NOT NULL, -- masked-read projection (P2-T10)
-  routing_code          text,          -- dek1. envelope (§9 encrypted)
+  -- dek1. envelope (§9 encrypted)
+  account_number        text NOT NULL,
+  -- masked-read projection (P2-T10)
+  account_number_last4  text NOT NULL,
+  -- dek1. envelope (§9 encrypted)
+  routing_code          text,
   bank_name             text,
   currency_code         char(3),
   is_primary            boolean NOT NULL DEFAULT false,
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at            timestamptz NOT NULL DEFAULT now(),
-  updated_at            timestamptz NOT NULL DEFAULT now(),
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
   PRIMARY KEY (tenant_id, id),
   CHECK (char_length(account_number_last4) BETWEEN 1 AND 4),
   FOREIGN KEY (tenant_id, employee_id)
-    REFERENCES business.employees (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.employees (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT bank_accounts_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT bank_accounts_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT bank_accounts_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX bank_accounts_one_primary_key

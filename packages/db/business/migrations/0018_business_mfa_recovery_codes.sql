@@ -6,15 +6,34 @@ CREATE TABLE business.mfa_recovery_codes (
   tenant_id  uuid        NOT NULL,
   id         uuid        NOT NULL DEFAULT gen_random_uuid(),
   user_id    uuid        NOT NULL,
-  code_hash  text        NOT NULL,         -- hashed at rest; raw code
-                                           -- never stored
-  used_at    timestamptz,                  -- null until consumed
-  rowversion    bigint      NOT NULL DEFAULT 1,
-  created_at timestamptz NOT NULL DEFAULT now(),
+  -- hashed at rest; raw code
+  -- never stored
+  code_hash  text        NOT NULL,
+  rowversion   bigint      NOT NULL DEFAULT 1,
+  created_by   uuid,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_by   uuid,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  deleted_by   uuid,
+  deleted_at   timestamptz,
+  -- null until consumed
+  used_at    timestamptz,
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, user_id)
-    REFERENCES business.users (tenant_id, id)
-    ON DELETE CASCADE
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE CASCADE,
+  CONSTRAINT mfa_recovery_codes_created_by_actor_fkey
+    FOREIGN KEY (tenant_id, created_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT mfa_recovery_codes_updated_by_actor_fkey
+    FOREIGN KEY (tenant_id, updated_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT mfa_recovery_codes_deleted_by_actor_fkey
+    FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT
 );
 
 CREATE INDEX mfa_recovery_codes_tenant_user_idx

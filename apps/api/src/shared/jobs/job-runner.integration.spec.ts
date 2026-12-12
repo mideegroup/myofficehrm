@@ -17,6 +17,9 @@ import { TenantDekService } from "../crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "../crypto/tenant-key-store.js";
 import { EmployeeRepository } from "../employee/employee.repository.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
+import { deleteTenantFixtureRows } from "../testing/owner-fixture-teardown.js";
+import { seedActorPrincipalFixtures } from "../testing/principal-fixtures.js";
+import { AuthRepository } from "../auth/auth.repository.js";
 import { JobRepository } from "./job.repository.js";
 import {
   JobRunnerService,
@@ -58,7 +61,9 @@ import { specTenantDirectory } from "./spec-tenant-directory.js";
  * a bootstrapped, migrated database.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -67,6 +72,7 @@ const tenantB = randomUUID() as TenantId;
 
 let app: INestApplicationContext;
 let context: TenantContext;
+let authRepo: AuthRepository;
 let runner: JobRunnerService;
 let jobRepo: JobRepository;
 let employeeRepo: EmployeeRepository;
@@ -123,19 +129,19 @@ beforeAll(async () => {
   process.env.JOBS_RUNNER_ENABLED = "false";
   app = await bootContext();
   context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
   runner = app.get(JobRunnerService);
   jobRepo = app.get(JobRepository);
   employeeRepo = app.get(EmployeeRepository);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 });
 
 afterAll(async () => {
   if (!DB) return;
   try {
-    for (const tenantId of [tenantA, tenantB]) {
-      await run(tenantId, async () => {
-        await jobRepo.withTx((tx) => employeeRepo.purgeEmployeeData(tx));
-      });
-    }
+    await deleteTenantFixtureRows([tenantA, tenantB]);
   } finally {
     await app.close();
   }

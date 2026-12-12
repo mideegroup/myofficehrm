@@ -34,6 +34,12 @@ import {
 import { WORKFLOW_ERROR_CODES } from "../../shared/workflows/workflow.errors.js";
 import { WorkflowAdminService } from "../../shared/workflows/workflow-admin.service.js";
 import { WorkflowRepository } from "../../shared/workflows/workflow.repository.js";
+import { deleteTenantFixtureRows } from "../../shared/testing/owner-fixture-teardown.js";
+import {
+  seedActorPrincipalFixtures,
+  SYSTEM_PRINCIPAL_ID,
+  TEST_ACTOR_PRINCIPAL_ID,
+} from "../../shared/testing/principal-fixtures.js";
 
 /**
  * P3-T4's acceptance arc — the approval core (`WorkflowInstance`/
@@ -73,7 +79,9 @@ import { WorkflowRepository } from "../../shared/workflows/workflow.repository.j
  * Nest DI tree inside TenantContext — RLS is the production path.
  */
 const DB =
-  !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
@@ -196,6 +204,15 @@ function grant(
   return {
     roleKey: "spec",
     keys: new Set(keys),
+    scopeType:
+      bounds.scopeType ??
+      (bounds.scopeDepartmentId != null ||
+      bounds.scopeLocationId != null ||
+      bounds.scopeManagerId != null ||
+      bounds.scopeGroupId != null
+        ? "scoped"
+        : "all"),
+
     scopeDepartmentId: bounds.scopeDepartmentId ?? null,
     scopeLocationId: bounds.scopeLocationId ?? null,
     scopeManagerId: bounds.scopeManagerId ?? null,
@@ -213,7 +230,7 @@ function actor(
 ): AuthPrincipal {
   const permissions = new Set(extra.permissions ?? []);
   return {
-    userId: (extra.userId ?? randomUUID()) as UserId,
+    userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
     sessionId: randomUUID() as SessionId,
     tenantId: tenantId as TenantId,
     user: {
@@ -333,6 +350,7 @@ async function seedBoundGrant(
     await authRepo.assignUserRole({
       userId: user.id,
       roleId: role.id,
+      scopeType: "scoped",
       ...bounds,
     });
   });
@@ -394,6 +412,9 @@ beforeAll(async () => {
   orgRepo = app.get(OrgRepository);
   authRepo = app.get(AuthRepository);
   core.registerSubject(SPEC_BINDING);
+  for (const tenantId of [tenantA, tenantB]) {
+    await run(tenantId, () => seedActorPrincipalFixtures(authRepo));
+  }
 });
 
 afterAll(async () => {
@@ -425,9 +446,7 @@ afterAll(async () => {
         // employees RESTRICT nothing here (decided_by/assignee are
         // SET-NULL-style value refs, `06` §1's audit-posture shape).
         await repo.withTx((tx) => repo.purgeEmployeeData(tx));
-        for (const { tenantId: t, userId } of seededUserIds) {
-          if (t === tenantId) await authRepo.deleteUser(userId);
-        }
+        await deleteTenantFixtureRows([tenantId]);
         for (const id of seededRoleIds) await authRepo.deleteRole(id);
         for (const id of seededPermissionIds) {
           await authRepo.deletePermission(id);
@@ -463,6 +482,8 @@ describe("workflow core — mint + assignee resolution (§7.1/§7.2/§7.3)", () 
       expect(assigned.task.sequence).toBe(1);
       expect(assigned.task.kind).toBe("approval");
       expect(assigned.task.status).toBe("pending");
+      expect(assigned.instance.createdBy).toBe(SYSTEM_PRINCIPAL_ID);
+      expect(assigned.task.createdBy).toBe(SYSTEM_PRINCIPAL_ID);
 
       // Parked path — a separated candidate is unresolvable (§7.3's
       // live check); an absent candidate parks identically.
@@ -1303,6 +1324,7 @@ describe("workflow administration — publish concurrency", () => {
     { timeout: TEST_TIMEOUT },
     async () => {
       const raceTenant = randomUUID();
+      await run(raceTenant, () => seedActorPrincipalFixtures(authRepo));
       const acting = actor(raceTenant, {
         permissions: ["workflow:write", "workflow:publish"],
       });
