@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.9.3
+version: 0.9.4
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
-            D18, D19), 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
+            D18, D19, D20, D23), adr/0008, adr/0009, 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
             conventions), 03 (§3 identity entities, §4–§5 organisation +
             people canon, §8 platform entities, §9 field groups, §10
             conventions + record lifecycle, §11 access rules), 05 (§4
@@ -14,7 +14,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14
             security, §8 privacy), 08 (§4 security tests, §7 DoD), 09 (§4
             phase scope), 13 (§1 ESS surface, §5 conventions), 14 (§4
             metering, §5 portability), adr/0007 (conditions 10–12)
-last-updated: 2026-11-28
+last-updated: 2026-12-12
 -->
 
 Phase-2 build spec per `09` §4. Entity shapes live in `03` §§4–5 — they are
@@ -96,15 +96,25 @@ manual transition).
   user_id IS NOT NULL` on Employee (partial unique — `userId` is
   nullable and the `WHERE` predicate is the whole trick: the constraint
   binds only linked rows, so multiple unlinked employees stay legal).
-- A User needs no Employee (pure admin/operator accounts); an Employee
-  needs no User (records-only staff). **Self-service requires the link** —
+- `User` here is the tenant **security principal** (`03` §3, `adr/0009`);
+  only `user_type='user'` principals link to employees. Sign-in identity
+  is the linked catalog Account's primary email (`00` D20 as amended,
+  `adr/0008`) — `User.email` is the tenant contact / invite-target
+  address, so import and matching anchors never key on sign-in email.
+- A User needs no Employee (admins, external auditors, supplier
+  representatives); an Employee needs no User (records-only staff). A
+  former employee keeps the link: alumni stay `active` with the `alumni`
+  role bound `scopeType='self'` (own records only), or are `revoked`
+  when access ends. **Self-service requires the link** —
   every `13` §1 `/me/*`, `/documents`, `/team/*` read resolves
   `Employee` through the authenticated user's `userId` chain; an
   unlinked employee simply has no ESS surface.
 - Linking happens (a) at invite creation — `UserToken.employeeId` is the
-  canon targeting seam (`03` §3); the created `User` binds
-  `Employee.userId` immediately and the employee activates on
-  invite-accept — or (b) by admin link/relink on an existing User.
+  canon targeting seam (`03` §3); the created `User` principal
+  (`invited`, no Account yet — `platformUserId IS NULL`) binds
+  `Employee.userId` immediately, and invite-accept links (or creates) the
+  person's Account and activates the principal — or (b) by admin
+  link/relink on an existing User.
 - Unlink/relink is an admin operation, audited both directions
   (`07` §2 — it is an authorization-relevant change). Relinking to a
   different User does not rewrite history: `actorId` columns and audit
@@ -694,7 +704,8 @@ named deliverable.
   `importing` step is a separate actor-confirmed action on the stored
   `mapping`. UI SHOULD gate commit on the preview.
 - `sendInvite`: when true (job-level flag or column), insert also
-  creates `User(status=invited)` + `UserToken` targeted at the employee
+  creates an invited `User` principal (`status=invited`, no Account) +
+  invite `UserToken` targeted at the employee
   (`03` §3) and binds `userId` — the §2.1 link path (a); the no-mailer
   deployments deliver tokens via the admin-visible invite record (the
   P1-T5/WELCOME_MAILER precedent).

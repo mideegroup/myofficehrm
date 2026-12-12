@@ -2,10 +2,12 @@
 
 <!--
 status: normative
-version: 1.14
+version: 1.15
 owner: product owner
-depends-on: 00 (F6–F8, F12–F14, D18), adr/0007 (placement + RLS conditions)
-last-updated: 2026-12-10
+depends-on: 00 (F6–F8, F12–F14, D18, D23–D25), adr/0007 (placement + RLS
+            conditions), adr/0008 (Accounts + token exchange), adr/0009
+            (principals + actor integrity), adr/0010 (placement routing)
+last-updated: 2026-12-12
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -33,11 +35,12 @@ mechanics are in `02`.
 │  ┌─────────────────────┐    ┌────────────────────────────┐ │
 │  │  catalog/platform   │    │  business schema           │ │
 │  │  tables             │    │  (tenant-scoped rows, RLS) │ │
-│  │  - tenants          │    │  - users                   │ │
-│  │  - identity stub    │    │  - employees               │ │
-│  │  - platformuser     │    │  - config                  │ │
-│  │  - entitlements     │    │  - audit                   │ │
-│  │  - metering         │    │  - sessions                │ │
+│  │  - tenants+placement│    │  - users (principals)      │ │
+│  │  - accounts + creds │    │  - employees               │ │
+│  │  - platform sessions│    │  - config                  │ │
+│  │  - memberships idx  │    │  - audit                   │ │
+│  │  - entitlements,    │    │  - tenant sessions         │ │
+│  │    metering         │    │  - RBAC, security policy   │ │
 │  │  (platform-global:  │    │  (tenant_id NOT NULL on    │ │
 │  │   no RLS policy;    │    │   every row — RLS+FORCE)   │ │
 │  │   tenant_id is a    │    │                            │ │
@@ -55,22 +58,29 @@ Rules:
   (e.g. country lists, statutory-pack content) is replicated into the
   business schema, not shared from catalog — the boundary holds whether
   catalog and business share one physical DB or two.
-- **The business schema contains each tenant's complete world as
-  tenant-scoped rows** — users, credentials, employees, config, audit,
-  sessions. Isolation is engine-enforced (RLS), not physical; per-tenant
-  ops are scoped row export/delete/crypto-shred (§11).
+- **The business schema contains each tenant's complete business world
+  as tenant-scoped rows** — security principals (users), RBAC, tenant
+  sessions, tenant security policy, employees, config, audit. Isolation
+  is engine-enforced (RLS), not physical; per-tenant ops are scoped row
+  export/delete/crypto-shred (§11). **Authentication credentials are not
+  tenant data** (`adr/0008`): password hashes, MFA secrets, recovery
+  codes, and platform sessions belong to the person's global Account in
+  catalog — a tenant export never contains them.
 - **Catalog/platform tables are NOT tenant-scoped** (`adr/0007`) — they
   carry no RLS policy; a `tenant_id` column where present
-  (`IdentityStub`, `Entitlement`, `UsageRecord`, `ProvisioningJob`) is a
-  plain reference to `Tenant`, never an isolation key. They are
-  platform-global by definition. Catalog data is either platform-owned or
-  a derived index:
-  IdentityStub can be rebuilt by scanning business-schema user rows; if it
-  drifts, direct tenant auth still works (fail-open to auth, never a
-  lockout).
-- **Catalog never stores HR/payroll business data** — tenant metadata
-  only: `Tenant`, `IdentityStub`, `Entitlement`, metering/operator
-  metadata.
+  (`TenantMembership`, `UserIdentity`, `Entitlement`, `UsageRecord`,
+  `ProvisioningJob`, `TenantDek`) is a plain reference to `Tenant`, never
+  an isolation key. They are
+  platform-global by definition. Catalog data is platform-owned
+  (tenant registry, entitlements, metering, key material), person-owned
+  (Accounts and their credentials/sessions — `adr/0008`), or a derived
+  index: `TenantMembership` can be rebuilt by scanning business-schema
+  principals; if it drifts, the picker is stale but `select-tenant`
+  still verifies the authoritative principal row (fail-open to the
+  authoritative check, never a grant).
+- **Catalog never stores HR/payroll business data and never stores
+  tenant authorization** — roles, grants, tenant sessions, and tenant
+  security policy are business rows.
 - Every tenant-scoped row carries `tenant_id NOT NULL` (F14 — now the
   mandatory isolation key, the RLS predicate column; also uniform
   repository code, self-describing domain events, and analytics exports).
@@ -78,46 +88,174 @@ Rules:
 ## 2. Catalog Schema — Platform-Global Entities
 
 All tables here are platform-global: no RLS policy (`adr/0007`). A
-`tenant_id` column where present (`IdentityStub`, `Entitlement`,
-`UsageRecord`, `ProvisioningJob`, `TenantDek`) is a plain reference
-to `Tenant` — never an isolation key.
+`tenant_id` column where present (`TenantMembership`, `UserIdentity`,
+`Entitlement`, `UsageRecord`, `ProvisioningJob`, `TenantDek`) is a plain
+reference to `Tenant` — never an isolation key.
 
 ### Tenant
 ```text
 id
-slug                    -- used for subdomain-per-tenant on SaaS
+slug                    -- vanity host / host-map key; display handle
 name
 status                  -- provisioning | active | suspended | deleting
 region                  -- data-residency routing for dedicated tier
 planCode
+isolationTier           -- shared | dedicated (DEFAULT 'shared') — adr/0010
+dbClusterKey            -- logical routing key (DEFAULT 'default'); maps
+                        -- to an env-configured connection string — never
+                        -- a connection string or credential in the DB
 createdAt
 updatedAt
 deletedAt
 ```
 
-No `dbName`/`dbHostRef`/`schemaVersion` — there is one shared business
-schema at one version per deployment (`adr/0007`).
+No `dbName`/`dbHostRef`/`schemaVersion` — placement is a **logical**
+`dbClusterKey` resolved against env config by `TenantDbResolver`
+(`adr/0010`); an unknown key fails closed. The shared tier routes every
+tenant to `default`, one business schema at one version per deployment
+(`adr/0007`); per-cluster migration iteration is deferred, so the runtime
+refuses non-`default` keys until it lands.
 
-### IdentityStub
-Derived index for org discovery on the hosted tier (F7). Minimal PII — email
-only, no credentials.
+### Account (`platform_users`) / PlatformSession
+One person's global login (`adr/0008`) — table name `platform_users`
+kept; meaning widened from "vendor operators" to every person. Never
+tenant authorization: tenant access is a business-schema `User`
+principal (§3) linked by `User.platformUserId`.
+
+```text
+Account (platform_users):
+  id
+  displayName
+  passwordHash?           -- argon2id (adr/0006); NULL = SSO-only account
+  passwordProfileLength   -- smallint; recorded at set time (non-secret)
+  passwordProfileClasses  -- smallint bitmask: lower|upper|digit|special
+  status                  -- invited | active | disabled | deleted
+  failedLoginAttempts     -- account-wide consecutive-failure counter
+  lockedUntil             -- account-wide soft lock; never the sole
+                          -- lockout control — the per-(account, ip)
+                          -- dimension is counted from AccountAuthEvent
+  lastPasswordChangeAt
+  mfaEnabled
+  totpSecret              -- `pdek1.` envelope under the platform DEK
+  lastLoginAt
+  createdAt, updatedAt
+
+PlatformSession:
+  id
+  platformUserId          -- FK → Account ON DELETE CASCADE
+  refreshTokenHash        -- sha256 of `<id>.<secret>`; raw never stored
+  authMethod              -- password | sso
+  mfaVerifiedAt?          -- set when the second factor passed — MFA is
+                          -- verified once per platform session
+  deviceInfo, userAgent, ip
+  createdAt, lastUsedAt, expiresAt
+  revokedAt?
+  revokedReason?          -- user-signout | admin-revoke | reuse-detected |
+                          -- expired | credential-change
+```
+
+Emails live in `AccountEmail`, not on the Account row. The
+`passwordProfile*` pair lets `select-tenant` evaluate a tenant's
+password entry policy without the plaintext (it discloses length on a DB
+breach — accepted, `adr/0008`).
+
+### AccountEmail
+```text
+id
+platformUserId          -- FK → Account ON DELETE CASCADE
+email                   -- display form
+normalizedEmail         -- UNIQUE globally — ONE namespace across primary
+                        -- and recovery: an address can never be one
+                        -- account's primary and another's recovery
+kind                    -- primary | recovery
+verifiedAt?             -- reset/sign-in use only once verified
+createdAt, updatedAt
+
+UNIQUE (platformUserId, kind)   -- one primary, at most one recovery
+```
+
+### AccountToken
+Password-reset, email-verify, and email-change tokens for Accounts (the
+invite token stays tenant-side — §3 UserToken).
 
 ```text
 id
-normalizedEmail         -- unique per (normalizedEmail, tenant_id)
-tenant_id
-userId                  -- nullable; last-known business-schema User id
+platformUserId
+type                    -- passwordReset | emailVerify | emailChange
+targetEmail?            -- the address the token was sent to / verifies
+tokenHash               -- sha256; raw never stored
+expiresAt, usedAt?, status (pending | used | revoked | expired)
 createdAt
 ```
 
-`userId` is a **value reference only — no cross-domain FK** (§12 rule): it
-exists for reconciliation precision (find stub rows by user, not just
-email). Uniqueness stays `(normalizedEmail, tenant_id)`, never `userId`;
-the rebuild path is unchanged.
+### AccountPasswordHistory / MfaRecoveryCode
+```text
+AccountPasswordHistory: id, platformUserId, passwordHash, createdAt
+                        -- platform credential policy historyCount
+MfaRecoveryCode:        id, platformUserId, codeHash, usedAt?, createdAt
+                        -- one-time; hashed at rest
+```
+Both CASCADE with the Account.
 
-### PlatformUser / PlatformSession
-Vendor operator accounts — never tenant users. Separate auth domain with its
-own audit trail. Field shape mirrors User/Session (§3).
+### UserIdentity  (schema only — no writer until the SSO pack)
+```text
+id
+platformUserId          -- FK → Account ON DELETE CASCADE
+provider                -- oidc | saml (password stays on the Account row)
+subject                 -- provider-issued subject
+tenant_id?              -- set = tenant-scoped corporate identity;
+                        -- NULL = global identity
+createdAt
+UNIQUE (provider, subject)
+```
+
+### TenantMembership  (replaces IdentityStub)
+Derived, rebuildable Account → tenant index that populates the tenant
+picker before any tenant context exists (`adr/0008`). Never
+authoritative — `select-tenant` re-verifies the business principal.
+
+```text
+id
+platformUserId          -- FK → Account ON DELETE CASCADE
+tenant_id               -- FK → Tenant (plain reference)
+businessUserId          -- VALUE ref → business User principal (§12)
+status                  -- mirror of the principal status
+lastAccessedAt?
+createdAt, updatedAt
+UNIQUE (platformUserId, tenant_id)
+```
+
+Written through the `MEMBERSHIP_INDEX` port (implemented in `catalog/`)
+after the business commit; a reconcile job rebuilds it from principals.
+Anonymised (`revoked`) principals have no row.
+
+### PlatformOperatorGrant
+```text
+id
+platformUserId          -- FK → Account
+role                    -- operator | support
+grantedAt, grantedBy?, revokedAt?
+```
+Operator authority is a grant — never implied by having an Account.
+
+### AccountAuthEvent
+Global login telemetry (login, logout, mfa-challenge, token-refresh,
+password-reset, email-change, lockout) — platform-side, the counterpart
+of the tenant `AuthenticationEvent` (§3), which records tenant entry.
+
+```text
+id, platformUserId?, eventType, success, failureReason?, ip, userAgent,
+createdAt
+
+INDEX (platform_user_id, ip, created_at)   -- progressive-lockout window
+```
+
+**Progressive lockout store** (`07` §1): the per-(account, ip) attempt
+count is derived from recent failed `login` rows here within the policy
+window — persistent and correct across api instances, unlike the
+in-process route × ip rate limiter (`adr/0006`), which stays as the
+coarse front-line throttle. The Account's `failedLoginAttempts`/
+`lockedUntil` carry only the account-wide soft lock.
 
 ### Entitlement
 ```text
@@ -146,15 +284,18 @@ recordedAt
 ### ProvisioningJob
 Provisioning is `INSERT tenants` + tenant-scoped seed + retryable external
 side effects — it **never creates databases**. The job coordinates the
-tenant row, initial admin seed, `IdentityStub`, entitlement snapshot, and
-welcome flow, and provides retry/resume semantics for the steps that can
-fail outside the transaction (stub write, welcome notification,
-entitlement fan-in).
+tenant row, the tenant seed (system principal first, then RBAC, security
+policy, and the **invited** admin principal — no Account is created at
+provisioning), entitlement snapshot, and welcome flow, and provides
+retry/resume semantics for the steps that can fail outside the
+transaction (welcome notification, entitlement fan-in). The membership
+index row appears when the admin accepts the invite (`adr/0008`) —
+`registerStub` is removed.
 
 ```text
 id
 tenant_id
-step                    -- insertTenant | seed | registerStub | entitlement | welcome | activate
+step                    -- insertTenant | seed | entitlement | welcome | activate
 status                  -- pending | running | done | failed
 error
 attempts
@@ -168,7 +309,9 @@ UNIQUE (tenant_id, step)  -- one row per step: the claim is a
 
 ### PlatformAuditLog
 Platform-domain audit: operator logins, provisioning actions, entitlement and
-tenant-lifecycle changes. Same hash-chained shape as tenant AuditLog (§8)
+tenant-lifecycle changes, Account-security changes (email/recovery email,
+MFA, operator grants), break-glass grants. `actorType` aligns with the
+principal vocabulary plus `operator` (`adr/0009`). Same hash-chained shape as tenant AuditLog (§8)
 minus `tenant_id` — the chain is **global**: one `seq` sequence
 (`UNIQUE (seq)`) and one `prev_hash` linkage across the whole table, one
 advisory-lock key for appends. Same append-only grant posture
@@ -210,71 +353,110 @@ env/sealed config). Placement is also the isolation bound: business
 code has no path to the platform executor, so the store is reachable
 only through the `KMSProvider`/`TenantDekService` seam.
 
+### PlatformDek
+```text
+id
+purpose                 -- 'account-mfa' = Account totpSecret envelope
+wrapped_dek             -- sealed under the same KEK as TenantDek
+kek_id
+status                  -- 'active' | 'retired'
+created_at, rotated_at
+UNIQUE (purpose) WHERE status='active'
+```
+
+The platform-scope sibling of `TenantDek` (`adr/0008`): a cross-tenant
+secret (an Account's TOTP seed) cannot be sealed under any one tenant's
+DEK. Same `KMSProvider`, same KEK, same rotation posture; reachable only
+through `PlatformDekService` in `catalog/crypto`. Envelope prefix
+`pdek1.`. Never shredded by tenant erasure.
+
 ## 3. Business DB — Identity & Access (tenant-scoped)
 
-### User
+### User  (Tenant Security Principal — `adr/0009`)
+Everything that can act in a tenant is a `User` row; credentials live on
+the catalog Account (§2, `adr/0008`), never here.
+
 ```text
 id
 tenant_id
-email                   -- display form; uniqueness is on normalizedEmail
-normalizedEmail         -- unique per (tenant_id, normalizedEmail)
-emailVerifiedAt         -- null until verified
-passwordHash
+userType                -- user | api_user | system_job | support
+platformUserId?         -- VALUE ref → catalog Account (§12 — no
+                        -- cross-domain FK); NULL while invited, always
+                        -- NULL for api_user/system_job, NULL after
+                        -- anonymisation
+isVisible               -- false for system_job / support (hidden from
+                        -- tenant directories; always visible in audit)
+email?                  -- tenant contact / invite-target address (NOT the
+                        -- sign-in identity — that is the Account's
+                        -- primary email, D20); NULL for non-human
+                        -- principals and anonymised rows
+normalizedEmail?
 displayName
-status                  -- invited | active | disabled
-failedLoginAttempts     -- reset on success / lockout expiry
-lockedUntil             -- null while unlocked
-lastPasswordChangeAt
-mfaEnabled
-totpSecret              -- encrypted at rest
-lastLoginAt
+status                  -- invited | active | disabled | revoked
+lastAccessAt?           -- last successful tenant entry
 createdAt
 updatedAt
 ```
 
-`failedLoginAttempts`/`lockedUntil` implement
-`PasswordPolicy.lockoutAttempts`/`lockoutDurationMinutes`, and
-`lastPasswordChangeAt` implements `expiryDays` (`07` §1 — the policy knobs
-existed but the state columns to enforce them did not). `status=invited`
-is backed by `UserToken` below.
+| `userType` | Meaning | `platformUserId` | `isVisible` | Interactive entry |
+|---|---|---|---|---|
+| `user` | human tenant member | set once accepted | true | via `select-tenant` |
+| `api_user` | service principal behind API keys | NULL | true (API-key admin) | never |
+| `system_job` | tenant automation principal (`SYSTEM_PRINCIPAL_ID`) | NULL | false | never |
+| `support` | break-glass principal, one per operator per tenant | operator's Account | false | audited window only (`14` §6) |
 
-### PasswordHistory
-Implements `PasswordPolicy.historyCount` (follow-on gap): the outgoing
-hash is appended on password change or reset; the last N hashes are
-checked on reuse.
+Constraints:
+
+- CHECKs: `api_user`/`system_job` ⇒ `platformUserId IS NULL`;
+  `system_job` ⇒ `NOT isVisible`; `invited` ⇒ `userType='user' AND
+  platformUserId IS NULL AND email IS NOT NULL`; `active` with `userType
+  IN ('user','support')` ⇒ `platformUserId IS NOT NULL`.
+- Deliberate partial uniques (§10 exception): `UNIQUE (tenant_id,
+  platform_user_id) WHERE platform_user_id IS NOT NULL` — one principal
+  per Account per tenant; `UNIQUE (tenant_id, normalized_email) WHERE
+  status <> 'revoked' AND normalized_email IS NOT NULL`.
+- `UNIQUE (tenant_id, id, user_type)` — target of type-constrained FKs
+  (ApiKey).
+- **Constant system principal:** `SYSTEM_PRINCIPAL_ID`
+  (`00000000-0000-0000-0000-000000000001`) is the `system_job` row in
+  every tenant; provisioning seeds it first (`createdBy` = itself).
+- **Never hard-deleted at runtime:** `app_runtime` holds `SELECT, INSERT,
+  UPDATE` only (`policy-coverage.json` grant exception, drift-audited).
+  `revoked` is terminal; subject erasure anonymises (§11).
+- `status=invited` is backed by the invite `UserToken` below; acceptance
+  links (or creates) the Account and sets `platformUserId` + `active`.
+
+Retired from this entity (moved to the catalog Account, `adr/0008`):
+`passwordHash`, `failedLoginAttempts`, `lockedUntil`,
+`lastPasswordChangeAt`, `mfaEnabled`, `totpSecret`, `emailVerifiedAt`.
+`PasswordHistory` is retired here too — it becomes
+`AccountPasswordHistory` (§2).
+
+### UserToken  (invite only)
+The tenant-side invitation token. Password-reset, email-verify, and
+email-change tokens moved to the catalog `AccountToken` (§2).
 
 ```text
 id
 tenant_id
-userId
-passwordHash
-createdAt
-```
-
-### UserToken
-Invitation, password-reset and email-verification tokens share one shape —
-implemented as a single entity:
-
-```text
-id
-tenant_id
-userId?                 -- an invite may precede the User row
+userId?                 -- the invited principal
 email?                  -- invite targeting
 employeeId?             -- invite targeting
-type                    -- invite | passwordReset | emailVerify
+type                    -- invite
 tokenHash               -- hashed at rest; raw token never stored
 expiresAt
 usedAt                  -- null until used
-invitedBy?              -- invite only
-acceptedAt?             -- invite only
+invitedBy?              -- composite FK → users (actor, §10)
+acceptedAt?
+acceptedPlatformUserId? -- VALUE ref → the Account that accepted
 status                  -- pending | used | revoked | expired
 createdAt
 ```
 
-Merged deliberately — the three shapes are identical: one table, one RLS
-policy, one migration set. Per-type audit columns were considered and
-rejected as unneeded at V1. `User.status=invited` now has its backing
-store.
+Possession of the token proves control of the invited address: a
+signed-in Account accepting it links to the principal; a new person
+creates the Account (email verified by the token) and links it
+(`adr/0008`).
 
 ### Role / Permission / RolePermission / UserRole
 ```text
@@ -283,27 +465,34 @@ Permission:     id, tenant_id, key (resource:action, e.g. employee:read,
                 compensation:read, field:salary:read), description
 RolePermission: roleId, permissionId
 UserRole:       id, tenant_id, userId, roleId,
+                scopeType,          -- all | self | scoped (DEFAULT 'all')
                 scopeDepartmentId?, scopeLocationId?, scopeManagerId?,
                 scopeGroupId?
-                -- nullable now; enables dept/location/manager/group-scoped
-                -- roles later without migration. scopeManagerId powers
-                -- team:read — resolves to the direct-report subtree via
-                -- Employee.managerId. scopeGroupId names a reusable scope
-                -- collection (ScopeGroup below) — assign once, maintain
-                -- centrally; membership resolves LIVE at read time, never
+                -- scopeType is explicit (adr/0009) — all-NULL scope
+                -- columns no longer IMPLY tenant-wide:
+                --   all    → unbounded within the granted keys; every
+                --            scope_* NULL
+                --   self   → only the principal's own linked employee
+                --            (empty when unlinked); every scope_* NULL;
+                --            team keys resolve to nothing
+                --   scoped → the intersection below; at least one
+                --            scope_* set
+                -- A CHECK enforces the scopeType ↔ column consistency.
+                -- scopeManagerId powers team:read — resolves to the
+                -- direct-report subtree via Employee.managerId.
+                -- scopeGroupId names a reusable scope collection
+                -- (ScopeGroup below) — assign once, maintain centrally;
+                -- membership resolves LIVE at read time, never
                 -- flattened into user_roles.
+                -- Scope targets are composite RESTRICT FKs →
+                --   departments / locations / employees (manager) /
+                --   scope_groups.
                 -- The scope-unique (tenant_id, user_id, role_id,
-                --   scope_department_id, scope_location_id, scope_manager_id,
-                --   scope_group_id) is NULLS NOT DISTINCT — identical
-                --   bindings collapse.
-                -- TRANSITION (user_roles scope-group expand-contract): the prior
-                --   six-column unique (no scope_group_id) is KEPT as a
-                --   second arbiter — old writers' ON CONFLICT infers
-                --   by exact column match, so dropping it mid-rollout
-                --   fails N−1 provisioning. Window constraint: one
-                --   (user, role, dept, loc, mgr) key admits at most
-                --   ONE group binding until the contract migration
-                --   drops the old unique after all old writers retire.
+                --   scope_type, scope_department_id, scope_location_id,
+                --   scope_manager_id, scope_group_id) is NULLS NOT
+                --   DISTINCT — identical bindings collapse. (The
+                --   transitional six-column unique is gone — removed
+                --   in the pre-release consolidation.)
 
 ### ScopeGroup / ScopeGroupMember   (named scope collections — P2-T8 ext)
 ```text
@@ -323,69 +512,99 @@ ScopeGroupMember: id, tenant_id, scopeGroupId (RESTRICT),
                   -- expansion — a deferred "subtree groups" flag could
                   -- widen a member later).
 ```
-A grant's bound set is `scope_department ∩ scope_location ∩
+A `scoped` grant's bound set is `scope_department ∩ scope_location ∩
 scope_manager ∩ scope_group` — bounds on ONE row INTERSECT; across
-grant rows the resolved sets UNION (unchanged model). An unbounded
-grant still resolves "all". Group membership expands live:
+grant rows the resolved sets UNION (unchanged model). `all` resolves
+"all"; `self` resolves {own employee}. The §8.3 implicit self column is
+unchanged; the seeded `alumni` role carries explicit `self` grants for
+keys outside it (payslip, leave read) so former employees keep ESS
+access to their own records only. Group membership expands live:
 `scope_group_members` → member ids → `listEmployeeIdsByDepartment`/
 `…Location` — adding a member widens every grant bound to the group
 with zero `user_roles` writes.
 
-### Session
+### Session  (tenant session — `adr/0008`)
+A tenant session is the child of a catalog `PlatformSession` for one
+tenant. It carries **no refresh credential** — refresh is platform-level.
+
 ```text
 id
 tenant_id
-userId
-refreshTokenHash        -- hashed at rest; raw token never stored
+userId                  -- composite FK → User principal, RESTRICT
+platformSessionId       -- VALUE ref → catalog PlatformSession (§12)
+mfaSatisfiedAt?         -- copied from PlatformSession.mfaVerifiedAt at entry
 deviceInfo
 userAgent
 ip
 createdAt
-lastUsedAt
-expiresAt
+lastUsedAt              -- touched (throttled) by the guard
+idleExpiresAt           -- SecurityPolicy.sessionIdleMinutes
+expiresAt               -- min(platform session expiry,
+                        --     entry + SecurityPolicy.sessionAbsoluteMinutes)
 revokedAt               -- null while active
-revokedReason?          -- user-signout | admin-revoke | reuse-detected | expired | credential-change
+revokedReason?          -- user-signout | admin-revoke | expired |
+                        -- credential-change | principal-revoked
+
+UNIQUE (tenant_id, platform_session_id) WHERE revoked_at IS NULL
+                        -- at most ONE live tenant session per platform
+                        -- session per tenant; partial so the same
+                        -- platform session can re-enter after a tenant
+                        -- session dies
 ```
 
-Session lifecycle: expiry + rotation on use; revocation sets `revokedAt` +
-`revokedReason`. Admin "active sessions" views and security-event audit read
-this table (`07`). `deviceInfo` is kept — a rename to `deviceName` was
-considered and rejected; the field may carry richer structure than a name.
+Lifecycle: created or reused (same `platformSessionId`, still live) by
+`select-tenant` — an idle- or absolute-expired row is first marked
+`revokedReason='expired'`, then a new row is inserted with `ON CONFLICT
+DO NOTHING` and re-read, so two concurrent entries converge on one
+session; the guard rejects it when revoked, idle-expired,
+expired, or when its platform session is dead (`psid` check through the
+`PLATFORM_SESSION_DIRECTORY` port). A tenant admin revoking a user's
+sessions here never touches that person's other tenants; global
+sign-out / password change kills every tenant session via `psid`.
+Admin "active sessions" views and security-event audit read this table
+(`07`). `deviceInfo` is kept — a rename to `deviceName` was considered
+and rejected.
 
-### MfaRecoveryCode
-`07` §1 requires MFA for privileged roles — without recovery codes the
-only path back in is platform lockout.
-
-```text
-id
-tenant_id
-userId
-codeHash                -- hashed at rest; raw code never stored
-usedAt                  -- null until consumed
-createdAt
-```
+`MfaRecoveryCode` is retired from the business schema — it moved to the
+catalog Account (§2).
 
 ### ApiKey
 ```text
 id
 tenant_id
+userId                  -- the api_user principal the key authenticates as
+principalType           -- GENERATED ALWAYS AS ('api_user') STORED
 name
-keyHash
-scopes                  -- JSONB permission keys
+keyHash                 -- raw key never stored
 expiresAt
 lastUsedAt
-createdBy
+createdBy (+ uniform audit tail, §10)
 createdAt
+
+FOREIGN KEY (tenant_id, user_id, principal_type)
+  REFERENCES users (tenant_id, id, user_type) ON DELETE RESTRICT
 ```
 
+The key authenticates **as** its `api_user` principal and inherits that
+principal's `UserRole` grants — no `scopes` JSONB, one RBAC path
+(`adr/0009`). `createdBy` is a normal RESTRICT audit FK (the former
+CASCADE "ownership" exception is gone). Disabling the principal disables
+every key. API-key authentication runtime is a later card; the key
+format embeds the tenant (`mohr_<tenant>.<keyId>.<secret>`) because a
+lookup cannot cross RLS.
+
 ### AuthenticationEvent
-Login auditing (`07` §1): auth attempts land here, success or failure.
+Tenant-entry auditing (`07` §1): `select-tenant` attempts, tenant-session
+revocations, and principal status changes land here, success or failure.
+Global login telemetry is the catalog `AccountAuthEvent` (§2).
 
 ```text
 id
 tenant_id
-userId                  -- nullable: failures may not resolve to a user
-eventType               -- login | logout | mfa-challenge | token-refresh | ...
+userId?                 -- composite FK → users; NULL when the attempt
+                        -- did not resolve to a principal
+eventType               -- tenant-entry | tenant-session-revoke |
+                        -- mfa-step-up | ...
 success
 failureReason
 ip
@@ -395,27 +614,35 @@ createdAt
 
 Deliberately separate from `AuditLog` (§8, org domain): auth telemetry has
 a different volume/retention profile and feeds security-activity views —
-org audit is not the sink for it. Rows are written post-resolution —
-pre-tenant-resolution auth failures are platform-side telemetry.
+org audit is not the sink for it.
 
-### PasswordPolicy
-Tenant-level policy enforced by the auth module (`07` §1) — org-configurable,
-not a product constant.
+### SecurityPolicy  (was PasswordPolicy)
+Tenant-level **entry** policy (`07` §1, `adr/0008`) — org-configurable,
+edited by tenant admins via `withTenant()`, evaluated by `select-tenant`
+in the same transaction as the membership check. Typed columns (`00` §3
+relational-first). The credential itself (complexity floor, history,
+lockout) is governed by the platform credential policy
+(`catalog.platform_settings` key `account.password_policy`).
 
 ```text
 id
 tenant_id
-minLength
-requireUppercase
-requireLowercase
-requireDigit
-requireSpecial
-expiryDays
-historyCount
-lockoutAttempts
-lockoutDurationMinutes
+requireMfa              -- also implied for privileged roles on SaaS
+allowedMfaMethods       -- text[]; {totp} today
+sessionIdleMinutes
+sessionAbsoluteMinutes
+ssoEnforced             -- reserved; inert until the SSO pack
+minPasswordLength       -- vs Account.passwordProfileLength
+requiredPasswordClasses -- bitmask vs Account.passwordProfileClasses
+maxPasswordAgeDays?     -- vs Account.lastPasswordChangeAt
 updatedAt
 ```
+
+A failed password entry check returns `passwordChangeRequired` for that
+tenant; MFA required + not enrolled → `MFA_ENROLLMENT_REQUIRED`; enrolled
+but the platform session not MFA-verified → `MFA_STEP_UP_REQUIRED`;
+verified → enters immediately (no double 2FA). Tenant-level lockout and
+history knobs are retired (one credential, one lockout).
 
 ## 4. Business DB — Organisation (tenant-scoped)
 
@@ -494,7 +721,9 @@ Holiday:         id, tenant_id, calendarId, date, name, type
 id
 tenant_id
 employeeNumber          -- denormalized current number (see Employment)
-userId                  -- nullable FK → User (login optional; F7)
+userId                  -- nullable composite FK → User principal, RESTRICT
+                        -- (login optional; principals are never
+                        -- hard-deleted — adr/0009)
 legalEntityId
 firstName
 middleName
@@ -570,6 +799,14 @@ for a *different* person is not supported. `Employee.employeeNumber` stays
 as the denormalized current number, updated on employment change (list/grid
 reads don't join). `LifecycleEvent` still logs probation/confirmation
 transitions — the dates here are queryable denormalized state.
+
+**Stints (D25, `adr/0009`):** one `Employee` row is the person in a
+tenant; each `Employment` row is one employment period (re-hire = a new
+row). Employment-scoped records bind to the stint, not the person — the
+leave binding is decided and lands in a follow-up card (§6). Concurrent
+contracts remain undecided: `employments_one_active_per_employee_key`
+(one `active` stint per employee) stands. The follow-up adds `UNIQUE
+(tenant_id, id, employee_id)` here as the composite-FK target.
 
 ### LifecycleEvent
 Transition log complementing Employment history — probation, confirmation,
@@ -788,6 +1025,18 @@ LeaveAdjustment:  id, tenant_id, employeeId, leaveTypeId, period, amount,
                   reason, actorId, createdAt
 ```
 
+**Decided, build deferred (D25, `adr/0009`) — employment-stint binding.**
+All four tables gain `employmentId NOT NULL` with a composite FK
+`(tenant_id, employment_id, employee_id) → employments (tenant_id, id,
+employee_id)` (the employment must belong to the same employee);
+`LeaveBalance`'s unique becomes `(tenant_id, employment_id,
+leave_type_id, period)`; `ON DELETE CASCADE` on `employee_id` becomes
+`RESTRICT` (leave history is never disposable; `purgeEmployeeData`
+ordering adapts). A re-hire's new stint therefore starts a clean ledger
+instead of colliding with the prior stint's balances. Shipped in its own
+follow-up card (ledger, sweeps, queries, `leave.md`, compat); the shapes
+above remain the built state until then.
+
 ### AttendanceCorrection  (placeholder — attendance core lands V1.1, `05`)
 
 Routes through `WorkflowInstance` like other approvals — the correction is
@@ -832,7 +1081,8 @@ The Phase-3 shape mirrors `spec/modules/leave` §7.1 verbatim (F-LEAVE-4 —
 this is the recorded next-edit mirror): one linear `approval` task per
 instance; `workflowDefinitionId` stays NULL until the Phase-5 definitions
 graph backfills it; `subjectType`/`subjectId` bind the subject BY VALUE —
-polymorphic, no FK (the `IdentityStub.userId` precedent — §12's
+polymorphic, no FK (the `TenantMembership.businessUserId` value-ref
+precedent, formerly `IdentityStub.userId` — §12's
 composite-FK exception class is for independently-owned history only).
 ONE live process per subject: `UNIQUE (tenant_id, subjectType, subjectId)
 WHERE status='pending'`.
@@ -840,7 +1090,8 @@ WHERE status='pending'`.
 ```text
 WorkflowInstance:  id, tenant_id, type, workflowDefinitionId?,
                    subjectType, subjectId,      -- value refs, NO FK
-                   requestedBy?,                -- NULL = system
+                   requestedBy?,                -- actor FK (§10);
+                                                -- NULL = system
                    status (pending|approved|rejected|cancelled),
                    createdAt, completedAt
 WorkflowTask:      id, tenant_id, workflowInstanceId,
@@ -870,8 +1121,12 @@ authorId
 id
 tenant_id
 seq                     -- chain position; UNIQUE (tenant_id, seq)
-actorId                 -- nullable: system events have no actor
-actorType               -- user | apikey | system
+actorId                 -- composite FK → users (§10, adr/0009); system
+                        -- events stamp SYSTEM_PRINCIPAL_ID (NULL still
+                        -- legal until every writer stamps a principal)
+actorType               -- user | api_user | system_job | support — the
+                        -- principal's userType at write time (part of
+                        -- the canonical hash input)
 action
 entityType
 entityId
@@ -1088,15 +1343,74 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   key); `NOT NULL`, indexed, and part of the RLS predicate. On catalog
   tables a `tenant_id` column is a plain `Tenant` reference, never an
   isolation key.
-- `createdAt`/`updatedAt` everywhere; `createdBy`/`actorId` on business
-  records — `createdBy` is load-bearing for lifecycle entities: it is
-  one prong of the hard-delete privilege gate (below).
+- **Canonical ownership/audit tail** (D23, `adr/0009`) on **every
+  tenant-scoped business table**, in this physical column order after
+  the domain columns:
+
+  ```text
+  rowversion   bigint      NOT NULL DEFAULT 1   -- 02 §10.1 (shipped)
+  created_by   uuid                              -- composite FK → users
+  created_at   timestamptz NOT NULL DEFAULT now()
+  updated_by   uuid                              -- composite FK → users
+  updated_at   timestamptz NOT NULL DEFAULT now()
+  deleted_by   uuid                              -- composite FK → users
+  deleted_at   timestamptz                       -- visibility layer (below)
+  ```
+
+  Domain terms `rowversion`/`createdBy`/`createdAt`/`updatedBy`/
+  `updatedAt`/`deletedBy`/`deletedAt`. The entity shapes elsewhere in
+  this document list domain columns and MAY omit the tail — it is
+  implied on every tenant-scoped business entity. Rules:
+  - **Uniform, including append-only tables** (`AuditLog`,
+    `LifecycleEvent`, `CompensationRecord`, `OutboxEvent`, …) — the
+    tail is a structural invariant the migration test checks on every
+    tenant-scoped table. Where the runtime grant forbids UPDATE/DELETE,
+    `updatedBy`/`deletedBy`/`deletedAt` stay NULL.
+  - Trailing lifecycle extras (`purgedAt`, completion/revocation-style
+    timestamps) follow the tail and keep their domain meaning; domain
+    state columns (`status`, `active`, version counters) stay in the
+    entity attribute block.
+  - Write paths stamp `createdBy` on insert, `updatedBy` on every
+    update (beside the `rowversion` bump — `02` §10.1 conflict
+    messaging reads it), and `deletedBy` on archive; system writes stamp
+    `SYSTEM_PRINCIPAL_ID`. NULL stays legal in this phase; a NOT NULL
+    contract follows once every write path stamps.
+  - `createdBy` is load-bearing for lifecycle entities: it is one prong
+    of the hard-delete privilege gate (below).
+  - **Exempt:** `iso_countries` / `iso_subdivisions` — platform-global,
+    RLS-exempt reference rows without `tenant_id` and with no tenant
+    actor; they carry `rowversion`, `createdAt`, `updatedAt` only.
+  - *Built-state note:* today every table has `rowversion`; `createdBy`
+    and `deletedAt` exist on the lifecycle tables only and `updatedBy`/
+    `deletedBy` nowhere. The full tail and its FKs land together in one
+    pass (core-identity PR-B) — never as unconstrained value refs first.
+- **Referential actor integrity** (D23, `adr/0009`): every business-table
+  actor column — the tail's `createdBy`/`updatedBy`/`deletedBy` and the
+  domain actor columns (`AuditLog.actorId`,
+  `CompensationRecord.actorId`, `LifecycleEvent.actorId`,
+  `Termination.actorId`, `ImportJob.actorId`, `Delegation.actorId`,
+  `LeaveAdjustment.actorId`, `LeaveRequest.decidedBy`,
+  `WorkflowTask.decidedBy`, `WorkflowInstance.requestedBy`,
+  `ReportExecution.requestedBy`, every `publishedBy`,
+  `FileObject.uploadedBy`, `UserToken.invitedBy`,
+  `AuthenticationEvent.userId`) — is a **composite FK** `(tenant_id, X)
+  REFERENCES users (tenant_id, id) ON DELETE RESTRICT`. Rules:
+  - `users`' own self-references use `NO ACTION` (owner-tier tenant
+    teardown deletes every principal in one statement; RESTRICT checks
+    row by row — the `compensation_records` self-FK precedent).
+  - No extra indexes on actor columns: runtime never deletes
+    principals, and teardown deletes children first (each FK check uses
+    the `(tenant_id, …)` PK prefix).
+  - Composite FKs to `users` from tables created before
+    `business.users` cannot exist; every tenant-scoped table is created
+    after it, so the FKs are declared inline in each CREATE.
 - Effective dating (`effectiveFrom`/`effectiveTo`) for history entities:
   Employment, CompensationRecord, LeavePolicy.
 - **Record lifecycle — two layers** (rule, not a list): the record-
   lifecycle model is TWO ORTHOGONAL LAYERS on every tenant-scoped
-  business entity — the **visibility layer** (`deletedAt`, `purgedAt`,
-  `createdBy` — administrative truth: mistakes, duplicates, cleanup)
+  business entity — the **visibility layer** (`deletedAt`/`deletedBy`,
+  `purgedAt`, `createdBy` — administrative truth: mistakes, duplicates,
+  cleanup)
   and the per-type **domain-state half**: reference/master-data
   entities carry the `active` boolean; domain entities carry a
   domain-owned `status` (Employee's §3.2 lifecycle states are the
@@ -1215,6 +1529,19 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   cannot bypass the scoped executor.
 - Background jobs carry `tenant_id` in the payload and re-establish tenant
   context (via `withTenant`) before any data access.
+- **Placement routing** (`adr/0010`): `TENANT_EXECUTOR` is a routing
+  executor behind the unchanged `TenantExecutor` interface —
+  `withTenant(tenantId, fn)` asks `TenantDbResolver` for the tenant's
+  `dbClusterKey` (context first, then `TENANT_DIRECTORY` with a short-TTL
+  cache), takes that cluster's pool from the internal
+  `BusinessPoolRegistry` (never exported; lint-banned outside
+  `shared/db`), then runs the same transaction-scoped `SET LOCAL` path.
+  An unknown key fails closed. The catalog always stays on the platform
+  pool. Every RLS condition below applies on every cluster.
+- **Cross-store reads in the auth path** go through ports, never through
+  the platform executor from `shared/`: `TENANT_DIRECTORY` (tenant row +
+  placement), `PLATFORM_SESSION_DIRECTORY` (platform-session liveness),
+  `MEMBERSHIP_INDEX` (index writes) — all implemented in `catalog/`.
 
 ### Row-level security — the isolation mechanism
 
@@ -1246,9 +1573,12 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   tenants and has instance-wide blast radius; rolling deploys may run
   old/new code against the same shared schema (`14` §3). A breaking
   business-schema migration is a defect.
-- **Provisioning** = `INSERT tenants` + initial tenant-scoped seed +
-  retryable external side effects via `ProvisioningJob` (§2) — never
-  `CREATE DATABASE`, never a template clone.
+- **Provisioning** = `INSERT tenants` + initial tenant-scoped seed
+  (system principal `SYSTEM_PRINCIPAL_ID` first, then RBAC, security
+  policy, invited admin principal) + retryable external side effects via
+  `ProvisioningJob` (§2) — never `CREATE DATABASE`, never a template
+  clone, never an Account (the admin's Account is created or linked at
+  invite acceptance).
 - **Per-tenant ops** (replaces drop-database): scoped row export via
   filtered `COPY`/queries (never `pg_dump` — it is whole-database); row
   delete with `ON DELETE CASCADE` discipline; crypto-shred via the
@@ -1276,9 +1606,27 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   pruned — redacted payloads + opaque uuid refs are the recorded
   residual); tenant scope deletes them (the whole chain dies with the
   tenant — no history to protect).
+- **Principal erasure = anonymisation** (`adr/0009`): subject:user scope
+  scrubs the principal's `email`/`displayName`, sets `status='revoked'`
+  and `platformUserId = NULL`, and removes the `TenantMembership` row —
+  it never deletes the `users` row, so every actor FK stays valid and the
+  audit history keeps pointing at the (anonymised) principal. This
+  replaces the current subject rule that deletes the `users` row (and,
+  through it, the subject's `api_keys` by `created_by` — that cascade is
+  retired with the `api_user` principal model). No SET-NULL release of
+  actor pointers is needed. Subject:employee scrubbing is unchanged. Legal hold / statutory retention still
+  mediates (`07` §8). `business.users` holds no DELETE grant for
+  `app_runtime`; owner-tier tenant teardown deletes principals last.
+- **Account erasure** is a separate catalog operator path (`adr/0008`):
+  allowed only when the Account has no non-revoked memberships (or after
+  each tenant is anonymised); deletes the Account and its CASCADE
+  children (emails, tokens, password history, recovery codes, identities,
+  platform sessions, memberships). `platform_audit_logs` is untouched;
+  `PlatformDek` is never shredded by it.
 - Transactions stay inside one DB/one executor. Cross-domain writes
-  (invite → tenant-scoped User + IdentityStub-in-catalog) are orchestrated
-  with reconciliation, not 2PC.
+  (invite acceptance → catalog Account → business principal link →
+  `TenantMembership`) are orchestrated idempotently with reconciliation,
+  not 2PC.
 - Unique constraints are tenant-scoped: uniques include `tenant_id`;
   composite FKs preserve tenant integrity; indexes compound
   `(tenant_id, …)` leading with `tenant_id`.
@@ -1292,7 +1640,11 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
 - One documented exception: **no cross-domain FKs** — Employee↔User works
   (same business schema, same tenant scope); catalog references from
   business tables are by value, enforced in application code +
-  reconciliation.
+  reconciliation (`User.platformUserId`, `Session.platformSessionId`,
+  `UserToken.acceptedPlatformUserId`; and the reverse,
+  `TenantMembership.businessUserId`).
+- Every business actor reference is a composite FK to a tenant principal
+  (§10) — integrity is the database's job, never a stamping convention.
 - Balance invariants (LeaveBalance = entitlements + adjustments − taken)
   maintained transactionally; verified by scheduled consistency job.
 

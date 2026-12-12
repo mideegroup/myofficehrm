@@ -24,12 +24,15 @@ at the moment they are decided.
 | # | Decision | `00` §6 | Status | Date |
 |---|----------|---------|--------|------|
 | 0001 | Tenant strategy — DB-per-tenant + catalog | F6, F7, F12–F14 | partially superseded by 0007 | 2026-11-22 |
-| 0002 | Authentication model — per-tenant credentials + web/BFF flows | F7, F8, D7 | accepted (backfill) — amended by 0007 | 2026-11-22 |
+| 0002 | Authentication model — per-tenant credentials + web/BFF flows | F7, F8, D7 | superseded by 0008 (was accepted backfill, amended by 0007) | 2026-11-22 |
 | 0003 | ORM selection — Prisma vs Drizzle | F10 | accepted — Drizzle | 2026-11-23 |
-| 0004 | Tenant resolution & scoped-executor design | F6/F7/F13 mechanics | accepted | 2026-11-24 |
+| 0004 | Tenant resolution & scoped-executor design | F6/F7/F13 mechanics | accepted — amended by 0008, 0010 | 2026-11-24 |
 | 0005 | Entitlement mechanism | D4 | accepted | 2026-11-24 |
-| 0006 | Auth token & secret mechanics | D7 detail, F8 detail | accepted | 2026-11-24 |
-| 0007 | Tenant data placement — shared business DB + PostgreSQL RLS | F6, F7, F13, F14 | accepted | 2026-11-23 |
+| 0006 | Auth token & secret mechanics | D7 detail, F8 detail | accepted — amended by 0008 | 2026-11-24 |
+| 0007 | Tenant data placement — shared business DB + PostgreSQL RLS | F6, F7, F13, F14 | accepted — amended by 0008 (F7), 0010 (placement) | 2026-11-23 |
+| 0008 | Global accounts & two-step tenant token exchange | F7, F8, F13, D7, D20 | accepted | 2026-12-12 |
+| 0009 | Tenant security principals & referential actor integrity | D23, D25 | accepted | 2026-12-12 |
+| 0010 | Tenant placement routing seam | D24 (F3/F6 detail) | accepted | 2026-12-12 |
 
 Later ADR slots deliberately unnumbered until their module specs exist:
 `CustomFieldValue` shape and `ThemeToken` shape (Phase-4), payroll DSL +

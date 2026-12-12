@@ -1,13 +1,39 @@
 # 0006 — Auth Token & Secret Mechanics
 
 <!--
-status: accepted
+status: accepted — amended by 0008 (2026-12-12)
 decides: 00 §6 D7 detail (token format + signing keys), F8 detail
          (credential hash-at-rest), 07 §1 detail (totpSecret encryption)
 spec-of-record: 13 §4 (auth surface), 03 §3 (User/Session/UserToken
               entities), 07 §1 (authn requirements), 08 §4 (security tests)
 date: 2026-11-24
 -->
+
+## Amendments
+
+- **2026-12-12 — ADR 0008:**
+  - **Two access-token audiences.** *Platform* access token: `aud=platform`,
+    `sub` = Account, `psid` = platform session, no `tid`. *Tenant* access
+    token: `aud=tenant`, `sub` = tenant principal, `acct` = Account,
+    `tid`, `sid` = tenant session, `psid`. Both 15 min, HS256 under
+    `AUTH_TOKEN_SECRET` — signing-key decisions below are unchanged.
+  - **Refresh credential** is the platform session's
+    (`<platformSessionId>.<secret>`, `sha256` on
+    `catalog.platform_sessions.refresh_token_hash`); strict
+    single-live-token rotation and reuse-detection are unchanged. Tenant
+    sessions carry no refresh hash.
+  - **MFA challenge** drops `tid` (MFA is verified once per platform
+    session).
+  - **`UserToken` split:** invite tokens stay tenant-side
+    (`business.user_tokens`); password-reset / email-verify /
+    email-change tokens move to `catalog.account_tokens` — same 32-byte
+    opaque + `sha256` at rest.
+  - **`totpSecret` at rest:** sealed under a platform DEK
+    (`catalog.platform_deks`, purpose `account-mfa`, `pdek1.` envelope)
+    via the same `KMSProvider`/KEK. The `AUTH_TOTP_ENCRYPTION_KEY`
+    interim key, the legacy `v1.` read-migrate path, and the tenant-DEK
+    `dek1.` scheme for TOTP are retired (pre-release).
+  - Argon2id parameters are unchanged.
 
 ## Context
 

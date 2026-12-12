@@ -1,12 +1,19 @@
 # 0002 — Authentication Model: Per-tenant Credentials, Two Flows
 
 <!--
-status: accepted (backfill — decided 2026-11, recorded as ADR 2026-11-22;
-          amended by 0007, 2026-11-23)
+status: superseded by 0008 (2026-12-12) — accepted (backfill — decided
+          2026-11, recorded as ADR 2026-11-22; amended by 0007, 2026-11-23)
 decides: 00 §6 F7 (identity placement), F8 (sessions), D7 (web auth model)
 spec-of-record: 07 §1 (authn), 03 §3 (User/Session entities), 13 §4 (BFF auth)
 date: 2026-11-22
 -->
+
+> **Superseded by ADR 0008 (2026-12-12):** credentials, MFA secrets, and
+> refresh sessions move to one global catalog Account; tenant access
+> stays tenant-owned as `business.users` principals + tenant sessions,
+> entered via the two-step platform → tenant token exchange. The
+> web/BFF transport split (cookie+CSRF vs OIDC-shaped token flow) is
+> unchanged. The body below is the dated record.
 
 > **Amendment note (ADR 0007, 2026-11-23):** every "credentials/sessions in
 > the tenant DB" statement below now reads **tenant-scoped rows in the

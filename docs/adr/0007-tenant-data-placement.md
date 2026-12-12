@@ -13,6 +13,21 @@ date: 2026-11-23
 
 ## Amendments
 
+- **2026-12-12 — F7 portion (ADR 0008):** "`User`, credentials, sessions
+  are tenant-scoped rows in the shared business DB — still never
+  catalog" is superseded. Credentials, MFA secrets, and refresh sessions
+  belong to the global catalog Account; tenant **access** (principals,
+  RBAC, tenant sessions, audit) stays tenant-scoped business rows under
+  RLS. `PlatformUser` widens from "vendor operators" to every person's
+  Account; operator authority is a separate grant. `IdentityStub` is
+  replaced by the derived `tenant_memberships` index.
+- **2026-12-12 — placement (ADR 0010):** the "regulated enterprise =
+  separate deployment, MAY ship from a separate repo/edition" deferral
+  becomes `isolation_tier = 'dedicated'` in this repo, routed by a
+  logical `db_cluster_key` through a routing `TENANT_EXECUTOR`; the
+  `03` §2 "No dbName/dbHostRef" note is replaced by routing-key wording
+  (connection strings stay env-only, cond 3). Conditions 1–13 apply on
+  every cluster.
 - **2026-11-30 — condition 5 cadence:** the scheduled CI fixture audit moves
   from nightly to weekly (Monday 02:37 UTC) to reduce private-repository
   Actions consumption. Manual `workflow_dispatch` and the audit's validation

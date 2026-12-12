@@ -2,11 +2,12 @@
 
 <!--
 status: normative
-version: 0.9
+version: 0.10
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
-depends-on: 00 (F5, F7, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes)
-last-updated: 2026-12-01
+depends-on: 00 (F5, F7, F8, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes),
+            adr/0008 (Accounts + token exchange)
+last-updated: 2026-12-12
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -116,15 +117,40 @@ Rules:
 
 ## 4. Authentication (D7)
 
-- **Token flow**: OIDC-shaped authorization-code + PKCE against the
-  target instance; access + rotating refresh; tokens are tenant-scoped —
-  issued against the resolved `tenant_id` context (`00` F7), with session
-  state held as tenant-scoped rows in the business DB.
-- **Tenant discovery** (hosted tier): `email → IdentityStub → org list →
-  pick → auth against that tenant`. Self-hosted: base URL *is* the tenant —
-  direct auth, no discovery call.
-- **Web clients** of the platform use httpOnly cookie + CSRF instead — this
-  doc covers the token flow that BFF clients use. Web is deployed
+- **Token flow** (`adr/0008` — pre-publication change; the v1 contract is
+  not yet published): OIDC-shaped against the target instance, in two
+  steps. (1) **Global login** authenticates the person's Account once
+  (password, then TOTP when enrolled) and yields a *platform* access token
+  (`aud=platform`) + a rotating refresh credential bound to the platform
+  session. (2) **Tenant entry** — `POST /auth/select-tenant
+  {tenantId, tenantSessionId?}` with the platform token — verifies the
+  tenant membership server-side, applies the tenant's entry policy, and
+  returns a *tenant* access token (`aud=tenant`, `tid`) bound to a tenant
+  session. Every `/bff/v1/*` call carries the **tenant** token; a
+  platform token is refused there, and a tenant token is refused on
+  platform routes.
+- **Tenant discovery**: the login response lists the Account's
+  memberships (`memberships[]`, from the derived membership index); the
+  client picks one and calls `select-tenant`. One membership — or a
+  self-hosted fixed-tenant deployment — auto-selects. Switching tenants =
+  another `select-tenant` call with the same platform session; MFA
+  verified at login is never re-prompted on entry (no double 2FA).
+  Self-hosted: base URL *is* the tenant.
+- **Entry outcomes** (canon error envelope, `§5`):
+  `TENANT_ACCESS_DENIED` (unknown tenant and non-member are
+  indistinguishable), `MFA_ENROLLMENT_REQUIRED` (enroll on the Account,
+  then retry), `MFA_STEP_UP_REQUIRED` (challenge in the body), and a
+  `passwordChangeRequired` flag on success when the tenant's password
+  policy is not met.
+- **Refresh**: `/auth/refresh` rotates the platform credential (strict
+  single-live-token; reuse revokes the family), then the client re-enters
+  via `select-tenant` with its live `tenantSessionId`.
+- **Web clients** of the platform carry the platform refresh credential
+  in the httpOnly `mohr_refresh` cookie + CSRF instead of the body; their
+  platform and tenant **access tokens stay in memory and travel as
+  `Authorization: Bearer`** — never persisted to browser storage, never
+  a cookie (`07` §1) — this doc covers the token flow that BFF clients
+  use. Web is deployed
   same-origin: the web tier reverse-proxies `/api/` to the api (`14` §1,
   `00` §6 D19), so the web surface needs no CORS policy and the
   cookie-scoped paths are re-prefixed at the proxy, never in the bundle.
@@ -141,8 +167,11 @@ Rules:
   cookie closes).
 - **TLS only.** Clients MUST refuse `http://` base URLs (localhost/dev
   exception allowed).
-- Revocation: refresh rotation detects reuse → session family revoked
-  (`03` Session table carries the state).
+- Revocation: refresh rotation detects reuse → platform session family
+  revoked (`03` §2 PlatformSession). Revoking a platform session (sign-out,
+  password change, Account disable) kills every tenant session derived
+  from it; a tenant admin revoking a tenant session (`03` §3 Session)
+  affects that tenant only.
 
 ## 5. Conventions (canon — every endpoint follows)
 

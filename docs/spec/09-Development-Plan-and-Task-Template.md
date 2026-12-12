@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 00 (decision log), 05 (module map — this doc is build ORDER, not scope)
-last-updated: 2026-11-23
+last-updated: 2026-12-12
 -->
 
 ## 1. Rule
@@ -30,6 +30,27 @@ initial docs.
 No HR business features in this phase.
 
 ## 3. Phase 1 — Identity, Tenancy & Entitlement Foundation
+
+> **Revised 2026-12-12 — core identity rework (`adr/0008`/`0009`/`0010`):**
+> the list below is the Phase-1 build record. The identity foundation is
+> being rebuilt as follows:
+>
+> | As built (Phase 1) | Target |
+> |---|---|
+> | `IdentityStub` | `TenantMembership` index |
+> | `PlatformUser` = vendor operators | global **Account** + operator grants |
+> | per-tenant credentials | Account-held credentials/MFA/recovery codes, platform sessions + the two-step `select-tenant` exchange |
+> | `User` with credentials | tenant **security principal** (`user`/`api_user`/`system_job`/`support`) |
+> | `Session` with refresh hash | tenant session (child of a platform session) |
+> | `ApiKey` with `scopes` | key bound to an `api_user` principal |
+>
+> Added: the uniform ownership/audit tail with composite actor FKs on
+> every tenant-scoped business table, and the placement routing seam.
+>
+> Delivery: core-identity PR-B (principals + audit tail + actor FKs +
+> `scope_type`), PR-C (Accounts + exchange), PR-D (account recovery
+> hardening), PR-E (placement). Phase-1 acceptance below then reads
+> "auth works through the global Account + tenant entry".
 
 Build: catalog schema (Tenant, IdentityStub, PlatformUser, Entitlement,
 UsageRecord, ProvisioningJob, PlatformAuditLog) · business schema foundation

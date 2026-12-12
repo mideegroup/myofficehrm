@@ -2,10 +2,12 @@
 
 <!--
 status: normative
-version: 0.7
+version: 0.8
 owner: product owner
-depends-on: 02 (NestJS mechanics), 03 (shared schema + RLS), 14 (single-schema migrations), 15 (golden vectors)
-last-updated: 2026-12-06
+depends-on: 02 (NestJS mechanics), 03 (shared schema + RLS), 07 (§12 security testing),
+            14 (single-schema migrations), 15 (golden vectors),
+            adr/0008, adr/0009, adr/0010
+last-updated: 2026-12-12
 -->
 
 ## 1. Unit Tests
@@ -58,6 +60,36 @@ field exposure in responses/logs/audit payloads · unauthorized file access ·
 rate limiting · config abuse · session rotation/reuse · license-token
 forgery · **manager-scope bypass attempts** (`/team/*` endpoints must not
 leak outside the reporting line).
+
+**Identity & principal suite** (`adr/0008`/`0009`/`0010`, `07` §12):
+**no double MFA** (an MFA-verified platform session enters an
+MFA-required tenant without a code) · MFA enrollment gate
+(`MFA_ENROLLMENT_REQUIRED`) and step-up (`MFA_STEP_UP_REQUIRED`) ·
+**cross-tenant tenant-token replay** → 401 · **host/token tenant
+disagreement** → 401 · **audience misuse** both ways (platform token on a
+tenant route, tenant token on a platform route) → 401 · tenant-local
+session revoke leaves the person's other tenants intact · password change
+/ global sign-out kills every tenant session (`psid`) · refresh reuse
+detection still revokes the platform family · constant-shape
+`TENANT_ACCESS_DENIED` (unknown tenant vs non-member) · invite accept for
+an existing and a new Account + retry idempotency · password reset only
+to verified addresses · membership-index rebuild parity with principals ·
+**audit-tail coverage** (every tenant-scoped business table carries
+`rowversion, created_by, created_at, updated_by, updated_at, deleted_by,
+deleted_at` in canonical order, actor columns FK'd — a new table without
+the tail fails the build, `03` §10) · write paths stamp `created_by`/
+`updated_by`/`deleted_by` (system writes → `SYSTEM_PRINCIPAL_ID`) ·
+**actor-FK violations** (bogus `created_by` rejected) · tenant-session
+create-or-reuse converges under concurrent `select-tenant` (partial
+unique) · progressive lockout per (account, ip) survives an api
+restart · `app_runtime`
+`DELETE FROM business.users` denied (drift green) · owner-tier tenant
+teardown passes (users self-FKs `NO ACTION`) · principal CHECK matrix
+(`api_user`/`system_job` with an Account rejected; API key bound to a
+non-`api_user` principal rejected) · `scopeType=self` covers only the own
+(incl. separated) employee and never widens · anonymisation leaves
+FK-valid audit rows · unknown placement key fails closed (request and
+job).
 
 ## 5. Payroll Tests (`15` §4 — previewed here)
 

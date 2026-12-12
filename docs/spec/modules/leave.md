@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.9.2
+version: 0.9.3
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
-            D14, D18, §9 change control), 01 (§4 V1 scope), 02 (§2
+            D14, D18, D25, §9 change control), adr/0009 (stint binding), 01 (§4 V1 scope), 02 (§2
             buckets, §7 outbox, §8 primitives, §10 conventions), 03 (§3
             scoped roles, §4 org + schedules + calendars, §5 people +
             delegation, §6 leave canon, §7 config entities, §8 platform
@@ -24,7 +24,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             import, §8 permission model, §10 ESS subset),
             roadmap/development-roadmap (§2 approval-core split, §3
             authoring rule), adr/0007 (conds 6–8, 11–12)
-last-updated: 2026-12-10
+last-updated: 2026-12-12
 -->
 
 Phase-3 build spec per `09` §5. Entity shapes live in `03` §6 — they are
@@ -488,7 +488,9 @@ hacked.
 
 ## 6. The Ledger Entities — Entitlement, Balance, Request, Adjustment
 
-`03` §6 shapes are canon (`period` typed `date` per §4.1):
+`03` §6 shapes are canon (`period` typed `date` per §4.1). **Pending
+decision pointer:** `00` D25 binds these rows to the employment stint
+(`employment_id`) — decided, build deferred; see F-LEAVE-8 (§17).
 
 ```text
 LeaveEntitlement: id, tenant_id, employeeId, leaveTypeId, period,
@@ -638,8 +640,8 @@ WorkflowInstance: id, tenant_id,
                   subjectType          -- 'leaveRequest'
                   subjectId            -- value ref, no FK
                                         -- (polymorphic — the
-                                        -- IdentityStub.userId
-                                        -- precedent)
+                                        -- value-ref precedent,
+                                        -- `03` §12)
                   requestedBy          -- userId (nullable — system)
                   status               -- pending | approved |
                                         --   rejected | cancelled
@@ -1283,6 +1285,7 @@ registry, never bespoke runners):
 | F-LEAVE-5 | `leave_requests` carries no materialized `period` — the column is spec-DERIVED (`leavePeriodStart(yearStart, startDate)`) at read, so a `yearStart` mutation on an in-use `LeaveType` silently re-buckets open requests into a different period than their balance reservation charged. | `03` §6 amendment: `leave_requests.period text` materialized at write (the F-LEAVE-2 frozen-axis posture — derive once, never re-derive), OR a type-edit rule freezing `yearStart` once referenced. Deferred to the schema change it needs — recorded here so the drift window is a named decision, not an oversight. |
 | F-LEAVE-6 | §6.4's §8.4-mirror assertion reads ONE business date (UTC today) while the presence sweep converges per-employee-timezone — an employee at a tz-shifted boundary can read as drift for up to a day against the sweep's own truth. | Canon note in §6.4: the assertion's business date SHOULD resolve per employee (`businessTodayFor`) — the shipped checker approximates with UTC (recorded in the P3-T6 evidence; the finding self-resolves at the next run once both lanes agree). |
 | F-LEAVE-7 | employee-core §11's mirror list names `workScheduleId`/`holidayCalendarId`, but those columns exist only on `employees` — no employment-side mirror exists to drift against (the §11 list predates the schema's employee-only placement). | employee-core next edit: shrink the mirror set to the shared columns (the shipped assertion covers `employeeNumber`/`legalEntityId`/`departmentId`/`positionId`/`locationId`/`managerId` + status correspondence). |
+| F-LEAVE-8 | The ledger keys on `employee_id` (the person), so a re-hire's new employment stint collides with the prior stint's balances/entitlements, and `ON DELETE CASCADE` on `employee_id` would take leave history with the employee row. | **Decided upstream — `00` D25 / `adr/0009` / `03` §6 (2026-12-12), build deferred to its own follow-up card:** all four ledger tables (incl. `leave_adjustments`) gain `employment_id NOT NULL` with composite FK `(tenant_id, employment_id, employee_id) → employments (tenant_id, id, employee_id)`; `leave_balances` unique becomes `(tenant_id, employment_id, leave_type_id, period)`; `employee_id` CASCADE → RESTRICT (`purgeEmployeeData` ordering adapts). That card re-specs §4/§6/§13 against the stint axis; concurrent contracts stay undecided (`employments_one_active_per_employee_key` stands). Until it lands, §6's shapes are the built state. |
 
 Any of these being rejected at review downgrades to its recorded
 fallback inside the card that lands the schema — the spec's normative

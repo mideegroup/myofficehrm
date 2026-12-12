@@ -2,10 +2,12 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.6
 owner: product owner
-depends-on: 00 (non-negotiables, F6–F8, D7), 03 (§9 field groups, entities)
-last-updated: 2026-11-26
+depends-on: 00 (non-negotiables, F6–F8, D7, D23), 03 (§9 field groups,
+            entities), adr/0008 (Accounts + token exchange), adr/0009
+            (principals + actor integrity)
+last-updated: 2026-12-12
 -->
 
 HR systems hold the most sensitive data a company owns — salaries, bank
@@ -16,43 +18,114 @@ credible.
 
 ---
 
-## 1. Authentication (per-tenant — `00` F7/F8)
+## 1. Authentication (global Account + tenant entry policy — `00` F7/F8, `adr/0008`)
 
-Credentials live as **tenant-scoped rows in the shared business DB** —
-never in catalog:
+One person has **one global Account** in catalog — one password, one TOTP
+enrollment, across every tenant they belong to. Tenant **access** stays
+tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
 
-- Secure password hashing (argon2id/bcrypt cost-tuned)
-- Org-configurable `PasswordPolicy` (`03` §3): complexity, expiry, history,
-  lockout attempts/duration — enforced by the auth module, tenant-admin
-  tunable; lockout/expiry state lives on `User` (`failedLoginAttempts`,
-  `lockedUntil`, `lastPasswordChangeAt`), reuse checks via `PasswordHistory`
-- `Session`/`RefreshToken` as tenant-scoped rows in the business DB
-  (`03` §3): hashed refresh tokens at
-  rest, expiry + rotation-on-use, reuse-detection revokes the session family
-- Device/IP/user-agent metadata on sessions → admin "active sessions" views,
-  per-device revocation, security-event auditing
-- MFA: TOTP architecture from Phase 1; **required for privileged roles** on
-  SaaS tier; encrypted `totpSecret`; `MfaRecoveryCode` one-time recovery
-  codes (`03` §3)
-- Password reset, invite and email-verification tokens via `UserToken`
-  (`03` §3); rate limiting; login auditing via `AuthenticationEvent`;
-  account protection
-- **Web**: httpOnly cookie + CSRF (D7). **Mobile/BFF**: OIDC-shaped
-  auth-code + PKCE tokens (`13` §4) — the identity layer is OIDC-shaped from
-  day 1 so premium SSO builds on it, not around it
-- SSO/SAML/SCIM is a premium pack (`12`) — tenant-local IdP config and
-  federated identities live as tenant-scoped rows in the business DB, no
-  platform-level federation needed
+**Account (catalog)**
+
+- Secure password hashing — argon2id, `adr/0006` parameters
+- **Platform credential policy** (`catalog.platform_settings`
+  `account.password_policy`): complexity floor, history
+  (`AccountPasswordHistory`), lockout — one credential, one policy
+- **Lockout is progressive and keyed on (account, ip)** with a soft lock —
+  never a hard account-wide lock alone (a global hard lock would let an
+  attacker lock one person out of every tenant). The per-(account, ip)
+  count is derived from recent failed logins in `AccountAuthEvent`
+  (`03` §2 — persistent, multi-instance-safe); the Account's
+  `failedLoginAttempts`/`lockedUntil` hold only the account-wide soft
+  lock; the in-process route × ip limiter stays as the front-line
+  throttle
+- **Platform session** (`03` §2): hashed refresh credential at rest,
+  expiry + strict rotation-on-use, reuse-detection revokes the family;
+  `mfaVerifiedAt` records the second factor — **MFA is verified once per
+  platform session**
+- MFA: TOTP; `totpSecret` sealed under the platform DEK (§4);
+  `MfaRecoveryCode` one-time recovery codes on the Account
+- **Emails** (`AccountEmail`): one global uniqueness namespace across
+  primary and recovery addresses. Primary-email change requires
+  re-authentication (password + MFA when enrolled) and verification of the
+  new address, and notifies the old address with a 7-day "not me" revoke
+  link. A recovery email is verified before use; adding/changing it
+  requires re-authentication and notifies the primary address
+- **Password reset** (`AccountToken`) is delivered only to a *verified*
+  primary or recovery address — an offboarded employee who lost the
+  corporate mailbox recovers through their personal recovery email —
+  revokes all platform sessions, and never disables MFA
+- Global login telemetry → `AccountAuthEvent`; constant-shape failures
+  (unknown account / wrong password / locked / non-active are
+  indistinguishable in response and timing)
+
+**Tenant entry (`POST /auth/select-tenant`)**
+
+- Platform token required; the principal (`platformUserId = account`,
+  `active`, interactive type) is verified inside `withTenant()` — the
+  membership index only populates the picker. Unknown tenant and
+  non-member return the identical `TENANT_ACCESS_DENIED`
+- **Tenant `SecurityPolicy`** (`03` §3, tenant-admin tunable):
+  - `requireMfa` (also implied for privileged roles on SaaS): not enrolled
+    → `MFA_ENROLLMENT_REQUIRED` (enroll globally, then enter); enrolled but
+    the platform session not MFA-verified → `MFA_STEP_UP_REQUIRED`;
+    verified → **enters immediately — no double 2FA**
+  - `minPasswordLength` / `requiredPasswordClasses` /
+    `maxPasswordAgeDays` vs the Account's non-secret password profile →
+    `passwordChangeRequired` for that tenant, never a silent pass
+  - `sessionIdleMinutes` / `sessionAbsoluteMinutes` → tenant session
+    expiry; `allowedMfaMethods` (`{totp}`); `ssoEnforced` reserved
+- **Tenant session** (`03` §3): child of the platform session, no refresh
+  credential; device/IP/user-agent metadata → admin "active sessions"
+  views and per-device revocation. A tenant admin's revocation affects
+  only that tenant; global sign-out / password change / Account disable
+  kills every tenant session via the platform-session (`psid`) check
+- Tenant-entry auditing via `AuthenticationEvent`; rate limiting on every
+  credential route
+- Invitations via the tenant-side invite `UserToken`; possession proves
+  control of the invited address (accept links an existing Account or
+  creates one)
+
+**Tokens & transport**
+
+- Two access-token audiences (`adr/0006` as amended): `platform`
+  (Account, `psid`) and `tenant` (principal, `acct`, `tid`, `sid`,
+  `psid`) — never interchangeable; the tenant token's `tid` is a
+  server-side resolution source (§3)
+- **Web** (D7): the platform **refresh credential** rides the httpOnly
+  `mohr_refresh` cookie + CSRF. **Access tokens — platform and tenant —
+  live in JS module memory only and travel as `Authorization: Bearer`**:
+  never `localStorage`/`sessionStorage`, never a cookie. The tenant
+  token's `tid` is a tenant-resolution source, so it must not be
+  persisted where XSS can harvest it, and it must not be ambient (a
+  cookie would attach tenant context to cross-site requests and
+  cannot hold different tenants per tab). After a reload the client
+  re-enters via `/auth/refresh` → `select-tenant`; a remembered
+  last-tenant id is a UX hint the server re-verifies, never a
+  credential. **Mobile/BFF**: OIDC-shaped token flow (`13` §4) — the
+  identity layer stays OIDC-shaped so premium SSO builds on it, not
+  around it
+- SSO/SAML/SCIM is a premium pack (`12`): corporate identities attach to
+  the Account as `UserIdentity` rows (tenant-scoped when `tenant_id` is
+  set), so a person keeps their password identity for other tenants;
+  `SecurityPolicy.ssoEnforced` gates entry once the pack lands
 
 ## 2. Authorization
 
 - RBAC: `Role`/`Permission`/`UserRole` as tenant-scoped rows in the
   business DB; permission keys are `resource:action` (`03` §3)
+- **Principals** (`adr/0009`): every actor is a tenant `User` principal —
+  `user`, `api_user`, `system_job`, `support`. API keys authenticate as
+  their `api_user` principal and inherit its `UserRole` grants — one RBAC
+  path, no per-key scope JSON. `system_job`/`api_user` can never log in
+  interactively; `support` only inside an audited break-glass window
 - **Field-level access control is mandatory, not future scope** — `03` §9
   field groups (`compensation`, `financial`, `identity`, `documents`,
   `notes`) gate sensitive columns; entity-level permissions alone leak salary
-- Scoped roles: `UserRole.scopeDepartmentId/scopeLocationId` columns exist
-  now so department/location scoping lands without migration
+- **Explicit grant scope** — `UserRole.scopeType`:
+  `all` (unbounded), `self` (own linked employee only — ESS and alumni,
+  e.g. payslip/leave read without tenant-wide exposure), `scoped`
+  (department ∩ location ∩ manager subtree ∩ scope group). All-NULL scope
+  columns never imply tenant-wide access
 - Enforced server-side on every protected operation — hiding UI is not
   authorization (`00` §3)
 
@@ -72,13 +145,19 @@ layer for sensitive field groups (§4). The remaining attack surface
 narrows to **tenant resolution + the scoped-executor path** (§4 of `02`)
 — it gets the heaviest tests (`08`): wrong-context, stale-cache,
 spoofed-context, policy-coverage, and connection-reuse cases are
-mandatory. Field/department scoping inside a tenant is §2's job.
+mandatory. Resolution sources are host config and the signed tenant
+token's `tid` (`adr/0008`); added mandatory cases: cross-tenant token
+replay, host/token disagreement, platform/tenant audience misuse, and
+placement routing to an unknown cluster key (fails closed, `adr/0010`).
+Field/department scoping inside a tenant is §2's job.
 
 ## 4. Sensitive Data & Encryption
 
 - Envelope encryption for designated fields (`03` §9): `BankAccount`,
-  `TaxIdentifier`, `totpSecret`, webhook secrets, `IntegrationConnection`
-  credentials
+  `TaxIdentifier`, webhook secrets, `IntegrationConnection` credentials
+  under the tenant DEK; the Account `totpSecret` under the **platform
+  DEK** (`03` §2 `PlatformDek`, `pdek1.`) — a cross-tenant secret is never
+  sealed under one tenant's key
 - **Per-tenant DEK envelope encryption** for sensitive field groups
   (`adr/0007`): SaaS KEK via KMS (`14` §6); self-hosted KEK = deployment
   master key, customer-managed, **never stored in the DB** — env-var
@@ -117,7 +196,13 @@ Two audit domains (`03`):
   audit requires provable logs.
 - **PlatformAuditLog** (catalog) — operator actions: provisioning,
   entitlement changes, suspensions, support/break-glass access (`14` §6 —
-  no silent access).
+  no silent access), Account-security changes (email, recovery email,
+  MFA, operator grants).
+- **Actor integrity** (`adr/0009`): every tenant audit/actor reference is
+  a composite FK to a tenant principal; `actorType` names the principal
+  type. Support actions run as the operator's own `support` principal —
+  hidden from tenant directories, always visible in tenant audit.
+  Principals are never hard-deleted, so audit trails cannot orphan.
 - Retention tiers + export + legal hold are premium (`12`); the log itself
   is always-on and free — security is not a paid feature.
 
@@ -136,7 +221,14 @@ restricted fields.
   clock — the policy engine's sweep target is unchanged.
 - Per-tenant deletion/export is scoped row operations + crypto-shred by
   design (F6, `adr/0007` — recorded capability regression vs
-  drop-database).
+  drop-database). A tenant export never contains credentials (they belong
+  to the Account, `adr/0008`).
+- **Per-tenant right-to-erasure ≠ Account erasure** (`03` §11): erasing a
+  person in tenant A anonymises the A principal (`revoked`,
+  `platformUserId = NULL`, PII scrubbed) and the A employee PII, and
+  removes the A membership — the person stays active in tenant B. Account
+  erasure is a separate catalog path, allowed only once no non-revoked
+  memberships remain.
 - The software MUST NOT claim automatic legal compliance; organisations
   configure and operate per applicable law. Docs say this plainly.
 - SaaS adds: DPA, subprocessor list, data-residency option (dedicated tier),
@@ -151,7 +243,8 @@ non-negotiable applies to extensions):
 - Untrusted third-party code is **out-of-process or signed-only** until a
   sandbox model exists — in-process marketplace code on shared infrastructure
   is an unacceptable blast radius (`06`)
-- Webhook secrets + API keys hashed/encrypted; scoped permissions per key
+- Webhook secrets + API keys hashed/encrypted; a key's permissions are its
+  `api_user` principal's role grants (`adr/0009`)
 
 ## 10. Payroll-Specific Controls
 
@@ -179,3 +272,15 @@ attempts · encrypted-field exposure in
 audit/log payloads · session rotation/reuse · file quarantine flow · BFF
 capability-downgrade paths · license-token forgery · migration-window
 cross-version access (`14` §3).
+
+Identity additions (`adr/0008`/`0009`/`0010`): no double MFA on tenant
+entry · MFA enrollment gate + step-up · cross-tenant tenant-token replay ·
+host/token tenant disagreement · platform↔tenant audience misuse (both
+directions) · tenant-local session revoke leaves other tenants intact ·
+password change kills every tenant session · constant-shape
+`TENANT_ACCESS_DENIED` (unknown tenant vs non-member) · invite accept for
+existing and new Accounts + retry idempotency · reset delivered only to
+verified addresses · recovery-email change notification · membership-index
+rebuild parity · actor-FK violations and `app_runtime` DELETE denial on
+`users` · `scopeType=self` never widens · unknown placement key fails
+closed.

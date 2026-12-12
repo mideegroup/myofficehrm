@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 00 (constitution — non-negotiables and permanent non-goals live there),
             05 (full module map)
-last-updated: 2026-11-23
+last-updated: 2026-12-12
 -->
 
 ## 1. Purpose
@@ -39,7 +39,8 @@ mid-market.)
 ## 4. V1 Scope
 
 ### Platform
-- Authentication (per-tenant credentials, MFA architecture, sessions — `07`)
+- Authentication (one global Account per person, MFA, platform + tenant
+  sessions, tenant entry policy — `07` §1, `adr/0008`)
 - Tenancy: catalog tenant row + business-DB tenant-scoped provisioning (`14`)
 - Users, roles, permissions (RBAC + field groups — `03` §9)
 - Notifications (in-app + email), audit logging (hash-chained), settings

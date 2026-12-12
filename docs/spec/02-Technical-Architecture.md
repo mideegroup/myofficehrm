@@ -2,10 +2,11 @@
 
 <!--
 status: normative
-version: 0.8
+version: 0.9
 owner: product owner
-depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007
-last-updated: 2026-12-10
+depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
+            adr/0008, adr/0010
+last-updated: 2026-12-12
 -->
 
 ## 1. Architecture Principles
@@ -64,7 +65,10 @@ OpenAPI client — never hand-copied. Mobile app lives in a separate closed
 repo (`00` F4).
 
 `apps/api/src/` buckets: `catalog/` (catalog-DB modules only — constructs
-the platform executor from `db-catalog`) · `shared/` (infra + module
+the platform executor from `db-catalog`; hosts `accounts/` — global
+login, platform sessions, Account MFA/email/recovery, the membership
+index, and `select-tenant` orchestration with its business half via a
+`shared/` seam) · `shared/` (infra + module
 registry + `withTenant()` executor construction) · `platform/` (business-DB
 platform services) ·
 `studio/` (config layer) · `hrm/` (core HR) · `payroll/` · `bff/` (thin `13`
@@ -81,11 +85,14 @@ Platform REST API    ESS/BFF API  (/bff/v1, D13 — module in the same
    |                    |          deployable, separately scalable later)
    +--------+-----------+
             v
+Global login (catalog Account → platform session + platform token)
+            v  POST /auth/select-tenant (membership + tenant entry policy)
+Tenant Resolution (host config | signed tenant token `tid`)
+            → `tenant_id` context (+ placement key)
+            v
 Application / Service Layer   (Nest modules per domain)
             v
-Tenant Resolution → `tenant_id` context
-            v
-Scoped executor (`withTenant`) over shared `drizzle(pool)`
+Scoped executor (`withTenant`) → TenantDbResolver → cluster pool
             |                      \
             v                       v
      business data           catalog/platform data
@@ -94,7 +101,9 @@ Scoped executor (`withTenant`) over shared `drizzle(pool)`
 
 Cross-cutting services (DI-provided, module-consumed):
 
-- Authentication (per-tenant credentials — `00` F7)
+- Authentication — global Account in catalog (credentials, MFA, platform
+  sessions) + tenant entry via the two-step token exchange; tenant
+  principals and tenant sessions in business (`00` F7/F8, `adr/0008`)
 - Authorization guards (RBAC + field groups — `07`)
 - Tenant resolution & context (below)
 - Validation, audit logging, notifications
@@ -105,10 +114,28 @@ Cross-cutting services (DI-provided, module-consumed):
 
 ## 4. Tenancy Mechanics
 
-- **Resolution**: request → tenant identity (SaaS subdomain / configured
-  mapping / explicit tenant context) → `Tenant` row → `tenant_id` context.
-  Never from browser-supplied IDs (`00` §3); no DB routing by default —
-  one shared pool serves every tenant.
+- **Resolution** (`adr/0004` as amended by `adr/0008`): request → tenant
+  identity → `Tenant` row (`active`) → `tenant_id` context. Sources:
+  `TENANT_FIXED_ID` (self-host), `TENANT_HOST_MAP` (vanity hosts), and —
+  on the single-origin hosted tier — the `tid` claim of a verified
+  tenant-audience access token minted by `POST /auth/select-tenant` after
+  an authoritative membership check (`TenantContextValue.source =
+  "token"`). When host and token both resolve they MUST agree, else 401.
+  Never from browser-supplied IDs (`00` §3) — a client may *request* a
+  tenant; only the server resolves it.
+- **Route scopes**: routes are tenant-scoped by default (fail closed via
+  `context.require()`); `@PlatformScope()` marks the routes that accept
+  the platform-audience token without tenant context — login, refresh,
+  logout, `mfa/*`, `tenants`, `select-tenant`, `account/*`,
+  `password-reset/*`, `invite/accept`. Token audiences `platform` /
+  `tenant` are never interchangeable.
+- **Placement** (`adr/0010`): `catalog.tenants.isolation_tier` +
+  logical `db_cluster_key`; `TENANT_EXECUTOR` is a routing executor
+  (`TenantDbResolver` → cluster pool) behind the unchanged
+  `TenantExecutor` interface. Connection strings are env-only
+  (`BUSINESS_DATABASE_URL` = `default`, optional `BUSINESS_DATABASE_URLS`
+  map); an unknown key fails closed. Shared tier: every tenant routes to
+  `default` — one shared pool serves every tenant.
 - **Two executor paths** (`adr/0007`): repositories receive only a
   tenant-scoped executor — `withTenant(tenantId, fn)` opens a transaction
   and issues `SET LOCAL app.current_tenant_id` (or `set_config(..., true)`)
@@ -123,19 +150,28 @@ Cross-cutting services (DI-provided, module-consumed):
 - **RLS enforcement** (`03` §11): every tenant-scoped table carries
   `ENABLE` + `FORCE ROW LEVEL SECURITY`; the runtime app role is
   `NOSUPERUSER NOBYPASSRLS` and is never the migration/owner role.
-- **Pool**: one shared pool per deployment — sizing per `14`; no
-  per-tenant pools to govern.
+- **Pool**: one shared pool per configured cluster — the shared tier has
+  exactly one (`default`), sizing per `14`; never per-tenant pools on the
+  shared tier.
 - **Migrations**: catalog + business schemas migrate once per deployment
   on a single shared schema (`03` §11, `14` §3) — expand-contract only;
-  instance-wide blast radius.
-- **Provisioning**: `INSERT tenants` + tenant-scoped seed + retryable
-  external side effects (`03` §11) — never creates databases.
+  instance-wide blast radius. Per-cluster iteration is deferred
+  (`adr/0010`) — until it lands the runtime refuses non-`default` keys.
+- **Provisioning**: `INSERT tenants` + tenant-scoped seed (system
+  principal first, then RBAC, policy, and the invited admin principal) +
+  retryable external side effects (`03` §11) — never creates databases.
+- **Session liveness across stores**: the guard loads the tenant session
+  inside `withTenant()` and checks the platform session (`psid`) through
+  the `PLATFORM_SESSION_DIRECTORY` port implemented in `catalog/` — the
+  `TENANT_DIRECTORY` pattern; `shared/` never imports the platform
+  executor.
 - Isolation failure mode narrows to *this* resolution + executor path —
   it is the most audited, most tested code in the system (`08`).
 
 ## 5. Backend Modules
 
-Core: Authentication · Tenancy/catalog · Users · Roles · Permissions ·
+Core: Authentication (catalog Accounts + tenant entry) · Tenancy/catalog ·
+Users (tenant security principals) · Roles · Permissions ·
 Employees · Organisation (entities, departments, positions, grades,
 locations, cost centers) · Documents · Leave · Attendance · Payroll
 (`15`) · Notifications · Audit · Configuration · Reporting · Workflows ·
@@ -184,6 +220,13 @@ Phase-0 utilities, not per-module improvisation:
 - Capability/entitlement snapshots cached per `TenantSetting`.
 - Cache keys always tenant-prefixed — all tenants share one schema and one
   cache, so key-space isolation is mandatory, not hygiene.
+- Platform-session liveness (`psid`) is **not cached** by default — a
+  revoked platform session must kill every tenant session on the next
+  request. A short-TTL cache, if ever added, must state its
+  revocation-latency bound in `07` §1.
+- Tenant placement (`db_cluster_key`) MAY be cached with a short TTL by
+  `TenantDbResolver`; a stale entry can only route to a configured
+  cluster, and an unknown key fails closed.
 
 ## 10. API Conventions
 
@@ -219,7 +262,10 @@ precondition, not a lock:
   on a counter callers can skip. A repo update helper that does not
   bump is a review defect.
 - **Wire [DECIDED]:** read DTOs project `rowversion` (plus
-  `updatedBy` where stored, for conflict messaging); mutating
+  `updatedBy` — the canonical audit-tail column on every tenant-scoped
+  business row, a composite FK to the writing principal, `03` §10 —
+  resolved to the principal's display name for conflict messaging;
+  until the tail lands, rows without it omit the field); mutating
   endpoints carry `expectedRowversion` in the request body. The
   write is a conditional UPDATE —
   `UPDATE … AND rowversion = expected` inside the existing

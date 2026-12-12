@@ -2,11 +2,12 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 class: normative
 owner: product owner
-depends-on: 00 (F4, F5, F7, D5, D8), 13 (the ONLY contract this app speaks)
-last-updated: 2026-11-23
+depends-on: 00 (F4, F5, F7, F8, D5, D8), 13 (the ONLY contract this app speaks),
+            adr/0008 (Accounts + token exchange)
+last-updated: 2026-12-12
 -->
 
 One shared, closed-source mobile app (Expo / React Native) connecting to any
@@ -27,11 +28,16 @@ Flow:
 
 1. User enters **base URL** (or scans QR — SaaS pairing codes).
 2. TLS validation — `http://` refused except localhost/dev builds.
-3. Discovery: SaaS → email → `IdentityStub` → org list → pick tenant;
-   self-hosted → base URL *is* the tenant (`13` §4).
-4. OIDC-shaped auth-code + PKCE in a system browser — the app never sees the
-   password.
-5. Tokens stored in **secure enclave** (Keychain/Keystore), keyed by
+3. Global login (`13` §4, `adr/0008`): OIDC-shaped flow in a system
+   browser authenticates the person's **Account** once (password, then
+   TOTP when enrolled) — the app never sees the password.
+4. Tenant pick: the login result lists the Account's memberships; the
+   app calls `select-tenant` for the chosen one (auto-selects with one
+   membership or on self-hosted, where the base URL *is* the tenant).
+   Switching tenants in-app = another `select-tenant` on the same
+   platform session — no re-entered TOTP.
+5. Tokens stored in **secure enclave** (Keychain/Keystore): the platform
+   refresh credential keyed by `baseUrl`, tenant access tokens keyed by
    `baseUrl + tenantId`; biometric unlock gates the app, not the token.
 
 **Phishing posture** (the acknowledged attack surface of a shared app on
@@ -41,8 +47,10 @@ enterprise distributions. We cannot fully prevent a fake backend — we can
 make impersonation visible.
 
 **Sessions**: refresh rotation per `13` §4; server-side revocation works
-because sessions are tenant-scoped rows in the business DB (F8); "sign out
-everywhere" revokes the session family.
+because platform sessions (catalog) and tenant sessions (business) are
+server-held rows (F8, `adr/0008`); "sign out everywhere" revokes the
+platform session family, which kills every tenant session derived from
+it.
 
 ## 2. Feature Scope
 

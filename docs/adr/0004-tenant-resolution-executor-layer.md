@@ -10,6 +10,22 @@ spec-of-record: 02 §4 (tenancy mechanics), 03 §11 (executor paths),
 date: 2026-11-24
 -->
 
+## Amendments
+
+- **2026-12-12 — ADR 0008 (resolution sources):** a fourth source — the
+  `tid` claim of a verified tenant-audience access token (minted only
+  after an authoritative membership check) — becomes the hosted-tier
+  source; `TenantContextValue.source` gains `"token"`. Host sources
+  (`TENANT_FIXED_ID`, `TENANT_HOST_MAP`) remain; when host and token
+  both resolve they MUST agree. Routes are tenant-scoped by default;
+  `@PlatformScope()` routes (login, select-tenant, account) run without
+  tenant context — the "later pre-tenant surfaces" note below.
+- **2026-12-12 — ADR 0010 (placement):** `TENANT_EXECUTOR` becomes a
+  routing executor behind the same `TenantExecutor` interface
+  (`TenantDbResolver` → `db_cluster_key` → pool); "one `pg.Pool` per
+  deployment" becomes one pool per configured cluster, still never per
+  tenant on the shared tier.
+
 ## Context
 
 ADR 0007 placed tenant data in a shared business DB under RLS and
