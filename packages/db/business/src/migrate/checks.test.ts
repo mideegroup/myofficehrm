@@ -10,6 +10,7 @@ import { drift } from "./drift.js";
 import { isolation } from "./isolation.js";
 import { compat } from "./compat.js";
 import { inspectPosture } from "./posture.js";
+import { eraseTenantRows } from "../erasure.js";
 import { SYSTEM_PRINCIPAL_ID } from "../seed.js";
 
 /**
@@ -618,6 +619,118 @@ describe("adr/0009 actor integrity and teardown", () => {
         await dropTenantFixtures(admin, [slug]).catch(() => {});
         await runtime.end().catch(() => {});
         await admin.end().catch(() => {});
+      }
+    },
+  );
+
+  envIt(
+    "tenant erasure + teardown survive manager-scoped roles on an intact tenant (scope-FK ordering)",
+    async () => {
+      // adr/0009's deferred scope FK makes user_roles.scope_manager_id a
+      // hard RESTRICT reference to employees. The manifest must delete
+      // user_roles ahead of the employee cluster or the mass employees
+      // delete violates it — a tenant carrying a manager-scoped role was
+      // unerasable (the erase integration spec's CLI cleanup swallowed
+      // exactly this failure and leaked the active catalog tenant that
+      // broke CI's fixed-tenant gate). This test drives BOTH consumers
+      // of the manifest order — the erasure engine and the owner-tier
+      // teardown — against intact fixtures with no subject pre-cleaning.
+      const seedManagerScopedRole = async (
+        runtime: Awaited<ReturnType<typeof connect>>,
+        tenantId: string,
+      ): Promise<void> => {
+        const adminId = "00000000-0000-0000-0000-000000000101";
+        const memberId = "00000000-0000-0000-0000-000000000102";
+        await inTenant(runtime, tenantId, async () => {
+          const employeeId = randomUUID();
+          await runtime.query(
+            `INSERT INTO business.employees
+               (tenant_id, id, first_name, last_name, created_by)
+             VALUES ($1, $2, 'Manager', 'Scoped', $3)`,
+            [tenantId, employeeId, adminId],
+          );
+          const roleId = randomUUID();
+          await runtime.query(
+            `INSERT INTO business.roles (tenant_id, id, key, name, created_by)
+             VALUES ($1, $2, 'scoped-mgr', 'Scoped Manager', $3)`,
+            [tenantId, roleId, adminId],
+          );
+          await runtime.query(
+            `INSERT INTO business.user_roles
+               (tenant_id, user_id, role_id, scope_type, scope_manager_id, created_by)
+             VALUES ($1, $2, $3, 'scoped', $4, $5)`,
+            [tenantId, memberId, roleId, employeeId, adminId],
+          );
+        });
+      };
+
+      // Consumer 1 — the erasure engine on an intact tenant.
+      const slugErase = `chk-era-${randomUUID().slice(0, 8)}`;
+      const runtime = await connect(config.runtimeUrl);
+      const migration = await connect(config.migrationUrl);
+      const admin = await connect(config.adminUrl);
+      try {
+        const fixture = await seedTenantFixture(
+          runtime,
+          slugErase,
+          "Erasure Order",
+        );
+        await seedManagerScopedRole(runtime, fixture.id);
+        await expect(
+          eraseTenantRows(migration, {
+            id: fixture.id,
+            slug: slugErase,
+            name: "Erasure Order",
+            status: "active",
+            deletedAt: null,
+          }),
+        ).resolves.toBeDefined();
+        const remaining = await admin.query<{ n: number }>(
+          `SELECT (
+             (SELECT count(*) FROM business.user_roles WHERE tenant_id = $1) +
+             (SELECT count(*) FROM business.employees  WHERE tenant_id = $1) +
+             (SELECT count(*) FROM business.users      WHERE tenant_id = $1)
+           )::int AS n`,
+          [fixture.id],
+        );
+        expect(remaining.rows[0]?.n).toBe(0);
+        const tombstone = await admin.query<{
+          status: string;
+          tombstoned: boolean;
+        }>(
+          `SELECT status, deleted_at IS NOT NULL AS tombstoned
+             FROM catalog.tenants WHERE id = $1`,
+          [fixture.id],
+        );
+        expect(tombstone.rows[0]).toMatchObject({
+          status: "deleting",
+          tombstoned: true,
+        });
+      } finally {
+        await dropTenantFixtures(admin, [slugErase]).catch(() => {});
+        await runtime.end().catch(() => {});
+        await migration.end().catch(() => {});
+        await admin.end().catch(() => {});
+      }
+
+      // Consumer 2 — the owner-tier fixture teardown on the same shape.
+      const slugTear = `chk-tear-${randomUUID().slice(0, 8)}`;
+      const runtime2 = await connect(config.runtimeUrl);
+      const admin2 = await connect(config.adminUrl);
+      try {
+        const fixture = await seedTenantFixture(
+          runtime2,
+          slugTear,
+          "Teardown Order",
+        );
+        await seedManagerScopedRole(runtime2, fixture.id);
+        await expect(
+          dropTenantFixtures(admin2, [slugTear]),
+        ).resolves.toBeUndefined();
+      } finally {
+        await dropTenantFixtures(admin2, [slugTear]).catch(() => {});
+        await runtime2.end().catch(() => {});
+        await admin2.end().catch(() => {});
       }
     },
   );

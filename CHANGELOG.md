@@ -28,7 +28,9 @@ versioning follows SemVer once tagged releases begin.
   rather than deletes them (scrubbing the transitional credential
   columns to the never-matching placeholder hash, no TOTP secret, MFA
   off), owner-tier fixture teardown moves behind
-  migration-owner credentials, and migration/behavior checks cover the
+  migration-owner credentials (the manifest delete order now clears
+  user_roles ahead of the employee cluster — the deferred
+  scope_manager FK otherwise made manager-scoped tenants unerasable), and migration/behavior checks cover the
   principal matrix, actor-FK rejection, grants, scope shape, API-key
   type FK, erasure, and teardown.
 

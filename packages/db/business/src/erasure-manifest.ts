@@ -383,6 +383,13 @@ export const ERASURE_MANIFEST = {
         },
       ],
     },
+    // user_roles precedes the employee cluster: the deferred
+    // scope_manager FK (adr/0009) RESTRICTs employee deletion while any
+    // manager-scoped role survives, and nothing references user_roles —
+    // a leaf deletion order is the only FK-safe one. (Subject scope is
+    // unaffected: its rules are per-table, and the subjectRelease
+    // SET-NULL covers the subject-as-manager case.)
+    { table: "user_roles", tenant: "delete", subject: [USER_ID] },
     { table: "employments", tenant: "delete", subject: [EMP] },
     {
       table: "employees",
@@ -415,7 +422,6 @@ export const ERASURE_MANIFEST = {
       ],
     },
     { table: "mfa_recovery_codes", tenant: "delete", subject: [USER_ID] },
-    { table: "user_roles", tenant: "delete", subject: [USER_ID] },
     { table: "scope_groups", tenant: "delete" },
     { table: "sessions", tenant: "delete", subject: [USER_ID] },
     {

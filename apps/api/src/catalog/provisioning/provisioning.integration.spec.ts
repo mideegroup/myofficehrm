@@ -76,20 +76,6 @@ const DB =
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 120_000;
 const SETUP_TOKEN = "spec-setup-token-0123456789abcdef";
-// Slug prefixes this suite provisions — the beforeAll sweep hard-deletes
-// leftovers matching them so a crashed run's `active` tenant cannot
-// wedge the first-run gate on the next run (integration DBs are
-// dedicated, but local reruns after a kill leave rows behind).
-const SPEC_PREFIXES = [
-  "cc-",
-  "idem-",
-  "kr-",
-  "tf-",
-  "gate-",
-  "fixed-",
-  "other-",
-  "third-",
-];
 const SEED_PERMISSION_KEYS = [
   "user:invite",
   "team:read",
@@ -303,13 +289,16 @@ beforeAll(async () => {
   repo = app.get(AuthRepository);
   entitlementCheck = app.get(EntitlementCheckService);
 
-  // Self-healing sweep: any spec-prefixed tenant left by a crashed run
-  // goes away before the gate can see it.
+  // Virgin catalog required — the fixed-tenant describe's pinned gate
+  // counts EVERY non-deleted tenant, so a leftover of ANY origin closes
+  // provisioning before the pinned tenant is even born. Files run
+  // serially but in platform-dependent order (CI surfaced this: another
+  // file's leaked tenant is indistinguishable from a crashed run's
+  // residue), so the sweep covers every tenant, not just this suite's
+  // slugs — the same posture as provisioning.first-run.spec.ts.
   const stale = await platform.run((db) => listTenants(db));
   for (const t of stale) {
-    if (SPEC_PREFIXES.some((p) => t.slug.startsWith(p))) {
-      await cleanupTenant(t.id);
-    }
+    await cleanupTenant(t.id);
   }
 });
 
