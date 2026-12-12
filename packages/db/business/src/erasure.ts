@@ -7,7 +7,7 @@ import {
   type ErasureSubjectRule,
 } from "./erasure-manifest.js";
 import { SUBJECT_TYPE_LEAVE_REQUEST } from "./leave-queries.js";
-import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
+import { SEED_PLACEHOLDER_PASSWORD_HASH, SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import { optional, required } from "./migrate/config.js";
 import { connect, tx } from "./migrate/db.js";
 
@@ -775,11 +775,19 @@ export async function eraseSubjectRows(
                     status = 'revoked',
                     platform_user_id = NULL,
                     is_visible = false,
+                    password_hash = $4,
+                    totp_secret = NULL,
+                    mfa_enabled = false,
                     rowversion = rowversion + 1,
                     updated_by = $3,
                     updated_at = now()
               WHERE tenant_id = $1 AND id = $2`,
-            [tenantId, subject.userId, SYSTEM_PRINCIPAL_ID],
+            [
+              tenantId,
+              subject.userId,
+              SYSTEM_PRINCIPAL_ID,
+              SEED_PLACEHOLDER_PASSWORD_HASH,
+            ],
           );
           retained[key] = (retained[key] ?? 0) + (res.rowCount ?? 0);
           if ((res.rowCount ?? 0) > 0) {

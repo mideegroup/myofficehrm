@@ -7,7 +7,7 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
-- **PR-B: tenant security principals, uniform audit tails, actor
+- **Tenant security principals, uniform audit tails, actor
   integrity, and explicit role scopes** (2026-12-12, on
   `feature/tenant-principals` — uncommitted pending owner review):
   implements ADR 0009 across the business schema while keeping the
@@ -25,7 +25,9 @@ versioning follows SemVer once tagged releases begin.
   interactive auth excludes non-human principals, `self` scope resolves
   only the principal's own linked employee (including separated alumni),
   `app_runtime` loses DELETE on principals, subject erasure anonymises
-  rather than deletes them, owner-tier fixture teardown moves behind
+  rather than deletes them (scrubbing the transitional credential
+  columns to the never-matching placeholder hash, no TOTP secret, MFA
+  off), owner-tier fixture teardown moves behind
   migration-owner credentials, and migration/behavior checks cover the
   principal matrix, actor-FK rejection, grants, scope shape, API-key
   type FK, erasure, and teardown.

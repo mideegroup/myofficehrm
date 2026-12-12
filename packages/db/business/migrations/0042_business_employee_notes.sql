@@ -3,9 +3,9 @@
 -- the `notes` field-group entity — the body IS the restricted field,
 -- so every read/write of this table is scoped + audited (`03` §9's
 -- restricted-group posture; `notebody` is already an audit-redaction
--- deny-key). `author_id` is a value ref → business.users (the actor
--- that recorded the note — user lifecycle never blocks note
--- retention, same convention as `actor_id` on lifecycle_events).
+-- deny-key). `author_id` is a composite actor FK → business.users
+-- (adr/0009 — the principal that recorded the note; principals are
+-- never hard-deleted at runtime, so attribution never dangles).
 -- ON DELETE CASCADE: employee-parented, valueless without the parent
 -- (the `addresses` precedent — NO §10 visibility columns; it dies
 -- with the employee).
@@ -37,6 +37,10 @@ CREATE TABLE business.employee_notes (
       ON DELETE RESTRICT,
   CONSTRAINT employee_notes_deleted_by_actor_fkey
     FOREIGN KEY (tenant_id, deleted_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT employee_notes_author_id_actor_fkey
+    FOREIGN KEY (tenant_id, author_id)
       REFERENCES business.users (tenant_id, id)
       ON DELETE RESTRICT
 );

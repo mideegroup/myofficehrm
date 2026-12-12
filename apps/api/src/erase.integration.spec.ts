@@ -21,6 +21,7 @@ import {
   exportTenantRows,
   findTenantForErasure,
   resolveEraseSubject,
+  SEED_PLACEHOLDER_PASSWORD_HASH,
   SUBJECT_TYPE_LEAVE_REQUEST,
   SYSTEM_PRINCIPAL_ID,
   WORKFLOW_TYPE_LEAVE_REQUEST,
@@ -248,9 +249,9 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     await q(
       `INSERT INTO business.users
          (tenant_id, id, platform_user_id, email, normalized_email,
-          password_hash, display_name, status, totp_secret)
-       VALUES ($1, $2, $2, $3, $3, 'spec-hash', 'Era One', 'active', $4),
-              ($1, $5, $5, $6, $6, 'spec-hash', 'Era Two', 'active', NULL)`,
+          password_hash, display_name, status, totp_secret, mfa_enabled)
+       VALUES ($1, $2, $2, $3, $3, 'spec-hash', 'Era One', 'active', $4, true),
+              ($1, $5, $5, $6, $6, 'spec-hash', 'Era Two', 'active', NULL, false)`,
       [
         tenantId,
         u1,
@@ -946,10 +947,14 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         platform_user_id: string | null;
         is_visible: boolean;
         updated_by: string | null;
+        password_hash: string;
+        totp_secret: string | null;
+        mfa_enabled: boolean;
       }>(
         t,
         `SELECT email, normalized_email, display_name, status,
-                platform_user_id, is_visible, updated_by
+                platform_user_id, is_visible, updated_by,
+                password_hash, totp_secret, mfa_enabled
            FROM business.users
           WHERE tenant_id=$1 AND id=$2`,
         [t, seed.userId1],
@@ -963,7 +968,15 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         platform_user_id: null,
         is_visible: false,
         updated_by: SYSTEM_PRINCIPAL_ID,
+        // The retained principal must not keep the subject's credentials:
+        // the hash becomes the never-matching provisioning placeholder
+        // and the MFA enrollment dies with the secret (07 §1 erasure
+        // posture — revocation blocks use, scrubbing removes possession).
+        password_hash: SEED_PLACEHOLDER_PASSWORD_HASH,
+        totp_secret: null,
+        mfa_enabled: false,
       });
+      expect(principal[0]!.password_hash).not.toBe("spec-hash");
       expect(result.deleted["business.users"] ?? 0).toBe(0);
       expect(result.retained["business.users"]).toBe(1);
       for (const table of [

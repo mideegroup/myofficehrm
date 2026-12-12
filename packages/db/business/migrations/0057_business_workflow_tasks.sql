@@ -64,11 +64,11 @@ CREATE TABLE business.workflow_tasks (
   escalation_target           text,
   -- value ref → employees
   escalated_to_employee_id    uuid,
-  -- value ref → users — the real actor
+  -- actor FK → users — the real actor
   decided_by                uuid,
   decided_at                timestamptz,
   comment                   text,
-  -- value ref → users; NULL = system
+  -- actor FK → users; NULL = system
   completed_by                uuid,
   decision_idempotency_key  text,
   rowversion   bigint      NOT NULL DEFAULT 1,
@@ -109,6 +109,10 @@ CREATE TABLE business.workflow_tasks (
       ON DELETE RESTRICT,
   CONSTRAINT workflow_tasks_decided_by_actor_fkey
     FOREIGN KEY (tenant_id, decided_by)
+      REFERENCES business.users (tenant_id, id)
+      ON DELETE RESTRICT,
+  CONSTRAINT workflow_tasks_completed_by_actor_fkey
+    FOREIGN KEY (tenant_id, completed_by)
       REFERENCES business.users (tenant_id, id)
       ON DELETE RESTRICT
 );

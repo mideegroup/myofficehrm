@@ -181,7 +181,12 @@ teardown unless it special-cases roles. An optional trigger keyed on
 - **Per-tenant subject erasure:** scrub `email`/`display_name`, set
   `status='revoked'` and `platform_user_id = NULL`, delete the
   membership-index row; the employee's PII follows the existing
-  subject:employee scrub. Every actor FK stays valid — audit history
+  subject:employee scrub. While the transitional credential columns
+  still live on the principal (until PR-C moves them to the catalog
+  Account), the same scrub replaces `password_hash` with the
+  never-matching provisioning placeholder, clears `totp_secret`, and
+  disables `mfa_enabled` — revocation blocks *use*; erasure must also
+  end *possession* of the subject's credential material. Every actor FK stays valid — audit history
   keeps pointing at the (anonymised) principal. This **replaces** the
   current delete-the-user-row subject rule; the `api_keys` "dies with
   its creator" cascade goes too (keys belong to their `api_user`

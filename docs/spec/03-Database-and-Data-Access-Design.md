@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 1.15
+version: 1.16
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D25), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
@@ -1610,7 +1610,12 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   scrubs the principal's `email`/`displayName`, sets `status='revoked'`
   and `platformUserId = NULL`, and removes the `TenantMembership` row —
   it never deletes the `users` row, so every actor FK stays valid and the
-  audit history keeps pointing at the (anonymised) principal. This
+  audit history keeps pointing at the (anonymised) principal. While the
+  transitional credential columns remain on the principal (until PR-C
+  moves them to the catalog Account), the same scrub replaces
+  `password_hash` with the never-matching provisioning placeholder,
+  clears `totp_secret`, and disables `mfa_enabled` — revocation blocks
+  use; erasure must also end possession of the credential material. This
   replaces the current subject rule that deletes the `users` row (and,
   through it, the subject's `api_keys` by `created_by` — that cascade is
   retired with the `api_user` principal model). No SET-NULL release of

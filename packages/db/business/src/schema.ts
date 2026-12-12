@@ -2236,6 +2236,11 @@ export const employeeNotes = business.table(
       columns: [t.tenantId, t.deletedBy],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "employee_notes_author_id_actor_fkey",
+      columns: [t.tenantId, t.authorId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
   ],
 );
 
@@ -3985,6 +3990,11 @@ export const workflowTasks = business.table(
     foreignKey({
       name: "workflow_tasks_decided_by_actor_fkey",
       columns: [t.tenantId, t.decidedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "workflow_tasks_completed_by_actor_fkey",
+      columns: [t.tenantId, t.completedBy],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
   ],
