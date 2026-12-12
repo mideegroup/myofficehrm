@@ -7,6 +7,50 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Spec: core identity architecture — global Accounts, tenant security
+  principals, actor integrity, placement seam** (2026-12-12, on
+  `feature/core-identity-spec` — uncommitted pending owner review; docs
+  only, no code or schema change): constitution amendment `00` v0.6.0
+  (owner sign-off) rewrites the frozen §3 identity bullet — credentials,
+  MFA secrets, recovery codes, and platform sessions move to one global
+  catalog **Account** per person (`platform_users`, meaning widened from
+  vendor operators); tenant access stays tenant-owned as
+  `business.users` **security principals** (`user | api_user |
+  system_job | support`) + slim tenant sessions + RBAC under RLS. New
+  ADRs: **0008** (global accounts + two-step platform → tenant token
+  exchange via `POST /auth/select-tenant`; single-origin hosted tier with
+  token-`tid` resolution, host sources must agree; tenant
+  `SecurityPolicy` in business with typed columns — no double 2FA,
+  enrollment gate, step-up; `account_emails` primary + verified recovery
+  email in one uniqueness namespace; `tenant_memberships` replaces
+  IdentityStub; TOTP under a platform DEK; progressive (account, ip)
+  lockout counted from `account_auth_events`; web access tokens — platform
+  and tenant — in memory + `Authorization: Bearer` only; tenant-session
+  create-or-reuse anchored by a partial unique), **0009** (principal
+  CHECKs + deliberate partial uniques, constant `SYSTEM_PRINCIPAL_ID`,
+  support principal per operator, API keys bound to an `api_user`
+  principal with no `scopes` jsonb, **uniform ownership/audit tail
+  `rowversion, created_by, created_at, updated_by, updated_at,
+  deleted_by, deleted_at` on every tenant-scoped business table**
+  (append-only tables included; today only `rowversion` is universal),
+  composite RESTRICT FKs on every tail and domain actor column — NO
+  ACTION on
+  users' self-refs, ISO tables exempt — no runtime DELETE on users via
+  grant, subject erasure = anonymisation, `user_roles.scope_type ∈ {all,
+  self, scoped}`, employment-stint-bound leave decided/build deferred),
+  **0010** (`isolation_tier` + logical `db_cluster_key`, routing
+  `TENANT_EXECUTOR` / `TenantDbResolver`, env-only connection strings,
+  fail closed). ADR 0002 → superseded; 0004/0006/0007 amended. Decision
+  log: F3/F6/F7/F8/F13/D20 revised, D23–D25 added, four superseded rows.
+  Specs: `01` v0.4, `02` v0.9, `03` v1.15, `05` v0.5, `07` v0.6, `08`
+  v0.8, `09` v0.4, `13` v0.10, `14` v0.11, `16` v0.3, `employee-core`
+  v0.9.4, `leave` v0.9.3 (F-LEAVE-8);
+  `AGENTS.md` tenancy rules. Implementation follows as PR-B (principals +
+  audit tail + actor FKs + `scope_type`, columns and constraints in one
+  pass), PR-C (Accounts + exchange), PR-D (account
+  recovery hardening), PR-E (placement seam); the leave stint binding is
+  its own card.
+
 - **Platform optimistic-concurrency primitive — `rowversion` wire +
   client contract** (2026-12-10, on `feature/platform-rowversion-contract`
   — uncommitted pending owner review): the `02` §10.1 contract end to end,

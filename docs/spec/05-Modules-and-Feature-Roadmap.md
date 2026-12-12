@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 00 (decisions), 12 (edition boundary), 15 (payroll detail)
-last-updated: 2026-11-23
+last-updated: 2026-12-12
 -->
 
 Two principles govern this document:
@@ -52,7 +52,7 @@ Scheduled notifications · Report improvements · Shift basics
 
 ### V1.5 — commercial launch (**first revenue surface** — `00` D2b)
 Entitlement service live · **SaaS tier** (provisioning, metering, billing,
-subdomain-per-tenant) · **Payroll framework + statutory pack #1 = Sri Lanka**
+single-origin tenant selection — `00` F13) · **Payroll framework + statutory pack #1 = Sri Lanka**
 (D10) · **Mobile app v1 on ESS/BFF v1** (`13`,
 `16`) · SSO/SCIM pack *if D12 lands mid-market-first* · Premium packaging
 (private packages + signed tokens)

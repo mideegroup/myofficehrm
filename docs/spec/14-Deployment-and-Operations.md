@@ -2,12 +2,14 @@
 
 <!--
 status: normative
-version: 0.10
+version: 0.11
 class: normative
 owner: product owner
-depends-on: 00 (F3, F6–F8, F13, D4, D8, D19), 03 (catalog schema, §11 RLS/migration rules),
-            adr/0007 (placement + isolation tiers), 12 (procurement assets)
-last-updated: 2026-12-10
+depends-on: 00 (F3, F6–F8, F13, D4, D8, D19, D23, D24), 03 (catalog schema, §11 RLS/migration rules),
+            adr/0007 (placement + isolation tiers), adr/0008 (Accounts),
+            adr/0009 (principals), adr/0010 (placement routing),
+            12 (procurement assets)
+last-updated: 2026-12-12
 -->
 
 Deployment topology and the operations layer for all three modes. One
@@ -23,11 +25,11 @@ invariant up front:
 
 | | Self-hosted | SaaS | Dedicated |
 |---|---|---|---|
-| Infra | User's Postgres; docker-compose canonical, Helm later | Managed Postgres cluster(s); wildcard subdomain routing | Separate dedicated deployment (isolation is deployment-level, `adr/0007`); catalog holds exactly one tenant |
-| Install | First-run wizard → catalog seed + tenant row #1 provisioned (single-tenant deployment, fixed tenant id) | Signup → subdomain claim → provisioning job | Ops-driven provisioning + residency pinning |
+| Infra | User's Postgres; docker-compose canonical, Helm later | Managed Postgres cluster(s); one origin — tenant context from the signed tenant token (`adr/0008`), no wildcard subdomain routing | Separate dedicated deployment (isolation is deployment-level, `adr/0007`); catalog holds exactly one tenant |
+| Install | First-run wizard → catalog seed + tenant row #1 provisioned (single-tenant deployment, fixed tenant id) | Signup → slug claim → provisioning job → admin accepts invite (creates/links Account) → `select-tenant` | Ops-driven provisioning + residency pinning |
 | License | Signed token upload (D4) | Plan flags in catalog | Plan flags + instance PITR |
 | Baseline deps | **Postgres only** — no Redis (in-process queue), no S3 (local disk via `StorageProvider`), push relay optional (D8) | Redis/queue + object storage | Same as SaaS, isolated |
-| Addressing | Any URL the operator chooses | `tenant.myofficehrm.com` (F13) | Custom domain or dedicated subdomain |
+| Addressing | Any URL the operator chooses | One origin (e.g. `app.myofficehrm.com`); tenant picked via `select-tenant` (F13); vanity hosts via `TENANT_HOST_MAP` are the exception | Custom domain via `TENANT_HOST_MAP` (must agree with the tenant token), or the dedicated deployment's own origin |
 
 The self-hosted row is the differentiator — `01`'s "easy to install" means
 *one compose file and Postgres*. Every optional dependency is exactly that:
@@ -63,8 +65,12 @@ Mechanism is specced in `03` §11 (`INSERT tenants` + tenant-scoped seed +
 retryable external side effects — never `CREATE DATABASE`). This doc owns
 the **flow**:
 
-- `ProvisioningJob` steps (`03` §2): `insertTenant → seed → registerStub →
-  entitlement → welcome → activate` — resumable, retried, failure-stated.
+- `ProvisioningJob` steps (`03` §2): `insertTenant → seed → entitlement →
+  welcome → activate` — resumable, retried, failure-stated. `seed` writes
+  the system principal (`SYSTEM_PRINCIPAL_ID`) first, then RBAC, the
+  security policy, and the **invited** admin principal — no Account is
+  created at provisioning; the admin creates or links their Account at
+  invite acceptance (`adr/0008`). `registerStub` is removed.
   Shipped commit boundaries (P1-T5): tenant birth commits on
   `PLATFORM_EXECUTOR` — gate recount + `INSERT tenants` inside one
   transaction under `pg_advisory_xact_lock`. `seed` is a SEPARATE
@@ -73,32 +79,44 @@ the **flow**:
   catalog→business crossing — per `03` §11's rule that transactions
   stay inside one executor and cross-domain writes orchestrate with
   reconciliation, never 2PC. The external side effects (welcome mail,
-  stub sync, entitlement fan-in) are not transactional either — the
-  job table is their transaction.
+  entitlement fan-in) are not transactional either — the job table is
+  their transaction.
 - **Self-hosted**: the setup wizard *is* the provisioning flow — first org =
   tenant #1, a single-tenant deployment with a fixed tenant identifier
   (`adr/0007`). Adding orgs later uses the same path via admin UI.
   The wizard/admin-UI surfaces are the spec target; the shipped entry
   points today are the headless CLI (`node dist/provision.js`) and the
   `/setup/*` API — same ledger, same step order, same resume semantics.
-- **SaaS**: subdomain claim → provision → activate. Abandoned-signup cleanup
+- **SaaS**: slug claim → provision → activate (the slug is the tenant's
+  handle and vanity-host key; hosted access is single-origin with
+  token-based tenant selection, `adr/0008`). Abandoned-signup cleanup
   policy (unactivated tenants expire).
-- **IdentityStub sync**: provisioning writes the stub for the initial admin;
-  invite flows write stubs per new user; deletion removes them. Reconciliation
-  job rebuilds the index — the stub is derived, never authoritative (`00` F7).
-  (Invite-stub writes and the reconciliation job are the spec target;
-  shipped today is the `registerStub` step writing the seeded admin's
-  stub — `apps/api` invite-accept does not write stubs yet.)
+- **Placement**: new tenants default to `isolation_tier='shared'`,
+  `db_cluster_key='default'` (`adr/0010`). Moving a tenant to a dedicated
+  cluster (export → import → flip key → verify) is deferred tooling;
+  until per-cluster migration iteration lands the runtime refuses
+  non-`default` keys.
+- **Membership index sync** (replaces IdentityStub sync): invite
+  acceptance writes the `TenantMembership` row; principal status changes
+  update its mirror; anonymisation removes it. A reconciliation job
+  rebuilds the index from principals — it is derived, never authoritative
+  (`00` F7); `select-tenant` always re-verifies the business principal.
 - **Deletion**: `active → suspended → deleting → (export offered) → gone`.
-  Suspension blocks auth but preserves data — **never delete on suspend.**
-  Deletion removes the tenant's scoped business rows (after export window)
-  with `ON DELETE CASCADE` discipline + crypto-shred of the tenant DEK, and
-  removes catalog rows.
+  Suspension blocks tenant entry (`select-tenant` and tenant-token
+  resolution both require `active`) but preserves data — **never delete on
+  suspend.** Deletion removes the tenant's scoped business rows (after
+  export window) with `ON DELETE CASCADE` discipline + crypto-shred of the
+  tenant DEK, and removes the tenant's catalog rows (memberships,
+  entitlements, ledger). Accounts survive — they belong to people, not
+  tenants.
 
 ### SaaS addressing ops
-Wildcard `*.myofficehrm.com` TLS cert; subdomain → tenant resolution at the
-edge (Tenant.slug → catalog lookup → request-scoped tenant context). Custom
-domains map via tenant-level config + cert provisioning (dedicated tier first).
+Hosted tier = **one origin** (`adr/0008`): login, tenant picker, and app
+share it; the tenant context comes from the signed tenant token minted by
+`select-tenant`, so no per-tenant subdomain or wildcard cert is required.
+Vanity hosts / custom domains map via `TENANT_HOST_MAP` + cert
+provisioning (dedicated tier first); when a vanity host and a tenant
+token both resolve, they must agree.
 
 ## 3. Migrations on the Shared Schema — the section that needs the most care
 
@@ -173,6 +191,9 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
     bytes base64 + sha256, and the migration-ledger position the
     export was taken at. Per-subject export is the same machinery
     scoped to one employee (`03` §11's table set + linked-user rows).
+    Exports never contain credentials — password hashes, TOTP secrets,
+    recovery codes, and platform sessions belong to the catalog Account
+    (`adr/0008`).
 - **Tenant delete/erasure**: scoped row delete with `ON DELETE CASCADE`
   discipline + crypto-shred of the tenant DEK (`03` §9/§11) — a recorded
   capability regression vs drop-database.
@@ -211,6 +232,16 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
     specific tenants row when a tombstone released the slug and a
     replacement claimed it. Stdout-only JSON report — the export
     artifact's path is printed, never its contents.
+  - *Principal anonymisation (`adr/0009`):* subject erasure anonymises
+    the linked `users` principal (`status='revoked'`, `platform_user_id
+    = NULL`, PII scrubbed) instead of deleting it — actor FKs stay valid
+    — and removes the `TenantMembership` row. The person's Account and
+    their other tenants are untouched. Tenant teardown deletes principals
+    last (their self-FKs are `NO ACTION`).
+  - *Account erasure (`adr/0008`, operator path — spec target):* allowed
+    only when the Account has no non-revoked memberships (or after each
+    tenant anonymises the principal); deletes the Account and its
+    CASCADE children; recorded in `PlatformAuditLog`.
 - Upgrade runbooks + SaaS maintenance-window policy.
 
 ## 6. Observability & Compliance Ops
@@ -253,11 +284,17 @@ domains map via tenant-level config + cert provisioning (dedicated tier first).
   `CatalogDekAudit`) and `tenant.erase.export|subject|tenant` (the
   `erase.ts` operator path) — crypto-shred and erasure are never
   silent.
-- **Support/break-glass access** (F7 consequence): platform staff have no
-  standing credentials in tenant scopes. Support access is either a
-  per-tenant time-boxed support account or audited signed tokens — every
-  access logged to `PlatformAuditLog` and visible to the tenant admin. No
-  silent access.
+- **Support/break-glass access** (F7 consequence, `adr/0009`): platform
+  staff have no standing access in tenant scopes. Operator authority is a
+  `platform_operator_grants` row on the operator's own Account (`support`
+  role). Break-glass creates (or re-enables) that operator's **own**
+  `support` principal in the tenant (`user_type='support'`,
+  `platform_user_id` = the operator's Account, `is_visible=false`),
+  time-boxed and `disabled` outside the window — never a shared support
+  identity. Every access is logged to `PlatformAuditLog`, every tenant
+  write is stamped with the support principal (visible in tenant audit),
+  and the tenant admin sees it. No silent access. (The break-glass flow
+  itself remains a spec target.)
 - **Secrets**: catalog credentials, license signing keys, relay keys live in
   a secrets store (env vars for self-host minimum; KMS/vault for SaaS).
 - **Compliance assets** (`12` §8 — operational owners here):

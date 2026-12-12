@@ -13,7 +13,10 @@ absorbed into `00`).
 ```text
 apps/
 ├── api/src/
-│   ├── catalog/    catalog-DB modules only (platform executor)
+│   ├── catalog/    catalog-DB modules only (platform executor) —
+│   │               incl. accounts/ (global login, platform sessions,
+│   │               Account MFA/email/recovery, membership index,
+│   │               select-tenant orchestration — adr/0008)
 │   ├── shared/     infra + DB executors (the job runner, crypto,
 │   │               providers, auth/scope machinery live here too)
 │   ├── platform/   business-DB platform services (incl. workflows)
@@ -133,17 +136,45 @@ proves every denied edge fires and every allowed edge stays silent
 
 - Server-side tenant resolution only — request → `Tenant` row →
   `tenant_id` context; never trust browser-supplied tenant IDs
-  (spec 00 §3, 02 §4)
+  (spec 00 §3, 02 §4). Sources are host config (`TENANT_FIXED_ID`,
+  `TENANT_HOST_MAP`) and the `tid` of a verified **tenant-audience**
+  token minted by `POST /auth/select-tenant` after an authoritative
+  membership check (`docs/adr/0008`); host and token must agree. Routes
+  are tenant-scoped by default — only `@PlatformScope()` routes run
+  without tenant context, and platform/tenant token audiences are never
+  interchangeable
   *(runtime — enforced by executor construction + RLS, not lint)*
 - Tenant context is transaction-scoped: `withTenant()` issues `SET LOCAL
   app.current_tenant_id` inside the transaction — never session-level
   `SET`, never `tenant_id` filtering as a substitute for RLS
   *(runtime — enforced by executor construction + RLS, not lint)*
-- Users, sessions, refresh tokens, audit — everything tenant-scoped lives
-  as rows in the shared business DB under RLS + `FORCE`; catalog/platform
-  tables are platform-global (no policy; `tenant_id` where present is a
-  plain `Tenant` reference, never an isolation key)
+- **Credentials belong to the global Account in catalog**
+  (`platform_users` + `account_emails`/`account_tokens`/
+  `mfa_recovery_codes`/`platform_sessions` — `docs/adr/0008`): password
+  hashes, TOTP secrets, recovery codes, and refresh credentials are never
+  written to business tables. **Tenant access is tenant-owned**:
+  principals (`business.users`), RBAC, tenant sessions, the tenant
+  `security_policies`, and audit live as rows in the shared business DB
+  under RLS + `FORCE`. Catalog/platform tables are platform-global (no
+  policy; `tenant_id` where present is a plain `Tenant` reference, never
+  an isolation key) and never hold tenant authorization
   *(runtime — enforced by executor construction + RLS, not lint)*
+- Every tenant-scoped business table carries the uniform audit tail
+  `rowversion, created_by, created_at, updated_by, updated_at,
+  deleted_by, deleted_at` (spec 03 §10 — new tables included). Every
+  business actor column (the tail's `created_by`/`updated_by`/
+  `deleted_by`, `actor_id`, `decided_by`, `published_by`, …) is a
+  composite FK to a tenant principal — stamp the acting principal, or
+  `SYSTEM_PRINCIPAL_ID` for system writes; never invent a uuid. Principals are never
+  hard-deleted at runtime (`app_runtime` holds no DELETE on
+  `business.users`); erasure anonymises them (`docs/adr/0009`)
+  *(DB-enforced — FKs + grants; drift-audited)*
+- Cross-store reads in the auth path go through ports implemented in
+  `catalog/` (`TENANT_DIRECTORY`, `PLATFORM_SESSION_DIRECTORY`,
+  `MEMBERSHIP_INDEX`) — `shared/` never imports the platform executor;
+  `TENANT_EXECUTOR` routes by the tenant's `db_cluster_key`
+  (`TenantDbResolver`, `docs/adr/0010`) behind the unchanged interface
+  *(lint: element matrix + `importNames` bans)*
 - Request-time entitlement checks read the tenant-scoped `TenantSetting`
   snapshot in the business DB, never catalog
   *(runtime — enforced by executor construction + RLS, not lint)*
@@ -176,7 +207,9 @@ proves every denied edge fires and every allowed edge stays silent
   coverage test fails on an unregistered table. `dropTenantFixtures`,
   the owner-tier erasure engine (`erasure.ts`), and the `erase`
   operator path all consume it; `app_runtime` never runs erasure
-  (`14` §5's credential rule).
+  (`14` §5's credential rule). Subject erasure **anonymises** the
+  `business.users` principal (never deletes it — actor FKs stay valid);
+  Account erasure is a separate catalog path (`docs/adr/0008`/`0009`).
 - **Spikes (`tooling/`):** `migration-spike` (single-DB runner proof) and
   `orm-spike` (ORM decision evidence — `adr/0003`) are Phase-0 prototypes;
   product code never imports them. Run them with
