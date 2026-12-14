@@ -39,6 +39,13 @@ const envSchema = z.object({
   ),
   CATALOG_DATABASE_URL: z.url(),
   BUSINESS_DATABASE_URL: z.url(),
+  // The deployment topology (spec 14 §1). Security-relevant because SaaS
+  // implies MFA for privileged tenant roles (07 §1); self-hosted and
+  // dedicated deployments leave MFA to the tenant SecurityPolicy.
+  DEPLOYMENT_TOPOLOGY: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.enum(["selfhosted", "saas", "dedicated"]).default("selfhosted"),
+  ),
   // Self-hosted single-tenant deployment: every request resolves to this
   // catalog `tenants.id` (isolation tier per adr/0007).
   TENANT_FIXED_ID: z.preprocess(

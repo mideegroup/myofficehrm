@@ -158,6 +158,17 @@ export function accountExists(): HttpException {
   );
 }
 
+/** Principal lifecycle transition rejected — 409, state conflict. */
+export function principalStatusInvalid(): HttpException {
+  return new HttpException(
+    {
+      code: AUTH_ERROR_CODES.PRINCIPAL_STATUS_INVALID,
+      message: "The principal status transition is not allowed",
+    },
+    HttpStatus.CONFLICT,
+  );
+}
+
 export function validationFailed(
   issues: { path: string; message: string }[],
 ): HttpException {

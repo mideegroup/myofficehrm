@@ -23,6 +23,10 @@ import type { PlatformPrincipal } from "../../shared/auth/principal.js";
 import type { RequestMeta } from "../../shared/auth/request-meta.js";
 import { TenantAccessRepository } from "../../shared/auth/tenant-access.repository.js";
 import {
+  hostBoundTenantId,
+  TenantContext,
+} from "../../shared/tenancy/tenant-context.js";
+import {
   TENANT_DIRECTORY,
   type TenantDirectory,
 } from "../../shared/tenancy/tenant-directory.js";
@@ -63,6 +67,7 @@ export class TenantEntryService {
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
     @Inject(AccountAuthService) private readonly auth: AccountAuthService,
     @Inject(AccountMfaService) private readonly mfa: AccountMfaService,
+    @Inject(TenantContext) private readonly tenantContext: TenantContext,
   ) {}
 
   async selectTenant(
@@ -87,6 +92,14 @@ export class TenantEntryService {
       throw tenantAccessDenied();
     };
 
+    const hostTenant = hostBoundTenantId(this.tenantContext.get());
+    if (hostTenant !== undefined && hostTenant !== input.tenantId) {
+      // On fixed/vanity/subdomain origins the host is itself the tenant
+      // authority. Accepting another workspace here would mint a token every
+      // later request must reject as a host/token disagreement.
+      return deny("host-tenant-mismatch");
+    }
+
     const tenant = await this.directory.findTenantById(
       input.tenantId as TenantId,
     );
@@ -104,7 +117,7 @@ export class TenantEntryService {
     });
     switch (outcome.kind) {
       case "denied":
-        return deny("not-member");
+        return deny(outcome.reason ?? "not-member");
       case "policy-denied":
         return deny(outcome.reason);
       case "mfa-enrollment-required":

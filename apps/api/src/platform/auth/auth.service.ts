@@ -8,7 +8,10 @@ import {
   type MembershipIndex,
 } from "../../shared/auth/account-ports.js";
 import { AuthRepository } from "../../shared/auth/auth.repository.js";
-import { permissionDenied } from "../../shared/auth/errors.js";
+import {
+  permissionDenied,
+  principalStatusInvalid,
+} from "../../shared/auth/errors.js";
 import {
   DEFAULT_SECURITY_POLICY,
   toSecurityPolicyView,
@@ -91,12 +94,13 @@ export class AuthService {
   // ── Principal status (adr/0009) + the index mirror (adr/0008) ───────
 
   /**
-   * `active` ⇄ `disabled`, or terminal `revoked`. A disable/revoke kills
-   * the principal's tenant sessions here (`principal-revoked`); the
-   * membership index mirrors the new status (revoked → no row). The
-   * guard's per-request principal load already refuses a non-active
-   * principal, so the session revoke is belt-and-braces for the admin
-   * view.
+   * `active` ⇄ `disabled`, or terminal `revoked`, plus revocation of an
+   * unaccepted invitation. The tenant transaction in `AuthRepository` locks
+   * and re-reads the principal, so terminal revocation cannot be reversed by
+   * a stale concurrent reactivation; it also kills sessions, revokes pending
+   * invitations, and attributes the event to the acting admin in one commit.
+   * The membership index mirrors the committed status afterwards (revoked →
+   * no row).
    */
   async setPrincipalStatus(
     principal: AuthPrincipal,
@@ -104,28 +108,20 @@ export class AuthService {
     status: "active" | "disabled" | "revoked",
     meta: RequestMeta,
   ): Promise<void> {
-    const target = await this.repository.findUserById(userId);
-    if (target === undefined || target.status === "revoked") return;
-    if (status === "active" && target.platformUserId === null) {
-      // An invited principal activates only through invite acceptance
-      // (users_active_account_check would refuse it anyway).
-      return;
-    }
-    await this.repository.setStatus(userId, status, principal.userId);
-    if (status !== "active") {
-      await this.repository.revokeUserSessions(
-        userId,
-        "principal-revoked",
-        principal.userId,
-      );
-    }
-    await this.repository.recordAuthEvent({
-      eventType: "principal-status-change",
-      success: true,
-      meta,
+    const outcome = await this.repository.changePrincipalStatus({
       userId,
-      failureReason: `${target.status}->${status}`,
+      status,
+      actorId: principal.userId,
+      meta,
     });
+    if (outcome.kind === "invalid") throw principalStatusInvalid();
+    if (outcome.kind === "missing") return;
+
+    // The membership row is derived and outside the tenant transaction.
+    // Mirror it even for an idempotent no-op so a retry after the first
+    // call's catalog-side failure converges rather than waiting for the
+    // reconcile job.
+    const target = outcome.user;
     if (target.platformUserId !== null && this.memberships !== undefined) {
       const mirror = membershipStatusFor(status);
       if (mirror === undefined) {

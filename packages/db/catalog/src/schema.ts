@@ -114,6 +114,10 @@ export const platformSessions = catalog.table(
       .notNull()
       .references(() => platformUsers.id, { onDelete: "restrict" }),
     refreshTokenHash: text("refresh_token_hash").notNull(),
+    previousRefreshTokenHashes: text("previous_refresh_token_hashes")
+      .array()
+      .notNull()
+      .default(sql`'{}'`),
     authMethod: text("auth_method", { enum: ["password", "sso"] })
       .notNull()
       .default("password"),

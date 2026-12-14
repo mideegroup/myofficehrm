@@ -15,12 +15,33 @@ versioning follows SemVer once tagged releases begin.
   principals retain RBAC and RLS without credential columns. Adds Account
   tombstone erasure, idempotent invite linking and membership reconciliation,
   plus the web tenant picker, switching and MFA enrollment gate. Spec 03
-  v1.17 reconciles RESTRICT Account FKs, tombstone erasure and normalized
-  attempted-email telemetry (D1–D3); catalog audit conventions, security-policy
-  naming and unconditional Account-email uniqueness follow D4–D6.
+  v1.18 reconciles RESTRICT Account FKs, tombstone erasure, normalized
+  attempted-email telemetry (D1–D3) and review-hardened identity lifecycle
+  semantics; catalog audit conventions, security-policy naming and
+  unconditional Account-email uniqueness follow D4–D6.
   Pre-PR review: automatic stale-binding and expiry revocations stamp the
   system principal; the optional `tenantSessionId` hint is explicitly
   documented as currently ignored, with actor/convergence regression tests.
+  Security review hardening: admin tenant-session revocation is not undone
+  by refresh-driven re-entry; refresh reuse detection distinguishes a
+  rotated-out valid credential from a never-valid secret via
+  `previous_refresh_token_hashes`; `DEPLOYMENT_TOPOLOGY=saas` implies MFA for
+  seeded privileged roles; principal status transitions are validated in a
+  row-locked tenant transaction with actor-correct events, terminal
+  revocation and invitation-token invalidation; invite preflight rejects
+  ineligible principals before Account creation, and new invite Accounts
+  activate only after the tenant link commits so a cross-store race cannot
+  leave an unlinked active Account; host-resolved origins bind
+  membership discovery and selection to their usable tenant (specs `02`
+  v0.10, `03` v1.18, `07` v0.7, `13` v0.11, `14` v0.12).
+  Follow-up hardening: `previous_refresh_token_hashes` retains only the
+  newest 20 rotated-out credential hashes so long-lived platform sessions do
+  not grow without bound; replay detection remains exact inside that window,
+  while older evidence is explicitly indistinguishable from a forged secret
+  (specs `03` v1.19, `07` v0.8, `13` v0.12; ADR 0006/0008 semantics
+  updated). Role-based SaaS MFA policy evaluation is factored into a pure
+  helper with unit coverage for privileged and non-privileged topology
+  outcomes.
   **Pre-release schema reset:** CREATE migrations are reshaped and renumbered
   contiguously to 0001–0092; development databases must be rebuilt with
   `docker compose down -v` (destroys local database volumes; export anything

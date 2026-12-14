@@ -194,6 +194,23 @@ export async function setAccountStatus(
     .where(eq(platformUsers.id, id));
 }
 
+/**
+ * Invite acceptance's activation compare-and-set. The status predicate is
+ * part of the UPDATE so a concurrent erase/disable cannot be overwritten by
+ * a stale read: Postgres re-evaluates it after the row lock is acquired.
+ */
+export async function activateInvitedAccount(
+  db: Db,
+  id: string,
+): Promise<AccountRow | undefined> {
+  const rows = await db
+    .update(platformUsers)
+    .set({ status: "active", updatedAt: new Date() })
+    .where(and(eq(platformUsers.id, id), eq(platformUsers.status, "invited")))
+    .returning();
+  return rows[0];
+}
+
 /** Account-wide soft-lock bookkeeping + last-login stamp. */
 export async function updateAccountLoginState(
   db: Db,
@@ -347,8 +364,9 @@ export async function findPlatformSessionById(
   return row;
 }
 
-/** Rotation lock — concurrent refreshes serialize; the loser reads the
- *  post-rotation hash and lands as reuse detection. */
+/** Rotation lock — concurrent refreshes serialize; the loser's rotated-out
+ *  credential lands in the bounded `previousRefreshTokenHashes` evidence
+ *  window used for reuse detection. */
 export async function lockPlatformSessionById(
   tx: PlatformTx,
   id: string,
@@ -365,7 +383,11 @@ export async function lockPlatformSessionById(
 export async function rotatePlatformSessionToken(
   db: Db,
   id: string,
-  patch: { refreshTokenHash: string; lastUsedAt: Date },
+  patch: {
+    refreshTokenHash: string;
+    previousRefreshTokenHashes: string[];
+    lastUsedAt: Date;
+  },
 ): Promise<void> {
   await db
     .update(platformSessions)

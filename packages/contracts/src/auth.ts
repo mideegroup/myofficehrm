@@ -47,6 +47,10 @@ export const AUTH_ERROR_CODES = {
   /** select-tenant: MFA enrolled but this platform session is not
    *  MFA-verified — the body carries a step-up challenge. */
   MFA_STEP_UP_REQUIRED: "MFA_STEP_UP_REQUIRED",
+  /** Principal status: the requested lifecycle transition is not allowed
+   *  (including any transition out of terminal `revoked`, disabling an
+   *  unaccepted invitation, or activating an unlinked principal). */
+  PRINCIPAL_STATUS_INVALID: "PRINCIPAL_STATUS_INVALID",
 } as const;
 export type AuthErrorCode =
   (typeof AUTH_ERROR_CODES)[keyof typeof AUTH_ERROR_CODES];

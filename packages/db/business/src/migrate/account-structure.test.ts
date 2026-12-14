@@ -92,6 +92,10 @@ describe("adr/0008 global-account migration structure", () => {
     expect(emails).toContain(
       "CONSTRAINT account_emails_platform_user_id_kind_key UNIQUE (platform_user_id, kind)",
     );
+    const sessions = byTable("catalog", "platform_sessions").sql;
+    expect(sessions).toContain(
+      "previous_refresh_token_hashes text[] NOT NULL DEFAULT '{}'",
+    );
   });
 
   it("append-only catalog tables revoke UPDATE/DELETE from app_runtime", () => {
@@ -117,6 +121,9 @@ describe("adr/0008 global-account migration structure", () => {
     expect(sql).toContain("idle_expires_at timestamptz NOT NULL");
     expect(sql).toContain(
       "CREATE UNIQUE INDEX sessions_tenant_platform_session_live_key ON business.sessions (tenant_id, platform_session_id) WHERE revoked_at IS NULL",
+    );
+    expect(sql).toContain(
+      "CREATE INDEX sessions_tenant_platform_admin_revoked_idx ON business.sessions (tenant_id, platform_session_id) WHERE revoked_reason = 'admin-revoke'",
     );
   });
 

@@ -623,6 +623,9 @@ export const sessions = business.table(
     uniqueIndex("sessions_tenant_platform_session_live_key")
       .on(t.tenantId, t.platformSessionId)
       .where(isNull(t.revokedAt)),
+    index("sessions_tenant_platform_admin_revoked_idx")
+      .on(t.tenantId, t.platformSessionId)
+      .where(eq(t.revokedReason, "admin-revoke")),
     foreignKey({
       name: "sessions_created_by_actor_fkey",
       columns: [t.tenantId, t.createdBy],

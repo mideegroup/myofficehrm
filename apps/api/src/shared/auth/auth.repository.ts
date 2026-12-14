@@ -27,6 +27,7 @@ import {
   listScopedUserGrants,
   listSessionsForUser,
   listUserTokensForUser,
+  lockUserById,
   markUserToken,
   revokePendingUserTokens,
   revokeSession,
@@ -68,6 +69,12 @@ import type { ScopedGrant } from "./principal.js";
 import { isInteractiveUser, type InteractiveUserRow } from "./rows.js";
 
 type MutableScopedGrant = Omit<ScopedGrant, "keys"> & { keys: Set<string> };
+
+export type PrincipalStatusChangeOutcome =
+  | { kind: "missing" }
+  | { kind: "unchanged"; user: UserRow }
+  | { kind: "invalid"; user: UserRow }
+  | { kind: "changed"; user: UserRow; previousStatus: UserStatus };
 
 /** Guard touch throttle — a busy tab must not write per request. */
 const SESSION_TOUCH_THROTTLE_MS = 60_000;
@@ -135,9 +142,84 @@ export class AuthRepository {
     actorId?: string,
   ): Promise<void> {
     const tenantId = this.tenantId();
-    return this.executor.withTenant(tenantId, (tx) =>
-      setUserStatus(tx, userId, status, actorId),
-    );
+    return this.executor.withTenant(tenantId, async (tx) => {
+      await setUserStatus(tx, userId, status, actorId);
+    });
+  }
+
+  /**
+   * The principal status transition unit — ONE tenant transaction: lock the
+   * principal, re-read its current state, validate the lifecycle transition,
+   * revoke dependent sessions/invitations, write the status, and record the
+   * auth event with the ACTING principal as `createdBy` (`userId` remains the
+   * subject). The row lock is the race control: a concurrent revocation
+   * commits before a blocked reactivation reads state, so a stale read can
+   * never reverse terminal revocation.
+   *
+   * Lifecycle rules (adr/0009 + invite lifecycle):
+   *  - `revoked` is terminal;
+   *  - an `invited` principal may only be revoked here — activation belongs
+   *    to invite acceptance, and disabling it would be irreversible;
+   *  - `active` requires a linked Account (`users_active_account_check`).
+   */
+  changePrincipalStatus(input: {
+    userId: string;
+    status: "active" | "disabled" | "revoked";
+    actorId: string;
+    meta: { ip?: string; userAgent?: string };
+  }): Promise<PrincipalStatusChangeOutcome> {
+    const tenantId = this.tenantId();
+    return this.executor.withTenant(tenantId, async (tx) => {
+      const now = new Date();
+      const target = await lockUserById(tx, input.userId);
+      if (target === undefined) return { kind: "missing" };
+      if (target.status === input.status) {
+        return { kind: "unchanged", user: target };
+      }
+      if (
+        target.status === "revoked" ||
+        (target.status === "invited" && input.status !== "revoked") ||
+        (input.status === "active" && target.platformUserId === null)
+      ) {
+        return { kind: "invalid", user: target };
+      }
+
+      if (input.status !== "active") {
+        await revokeSessionsForUser(
+          tx,
+          target.id,
+          "principal-revoked",
+          now,
+          input.actorId,
+        );
+        await revokePendingUserTokens(tx, target.id, now, input.actorId);
+      }
+      const updated = await setUserStatus(
+        tx,
+        target.id,
+        input.status,
+        input.actorId,
+      );
+      if (updated === undefined) {
+        throw new Error("principal status transition lost a locked row");
+      }
+      await insertAuthenticationEvent(tx, tenantId, {
+        userId: target.id,
+        eventType: "principal-status-change",
+        success: true,
+        failureReason: `${target.status}->${input.status}`,
+        ...(input.meta.ip === undefined ? {} : { ip: input.meta.ip }),
+        ...(input.meta.userAgent === undefined
+          ? {}
+          : { userAgent: input.meta.userAgent }),
+        createdBy: input.actorId,
+      });
+      return {
+        kind: "changed",
+        user: updated,
+        previousStatus: target.status,
+      };
+    });
   }
 
   // ── SecurityPolicy (the tenant ENTRY policy) ────────────────────────
@@ -501,6 +583,8 @@ export class AuthRepository {
     meta: { ip?: string; userAgent?: string };
     failureReason?: string;
     userId?: string;
+    /** The acting principal when it differs from the subject (`userId`). */
+    actorId?: string | null;
   }): Promise<void> {
     return this.recordEvent({
       ...(input.userId === undefined ? {} : { userId: input.userId }),
@@ -513,6 +597,7 @@ export class AuthRepository {
       ...(input.meta.userAgent === undefined
         ? {}
         : { userAgent: input.meta.userAgent }),
+      ...(input.actorId === undefined ? {} : { createdBy: input.actorId }),
     });
   }
 

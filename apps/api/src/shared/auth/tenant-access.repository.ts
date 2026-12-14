@@ -1,14 +1,18 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 
 import {
   findLiveSessionForPlatformSession,
   findUserById,
   findUserByPlatformUserId,
+  findUserTokenByHash,
   getSecurityPolicy,
+  hasAdminRevokedSessionForPlatformSession,
   insertAuthenticationEvent,
   insertSessionIfAbsent,
   linkUserToAccount,
   listAccountLinkedUsers,
+  listRoleKeysForUser,
   lockUserById,
   lockUserTokenByHash,
   markUserToken,
@@ -24,11 +28,13 @@ import { AuditWriter } from "../audit/audit-writer.js";
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
 import type { AccountCredentialFacts } from "./account-ports.js";
 import {
+  applySaasPrivilegedMfaPolicy,
   evaluateMfaEntry,
   passwordChangeRequired,
   toSecurityPolicyView,
 } from "./password-policy.js";
 import { isInteractiveUser } from "./rows.js";
+import type { Env } from "../config/env.schema.js";
 
 export interface EntryMeta {
   ip?: string;
@@ -38,7 +44,7 @@ export interface EntryMeta {
 }
 
 export type TenantEntryOutcome =
-  | { kind: "denied" }
+  | { kind: "denied"; reason?: string }
   | { kind: "mfa-enrollment-required"; userId: string }
   | { kind: "mfa-step-up-required"; userId: string }
   | {
@@ -74,6 +80,7 @@ export class TenantAccessRepository {
   constructor(
     @Inject(TENANT_EXECUTOR) private readonly executor: TenantExecutor,
     @Inject(AuditWriter) private readonly audit: AuditWriter,
+    @Inject(ConfigService) private readonly config: ConfigService<Env, true>,
   ) {}
 
   /**
@@ -136,10 +143,26 @@ export class TenantAccessRepository {
             principal === undefined ? "no-principal" : "principal-not-active",
           ...(principal === undefined ? {} : { userId: principal.id }),
         });
-        return { kind: "denied" };
+        return {
+          kind: "denied",
+          reason:
+            principal === undefined ? "no-principal" : "principal-not-active",
+        };
       }
 
-      const policy = toSecurityPolicyView(await getSecurityPolicy(tx));
+      const tenantPolicy = toSecurityPolicyView(await getSecurityPolicy(tx));
+      const deploymentTopology = this.config.get("DEPLOYMENT_TOPOLOGY", {
+        infer: true,
+      });
+      const roleKeys =
+        deploymentTopology === "saas"
+          ? await listRoleKeysForUser(tx, principal.id)
+          : undefined;
+      const policy = applySaasPrivilegedMfaPolicy(
+        tenantPolicy,
+        deploymentTopology,
+        roleKeys,
+      );
       const mfa = evaluateMfaEntry({
         policy,
         mfaEnabled: input.account.mfaEnabled,
@@ -173,6 +196,23 @@ export class TenantAccessRepository {
           failureReason: "mfa-step-up-required",
         });
         return { kind: "mfa-step-up-required", userId: principal.id };
+      }
+
+      if (
+        await hasAdminRevokedSessionForPlatformSession(
+          tx,
+          input.platformSessionId,
+        )
+      ) {
+        // A tenant admin's per-device revocation must survive refresh-driven
+        // automatic re-entry. Only a fresh global sign-in (a new platform
+        // session) may enter this tenant again.
+        await event({
+          success: false,
+          userId: principal.id,
+          failureReason: "session-admin-revoked",
+        });
+        return { kind: "denied", reason: "session-admin-revoked" };
       }
 
       await revokeExpiredSessionsForPlatformSession(
@@ -272,24 +312,41 @@ export class TenantAccessRepository {
   ): Promise<InviteLinkOutcome> {
     return this.executor.withTenant(tenantId, async (tx) => {
       const now = new Date();
+      // Lock order is principal → token everywhere. Principal revocation also
+      // revokes pending invites while holding the principal lock; taking the
+      // locks in the opposite order here would make revocation/acceptance a
+      // deadlock pair. The first token read is therefore unlocked only as a
+      // lookup of its immutable user binding; the locked row below is the one
+      // every status/expiry decision uses.
+      const initial = await findUserTokenByHash(tx, input.tokenHash);
+      if (
+        initial === undefined ||
+        initial.type !== "invite" ||
+        initial.userId === null
+      ) {
+        return { kind: "invalid" };
+      }
+      const principalForLock = await lockUserById(tx, initial.userId);
+      if (principalForLock === undefined) return { kind: "invalid" };
       const token = await lockUserTokenByHash(tx, input.tokenHash);
       if (
         token === undefined ||
         token.type !== "invite" ||
-        token.userId === null
+        token.userId !== initial.userId
       ) {
         return { kind: "invalid" };
       }
+      const principal = principalForLock;
       if (token.status === "used") {
         if (token.acceptedPlatformUserId !== input.accountId) {
           return { kind: "invalid" };
         }
-        const user = await findUserById(tx, token.userId);
-        return user !== undefined && user.platformUserId === input.accountId
+        return principal.platformUserId === input.accountId &&
+          principal.status === "active"
           ? {
               kind: "linked",
-              userId: user.id,
-              email: user.email,
+              userId: principal.id,
+              email: principal.email,
               converged: true,
             }
           : { kind: "invalid" };
@@ -299,20 +356,23 @@ export class TenantAccessRepository {
         await markUserToken(tx, token.id, { status: "expired" }, token.userId);
         return { kind: "invalid" };
       }
-      const principal = await lockUserById(tx, token.userId);
-      if (principal === undefined) return { kind: "invalid" };
 
       // An Account holds at most one principal per tenant.
       const existing = await findUserByPlatformUserId(tx, input.accountId);
       if (existing !== undefined && existing.id !== principal.id) {
         return { kind: "already-member" };
       }
+      const resumableLink =
+        principal.platformUserId === input.accountId &&
+        principal.status === "active";
+      const bindable =
+        principal.platformUserId === null && principal.status === "invited";
+      if (!resumableLink && !bindable) return { kind: "invalid" };
+
       let linked: UserRow | undefined = principal;
-      if (principal.platformUserId !== input.accountId) {
+      if (!resumableLink) {
         linked = await linkUserToAccount(tx, principal.id, input.accountId);
         if (linked === undefined) return { kind: "invalid" };
-      } else if (principal.status !== "active") {
-        return { kind: "invalid" };
       }
       await markUserToken(
         tx,
@@ -371,6 +431,8 @@ export class TenantAccessRepository {
         displayName: string | null;
         status: string;
         acceptedPlatformUserId: string | null;
+        principalStatus: string | null;
+        principalPlatformUserId: string | null;
         expired: boolean;
       }
     | undefined
@@ -390,6 +452,8 @@ export class TenantAccessRepository {
         displayName: principal?.displayName ?? null,
         status: token.status,
         acceptedPlatformUserId: token.acceptedPlatformUserId,
+        principalStatus: principal?.status ?? null,
+        principalPlatformUserId: principal?.platformUserId ?? null,
         expired: token.expiresAt.getTime() <= Date.now(),
       };
     });

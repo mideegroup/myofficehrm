@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { and, count, desc, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, isNull, lte, ne, or, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
 import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
@@ -189,13 +189,20 @@ export async function touchUserLastAccess(
     .where(eq(users.id, userId));
 }
 
+/**
+ * Principal status write. `revoked` is terminal even for callers that bypass
+ * the service-level transition machine: the UPDATE itself refuses to touch a
+ * revoked row, so a stale concurrent reactivation cannot reverse a committed
+ * revocation (CWE-362). Returns the updated row, or `undefined` when the row
+ * was absent or already terminal.
+ */
 export async function setUserStatus(
   tx: BusinessTx,
   userId: string,
   status: UserStatus,
   actorId: string = userId,
-): Promise<void> {
-  await tx
+): Promise<UserRow | undefined> {
+  const rows = await tx
     .update(users)
     .set({
       rowversion: sql`${users.rowversion} + 1`,
@@ -203,7 +210,9 @@ export async function setUserStatus(
       updatedBy: actorId,
       updatedAt: new Date(),
     })
-    .where(eq(users.id, userId));
+    .where(and(eq(users.id, userId), ne(users.status, "revoked")))
+    .returning();
+  return rows[0];
 }
 
 /**
@@ -488,6 +497,29 @@ export async function findLiveSessionForPlatformSession(
 }
 
 /**
+ * Whether an administrator has revoked a tenant session derived from this
+ * platform session. Such a revocation is a per-device security decision:
+ * the same platform session must not silently converge back into the tenant;
+ * the person signs in globally again and enters under a new platform session.
+ */
+export async function hasAdminRevokedSessionForPlatformSession(
+  tx: BusinessTx,
+  platformSessionId: string,
+): Promise<boolean> {
+  const rows = await tx
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(
+      and(
+        eq(sessions.platformSessionId, platformSessionId),
+        eq(sessions.revokedReason, "admin-revoke"),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
+}
+
+/**
  * Create-or-reuse, step 1: an idle- or absolute-expired live row for the
  * platform session is revoked (`expired`) so the partial unique frees up
  * for a re-entry. Returns the revoked count.
@@ -725,9 +757,8 @@ export async function revokePendingUserTokens(
     .set({
       rowversion: sql`${userTokens.rowversion} + 1`,
       status: "revoked",
-      usedAt: at,
       updatedBy: actorId,
-      updatedAt: new Date(),
+      updatedAt: at,
     })
     .where(
       and(eq(userTokens.userId, userId), eq(userTokens.status, "pending")),

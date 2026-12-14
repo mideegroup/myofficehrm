@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.9
+version: 0.10
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
-last-updated: 2026-12-12
+last-updated: 2026-12-14
 -->
 
 ## 1. Architecture Principles
@@ -121,8 +121,11 @@ Cross-cutting services (DI-provided, module-consumed):
   tenant-audience access token minted by `POST /auth/select-tenant` after
   an authoritative membership check (`TenantContextValue.source =
   "token"`). When host and token both resolve they MUST agree, else 401.
-  Never from browser-supplied IDs (`00` §3) — a client may *request* a
-  tenant; only the server resolves it.
+  A host-resolved origin therefore also bounds platform-scoped membership
+  discovery and `select-tenant` to its tenant — the server never mints a
+  tenant token its own resolution check would reject; the neutral hosted
+  origin lists every usable membership. Never from browser-supplied IDs
+  (`00` §3) — a client may *request* a tenant; only the server resolves it.
 - **Route scopes**: routes are tenant-scoped by default (fail closed via
   `context.require()`); `@PlatformScope()` marks the routes that accept
   the platform-audience token without tenant context — login, refresh,

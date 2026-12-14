@@ -14,6 +14,11 @@ CREATE TABLE catalog.platform_sessions (
                      REFERENCES catalog.platform_users (id)
                      ON DELETE RESTRICT,
   refresh_token_hash text        NOT NULL, -- sha256 of `<id>.<secret>`; raw never stored
+  previous_refresh_token_hashes text[] NOT NULL DEFAULT '{}',
+                                    -- sha256 of the newest 20 rotated-out
+                                    -- credentials; replay inside that window
+                                    -- is reuse, while a never-valid secret is
+                                    -- not a family kill
   auth_method        text        NOT NULL DEFAULT 'password'
                      CHECK (auth_method IN ('password', 'sso')),
   mfa_verified_at    timestamptz,          -- second factor passed for this session

@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import type { InviteAcceptData } from "@myofficehrm/contracts";
 import {
+  activateInvitedAccount,
   findAccountById,
   findAccountEmailByNormalized,
   insertAccount,
@@ -49,11 +50,13 @@ import { AccountAuthService } from "./account-auth.service.js";
  *    the token, password through the platform policy floor).
  *
  * Order: catalog (Account) → business (principal link + token consume,
- * `TenantAccessRepository.linkInvite`) → index (`MEMBERSHIP_INDEX`).
- * Every step is idempotent and a retry converges — no 2PC: a re-run
- * after a crash finds the Account by its address (password re-verified),
- * the business link already bound to that Account, and upserts the
- * index row.
+ * `TenantAccessRepository.linkInvite`) → catalog activation → index
+ * (`MEMBERSHIP_INDEX`). Every step is idempotent and a retry converges — no
+ * 2PC: a re-run after a crash finds the Account by its address (password
+ * re-verified), the business link already bound to that Account, activates
+ * it when needed, and upserts the index row. A newly created Account starts
+ * `invited`, never `active`, so even a revocation racing those commit
+ * boundaries cannot leave an unlinked ACTIVE Account behind.
  */
 @Injectable()
 export class InviteAcceptService {
@@ -88,8 +91,14 @@ export class InviteAcceptService {
     if (
       invite === undefined ||
       (invite.status !== "pending" && invite.status !== "used") ||
-      (invite.status === "pending" && invite.expired)
+      (invite.status === "pending" &&
+        (invite.expired ||
+          invite.principalStatus !== "invited" ||
+          invite.principalPlatformUserId !== null))
     ) {
+      // Principal eligibility is a PREFLIGHT: a revoked/disabled invite must
+      // fail before the catalog creates or verifies an Account. `used` tokens
+      // are exempt — they have their own same-Account retry/convergence path.
       throw invalidUserToken();
     }
 
@@ -133,7 +142,10 @@ export class InviteAcceptService {
     if (linked.kind === "invalid") throw invalidUserToken();
     if (linked.kind === "already-member") throw userExists();
 
-    // ── 3. index ──────────────────────────────────────────────────────
+    // ── 3. catalog: the accepted Account becomes sign-in capable ─────
+    await this.activateAcceptedAccount(accountId, meta);
+
+    // ── 4. index ──────────────────────────────────────────────────────
     await this.memberships.upsert({
       accountId,
       tenantId: tenant.id,
@@ -148,11 +160,51 @@ export class InviteAcceptService {
   }
 
   /**
+   * Activation is deliberately AFTER the tenant link commits. Newly created
+   * invite Accounts begin `invited` (not sign-in capable); this CAS-like
+   * transition makes the first successful link the moment they become
+   * active. Already-active Accounts are a no-op, and any other status is a
+   * cross-store race/compromise — fail before writing the membership index.
+   */
+  private async activateAcceptedAccount(
+    accountId: string,
+    meta: RequestMeta,
+  ): Promise<void> {
+    await this.platform.transaction(async (tx) => {
+      const account = await findAccountById(tx, accountId);
+      if (account === undefined) throw invalidUserToken();
+      if (account.status === "active") return;
+      if (account.status !== "invited") throw invalidUserToken();
+      const activated = await activateInvitedAccount(tx, accountId);
+      if (activated === undefined) {
+        // A concurrent acceptance of the same invitation may have won the
+        // CAS while this UPDATE waited on the row lock. That is convergence,
+        // not failure; re-read after the wait before treating the transition
+        // as impossible. Any non-active state remains a cross-store race.
+        const current = await findAccountById(tx, accountId);
+        if (current?.status === "active") return;
+        throw invalidUserToken();
+      }
+      await this.audit.append(tx, {
+        action: "account.activated",
+        actorId: accountId,
+        actorType: "user",
+        entityType: "account",
+        entityId: accountId,
+        changedFields: ["status"],
+        previousValues: { status: "invited" },
+        newValues: { status: "active", via: "invite-accept" },
+        ...auditMeta(meta),
+      });
+    });
+  }
+
+  /**
    * New-person catalog step, idempotent: an Account already owning the
    * address is a retry ONLY when the presented password verifies against
    * it (converge) — otherwise ACCOUNT_EXISTS (sign in first). A fresh
-   * address mints the Account + VERIFIED primary email in one platform
-   * tx; a concurrent twin loses on the global email unique and
+   * address mints an INVITED Account + VERIFIED primary email in one
+   * platform tx; a concurrent twin loses on the global email unique and
    * converges the same way.
    */
   private async resolveOrCreateAccount(
@@ -176,7 +228,7 @@ export class InviteAcceptService {
             );
       if (
         account === undefined ||
-        account.status !== "active" ||
+        (account.status !== "active" && account.status !== "invited") ||
         account.passwordHash === null ||
         !(await this.credentials.verifyPassword(account.passwordHash, password))
       ) {
@@ -203,7 +255,10 @@ export class InviteAcceptService {
           passwordHash,
           passwordProfileLength: profile.length,
           passwordProfileClasses: profile.classes,
-          status: "active",
+          // Two-phase invite creation: only the successful tenant link
+          // activates the Account. A race/compensation failure therefore
+          // leaves an unusable invited row — never an unlinked ACTIVE one.
+          status: "invited",
           lastPasswordChangeAt: now,
         });
         await insertAccountEmail(tx, {
@@ -220,7 +275,7 @@ export class InviteAcceptService {
           entityType: "account",
           entityId: account.id,
           changedFields: ["status"],
-          newValues: { status: "active", via: "invite-accept" },
+          newValues: { status: "invited", via: "invite-accept" },
           ...auditMeta(meta),
         });
         return account.id;

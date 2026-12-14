@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.6
+version: 0.8
 owner: product owner
 depends-on: 00 (non-negotiables, F6–F8, D7, D23), 03 (§9 field groups,
             entities), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity)
-last-updated: 2026-12-12
+last-updated: 2026-12-15
 -->
 
 HR systems hold the most sensitive data a company owns — salaries, bank
@@ -39,7 +39,16 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
   lock; the in-process route × ip limiter stays as the front-line
   throttle
 - **Platform session** (`03` §2): hashed refresh credential at rest,
-  expiry + strict rotation-on-use, reuse-detection revokes the family;
+  expiry + strict rotation-on-use. Replay of one of the newest 20
+  rotated-out, once-valid credentials is reuse and revokes the family; a
+  well-formed but never-valid secret is only an authentication failure — the
+  `psid` exposed in access tokens must never act as global revocation
+  authority. The bounded retention window caps session-row growth; once
+  displaced from that window, a once-valid credential is indistinguishable
+  from a forged secret and therefore cannot safely trigger family revocation.
+  Retention is count-based because every rotation shares the session's
+  expiry; pruning by credential age cannot shrink a live session's evidence
+  array.
   `mfaVerifiedAt` records the second factor — **MFA is verified once per
   platform session**
 - MFA: TOTP; `totpSecret` sealed under the platform DEK (§4);
@@ -65,10 +74,13 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
   membership index only populates the picker. Unknown tenant and
   non-member return the identical `TENANT_ACCESS_DENIED`
 - **Tenant `SecurityPolicy`** (`03` §3, tenant-admin tunable):
-  - `requireMfa` (also implied for privileged roles on SaaS): not enrolled
-    → `MFA_ENROLLMENT_REQUIRED` (enroll globally, then enter); enrolled but
-    the platform session not MFA-verified → `MFA_STEP_UP_REQUIRED`;
-    verified → **enters immediately — no double 2FA**
+  - `requireMfa`, ORed with the SaaS privileged-role mandate: when
+    `DEPLOYMENT_TOPOLOGY=saas`, a principal holding either seeded privileged
+    role (`tenant-admin` or `system-administrator`) is MFA-required even if
+    the tenant-wide flag is false. Not enrolled → `MFA_ENROLLMENT_REQUIRED`
+    (enroll globally, then enter); enrolled but the platform session not
+    MFA-verified → `MFA_STEP_UP_REQUIRED`; verified →
+    **enters immediately — no double 2FA**
   - `minPasswordLength` / `requiredPasswordClasses` /
     `maxPasswordAgeDays` vs the Account's non-secret password profile →
     `passwordChangeRequired` for that tenant, never a silent pass
@@ -77,8 +89,11 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
 - **Tenant session** (`03` §3): child of the platform session, no refresh
   credential; device/IP/user-agent metadata → admin "active sessions"
   views and per-device revocation. A tenant admin's revocation affects
-  only that tenant; global sign-out / password change / Account disable
-  kills every tenant session via the platform-session (`psid`) check
+  only that tenant and is not undone by refresh-driven automatic re-entry:
+  the same platform session cannot mint a replacement tenant session after
+  `admin-revoke`; re-entry requires a fresh global sign-in. Global
+  sign-out / password change / Account disable kills every tenant session
+  via the platform-session (`psid`) check
 - Tenant-entry auditing via `AuthenticationEvent`; rate limiting on every
   credential route
 - Invitations via the tenant-side invite `UserToken`; possession proves
@@ -201,8 +216,11 @@ Two audit domains (`03`):
 - **Actor integrity** (`adr/0009`): every tenant audit/actor reference is
   a composite FK to a tenant principal; `actorType` names the principal
   type. Support actions run as the operator's own `support` principal —
-  hidden from tenant directories, always visible in tenant audit.
-  Principals are never hard-deleted, so audit trails cannot orphan.
+  hidden from tenant directories, always visible in tenant audit. Security
+  telemetry separates subject from actor: an administrator changing another
+  principal's status records the target in `AuthenticationEvent.userId` and
+  the acting admin in `createdBy`. Principals are never hard-deleted, so
+  audit trails cannot orphan.
 - Retention tiers + export + legal hold are premium (`12`); the log itself
   is always-on and free — security is not a paid feature.
 

@@ -73,6 +73,12 @@ CREATE UNIQUE INDEX sessions_tenant_platform_session_live_key
   ON business.sessions (tenant_id, platform_session_id)
   WHERE revoked_at IS NULL;
 
+-- select-tenant's administrative-revocation barrier is a small partial
+-- lookup, never a scan over the tenant's session history.
+CREATE INDEX sessions_tenant_platform_admin_revoked_idx
+  ON business.sessions (tenant_id, platform_session_id)
+  WHERE revoked_reason = 'admin-revoke';
+
 ALTER TABLE business.sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE business.sessions FORCE ROW LEVEL SECURITY;
 

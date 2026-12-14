@@ -118,8 +118,9 @@ would buy third-party verification we don't expose; when the BFF seam
   `.env.example` and threaded through `docker-compose.yml`.
 - `argon2id` + the cost params above are THE normative hash choice —
   re-tuning belongs in a follow-up decision, not implementer mood.
-- Sessions rotate strictly; a replayed rotated-out credential kills the
-  family — tested in `auth-flows.integration.spec.ts` (`08` §4 evidence).
+- Sessions rotate strictly; a replayed rotated-out credential inside the
+  newest-20 retention window kills the family — tested in
+  `auth-flows.integration.spec.ts` (`08` §4 evidence).
 - Auth-endpoint rate limiting is a fixed-window in-process counter —
   honest for the single-process Phase-1 deployment; the service is the
   seam to swap for a shared store at horizontal scale. The limit key is

@@ -133,9 +133,11 @@ services:
       # are for host-run dev (api process outside the compose network).
       - CATALOG_DATABASE_URL=postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
       - BUSINESS_DATABASE_URL=postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
-      # Server-side tenant resolution (adr/0004) — absent = unset. The
-      # self-host install pins TENANT_FIXED_ID after first-tenant
+      # Deployment topology + server-side tenant resolution (adr/0004) —
+      # topology defaults to selfhosted; resolution keys absent = unset.
+      # The self-host install pins TENANT_FIXED_ID after first-tenant
       # provisioning (P1-T5); SaaS shapes use the host map/base domain.
+      - DEPLOYMENT_TOPOLOGY
       - TENANT_FIXED_ID
       - TENANT_HOST_MAP
       - TENANT_BASE_DOMAIN

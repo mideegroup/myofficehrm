@@ -28,6 +28,25 @@ export interface TenantContextValue {
   source: TenantResolutionSource;
 }
 
+/**
+ * The tenant a HOST source binds platform-scoped selection/picker surfaces
+ * to, or `undefined` on the neutral token-resolved origin (and in jobs).
+ * `token`/`job` contexts are not host constraints: SaaS selection must still
+ * offer every usable membership on its neutral origin.
+ */
+export function hostBoundTenantId(
+  value: TenantContextValue | undefined,
+): TenantId | undefined {
+  if (
+    value === undefined ||
+    value.source === "token" ||
+    value.source === "job"
+  ) {
+    return undefined;
+  }
+  return value.tenantId;
+}
+
 /** Raised when tenant-scoped work runs with no resolved context. */
 export class TenantContextUnavailableError extends Error {
   constructor() {

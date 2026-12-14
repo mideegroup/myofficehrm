@@ -129,6 +129,19 @@ describe("empty-string normalization (the injector trap)", () => {
   });
 });
 
+describe("DEPLOYMENT_TOPOLOGY", () => {
+  it("defaults to the canonical self-hosted topology and validates the SaaS input", () => {
+    expect(validateEnv({ ...REQUIRED }).DEPLOYMENT_TOPOLOGY).toBe("selfhosted");
+    expect(
+      validateEnv({ ...REQUIRED, DEPLOYMENT_TOPOLOGY: "saas" })
+        .DEPLOYMENT_TOPOLOGY,
+    ).toBe("saas");
+    expect(() =>
+      validateEnv({ ...REQUIRED, DEPLOYMENT_TOPOLOGY: "hosted" }),
+    ).toThrow();
+  });
+});
+
 describe("job/scan sizing keys — numeric coercion at boot", () => {
   it("WORKFLOW_SLA_BATCH + CONSISTENCY_SCAN_PAGE validate to NUMBERS — a raw string would strip drizzle's .limit()", () => {
     const env = validateEnv({

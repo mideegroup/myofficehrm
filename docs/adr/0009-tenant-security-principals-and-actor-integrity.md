@@ -61,7 +61,16 @@ credentials move to catalog). This ADR defines what that row is.
 | `support` | platform support break-glass principal, one per operator per tenant | the operator's Account | false in directories, visible in audit | only within an audited break-glass window (`14` §6) |
 
 - `status ∈ {invited, active, disabled, revoked}`; `revoked` is
-  terminal (access permanently removed, PII possibly anonymised).
+  terminal (access permanently removed, PII possibly anonymised). The
+  administrative transition machine is `invited → revoked`,
+  `active ⇄ disabled`, and `active|disabled → revoked`.
+  `invited → active|disabled` is invalid: activation belongs to invite
+  acceptance, and disabling an unaccepted invitation would be
+  irreversible through the status API. The status write is one locked
+  tenant transaction with session/pending-invite revocation and the auth
+  event, so a stale concurrent reactivation cannot reverse a committed
+  revocation. The event's `user_id` is the target principal and
+  `created_by` the acting admin.
 - Credential columns leave the row (ADR 0008). `email` /
   `normalized_email` become nullable (non-human principals have none;
   anonymised rows drop it) and mean *tenant contact / invite target*.

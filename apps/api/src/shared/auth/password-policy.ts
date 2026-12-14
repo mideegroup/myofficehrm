@@ -1,9 +1,12 @@
 import {
   PASSWORD_CLASS,
+  SEED_ADMIN_ROLE_KEY,
   SEED_SECURITY_POLICY,
+  SEED_SYSADMIN_ROLE_KEY,
   type SecurityPolicyRow,
 } from "@myofficehrm/db-business";
 
+import type { Env } from "../config/env.schema.js";
 import type { AccountCredentialFacts } from "./account-ports.js";
 
 /**
@@ -257,6 +260,37 @@ export type MfaEntryDecision =
   | { kind: "enrollment-required" }
   | { kind: "step-up-required" }
   | { kind: "denied"; reason: "mfa-method-not-allowed" | "sso-enforced" };
+
+/**
+ * The seeded privileged roles for which SaaS implies MFA (07 §1). Role-key
+ * based, not permission-key based: canon binds the privilege to the roles
+ * themselves (`03` §10); tenants can grant individual permissions without
+ * accidentally widening the MFA mandate to custom bundles.
+ */
+export const SAAS_PRIVILEGED_ROLE_KEYS: readonly string[] = [
+  SEED_ADMIN_ROLE_KEY,
+  SEED_SYSADMIN_ROLE_KEY,
+];
+
+/**
+ * Apply the SaaS privileged-role MFA mandate to a tenant entry policy.
+ * Topology is explicit configuration, never inferred from the tenant
+ * resolution source: self-hosted and dedicated deployments keep the
+ * tenant-controlled `requireMfa` flag, while SaaS strengthens it for the
+ * seeded privileged roles only. The pure policy object stays the input to
+ * `evaluateMfaEntry`, so MFA outcomes remain single-sourced.
+ */
+export function applySaasPrivilegedMfaPolicy(
+  policy: SecurityPolicyView,
+  deploymentTopology: Env["DEPLOYMENT_TOPOLOGY"],
+  roleKeys?: readonly string[],
+): SecurityPolicyView {
+  const privileged =
+    roleKeys?.some((key) => SAAS_PRIVILEGED_ROLE_KEYS.includes(key)) ?? false;
+  return deploymentTopology === "saas" && privileged
+    ? { ...policy, requireMfa: true }
+    : policy;
+}
 
 /**
  * The fail-closed MFA/SSO half of the entry policy (adr/0008):

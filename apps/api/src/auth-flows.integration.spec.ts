@@ -7,11 +7,13 @@ import { HttpException, Module } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { NestFactory } from "@nestjs/core";
 import type { NextFunction, Request, Response } from "express";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   connectErasure,
   eraseAccountRows,
+  lockUserById,
+  setUserStatus,
   SYSTEM_PRINCIPAL_ID,
   touchSession,
 } from "@myofficehrm/db-business";
@@ -19,6 +21,7 @@ import {
   deleteProvisioningFixtureRows,
   deleteTenantMembership,
   findAccountById,
+  findAccountEmailByNormalized,
   findPlatformSessionById,
   insertAccountEmail,
   insertTenant,
@@ -37,6 +40,7 @@ import { InviteAcceptService } from "./catalog/accounts/invite-accept.service.js
 import { MembershipReconcileService } from "./catalog/accounts/membership-reconcile.service.js";
 import { TenantEntryService } from "./catalog/accounts/tenant-entry.service.js";
 import { PlatformAuditWriter } from "./catalog/audit/platform-audit-writer.js";
+import { AuthService } from "./platform/auth/auth.service.js";
 import {
   MEMBERSHIP_INDEX,
   PLATFORM_SESSION_DIRECTORY,
@@ -118,11 +122,15 @@ let mfa: AccountMfaService;
 let accountTokens: AccountTokenService;
 let entry: TenantEntryService;
 let invites: InviteAcceptService;
+let tenantAuth: AuthService;
 let memberships: MembershipIndex;
 let sessions: PlatformSessionDirectory;
 let dek: TenantDekService;
 
 const accountIds: string[] = [];
+let previousDeploymentTopology: string | undefined;
+let previousTenantFixedId: string | undefined;
+let previousTenantHostMap: string | undefined;
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
   return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
@@ -192,11 +200,10 @@ function email(tag: string): string {
  * token, accepted as a NEW person (Account created) or by a signed-in
  * Account (linked).
  */
-async function onboard(
+async function issueInvite(
   tenantId: string,
   address: string,
-  as?: PlatformPrincipal,
-): Promise<{ accountId: string; userId: string; token: string }> {
+): Promise<{ userId: string; token: string }> {
   const raw = tokens.mintInviteToken(tenantId);
   const { user } = await run(tenantId, () =>
     repo.inviteNewPrincipal({
@@ -213,15 +220,26 @@ async function onboard(
       },
     }),
   );
+  return { userId: user.id, token: raw };
+}
+
+async function onboard(
+  tenantId: string,
+  address: string,
+  as?: PlatformPrincipal,
+): Promise<{ accountId: string; userId: string; token: string }> {
+  const invite = await issueInvite(tenantId, address);
   await invites.accept(
-    as === undefined ? { token: raw, password: PASSWORD } : { token: raw },
+    as === undefined
+      ? { token: invite.token, password: PASSWORD }
+      : { token: invite.token },
     as,
     META,
   );
-  const linked = await run(tenantId, () => repo.findUserById(user.id));
+  const linked = await run(tenantId, () => repo.findUserById(invite.userId));
   const accountId = linked!.platformUserId!;
   if (!accountIds.includes(accountId)) accountIds.push(accountId);
-  return { accountId, userId: user.id, token: raw };
+  return { accountId, userId: invite.userId, token: invite.token };
 }
 
 async function login(
@@ -242,6 +260,53 @@ async function principalOf(issued: IssuedPlatformTokens) {
 
 async function select(issued: IssuedPlatformTokens, tenantId: string) {
   return entry.selectTenant(await principalOf(issued), { tenantId }, META);
+}
+
+async function tenantAdminPrincipal(
+  tenantId: string,
+  address: string,
+  tag: string,
+): Promise<AuthPrincipal> {
+  const { userId } = await onboard(tenantId, address);
+  await run(tenantId, async () => {
+    let permission = await repo.findPermissionByKey("user:manage");
+    permission ??= await repo.createPermission(
+      { key: "user:manage", description: "Manage tenant principals" },
+      {
+        action: "spec.permission.create",
+        actorId: SYSTEM_PRINCIPAL_ID,
+        actorType: "system_job",
+        entityType: "permission",
+      },
+    );
+    const role = await repo.createRole(
+      { key: `spec-admin-${tag}`, name: "Spec Administrator" },
+      {
+        action: "spec.role.create",
+        actorId: SYSTEM_PRINCIPAL_ID,
+        actorType: "system_job",
+        entityType: "role",
+      },
+    );
+    await repo.grantPermissionToRole(role.id, permission.id, {
+      action: "spec.role-permission.grant",
+      actorId: SYSTEM_PRINCIPAL_ID,
+      actorType: "system_job",
+      entityType: "role",
+    });
+    await repo.assignUserRole(
+      { userId, roleId: role.id, createdBy: SYSTEM_PRINCIPAL_ID },
+      {
+        action: "spec.user-role.assign",
+        actorId: SYSTEM_PRINCIPAL_ID,
+        actorType: "system_job",
+        entityType: "userRole",
+      },
+    );
+  });
+  const issued = await login(address);
+  const entered = await select(issued, tenantId);
+  return tenantRoute(tenantId, entered.accessToken);
 }
 
 async function seedTenant(t: { id: string; slug: string }) {
@@ -300,6 +365,11 @@ beforeAll(async () => {
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.KMS_MASTER_KEY ??= "cd".repeat(32);
   process.env.JOBS_RUNNER_ENABLED = "false";
+  previousDeploymentTopology = process.env.DEPLOYMENT_TOPOLOGY;
+  previousTenantFixedId = process.env.TENANT_FIXED_ID;
+  previousTenantHostMap = process.env.TENANT_HOST_MAP;
+  // Exercise the strictest topology: privileged-role MFA is implied on SaaS.
+  process.env.DEPLOYMENT_TOPOLOGY = "saas";
   delete process.env.TENANT_FIXED_ID;
   process.env.TENANT_HOST_MAP = JSON.stringify({
     "d.example.test": tenants.d.slug,
@@ -333,6 +403,7 @@ beforeAll(async () => {
   accountTokens = app.get(AccountTokenService);
   entry = app.get(TenantEntryService);
   invites = app.get(InviteAcceptService);
+  tenantAuth = app.get(AuthService);
   memberships = app.get<MembershipIndex>(MEMBERSHIP_INDEX);
   sessions = app.get<PlatformSessionDirectory>(PLATFORM_SESSION_DIRECTORY);
   dek = app.get(TenantDekService);
@@ -348,6 +419,21 @@ afterAll(async () => {
     await platform.run((db) => deleteProvisioningFixtureRows(db, ids));
   } finally {
     await app.close();
+    if (previousDeploymentTopology === undefined) {
+      delete process.env.DEPLOYMENT_TOPOLOGY;
+    } else {
+      process.env.DEPLOYMENT_TOPOLOGY = previousDeploymentTopology;
+    }
+    if (previousTenantFixedId === undefined) {
+      delete process.env.TENANT_FIXED_ID;
+    } else {
+      process.env.TENANT_FIXED_ID = previousTenantFixedId;
+    }
+    if (previousTenantHostMap === undefined) {
+      delete process.env.TENANT_HOST_MAP;
+    } else {
+      process.env.TENANT_HOST_MAP = previousTenantHostMap;
+    }
   }
 }, T);
 
@@ -440,6 +526,7 @@ describe("global login (07 §1, adr/0008)", () => {
         memberships,
         app.get(PlatformAuditWriter),
         app.get(ConfigService),
+        context,
       );
       await expectHttpError(
         fresh.login({ email: address, password: PASSWORD }, META),
@@ -530,13 +617,38 @@ describe("Account MFA (pdek1. — adr/0008)", () => {
 
 describe("platform refresh (13 §4)", () => {
   envIt(
-    "rotation-on-use; replaying the rotated-out credential revokes the family",
+    "rotation-on-use; a never-valid secret does not revoke, but replaying a retained rotated-out credential revokes the family",
     async () => {
       const address = email("refresh");
       await onboard(tenants.a.id, address);
       const issued = await login(address);
+      const psid = tokens.parseRefreshToken(issued.refreshToken)!.sessionId;
+
+      // A well-formed but never-issued `<psid>.<secret>` is only a failed
+      // credential: the psid exposed in access tokens must not be global
+      // revocation authority.
+      const forged = tokens.mintRefreshToken(psid);
+      await expectHttpError(
+        accountAuth.refresh(forged, META),
+        401,
+        "UNAUTHENTICATED",
+      );
+      expect(await sessions.isLive(psid)).not.toBeUndefined();
+
       const rotated = await accountAuth.refresh(issued.refreshToken, META);
       expect(rotated.refreshToken).not.toBe(issued.refreshToken);
+      const rotatedAgain = await accountAuth.refresh(
+        rotated.refreshToken,
+        META,
+      );
+      const row = await platform.run((db) => findPlatformSessionById(db, psid));
+      expect(row!.previousRefreshTokenHashes).toEqual(
+        expect.arrayContaining([
+          tokens.hashToken(issued.refreshToken),
+          tokens.hashToken(rotated.refreshToken),
+        ]),
+      );
+      // Even the two-generations-old credential is evidence of reuse.
       await expectHttpError(
         accountAuth.refresh(issued.refreshToken, META),
         401,
@@ -544,11 +656,49 @@ describe("platform refresh (13 §4)", () => {
       );
       // The family is dead — the latest credential dies with it.
       await expectHttpError(
-        accountAuth.refresh(rotated.refreshToken, META),
+        accountAuth.refresh(rotatedAgain.refreshToken, META),
         401,
         "UNAUTHENTICATED",
       );
+      expect(await sessions.isLive(psid)).toBeUndefined();
+    },
+    T,
+  );
+
+  envIt(
+    "refresh replay evidence is capped at the newest 20 rotated hashes",
+    async () => {
+      const address = email("refresh-cap");
+      await onboard(tenants.a.id, address);
+      const issued = await login(address);
       const psid = tokens.parseRefreshToken(issued.refreshToken)!.sessionId;
+      const chain = [issued.refreshToken];
+      let current = issued.refreshToken;
+      for (let i = 0; i < 21; i += 1) {
+        const rotated = await accountAuth.refresh(current, META);
+        chain.push(rotated.refreshToken);
+        current = rotated.refreshToken;
+      }
+
+      const row = await platform.run((db) => findPlatformSessionById(db, psid));
+      expect(row!.previousRefreshTokenHashes).toEqual(
+        chain.slice(1, 21).map((credential) => tokens.hashToken(credential)),
+      );
+
+      // Outside the retention window a once-valid credential is
+      // indistinguishable from a never-valid secret: rejected, but not a
+      // family kill. The newest retained rotated-out credential still is.
+      await expectHttpError(
+        accountAuth.refresh(chain[0]!, META),
+        401,
+        "UNAUTHENTICATED",
+      );
+      expect(await sessions.isLive(psid)).not.toBeUndefined();
+      await expectHttpError(
+        accountAuth.refresh(chain[20]!, META),
+        401,
+        "UNAUTHENTICATED",
+      );
       expect(await sessions.isLive(psid)).toBeUndefined();
     },
     T,
@@ -641,6 +791,55 @@ describe("select-tenant (adr/0008)", () => {
       );
       const viaB = await select(sessionB, tenants.mfa.id);
       expect(viaB.tenantId).toBe(tenants.mfa.id);
+    },
+    T,
+  );
+
+  envIt(
+    "SaaS implies MFA for privileged tenant roles even when the tenant policy does not require it",
+    async () => {
+      const address = email("saas-admin");
+      const { userId } = await onboard(tenants.pol.id, address);
+      await run(tenants.pol.id, async () => {
+        const role = await repo.createRole(
+          {
+            key: "tenant-admin",
+            name: "Tenant Administrator",
+            isSystem: true,
+          },
+          {
+            action: "spec.role.create",
+            actorId: SYSTEM_PRINCIPAL_ID,
+            actorType: "system_job",
+            entityType: "role",
+          },
+        );
+        await repo.assignUserRole(
+          { userId, roleId: role.id, createdBy: SYSTEM_PRINCIPAL_ID },
+          {
+            action: "spec.user-role.assign",
+            actorId: SYSTEM_PRINCIPAL_ID,
+            actorType: "system_job",
+            entityType: "userRole",
+          },
+        );
+      });
+
+      const issued = await login(address);
+      await expectHttpError(
+        select(issued, tenants.pol.id),
+        403,
+        "MFA_ENROLLMENT_REQUIRED",
+      );
+
+      // The mandate is role-scoped, not tenant-wide: an unprivileged member
+      // of the same tenant still enters under the default policy.
+      const ordinaryAddress = email("saas-ordinary");
+      await onboard(tenants.pol.id, ordinaryAddress);
+      const ordinary = await login(ordinaryAddress);
+      expect((await select(ordinary, tenants.pol.id)).tenantId).toBe(
+        tenants.pol.id,
+      );
     },
     T,
   );
@@ -824,6 +1023,47 @@ describe("token audiences + tenant resolution (adr/0008)", () => {
     },
     T,
   );
+
+  envIt(
+    "a host-resolved origin offers only its usable workspace and refuses selection of another tenant",
+    async () => {
+      const address = email("host-bound");
+      await onboard(tenants.a.id, address);
+      const initial = await login(address);
+      await onboard(tenants.d.id, address, await principalOf(initial));
+      expect(
+        (await login(address)).tokens.memberships.map((m) => m.tenantId).sort(),
+      ).toEqual([tenants.a.id, tenants.d.id].sort());
+
+      const hostD = {
+        tenantId: tenants.d.id as TenantId,
+        source: "host-map" as const,
+      };
+      const hostLogin = await context.run(hostD, () =>
+        accountAuth.login({ email: address, password: PASSWORD }, META),
+      );
+      if (hostLogin.mfaRequired) throw new Error("login required MFA");
+      expect(
+        hostLogin.issued.tokens.memberships.map((m) => m.tenantId),
+      ).toEqual([tenants.d.id]);
+      expect(hostLogin.issued.tokens.autoSelectTenantId).toBe(tenants.d.id);
+
+      await expectHttpError(
+        context.run(hostD, () => select(hostLogin.issued, tenants.a.id)),
+        403,
+        "TENANT_ACCESS_DENIED",
+      );
+      const hostEntry = await context.run(hostD, () =>
+        select(hostLogin.issued, tenants.d.id),
+      );
+      expect(hostEntry.tenantId).toBe(tenants.d.id);
+
+      // The neutral token-resolved origin still exposes every membership.
+      const neutralEntry = await select(hostLogin.issued, tenants.a.id);
+      expect(neutralEntry.tenantId).toBe(tenants.a.id);
+    },
+    T,
+  );
 });
 
 // ── Revocation scopes ─────────────────────────────────────────────────
@@ -853,6 +1093,17 @@ describe("revocation — tenant-local vs global (adr/0008)", () => {
         401,
         "UNAUTHENTICATED",
       );
+      // Refresh/reselect must not silently recreate the admin-revoked device
+      // under the same platform session. A fresh global sign-in (new psid)
+      // is the re-entry path.
+      await expectHttpError(
+        select(issued, tenants.a.id),
+        403,
+        "TENANT_ACCESS_DENIED",
+      );
+      const fresh = await login(address);
+      const reentered = await select(fresh, tenants.a.id);
+      expect(reentered.tenantSessionId).not.toBe(inA.tenantSessionId);
       expect((await tenantRoute(tenants.d.id, inD.accessToken)).tenantId).toBe(
         tenants.d.id,
       );
@@ -887,6 +1138,320 @@ describe("revocation — tenant-local vs global (adr/0008)", () => {
         401,
         "UNAUTHENTICATED",
       );
+    },
+    T,
+  );
+});
+
+// ── Principal status transitions + invitation lifecycle ───────────────
+
+describe("principal status transitions and invitation lifecycle", () => {
+  envIt(
+    "active principals disable and reactivate atomically, revoking sessions and mirroring the membership index",
+    async () => {
+      const admin = await tenantAdminPrincipal(
+        tenants.a.id,
+        email("transition-admin"),
+        "transition",
+      );
+      const targetAddress = email("transition-target");
+      const target = await onboard(tenants.a.id, targetAddress);
+      const issued = await login(targetAddress);
+      const entered = await select(issued, tenants.a.id);
+
+      await run(tenants.a.id, () =>
+        tenantAuth.setPrincipalStatus(admin, target.userId, "disabled", META),
+      );
+      expect(
+        (await run(tenants.a.id, () => repo.findUserById(target.userId)))!
+          .status,
+      ).toBe("disabled");
+      const disabledSessions = await run(tenants.a.id, () =>
+        repo.listSessionsForUser(target.userId),
+      );
+      expect(
+        disabledSessions.find((s) => s.id === entered.tenantSessionId),
+      ).toMatchObject({
+        revokedReason: "principal-revoked",
+        updatedBy: admin.userId,
+      });
+      let indexRows = await platform.run((db) =>
+        listMembershipsForTenant(db, tenants.a.id),
+      );
+      expect(
+        indexRows.find((m) => m.businessUserId === target.userId)?.status,
+      ).toBe("disabled");
+
+      await run(tenants.a.id, () =>
+        tenantAuth.setPrincipalStatus(admin, target.userId, "active", META),
+      );
+      expect(
+        (await run(tenants.a.id, () => repo.findUserById(target.userId)))!
+          .status,
+      ).toBe("active");
+      indexRows = await platform.run((db) =>
+        listMembershipsForTenant(db, tenants.a.id),
+      );
+      expect(
+        indexRows.find((m) => m.businessUserId === target.userId)?.status,
+      ).toBe("active");
+    },
+    T,
+  );
+
+  envIt(
+    "an invitation cannot be disabled; revoking it revokes pending tokens and attributes the event to the acting admin",
+    async () => {
+      const admin = await tenantAdminPrincipal(
+        tenants.a.id,
+        email("status-admin"),
+        "status",
+      );
+      const invite = await issueInvite(tenants.a.id, email("status-invite"));
+
+      await expectHttpError(
+        run(tenants.a.id, () =>
+          tenantAuth.setPrincipalStatus(admin, invite.userId, "disabled", META),
+        ),
+        409,
+        "PRINCIPAL_STATUS_INVALID",
+      );
+      expect(
+        (await run(tenants.a.id, () => repo.findUserById(invite.userId)))!
+          .status,
+      ).toBe("invited");
+
+      await run(tenants.a.id, () =>
+        tenantAuth.setPrincipalStatus(admin, invite.userId, "revoked", META),
+      );
+      const revoked = await run(tenants.a.id, () =>
+        repo.findUserById(invite.userId),
+      );
+      expect(revoked!.status).toBe("revoked");
+      const tokensForUser = await run(tenants.a.id, () =>
+        repo.listUserTokensForUser(invite.userId),
+      );
+      expect(tokensForUser).toHaveLength(1);
+      expect(tokensForUser[0]!.status).toBe("revoked");
+      expect(tokensForUser[0]!.usedAt).toBeNull();
+      expect(tokensForUser[0]!.updatedBy).toBe(admin.userId);
+
+      const events = await run(tenants.a.id, () =>
+        repo.listEvents({
+          userId: invite.userId,
+          eventType: "principal-status-change",
+        }),
+      );
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        userId: invite.userId,
+        createdBy: admin.userId,
+        failureReason: "invited->revoked",
+        success: true,
+      });
+
+      await expectHttpError(
+        run(tenants.a.id, () =>
+          tenantAuth.setPrincipalStatus(admin, invite.userId, "active", META),
+        ),
+        409,
+        "PRINCIPAL_STATUS_INVALID",
+      );
+      expect(
+        (await run(tenants.a.id, () => repo.findUserById(invite.userId)))!
+          .status,
+      ).toBe("revoked");
+    },
+    T,
+  );
+
+  envIt(
+    "a revoked/ineligible invitation never creates a catalog Account — token invalidation and accept preflight both fail closed",
+    async () => {
+      const admin = await tenantAdminPrincipal(
+        tenants.a.id,
+        email("invite-revoker"),
+        "invite-revoker",
+      );
+
+      // The service transition invalidates the pending token itself.
+      const revokedAddress = email("revoked-invite");
+      const revokedInvite = await issueInvite(tenants.a.id, revokedAddress);
+      await run(tenants.a.id, () =>
+        tenantAuth.setPrincipalStatus(
+          admin,
+          revokedInvite.userId,
+          "revoked",
+          META,
+        ),
+      );
+      await expectHttpError(
+        invites.accept(
+          { token: revokedInvite.token, password: PASSWORD },
+          undefined,
+          META,
+        ),
+        400,
+        "INVALID_USER_TOKEN",
+      );
+      // Defense in depth: even when legacy/direct writes leave a pending token
+      // pointing at an ineligible principal, preflight rejects before catalog
+      // account creation.
+      const staleAddress = email("stale-invite");
+      const staleInvite = await issueInvite(tenants.a.id, staleAddress);
+      await run(tenants.a.id, () =>
+        repo.setStatus(staleInvite.userId, "revoked", SYSTEM_PRINCIPAL_ID),
+      );
+      const stillPending = await run(tenants.a.id, () =>
+        repo.listUserTokensForUser(staleInvite.userId),
+      );
+      expect(stillPending[0]!.status).toBe("pending");
+      await expectHttpError(
+        invites.accept(
+          { token: staleInvite.token, password: PASSWORD },
+          undefined,
+          META,
+        ),
+        400,
+        "INVALID_USER_TOKEN",
+      );
+
+      for (const address of [revokedAddress, staleAddress]) {
+        const created = await platform.run((db) =>
+          findAccountEmailByNormalized(db, address),
+        );
+        // Keep teardown complete if a regression recreates the bug before
+        // the assertion fails.
+        if (created !== undefined) accountIds.push(created.platformUserId);
+        expect(created).toBeUndefined();
+      }
+    },
+    T,
+  );
+
+  envIt(
+    "a used invitation cannot re-converge after the principal is revoked",
+    async () => {
+      const admin = await tenantAdminPrincipal(
+        tenants.a.id,
+        email("used-revoker"),
+        "used-revoker",
+      );
+      const address = email("used-revoked");
+      const invite = await issueInvite(tenants.a.id, address);
+      await invites.accept(
+        { token: invite.token, password: PASSWORD },
+        undefined,
+        META,
+      );
+      await run(tenants.a.id, () =>
+        tenantAuth.setPrincipalStatus(admin, invite.userId, "revoked", META),
+      );
+
+      await expectHttpError(
+        invites.accept(
+          { token: invite.token, password: PASSWORD },
+          undefined,
+          META,
+        ),
+        400,
+        "INVALID_USER_TOKEN",
+      );
+    },
+    T,
+  );
+
+  envIt(
+    "a revocation racing invite-account creation leaves only an unusable invited Account",
+    async () => {
+      const address = email("racing-invite");
+      const invite = await issueInvite(tenants.a.id, address);
+      const access = app.get(TenantAccessRepository);
+      const original = access.linkInvite.bind(access);
+      // The preflight has already passed when `linkInvite` is called. Revoke
+      // there to model the cross-store race: catalog Account creation has
+      // committed, but the business link has not yet locked the principal.
+      const spy = vi
+        .spyOn(access, "linkInvite")
+        .mockImplementationOnce(async (tenantId, input) => {
+          await run(tenants.a.id, () =>
+            repo.setStatus(invite.userId, "revoked", SYSTEM_PRINCIPAL_ID),
+          );
+          return original(tenantId, input);
+        });
+      try {
+        await expectHttpError(
+          invites.accept(
+            { token: invite.token, password: PASSWORD },
+            undefined,
+            META,
+          ),
+          400,
+          "INVALID_USER_TOKEN",
+        );
+      } finally {
+        spy.mockRestore();
+      }
+
+      const emailRow = await platform.run((db) =>
+        findAccountEmailByNormalized(db, address),
+      );
+      expect(emailRow).toBeDefined();
+      accountIds.push(emailRow!.platformUserId);
+      const account = await platform.run((db) =>
+        findAccountById(db, emailRow!.platformUserId),
+      );
+      expect(account!.status).toBe("invited");
+      await expectHttpError(
+        accountAuth.login({ email: address, password: PASSWORD }, META),
+        401,
+        "INVALID_CREDENTIALS",
+      );
+    },
+    T,
+  );
+
+  envIt(
+    "a reactivation blocked behind a committed revocation cannot reverse the terminal state",
+    async () => {
+      const admin = await tenantAdminPrincipal(
+        tenants.a.id,
+        email("race-admin"),
+        "race",
+      );
+      const target = await onboard(tenants.a.id, email("race-target"));
+      await run(tenants.a.id, () =>
+        tenantAuth.setPrincipalStatus(admin, target.userId, "disabled", META),
+      );
+
+      let lockReached!: () => void;
+      let releaseLock!: () => void;
+      const lockReachedPromise = new Promise<void>((resolve) => {
+        lockReached = resolve;
+      });
+      const releaseLockPromise = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const blockingRevoke = executor.withTenant(tenants.a.id, async (tx) => {
+        await lockUserById(tx, target.userId);
+        await setUserStatus(tx, target.userId, "revoked", SYSTEM_PRINCIPAL_ID);
+        lockReached();
+        await releaseLockPromise;
+      });
+
+      await lockReachedPromise;
+      const reactivation = run(tenants.a.id, () =>
+        tenantAuth.setPrincipalStatus(admin, target.userId, "active", META),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      releaseLock();
+      await blockingRevoke;
+
+      await expectHttpError(reactivation, 409, "PRINCIPAL_STATUS_INVALID");
+      const final = await run(tenants.a.id, () =>
+        repo.findUserById(target.userId),
+      );
+      expect(final!.status).toBe("revoked");
     },
     T,
   );

@@ -62,11 +62,24 @@ import {
 } from "../../shared/auth/password-policy.js";
 import { auditMeta, type RequestMeta } from "../../shared/auth/request-meta.js";
 import type { Env } from "../../shared/config/env.schema.js";
+import {
+  hostBoundTenantId,
+  TenantContext,
+} from "../../shared/tenancy/tenant-context.js";
 import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
 import { PLATFORM_EXECUTOR } from "../platform-executor.js";
 
 /** Cap the history argon2 sweep — a huge `historyCount` can't DoS a set. */
 const HISTORY_VERIFY_CAP = 10;
+
+/**
+ * Exact replay evidence is bounded to the newest 20 rotated-out refresh
+ * hashes. This caps row growth on long-lived sessions; once an older hash
+ * is displaced from the window it can no longer be distinguished from a
+ * never-valid secret, so the revocation guarantee is deliberately the
+ * retention window rather than the session's whole rotation history.
+ */
+export const PREVIOUS_REFRESH_TOKEN_HASH_RETENTION = 20;
 
 /** Internal issue result — the wire tokens + the cookie material. */
 export interface IssuedPlatformTokens {
@@ -111,6 +124,7 @@ export class AccountAuthService {
     @Inject(MEMBERSHIP_INDEX) private readonly memberships: MembershipIndex,
     @Inject(PlatformAuditWriter) private readonly audit: PlatformAuditWriter,
     @Inject(ConfigService) private readonly config: ConfigService<Env, true>,
+    @Inject(TenantContext) private readonly tenantContext: TenantContext,
   ) {}
 
   /** The platform credential policy — `platform_settings` or defaults. */
@@ -334,11 +348,21 @@ export class AccountAuthService {
     };
   }
 
-  /** `memberships[]` from the derived index — live tenants only. */
+  /**
+   * `memberships[]` from the derived index — live tenants only. On a
+   * host-resolved tenant origin (fixed/vanity/subdomain) the picker is bound
+   * to that tenant: offering another membership would mint a tenant token the
+   * resolution middleware must reject on every subsequent request.
+   */
   async membershipViews(accountId: string): Promise<MembershipView[]> {
     const rows = await this.memberships.listForAccount(accountId);
+    const hostTenant = hostBoundTenantId(this.tenantContext.get());
     return rows
-      .filter((m) => m.tenantStatus === "active")
+      .filter(
+        (m) =>
+          m.tenantStatus === "active" &&
+          (hostTenant === undefined || m.tenantId === hostTenant),
+      )
       .map((m) => ({
         tenantId: m.tenantId,
         slug: m.slug,
@@ -416,13 +440,24 @@ export class AccountAuthService {
           accountId: session.platformUserId,
         } as const;
       }
-      if (session.refreshTokenHash !== this.tokens.hashToken(presentedToken)) {
-        // A rotated-out/forged credential on a live session → the whole
-        // family dies (reuse detection, `13` §4).
-        await revokePlatformSession(tx, session.id, "reuse-detected", now);
+      const presentedHash = this.tokens.hashToken(presentedToken);
+      if (session.refreshTokenHash !== presentedHash) {
+        if (session.previousRefreshTokenHashes.includes(presentedHash)) {
+          // A retained rotated-out, once-valid credential on a live session
+          // → the whole family dies (reuse detection, `13` §4). A
+          // never-valid secret is only a failed credential below — otherwise
+          // the psid exposed in access tokens would be global revocation
+          // authority.
+          await revokePlatformSession(tx, session.id, "reuse-detected", now);
+          return {
+            ok: false,
+            reason: "reuse-detected",
+            accountId: session.platformUserId,
+          } as const;
+        }
         return {
           ok: false,
-          reason: "reuse-detected",
+          reason: "bad-secret",
           accountId: session.platformUserId,
         } as const;
       }
@@ -437,6 +472,10 @@ export class AccountAuthService {
       }
       await rotatePlatformSessionToken(tx, session.id, {
         refreshTokenHash: this.tokens.hashToken(newToken),
+        previousRefreshTokenHashes: [
+          ...session.previousRefreshTokenHashes,
+          session.refreshTokenHash,
+        ].slice(-PREVIOUS_REFRESH_TOKEN_HASH_RETENTION),
         lastUsedAt: now,
       });
       return { ok: true, session, account } as const;

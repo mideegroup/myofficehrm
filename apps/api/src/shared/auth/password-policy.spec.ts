@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  applySaasPrivilegedMfaPolicy,
   checkComplexity,
   DEFAULT_PLATFORM_CREDENTIAL_POLICY,
   DEFAULT_SECURITY_POLICY,
@@ -203,6 +204,126 @@ describe("tenant entry policy — evaluateMfaEntry (fail-closed)", () => {
         mfaVerifiedAt: new Date(),
       }),
     ).toEqual({ kind: "denied", reason: "sso-enforced" });
+  });
+});
+
+describe("role-based MFA when DEPLOYMENT_TOPOLOGY=saas", () => {
+  const baseNoMfa = { ...DEFAULT_SECURITY_POLICY, requireMfa: false };
+  const decide = (input: {
+    roleKeys?: readonly string[];
+    topology?: Parameters<typeof applySaasPrivilegedMfaPolicy>[1];
+    policy?: typeof baseNoMfa;
+    mfaEnabled: boolean;
+    mfaVerifiedAt: Date | null;
+  }) =>
+    evaluateMfaEntry({
+      policy: applySaasPrivilegedMfaPolicy(
+        input.policy ?? baseNoMfa,
+        input.topology ?? "saas",
+        input.roleKeys,
+      ),
+      mfaEnabled: input.mfaEnabled,
+      mfaVerifiedAt: input.mfaVerifiedAt,
+    });
+
+  it("tenant-admin → enrollment required when MFA is disabled", () => {
+    expect(
+      decide({
+        roleKeys: ["tenant-admin"],
+        mfaEnabled: false,
+        mfaVerifiedAt: null,
+      }),
+    ).toEqual({ kind: "enrollment-required" });
+  });
+
+  it("system-administrator → enrollment required when MFA is disabled", () => {
+    expect(
+      decide({
+        roleKeys: ["system-administrator"],
+        mfaEnabled: false,
+        mfaVerifiedAt: null,
+      }),
+    ).toEqual({ kind: "enrollment-required" });
+  });
+
+  it("tenant-admin → step-up required when enrolled but the session is unverified", () => {
+    expect(
+      decide({
+        roleKeys: ["tenant-admin"],
+        mfaEnabled: true,
+        mfaVerifiedAt: null,
+      }),
+    ).toEqual({ kind: "step-up-required" });
+  });
+
+  it("system-administrator → step-up required when enrolled but the session is unverified", () => {
+    expect(
+      decide({
+        roleKeys: ["system-administrator"],
+        mfaEnabled: true,
+        mfaVerifiedAt: null,
+      }),
+    ).toEqual({ kind: "step-up-required" });
+  });
+
+  it.each(["tenant-admin", "system-administrator"])(
+    "%s → enter when MFA is verified",
+    (roleKey) => {
+      expect(
+        decide({
+          roleKeys: [roleKey],
+          mfaEnabled: true,
+          mfaVerifiedAt: new Date(),
+        }),
+      ).toEqual({ kind: "enter" });
+    },
+  );
+
+  it("non-privileged roles with tenant requireMfa=false → enter", () => {
+    expect(
+      decide({
+        roleKeys: ["manager"],
+        mfaEnabled: false,
+        mfaVerifiedAt: null,
+      }),
+    ).toEqual({ kind: "enter" });
+  });
+
+  it("no roles with tenant requireMfa=false → enter", () => {
+    expect(
+      decide({ roleKeys: [], mfaEnabled: false, mfaVerifiedAt: null }),
+    ).toEqual({ kind: "enter" });
+  });
+
+  it("undefined roleKeys with tenant requireMfa=false → enter", () => {
+    expect(decide({ mfaEnabled: false, mfaVerifiedAt: null })).toEqual({
+      kind: "enter",
+    });
+  });
+
+  it.each(["selfhosted", "dedicated"] as const)(
+    "DEPLOYMENT_TOPOLOGY=%s does not imply MFA for privileged roles",
+    (topology) => {
+      expect(
+        decide({
+          topology,
+          roleKeys: ["tenant-admin"],
+          mfaEnabled: false,
+          mfaVerifiedAt: null,
+        }),
+      ).toEqual({ kind: "enter" });
+    },
+  );
+
+  it("a privileged role under a tenant-wide requireMfa=true policy still follows the same outcome machine", () => {
+    expect(
+      decide({
+        policy: { ...baseNoMfa, requireMfa: true },
+        roleKeys: ["tenant-admin"],
+        mfaEnabled: false,
+        mfaVerifiedAt: null,
+      }),
+    ).toEqual({ kind: "enrollment-required" });
   });
 });
 

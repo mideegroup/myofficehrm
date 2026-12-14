@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 1.17
+version: 1.19
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D25), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity), adr/0010 (placement routing)
-last-updated: 2026-12-14
+last-updated: 2026-12-15
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -135,7 +135,9 @@ Account (platform_users):
   passwordHash?           -- argon2id (adr/0006); NULL = SSO-only account
   passwordProfileLength   -- smallint; recorded at set time (non-secret)
   passwordProfileClasses  -- smallint bitmask: lower|upper|digit|special
-  status                  -- invited | active | disabled | deleted
+  status                  -- invited | active | disabled | deleted;
+                          -- invited = created during invite acceptance but
+                          -- not yet linked/sign-in capable
   failedLoginAttempts     -- account-wide consecutive-failure counter
   lockedUntil             -- account-wide soft lock; never the sole
                           -- lockout control — the per-(account, ip)
@@ -150,6 +152,13 @@ PlatformSession:
   id
   platformUserId          -- FK → Account ON DELETE RESTRICT
   refreshTokenHash        -- sha256 of `<id>.<secret>`; raw never stored
+  previousRefreshTokenHashes -- sha256 of the newest 20 rotated-out
+                          -- credentials; replay inside that retention
+                          -- window is reuse, while a never-valid secret is
+                          -- only a failure. Older entries are displaced as
+                          -- newer rotations arrive; beyond the window the
+                          -- server cannot distinguish once-valid evidence
+                          -- from a forged secret
   authMethod              -- password | sso
   mfaVerifiedAt?          -- set when the second factor passed — MFA is
                           -- verified once per platform session
@@ -435,6 +444,17 @@ Constraints:
   `revoked` is terminal; subject erasure anonymises (§11).
 - `status=invited` is backed by the invite `UserToken` below; acceptance
   links (or creates) the Account and sets `platformUserId` + `active`.
+- **Lifecycle transition machine** (`adr/0009`): `invited → revoked`
+  cancels the invitation; `active ⇄ disabled` is the administrative
+  suspend/reactivate pair; `active|disabled → revoked` is terminal.
+  `invited → active|disabled` is invalid — activation belongs only to
+  invite acceptance, and a disabled invitation could not otherwise be
+  restored to its only usable state. Any write out of `revoked` is
+  invalid and the service-level transition unit locks the principal row
+  before re-reading state, so a stale concurrent reactivation cannot
+  reverse a committed revocation. Non-active transitions revoke the
+  principal's sessions and pending invitation tokens in the same tenant
+  transaction as the status write and auth event.
 
 Retired from this entity (moved to the catalog Account, `adr/0008`):
 `passwordHash`, `failedLoginAttempts`, `lockedUntil`,
@@ -466,7 +486,12 @@ createdAt
 Possession of the token proves control of the invited address: a
 signed-in Account accepting it links to the principal; a new person
 creates the Account (email verified by the token) and links it
-(`adr/0008`).
+(`adr/0008`). That new Account is created `invited` and becomes `active`
+only after the tenant link commits, so a revocation racing the
+catalog/business commit boundary cannot leave an unlinked active Account.
+Revoking the principal also revokes its pending invitations in the same
+transaction, and acceptance preflights principal eligibility before any
+catalog Account write.
 
 ### Role / Permission / RolePermission / UserRole
 ```text
@@ -558,8 +583,8 @@ revokedReason?          -- user-signout | admin-revoke | expired |
 UNIQUE (tenant_id, platform_session_id) WHERE revoked_at IS NULL
                         -- at most ONE live tenant session per platform
                         -- session per tenant; partial so the same
-                        -- platform session can re-enter after a tenant
-                        -- session dies
+                        -- platform session can re-enter after an expiry or
+                        -- sign-out death (NOT after admin revocation)
 ```
 
 Lifecycle: created or reused (same `platformSessionId`, still live) by
@@ -569,7 +594,12 @@ DO NOTHING` and re-read, so two concurrent entries converge on one
 session; the guard rejects it when revoked, idle-expired,
 expired, or when its platform session is dead (`psid` check through the
 `PLATFORM_SESSION_DIRECTORY` port). A tenant admin revoking a user's
-sessions here never touches that person's other tenants; global
+sessions here never touches that person's other tenants, and that
+administrative revocation is a per-device entry decision: the same
+platform session MUST NOT silently create a replacement during refresh
+or tenant reselection. Re-entry requires a fresh global sign-in (a new
+platform session); expiry and user sign-out remain re-enterable because
+they are not administrative security decisions. Global
 sign-out / password change kills every tenant session via `psid`.
 Admin "active sessions" views and security-event audit read this table
 (`07`). `deviceInfo` is kept — a rename to `deviceName` was considered
@@ -606,7 +636,9 @@ lookup cannot cross RLS.
 ### AuthenticationEvent
 Tenant-entry auditing (`07` §1): `select-tenant` attempts, tenant-session
 revocations, and principal status changes land here, success or failure.
-Global login telemetry is the catalog `AccountAuthEvent` (§2).
+`userId` is the subject principal; the uniform `createdBy` actor column
+(§10) names the acting principal when an administrator changes another
+principal. Global login telemetry is the catalog `AccountAuthEvent` (§2).
 
 ```text
 id
@@ -637,7 +669,8 @@ lockout) is governed by the platform credential policy
 ```text
 id
 tenant_id
-requireMfa              -- also implied for privileged roles on SaaS
+requireMfa              -- tenant-wide switch; SaaS ORs in the seeded
+                        -- privileged-role mandate below
 allowedMfaMethods       -- text[]; {totp} today
 sessionIdleMinutes
 sessionAbsoluteMinutes
@@ -651,7 +684,11 @@ updatedAt
 A failed password entry check returns `passwordChangeRequired` for that
 tenant; MFA required + not enrolled → `MFA_ENROLLMENT_REQUIRED`; enrolled
 but the platform session not MFA-verified → `MFA_STEP_UP_REQUIRED`;
-verified → enters immediately (no double 2FA). Tenant-level lockout and
+verified → enters immediately (no double 2FA). On a deployment configured
+as SaaS (`DEPLOYMENT_TOPOLOGY=saas`, `14` §1), the seeded privileged roles
+`tenant-admin` and `system-administrator` are evaluated as MFA-required
+even when this tenant-wide flag is false; unprivileged members of the same
+tenant still follow the tenant flag. Tenant-level lockout and
 history knobs are retired (one credential, one lockout).
 
 ## 4. Business DB — Organisation (tenant-scoped)
