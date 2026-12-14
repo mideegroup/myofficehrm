@@ -1,6 +1,13 @@
 import "reflect-metadata";
 
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import type { INestApplicationContext } from "@nestjs/common";
 import { Global, HttpException, Module } from "@nestjs/common";
@@ -50,6 +57,56 @@ const DB =
   !!process.env.BUSINESS_DATABASE_URL && !!process.env.CATALOG_DATABASE_URL;
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
+const CLI_TIMEOUT = 120_000;
+
+const entitlementSpecDir = fileURLToPath(new URL(".", import.meta.url));
+const apiSrc = join(entitlementSpecDir, "..", "..");
+const req = createRequire(import.meta.url);
+const TSX_CLI = join(
+  dirname(req.resolve("tsx/package.json")),
+  "dist",
+  "cli.mjs",
+);
+const ENTITLEMENT_TS = join(apiSrc, "entitlement.ts");
+const execFileP = promisify(execFile);
+
+interface RunResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+async function runEntitlementCli(
+  args: string[],
+  env: Record<string, string>,
+): Promise<RunResult> {
+  try {
+    const { stdout, stderr } = await execFileP(
+      process.execPath,
+      [TSX_CLI, ENTITLEMENT_TS, ...args],
+      {
+        cwd: apiSrc,
+        env: { ...process.env, ...env },
+        timeout: CLI_TIMEOUT,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    );
+    return { code: 0, stdout, stderr };
+  } catch (error) {
+    const e = error as { code?: number; stdout?: string; stderr?: string };
+    return {
+      code: typeof e.code === "number" ? e.code : -1,
+      stdout: e.stdout ?? "",
+      stderr: e.stderr ?? "",
+    };
+  }
+}
+
+function parseOutput(stdout: string): Record<string, unknown> {
+  const i = stdout.indexOf("{");
+  if (i < 0) throw new Error(`script printed no JSON: ${stdout.slice(0, 400)}`);
+  return JSON.parse(stdout.slice(i)) as Record<string, unknown>;
+}
 
 const FIXED_TENANT = randomUUID();
 
@@ -61,6 +118,7 @@ let entitlement: EntitlementService;
 let check: EntitlementCheckService;
 let settings: EntitlementRepository;
 let signingKey: CryptoKey;
+let licensePublicKeyX: string;
 let ambientFixedId: string | undefined;
 
 async function mintLicense(claims: Record<string, unknown>): Promise<string> {
@@ -83,13 +141,14 @@ beforeAll(async () => {
   if (!DB) return;
   // Fixed-topology env BEFORE the first SharedModule import freezes it.
   ambientFixedId = process.env.TENANT_FIXED_ID;
-  process.env.TENANT_FIXED_ID = FIXED_TENANT;
+  process.env.TENANT_FIXED_ID = FIXED_TENANT.toUpperCase();
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
 
   const pair = await generateKeyPair("EdDSA", { extractable: true });
   signingKey = pair.privateKey as CryptoKey;
   const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey as CryptoKey);
+  licensePublicKeyX = jwk.x as string;
 
   const { SharedModule } = await import("../../shared/shared.module.js");
   // Global like the prod CryptoModule — the suite can't reach
@@ -170,13 +229,33 @@ describe("self-hosted — no license → community baseline", () => {
     "refresh with no stored token writes the community baseline",
     { timeout: TEST_TIMEOUT },
     async () => {
-      const snapshot = await entitlement.refreshSnapshot(FIXED_TENANT);
+      const snapshot = await entitlement.refreshSnapshot(
+        FIXED_TENANT.toUpperCase(),
+      );
       expect(snapshot.source).toBe("community");
       expect(snapshot.planCode).toBe("community");
       expect(snapshot.features).toEqual({});
       expect(await check.hasFeatureFor(FIXED_TENANT, "module:payroll-lk")).toBe(
         false,
       );
+    },
+  );
+
+  envIt(
+    "operator refresh accepts uppercase fixed configuration and uppercase --tenant",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      for (const args of [
+        ["refresh"],
+        ["refresh", "--tenant", FIXED_TENANT.toUpperCase()],
+      ]) {
+        const run = await runEntitlementCli(args, {
+          ENTITLEMENT_LICENSE_PUBLIC_KEY: licensePublicKeyX,
+          JOBS_RUNNER_ENABLED: "false",
+        });
+        expect(run.code, run.stderr + run.stdout).toBe(0);
+        expect(parseOutput(run.stdout).source).toBe("community");
+      }
     },
   );
 });
@@ -193,7 +272,10 @@ describe("self-hosted — license upload (verify → store → snapshot)", () =>
         features: { "module:payroll-lk": true, "cap:push-relay": true },
         validUntil: null,
       });
-      const snapshot = await entitlement.uploadLicense(FIXED_TENANT, token);
+      const snapshot = await entitlement.uploadLicense(
+        FIXED_TENANT.toUpperCase(),
+        token,
+      );
 
       expect(snapshot.source).toBe("license");
       expect(snapshot.planCode).toBe("enterprise");
@@ -278,6 +360,36 @@ describe("self-hosted — license upload (verify → store → snapshot)", () =>
       expect(await check.hasFeatureFor(FIXED_TENANT, "module:payroll-lk")).toBe(
         true,
       );
+    },
+  );
+
+  envIt(
+    "operator upload accepts uppercase fixed configuration",
+    { timeout: CLI_TIMEOUT },
+    async () => {
+      const token = await mintLicense({
+        sub: FIXED_TENANT,
+        jti: "lic_spec_cli",
+        plan: "enterprise",
+        features: { "module:payroll-lk": true },
+        validUntil: null,
+      });
+      const dir = await mkdtemp(join(tmpdir(), "mohr-entitlement-"));
+      try {
+        const file = join(dir, "license.jwt");
+        await writeFile(file, token, "utf8");
+        const run = await runEntitlementCli(["upload", "--file", file], {
+          ENTITLEMENT_LICENSE_PUBLIC_KEY: licensePublicKeyX,
+          JOBS_RUNNER_ENABLED: "false",
+        });
+        expect(run.code, run.stderr + run.stdout).toBe(0);
+        expect(parseOutput(run.stdout).sourceVersion).toBe("lic_spec_cli");
+        expect((await settings.readLicenseTokenFor(FIXED_TENANT))?.token).toBe(
+          token,
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
     },
   );
 });

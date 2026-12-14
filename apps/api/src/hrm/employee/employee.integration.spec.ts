@@ -46,6 +46,13 @@ import {
   TEST_ACTOR_PRINCIPAL_ID,
   TEST_STRANGER_PRINCIPAL_ID,
 } from "../../shared/testing/principal-fixtures.js";
+import {
+  mintTenantAccess,
+  specAccountPortsModule,
+} from "../../shared/testing/tenant-access-fixtures.js";
+
+/** adr/0008 — the platform-session directory double the guard reads. */
+const specPorts = specAccountPortsModule();
 
 /**
  * Employee acceptance suite (P2-T6 — employee-core §§2–4, §8 + spec
@@ -145,7 +152,9 @@ async function bootContext(): Promise<INestApplicationContext> {
     exports: [TenantDekService],
   })
   class SpecCryptoModule {}
-  @Module({ imports: [SharedModule, HrmModule, SpecCryptoModule] })
+  @Module({
+    imports: [SharedModule, HrmModule, SpecCryptoModule, specPorts.module],
+  })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
     logger: false,
@@ -201,7 +210,9 @@ function actor(
   );
   return {
     userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: tenantId as TenantId,
     user: {
       email: "employee-spec@example.invalid",
@@ -367,27 +378,18 @@ async function seedUserAndToken(
     authRepo.createUser({
       email,
       normalizedEmail: normalizeEmail(email),
-      passwordHash: "spec-not-a-login",
+      platformUserId: randomUUID(),
       displayName: "Employee Spec User",
       status: "active",
-      emailVerifiedAt: new Date(),
     }),
   );
   seededUserIds.push({ tenantId, userId: user.id });
-  const session = await run(tenantId, () =>
-    authRepo.createSession({
-      id: randomUUID(),
-      userId: user.id,
-      refreshTokenHash: tokens.hashToken(randomUUID()),
-      lastUsedAt: new Date(),
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-    }),
+  const { accessToken } = await run(tenantId, () =>
+    mintTenantAccess(
+      { authRepo, tokens, directory: specPorts.directory },
+      { tenantId, userId: user.id, accountId: user.platformUserId! },
+    ),
   );
-  const accessToken = await tokens.signAccessToken({
-    sub: user.id,
-    sid: session.id,
-    tid: tenantId,
-  });
   return { user, accessToken };
 }
 
@@ -448,7 +450,6 @@ async function expectFourWrites(
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
-  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await bootContext();
   context = app.get(TenantContext);

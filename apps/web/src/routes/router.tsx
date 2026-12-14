@@ -2,7 +2,9 @@ import { createBrowserRouter } from "react-router";
 import { LoginPage } from "../features/auth/login-page";
 import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
+import { MfaEnrollPage } from "../features/auth/mfa-enroll-page";
 import { RequireAuth } from "../features/auth/require-auth";
+import { TenantPickerPage } from "../features/auth/tenant-picker-page";
 import { DashboardPage } from "../features/dashboard/dashboard-page";
 import { EmployeeDetailPage } from "../features/employees/employee-detail-page";
 import { EmployeesPage } from "../features/employees/employees-page";
@@ -58,6 +60,18 @@ export const router = createBrowserRouter([
   {
     path: "/reset-password",
     element: <ResetPasswordPage />,
+    errorElement: <RouteError standalone />,
+  },
+  // adr/0008 — the second step of the token exchange (platform session,
+  // no tenant entered yet) and the MFA enrollment gate.
+  {
+    path: "/select-tenant",
+    element: <TenantPickerPage />,
+    errorElement: <RouteError standalone />,
+  },
+  {
+    path: "/mfa-enroll",
+    element: <MfaEnrollPage />,
     errorElement: <RouteError standalone />,
   },
   {

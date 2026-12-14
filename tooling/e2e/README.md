@@ -44,7 +44,7 @@ docker compose -p e2e down -v                        # teardown
 `compose.env` is the committed lane environment: `POSTGRES_DB=e2e`
 (scratch schema), non-default host ports (`WEB_PORT=18080`,
 `API_PORT=13000`), `PROVISIONING_SETUP_TOKEN` (operator mode — required
-for tenant #2), pinned `AUTH_TOKEN_SECRET`/`AUTH_TOTP_ENCRYPTION_KEY`
+for tenant #2), pinned `AUTH_TOKEN_SECRET`/`KMS_MASTER_KEY`
 (the spec mints a validly-signed expired challenge), `AUTH_RATE_LIMIT_MAX=500`
 (all proxied calls share one client-ip bucket), and
 `TENANT_HOST_MAP` — `127.0.0.1 → e2e-alpha`, `e2e-beta.test →
@@ -60,9 +60,10 @@ single-tenant and `08` §2 requires >= 2.
 `globalSetup` (before the suite, idempotent): restarts the api container
 → waits for `/api/health` via the proxy → provisions both tenants
 through `dist/provision.js` in the api container → accepts each admin's
-invite → lands the role-less fixture users via a `user_tokens` row
-consumed through the real invite-accept endpoint → resets fixture MFA
-state (a stale lane keeps enrollment — `canLogin` returns true on
+invite → lands the role-less fixture users through the headless
+`dist/invite.js invite` operator seam consumed through the real
+invite-accept endpoint → resets fixture MFA state in the catalog Account
+tables (a stale lane keeps enrollment — `canLogin` returns true on
 `mfaRequired`, so re-runs without `down -v` must converge back to
 unenrolled) → writes `.auth/fixtures.json` (tenant ids).
 
@@ -78,8 +79,9 @@ honest reset seam and lets back-to-back runs converge without `down -v`.
 | Spec | `08` §6 row | Asserts |
 | --- | --- | --- |
 | `login.spec.ts` | login | `/` → boot → `/login` → credentials → shell + `GET /auth/me` identity → sign-out → `/login`; wrong-password AND unknown-user render the identical generic `INVALID_CREDENTIALS` message (no-enumeration contract). The ONE UI-login in the suite — everything else bootstraps programmatically. |
-| `deny.spec.ts` | permission restrictions | Role-less member → `POST /auth/invite` → 403 `PERMISSION_DENIED` (`details.required` = `user:invite`); admin → 201 (permission-scoped, not a dead route); alpha Bearer under beta's host → 401; beta credential under alpha's host → `INVALID_CREDENTIALS` (RLS fail-closed). Chosen because it's Phase-1-real: canon seeds only `tenant-admin` (all permissions), so a role-less user is the only non-admin shape today, and `00` §3 locates enforcement server-side — no permission-gated UI surface exists yet to assert on. |
-| `mfa.spec.ts` | MFA flow | Enroll + confirm via the api; UI password step → MFA step; a validly-signed but EXPIRED challenge → "Session expired — sign in again." + reset to the password form (the P1-T9 carry); then the live TOTP verify lands the shell. |
+| `deny.spec.ts` | permission restrictions | Role-less member → `POST /auth/invite` → 403 `PERMISSION_DENIED` (`details.required` = `user:invite`); admin → 201 (permission-scoped, not a dead route); alpha tenant Bearer under beta's host → 401; beta's global Account credential under alpha's host verifies but exposes no usable workspace because the host-bound membership projection is empty, and explicit beta `select-tenant` through alpha's host is 403 `TENANT_ACCESS_DENIED` (adr/0008). Chosen because it's Phase-1-real: canon seeds only `tenant-admin` (all permissions), so a role-less user is the only non-admin shape today, and `00` §3 locates enforcement server-side — no permission-gated UI surface exists yet to assert on. |
+| `mfa.spec.ts` | MFA flow | Enroll + confirm through platform-scope api routes using the platform token; UI password step → MFA step; a validly-signed but EXPIRED Account challenge → "Session expired — sign in again." + reset to the password form (the P1-T9 carry); then the live TOTP verify lands the shell. |
+| `password-reset.spec.ts` | password reset / invite UX | Oracle-free forgot-password request for real and ghost users; a reset token minted through the operator `dist/invite.js reset` seam round-trips through the browser confirm UI and rotates the catalog Account credential. |
 | `csrf-tabs.spec.ts` | cross-tab behaviour | Two tabs sharing the cookie jar; the second boot's csrf mint rotates the pair under the first tab's memory token → its mutation heals (`[403, 201]` on the wire) instead of killing the session; sign-out propagates (revoked refresh credential → other tab fails closed to `/login`). |
 
 ## Backlog annotation (`08` §6 → phases)
@@ -91,7 +93,7 @@ honest reset seam and lets back-to-back runs converge without `down -v`.
 | Leave request/approve flow | P3 | Leave module lands there. |
 | Entitlement gating (feature on/off) | P1-T6+ / later | The check primitive shipped; no entitled domain surface exists to toggle yet. |
 | Rate-limit 429 UX | P1 (follow-up) | Assertable now but needs a low-limit second compose lane to avoid starving the suite — a dedicated lane, not a knob on this one. |
-| Password reset / invite UX | P1 (follow-up) | The UI surfaces don't exist (api routes do); lands with the Phase-1 self-service screens. |
+| Invite UI beyond acceptance | P1 (follow-up) | Invite acceptance and password reset are covered; broader invite-management UX lands with the Phase-1 self-service/admin surfaces. |
 
 ## Flake hygiene
 
@@ -100,7 +102,9 @@ honest reset seam and lets back-to-back runs converge without `down -v`.
   throwaway invitee email, never an assertion input).
 - No `waitForTimeout`/sleeps anywhere — `waitForURL`,
   `waitForResponse`, `expect().toBeVisible()` only.
-- Session bootstrap is programmatic (`POST /auth/login` → request
-  context `storageState()`); exactly one spec exercises the UI form.
+- Session bootstrap is programmatic (`POST /auth/login` →
+  `POST /auth/select-tenant` → request context `storageState()`), with
+  the helper retaining separate platform and tenant access tokens;
+  exactly one spec exercises the UI form.
 - `retries: 1` in CI (`0` locally), serial workers, trace on first
   retry + screenshot/video on failure.

@@ -19,7 +19,7 @@ import { TenantDekService } from "./tenant-dek.service.js";
  * service layer never validates the uuid shape.
  */
 
-const FIELD = "users.totp_secret" as const;
+const FIELD = "bank_accounts.account_number" as const;
 const KEK_HEX = "aa".repeat(32);
 const OTHER_KEK_HEX = "bb".repeat(32);
 

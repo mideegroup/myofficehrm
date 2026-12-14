@@ -2,13 +2,12 @@ import { expect, test } from "@playwright/test";
 
 import { authed, login } from "../src/api.js";
 import { E2E_SECRETS, MFA_USER, TENANTS } from "../src/e2e-env.js";
-import { loadFixtures } from "../src/fixtures.js";
 import { expiredMfaChallenge } from "../src/jwt.js";
 import { base32Decode, totpCode } from "../src/totp.js";
 
 /**
  * `08` §6 "MFA flow" — the `mfaRequired` branch exercised end-to-end
- * (the lane pins `AUTH_TOTP_ENCRYPTION_KEY` so enrollment is real):
+ * (the lane pins `KMS_MASTER_KEY` so enrollment is real):
  * enroll + confirm via the api, then the UI's two-step login.
  *
  * The load-bearing assertion is the P1-T9 carry: a verify call whose
@@ -29,8 +28,6 @@ const alpha = TENANTS.alpha;
 test("expired mfa challenge returns the user to sign-in; a live totp completes the session", async ({
   page,
 }) => {
-  const fixtures = await loadFixtures();
-
   // Enroll through the real api path — enrollment material shown once.
   const session = await login(alpha, MFA_USER.email, MFA_USER.password);
   const enrolled = await authed(session, "POST", "/api/auth/mfa/enroll");
@@ -58,8 +55,7 @@ test("expired mfa challenge returns the user to sign-in; a live totp completes t
     forged = true;
     const body = route.request().postDataJSON() as Record<string, unknown>;
     body["challenge"] = expiredMfaChallenge({
-      sub: session.user.id,
-      tid: fixtures.alpha.tenantId,
+      sub: session.accountId,
       secret: E2E_SECRETS.authTokenSecret,
     });
     await route.continue({ postData: JSON.stringify(body) });

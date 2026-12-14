@@ -86,6 +86,11 @@ function parseHostMap(raw: string | undefined): Record<string, string> {
  * read (via `TENANT_DIRECTORY` — implemented in `catalog/` over the
  * platform executor) returns an `active` row. Provisioning/suspended/
  * deleting/missing tenants all fail closed as `TENANT_UNRESOLVED`.
+ *
+ * adr/0008 adds the second source class: the `tid` of a verified
+ * tenant-audience token ({@link resolveTokenTenant}) — the hosted
+ * single-origin path. The middleware combines both: host and token must
+ * agree when both resolve.
  */
 @Injectable()
 export class TenantResolver {
@@ -110,11 +115,34 @@ export class TenantResolver {
       .toLowerCase();
   }
 
+  /** Host-config resolution, fail-closed: throws when no host source
+   *  yields an active tenant. */
   async resolve(host: string | undefined): Promise<TenantContextValue> {
+    const outcome = await this.resolveHost(host);
+    if (outcome.status === "resolved") return outcome.value;
+    throw new TenantUnresolvedError();
+  }
+
+  /**
+   * Host-config resolution WITHOUT throwing (adr/0008): `none` = no host
+   * source configured/matched (single-origin hosted — the tenant token is
+   * the source); `unresolved` = a host source matched but its tenant is
+   * missing or not `active` (tenant routes must fail closed); `resolved`
+   * = an active tenant.
+   */
+  async resolveHost(
+    host: string | undefined,
+  ): Promise<
+    | { status: "none" }
+    | { status: "unresolved" }
+    | { status: "resolved"; value: TenantContextValue }
+  > {
     if (this.fixedTenantId !== undefined) {
-      return this.resolveRecord(
-        () => this.directory.findTenantById(this.fixedTenantId!),
-        "fixed",
+      return this.toOutcome(
+        await this.resolveRecord(
+          () => this.directory.findTenantById(this.fixedTenantId!),
+          "fixed",
+        ),
       );
     }
 
@@ -122,20 +150,48 @@ export class TenantResolver {
       const normalized = normalizeHost(host);
       const mapped = this.hostMap[normalized];
       if (mapped !== undefined) {
-        return this.resolveRecord(
-          () => this.directory.findTenantBySlug(mapped),
-          "host-map",
+        return this.toOutcome(
+          await this.resolveRecord(
+            () => this.directory.findTenantBySlug(mapped),
+            "host-map",
+          ),
         );
       }
       const slug = this.subdomainSlug(normalized);
       if (slug !== undefined) {
-        return this.resolveRecord(
-          () => this.directory.findTenantBySlug(slug),
-          "subdomain",
+        return this.toOutcome(
+          await this.resolveRecord(
+            () => this.directory.findTenantBySlug(slug),
+            "subdomain",
+          ),
         );
       }
     }
-    throw new TenantUnresolvedError();
+    return { status: "none" };
+  }
+
+  /**
+   * The `tid` of a VERIFIED tenant-audience access token (adr/0008) →
+   * context, when that tenant is still `active`. The caller has already
+   * verified the token's signature, expiry and audience.
+   */
+  async resolveTokenTenant(
+    tenantId: string,
+  ): Promise<TenantContextValue | undefined> {
+    return this.resolveRecord(
+      () => this.directory.findTenantById(tenantId as TenantId),
+      "token",
+    );
+  }
+
+  private toOutcome(
+    value: TenantContextValue | undefined,
+  ):
+    | { status: "unresolved" }
+    | { status: "resolved"; value: TenantContextValue } {
+    return value === undefined
+      ? { status: "unresolved" }
+      : { status: "resolved", value };
   }
 
   private subdomainSlug(normalizedHost: string): string | undefined {
@@ -149,13 +205,13 @@ export class TenantResolver {
   private async resolveRecord(
     read: () => Promise<TenantRecord | undefined>,
     source: TenantContextValue["source"],
-  ): Promise<TenantContextValue> {
+  ): Promise<TenantContextValue | undefined> {
     const record = await read();
     if (record === undefined || record.status !== "active") {
       this.logger.warn(
         `tenant resolution (${source}) yielded no active tenant`,
       );
-      throw new TenantUnresolvedError();
+      return undefined;
     }
     return {
       tenantId: record.id,

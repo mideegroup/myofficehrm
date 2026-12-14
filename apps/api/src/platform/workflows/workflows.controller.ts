@@ -30,7 +30,7 @@ import {
   WorkflowCoreService,
   type WorkflowRequestMeta as WorkflowCoreRequestMeta,
 } from "../../shared/workflows/workflow-core.service.js";
-import { parseBody } from "../auth/auth.dto.js";
+import { parseBody } from "../../shared/auth/auth.dto.js";
 
 import {
   isoDate,

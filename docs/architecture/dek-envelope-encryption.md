@@ -10,7 +10,7 @@ rotation protocols.
 ## The hierarchy
 
 ```text
- KMS_MASTER_KEY (KEK)                 users.totp_secret, bank_*, …
+ KMS_MASTER_KEY (KEK)                 bank_*, tax_identifiers, …
  env/sealed config — NEVER a row         dek1.<iv>.<tag>.<ct>
         │                                    ▲
         │ wrap/unwrap (kek1.<iv>.<tag>.<ct>) │ AES-256-GCM, AAD =
@@ -101,61 +101,40 @@ still reads retired stragglers), insert the fresh DEK as `active`,
 re-seal every field row under it, then delete the retired row. Status
 vocabulary and the `listDecryptable` read path already implement it.
 
-## TOTP disposition — MIGRATE (Phase-1 review S3, decided in-card)
+## TOTP disposition — global Account (ADR 0008 / PR-C)
 
-`users.totp_secret` previously held `v1.` envelopes under
-`AUTH_TOTP_ENCRYPTION_KEY` (adr/0006's recorded interim — its version
-marker exists precisely for this). Reads now accept BOTH formats
-unconditionally; `dek1.` writes activate through the
-`AUTH_MFA_DEK_WRITE` gate below. When on: `enroll` writes `dek1.`, and
-a `v1.` row decrypts under the interim key then **re-seals + persists
-under the tenant DEK on that same read** — every legacy touch
-self-heals, the write is best-effort (a DEK outage defers the
-migration, never the login). The interim key stays configured only
-until the last `v1.` row migrates; deployments need `KMS_MASTER_KEY`
-for new enrollment. Retirement of the legacy key path is the follow-up
-once a deployment sweeps to zero `v1.` rows.
+TOTP belongs to `catalog.platform_users.totp_secret`, never to the tenant
+principal. `PlatformDekService` seals it with a platform-global DEK in
+`catalog.platform_deks`, purpose `account-mfa`, using the `pdek1.`
+envelope. The field, purpose and Account id are authenticated context;
+a tenant DEK cannot open it. KEK wrapping uses the same `KMSProvider`
+seam as tenant encryption, but platform and tenant key namespaces and
+envelope prefixes remain distinct.
 
-**The write gate (spec 14 §3 expand-contract).** Adjacent api versions
-share the business schema, and a replica of the previous release reads
-`v1.` only — a `dek1.` row written mid-rollout would lock out that
-user's second factor on the old replica (TOTP AND recovery codes, since
-the verifier loads the secret first). `AUTH_MFA_DEK_WRITE` defaults
-`false` so a fleet rolls out readers-first: deploy this build
-everywhere, then flip the flag to activate `dek1.` enrollment +
-migration. The canonical single-container compose sets it `true`
-because a one-replica install has no mixed-version window.
+Enrollment, confirmation, challenge verification and recovery codes are
+Account-wide. A platform session records `mfa_verified_at`; tenant entry
+reuses that fact rather than asking for the factor twice. Tenant
+`security_policies` still decide whether MFA is required for entry.
+Account erasure scrubs its TOTP ciphertext and recovery-code rows but
+never shreds the platform-global DEK.
 
-Rollback is a FLAG rollback, never an image rollback. Flipping the
-flag back off stops new `dek1.` writes on this build — but `dek1.`
-rows already written remain, and they stay readable only on a build
-that still parses both formats. Rolling the image back to a pre-DEK
-build cannot parse `dek1.` at all, so every migrated or newly-enrolled
-user loses the second factor until they re-enroll. The only safe
-rollback target is THIS build with the flag off; disabling the flag
-buys back write-behaviour, it does not unwrite rows.
-
-**The migration write is a compare-and-set.** `loadSecret` re-seals via
-`UPDATE users SET totp_secret = ? WHERE totp_secret = <the legacy value
-just read>` — it touches ONLY the ciphertext column (never
-`mfa_enabled`, never the recovery codes) and only while the row still
-holds the legacy value. A concurrent re-enrollment or confirm wins the
-write and the migration defers; the read then re-fetches the current
-row once before verifying, so a replaced secret is never validated
-against stale material. (`confirm`'s own commit likewise writes ONLY
-`mfa_enabled` — no ciphertext write-back exists on that path either.)
+The interim app-key envelope and tenant-TOTP rollout flag are retired.
+This is a pre-release CREATE-history rewrite, not an online ciphertext
+migration: rebuild development databases with `docker compose down -v`
+only after exporting any needed data (the command destroys volumes).
+Do not run mixed old/new authentication builds against this schema.
 
 ## The proofs (`08` §4)
 
 | Requirement | Where it is asserted |
 |---|---|
-| A↛B isolation on real rows | `shared/crypto/crypto.integration.spec.ts` — B's stored `users.totp_secret` ciphertext fails under A's DEK; catalog spec repeats it through real `tenant_deks` rows |
+| A↛B isolation on real rows | `shared/crypto/crypto.integration.spec.ts` — tenant-settings fixture ciphertext fails under another tenant's DEK; catalog spec repeats it through real `tenant_deks` rows |
 | Crypto-shred | shared + catalog specs — ciphertext persists, `shred` kills the key, decrypt is `DekNotFoundError`; FK-cascade variant proves tenant-delete = shred |
 | KEK rotation | catalog spec — live row re-sealed, old-KEK-only provider fails to unwrap |
 | Nonce hygiene | unit spec — identical plaintext never repeats ciphertext |
 | Redaction on real ciphertext | shared spec — real `dek1.` payloads through `AuditWriter` store only `[REDACTED]`; serialized row contains zero ciphertext bytes |
 | Claim race | unit + catalog — 8-way `ensureDek` storm lands exactly one active row |
-| TOTP migration | `auth-flows` — planted `v1.` row verifies, stores `dek1.`, verifies again DEK-only |
+| Account TOTP | `auth-flows` — enrollment stores `pdek1.`, a tenant DEK rejects it, and TOTP / single-use recovery complete global login |
 
 DB-gated like the rest of the suite (`BUSINESS_DATABASE_URL` +
 `CATALOG_DATABASE_URL`); unit specs in

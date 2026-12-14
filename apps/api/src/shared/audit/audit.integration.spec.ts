@@ -257,47 +257,47 @@ describe("business audit chain (P1-T7)", () => {
   );
 
   envIt(
-    "a real wired write lands an audited row — applyCredentialChange carries its entry",
+    "a real wired write lands an audited row — updateSecurityPolicy carries its entry",
     async () => {
       const user = await run(tenantB, () =>
         repo.createUser({
           email: "audit-spec@example.invalid",
           normalizedEmail: "audit-spec@example.invalid",
-          passwordHash: "$argon2id$v=19$old-placeholder",
+          platformUserId: randomUUID(),
           displayName: "Audit Spec",
           status: "active",
-          emailVerifiedAt: new Date(),
         }),
       );
-      const at = new Date();
-      await run(tenantB, () =>
-        repo.applyCredentialChange({
-          userId: user.id,
-          newPasswordHash: "$argon2id$v=19$new-placeholder",
-          previousPasswordHash: "$argon2id$v=19$old-placeholder",
-          at,
-          audit: {
-            action: "user.password.change",
+      await run(tenantB, async () => {
+        if ((await repo.getSecurityPolicy()) === undefined) {
+          await repo.createSecurityPolicy({ createdBy: user.id });
+        }
+      });
+      const policy = await run(tenantB, () =>
+        repo.updateSecurityPolicy(
+          { requireMfa: true },
+          {
+            action: "tenant.security-policy.update",
             actorId: user.id,
             actorType: "user",
-            entityType: "user",
-            entityId: user.id,
-            changedFields: ["lastPasswordChangeAt", "passwordHash"],
-            previousValues: { passwordHash: "$argon2id$v=19$old-placeholder" },
-            newValues: { passwordHash: "$argon2id$v=19$new-placeholder" },
-            requestId: "req-credential",
+            entityType: "securityPolicy",
+            changedFields: ["requireMfa", "secretHash"],
+            newValues: { requireMfa: true, secretHash: "deadbeefcafe" },
+            requestId: "req-policy",
           },
-        }),
+        ),
       );
       const rows = await rowsFor(tenantB);
       const auditRow = rows.find(
-        (r) => r.action === "user.password.change" && r.entityId === user.id,
+        (r) =>
+          r.action === "tenant.security-policy.update" &&
+          r.entityId === policy!.id,
       );
       expect(auditRow).toBeDefined();
       expect(auditRow!.actorId).toBe(user.id);
-      expect(
-        (auditRow!.newValues as Record<string, unknown>).passwordHash,
-      ).toBe(REDACTED);
+      expect((auditRow!.newValues as Record<string, unknown>).secretHash).toBe(
+        REDACTED,
+      );
       expect((await audit.verifyFor(tenantB)).ok).toBe(true);
     },
     TEST_TIMEOUT,

@@ -80,6 +80,13 @@ import {
   TEST_ACTOR_PRINCIPAL_ID,
   TEST_STRANGER_PRINCIPAL_ID,
 } from "./shared/testing/principal-fixtures.js";
+import {
+  mintTenantAccess,
+  specAccountPortsModule,
+} from "./shared/testing/tenant-access-fixtures.js";
+
+/** adr/0008 — the platform-session directory double the guard reads. */
+const specPorts = specAccountPortsModule();
 
 /**
  * Leave admin acceptance suite (P3-T2 — leave.md §2/§3/§10.1, `03`
@@ -213,7 +220,7 @@ async function bootLeaveContext(): Promise<INestApplicationContext> {
   })
   class SpecCryptoModule {}
   @Module({
-    imports: [SharedModule, HrmModule, SpecCryptoModule],
+    imports: [SharedModule, HrmModule, SpecCryptoModule, specPorts.module],
   })
   class TestLeaveModule {}
   const ctx = await NestFactory.createApplicationContext(TestLeaveModule, {
@@ -258,7 +265,9 @@ function actor(
   );
   return {
     userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: tenantId as TenantId,
     user: {
       email: "leave-spec@example.invalid",
@@ -806,10 +815,9 @@ async function seedUser(tenantId: string): Promise<UserRow> {
     authRepo.createUser({
       email,
       normalizedEmail: normalizeEmail(email),
-      passwordHash: "spec-not-a-login",
+      platformUserId: randomUUID(),
       displayName: "Leave Spec User",
       status: "active",
-      emailVerifiedAt: new Date(),
     }),
   );
   seededUserIds.push({ tenantId, userId: user.id });
@@ -824,27 +832,18 @@ async function seedUserAndToken(
     authRepo.createUser({
       email,
       normalizedEmail: normalizeEmail(email),
-      passwordHash: "spec-not-a-login",
+      platformUserId: randomUUID(),
       displayName: "Leave Spec User",
       status: "active",
-      emailVerifiedAt: new Date(),
     }),
   );
   seededUserIds.push({ tenantId, userId: user.id });
-  const session = await run(tenantId, () =>
-    authRepo.createSession({
-      id: randomUUID(),
-      userId: user.id,
-      refreshTokenHash: tokens.hashToken(randomUUID()),
-      lastUsedAt: new Date(),
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-    }),
+  const { accessToken } = await run(tenantId, () =>
+    mintTenantAccess(
+      { authRepo, tokens, directory: specPorts.directory },
+      { tenantId, userId: user.id, accountId: user.platformUserId! },
+    ),
   );
-  const accessToken = await tokens.signAccessToken({
-    sub: user.id,
-    sid: session.id,
-    tid: tenantId,
-  });
   return { user, accessToken };
 }
 
@@ -870,7 +869,6 @@ async function grantPermission(
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
-  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await bootLeaveContext();
   context = app.get(TenantContext);

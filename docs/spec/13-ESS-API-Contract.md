@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.10
+version: 0.12
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
 depends-on: 00 (F5, F7, F8, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes),
             adr/0008 (Accounts + token exchange)
-last-updated: 2026-12-12
+last-updated: 2026-12-15
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -129,12 +129,16 @@ Rules:
   session. Every `/bff/v1/*` call carries the **tenant** token; a
   platform token is refused there, and a tenant token is refused on
   platform routes.
-- **Tenant discovery**: the login response lists the Account's
+- **Tenant discovery**: the login response lists the Account's usable
   memberships (`memberships[]`, from the derived membership index); the
   client picks one and calls `select-tenant`. One membership — or a
-  self-hosted fixed-tenant deployment — auto-selects. Switching tenants =
-  another `select-tenant` call with the same platform session; MFA
-  verified at login is never re-prompted on entry (no double 2FA).
+  self-hosted fixed-tenant deployment — auto-selects. On a host-resolved
+  tenant origin (fixed tenant, vanity host, or subdomain), the list and
+  `select-tenant` are bound to that host tenant — a server MUST NOT mint a
+  tenant token the host/token resolution check will reject. On the neutral
+  hosted origin, every active membership remains selectable. Switching
+  tenants = another `select-tenant` call with the same platform session;
+  MFA verified at login is never re-prompted on entry (no double 2FA).
   Self-hosted: base URL *is* the tenant.
 - **Entry outcomes** (canon error envelope, `§5`):
   `TENANT_ACCESS_DENIED` (unknown tenant and non-member are
@@ -143,8 +147,13 @@ Rules:
   `passwordChangeRequired` flag on success when the tenant's password
   policy is not met.
 - **Refresh**: `/auth/refresh` rotates the platform credential (strict
-  single-live-token; reuse revokes the family), then the client re-enters
-  via `select-tenant` with its live `tenantSessionId`.
+  single-live-token). Replay of one of the newest 20 rotated-out,
+  once-valid credentials is reuse and revokes the family; a never-valid
+  secret is only an invalid credential. Older rotated-out evidence is
+  displaced from the newest-20 window and is then indistinguishable from a
+  never-valid secret. The client then re-enters via `select-tenant`
+  with its live `tenantSessionId`; that hint is non-authoritative and
+  currently ignored by the server.
 - **Web clients** of the platform carry the platform refresh credential
   in the httpOnly `mohr_refresh` cookie + CSRF instead of the body; their
   platform and tenant **access tokens stay in memory and travel as
@@ -167,11 +176,14 @@ Rules:
   cookie closes).
 - **TLS only.** Clients MUST refuse `http://` base URLs (localhost/dev
   exception allowed).
-- Revocation: refresh rotation detects reuse → platform session family
-  revoked (`03` §2 PlatformSession). Revoking a platform session (sign-out,
-  password change, Account disable) kills every tenant session derived
-  from it; a tenant admin revoking a tenant session (`03` §3 Session)
-  affects that tenant only.
+- Revocation: replaying a rotated-out refresh credential retained in the
+  newest-20 evidence window revokes the platform session family (`03` §2
+  PlatformSession). Revoking a platform
+  session (sign-out, password change, Account disable) kills every tenant
+  session derived from it. A tenant admin revoking a tenant session
+  (`03` §3 Session) affects that tenant only; the same platform session
+  cannot silently re-enter that tenant during refresh/reselection and must
+  sign in globally again.
 
 ## 5. Conventions (canon — every endpoint follows)
 

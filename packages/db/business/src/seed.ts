@@ -6,8 +6,8 @@
  * It lives here — not in `apps/api` — because it is schema-domain canon,
  * not application behaviour: the same constants that define a correctly
  * seeded tenant define the fallback shapes api code asserts against
- * (`shared/auth`'s DEFAULT_PASSWORD_POLICY derives from
- * SEED_PASSWORD_POLICY, so "seeded" and "absent-but-closed" agree on one
+ * (`shared/auth`'s DEFAULT_SECURITY_POLICY derives from
+ * SEED_SECURITY_POLICY, so "seeded" and "absent-but-closed" agree on one
  * source). Everything is fictional/demo-safe (00 §3, 08 §9).
  */
 
@@ -92,6 +92,11 @@ export const SEED_ROLES: readonly SeedRole[] = [
  */
 export const SEED_PERMISSIONS: readonly string[] = [
   "user:invite",
+  // adr/0008 — tenant-side principal administration: another principal's
+  // tenant sessions (list/revoke, this tenant only) and principal status
+  // (active ⇄ disabled, terminal revoked). Existing tenants converge
+  // through `seed refresh`.
+  "user:manage",
   "team:read",
   "employee:read",
   "compensation:read",
@@ -280,32 +285,46 @@ export const SEED_ROLE_PERMISSIONS: Readonly<
 };
 
 /**
- * The tenant PasswordPolicy singleton written at seed time — the same
- * values `shared/auth`'s DEFAULT_PASSWORD_POLICY falls back to when the
- * row is absent (07 §1 sane-defaults contract). One source of truth.
+ * Password character-class bitmask (spec 03 §2 `passwordProfileClasses`
+ * / §3 `requiredPasswordClasses`): lower=1 | upper=2 | digit=4 |
+ * special=8. One vocabulary for the Account profile recorded at set time
+ * and the tenant entry policy it is evaluated against.
  */
-export const SEED_PASSWORD_POLICY = {
-  minLength: 12,
-  requireUppercase: true,
-  requireLowercase: true,
-  requireDigit: true,
-  requireSpecial: false,
-  expiryDays: 365,
-  historyCount: 5,
-  lockoutAttempts: 5,
-  lockoutDurationMinutes: 15,
+export const PASSWORD_CLASS = {
+  lower: 1,
+  upper: 2,
+  digit: 4,
+  special: 8,
 } as const;
 
 /**
- * Placeholder password hash for the provisioned admin — the T4 invite
- * model seeds NO usable credential (spec 07 §1; a plaintext or env-sourced
- * password would be a defect). This is a well-formed argon2id PHC of a
- * throwaway secret, so the login path's `verifyPassword` stays
- * well-formed and simply never matches; the real hash replaces it when
- * the admin completes `/auth/invite/accept`.
+ * The tenant SecurityPolicy singleton written at seed time (spec 03 §3,
+ * adr/0008) — the same values `shared/auth`'s entry-policy evaluator
+ * falls back to when the row is absent (07 §1 sane-defaults contract).
+ * One source of truth. No credential material: the Account's credential
+ * policy (complexity floor, history, lockout) is the platform's
+ * `account.password_policy`; tenant lockout/history knobs are retired.
  */
-export const SEED_PLACEHOLDER_PASSWORD_HASH =
-  "$argon2id$v=19$m=65536,t=3,p=4$b+J4iARNfe3P59DuRMNlfw$JIZwfwBSHQj45pwWGAgHgDEaZoCvSY99gCohG49c8xk";
+export const SEED_SECURITY_POLICY = {
+  requireMfa: false,
+  allowedMfaMethods: ["totp"],
+  sessionIdleMinutes: 60,
+  sessionAbsoluteMinutes: 720,
+  ssoEnforced: false,
+  minPasswordLength: 12,
+  requiredPasswordClasses:
+    PASSWORD_CLASS.lower | PASSWORD_CLASS.upper | PASSWORD_CLASS.digit,
+  maxPasswordAgeDays: 365,
+} as const satisfies {
+  requireMfa: boolean;
+  allowedMfaMethods: readonly string[];
+  sessionIdleMinutes: number;
+  sessionAbsoluteMinutes: number;
+  ssoEnforced: boolean;
+  minPasswordLength: number;
+  requiredPasswordClasses: number;
+  maxPasswordAgeDays: number | null;
+};
 
 /**
  * The qualification-type catalog's starter vocabulary (employee-core §6,

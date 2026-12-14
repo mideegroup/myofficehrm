@@ -10,6 +10,7 @@ import { TENANT_KEY_STORE } from "../../shared/crypto/tenant-key-store.js";
 import { platformExecutorProvider } from "../platform-executor.js";
 import { CatalogTenantKeyStore } from "./catalog-tenant-key-store.js";
 import { CatalogDekAudit } from "./dek-audit.js";
+import { PlatformDekService } from "./platform-dek.service.js";
 
 /**
  * The envelope-encryption module (adr/0007 cond 10 / spec `07` §4).
@@ -38,7 +39,15 @@ import { CatalogDekAudit } from "./dek-audit.js";
     // audit uses the extracted append core over the same executor.
     { provide: DEK_AUDIT, useClass: CatalogDekAudit },
     TenantDekService,
+    // adr/0008 — the platform-scope DEK (purpose 'account-mfa', `pdek1.`)
+    // over catalog.platform_deks; same KEK/provider, same audit port.
+    PlatformDekService,
   ],
-  exports: [TenantDekService, TENANT_KEY_STORE, KMS_PROVIDER],
+  exports: [
+    TenantDekService,
+    PlatformDekService,
+    TENANT_KEY_STORE,
+    KMS_PROVIDER,
+  ],
 })
 export class CryptoModule {}

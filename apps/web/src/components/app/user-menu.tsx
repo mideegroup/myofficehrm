@@ -9,7 +9,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@myofficehrm/ui";
-import { ChevronDown, LogOut, UserRound } from "lucide-react";
+import { ArrowLeftRight, ChevronDown, LogOut, UserRound } from "lucide-react";
 
 import { useAuth } from "../../features/auth/auth-context";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
@@ -44,11 +44,14 @@ export function UserMenu({
   me: MeData;
   tenantName: string | undefined;
 }) {
-  const { signOut } = useAuth();
+  const { signOut, switchTenant, memberships } = useAuth();
   // Guarded (P2-T3): a dirty screen's unsaved-changes dialog intercepts
   // the leave instead of the menu silently discarding in-progress edits.
   const guardedNav = useGuardedNavigate();
   const name = me.user.displayName;
+  // adr/0008 — leaving the tenant keeps the platform session; the
+  // picker re-enters through select-tenant (the server re-verifies).
+  const canSwitch = memberships.filter((m) => m.status === "active").length > 1;
 
   return (
     <DropdownMenu>
@@ -84,6 +87,14 @@ export function UserMenu({
           <UserRound size={14} aria-hidden="true" />
           {t("userMenu.profile")}
         </DropdownMenuItem>
+        {canSwitch && (
+          <DropdownMenuItem
+            onSelect={() => guardedNav("/select-tenant", switchTenant)}
+          >
+            <ArrowLeftRight size={14} aria-hidden="true" />
+            Switch organization
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={() => void signOut()}>
           <LogOut size={14} aria-hidden="true" />
           Sign out

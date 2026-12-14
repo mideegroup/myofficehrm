@@ -61,7 +61,7 @@ const TEST_TIMEOUT = 60_000;
 
 const KEK_HEX = "ab".repeat(32);
 const ROTATED_KEK_HEX = "cd".repeat(32);
-const FIELD = "users.totp_secret" as const;
+const FIELD = "bank_accounts.account_number" as const;
 
 let app: INestApplicationContext;
 let executor: PlatformExecutor;

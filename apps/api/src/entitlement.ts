@@ -3,10 +3,15 @@ import "reflect-metadata";
 import { readFile } from "node:fs/promises";
 
 import { NestFactory } from "@nestjs/core";
+import { ConfigService } from "@nestjs/config";
 import type { LogLevel } from "@nestjs/common";
 
 import { AppModule } from "./app.module.js";
-import { EntitlementService } from "./catalog/entitlement/entitlement.service.js";
+import {
+  canonicalTenantId,
+  EntitlementService,
+} from "./catalog/entitlement/entitlement.service.js";
+import type { Env } from "./shared/config/env.schema.js";
 
 /**
  * Headless entitlement ops (P1-T6, adr/0005) — the scriptable path
@@ -52,7 +57,9 @@ async function main(): Promise<void> {
   });
   try {
     const entitlement = app.get(EntitlementService);
-    const fixedId = process.env.TENANT_FIXED_ID;
+    const fixedId = app
+      .get(ConfigService<Env, true>)
+      .get("TENANT_FIXED_ID", { infer: true });
 
     if (command === "upload") {
       const file = flagValue("--file");
@@ -64,7 +71,9 @@ async function main(): Promise<void> {
     }
 
     if (command === "refresh") {
-      const tenant = flagValue("--tenant") ?? fixedId;
+      const tenantArg = flagValue("--tenant");
+      const tenant =
+        tenantArg === undefined ? fixedId : canonicalTenantId(tenantArg);
       const slug = flagValue("--slug");
       const snapshot =
         tenant !== undefined

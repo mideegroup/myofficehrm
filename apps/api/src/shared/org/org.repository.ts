@@ -547,7 +547,6 @@ export {
   HIERARCHY_LOCK_DEPARTMENTS,
   HIERARCHY_LOCK_LEGAL_ENTITIES,
   isUniqueViolation,
-  SEED_PLACEHOLDER_PASSWORD_HASH,
   SEED_SYSADMIN_ROLE_KEY,
 } from "@myofficehrm/db-business";
 

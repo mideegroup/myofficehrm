@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { expect, test, type Browser, type Page } from "@playwright/test";
@@ -6,12 +5,11 @@ import { expect, test, type Browser, type Page } from "@playwright/test";
 import {
   acceptInvite,
   authed,
-  canLogin,
   login,
   tenantRequest,
   type Session,
 } from "../src/api.js";
-import { psql } from "../src/compose.js";
+import { inviteUser, psql } from "../src/compose.js";
 import { TENANTS } from "../src/e2e-env.js";
 import { loadFixtures } from "../src/fixtures.js";
 
@@ -27,11 +25,10 @@ import { loadFixtures } from "../src/fixtures.js";
  *      `leave:approve`/`leave:write`/`leave:read`);
  *   2. org scaffold via REST: legal entity `E2ELV-HQ` + the
  *      `E2E Standard 40` work schedule (Mon–Fri × 8h, Colombo);
- *   3. three fixture users via the SAME invite seam global-setup
- *      uses (a `business.user_tokens` invite row whose
- *      `token_hash = sha256(raw)` is consumed through the real
- *      `/auth/invite/accept` — the mailer is Noop, so issuance is
- *      the only fixture);
+ *   3. three fixture users via the SAME headless invite seam
+ *      global-setup uses (`dist/invite.js` issuance consumed through
+ *      the real `/auth/invite/accept` — the mailer is Noop, so the
+ *      operator seam is how the credential is recovered);
  *   4. employees via `POST /employees` with `userId` linked at
  *      hire: EMP → reports to MGR (managerId on the employment);
  *      POOL → NO manager (its submits mint a NULL-assignee task —
@@ -366,22 +363,29 @@ test.beforeAll(async () => {
   }
   const workScheduleId = schedule.id;
 
-  // 2. Fixture users — invite-row + real accept (global-setup's seam).
+  // 2. Fixture users — operator invite + real accept (global-setup's
+  //    seam). Principal status is authoritative: credential validity
+  //    alone cannot prove this tenant membership under adr/0008.
   const userIds: Record<string, string> = {};
   for (const u of [EMP, MGR, POOL]) {
-    if (!(await canLogin(alpha, u.email, u.password))) {
-      const raw = `e2e-${u.email}-invite`;
-      const hash = createHash("sha256").update(raw, "utf8").digest("hex");
-      await psql`INSERT INTO business.user_tokens
-        (tenant_id, email, type, token_hash, expires_at, status)
-        VALUES (${tenantId}, ${u.email}, 'invite', ${hash},
-          now() + interval '3 days', 'pending')
-        ON CONFLICT (tenant_id, token_hash) DO NOTHING`;
+    const status = await psql`SELECT status FROM business.users
+      WHERE tenant_id = ${tenantId}
+        AND normalized_email = lower(${u.email})`;
+    if (status === "" || status === "invited") {
+      const invite = await inviteUser({
+        tenantSlug: alpha.slug,
+        email: u.email,
+        displayName: u.displayName,
+      });
       await acceptInvite(alpha, {
-        token: raw,
+        token: invite.token,
         password: u.password,
         displayName: u.displayName,
       });
+    } else if (status !== "active") {
+      throw new Error(
+        `${u.email}: fixture principal has unexpected status ${status}`,
+      );
     }
     userIds[u.email] = await psql`SELECT id FROM business.users
       WHERE tenant_id = ${tenantId}

@@ -7,6 +7,65 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Global Accounts and platform → tenant token exchange** (2026-12-14,
+  `feature/platform-accounts`, pending review): ADR 0008 catalog credential
+  ownership, verified Account emails, platform sessions and global MFA sealed
+  under `pdek1.`; audience-separated access tokens and authoritative
+  `select-tenant` policy checks with convergent tenant sessions. Tenant
+  principals retain RBAC and RLS without credential columns. Adds Account
+  tombstone erasure, idempotent invite linking and membership reconciliation,
+  plus the web tenant picker, switching and MFA enrollment gate. Spec 03
+  v1.18 reconciles RESTRICT Account FKs, tombstone erasure, normalized
+  attempted-email telemetry (D1–D3) and review-hardened identity lifecycle
+  semantics; catalog audit conventions, security-policy naming and
+  unconditional Account-email uniqueness follow D4–D6.
+  Pre-PR review: automatic stale-binding and expiry revocations stamp the
+  system principal; the optional `tenantSessionId` hint is explicitly
+  documented as currently ignored, with actor/convergence regression tests.
+  Security review hardening: admin tenant-session revocation is not undone
+  by refresh-driven re-entry; refresh reuse detection distinguishes a
+  rotated-out valid credential from a never-valid secret via
+  `previous_refresh_token_hashes`; `DEPLOYMENT_TOPOLOGY=saas` implies MFA for
+  seeded privileged roles; principal status transitions are validated in a
+  row-locked tenant transaction with actor-correct events, terminal
+  revocation and invitation-token invalidation; invite preflight rejects
+  ineligible principals before Account creation, and new invite Accounts
+  activate only after the tenant link commits so a cross-store race cannot
+  leave an unlinked active Account; host-resolved origins bind
+  membership discovery and selection to their usable tenant (specs `02`
+  v0.10, `03` v1.18, `07` v0.7, `13` v0.11, `14` v0.12).
+  Follow-up hardening: `previous_refresh_token_hashes` retains only the
+  newest 20 rotated-out credential hashes so long-lived platform sessions do
+  not grow without bound; replay detection remains exact inside that window,
+  while older evidence is explicitly indistinguishable from a forged secret
+  (specs `03` v1.19, `07` v0.8, `13` v0.12; ADR 0006/0008 semantics
+  updated). Role-based SaaS MFA policy evaluation is factored into a pure
+  helper with unit coverage for privileged and non-privileged topology
+  outcomes.
+  Compose e2e repair: pre-provisioning `/health` and first-run `/setup/*`
+  are explicit public platform-scope routes, restoring the nginx-probed
+  health gate. The Playwright harness now performs login + `select-tenant`,
+  chooses platform/tenant access tokens by route audience, uses operator
+  `dist/invite.js` seams for invite/reset credentials instead of obsolete
+  credential-table fixtures, clears catalog Account MFA state, and aligns
+  the host-bound cross-tenant denial assertion with global credentials.
+  Review-follow-up hardening: SaaS security-policy writes cannot remove the
+  last supported MFA method, while pre-existing empty rows are treated as
+  `{totp}` for mandated privileged roles rather than locking administrators
+  out of the repair surface; verified-email password reset can recover an
+  interrupted invited Account without making it sign-in capable before a
+  replacement invitation activates it; uppercase `TENANT_FIXED_ID` spelling
+  is canonicalized so fixed-deployment auto-entry and host binding agree
+  (specs `03` v1.20, `07` v0.9, `14` v0.13; ADR 0008 semantics updated).
+  Entitlement operator fix: the CLI reads its fixed-tenant default from the
+  validated `ConfigService` and canonicalizes `--tenant` UUID spelling, while
+  `EntitlementService` canonicalizes defensively at the fixed-tenant
+  comparison; uppercase `TENANT_FIXED_ID` can no longer make license upload
+  or refresh reject the configured tenant.
+  **Pre-release schema reset:** CREATE migrations are reshaped and renumbered
+  contiguously to 0001–0092; development databases must be rebuilt with
+  `docker compose down -v` (destroys local database volumes; export anything
+  needed first). Do not apply this rewritten history to an existing database.
 - **Tenant security principals, uniform audit tails, actor
   integrity, and explicit role scopes** (2026-12-12, on
   `feature/tenant-principals` — uncommitted pending owner review):

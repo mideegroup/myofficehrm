@@ -51,7 +51,6 @@ import {
 import {
   isUniqueViolation,
   OrgRepository,
-  SEED_PLACEHOLDER_PASSWORD_HASH,
   SEED_SYSADMIN_ROLE_KEY,
 } from "../../shared/org/org.repository.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
@@ -3498,7 +3497,9 @@ export class EmployeeService {
   private jobActor(): AuthPrincipal {
     return {
       userId: SYSTEM_PRINCIPAL_ID as UserId,
-      sessionId: SYSTEM_PRINCIPAL_ID as SessionId,
+      accountId: SYSTEM_PRINCIPAL_ID,
+      tenantSessionId: SYSTEM_PRINCIPAL_ID as SessionId,
+      platformSessionId: SYSTEM_PRINCIPAL_ID,
       tenantId: this.tenantId() as TenantId,
       user: {
         email: "",
@@ -3837,10 +3838,11 @@ export class EmployeeService {
       await this.assertLinkable(tx, existingUser.id, employeeId);
       userId = existingUser.id;
     } else {
+      // adr/0008: an invited principal carries no credential — the
+      // invitee creates or links their global Account at acceptance.
       const user = await this.authRepo.insertUserInTx(tx, {
         email,
         normalizedEmail: normalized,
-        passwordHash: SEED_PLACEHOLDER_PASSWORD_HASH,
         displayName: `${input.firstName} ${input.lastName}`.trim(),
         status: "invited",
         createdBy: actor.userId,
@@ -3862,11 +3864,10 @@ export class EmployeeService {
     await this.authRepo.revokePendingUserTokensInTx(
       tx,
       userId,
-      "invite",
       new Date(),
       actor.userId,
     );
-    const raw = this.tokens.mintOpaqueToken();
+    const raw = this.tokens.mintInviteToken(tenantId);
     await this.authRepo.insertUserTokenInTx(tx, {
       userId,
       email: normalized,

@@ -3,9 +3,17 @@
   "catalogTables": [
     "schema_migrations",
     "tenants",
-    "identity_stubs",
     "platform_users",
     "platform_sessions",
+    "account_emails",
+    "account_tokens",
+    "account_password_history",
+    "mfa_recovery_codes",
+    "user_identities",
+    "tenant_memberships",
+    "platform_operator_grants",
+    "platform_deks",
+    "account_auth_events",
     "entitlements",
     "usage_records",
     "provisioning_jobs",
@@ -39,6 +47,21 @@
     "catalog.platform_audit_logs": {
       "privileges": ["SELECT", "INSERT"],
       "reason": "append-only audit chain (P1-T7) — UPDATE is the tamper vector the hash chain exists to detect; a tail DELETE is the one tamper it cannot prove, so the runtime role holds neither"
+    },
+    "catalog.account_password_history": {
+      "privileges": ["SELECT", "INSERT"],
+      "reason": "append-only Account credential history (adr/0008, spec 03 §2 AccountPasswordHistory): every password set appends the outgoing hash and the platform credential policy reads the newest historyCount — a runtime UPDATE/DELETE would launder reuse; owner-tier Account erasure deletes the rows"
+    },
+    "catalog.mfa_recovery_codes": {
+      "privileges": ["SELECT", "INSERT", "DELETE"],
+      "columns": {
+        "used_at": ["UPDATE"]
+      },
+      "reason": "one-time Account recovery codes (adr/0008, spec 03 §2 MfaRecoveryCode): INSERT mints the enrollment set, DELETE replaces it on re-enrollment/disable, and the single-use consume is a column-level UPDATE (used_at) only — a table-level UPDATE would let runtime rewrite a code hash"
+    },
+    "catalog.account_auth_events": {
+      "privileges": ["SELECT", "INSERT"],
+      "reason": "append-only global login telemetry (adr/0008, spec 03 §2 AccountAuthEvent) — the progressive (account, ip) lockout window is counted from these rows, so a runtime UPDATE/DELETE would reset lockout; owner-tier Account erasure scrubs email_attempted"
     },
     "business.lifecycle_events": {
       "privileges": ["SELECT", "INSERT"],

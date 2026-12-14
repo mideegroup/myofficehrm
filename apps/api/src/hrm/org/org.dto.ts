@@ -6,7 +6,7 @@ import { validationFailed } from "../../shared/auth/errors.js";
 
 /**
  * Org request DTOs (P2-T5, spec 13 §5 + employee-core §10) — zod at the
- * controller edge, same convention as `platform/auth/auth.dto.ts`.
+ * controller edge, same convention as `shared/auth/auth.dto.ts`.
  *
  * Nullable-ref convention: `undefined` = field absent (leave unchanged
  * on PATCH), explicit `null` = clear the reference. The normalized-code

@@ -35,6 +35,10 @@ import {
   licenseVerificationUnavailable,
 } from "./errors.js";
 
+export function canonicalTenantId(tenantId: string): string {
+  return tenantId.toLowerCase();
+}
+
 /**
  * The entitlement resolver (P1-T6, spec 02 §6, adr/0005) — homed in
  * `catalog/` for the same reason the provisioner is: the SaaS source is
@@ -111,16 +115,17 @@ export class EntitlementService implements OnModuleInit {
    * THE invalidation seam (adr/0005). Returns the snapshot written.
    */
   async refreshSnapshot(tenantId: string): Promise<EntitlementSnapshot> {
+    const requestedTenantId = canonicalTenantId(tenantId);
     const fixedId = this.fixedTenantId;
     if (fixedId !== undefined) {
-      if (tenantId !== fixedId) {
+      if (requestedTenantId !== fixedId) {
         throw entitlementConflict(
           `TENANT_FIXED_ID deployment — entitlement resolves for '${fixedId}' only`,
         );
       }
-      return this.resolveFromLicense(tenantId);
+      return this.resolveFromLicense(requestedTenantId);
     }
-    return this.resolveFromCatalog(tenantId);
+    return this.resolveFromCatalog(requestedTenantId);
   }
 
   /**
@@ -159,7 +164,7 @@ export class EntitlementService implements OnModuleInit {
       // silent operator access).
       await this.audit.append(tx, {
         action: "entitlement.updated",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "tenant",
         entityId: tenantId,
         changedFields: Object.keys(input).filter(
@@ -187,7 +192,7 @@ export class EntitlementService implements OnModuleInit {
       await updateEntitlement(tx, tenantId, input);
       await this.audit.append(tx, {
         action: "entitlement.updated",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "tenant",
         entityId: tenantId,
         changedFields: Object.keys(input).filter(
@@ -228,19 +233,24 @@ export class EntitlementService implements OnModuleInit {
     tenantId: string,
     token: string,
   ): Promise<EntitlementSnapshot> {
+    const requestedTenantId = canonicalTenantId(tenantId);
     const fixedId = this.fixedTenantId;
     if (fixedId === undefined) throw entitlementSourceMismatch();
-    if (tenantId !== fixedId) {
+    if (requestedTenantId !== fixedId) {
       throw entitlementConflict(
         `TENANT_FIXED_ID deployment — the license binds tenant '${fixedId}'`,
       );
     }
 
-    const claims = await this.verify(token, tenantId);
+    const claims = await this.verify(token, requestedTenantId);
     const snapshot = snapshotFromLicense(claims, new Date());
 
-    await this.settings.writeLicenseTokenFor(tenantId, token, new Date());
-    await this.settings.writeSnapshotFor(tenantId, snapshot);
+    await this.settings.writeLicenseTokenFor(
+      requestedTenantId,
+      token,
+      new Date(),
+    );
+    await this.settings.writeSnapshotFor(requestedTenantId, snapshot);
 
     // Catalog bookkeeping — `licenseTokenId`/`validUntil`/`planCode` on
     // the provision-time row stay truthful for ops + audit (the snapshot
@@ -250,8 +260,8 @@ export class EntitlementService implements OnModuleInit {
     // token itself never lands (`*token` is denylisted; only the
     // non-secret `licenseTokenId` jti is recorded).
     await this.platform.transaction(async (tx) => {
-      const before = await findEntitlementByTenant(tx, tenantId);
-      await updateEntitlementLicense(tx, tenantId, {
+      const before = await findEntitlementByTenant(tx, requestedTenantId);
+      await updateEntitlementLicense(tx, requestedTenantId, {
         licenseTokenId: claims.jti,
         planCode: claims.plan,
         validUntil:
@@ -259,9 +269,9 @@ export class EntitlementService implements OnModuleInit {
       });
       await this.audit.append(tx, {
         action: "license.uploaded",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "tenant",
-        entityId: tenantId,
+        entityId: requestedTenantId,
         changedFields: ["licenseTokenId", "planCode", "validUntil"],
         previousValues:
           before === undefined

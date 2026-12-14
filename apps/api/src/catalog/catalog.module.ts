@@ -3,6 +3,13 @@ import { Module } from "@nestjs/common";
 import { SharedModule } from "../shared/shared.module.js";
 import { TENANT_DIRECTORY } from "../shared/tenancy/tenant-directory.js";
 import { TenantResolver } from "../shared/tenancy/tenant-resolver.js";
+import { AccountAuthService } from "./accounts/account-auth.service.js";
+import { AccountMfaService } from "./accounts/account-mfa.service.js";
+import { AccountPortsModule } from "./accounts/account-ports.module.js";
+import { AccountTokenService } from "./accounts/account-token.service.js";
+import { AccountsController } from "./accounts/accounts.controller.js";
+import { InviteAcceptService } from "./accounts/invite-accept.service.js";
+import { TenantEntryService } from "./accounts/tenant-entry.service.js";
 import { PlatformAuditWriter } from "./audit/platform-audit-writer.js";
 import { CryptoModule } from "./crypto/crypto.module.js";
 import { EntitlementController } from "./entitlement/entitlement.controller.js";
@@ -24,11 +31,10 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
  * policy lives in `shared/`; the catalog read it needs lives here.
  *
  * P1-T5 adds the provisioner — the job ledger + orchestrator + the
- * catalog-side steps (`insertTenant`/`registerStub`/`entitlement`/
- * `activate`) — plus the setup-wizard seam (`SetupController`). The
- * business-side `seed` step arrives through SharedModule's exported
- * `TenantSeedRepository` — the only executor boundary crossing the
- * matrix allows.
+ * catalog-side steps (`insertTenant`/`entitlement`/`activate`) — plus
+ * the setup-wizard seam (`SetupController`). The business-side `seed`
+ * step arrives through SharedModule's exported `TenantSeedRepository` —
+ * the only executor boundary crossing the matrix allows.
  *
  * P1-T6 adds the entitlement resolver — `EntitlementService` reads the
  * SaaS source (`catalog.entitlements`) via the platform executor and
@@ -37,13 +43,21 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
  * + refresh admin surface (adr/0005).
  *
  * P2-T4 adds `CryptoModule` — the per-tenant DEK envelope-encryption
- * seam (adr/0007 cond 10). It is `@Global()` so business buckets can
- * inject `TenantDekService` despite the bucket → catalog import ban;
- * the platform executor powering its store stays sealed in-module.
+ * seam (adr/0007 cond 10) + (adr/0008) the platform DEK. It is
+ * `@Global()` so business buckets can inject `TenantDekService` despite
+ * the bucket → catalog import ban; the platform executor powering its
+ * store stays sealed in-module.
+ *
+ * adr/0008 adds `accounts/` — the global Account surface (login,
+ * platform sessions, MFA, account tokens, select-tenant orchestration,
+ * invite acceptance) + `AccountPortsModule`, the `@Global()` home of the
+ * PLATFORM_SESSION_DIRECTORY / MEMBERSHIP_INDEX ports. Business halves
+ * (tenant entry, invite link) go through SharedModule's
+ * `TenantAccessRepository` — the provisioning pattern.
  */
 @Module({
-  imports: [SharedModule, CryptoModule],
-  controllers: [SetupController, EntitlementController],
+  imports: [SharedModule, CryptoModule, AccountPortsModule],
+  controllers: [SetupController, EntitlementController, AccountsController],
   providers: [
     platformExecutorProvider,
     { provide: TENANT_DIRECTORY, useClass: CatalogTenantDirectory },
@@ -53,6 +67,11 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
     { provide: WELCOME_MAILER, useClass: NoopWelcomeMailer },
     EntitlementService,
     PlatformAuditWriter,
+    AccountAuthService,
+    AccountMfaService,
+    AccountTokenService,
+    TenantEntryService,
+    InviteAcceptService,
   ],
   exports: [
     TenantResolver,
@@ -63,6 +82,7 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
     // directory port; the token export carries only the interface
     // (the platform executor inside stays sealed).
     TENANT_DIRECTORY,
+    AccountAuthService,
   ],
 })
 export class CatalogModule {}

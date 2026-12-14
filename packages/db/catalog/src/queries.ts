@@ -15,12 +15,13 @@ import {
 import type { PlatformDb, PlatformTx } from "./executor.js";
 import {
   entitlements,
-  identityStubs,
   platformAuditLogs,
   provisioningJobs,
   tenantDeks,
+  tenantMemberships,
   tenants,
   usageRecords,
+  userIdentities,
 } from "./schema.js";
 
 /**
@@ -174,15 +175,19 @@ export async function currentTenantSetting(
 //
 // The ledger is the transaction boundary for the steps that cannot share
 // the tenants INSERT's transaction (spec 14 §2: "the job table is their
-// transaction"). One row per (tenant, step) — migration 0023 makes that
+// transaction"). One row per (tenant, step) — migration 0015 makes that
 // structural so the claim UPDATE below is a compare-and-set on exactly
 // one row and `ensureProvisioningLedger` is a safe idempotent retry.
 
-/** Canonical step order — spec 14 §2 / 03 §11. Runner iterates this list. */
+/**
+ * Canonical step order — spec 14 §2 / 03 §11. Runner iterates this list.
+ * No catalog identity step: the admin stays an INVITED principal with no
+ * Account; the membership index row appears at invite acceptance
+ * (adr/0008).
+ */
 export const PROVISIONING_STEPS = [
   "insertTenant",
   "seed",
-  "registerStub",
   "entitlement",
   "welcome",
   "activate",
@@ -192,8 +197,8 @@ export type ProvisioningStep = (typeof PROVISIONING_STEPS)[number];
 export type ProvisioningJobRow = typeof provisioningJobs.$inferSelect;
 
 /**
- * Ensure the six-row ledger exists beside a tenant row — idempotent
- * (`ON CONFLICT DO NOTHING` on the 0023 unique). Called inside the
+ * Ensure the step ledger exists beside a tenant row — idempotent
+ * (`ON CONFLICT DO NOTHING` on the 0015 unique). Called inside the
  * tenant-create transaction (atomic birth — `insertTenant` lands `done`
  * because the INSERT itself is that step's work) and again on resume so
  * a tenant that predates this card gains its ledger instead of dangling.
@@ -447,50 +452,7 @@ export async function activateTenant(
   return rows[0];
 }
 
-// ── Catalog-side provisioning steps (registerStub, entitlement) ──────────
-
-export type IdentityStubRow = typeof identityStubs.$inferSelect;
-
-/**
- * IdentityStub upsert for the seeded admin. The stub is a DERIVED,
- * REBUILDABLE index into catalog (spec 00 F7) — a later reconcile job
- * may rewrite it from business rows; this upsert is the provisioning-time
- * write. `user_id` is a value reference, never a cross-domain FK.
- */
-export async function upsertIdentityStub(
-  db: PlatformDb | PlatformTx,
-  input: { normalizedEmail: string; tenantId: string; userId: string },
-): Promise<void> {
-  await db
-    .insert(identityStubs)
-    .values({
-      normalizedEmail: input.normalizedEmail,
-      tenantId: input.tenantId,
-      userId: input.userId,
-    })
-    .onConflictDoUpdate({
-      target: [identityStubs.normalizedEmail, identityStubs.tenantId],
-      set: { userId: input.userId },
-    });
-}
-
-export async function findIdentityStub(
-  db: PlatformDb | PlatformTx,
-  tenantId: string,
-  normalizedEmail: string,
-): Promise<IdentityStubRow | undefined> {
-  const rows = await db
-    .select()
-    .from(identityStubs)
-    .where(
-      and(
-        eq(identityStubs.tenantId, tenantId),
-        eq(identityStubs.normalizedEmail, normalizedEmail),
-      ),
-    )
-    .limit(1);
-  return rows[0];
-}
+// ── Catalog-side provisioning steps (entitlement) ───────────────────────
 
 export type EntitlementRow = typeof entitlements.$inferSelect;
 
@@ -613,7 +575,8 @@ export function isUniqueViolation(error: unknown): boolean {
  * Hard-delete the catalog rows a provisioned tenant owns — fixture
  * teardown for the P1-T5 integration suite (the lifecycle delete flow is
  * a later card; this is the test seam, mirroring `deleteTenantsBySlug`).
- * Order matters: ledger/stubs/entitlements reference `tenants`.
+ * Order matters: ledger/memberships/identities/entitlements reference
+ * `tenants`.
  */
 export async function deleteProvisioningFixtureRows(
   db: PlatformDb | PlatformTx,
@@ -624,8 +587,11 @@ export async function deleteProvisioningFixtureRows(
     .delete(provisioningJobs)
     .where(inArray(provisioningJobs.tenantId, tenantIds));
   await db
-    .delete(identityStubs)
-    .where(inArray(identityStubs.tenantId, tenantIds));
+    .delete(tenantMemberships)
+    .where(inArray(tenantMemberships.tenantId, tenantIds));
+  await db
+    .delete(userIdentities)
+    .where(inArray(userIdentities.tenantId, tenantIds));
   await db
     .delete(entitlements)
     .where(inArray(entitlements.tenantId, tenantIds));
@@ -712,12 +678,21 @@ export async function canonicalPlatformInet(
   return rows.rows[0]!.ip;
 }
 
+/**
+ * The platform chain's `actor_type` vocabulary (migration 0016): the
+ * principal vocabulary (`business.users.user_type`) plus `operator`
+ * (adr/0009). `user` = an Account acting on itself; `system_job` = a
+ * system write (actor id NULL).
+ */
+export type PlatformAuditActorType =
+  "user" | "api_user" | "system_job" | "support" | "operator";
+
 export interface InsertPlatformAuditLogInput {
   /** Writer-supplied — the hash binds it, so it must NOT default. */
   id: string;
   seq: number;
   actorId: string | null;
-  actorType: "user" | "apikey" | "system";
+  actorType: PlatformAuditActorType;
   action: string;
   entityType: string | null;
   entityId: string | null;

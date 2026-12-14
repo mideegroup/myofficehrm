@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 
+import {
+  PLATFORM_SCOPE_KEY,
+  PUBLIC_ROUTE_KEY,
+} from "../../shared/auth/decorators.js";
 import { parseSetupBody, provisionBody } from "./provisioning.dto.js";
 import {
   decideSetupAccess,
   ProvisioningKillSignal,
   type ProvisionStepTrace,
 } from "./provisioning.service.js";
+import { SetupController } from "./setup.controller.js";
 import { SetupRateLimitService } from "./setup-rate-limit.service.js";
 import { NoopWelcomeMailer } from "./welcome.js";
 
@@ -15,6 +20,18 @@ import { NoopWelcomeMailer } from "./welcome.js";
  * the kill-signal seam, and the canon-ordered step trace. The DB-gated
  * orchestration suite lives in provisioning.integration.spec.ts.
  */
+
+describe("SetupController route scope", () => {
+  it("is public platform scope so first-run setup needs no tenant", () => {
+    expect(Reflect.getMetadata(PLATFORM_SCOPE_KEY, SetupController)).toBe(true);
+    for (const handler of [
+      SetupController.prototype.status,
+      SetupController.prototype.provision,
+    ]) {
+      expect(Reflect.getMetadata(PUBLIC_ROUTE_KEY, handler)).toBe(true);
+    }
+  });
+});
 
 describe("decideSetupAccess — the first-run/operator gate", () => {
   const base = {

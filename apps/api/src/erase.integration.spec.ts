@@ -14,14 +14,16 @@ import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  AccountErasurePreconditionError,
   connectErasure,
+  deleteAccountFixtures,
+  eraseAccountRows,
   eraseSubjectRows,
   eraseTenantRows,
   exportSubjectRows,
   exportTenantRows,
   findTenantForErasure,
   resolveEraseSubject,
-  SEED_PLACEHOLDER_PASSWORD_HASH,
   SUBJECT_TYPE_LEAVE_REQUEST,
   SYSTEM_PRINCIPAL_ID,
   WORKFLOW_TYPE_LEAVE_REQUEST,
@@ -83,11 +85,17 @@ let client: Awaited<ReturnType<typeof connectErasure>>;
 let dek: TenantDekService;
 let storage: StorageProvider;
 let audit: PlatformAuditWriter;
+/** Fixture Accounts — owner-tier hard delete at teardown (the product
+ *  path tombstones; app_runtime can't delete append-only children). */
+const accountIds: string[] = [];
 
 interface Seed {
   tenant: ErasureTenant;
   userId1: string;
   userId2: string;
+  /** The catalog Accounts behind u1/u2 (adr/0008 — value refs). */
+  accountId1: string;
+  accountId2: string;
   employeeId1: string;
   employeeId2: string;
   departmentId: string;
@@ -184,11 +192,29 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     field: "bank_accounts.account_number",
     plaintext: "000111222333",
   });
-  const totpCipher = await dek.encryptField({
-    tenantId,
-    field: "users.totp_secret",
-    plaintext: "JBSWY3DPEHPK3PXP",
-  });
+
+  // adr/0008: u1/u2 bind REAL catalog Accounts (credential-bearing —
+  // the Account-erasure leg proves the tombstone scrubs them) by value.
+  const acct1 = randomUUID();
+  const acct2 = randomUUID();
+  await q(
+    `INSERT INTO catalog.platform_users
+       (id, display_name, password_hash, password_profile_length,
+        password_profile_classes, status, mfa_enabled, totp_secret,
+        last_password_change_at)
+     VALUES ($1, 'Era One', 'spec-account-hash', 14, 7, 'active', true,
+             'pdek1.spec.cipher', now()),
+            ($2, 'Era Two', 'spec-account-hash', 14, 7, 'active', false,
+             NULL, now())`,
+    [acct1, acct2],
+  );
+  await q(
+    `INSERT INTO catalog.account_emails
+       (platform_user_id, email, normalized_email, kind, verified_at)
+     VALUES ($1, $3, $3, 'primary', now()), ($2, $4, $4, 'primary', now())`,
+    [acct1, acct2, `e1@${seedSlug}.invalid`, `e2@${seedSlug}.invalid`],
+  );
+  accountIds.push(acct1, acct2);
 
   const u1 = randomUUID();
   const u2 = randomUUID();
@@ -235,38 +261,38 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     ]);
     // users — the invariant-carrying principal set: the tenant's
     // system_job principal first (erasure stamps it as the anonymising
-    // actor), then u1/u2 with the pre-PR-C self-id platform placeholder,
-    // plus one api_user to own the API key. u1 carries a sealed totp;
-    // e1→u1, e2→u2.
+    // actor), then u1/u2 bound to their catalog Accounts (no credential
+    // on the principal — adr/0008), plus one api_user to own the API
+    // key. e1→u1, e2→u2.
     await q(
       `INSERT INTO business.users
          (tenant_id, id, user_type, platform_user_id, is_visible,
-          email, normalized_email, password_hash, display_name, status, created_by)
+          email, normalized_email, display_name, status, created_by)
        VALUES ($1, $2, 'system_job', NULL, false,
-               NULL, NULL, 'spec-hash', 'System Job', 'active', $2)`,
+               NULL, NULL, 'System Job', 'active', $2)`,
       [tenantId, SYSTEM_PRINCIPAL_ID],
     );
     await q(
       `INSERT INTO business.users
          (tenant_id, id, platform_user_id, email, normalized_email,
-          password_hash, display_name, status, totp_secret, mfa_enabled)
-       VALUES ($1, $2, $2, $3, $3, 'spec-hash', 'Era One', 'active', $4, true),
-              ($1, $5, $5, $6, $6, 'spec-hash', 'Era Two', 'active', NULL, false)`,
+          display_name, status)
+       VALUES ($1, $2, $3, $4, $4, 'Era One', 'active'),
+              ($1, $5, $6, $7, $7, 'Era Two', 'active')`,
       [
         tenantId,
         u1,
+        acct1,
         `e1@${seedSlug}.invalid`,
-        totpCipher,
         u2,
+        acct2,
         `e2@${seedSlug}.invalid`,
       ],
     );
     await q(
       `INSERT INTO business.users
          (tenant_id, id, user_type, platform_user_id, email, normalized_email,
-          password_hash, display_name, status)
-       VALUES ($1, $2, 'api_user', NULL, NULL, NULL,
-               'spec-hash', 'Spec API', 'active')`,
+          display_name, status)
+       VALUES ($1, $2, 'api_user', NULL, NULL, NULL, 'Spec API', 'active')`,
       [tenantId, uApi],
     );
     // Org nodes first — employees FKs them; departments.manager_id
@@ -518,24 +544,15 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
       [tenantId, u1, r1, e1],
     );
     await q(
-      `INSERT INTO business.sessions (tenant_id, user_id, refresh_token_hash, expires_at)
-       VALUES ($1, $2, 'sess-hash', now() + interval '1 day')`,
-      [tenantId, u1],
+      `INSERT INTO business.sessions
+         (tenant_id, user_id, platform_session_id, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, now() + interval '1 hour', now() + interval '1 day')`,
+      [tenantId, u1, randomUUID()],
     );
     await q(
       `INSERT INTO business.user_tokens (tenant_id, user_id, employee_id, type, token_hash, expires_at, status)
        VALUES ($1, $2, $3, 'invite', 'tok-hash', now() + interval '1 day', 'pending')`,
       [tenantId, u1, e1],
-    );
-    await q(
-      `INSERT INTO business.mfa_recovery_codes (tenant_id, user_id, code_hash)
-       VALUES ($1, $2, 'code-hash')`,
-      [tenantId, u1],
-    );
-    await q(
-      `INSERT INTO business.password_history (tenant_id, user_id, password_hash)
-       VALUES ($1, $2, 'old-hash')`,
-      [tenantId, u1],
     );
     await q(
       `INSERT INTO business.api_keys (tenant_id, user_id, name, key_hash, created_by)
@@ -544,7 +561,7 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     );
     await q(
       `INSERT INTO business.authentication_events (tenant_id, user_id, event_type, success)
-       VALUES ($1, $2, 'login', true)`,
+       VALUES ($1, $2, 'tenant-entry', true)`,
       [tenantId, u1],
     );
     // Platform entities inside business — the audit row naming the
@@ -579,11 +596,10 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
       [tenantId],
     );
     await q(
-      `INSERT INTO business.password_policies
-         (tenant_id, min_length, require_uppercase, require_lowercase,
-          require_digit, require_special, expiry_days, history_count,
-          lockout_attempts, lockout_duration_minutes)
-       VALUES ($1, 12, true, true, true, false, 90, 5, 5, 15)`,
+      `INSERT INTO business.security_policies
+         (tenant_id, min_password_length, required_password_classes,
+          max_password_age_days)
+       VALUES ($1, 12, 7, 90)`,
       [tenantId],
     );
     // ── Leave module (P3-T1) — the new subject-binding shapes:
@@ -739,9 +755,17 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
 
   // Catalog-side tenant rows (platform-global schema — no RLS).
   await q(
-    `INSERT INTO catalog.identity_stubs (normalized_email, tenant_id, user_id)
-     VALUES ($1, $2, $3), ($4, $2, $5)`,
-    [`e1@${seedSlug}.invalid`, tenantId, u1, `e2@${seedSlug}.invalid`, u2],
+    `INSERT INTO catalog.tenant_memberships
+       (platform_user_id, tenant_id, business_user_id, status)
+     VALUES ($1, $2, $3, 'active'), ($4, $2, $5, 'active')`,
+    [acct1, tenantId, u1, acct2, u2],
+  );
+  await q(
+    `INSERT INTO catalog.account_auth_events
+       (platform_user_id, email_attempted, event_type, success, failure_reason)
+     VALUES ($1, NULL, 'login', true, NULL),
+            (NULL, $2, 'login', false, 'unknown-account')`,
+    [acct1, `e1@${seedSlug}.invalid`],
   );
   await q(
     `INSERT INTO catalog.entitlements (tenant_id, plan_code) VALUES ($1, 'free')`,
@@ -763,6 +787,8 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
     tenant,
     userId1: u1,
     userId2: u2,
+    accountId1: acct1,
+    accountId2: acct2,
     employeeId1: e1,
     employeeId2: e2,
     departmentId: d1,
@@ -832,6 +858,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
   }, TEST_TIMEOUT);
 
   afterAll(async () => {
+    if (client !== undefined) await deleteAccountFixtures(client, accountIds);
     await client?.end();
     await app?.close();
     if (storageRoot !== "") {
@@ -848,7 +875,6 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         seed.employeeId1,
       ))!;
       expect(subject.userId).toBe(seed.userId1);
-      expect(subject.userEmail).toBe(`e1@${slug}.invalid`);
 
       const rows = await exportSubjectRows(client, seed.tenant.id, subject);
       // The subject's own rows land; sibling rows never do.
@@ -900,7 +926,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       expect(
         rows.business["business.audit_logs"]?.length,
       ).toBeGreaterThanOrEqual(2);
-      expect(rows.catalog["catalog.identity_stubs"]).toHaveLength(1);
+      expect(rows.catalog["catalog.tenant_memberships"]).toHaveLength(1);
       // The sibling's import job (actor u2? no — u1's job) exports via actor.
       expect(rows.business["business.import_jobs"]).toHaveLength(1);
     },
@@ -947,14 +973,10 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         platform_user_id: string | null;
         is_visible: boolean;
         updated_by: string | null;
-        password_hash: string;
-        totp_secret: string | null;
-        mfa_enabled: boolean;
       }>(
         t,
         `SELECT email, normalized_email, display_name, status,
-                platform_user_id, is_visible, updated_by,
-                password_hash, totp_secret, mfa_enabled
+                platform_user_id, is_visible, updated_by
            FROM business.users
           WHERE tenant_id=$1 AND id=$2`,
         [t, seed.userId1],
@@ -968,22 +990,25 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         platform_user_id: null,
         is_visible: false,
         updated_by: SYSTEM_PRINCIPAL_ID,
-        // The retained principal must not keep the subject's credentials:
-        // the hash becomes the never-matching provisioning placeholder
-        // and the MFA enrollment dies with the secret (07 §1 erasure
-        // posture — revocation blocks use, scrubbing removes possession).
-        password_hash: SEED_PLACEHOLDER_PASSWORD_HASH,
-        totp_secret: null,
-        mfa_enabled: false,
       });
-      expect(principal[0]!.password_hash).not.toBe("spec-hash");
       expect(result.deleted["business.users"] ?? 0).toBe(0);
       expect(result.retained["business.users"]).toBe(1);
+      // The principal held no credential (adr/0008) — the Account keeps
+      // its own until the separate Account-erasure path runs.
+      const account = await client.query<{
+        status: string;
+        password_hash: string | null;
+      }>(
+        `SELECT status, password_hash FROM catalog.platform_users WHERE id = $1`,
+        [seed.accountId1],
+      );
+      expect(account.rows[0]).toEqual({
+        status: "active",
+        password_hash: "spec-account-hash",
+      });
       for (const table of [
         "sessions",
         "user_tokens",
-        "mfa_recovery_codes",
-        "password_history",
         "authentication_events",
         "user_roles",
       ] as const) {
@@ -1175,15 +1200,24 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       expect(
         await count(t, "business.report_definitions", "tenant_id=$1", [t]),
       ).toBe(1);
-      // The identity stub dies — sign-in discovery must not resurrect.
+      // The membership index row dies (anonymised principals have no
+      // row); the sibling's survives.
       expect(
         await count(
           t,
-          "catalog.identity_stubs",
-          "tenant_id=$1 AND user_id=$2",
+          "catalog.tenant_memberships",
+          "tenant_id=$1 AND business_user_id=$2",
           [t, seed.userId1],
         ),
       ).toBe(0);
+      expect(
+        await count(
+          t,
+          "catalog.tenant_memberships",
+          "tenant_id=$1 AND business_user_id=$2",
+          [t, seed.userId2],
+        ),
+      ).toBe(1);
       // ── The sibling is untouched ─────────────────────────────────
       expect(
         await count(t, "business.employees", "tenant_id=$1 AND id=$2", [
@@ -1281,7 +1315,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       // verb lands on the GLOBAL platform chain (14 §6).
       await audit.record({
         action: "tenant.erase.subject",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "tenant",
         entityId: seed.tenant.id,
         newValues: {
@@ -1292,6 +1326,110 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         },
         userAgent: "erase.integration.spec",
       });
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "Account erasure (adr/0008): refused while a live principal binds the Account; a tombstone that scrubs credentials once the principal is anonymised",
+    async () => {
+      // acct2 still holds u2 (active) — the precondition refuses (03 §11).
+      await expect(
+        eraseAccountRows(client, seed.accountId2),
+      ).rejects.toBeInstanceOf(AccountErasurePreconditionError);
+
+      // acct1's principal was anonymised by the subject leg → allowed.
+      // Give the Account one row in every account-owned child first.
+      const a = seed.accountId1;
+      await q(
+        `INSERT INTO catalog.platform_sessions
+           (platform_user_id, refresh_token_hash, auth_method, expires_at)
+         VALUES ($1, $2, 'password', now() + interval '1 day')`,
+        [a, `era-${randomUUID()}`],
+      );
+      await q(
+        `INSERT INTO catalog.account_tokens
+           (platform_user_id, type, target_email, token_hash, expires_at, status)
+         VALUES ($1, 'passwordReset', $2, $3, now() + interval '1 hour', 'pending')`,
+        [a, `e1@${slug}.invalid`, `era-${randomUUID()}`],
+      );
+      await q(
+        `INSERT INTO catalog.account_password_history (platform_user_id, password_hash)
+         VALUES ($1, 'older-hash')`,
+        [a],
+      );
+      await q(
+        `INSERT INTO catalog.mfa_recovery_codes (platform_user_id, code_hash)
+         VALUES ($1, 'code-hash')`,
+        [a],
+      );
+      await q(
+        `INSERT INTO catalog.user_identities (platform_user_id, provider, subject)
+         VALUES ($1, 'oidc', $2)`,
+        [a, `era-${randomUUID()}`],
+      );
+      await q(
+        `INSERT INTO catalog.platform_operator_grants (platform_user_id, role)
+         VALUES ($1, 'support')`,
+        [a],
+      );
+
+      const result = await eraseAccountRows(client, a);
+      const account = await client.query<Record<string, unknown>>(
+        `SELECT status, display_name, password_hash, password_profile_length,
+                password_profile_classes, totp_secret, mfa_enabled
+           FROM catalog.platform_users WHERE id = $1`,
+        [a],
+      );
+      // Tombstone — the row survives (retained auth events keep a valid
+      // reference), every credential is gone.
+      expect(account.rows[0]).toEqual({
+        status: "deleted",
+        display_name: "Erased account",
+        password_hash: null,
+        password_profile_length: null,
+        password_profile_classes: null,
+        totp_secret: null,
+        mfa_enabled: false,
+      });
+      expect(result.retained["catalog.platform_users"]).toBe(1);
+      for (const table of [
+        "account_emails",
+        "account_tokens",
+        "account_password_history",
+        "mfa_recovery_codes",
+        "user_identities",
+        "platform_sessions",
+        "platform_operator_grants",
+        "tenant_memberships",
+      ]) {
+        const n = await client.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM catalog.${table} WHERE platform_user_id = $1`,
+          [a],
+        );
+        expect(n.rows[0]?.n, `catalog.${table} survived`).toBe(0);
+      }
+      // Auth telemetry is retained, its free-text identity scrubbed —
+      // including the MISS that recorded the Account's address.
+      const scrubbed = await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM catalog.account_auth_events
+          WHERE email_attempted = $1`,
+        [`e1@${slug}.invalid`],
+      );
+      expect(scrubbed.rows[0]?.n).toBe(0);
+      const kept = await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM catalog.account_auth_events
+          WHERE platform_user_id = $1`,
+        [a],
+      );
+      expect(kept.rows[0]?.n).toBe(1);
+      // The tenant principal stays anonymised (never deleted); acct2 and
+      // its principal are untouched.
+      const sibling = await client.query<{ status: string }>(
+        `SELECT status FROM catalog.platform_users WHERE id = $1`,
+        [seed.accountId2],
+      );
+      expect(sibling.rows[0]?.status).toBe("active");
     },
     TEST_TIMEOUT,
   );
@@ -1334,7 +1472,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
       const exported = await exportTenantRows(client, seed.tenant);
       expect(exported.business["business.employees"]).toHaveLength(1);
       expect(exported.catalog["catalog.tenants"]?.[0]?.["slug"]).toBe(slug);
-      expect(exported.catalog["catalog.identity_stubs"]).toHaveLength(1);
+      expect(exported.catalog["catalog.tenant_memberships"]).toHaveLength(1);
       expect(exported.catalog["catalog.entitlements"]).toHaveLength(1);
       expect(exported.catalog["catalog.provisioning_jobs"]).toHaveLength(1);
       const dekRow = exported.catalog["catalog.tenant_deks"]?.[0];
@@ -1364,7 +1502,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         [],
       );
       for (const table of [
-        "identity_stubs",
+        "tenant_memberships",
         "entitlements",
         "usage_records",
         "provisioning_jobs",

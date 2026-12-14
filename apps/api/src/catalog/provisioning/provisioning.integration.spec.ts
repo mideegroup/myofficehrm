@@ -12,7 +12,7 @@ import {
   backdateProvisioningJob,
   deleteProvisioningFixtureRows,
   findEntitlementByTenant,
-  findIdentityStub,
+  listMembershipsForTenant,
   listProvisioningJobs,
   listTenants,
   PROVISIONING_STEPS,
@@ -197,8 +197,10 @@ async function assertConvergedOnce(
   options?: { welcomeNotices?: number },
 ): Promise<void> {
   const jobs = await jobsFor(tenantId);
-  expect(jobs).toHaveLength(6);
-  expect(jobs.map((j) => j.status)).toEqual(Array(6).fill("done"));
+  expect(jobs).toHaveLength(PROVISIONING_STEPS.length);
+  expect(jobs.map((j) => j.status)).toEqual(
+    Array(PROVISIONING_STEPS.length).fill("done"),
+  );
 
   await run(tenantId, async () => {
     const admin = await repo.findUserByNormalizedEmail(
@@ -226,7 +228,7 @@ async function assertConvergedOnce(
     });
     expect(admin!.createdBy).toBe(systemPrincipalId);
 
-    const invites = await repo.listUserTokensForUser(admin!.id, "invite");
+    const invites = await repo.listUserTokensForUser(admin!.id);
     expect(invites.filter((t) => t.status === "pending")).toHaveLength(1);
 
     const role = await repo.findRoleByKey("tenant-admin");
@@ -239,13 +241,16 @@ async function assertConvergedOnce(
     for (const key of SEED_PERMISSION_KEYS) {
       expect(await repo.findPermissionByKey(key), key).toBeDefined();
     }
-    expect(await repo.getPasswordPolicy()).toBeDefined();
+    expect(await repo.getSecurityPolicy()).toBeDefined();
   });
 
-  const stub = await platform.run((db) =>
-    findIdentityStub(db, tenantId, normalizeEmail(inp.adminEmail)),
+  // adr/0008: provisioning creates NO Account and NO membership — the
+  // invited admin creates/links an Account at invite acceptance, which
+  // writes the index row.
+  const memberships = await platform.run((db) =>
+    listMembershipsForTenant(db, tenantId),
   );
-  expect(stub).toBeDefined();
+  expect(memberships).toEqual([]);
 
   const entitlement = await platform.run((db) =>
     findEntitlementByTenant(db, tenantId),

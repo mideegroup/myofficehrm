@@ -1,8 +1,9 @@
 import type {
-  AuthTokensData,
   CsrfTokenData,
   DataEnvelope,
   ErrorEnvelope,
+  PlatformTokensData,
+  SelectTenantData,
 } from "@myofficehrm/contracts";
 import {
   AUTH_ERROR_CODES,
@@ -13,12 +14,17 @@ import {
 /**
  * The api transport — spec `02` §10 + `13` §5 canon (envelope unwrap,
  * `X-Request-Id` surfacing, stable machine error codes, `Retry-After`)
- * over the D7 web-auth model (`00` §6, adr/0006): the refresh
- * credential rides an httpOnly cookie the client never reads; the
- * access token lives in module memory ONLY — never localStorage,
- * sessionStorage, or a readable cookie (it dies with the tab); every
- * mutation carries `X-CSRF-Token` minted from the login/refresh/
- * `/auth/csrf` response body and re-minted on each refresh (rotation).
+ * over the D7 web-auth model (`00` §6, adr/0006 as amended by adr/0008):
+ * the platform refresh credential rides an httpOnly cookie the client
+ * never reads; BOTH access tokens — the `aud=platform` token from login
+ * and the `aud=tenant` token from `select-tenant` — live in module
+ * memory ONLY (never localStorage, sessionStorage, or a readable cookie;
+ * they die with the tab) and ride `Authorization: Bearer`, the platform
+ * token on `@PlatformScope()` paths and the tenant token everywhere
+ * else. Every mutation carries `X-CSRF-Token` minted from the
+ * login/refresh/`/auth/csrf` response body and re-minted on each refresh
+ * (rotation). After a reload or expiry, `/auth/refresh` re-mints the
+ * platform token and `select-tenant` re-enters the live tenant session.
  *
  * Base URL (`00` §6 D19): same-origin `/api` by default — every web
  * serving tier proxies `/api/*` to its configured api upstream
@@ -109,13 +115,63 @@ export function isConcurrentModificationApiError(
   return error instanceof ConcurrentModificationApiError;
 }
 
-// ── Memory-held credentials (D7) ─────────────────────────────────────
+// ── Memory-held credentials (D7, adr/0008) ───────────────────────────
 
-let accessToken: string | undefined;
+let platformAccessToken: string | undefined;
+let tenantAccessToken: string | undefined;
 let csrfToken: string | undefined;
+/** The entered tenant — the re-select target after a refresh. */
+let entered: { tenantId: string; tenantSessionId: string } | undefined;
 /** true once a session's tokens have been held — lets clearTokens()
  *  tell "session ended" from "never had one" for listener fan-out. */
 let sessionHeld = false;
+
+/** A remembered last-tenant id — a UX HINT for the picker only (never a
+ *  credential, never a resolution source: select-tenant re-verifies). */
+const LAST_TENANT_KEY = "mohr.lastTenantId";
+
+export function lastTenantHint(): string | undefined {
+  try {
+    return globalThis.localStorage?.getItem(LAST_TENANT_KEY) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberTenant(tenantId: string): void {
+  try {
+    globalThis.localStorage?.setItem(LAST_TENANT_KEY, tenantId);
+  } catch {
+    // Storage disabled — the hint is optional.
+  }
+}
+
+const PLATFORM_AUTH_ROUTES = new Set([
+  "login",
+  "refresh",
+  "logout",
+  "csrf",
+  "account",
+  "memberships",
+  "select-tenant",
+  "change-password",
+  "invite/accept",
+]);
+
+/**
+ * `@PlatformScope()` routes take the platform token; every other route
+ * is tenant-scoped (adr/0008 — the audiences are never interchangeable).
+ */
+export function isPlatformPath(path: string): boolean {
+  if (!path.startsWith("/auth/")) return false;
+  const rest = path.slice("/auth/".length).split("?")[0] ?? "";
+  return (
+    PLATFORM_AUTH_ROUTES.has(rest) ||
+    rest.startsWith("mfa/") ||
+    rest.startsWith("password-reset/") ||
+    rest.startsWith("email/")
+  );
+}
 
 const clearedListeners = new Set<() => void>();
 
@@ -128,19 +184,53 @@ export function onSessionCleared(listener: () => void): () => void {
   };
 }
 
-/** Stores the memory-held pair from login/refresh/mfa-verify responses. */
+const tenantEntryListeners = new Set<
+  (entry: SelectTenantData | null) => void
+>();
+
+export function onTenantEntryChanged(
+  listener: (entry: SelectTenantData | null) => void,
+): () => void {
+  tenantEntryListeners.add(listener);
+  return () => {
+    tenantEntryListeners.delete(listener);
+  };
+}
+
+/** Stores the platform pair from login/refresh/mfa-verify responses. */
 export function applyTokens(
-  tokens: Pick<AuthTokensData, "accessToken" | "csrfToken">,
+  tokens: Pick<PlatformTokensData, "accessToken" | "csrfToken">,
 ): void {
-  accessToken = tokens.accessToken;
+  platformAccessToken = tokens.accessToken;
   csrfToken = tokens.csrfToken;
   sessionHeld = true;
+}
+
+/** Stores the tenant token from a `select-tenant` response. */
+export function applyTenantEntry(entry: SelectTenantData): void {
+  tenantAccessToken = entry.accessToken;
+  entered = {
+    tenantId: entry.tenantId,
+    tenantSessionId: entry.tenantSessionId,
+  };
+  rememberTenant(entry.tenantId);
+  for (const listener of tenantEntryListeners) listener(entry);
+}
+
+/** Leaves the entered tenant (tenant switch) — the platform session
+ *  stays; the next tenant call needs a fresh `select-tenant`. */
+export function clearTenantEntry(): void {
+  tenantAccessToken = undefined;
+  entered = undefined;
+  for (const listener of tenantEntryListeners) listener(null);
 }
 
 /** Ends the local session — fires onSessionCleared once per session. */
 export function clearTokens(): void {
   const had = sessionHeld;
-  accessToken = undefined;
+  platformAccessToken = undefined;
+  tenantAccessToken = undefined;
+  entered = undefined;
   csrfToken = undefined;
   sessionHeld = false;
   if (had) {
@@ -246,8 +336,9 @@ async function attempt<T>(
   if (body !== undefined && !isMultipart) {
     headers.set("Content-Type", "application/json");
   }
-  if (accessToken !== undefined) {
-    headers.set("Authorization", `Bearer ${accessToken}`);
+  const bearer = isPlatformPath(path) ? platformAccessToken : tenantAccessToken;
+  if (bearer !== undefined) {
+    headers.set("Authorization", `Bearer ${bearer}`);
   }
   if (MUTATING_METHODS.has(method)) {
     if (csrfToken !== undefined) headers.set("X-CSRF-Token", csrfToken);
@@ -307,7 +398,14 @@ function mintCsrfToken(): Promise<string> {
 
 // ── Single-flight refresh (adr/0006 rotation) ────────────────────────
 
-let refreshFlight: Promise<AuthTokensData | undefined> | undefined;
+/** A refreshed session: the platform token set + the re-entered tenant
+ *  (absent when no tenant was entered, or re-entry was refused). */
+export interface RefreshedSession {
+  platform: PlatformTokensData;
+  tenant?: SelectTenantData;
+}
+
+let refreshFlight: Promise<RefreshedSession | undefined> | undefined;
 
 /**
  * THE session refresh — every 401-recovery and the session bootstrap
@@ -316,31 +414,55 @@ let refreshFlight: Promise<AuthTokensData | undefined> | undefined;
  * reuse detection and kills the whole session family, so concurrent
  * callers must converge on a single in-flight attempt.
  *
- * Resolves with the new tokens on success, `undefined` on failure —
- * callers surface the error that triggered the refresh.
+ * adr/0008: after the platform refresh, an entered tenant is re-entered
+ * through `select-tenant` with its live `tenantSessionId` (the 401
+ * re-select path). Resolves `undefined` on failure — callers surface the
+ * error that triggered the refresh.
  */
-export function refreshSession(): Promise<AuthTokensData | undefined> {
+export function refreshSession(): Promise<RefreshedSession | undefined> {
   refreshFlight ??= doRefresh().finally(() => {
     refreshFlight = undefined;
   });
   return refreshFlight;
 }
 
-async function doRefresh(): Promise<AuthTokensData | undefined> {
+async function reselect(): Promise<SelectTenantData | undefined> {
+  if (entered === undefined) return undefined;
+  try {
+    const { data } = await attempt<SelectTenantData>(
+      "POST",
+      "/auth/select-tenant",
+      entered,
+      undefined,
+    );
+    applyTenantEntry(data);
+    return data;
+  } catch {
+    // Re-entry refused (revoked principal, policy change) — the
+    // platform session survives; the shell drops to the picker.
+    clearTenantEntry();
+    return undefined;
+  }
+}
+
+async function doRefresh(): Promise<RefreshedSession | undefined> {
   for (let i = 0; i < 2; i += 1) {
     try {
       // A fresh page load holds the refresh cookie but no in-memory
       // csrf token — mint the pair first (the whole reason
       // GET /auth/csrf exists).
       csrfToken ??= await mintCsrfToken();
-      const { data } = await attempt<AuthTokensData>(
+      const { data } = await attempt<PlatformTokensData>(
         "POST",
         "/auth/refresh",
         {},
         undefined,
       );
       applyTokens(data);
-      return data;
+      const tenant = await reselect();
+      return tenant === undefined
+        ? { platform: data }
+        : { platform: data, tenant };
     } catch (error) {
       // A stale csrf pair (the cookie rotated under us — another tab's
       // mint wins: cookie state is shared, memory is not) heals once by
@@ -408,8 +530,13 @@ export async function api<T>(
       error.is(AUTH_ERROR_CODES.UNAUTHENTICATED) &&
       (options.refreshOnUnauthenticated ?? true)
     ) {
-      const tokens = await refreshSession();
-      if (tokens !== undefined) {
+      const session = await refreshSession();
+      // A tenant call retries only when the tenant was re-entered — a
+      // platform-only session would just 401 again.
+      if (
+        session !== undefined &&
+        (isPlatformPath(path) || session.tenant !== undefined)
+      ) {
         return await attempt<T>(method, path, options.body, idempotencyKey);
       }
     }

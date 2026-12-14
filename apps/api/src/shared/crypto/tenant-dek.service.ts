@@ -22,7 +22,6 @@ import {
  * to open.
  */
 export type EncryptedField =
-  | "users.totp_secret"
   | "bank_accounts.account_number"
   | "bank_accounts.routing_code"
   | "tax_identifiers.value"
@@ -113,7 +112,7 @@ export class TenantDekService {
     // ensure on every write — auditing those would spam the chain).
     await this.audit().record({
       action: "tenant.dek.ensure",
-      actorType: "system",
+      actorType: "system_job",
       entityType: "tenantDek",
       entityId: inserted.id,
       changedFields: ["wrappedDek", "kekId", "status"],
@@ -190,7 +189,7 @@ export class TenantDekService {
     }
     await this.audit().record({
       action: "tenant.dek.shred",
-      actorType: "system",
+      actorType: "system_job",
       entityType: "tenant",
       entityId: tenantId,
       changedFields: ["status"],
@@ -220,7 +219,7 @@ export class TenantDekService {
       });
       await this.audit().record({
         action: "tenant.dek.rewrap",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "tenantDek",
         entityId: row.id,
         changedFields: ["wrappedDek", "kekId", "rotatedAt"],

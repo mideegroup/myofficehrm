@@ -2,14 +2,14 @@
 
 <!--
 status: normative
-version: 0.11
+version: 0.13
 class: normative
 owner: product owner
 depends-on: 00 (F3, F6–F8, F13, D4, D8, D19, D23, D24), 03 (catalog schema, §11 RLS/migration rules),
             adr/0007 (placement + isolation tiers), adr/0008 (Accounts),
             adr/0009 (principals), adr/0010 (placement routing),
             12 (procurement assets)
-last-updated: 2026-12-12
+last-updated: 2026-12-15
 -->
 
 Deployment topology and the operations layer for all three modes. One
@@ -30,6 +30,18 @@ invariant up front:
 | License | Signed token upload (D4) | Plan flags in catalog | Plan flags + instance PITR |
 | Baseline deps | **Postgres only** — no Redis (in-process queue), no S3 (local disk via `StorageProvider`), push relay optional (D8) | Redis/queue + object storage | Same as SaaS, isolated |
 | Addressing | Any URL the operator chooses | One origin (e.g. `app.myofficehrm.com`); tenant picked via `select-tenant` (F13); vanity hosts via `TENANT_HOST_MAP` are the exception | Custom domain via `TENANT_HOST_MAP` (must agree with the tenant token), or the dedicated deployment's own origin |
+
+The deployment declares its topology explicitly with
+`DEPLOYMENT_TOPOLOGY=selfhosted|saas|dedicated` (default `selfhosted`). The
+key is an input to the one code path, not a feature branch: today its only
+security effect is the canon SaaS mandate that seeded privileged tenant
+roles require MFA even when the tenant-wide `SecurityPolicy.requireMfa` is
+false (`07` §1). `TENANT_FIXED_ID`, `TENANT_HOST_MAP`, and
+`TENANT_BASE_DOMAIN` remain tenant-resolution sources and MUST NOT be used
+as proxies for topology. UUID configuration is case-insensitive:
+`TENANT_FIXED_ID` is accepted in either spelling and canonicalized to
+PostgreSQL's lowercase output before resolution, auto-selection, and
+host/token comparisons.
 
 The self-hosted row is the differentiator — `01`'s "easy to install" means
 *one compose file and Postgres*. Every optional dependency is exactly that:
@@ -116,7 +128,10 @@ share it; the tenant context comes from the signed tenant token minted by
 `select-tenant`, so no per-tenant subdomain or wildcard cert is required.
 Vanity hosts / custom domains map via `TENANT_HOST_MAP` + cert
 provisioning (dedicated tier first); when a vanity host and a tenant
-token both resolve, they must agree.
+token both resolve, they must agree. Because that agreement is enforced on
+every tenant request, host-resolved origins also bind the picker and
+`select-tenant` to their own tenant; the neutral hosted origin is where a
+member may choose among all tenants.
 
 ## 3. Migrations on the Shared Schema — the section that needs the most care
 

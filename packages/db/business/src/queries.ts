@@ -1,17 +1,16 @@
 import { randomUUID } from "node:crypto";
 
-import { and, count, desc, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, count, desc, eq, isNull, lte, ne, or, sql } from "drizzle-orm";
 
 import type { BusinessTx } from "./executor.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import {
   auditLogs,
   authenticationEvents,
-  mfaRecoveryCodes,
-  passwordHistory,
-  passwordPolicies,
   permissions,
   rolePermissions,
   roles,
+  securityPolicies,
   sessions,
   tenantSettings,
   userRoles,
@@ -26,16 +25,26 @@ import {
  * live here in the driver-layer package and repositories orchestrate
  * them inside `withTenant()` — the `tx` is already RLS-scoped to the
  * resolved tenant.
+ *
+ * Credentials are not tenant data (adr/0008): there is no password,
+ * MFA-secret, recovery-code or refresh-credential helper here — those
+ * live on the catalog Account (`@myofficehrm/db-catalog`).
  */
 export async function countTenantUsers(tx: BusinessTx): Promise<number> {
   const rows = await tx.select({ n: count() }).from(users);
   return rows[0]?.n ?? 0;
 }
 
-// ── Users ─────────────────────────────────────────────────────────────
+// ── Users (Tenant Security Principals — adr/0009) ─────────────────────
 
 export type UserRow = typeof users.$inferSelect;
 
+/**
+ * Contact-email lookup — the tenant contact / invite-target address
+ * (D20). NEVER a sign-in lookup: the sign-in identity is the catalog
+ * Account's verified primary email. Legitimate uses are invite dedupe
+ * and the operator invite path.
+ */
 export async function findUserByNormalizedEmail(
   tx: BusinessTx,
   normalizedEmail: string,
@@ -43,7 +52,12 @@ export async function findUserByNormalizedEmail(
   const rows = await tx
     .select()
     .from(users)
-    .where(eq(users.normalizedEmail, normalizedEmail))
+    .where(
+      and(
+        eq(users.normalizedEmail, normalizedEmail),
+        sql`${users.status} <> 'revoked'`,
+      ),
+    )
     .limit(1);
   return rows[0];
 }
@@ -61,11 +75,41 @@ export async function findUserById(
 }
 
 /**
- * `SELECT … FOR UPDATE` — the invite reissue path locks the user row so
- * two runners converging on the same tenant serialize revoke+mint
- * (same pattern as `lockSessionById`): the loser sees the winner's
- * committed pending token and reissues over it — one live token, never
- * two.
+ * The principal an Account holds in the context tenant — the
+ * authoritative select-tenant read (`UNIQUE (tenant_id,
+ * platform_user_id)` makes it at most one).
+ */
+export async function findUserByPlatformUserId(
+  tx: BusinessTx,
+  platformUserId: string,
+): Promise<UserRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(users)
+    .where(eq(users.platformUserId, platformUserId))
+    .limit(1);
+  return rows[0];
+}
+
+/** Account-linked principals of the context tenant — the membership
+ *  reconcile job's authoritative side. */
+export async function listAccountLinkedUsers(
+  tx: BusinessTx,
+): Promise<Pick<UserRow, "id" | "platformUserId" | "status" | "userType">[]> {
+  return tx
+    .select({
+      id: users.id,
+      platformUserId: users.platformUserId,
+      status: users.status,
+      userType: users.userType,
+    })
+    .from(users)
+    .where(sql`${users.platformUserId} IS NOT NULL`);
+}
+
+/**
+ * `SELECT … FOR UPDATE` — the invite reissue/accept paths lock the user
+ * row so two runners converging on the same principal serialize.
  */
 export async function lockUserById(
   tx: BusinessTx,
@@ -89,19 +133,17 @@ export interface InsertUserInput {
   userType?: UserType;
   /**
    * VALUE reference to the catalog Account — never a cross-domain FK
-   * (spec 03 §12). Omitting it on an ACTIVE human principal installs
-   * the principal's own pre-release placeholder so the transitional
-   * credential model keeps working until PR-C binds real Accounts.
+   * (spec 03 §12). NULL while invited and always NULL for
+   * api_user/system_job; an `active` human principal must bind a real
+   * Account id (users_active_account_check).
    */
   platformUserId?: string | null;
   isVisible?: boolean;
   /** Tenant contact / invite target — nullable for non-human principals. */
   email?: string | null;
   normalizedEmail?: string | null;
-  passwordHash: string;
   displayName: string;
   status: UserStatus;
-  emailVerifiedAt?: Date;
   createdBy?: string | null;
 }
 
@@ -110,31 +152,18 @@ export async function insertUser(
   tenantId: string,
   input: InsertUserInput,
 ): Promise<UserRow> {
-  const id = input.id ?? randomUUID();
-  const userType = input.userType ?? "user";
-  const platformUserId =
-    input.platformUserId !== undefined
-      ? input.platformUserId
-      : input.status === "active" &&
-          (userType === "user" || userType === "support")
-        ? id
-        : null;
   const rows = await tx
     .insert(users)
     .values({
       tenantId,
-      id,
-      userType,
-      platformUserId,
+      id: input.id ?? randomUUID(),
+      userType: input.userType ?? "user",
+      platformUserId: input.platformUserId ?? null,
       isVisible: input.isVisible ?? true,
       email: input.email ?? null,
       normalizedEmail: input.normalizedEmail ?? null,
-      passwordHash: input.passwordHash,
       displayName: input.displayName,
       status: input.status,
-      ...(input.emailVerifiedAt === undefined
-        ? {}
-        : { emailVerifiedAt: input.emailVerifiedAt }),
       ...(input.createdBy === undefined ? {} : { createdBy: input.createdBy }),
     })
     .returning();
@@ -143,213 +172,159 @@ export async function insertUser(
   return row;
 }
 
-/** Lockout/failed-attempt state + last-access bookkeeping on the User row. */
-export async function updateUserLoginState(
+/** Last successful tenant entry (select-tenant). */
+export async function touchUserLastAccess(
   tx: BusinessTx,
   userId: string,
-  patch: {
-    failedLoginAttempts?: number;
-    lockedUntil?: Date | null;
-    lastAccessAt?: Date;
-  },
-  actorId: string = userId,
+  at: Date,
 ): Promise<void> {
   await tx
     .update(users)
     .set({
-      ...patch,
+      lastAccessAt: at,
       rowversion: sql`${users.rowversion} + 1`,
-      updatedBy: actorId,
+      updatedBy: userId,
       updatedAt: new Date(),
     })
     .where(eq(users.id, userId));
 }
 
 /**
- * Writes the new hash + `lastPasswordChangeAt`; `changedAt` is explicit so
- * tests/backfills can place it (policy expiry is evaluated against it).
+ * Principal status write. `revoked` is terminal even for callers that bypass
+ * the service-level transition machine: the UPDATE itself refuses to touch a
+ * revoked row, so a stale concurrent reactivation cannot reverse a committed
+ * revocation (CWE-362). Returns the updated row, or `undefined` when the row
+ * was absent or already terminal.
  */
-export async function setUserPassword(
-  tx: BusinessTx,
-  userId: string,
-  passwordHash: string,
-  changedAt: Date,
-  actorId: string = userId,
-): Promise<void> {
-  await tx
-    .update(users)
-    .set({
-      rowversion: sql`${users.rowversion} + 1`,
-      passwordHash,
-      lastPasswordChangeAt: changedAt,
-      failedLoginAttempts: 0,
-      lockedUntil: null,
-      updatedBy: actorId,
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, userId));
-}
-
 export async function setUserStatus(
   tx: BusinessTx,
   userId: string,
   status: UserStatus,
   actorId: string = userId,
-): Promise<void> {
-  await tx
+): Promise<UserRow | undefined> {
+  const rows = await tx
     .update(users)
     .set({
       rowversion: sql`${users.rowversion} + 1`,
       status,
-      // Pre-PR-C invite completion activates a row that was legally born
-      // with `platform_user_id NULL`. The transitional Account placeholder
-      // is the principal id itself; real Account binding replaces it in
-      // PR-C. Non-human principals explicitly keep NULL (users_nonhuman_account_check).
-      ...(status === "active"
-        ? {
-            platformUserId: sql`CASE
-              WHEN ${users.userType} IN ('user', 'support')
-               AND ${users.platformUserId} IS NULL
-              THEN ${users.id}
-              ELSE ${users.platformUserId}
-            END`,
-          }
-        : {}),
       updatedBy: actorId,
       updatedAt: new Date(),
     })
-    .where(eq(users.id, userId));
-}
-
-export async function setUserEmailVerified(
-  tx: BusinessTx,
-  userId: string,
-  at: Date,
-  actorId: string = userId,
-): Promise<void> {
-  await tx
-    .update(users)
-    .set({
-      rowversion: sql`${users.rowversion} + 1`,
-      emailVerifiedAt: at,
-      updatedBy: actorId,
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, userId));
-}
-
-export async function setUserMfa(
-  tx: BusinessTx,
-  userId: string,
-  patch: { mfaEnabled: boolean; totpSecret: string | null },
-  actorId: string = userId,
-): Promise<void> {
-  await tx
-    .update(users)
-    .set({
-      ...patch,
-      rowversion: sql`${users.rowversion} + 1`,
-      updatedBy: actorId,
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, userId));
-}
-
-/**
- * `mfa_enabled` flip ONLY — never writes the ciphertext, so a confirm
- * commit can never clobber a concurrent re-enrollment (or the lazy
- * migration's compare-and-set) with a stale secret value.
- */
-export async function setUserMfaEnabled(
-  tx: BusinessTx,
-  userId: string,
-  mfaEnabled: boolean,
-  actorId: string = userId,
-): Promise<void> {
-  await tx
-    .update(users)
-    .set({
-      rowversion: sql`${users.rowversion} + 1`,
-      mfaEnabled,
-      updatedBy: actorId,
-      updatedAt: new Date(),
-    })
-    .where(eq(users.id, userId));
-}
-
-/**
- * Compare-and-set for the lazy v1→dek1 ciphertext migration (P2-T4):
- * updates ONLY `totpSecret` — never `mfaEnabled` — and ONLY while the
- * stored value still equals what the caller decrypted. Returns whether
- * the swap landed; `false` means a concurrent enrollment/confirm rewrote
- * the row and the migration must defer rather than overwrite it.
- */
-export async function setUserTotpSecretIfMatch(
-  tx: BusinessTx,
-  userId: string,
-  expected: string,
-  next: string,
-  actorId: string = userId,
-): Promise<boolean> {
-  const rows = await tx
-    .update(users)
-    .set({
-      rowversion: sql`${users.rowversion} + 1`,
-      totpSecret: next,
-      updatedBy: actorId,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(users.id, userId), eq(users.totpSecret, expected)))
-    .returning({ id: users.id });
-  return rows.length > 0;
-}
-
-// ── PasswordPolicy ────────────────────────────────────────────────────
-
-export type PasswordPolicyRow = typeof passwordPolicies.$inferSelect;
-
-/** The tenant-level policy row (UNIQUE (tenant_id) — §3 singleton). */
-export async function getPasswordPolicy(
-  tx: BusinessTx,
-): Promise<PasswordPolicyRow | undefined> {
-  const rows = await tx.select().from(passwordPolicies).limit(1);
+    .where(and(eq(users.id, userId), ne(users.status, "revoked")))
+    .returning();
   return rows[0];
 }
 
-export type InsertPasswordPolicyInput = Omit<
-  typeof passwordPolicies.$inferInsert,
+/**
+ * Invite acceptance's business step (adr/0008): an `invited` principal
+ * binds the accepting Account and turns `active` in ONE compare-and-set.
+ * Returns the updated row, or `undefined` when the principal was not in
+ * the bindable state (already linked/revoked) — the caller re-reads to
+ * decide between idempotent convergence and refusal.
+ */
+export async function linkUserToAccount(
+  tx: BusinessTx,
+  userId: string,
+  platformUserId: string,
+): Promise<UserRow | undefined> {
+  const rows = await tx
+    .update(users)
+    .set({
+      platformUserId,
+      status: "active",
+      rowversion: sql`${users.rowversion} + 1`,
+      updatedBy: userId,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(users.id, userId),
+        eq(users.status, "invited"),
+        isNull(users.platformUserId),
+      ),
+    )
+    .returning();
+  return rows[0];
+}
+
+// ── SecurityPolicy (spec 03 §3 — the tenant ENTRY policy) ─────────────
+
+export type SecurityPolicyRow = typeof securityPolicies.$inferSelect;
+
+/** The tenant-level entry policy row (UNIQUE (tenant_id) singleton). */
+export async function getSecurityPolicy(
+  tx: BusinessTx,
+): Promise<SecurityPolicyRow | undefined> {
+  const rows = await tx.select().from(securityPolicies).limit(1);
+  return rows[0];
+}
+
+export type InsertSecurityPolicyInput = Omit<
+  typeof securityPolicies.$inferInsert,
   "tenantId"
 >;
 
-export async function insertPasswordPolicy(
+export async function insertSecurityPolicy(
   tx: BusinessTx,
   tenantId: string,
-  input: InsertPasswordPolicyInput,
-): Promise<PasswordPolicyRow> {
+  input: InsertSecurityPolicyInput,
+): Promise<SecurityPolicyRow> {
   const rows = await tx
-    .insert(passwordPolicies)
+    .insert(securityPolicies)
     .values({ tenantId, ...input })
     .returning();
   const row = rows[0];
   if (row === undefined)
-    throw new Error("password_policies insert returned no row");
+    throw new Error("security_policies insert returned no row");
   return row;
 }
 
 /**
  * Idempotent policy write — `ON CONFLICT DO NOTHING` on the
- * `UNIQUE (tenant_id)` singleton so a seed re-run never duplicates the
- * tenant's policy row.
+ * `UNIQUE (tenant_id)` singleton so a seed re-run never duplicates (or
+ * clobbers) the tenant's policy row.
  */
-export async function ensurePasswordPolicy(
+export async function ensureSecurityPolicy(
   tx: BusinessTx,
   tenantId: string,
-  input: InsertPasswordPolicyInput,
+  input: InsertSecurityPolicyInput,
 ): Promise<void> {
   await tx
-    .insert(passwordPolicies)
+    .insert(securityPolicies)
     .values({ tenantId, ...input })
-    .onConflictDoNothing({ target: passwordPolicies.tenantId });
+    .onConflictDoNothing({ target: securityPolicies.tenantId });
+}
+
+export type SecurityPolicyPatch = Partial<
+  Pick<
+    SecurityPolicyRow,
+    | "requireMfa"
+    | "allowedMfaMethods"
+    | "sessionIdleMinutes"
+    | "sessionAbsoluteMinutes"
+    | "ssoEnforced"
+    | "minPasswordLength"
+    | "requiredPasswordClasses"
+    | "maxPasswordAgeDays"
+  >
+>;
+
+/** Tenant-admin edit — stamps the acting principal + rowversion. */
+export async function updateSecurityPolicy(
+  tx: BusinessTx,
+  patch: SecurityPolicyPatch,
+  actorId: string,
+): Promise<SecurityPolicyRow | undefined> {
+  const rows = await tx
+    .update(securityPolicies)
+    .set({
+      ...patch,
+      rowversion: sql`${securityPolicies.rowversion} + 1`,
+      updatedBy: actorId,
+      updatedAt: new Date(),
+    })
+    .returning();
+  return rows[0];
 }
 
 // ── TenantSetting (spec 03 §8) ────────────────────────────────────────
@@ -432,49 +407,48 @@ export async function deleteTenantSettings(tx: BusinessTx): Promise<void> {
   await tx.delete(tenantSettings);
 }
 
-// ── PasswordHistory ───────────────────────────────────────────────────
-
-export async function insertPasswordHistory(
-  tx: BusinessTx,
-  tenantId: string,
-  userId: string,
-  passwordHash: string,
-): Promise<void> {
-  await tx
-    .insert(passwordHistory)
-    .values({ tenantId, userId, passwordHash, createdBy: userId });
-}
-
-/** Newest-first hashes for the reuse check (policy `historyCount`). */
-export async function listPasswordHistoryHashes(
-  tx: BusinessTx,
-  userId: string,
-  limit: number,
-): Promise<string[]> {
-  const rows = await tx
-    .select({ passwordHash: passwordHistory.passwordHash })
-    .from(passwordHistory)
-    .where(eq(passwordHistory.userId, userId))
-    .orderBy(desc(passwordHistory.createdAt), desc(passwordHistory.id))
-    .limit(limit);
-  return rows.map((r) => r.passwordHash);
-}
-
-// ── Sessions ──────────────────────────────────────────────────────────
+// ── Sessions (tenant session — adr/0008) ──────────────────────────────
 
 export type SessionRow = typeof sessions.$inferSelect;
 
+export type SessionRevokedReason =
+  | "user-signout"
+  | "admin-revoke"
+  | "expired"
+  | "credential-change"
+  | "principal-revoked";
+
 export interface InsertSessionInput {
-  id: string;
+  id?: string;
   userId: string;
-  refreshTokenHash: string;
+  /** VALUE ref → the catalog platform session (03 §12). */
+  platformSessionId: string;
+  mfaSatisfiedAt?: Date | null;
   deviceInfo?: string;
   userAgent?: string;
   ip?: string;
   lastUsedAt: Date;
+  idleExpiresAt: Date;
   expiresAt: Date;
   /** Normally derived from the session owner; explicit only for tests. */
   createdBy?: string | null | undefined;
+}
+
+function sessionValues(tenantId: string, input: InsertSessionInput) {
+  return {
+    tenantId,
+    id: input.id ?? randomUUID(),
+    userId: input.userId,
+    platformSessionId: input.platformSessionId,
+    mfaSatisfiedAt: input.mfaSatisfiedAt ?? null,
+    ...(input.deviceInfo === undefined ? {} : { deviceInfo: input.deviceInfo }),
+    ...(input.userAgent === undefined ? {} : { userAgent: input.userAgent }),
+    ...(input.ip === undefined ? {} : { ip: input.ip }),
+    lastUsedAt: input.lastUsedAt,
+    idleExpiresAt: input.idleExpiresAt,
+    expiresAt: input.expiresAt,
+    createdBy: input.createdBy ?? input.userId,
+  };
 }
 
 export async function insertSession(
@@ -484,20 +458,7 @@ export async function insertSession(
 ): Promise<SessionRow> {
   const rows = await tx
     .insert(sessions)
-    .values({
-      tenantId,
-      id: input.id,
-      userId: input.userId,
-      refreshTokenHash: input.refreshTokenHash,
-      ...(input.deviceInfo === undefined
-        ? {}
-        : { deviceInfo: input.deviceInfo }),
-      ...(input.userAgent === undefined ? {} : { userAgent: input.userAgent }),
-      ...(input.ip === undefined ? {} : { ip: input.ip }),
-      lastUsedAt: input.lastUsedAt,
-      expiresAt: input.expiresAt,
-      createdBy: input.createdBy ?? input.userId,
-    })
+    .values(sessionValues(tenantId, input))
     .returning();
   const row = rows[0];
   if (row === undefined) throw new Error("sessions insert returned no row");
@@ -516,49 +477,127 @@ export async function findSessionById(
   return rows[0];
 }
 
-/**
- * `SELECT … FOR UPDATE` — the rotation path locks the row so a concurrent
- * refresh serializes: the loser reads the POST-rotation hash and the
- * mismatch lands as reuse-detection, never a silent double-grant.
- */
-export async function lockSessionById(
+/** The live (unrevoked) tenant session of a platform session, if any —
+ *  at most one by the partial unique. */
+export async function findLiveSessionForPlatformSession(
   tx: BusinessTx,
-  sessionId: string,
+  platformSessionId: string,
 ): Promise<SessionRow | undefined> {
   const rows = await tx
     .select()
     .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .for("update")
+    .where(
+      and(
+        eq(sessions.platformSessionId, platformSessionId),
+        isNull(sessions.revokedAt),
+      ),
+    )
     .limit(1);
   return rows[0];
 }
 
-export async function rotateSessionToken(
+/**
+ * Whether an administrator has revoked a tenant session derived from this
+ * platform session. Such a revocation is a per-device security decision:
+ * the same platform session must not silently converge back into the tenant;
+ * the person signs in globally again and enters under a new platform session.
+ */
+export async function hasAdminRevokedSessionForPlatformSession(
   tx: BusinessTx,
-  sessionId: string,
-  patch: { refreshTokenHash: string; lastUsedAt: Date },
-  actorId: string,
-): Promise<void> {
-  await tx
-    .update(sessions)
-    .set({
-      ...patch,
-      rowversion: sql`${sessions.rowversion} + 1`,
-      updatedBy: actorId,
-      updatedAt: new Date(),
-    })
-    .where(eq(sessions.id, sessionId));
+  platformSessionId: string,
+): Promise<boolean> {
+  const rows = await tx
+    .select({ id: sessions.id })
+    .from(sessions)
+    .where(
+      and(
+        eq(sessions.platformSessionId, platformSessionId),
+        eq(sessions.revokedReason, "admin-revoke"),
+      ),
+    )
+    .limit(1);
+  return rows.length > 0;
 }
 
 /**
- * Revocation sets `revokedAt` + `revokedReason` (`03` §3 —
- * 'user-signout' | 'admin-revoke' | 'reuse-detected' | 'expired').
+ * Create-or-reuse, step 1: an idle- or absolute-expired live row for the
+ * platform session is revoked (`expired`) so the partial unique frees up
+ * for a re-entry. Returns the revoked count.
  */
+export async function revokeExpiredSessionsForPlatformSession(
+  tx: BusinessTx,
+  platformSessionId: string,
+  now: Date,
+): Promise<number> {
+  const rows = await tx
+    .update(sessions)
+    .set({
+      revokedAt: now,
+      revokedReason: "expired",
+      rowversion: sql`${sessions.rowversion} + 1`,
+      updatedBy: SYSTEM_PRINCIPAL_ID,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(sessions.platformSessionId, platformSessionId),
+        isNull(sessions.revokedAt),
+        or(lte(sessions.expiresAt, now), lte(sessions.idleExpiresAt, now)),
+      ),
+    )
+    .returning({ id: sessions.id });
+  return rows.length;
+}
+
+/**
+ * Create-or-reuse, step 2: `INSERT … ON CONFLICT DO NOTHING` against the
+ * partial unique `(tenant_id, platform_session_id) WHERE revoked_at IS
+ * NULL`. `undefined` = a concurrent entry won; the caller re-reads
+ * {@link findLiveSessionForPlatformSession} and converges on the winner.
+ */
+export async function insertSessionIfAbsent(
+  tx: BusinessTx,
+  tenantId: string,
+  input: InsertSessionInput,
+): Promise<SessionRow | undefined> {
+  const rows = await tx
+    .insert(sessions)
+    .values(sessionValues(tenantId, input))
+    .onConflictDoNothing()
+    .returning();
+  return rows[0];
+}
+
+/** Throttled guard touch — sliding idle window + last-use stamp. */
+export async function touchSession(
+  tx: BusinessTx,
+  sessionId: string,
+  patch: { lastUsedAt: Date; idleExpiresAt: Date },
+): Promise<void> {
+  await tx
+    .update(sessions)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(and(eq(sessions.id, sessionId), isNull(sessions.revokedAt)));
+}
+
+/** Tenant-session listing for a principal — the admin "active sessions"
+ *  view (07 §1) and spec assertions. Newest first. */
+export async function listSessionsForUser(
+  tx: BusinessTx,
+  userId: string,
+): Promise<SessionRow[]> {
+  return tx
+    .select()
+    .from(sessions)
+    .where(eq(sessions.userId, userId))
+    .orderBy(desc(sessions.createdAt), desc(sessions.id));
+}
+
+/** Revocation sets `revokedAt` + `revokedReason` (`03` §3). */
 export async function revokeSession(
   tx: BusinessTx,
   sessionId: string,
-  reason: string,
+  reason: SessionRevokedReason,
   at: Date,
   actorId: string,
 ): Promise<void> {
@@ -571,41 +610,41 @@ export async function revokeSession(
       updatedBy: actorId,
       updatedAt: new Date(),
     })
-    .where(eq(sessions.id, sessionId));
+    .where(and(eq(sessions.id, sessionId), isNull(sessions.revokedAt)));
 }
 
-/** Bulk revoke — password change/reset and reuse-family semantics. */
+/** Bulk revoke a principal's live tenant sessions in this tenant only —
+ *  tenant-admin revoke / principal disable. Returns the revoked count. */
 export async function revokeSessionsForUser(
   tx: BusinessTx,
   userId: string,
-  reason: string,
+  reason: SessionRevokedReason,
   at: Date,
-  options?: { exceptSessionId?: string; actorId?: string },
-): Promise<void> {
-  const conditions = [eq(sessions.userId, userId), isNull(sessions.revokedAt)];
-  if (options?.exceptSessionId !== undefined) {
-    conditions.push(ne(sessions.id, options.exceptSessionId));
-  }
-  await tx
+  actorId: string = userId,
+): Promise<number> {
+  const rows = await tx
     .update(sessions)
     .set({
       rowversion: sql`${sessions.rowversion} + 1`,
       revokedAt: at,
       revokedReason: reason,
-      updatedBy: options?.actorId ?? userId,
+      updatedBy: actorId,
       updatedAt: new Date(),
     })
-    .where(and(...conditions));
+    .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)))
+    .returning({ id: sessions.id });
+  return rows.length;
 }
 
-// ── UserTokens ────────────────────────────────────────────────────────
+// ── UserTokens (invite only — adr/0008) ───────────────────────────────
 
 export type UserTokenRow = typeof userTokens.$inferSelect;
 
 export interface InsertUserTokenInput {
-  userId?: string;
+  /** The invited principal (status `invited`). */
+  userId: string;
   email?: string;
-  type: string;
+  type: "invite";
   tokenHash: string;
   expiresAt: Date;
   invitedBy?: string;
@@ -623,7 +662,7 @@ export async function insertUserToken(
     .insert(userTokens)
     .values({
       tenantId,
-      ...(input.userId === undefined ? {} : { userId: input.userId }),
+      userId: input.userId,
       ...(input.email === undefined ? {} : { email: input.email }),
       type: input.type,
       tokenHash: input.tokenHash,
@@ -657,18 +696,29 @@ export async function findUserTokenByHash(
   return rows[0];
 }
 
+/** Accept-path lock — two accepts of one token serialize. */
+export async function lockUserTokenByHash(
+  tx: BusinessTx,
+  tokenHash: string,
+): Promise<UserTokenRow | undefined> {
+  const rows = await tx
+    .select()
+    .from(userTokens)
+    .where(eq(userTokens.tokenHash, tokenHash))
+    .for("update")
+    .limit(1);
+  return rows[0];
+}
+
 /** A user's token rows (admin view / assertions) — newest first. */
 export async function listUserTokensForUser(
   tx: BusinessTx,
   userId: string,
-  type?: string,
 ): Promise<UserTokenRow[]> {
-  const conditions = [eq(userTokens.userId, userId)];
-  if (type !== undefined) conditions.push(eq(userTokens.type, type));
   return tx
     .select()
     .from(userTokens)
-    .where(and(...conditions))
+    .where(eq(userTokens.userId, userId))
     .orderBy(desc(userTokens.createdAt), desc(userTokens.id));
 }
 
@@ -680,6 +730,7 @@ export async function markUserToken(
     status: string;
     usedAt?: Date;
     acceptedAt?: Date;
+    acceptedPlatformUserId?: string;
   },
   actorId: string,
 ): Promise<void> {
@@ -694,11 +745,10 @@ export async function markUserToken(
     .where(eq(userTokens.id, tokenId));
 }
 
-/** Re-issue semantics: older pending tokens of the same type die first. */
+/** Re-issue semantics: older pending invites for the principal die first. */
 export async function revokePendingUserTokens(
   tx: BusinessTx,
   userId: string,
-  type: string,
   at: Date,
   actorId: string,
 ): Promise<void> {
@@ -707,24 +757,31 @@ export async function revokePendingUserTokens(
     .set({
       rowversion: sql`${userTokens.rowversion} + 1`,
       status: "revoked",
-      usedAt: at,
       updatedBy: actorId,
-      updatedAt: new Date(),
+      updatedAt: at,
     })
     .where(
-      and(
-        eq(userTokens.userId, userId),
-        eq(userTokens.type, type),
-        eq(userTokens.status, "pending"),
-      ),
+      and(eq(userTokens.userId, userId), eq(userTokens.status, "pending")),
     );
 }
 
-// ── AuthenticationEvent ───────────────────────────────────────────────
+// ── AuthenticationEvent (tenant entry — adr/0008) ─────────────────────
+
+/** The tenant-entry `authentication_events.event_type` vocabulary. */
+export const AUTHENTICATION_EVENT_TYPES = [
+  "tenant-entry",
+  "tenant-session-revoke",
+  "mfa-step-up",
+  "principal-status-change",
+  "invite-issue",
+  "invite-accept",
+] as const;
+export type AuthenticationEventType =
+  (typeof AUTHENTICATION_EVENT_TYPES)[number];
 
 export interface InsertAuthEventInput {
   userId?: string;
-  eventType: string;
+  eventType: AuthenticationEventType;
   success: boolean;
   failureReason?: string;
   ip?: string;
@@ -733,7 +790,8 @@ export interface InsertAuthEventInput {
   createdBy?: string | null | undefined;
 }
 
-/** Login telemetry (`03` §3) — userId nullable: failures may not resolve. */
+/** Tenant-entry telemetry (`03` §3) — userId nullable: failures may not
+ *  resolve to a principal. */
 export async function insertAuthenticationEvent(
   tx: BusinessTx,
   tenantId: string,
@@ -749,8 +807,6 @@ export async function insertAuthenticationEvent(
       : { failureReason: input.failureReason }),
     ...(input.ip === undefined ? {} : { ip: input.ip }),
     ...(input.userAgent === undefined ? {} : { userAgent: input.userAgent }),
-    // Login telemetry is written by the auth path on the resolved
-    // principal's behalf; unresolved attempts stay NULL in PR-B.
     ...(input.createdBy !== undefined
       ? { createdBy: input.createdBy }
       : input.userId === undefined
@@ -763,7 +819,7 @@ export type AuthenticationEventRow = typeof authenticationEvents.$inferSelect;
 
 export async function listAuthenticationEvents(
   tx: BusinessTx,
-  filter?: { userId?: string; eventType?: string },
+  filter?: { userId?: string; eventType?: AuthenticationEventType },
 ): Promise<AuthenticationEventRow[]> {
   const conditions = [];
   if (filter?.userId !== undefined) {
@@ -1089,8 +1145,8 @@ export async function deletePermission(
 }
 
 /** The tenant's policy row — RLS scopes the delete to the context tenant. */
-export async function deletePasswordPolicy(tx: BusinessTx): Promise<void> {
-  await tx.delete(passwordPolicies);
+export async function deleteSecurityPolicy(tx: BusinessTx): Promise<void> {
+  await tx.delete(securityPolicies);
 }
 
 /** Purge the context tenant's telemetry — fixture/retention cleanup. */
@@ -1201,66 +1257,6 @@ export async function insertUserRole(
   const row = rows[0];
   if (row === undefined) throw new Error("user_roles insert returned no row");
   return row;
-}
-
-// ── MfaRecoveryCode ───────────────────────────────────────────────────
-
-export type MfaRecoveryCodeRow = typeof mfaRecoveryCodes.$inferSelect;
-
-export async function insertMfaRecoveryCodes(
-  tx: BusinessTx,
-  tenantId: string,
-  userId: string,
-  codeHashes: string[],
-): Promise<void> {
-  if (codeHashes.length === 0) return;
-  await tx.insert(mfaRecoveryCodes).values(
-    codeHashes.map((codeHash) => ({
-      tenantId,
-      userId,
-      codeHash,
-      createdBy: userId,
-    })),
-  );
-}
-
-/** Unused codes for the consume check — newest-first. */
-export async function listUnusedRecoveryCodes(
-  tx: BusinessTx,
-  userId: string,
-): Promise<MfaRecoveryCodeRow[]> {
-  return tx
-    .select()
-    .from(mfaRecoveryCodes)
-    .where(
-      and(eq(mfaRecoveryCodes.userId, userId), isNull(mfaRecoveryCodes.usedAt)),
-    )
-    .orderBy(mfaRecoveryCodes.createdAt, mfaRecoveryCodes.id);
-}
-
-export async function markRecoveryCodeUsed(
-  tx: BusinessTx,
-  codeId: string,
-  at: Date,
-  actorId: string,
-): Promise<void> {
-  await tx
-    .update(mfaRecoveryCodes)
-    .set({
-      rowversion: sql`${mfaRecoveryCodes.rowversion} + 1`,
-      usedAt: at,
-      updatedBy: actorId,
-      updatedAt: new Date(),
-    })
-    .where(eq(mfaRecoveryCodes.id, codeId));
-}
-
-/** Re-enrollment replaces the whole code set (old codes die). */
-export async function deleteRecoveryCodesForUser(
-  tx: BusinessTx,
-  userId: string,
-): Promise<void> {
-  await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userId, userId));
 }
 
 // ── Audit chain (P1-T7) ─────────────────────────────────────────────────

@@ -1,69 +1,122 @@
 /**
- * Auth wire shapes — spec 13 §5 envelope canon + D7's two client flows
- * (web = httpOnly cookie + CSRF; BFF/mobile = OIDC-shaped token flow).
- * Server + future clients share these types; implementations import
- * them, never redefine (P1-T4, adr/0006).
+ * Auth wire shapes — spec 13 §4/§5 canon + D7's two client flows (web =
+ * httpOnly refresh cookie + CSRF, access tokens in memory; BFF/mobile =
+ * OIDC-shaped body token flow), in the adr/0008 two-step exchange:
+ *
+ *   1. global login → a PLATFORM access token (`aud=platform`) + the
+ *      platform refresh credential + `memberships[]` (or an MFA
+ *      challenge first);
+ *   2. `POST /auth/select-tenant` → a TENANT access token (`aud=tenant`,
+ *      bound to a tenant session) for one tenant.
+ *
+ * Server + clients share these types; implementations import them,
+ * never redefine (P1-T4, adr/0006, adr/0008).
  */
 
 /** Canon `error.code` values the auth surface emits (stable machines). */
 export const AUTH_ERROR_CODES = {
-  /** Credential failures — ONE shape for unknown user, wrong password,
-   *  locked, and non-active accounts: no user-enumeration oracle. */
+  /** Credential failures — ONE shape for unknown account, wrong
+   *  password, locked, and non-active accounts: no enumeration oracle. */
   INVALID_CREDENTIALS: "INVALID_CREDENTIALS",
-  /** No/invalid/expired access or refresh credential presented. */
+  /** No/invalid/expired access or refresh credential presented — also
+   *  every token-audience mismatch (platform ↔ tenant). */
   UNAUTHENTICATED: "UNAUTHENTICATED",
   /** Authenticated but missing a required `resource:action` key. */
   PERMISSION_DENIED: "PERMISSION_DENIED",
-  /** UserToken (invite/reset/verify) invalid, used, revoked, or expired. */
+  /** Account/invite token invalid, used, revoked, or expired. */
   INVALID_USER_TOKEN: "INVALID_USER_TOKEN",
   /** New password fails complexity or history rules. */
   PASSWORD_POLICY_VIOLATION: "PASSWORD_POLICY_VIOLATION",
-  /** Invite target already has a user row in this tenant. */
+  /** Invite target already has a principal in this tenant. */
   USER_EXISTS: "USER_EXISTS",
+  /** Invite accept as a new person, but an Account already owns the
+   *  address — sign in, then accept. */
+  ACCOUNT_EXISTS: "ACCOUNT_EXISTS",
   /** MFA challenge/expired or the code failed. */
   MFA_FAILED: "MFA_FAILED",
   /** CSRF token missing/mismatched on a cookie-authenticated mutation. */
   CSRF_FAILED: "CSRF_FAILED",
-  /** Fixed-window rate limit hit — `Retry-After` + `X-RateLimit-*` set. */
+  /** Rate limit hit — `Retry-After` + `X-RateLimit-*` set. */
   RATE_LIMITED: "RATE_LIMITED",
+  /** select-tenant: unknown tenant and non-member are indistinguishable
+   *  (adr/0008 constant shape). */
+  TENANT_ACCESS_DENIED: "TENANT_ACCESS_DENIED",
+  /** select-tenant: the tenant requires MFA and the Account has none —
+   *  enroll globally, then retry. */
+  MFA_ENROLLMENT_REQUIRED: "MFA_ENROLLMENT_REQUIRED",
+  /** select-tenant: MFA enrolled but this platform session is not
+   *  MFA-verified — the body carries a step-up challenge. */
+  MFA_STEP_UP_REQUIRED: "MFA_STEP_UP_REQUIRED",
+  /** Principal status: the requested lifecycle transition is not allowed
+   *  (including any transition out of terminal `revoked`, disabling an
+   *  unaccepted invitation, or activating an unlinked principal). */
+  PRINCIPAL_STATUS_INVALID: "PRINCIPAL_STATUS_INVALID",
 } as const;
 export type AuthErrorCode =
   (typeof AUTH_ERROR_CODES)[keyof typeof AUTH_ERROR_CODES];
 
-/** Principal view the api returns for an authenticated user. */
-export interface AuthUserView {
+/** The tenant-entry error codes (`select-tenant`, spec 13 §4). */
+export type TenantEntryErrorCode =
+  | typeof AUTH_ERROR_CODES.TENANT_ACCESS_DENIED
+  | typeof AUTH_ERROR_CODES.MFA_ENROLLMENT_REQUIRED
+  | typeof AUTH_ERROR_CODES.MFA_STEP_UP_REQUIRED;
+
+/** `MFA_STEP_UP_REQUIRED` error `details` — the step-up challenge. */
+export interface MfaStepUpDetails {
+  /** Short-lived challenge for `POST /auth/mfa/step-up`. */
+  mfaChallenge: string;
+  mfaChallengeExpiresIn: number;
+}
+
+/** The person's global Account (catalog — adr/0008). */
+export interface AccountView {
   id: string;
+  /** The verified primary (sign-in) address. */
   email: string;
   displayName: string;
   status: string;
-  emailVerified: boolean;
   mfaEnabled: boolean;
-  /** true when `lastPasswordChangeAt` is older than policy `expiryDays`. */
-  passwordChangeRequired: boolean;
 }
 
-/** The token pair + metadata issued at login/refresh (OIDC-shaped). */
-export interface AuthTokensData {
-  /** Short-lived bearer access JWT (memory-held by web clients). */
+/** One tenant the Account belongs to — from the derived membership
+ *  index; `select-tenant` always re-verifies the principal. */
+export interface MembershipView {
+  tenantId: string;
+  slug: string;
+  name: string;
+  /** Principal status mirror: invited | active | disabled. */
+  status: string;
+  lastAccessedAt: string | null;
+}
+
+/** The platform token set issued at login / MFA verify / refresh. */
+export interface PlatformTokensData {
+  /** Short-lived `aud=platform` bearer (memory-held by web clients). */
   accessToken: string;
   /** Seconds until the access token expires. */
   accessTokenExpiresIn: number;
   /**
-   * Opaque rotating refresh credential (`<sessionId>.<secret>`) —
+   * Opaque rotating platform refresh credential (`<psid>.<secret>`) —
    * present ONLY on the explicit body-transport flow
-   * (`tokenTransport: "body"` opt-in, spec 13 §4). The default cookie
-   * flow omits it: the credential rides the httpOnly `mohr_refresh`
-   * cookie and a body token is never preferred where the cookie is
-   * presented (review 2026-11-28 S4 / P2-T13).
+   * (`tokenTransport: "body"`, spec 13 §4). The cookie flow omits it:
+   * the credential rides the httpOnly `mohr_refresh` cookie, and a body
+   * token is never preferred where the cookie is presented.
    */
   refreshToken?: string;
   /** Value to send as `X-CSRF-Token` on cookie-authenticated mutations. */
   csrfToken: string;
-  user: AuthUserView;
+  account: AccountView;
+  memberships: MembershipView[];
+  /**
+   * Set when exactly one membership exists or the deployment is pinned
+   * to one tenant (`TENANT_FIXED_ID`) — the client goes straight to
+   * `select-tenant` for this tenant (adr/0008 auto-select).
+   */
+  autoSelectTenantId: string | null;
 }
 
-/** Login completed — full session issued. */
-export interface LoginSuccessData extends AuthTokensData {
+/** Login completed — platform session issued. */
+export interface LoginSuccessData extends PlatformTokensData {
   mfaRequired: false;
 }
 
@@ -78,11 +131,56 @@ export interface MfaRequiredData {
 
 export type LoginResultData = LoginSuccessData | MfaRequiredData;
 
-/** `GET /auth/me` — identity + resolved `resource:action` keys. */
+/** `POST /auth/select-tenant` body. */
+export interface SelectTenantRequest {
+  tenantId: string;
+  /** Optional client hint, currently ignored. The server derives the live
+   *  tenant session from the authenticated platform session; this field
+   *  cannot select, restore or authorize a session. */
+  tenantSessionId?: string;
+}
+
+/** The tenant principal view inside one tenant. */
+export interface PrincipalView {
+  id: string;
+  email: string | null;
+  displayName: string;
+  status: string;
+}
+
+/** `POST /auth/select-tenant` success — the tenant token for ONE tenant. */
+export interface SelectTenantData {
+  /** Short-lived `aud=tenant` bearer (memory-held by web clients). */
+  accessToken: string;
+  accessTokenExpiresIn: number;
+  tenantId: string;
+  tenantSlug: string;
+  tenantName: string;
+  tenantSessionId: string;
+  principal: PrincipalView;
+  /** This tenant's password entry policy is not met (profile/age) —
+   *  never a silent pass. */
+  passwordChangeRequired: boolean;
+}
+
+/** `GET /auth/me` (tenant route) — the principal inside the tenant. */
 export interface MeData {
-  user: AuthUserView;
-  sessionId: string;
+  user: PrincipalView & {
+    emailVerified: boolean;
+    mfaEnabled: boolean;
+    passwordChangeRequired: boolean;
+  };
+  accountId: string;
+  tenantId: string;
+  tenantSessionId: string;
   permissions: string[];
+}
+
+/** `GET /auth/account` (platform route) — the Account + memberships. */
+export interface AccountMeData {
+  account: AccountView;
+  memberships: MembershipView[];
+  mfaVerified: boolean;
 }
 
 /** `GET /auth/csrf` — mints the csrf cookie + returns the header token. */
@@ -98,4 +196,25 @@ export interface MfaEnrollData {
   secret: string;
   /** One-time recovery codes — plaintext shown only here, hashed at rest. */
   recoveryCodes: string[];
+}
+
+/** `POST /auth/invite/accept` result. */
+export interface InviteAcceptData {
+  tenantId: string;
+  /** A new Account was created (the invitee was not signed in). */
+  accountCreated: boolean;
+}
+
+/** Tenant-admin "active sessions" row (`GET /auth/sessions`). */
+export interface TenantSessionView {
+  id: string;
+  userId: string;
+  deviceInfo: string | null;
+  userAgent: string | null;
+  ip: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+  expiresAt: string;
+  revokedAt: string | null;
+  revokedReason: string | null;
 }

@@ -94,8 +94,10 @@ repairs drift.
    Issues a **platform session** (`catalog.platform_sessions`; rotating
    refresh credential — cookie for web, body for BFF, adr/0006 semantics
    unchanged) and a **platform access token** (`aud=platform`,
-   `sub`=account, `psid`, 15 min). The response carries `memberships[]`
-   from the index; one membership (or a fixed-tenant deployment)
+   `sub`=account, `psid`, 15 min). The response carries the usable
+   `memberships[]` from the index; on a fixed/vanity/subdomain host the
+   list is bound to that host tenant, while the neutral hosted origin lists
+   every active membership. One membership (or a fixed-tenant deployment)
    auto-selects.
 2. **Tenant entry** (`POST /auth/select-tenant {tenantId,
    tenantSessionId?}`, platform token): platform session live → tenant
@@ -104,11 +106,21 @@ repairs drift.
    evaluate the tenant **SecurityPolicy** → create or reuse a **tenant
    session** → `AuthenticationEvent` → mint a **tenant access token**
    (`aud=tenant`, `sub`=principal, `acct`, `tid`, `sid`=tenant session,
-   `psid`, 15 min). Unknown tenant and non-member return the identical
-   constant-shape `TENANT_ACCESS_DENIED`.
+   `psid`, 15 min). A fixed/vanity/subdomain host binds selection to its
+   resolved tenant — minting a token the host/token check would reject is
+   itself refused. Unknown tenant, host mismatch, and non-member return the
+   identical constant-shape `TENANT_ACCESS_DENIED`.
 3. **Switching tenants** is another `select-tenant` call; refresh rotates
    the platform credential, then re-enters via `select-tenant` with the
-   live `tenantSessionId`.
+   live `tenantSessionId` (a non-authoritative hint). Reuse detection is
+   precise inside a bounded window: replaying one of the newest 20
+   rotated-out, once-valid refresh credentials revokes the family, while a
+   well-formed but never-valid secret is merely invalid — otherwise the
+   `psid` exposed in access tokens would carry global revocation authority.
+   Older evidence is displaced from the bounded window and can no longer be
+   distinguished from a forged secret. The cap is count-based because every
+   rotation shares the session's `expiresAt`; expiry-based pruning cannot
+   shrink the array while that session remains live.
 
 ### Tenant entry policy — no double 2FA
 
@@ -118,14 +130,20 @@ typed columns — tenant admins edit it via `withTenant()`, and
 `select-tenant` reads it in the same transaction as the membership check
 (request-time checks read business, never catalog):
 
-- `require_mfa` (also implied for privileged roles on SaaS, `07` §1):
-  account not enrolled → `403 MFA_ENROLLMENT_REQUIRED` (enroll globally,
+- `require_mfa`, ORed with the SaaS privileged-role mandate (`07` §1):
+  when `DEPLOYMENT_TOPOLOGY=saas`, principals holding the seeded
+  `tenant-admin`/`system-administrator` roles are MFA-required even if the
+  tenant-wide flag is false. Account not enrolled → `403
+  MFA_ENROLLMENT_REQUIRED` (enroll globally,
   then enter); enrolled but the platform session has no
   `mfa_verified_at` → `401 MFA_STEP_UP_REQUIRED`; already verified →
   **enters immediately**. MFA is verified once per platform session.
 - `allowed_mfa_methods` (`{totp}` today), `session_idle_minutes`,
   `session_absolute_minutes`, `sso_enforced` (reserved, inert until the
-  SSO pack).
+  SSO pack). SaaS policy writes must not empty the method list; a
+  pre-existing empty list is treated as `{totp}` for the mandated
+  privileged roles so enforcement cannot lock those administrators out
+  of the repair surface.
 - `min_password_length`, `required_password_classes`,
   `max_password_age_days` — evaluated against the Account's
   `password_profile` / `last_password_change_at`; a failure returns
@@ -177,7 +195,11 @@ through a `PLATFORM_SESSION_DIRECTORY` port (implemented in `catalog/`):
 
 - global sign-out / password change / account disable → platform
   session(s) revoked → every tenant session dies via `psid`;
-- a tenant admin revokes a user's tenant sessions → only that tenant;
+- a tenant admin revokes a user's tenant sessions → only that tenant, and
+  the same platform session cannot silently recreate a replacement during
+  refresh/reselection; re-entry requires a fresh global sign-in under a new
+  platform session. Expiry and user sign-out remain re-enterable because
+  they are not administrative security decisions;
 - a principal `disabled`/`revoked` → the per-request principal load
   fails.
 
@@ -193,7 +215,10 @@ server-side (`00` §3 amended). Sources:
    tier, login, picker, and app share **one origin**; the token is the
    resolution source (new `TenantContextValue.source = "token"`).
 
-If host and token both resolve, they MUST agree — otherwise 401. Routes
+If host and token both resolve, they MUST agree — otherwise 401. UUID
+spelling is case-insensitive: `TENANT_FIXED_ID` is canonicalized to
+PostgreSQL's lowercase form at configuration validation, and the host-bound
+tenant-selection comparison is case-insensitive for defense in depth. Routes
 are tenant-scoped by default; `@PlatformScope()` marks the routes that
 accept the platform token without tenant context (login, refresh,
 logout, mfa/*, tenants, select-tenant, account/*, password-reset/*,
@@ -214,7 +239,10 @@ ids remain ignored as resolution sources.
   requires re-authentication and notifies the primary address.
 - Password reset is delivered only to a **verified** primary or
   recovery address, revokes all platform sessions, and never disables
-  MFA.
+  MFA. Active and invited Accounts are both resettable; reset preserves
+  `invited` status, so a recipient can repair credentials interrupted
+  by invitation revocation without becoming sign-in capable before a
+  valid replacement invitation links and activates the Account.
 
 ### Invite acceptance
 
@@ -223,12 +251,14 @@ invite token (`business.user_tokens`, invite-only now). Possession of
 the token proves control of the invited address:
 
 - **Logged in** → links the current Account to the principal.
-- **New person** → creates the Account (email verified by the token,
-  platform policy floor, tenant entry policy), links it, writes the
-  membership index.
+- **New person** → creates the Account as `invited` (email verified by the
+  token, platform policy floor, tenant entry policy), links it, activates
+  it, and writes the membership index.
 
-Order: catalog → business link → index; every step idempotent and
-reconciled — no 2PC (`03` §11).
+Order: catalog (invited Account) → business link → catalog activation →
+index; every step idempotent and reconciled — no 2PC (`03` §11). The
+two-phase Account status closes the cross-store race: even if revocation
+lands between those commits, no unlinked ACTIVE Account remains.
 
 ### At-rest protection
 

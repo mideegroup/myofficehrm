@@ -14,8 +14,8 @@ const DEK_BYTES = 32;
 const KEK_BYTES = 32;
 
 /**
- * `KMS_MASTER_KEY` parse — the same grammar as
- * `AUTH_TOTP_ENCRYPTION_KEY` (adr/0006): 64-char hex or base64, 32
+ * `KMS_MASTER_KEY` parse — the same grammar as the retired
+ * adr/0006 interim app key: 64-char hex or base64, 32
  * bytes either way. `KMS_MASTER_KEY_PREVIOUS` is a comma-separated
  * list in the same grammar — the retired KEKs a rotation can still
  * unwrap (see {@link EnvKmsProvider}).

@@ -18,3 +18,12 @@ the expand breaks the previous release — the defect expand-contract
 exists to catch. Fixture rows written by probes are removed with the
 check tenant at teardown; write files should use clearly-fake probe
 values (`compat-` prefixes, `.invalid` addresses — spec 10 §8).
+
+**Identity surface (adr/0008 — pre-release consolidation):** `001`–`004`
+replay the global-Account shapes: principals carry no credential columns
+(`001`/`002` — invite creates an `invited` principal, acceptance links an
+Account by value ref), `003` is the tenant-session create-or-reuse +
+active-sessions list (no refresh hash — refresh is the catalog platform
+session), and `004` is the invite-only token with `accepted_platform_user_id`.
+Account credentials, platform sessions and recovery codes are catalog
+rows and never appear in this business-surface replay.

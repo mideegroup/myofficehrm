@@ -39,7 +39,6 @@ const TRAP_KEYS = [
   "TENANT_BASE_DOMAIN",
   "PROVISIONING_SETUP_TOKEN",
   "AUTH_TOKEN_SECRET",
-  "AUTH_TOTP_ENCRYPTION_KEY",
   "KMS_MASTER_KEY",
   "KMS_MASTER_KEY_PREVIOUS",
   "AUTH_COOKIE_DOMAIN",
@@ -112,11 +111,9 @@ describe("empty-string normalization (the injector trap)", () => {
   it('still applies defaults after a "" is deleted (defaulted keys heal to their default)', async () => {
     process.env.AUTH_MFA_ISSUER = "";
     process.env.AUTH_COOKIE_SECURE = "";
-    process.env.AUTH_MFA_DEK_WRITE = "";
     const config = await bootConfig();
     expect(config.get("AUTH_MFA_ISSUER")).toBe("myOfficeHRM");
     expect(config.get("AUTH_COOKIE_SECURE")).toBe(false);
-    expect(config.get("AUTH_MFA_DEK_WRITE")).toBe(false);
   });
 
   it('still fails required keys — the honest "required" error, not a misleading url error', () => {
@@ -129,6 +126,37 @@ describe("empty-string normalization (the injector trap)", () => {
     process.env.TENANT_HOST_MAP = '{"h.test":"acme"}';
     const config = await bootConfig();
     expect(config.get("TENANT_HOST_MAP")).toBe('{"h.test":"acme"}');
+  });
+});
+
+describe("TENANT_FIXED_ID canonicalization", () => {
+  it("accepts uppercase UUID spelling and serves PostgreSQL-canonical lowercase", async () => {
+    const upper = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+    const lower = upper.toLowerCase();
+    expect(
+      validateEnv({ ...REQUIRED, TENANT_FIXED_ID: upper }).TENANT_FIXED_ID,
+    ).toBe(lower);
+
+    process.env.TENANT_FIXED_ID = upper;
+    try {
+      const config = await bootConfig();
+      expect(config.get("TENANT_FIXED_ID")).toBe(lower);
+    } finally {
+      delete process.env.TENANT_FIXED_ID;
+    }
+  });
+});
+
+describe("DEPLOYMENT_TOPOLOGY", () => {
+  it("defaults to the canonical self-hosted topology and validates the SaaS input", () => {
+    expect(validateEnv({ ...REQUIRED }).DEPLOYMENT_TOPOLOGY).toBe("selfhosted");
+    expect(
+      validateEnv({ ...REQUIRED, DEPLOYMENT_TOPOLOGY: "saas" })
+        .DEPLOYMENT_TOPOLOGY,
+    ).toBe("saas");
+    expect(() =>
+      validateEnv({ ...REQUIRED, DEPLOYMENT_TOPOLOGY: "hosted" }),
+    ).toThrow();
   });
 });
 

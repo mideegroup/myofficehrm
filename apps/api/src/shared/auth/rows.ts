@@ -9,19 +9,20 @@ import type { UserRow } from "@myofficehrm/db-business";
 
 export type {
   AuthenticationEventRow,
-  MfaRecoveryCodeRow,
-  PasswordPolicyRow,
   PermissionRow,
   RoleRow,
+  SecurityPolicyRow,
   SessionRow,
   UserRoleRow,
   UserRow,
   UserTokenRow,
 } from "@myofficehrm/db-business";
 
-/** The pre-PR-C credential model can authenticate only human principals
- *  with a tenant email; api/system principals never enter interactive
- *  login or session loading even if fixture data gives them a hash. */
+/**
+ * Only human principals with a tenant contact email can enter
+ * interactively (adr/0009): `api_user`/`system_job` principals never
+ * pass tenant entry or tenant-session loading, whatever the token says.
+ */
 export type InteractiveUserRow = UserRow & { email: string };
 
 export function isInteractiveUser(user: UserRow): user is InteractiveUserRow {

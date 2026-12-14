@@ -1,5 +1,6 @@
 import { Module } from "@nestjs/common";
 
+import { MembershipReconcileService } from "./catalog/accounts/membership-reconcile.service.js";
 import { CatalogModule } from "./catalog/catalog.module.js";
 import { JobConsumersService } from "./hrm/jobs/job-consumers.service.js";
 import { HrmModule } from "./hrm/hrm.module.js";
@@ -21,7 +22,15 @@ import { SharedModule } from "./shared/shared.module.js";
  */
 @Module({
   imports: [SharedModule, CatalogModule, HrmModule],
-  providers: [JobRunnerService, JobConsumersService, LeaveSweepsService],
-  exports: [JobRunnerService],
+  providers: [
+    JobRunnerService,
+    JobConsumersService,
+    LeaveSweepsService,
+    // adr/0008 — the membership-index reconcile consumer (catalog/
+    // implementation, registered on the runner here: catalog/ cannot
+    // import this composition-root module).
+    MembershipReconcileService,
+  ],
+  exports: [JobRunnerService, MembershipReconcileService],
 })
 export class JobsModule {}

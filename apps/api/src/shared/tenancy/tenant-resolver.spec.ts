@@ -230,3 +230,45 @@ describe("TenantResolver — construction validation", () => {
     ).toThrow(/TENANT_HOST_MAP/);
   });
 });
+
+describe("TenantResolver — adr/0008 token source + non-throwing host outcome", () => {
+  it("resolveHost reports `none` when no host source is configured (single-origin hosted)", async () => {
+    const r = resolver({}, fakeDirectory());
+    await expect(r.resolveHost("app.example.com")).resolves.toEqual({
+      status: "none",
+    });
+  });
+
+  it("resolveHost reports `unresolved` for a matched-but-inactive tenant (tenant routes fail closed)", async () => {
+    const directory = fakeDirectory({
+      findTenantBySlug: vi.fn(async () => ({
+        ...TENANT_A,
+        status: "suspended",
+      })),
+    });
+    const r = resolver({ TENANT_BASE_DOMAIN: "example.com" }, directory);
+    await expect(r.resolveHost("acme.example.com")).resolves.toEqual({
+      status: "unresolved",
+    });
+  });
+
+  it("a verified token tid resolves an ACTIVE tenant with source `token`", async () => {
+    const directory = fakeDirectory({
+      findTenantById: vi.fn(async () => TENANT_B),
+    });
+    const ctx = await resolver({}, directory).resolveTokenTenant(TENANT_B.id);
+    expect(ctx).toMatchObject({ tenantId: TENANT_B.id, source: "token" });
+  });
+
+  it("a token tid naming a suspended or missing tenant yields no context", async () => {
+    const suspended = fakeDirectory({
+      findTenantById: vi.fn(async () => ({ ...TENANT_B, status: "suspended" })),
+    });
+    await expect(
+      resolver({}, suspended).resolveTokenTenant(TENANT_B.id),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolver({}, fakeDirectory()).resolveTokenTenant(TENANT_B.id),
+    ).resolves.toBeUndefined();
+  });
+});

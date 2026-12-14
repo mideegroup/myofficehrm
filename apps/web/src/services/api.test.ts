@@ -4,11 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   api,
+  applyTenantEntry,
   applyTokens,
   clearTokens,
   CLIENT_ERROR_CODES,
   isConcurrentModificationApiError,
+  isPlatformPath,
   onSessionCleared,
+  onTenantEntryChanged,
   type ConcurrentModificationApiError,
 } from "./api";
 
@@ -23,21 +26,40 @@ import {
  * session between cases.
  */
 
+/** The PLATFORM token set (login / refresh — adr/0008). */
 const TOKENS = {
   accessToken: "access-1",
   accessTokenExpiresIn: 900,
-  refreshToken: "refresh-1",
   csrfToken: "csrf-1",
-  user: {
-    id: "u1",
+  account: {
+    id: "a1",
     email: "a@b.test",
     displayName: "A",
     status: "active",
-    emailVerified: true,
     mfaEnabled: false,
-    passwordChangeRequired: false,
   },
+  memberships: [],
+  autoSelectTenantId: null,
 };
+
+/** A select-tenant answer — the TENANT token for one tenant. */
+function entry(accessToken: string) {
+  return {
+    accessToken,
+    accessTokenExpiresIn: 900,
+    tenantId: "t1",
+    tenantSlug: "acme",
+    tenantName: "Acme",
+    tenantSessionId: "ts1",
+    principal: {
+      id: "u1",
+      email: "a@b.test",
+      displayName: "A",
+      status: "active",
+    },
+    passwordChangeRequired: false,
+  };
+}
 
 function jsonResponse(
   status: number,
@@ -181,8 +203,9 @@ describe("credential posture (D7)", () => {
     expect(headers.get("X-CSRF-Token")).toBeNull();
   });
 
-  it("sends Bearer + X-CSRF-Token + Idempotency-Key after applyTokens", async () => {
+  it("sends the TENANT Bearer + X-CSRF-Token + Idempotency-Key on tenant routes", async () => {
     applyTokens(TOKENS);
+    applyTenantEntry(entry("tenant-1"));
     const fetchMock = vi
       .fn()
       .mockResolvedValue(jsonResponse(200, dataEnvelope({ ok: true })));
@@ -190,10 +213,32 @@ describe("credential posture (D7)", () => {
 
     await api("/x", { method: "POST", body: { a: 1 } });
     const { headers } = lastCall(fetchMock);
-    expect(headers.get("Authorization")).toBe("Bearer access-1");
+    expect(headers.get("Authorization")).toBe("Bearer tenant-1");
     expect(headers.get("X-CSRF-Token")).toBe("csrf-1");
     expect(headers.get("Idempotency-Key")).toBeTruthy();
     expect(headers.get("Content-Type")).toBe("application/json");
+  });
+
+  it("audiences never cross: @PlatformScope paths carry the platform token, tenant paths never do", async () => {
+    applyTokens(TOKENS);
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(jsonResponse(200, dataEnvelope({ ok: true }))),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api("/auth/memberships");
+    expect(lastCall(fetchMock).headers.get("Authorization")).toBe(
+      "Bearer access-1",
+    );
+    // No tenant entered → a tenant route carries no bearer at all.
+    await api("/employees");
+    expect(lastCall(fetchMock).headers.get("Authorization")).toBeNull();
+    expect(isPlatformPath("/auth/select-tenant")).toBe(true);
+    expect(isPlatformPath("/auth/mfa/step-up")).toBe(true);
+    expect(isPlatformPath("/auth/me")).toBe(false);
+    expect(isPlatformPath("/auth/sessions")).toBe(false);
   });
 
   it("clearTokens ends the credential state and notifies listeners", async () => {
@@ -214,18 +259,48 @@ describe("credential posture (D7)", () => {
 });
 
 describe("single-flight refresh", () => {
-  it("a 401 UNAUTHENTICATED triggers one refresh then retries the original", async () => {
-    applyTokens({ ...TOKENS, accessToken: "expired" });
+  it("refused tenant re-entry notifies the UI without ending the platform session", async () => {
+    applyTokens(TOKENS);
+    applyTenantEntry(entry("expired"));
+    const changed = vi.fn();
+    const cleared = vi.fn();
+    const offTenant = onTenantEntryChanged(changed);
+    const offSession = onSessionCleared(cleared);
     const fetchMock = vi
       .fn()
-      // original call → expired session
       .mockResolvedValueOnce(
         jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
       )
-      // the refresh (csrf is already held → no /auth/csrf mint)
+      .mockResolvedValueOnce(jsonResponse(200, dataEnvelope(TOKENS)))
+      .mockResolvedValueOnce(
+        jsonResponse(403, errorEnvelope(AUTH_ERROR_CODES.TENANT_ACCESS_DENIED)),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(api("/employees")).rejects.toMatchObject({ status: 401 });
+      expect(changed).toHaveBeenCalledWith(null);
+      expect(cleared).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      offTenant();
+      offSession();
+    }
+  });
+  it("a 401 on a tenant route refreshes the platform session, re-selects the live tenant session, then retries", async () => {
+    applyTokens(TOKENS);
+    applyTenantEntry(entry("expired"));
+    const fetchMock = vi
+      .fn()
+      // original call → expired tenant token
+      .mockResolvedValueOnce(
+        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+      )
+      // the platform refresh (csrf already held → no /auth/csrf mint)
       .mockResolvedValueOnce(
         jsonResponse(200, dataEnvelope({ ...TOKENS, accessToken: "access-2" })),
       )
+      // re-select with the live tenantSessionId
+      .mockResolvedValueOnce(jsonResponse(200, dataEnvelope(entry("tenant-2"))))
       // retried original
       .mockResolvedValueOnce(jsonResponse(200, dataEnvelope({ ok: true })));
     vi.stubGlobal("fetch", fetchMock);
@@ -233,51 +308,67 @@ describe("single-flight refresh", () => {
     const { data } = await api<{ ok: boolean }>("/x");
     expect(data).toEqual({ ok: true });
     const calls = fetchMock.mock.calls.map(([input]) => input as string);
-    expect(calls).toEqual(["/api/x", "/api/auth/refresh", "/api/x"]);
-    expect(lastCall(fetchMock).headers.get("Authorization")).toBe(
+    expect(calls).toEqual([
+      "/api/x",
+      "/api/auth/refresh",
+      "/api/auth/select-tenant",
+      "/api/x",
+    ]);
+    const reselect = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(String(reselect[1].body))).toEqual({
+      tenantId: "t1",
+      tenantSessionId: "ts1",
+    });
+    expect(new Headers(reselect[1].headers).get("Authorization")).toBe(
       "Bearer access-2",
+    );
+    expect(lastCall(fetchMock).headers.get("Authorization")).toBe(
+      "Bearer tenant-2",
     );
   });
 
   it("parallel 401s converge on ONE refresh — never race the rotation", async () => {
-    applyTokens({ ...TOKENS, accessToken: "expired" });
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) =>
-            setTimeout(
-              () =>
-                resolve(
-                  jsonResponse(
-                    200,
-                    dataEnvelope({ ...TOKENS, accessToken: "access-2" }),
-                  ),
+    applyTokens(TOKENS);
+    applyTenantEntry(entry("expired"));
+    const fetchMock = vi.fn((input: string) => {
+      if (input === "/api/auth/refresh") {
+        return new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve(
+                jsonResponse(
+                  200,
+                  dataEnvelope({ ...TOKENS, accessToken: "access-2" }),
                 ),
-              10,
-            ),
+              ),
+            10,
           ),
-      )
-      .mockImplementation(() =>
-        Promise.resolve(jsonResponse(200, dataEnvelope({ ok: true }))),
+        );
+      }
+      if (input === "/api/auth/select-tenant") {
+        return Promise.resolve(
+          jsonResponse(200, dataEnvelope(entry("tenant-2"))),
+        );
+      }
+      return Promise.resolve(
+        fetchMock.mock.calls.filter(([u]) => u === input).length === 1
+          ? jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED))
+          : jsonResponse(200, dataEnvelope({ ok: true })),
       );
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     const [a, b] = await Promise.all([api("/a"), api("/b")]);
     expect(a.data).toEqual({ ok: true });
     expect(b.data).toEqual({ ok: true });
-    const urls = fetchMock.mock.calls.map(([input]) => input as string);
+    const urls = fetchMock.mock.calls.map(([input]) => input);
     expect(urls.filter((u) => u === "/api/auth/refresh")).toHaveLength(1);
+    expect(urls.filter((u) => u === "/api/auth/select-tenant")).toHaveLength(1);
   });
 
   it("a failed refresh clears state, notifies, and surfaces the original error", async () => {
     applyTokens(TOKENS);
+    applyTenantEntry(entry("tenant-1"));
     const listener = vi.fn();
     onSessionCleared(listener);
     const fetchMock = vi
@@ -330,8 +421,10 @@ describe("single-flight refresh", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const { refreshSession } = await import("./api");
-    const tokens = await refreshSession();
-    expect(tokens?.accessToken).toBe("access-1");
+    const session = await refreshSession();
+    expect(session?.platform.accessToken).toBe("access-1");
+    // No tenant was entered on a cold load — nothing to re-select.
+    expect(session?.tenant).toBeUndefined();
     const urls = fetchMock.mock.calls.map(([input]) => input as string);
     expect(urls).toEqual(["/api/auth/csrf", "/api/auth/refresh"]);
     expect(lastCall(fetchMock).headers.get("X-CSRF-Token")).toBe("csrf-new");

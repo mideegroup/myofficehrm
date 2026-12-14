@@ -230,7 +230,9 @@ function actor(
   const permissions = new Set(extra.permissions ?? []);
   return {
     userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: tenantId as TenantId,
     user: {
       email: "workflow-sla-spec@example.invalid",
@@ -255,10 +257,9 @@ async function seedUser(tenantId: string): Promise<UserRow> {
     authRepo.createUser({
       email,
       normalizedEmail: normalizeEmail(email),
-      passwordHash: "spec-not-a-login",
+      platformUserId: randomUUID(),
       displayName: "Workflow SLA Spec User",
       status: "active",
-      emailVerifiedAt: new Date(),
     }),
   );
 }
@@ -546,7 +547,6 @@ async function auditActions(tenantId: string, taskId: string) {
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
-  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "cd".repeat(32);
   process.env.JOBS_RUNNER_ENABLED = "false";
   process.env.JOBS_MAX_ATTEMPTS = "2";

@@ -1,63 +1,92 @@
-import { Logger } from "@nestjs/common";
+import { HttpException, Logger } from "@nestjs/common";
+import type { ConfigService } from "@nestjs/config";
 import type { NextFunction, Request, Response } from "express";
 import { describe, expect, it, vi } from "vitest";
 
 import type { TenantId } from "@myofficehrm/types";
 
-import { TenantContext } from "./tenant-context.js";
+import { AuthTokenService } from "../auth/auth.tokens.js";
+import type { Env } from "../config/env.schema.js";
+import {
+  TENANT_RESOLUTION_FAILED,
+  TenantContext,
+  type TenantContextValue,
+} from "./tenant-context.js";
 import { TenantResolutionMiddleware } from "./tenant-resolution.middleware.js";
 import type { TenantResolver } from "./tenant-resolver.js";
-import { TenantUnresolvedError } from "./tenant-resolver.js";
 
 const HOST_TENANT = "00000000-0000-4000-8000-00000000000a" as TenantId;
 const SPOOFED_TENANT = "00000000-0000-4000-8000-00000000000b" as TenantId;
+const TOKEN_TENANT = "00000000-0000-4000-8000-00000000000c" as TenantId;
+
+const tokens = new AuthTokenService({
+  get: () => "spec-secret-".padEnd(48, "x"),
+} as unknown as ConfigService<Env, true>);
 
 function requestWith(headers: Record<string, string>): Request {
-  return { headers } as unknown as Request;
+  return { headers, query: {}, path: "/api/x" } as unknown as Request;
 }
 
-function middleware(resolve: TenantResolver["resolve"]) {
+type HostOutcome = Awaited<ReturnType<TenantResolver["resolveHost"]>>;
+
+function middleware(
+  resolveHost: (host: string | undefined) => Promise<HostOutcome>,
+  resolveTokenTenant: (
+    tid: string,
+  ) => Promise<TenantContextValue | undefined> = async (tid) => ({
+    tenantId: tid as TenantId,
+    source: "token",
+  }),
+) {
   const context = new TenantContext();
-  const resolver = { resolve } as unknown as TenantResolver;
-  const mw = new TenantResolutionMiddleware(resolver, context);
+  const resolver = {
+    resolveHost,
+    resolveTokenTenant,
+  } as unknown as TenantResolver;
+  const mw = new TenantResolutionMiddleware(resolver, context, tokens);
   return { mw, context };
 }
 
-describe("TenantResolutionMiddleware (spec 02 §4 — server-side resolution only)", () => {
-  it("establishes the resolved context around the rest of the pipeline", async () => {
-    const { mw, context } = middleware(async () => ({
-      tenantId: HOST_TENANT,
-      slug: "acme",
-      source: "subdomain" as const,
-    }));
+function tenantToken(tid: string): Promise<string> {
+  return tokens.signTenantAccessToken({
+    sub: "00000000-0000-4000-8000-000000000101",
+    acct: "00000000-0000-4000-8000-000000000a01",
+    tid,
+    sid: "00000000-0000-4000-8000-000000000501",
+    psid: "00000000-0000-4000-8000-000000000601",
+  });
+}
+
+const hostResolved = async (): Promise<HostOutcome> => ({
+  status: "resolved",
+  value: { tenantId: HOST_TENANT, slug: "acme", source: "subdomain" },
+});
+
+describe("TenantResolutionMiddleware (spec 02 §4, adr/0008 — server-side sources only)", () => {
+  it("establishes the host-resolved context around the rest of the pipeline", async () => {
+    const { mw, context } = middleware(hostResolved);
     const next = vi.fn(() => {
-      // Everything downstream runs inside the ALS scope.
       expect(context.get()?.tenantId).toBe(HOST_TENANT);
     });
-
     await mw.use(
       requestWith({ host: "acme.example.com" }),
       {} as Response,
       next as NextFunction,
     );
     expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0]).toEqual([]);
   });
 
   it("spoofed-context: a browser-supplied x-tenant-id is ignored — the host-derived tenant wins (00 §3)", async () => {
     const warn = vi
       .spyOn(Logger.prototype, "warn")
       .mockImplementation(() => {});
-    const resolve = vi.fn(async () => ({
-      tenantId: HOST_TENANT,
-      slug: "acme" as const,
-      source: "subdomain" as const,
-    }));
-    const { mw, context } = middleware(resolve);
+    const resolveHost = vi.fn(hostResolved);
+    const { mw, context } = middleware(resolveHost);
     const next = vi.fn(() => {
       expect(context.get()?.tenantId).toBe(HOST_TENANT);
       expect(context.get()?.tenantId).not.toBe(SPOOFED_TENANT);
     });
-
     await mw.use(
       requestWith({
         host: "acme.example.com",
@@ -67,29 +96,82 @@ describe("TenantResolutionMiddleware (spec 02 §4 — server-side resolution onl
       {} as Response,
       next as NextFunction,
     );
-
     expect(next).toHaveBeenCalledTimes(1);
-    // The resolver was consulted with the Host header only — the spoofed
-    // headers never entered resolution (there is no parameter for them).
-    expect(resolve).toHaveBeenCalledWith("acme.example.com");
+    // Only the Host header entered resolution.
+    expect(resolveHost).toHaveBeenCalledWith("acme.example.com");
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
   });
 
-  it("unresolvable tenant forwards the canon-envelope error and never sets context (fail closed)", async () => {
-    const { mw, context } = middleware(async () => {
-      throw new TenantUnresolvedError();
+  it("single-origin hosted: a verified tenant-audience bearer's tid is the source", async () => {
+    const { mw, context } = middleware(async () => ({ status: "none" }));
+    const next = vi.fn(() => {
+      expect(context.get()).toMatchObject({
+        tenantId: TOKEN_TENANT,
+        source: "token",
+      });
     });
-    const next = vi.fn();
-
     await mw.use(
-      requestWith({ host: "ghost.example.com" }),
+      requestWith({
+        host: "app.example.com",
+        authorization: `Bearer ${await tenantToken(TOKEN_TENANT)}`,
+      }),
       {} as Response,
       next as NextFunction,
     );
-
     expect(next).toHaveBeenCalledTimes(1);
-    expect(next.mock.calls[0]?.[0]).toBeInstanceOf(TenantUnresolvedError);
+  });
+
+  it("host and token disagree → 401, fail closed, no context", async () => {
+    const { mw, context } = middleware(hostResolved);
+    const next = vi.fn();
+    await mw.use(
+      requestWith({
+        host: "acme.example.com",
+        authorization: `Bearer ${await tenantToken(TOKEN_TENANT)}`,
+      }),
+      {} as Response,
+      next as NextFunction,
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+    const err = next.mock.calls[0]?.[0] as HttpException;
+    expect(err).toBeInstanceOf(HttpException);
+    expect(err.getStatus()).toBe(401);
     expect(context.get()).toBeUndefined();
+  });
+
+  it("a platform-audience bearer is never a tenant source", async () => {
+    const { mw, context } = middleware(async () => ({ status: "none" }));
+    const platform = await tokens.signPlatformAccessToken({
+      sub: "00000000-0000-4000-8000-000000000a01",
+      psid: "00000000-0000-4000-8000-000000000601",
+    });
+    const next = vi.fn(() => {
+      expect(context.get()).toBeUndefined();
+    });
+    await mw.use(
+      requestWith({
+        host: "app.example.com",
+        authorization: `Bearer ${platform}`,
+      }),
+      {} as Response,
+      next as NextFunction,
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0]).toEqual([]);
+  });
+
+  it("a host source matching an inactive tenant runs WITHOUT context and flags the request (guard fails tenant routes closed)", async () => {
+    const { mw, context } = middleware(async () => ({ status: "unresolved" }));
+    const request = requestWith({ host: "ghost.example.com" });
+    const next = vi.fn(() => {
+      expect(context.get()).toBeUndefined();
+    });
+    await mw.use(request, {} as Response, next as NextFunction);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0]).toEqual([]);
+    expect(
+      (request as unknown as Record<symbol, unknown>)[TENANT_RESOLUTION_FAILED],
+    ).toBe(true);
   });
 });

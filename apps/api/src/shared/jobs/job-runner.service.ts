@@ -118,6 +118,9 @@ export const SWEEP_DEFS: readonly { type: string; intervalSeconds: number }[] =
     // The crash-recovery net the task names: rows committed between
     // commit-time drain and a crash ride the periodic catch-up.
     { type: "outbox.drain", intervalSeconds: 60 },
+    // adr/0008 — the derived catalog membership index rebuilt from the
+    // tenant's authoritative principals (catalog/accounts registers it).
+    { type: "membership.reconcile", intervalSeconds: 3_600 },
   ];
 
 const MIN_BACKOFF_MS = 30_000;

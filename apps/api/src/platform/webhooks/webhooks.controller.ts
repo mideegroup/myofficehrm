@@ -26,7 +26,7 @@ import {
   WebhookService,
   type WebhookRequestMeta,
 } from "../../shared/webhooks/webhook.service.js";
-import { parseBody } from "../auth/auth.dto.js";
+import { parseBody } from "../../shared/auth/auth.dto.js";
 
 import { deliveryWire, subscriptionWire, uuidParam } from "./webhooks.dto.js";
 

@@ -1,6 +1,9 @@
 import type pg from "pg";
 
-import { ERASURE_BUSINESS_ENTRIES } from "../erasure-manifest.js";
+import {
+  ERASURE_BUSINESS_ENTRIES,
+  ERASURE_CATALOG_ENTRIES,
+} from "../erasure-manifest.js";
 import { SYSTEM_PRINCIPAL_ID } from "../seed.js";
 import { tx } from "./db.js";
 
@@ -62,9 +65,8 @@ export async function seedTenantFixture(
     await runtime.query(
       `INSERT INTO business.users
          (tenant_id, id, user_type, platform_user_id, is_visible,
-          password_hash, display_name, status, created_by)
-       VALUES ($1, $2, 'system_job', NULL, false,
-               'check-fixture-not-a-real-hash', 'System Job', 'active', $2)
+          display_name, status, created_by)
+       VALUES ($1, $2, 'system_job', NULL, false, 'System Job', 'active', $2)
        ON CONFLICT DO NOTHING`,
       [tenantId, SYSTEM_PRINCIPAL_ID],
     );
@@ -75,17 +77,99 @@ export async function seedTenantFixture(
     ];
     for (const [i, email] of emails.slice(1).entries()) {
       const id = `00000000-0000-0000-0000-00000000010${i + 1}`;
+      const displayName = i === 0 ? "Tenant Admin" : "Tenant Member";
+      // adr/0008: an `active` human principal binds a REAL catalog
+      // Account — the fixture mints Account + verified primary email
+      // (credential-free: password_hash NULL) and the membership index
+      // row, exactly the shape invite acceptance converges on.
+      const accountId = await ensureFixtureAccount(
+        runtime,
+        email!,
+        displayName,
+      );
       await runtime.query(
         `INSERT INTO business.users
            (tenant_id, id, platform_user_id, email, normalized_email,
-            password_hash, display_name, status, created_by)
-         VALUES ($1, $2, $2, lower($3), lower($3),
-                 'check-fixture-not-a-real-hash', $4, 'active', $2)
+            display_name, status, created_by)
+         VALUES ($1, $2, $3, lower($4), lower($4), $5, 'active', $6)
          ON CONFLICT DO NOTHING`,
-        [tenantId, id, email, i === 0 ? "Tenant Admin" : "Tenant Member"],
+        [tenantId, id, accountId, email, displayName, SYSTEM_PRINCIPAL_ID],
+      );
+      await runtime.query(
+        `INSERT INTO catalog.tenant_memberships
+           (platform_user_id, tenant_id, business_user_id, status)
+         VALUES ($1, $2, $3, 'active')
+         ON CONFLICT (platform_user_id, tenant_id) DO NOTHING`,
+        [accountId, tenantId, id],
       );
     }
     return { id: tenantId, slug, emails };
+  });
+}
+
+/** Find-or-create the fixture Account behind `email` (verified primary,
+ *  no credential). Idempotent on the global `account_emails` unique. */
+async function ensureFixtureAccount(
+  runtime: pg.Client,
+  email: string,
+  displayName: string,
+): Promise<string> {
+  const existing = await runtime.query<{ platform_user_id: string }>(
+    `SELECT platform_user_id FROM catalog.account_emails
+      WHERE normalized_email = lower($1)`,
+    [email],
+  );
+  const found = existing.rows[0]?.platform_user_id;
+  if (found !== undefined) return found;
+  const created = await runtime.query<{ id: string }>(
+    `INSERT INTO catalog.platform_users (display_name, status)
+     VALUES ($1, 'active') RETURNING id`,
+    [displayName],
+  );
+  const accountId = created.rows[0]?.id;
+  if (accountId === undefined)
+    throw new Error("platform_users insert returned no id");
+  await runtime.query(
+    `INSERT INTO catalog.account_emails
+       (platform_user_id, email, normalized_email, kind, verified_at)
+     VALUES ($1, $2, lower($2), 'primary', now())`,
+    [accountId, email],
+  );
+  return accountId;
+}
+
+/**
+ * Owner-tier hard delete of fixture Accounts and every account-owned
+ * catalog row, in FK-safe order (each child FK is ON DELETE RESTRICT).
+ * Test/teardown infrastructure ONLY: product erasure tombstones the
+ * Account (`eraseAccountRows`); app_runtime holds no DELETE on the
+ * append-only `account_password_history` / `account_auth_events`.
+ */
+export async function deleteAccountFixtures(
+  admin: pg.Client,
+  accountIds: string[],
+): Promise<void> {
+  if (accountIds.length === 0) return;
+  await tx(admin, async () => {
+    for (const table of [
+      "tenant_memberships",
+      "user_identities",
+      "platform_sessions",
+      "account_emails",
+      "account_tokens",
+      "account_password_history",
+      "mfa_recovery_codes",
+      "platform_operator_grants",
+      "account_auth_events",
+    ]) {
+      await admin.query(
+        `DELETE FROM catalog.${table} WHERE platform_user_id = ANY($1)`,
+        [accountIds],
+      );
+    }
+    await admin.query(`DELETE FROM catalog.platform_users WHERE id = ANY($1)`, [
+      accountIds,
+    ]);
   });
 }
 
@@ -115,8 +199,30 @@ export async function dropTenantFixtures(
   );
   const ids = tenants.rows.map((r) => r.id);
   if (ids.length === 0) return;
+  // The fixture Accounts are keyed by the fixture slug's address domain
+  // (`<role>@<slug>.invalid`) — collected before the rows that name them
+  // die.
+  const accounts = await admin.query<{ platform_user_id: string }>(
+    `SELECT DISTINCT platform_user_id FROM catalog.account_emails
+      WHERE normalized_email LIKE ANY(
+        SELECT '%@' || s || '.invalid' FROM unnest($1::text[]) AS s)`,
+    [slugs.filter((s) => s.startsWith(FIXTURE_SLUG_PREFIX))],
+  );
   await deleteBusinessRowsForTenants(admin, ids);
+  // Tenant-keyed catalog rows reference `tenants` — the manifest's
+  // tenant-`delete` catalog set dies before the tenant row.
+  for (const entry of ERASURE_CATALOG_ENTRIES) {
+    if (entry.tenant !== "delete" && entry.tenant !== "shred") continue;
+    await admin.query(
+      `DELETE FROM catalog.${entry.table} WHERE tenant_id = ANY($1)`,
+      [ids],
+    );
+  }
   await admin.query(`DELETE FROM catalog.tenants WHERE id = ANY($1)`, [ids]);
+  await deleteAccountFixtures(
+    admin,
+    accounts.rows.map((r) => r.platform_user_id),
+  );
 }
 
 /**

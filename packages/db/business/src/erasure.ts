@@ -6,8 +6,8 @@ import {
   ERASURE_MANIFEST,
   type ErasureSubjectRule,
 } from "./erasure-manifest.js";
+import { anonymizePrincipalRow, catalogUserRules } from "./account-erasure.js";
 import { SUBJECT_TYPE_LEAVE_REQUEST } from "./leave-queries.js";
-import { SEED_PLACEHOLDER_PASSWORD_HASH, SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import { optional, required } from "./migrate/config.js";
 import { connect, tx } from "./migrate/db.js";
 
@@ -52,10 +52,8 @@ export interface ErasureTenant {
 /** Resolved erasure target: the subject's employee row + linked user. */
 export interface ErasureSubject {
   employeeId: string;
-  /** `employees.user_id` — the account rows this subject owns. */
+  /** `employees.user_id` — the principal rows this subject owns. */
   userId: string | null;
-  /** `users.normalized_email` — the identity_stub lookup key. */
-  userEmail: string | null;
 }
 
 export interface ErasureTableRows {
@@ -215,11 +213,14 @@ function subjectPredicate(
       // after the request rows are gone, so a live predicate would
       // find nothing at delete time).
       throw new Error("leave_request_subject has no row predicate");
-    case "identity_stub":
+    case "membership":
       return {
-        where: `tenant_id = $1 AND (user_id = $2 OR normalized_email = $3)`,
-        params: [subject.userId, subject.userEmail],
+        where: `tenant_id = $1 AND business_user_id = $2`,
+        params: [subject.userId],
       };
+    case "account_auth_identity":
+      // Account scope only — resolved by eraseAccountRows.
+      throw new Error("account_auth_identity is an account-scope rule");
   }
 }
 
@@ -234,9 +235,8 @@ function ruleApplies(
     return subject.employeeId !== null;
   }
   if (rule.via.kind === "audit_subject") return true;
-  if (rule.via.kind === "identity_stub") {
-    return subject.userId !== null || subject.userEmail !== null;
-  }
+  if (rule.scope === "account") return false; // eraseAccountRows only
+  if (rule.via.kind === "membership") return subject.userId !== null;
   if (rule.scope === "user" && rule.via.kind === "self") return true; // self-guard at delete time
   return (
     (rule.scope === "employee" ? subject.employeeId : subject.userId) !== null
@@ -339,17 +339,7 @@ export async function resolveEraseSubject(
       [tenantId, employeeId],
     );
     if (emp.rows[0] === undefined) return undefined;
-    const userId = emp.rows[0].user_id;
-    let userEmail: string | null = null;
-    if (userId !== null) {
-      const user = await client.query<{ normalized_email: string }>(
-        `SELECT normalized_email FROM business.users
-          WHERE tenant_id = $1 AND id = $2`,
-        [tenantId, userId],
-      );
-      userEmail = user.rows[0]?.normalized_email ?? null;
-    }
-    return { employeeId, userId, userEmail };
+    return { employeeId, userId: emp.rows[0].user_id };
   });
 }
 
@@ -449,7 +439,7 @@ export async function exportTenantRows(
  * their rows across the `employeeId`-keyed set + the linked user's
  * session/token metadata + the audit rows naming them (they export
  * even though erasure retains the chain — the data is theirs) +
- * their document/qualification file rows + the `identity_stubs` row.
+ * their document/qualification file rows + the membership-index row.
  */
 export async function exportSubjectRows(
   client: pg.Client,
@@ -530,14 +520,12 @@ export async function exportSubjectRows(
         }
       }
     }
-    const stubRule = ERASURE_CATALOG_ENTRIES.find(
-      (e) => e.table === "identity_stubs",
-    )?.subject?.[0];
-    if (stubRule !== undefined && ruleApplies(stubRule, subject)) {
-      const pred = subjectPredicate(stubRule, subject);
-      catalog["catalog.identity_stubs"] = (
+    for (const { table, rule } of catalogUserRules()) {
+      if (!ruleApplies(rule, subject)) continue;
+      const pred = subjectPredicate(rule, subject);
+      catalog[`catalog.${table}`] = (
         await client.query(
-          `SELECT * FROM catalog.identity_stubs
+          `SELECT * FROM catalog.${table}
             WHERE ${pred.where} ${EXPORT_ORDER}`,
           [tenantId, ...pred.params],
         )
@@ -767,30 +755,13 @@ export async function eraseSubjectRows(
             );
             continue;
           }
-          const res = await client.query(
-            `UPDATE business.users
-                SET email = NULL,
-                    normalized_email = NULL,
-                    display_name = 'Erased principal',
-                    status = 'revoked',
-                    platform_user_id = NULL,
-                    is_visible = false,
-                    password_hash = $4,
-                    totp_secret = NULL,
-                    mfa_enabled = false,
-                    rowversion = rowversion + 1,
-                    updated_by = $3,
-                    updated_at = now()
-              WHERE tenant_id = $1 AND id = $2`,
-            [
-              tenantId,
-              subject.userId,
-              SYSTEM_PRINCIPAL_ID,
-              SEED_PLACEHOLDER_PASSWORD_HASH,
-            ],
+          const anonymised = await anonymizePrincipalRow(
+            client,
+            tenantId,
+            subject.userId,
           );
-          retained[key] = (retained[key] ?? 0) + (res.rowCount ?? 0);
-          if ((res.rowCount ?? 0) > 0) {
+          retained[key] = (retained[key] ?? 0) + anonymised;
+          if (anonymised > 0) {
             notes.push(
               `users row ${subject.userId} anonymised — principal retained ` +
                 `for actor-FK integrity (status='revoked')`,
@@ -920,20 +891,23 @@ export async function eraseSubjectRows(
       notes.push("user-scope rows retained alongside the shared users row");
     }
 
-    // Catalog side — the sign-in discovery stub (tenant-scoped column,
-    // user-or-email predicate). Audit-side PlatformAuditLog rows for
-    // the erasure itself are the operator command's job, not the
-    // engine's.
-    const stubRule = ERASURE_CATALOG_ENTRIES.find(
-      (e) => e.table === "identity_stubs",
-    )?.subject?.[0];
-    if (stubRule !== undefined && ruleApplies(stubRule, subject)) {
-      const pred = subjectPredicate(stubRule, subject);
-      const res = await client.query(
-        `DELETE FROM catalog.identity_stubs WHERE ${pred.where}`,
-        [tenantId, ...pred.params],
-      );
-      deleted["catalog.identity_stubs"] = res.rowCount ?? 0;
+    // Catalog side — the anonymised principal's membership index row
+    // (adr/0008: anonymised principals have no row). The engine is the
+    // owner-tier operator path, so the catalog write rides the same
+    // connection — no db-business → db-catalog import exists. A shared
+    // principal (still linked to another employee) keeps its row.
+    // Audit-side PlatformAuditLog rows for the erasure itself are the
+    // operator command's job, not the engine's.
+    if (!userRetainedByLink) {
+      for (const { table, rule } of catalogUserRules()) {
+        if (!ruleApplies(rule, subject)) continue;
+        const pred = subjectPredicate(rule, subject);
+        const res = await client.query(
+          `DELETE FROM catalog.${table} WHERE ${pred.where}`,
+          [tenantId, ...pred.params],
+        );
+        deleted[`catalog.${table}`] = res.rowCount ?? 0;
+      }
     }
 
     // Straggler sweep — a row for this subject committed MID-WALK

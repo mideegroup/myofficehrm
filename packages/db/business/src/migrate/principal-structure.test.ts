@@ -122,11 +122,12 @@ const allBusinessSql = migrationFiles()
 
 describe("adr/0009 principal + audit-tail migration structure", () => {
   it("finds the tenant-scoped business CREATE TABLE set", () => {
-    // 77 tenant-scoped tables at PR-B; the exact count is intentionally
+    // 75 tenant-scoped tables after PR-C (PR-B had 77; password_history +
+    // mfa_recovery_codes moved to the catalog Account); the exact count is intentionally
     // not hard-coded — future migrations must extend the same gate, not
     // edit it away. The floor catches a parser regression that silently
     // matches nothing.
-    expect(tables.length).toBeGreaterThanOrEqual(77);
+    expect(tables.length).toBeGreaterThanOrEqual(75);
     expect(tables.some((t) => t.table === "users")).toBe(true);
   });
 
@@ -205,7 +206,7 @@ describe("adr/0009 principal + audit-tail migration structure", () => {
     }
   });
 
-  it("reshapes users into tenant security principals without removing transitional credentials", () => {
+  it("reshapes users into credential-free tenant security principals (adr/0008)", () => {
     const create = tables.find((t) => t.table === "users");
     expect(create).toBeDefined();
     const body = normalized(create!.body);
@@ -227,8 +228,8 @@ describe("adr/0009 principal + audit-tail migration structure", () => {
       expect(body).toContain(fragment);
     }
     expect(body).not.toContain("last_login_at");
-    // PR-C removes these; PR-B must not. Their presence is part of the
-    // pre-release transitional auth contract.
+    // adr/0008: credentials belong to the catalog Account — the
+    // principal carries none of the retired credential bookkeeping.
     for (const column of [
       "password_hash",
       "mfa_enabled",
@@ -236,11 +237,12 @@ describe("adr/0009 principal + audit-tail migration structure", () => {
       "failed_login_attempts",
       "locked_until",
       "last_password_change_at",
+      "email_verified_at",
     ]) {
-      expect(body).toMatch(new RegExp(`\\b${column}\\b`));
+      expect(columnNames(create!.body)).not.toContain(column);
     }
     const file = readFileSync(
-      join(MIGRATIONS_DIR, "0010_business_users.sql"),
+      join(MIGRATIONS_DIR, "0018_business_users.sql"),
       "utf8",
     ).replace(/\s+/g, " ");
     expect(file).toContain(
@@ -306,9 +308,9 @@ describe("adr/0009 principal + audit-tail migration structure", () => {
     expect(drizzleByName.size).toBe(createTables().length);
   });
 
-  it("0082 conversion is self-guaranteed and stamps the constant system principal", () => {
+  it("0088 conversion is self-guaranteed and stamps the constant system principal", () => {
     const file = readFileSync(
-      join(MIGRATIONS_DIR, "0082_business_workflow_leave_builtin.sql"),
+      join(MIGRATIONS_DIR, "0088_business_workflow_leave_builtin.sql"),
       "utf8",
     ).replace(/\s+/g, " ");
     const system = "00000000-0000-0000-0000-000000000001";
@@ -351,16 +353,16 @@ describe("adr/0009 principal + audit-tail migration structure", () => {
   it("declares the deferred user_roles scope FKs in their referent CREATE migrations", () => {
     const file = (name: string) =>
       readFileSync(join(MIGRATIONS_DIR, name), "utf8").replace(/\s+/g, " ");
-    expect(file("0026_business_departments.sql")).toMatch(
+    expect(file("0032_business_departments.sql")).toMatch(
       /ALTER TABLE business\.user_roles ADD CONSTRAINT user_roles_scope_department_fkey FOREIGN KEY \(tenant_id, scope_department_id\) REFERENCES business\.departments \(tenant_id, id\) ON DELETE RESTRICT/i,
     );
-    expect(file("0030_business_locations.sql")).toMatch(
+    expect(file("0036_business_locations.sql")).toMatch(
       /ALTER TABLE business\.user_roles ADD CONSTRAINT user_roles_scope_location_fkey FOREIGN KEY \(tenant_id, scope_location_id\) REFERENCES business\.locations \(tenant_id, id\) ON DELETE RESTRICT/i,
     );
-    expect(file("0034_business_employees.sql")).toMatch(
+    expect(file("0040_business_employees.sql")).toMatch(
       /ALTER TABLE business\.user_roles ADD CONSTRAINT user_roles_scope_manager_fkey FOREIGN KEY \(tenant_id, scope_manager_id\) REFERENCES business\.employees \(tenant_id, id\) ON DELETE RESTRICT/i,
     );
-    expect(file("0048_business_scope_groups.sql")).toMatch(
+    expect(file("0054_business_scope_groups.sql")).toMatch(
       /ALTER TABLE business\.user_roles ADD CONSTRAINT user_roles_tenant_scope_group_fkey FOREIGN KEY \(tenant_id, scope_group_id\) REFERENCES business\.scope_groups \(tenant_id, id\) ON DELETE RESTRICT/i,
     );
   });

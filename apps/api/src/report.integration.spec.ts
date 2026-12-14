@@ -32,6 +32,11 @@ import { TenantSeedRepository } from "./shared/provisioning/tenant-seed.reposito
 import { normalizeEmail } from "./shared/auth/password-policy.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
 import {
+  TENANT_EXECUTOR,
+  type TenantExecutor,
+} from "./shared/db/tenant-executor.js";
+import {
+  activateInvitedPrincipalFixture,
   seedActorPrincipalFixtures,
   TEST_STRANGER_PRINCIPAL_ID,
 } from "./shared/testing/principal-fixtures.js";
@@ -147,7 +152,9 @@ function actor(
   );
   return {
     userId: (extra.userId ?? adminUserId) as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: tenantId as TenantId,
     user: {
       email: "report-spec@example.invalid",
@@ -337,7 +344,6 @@ beforeAll(async () => {
   storageRoot = mkdtempSync(join(tmpdir(), "report-spec-files-"));
   process.env.FILE_STORAGE_ROOT = storageRoot;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
-  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await bootContext();
   context = app.get(TenantContext);
@@ -362,7 +368,11 @@ beforeAll(async () => {
   // fixture activates the account (the invite-accept flow itself is
   // proven by invite.integration.spec.ts; here the active row is the
   // precondition, not the subject under test).
-  await run(tenantA, () => authRepo.setStatus(adminUserId, "active"));
+  await activateInvitedPrincipalFixture(
+    app.get<TenantExecutor>(TENANT_EXECUTOR),
+    tenantA,
+    adminUserId,
+  );
   await run(tenantA, () => seedActorPrincipalFixtures(authRepo));
   const refs = await seedOrgRefs(tenantA);
   const empA1 = await hire(tenantA, refs, refs.deptA.id);

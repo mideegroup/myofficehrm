@@ -3,8 +3,9 @@ import { createHmac } from "node:crypto";
 /**
  * Minimal HS256 compact-JWS signer — enough to mint a validly-signed
  * but EXPIRED `mfa-challenge` for the expired-challenge UX spec
- * (adr/0006 records the format: HS256, iss `myofficehrm-api`, claims
- * `sub`/`tid`/`purpose:"mfa-challenge"`). The api verifies the
+ * (adr/0006/0008 record the format: HS256, iss `myofficehrm-api`,
+ * claims `sub`/`purpose:"mfa-challenge"` — `sub` is the Account id).
+ * The api verifies the
  * signature with the same `AUTH_TOKEN_SECRET` the lane pins, then
  * rejects on `exp` — real rejection path; only the clock is faked.
  */
@@ -27,14 +28,12 @@ export function signHs256(payload: object, secret: string): string {
 /** An `mfa-challenge` JWT dead on arrival — signature checks, `exp` past. */
 export function expiredMfaChallenge(input: {
   sub: string;
-  tid: string;
   secret: string;
 }): string {
   const now = Math.floor(Date.now() / 1000);
   return signHs256(
     {
       sub: input.sub,
-      tid: input.tid,
       purpose: "mfa-challenge",
       iss: "myofficehrm-api",
       iat: now - 600,

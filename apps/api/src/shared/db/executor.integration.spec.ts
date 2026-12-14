@@ -71,10 +71,9 @@ async function seedUser(tenantId: string, email: string): Promise<void> {
     await tx.insert(users).values({
       id,
       tenantId,
-      platformUserId: id,
+      platformUserId: randomUUID(),
       email,
       normalizedEmail: email,
-      passwordHash: "check-fixture-not-a-real-hash",
       displayName: "Check User",
       status: "active",
     });
@@ -144,10 +143,9 @@ describe("withTenant — wrong-context isolation (spec 07 §3)", () => {
           await tx.insert(users).values({
             id,
             tenantId: tenantB, // mismatched tenant_id under A's context
-            platformUserId: id,
+            platformUserId: randomUUID(),
             email: "cross@chk-exec.invalid",
             normalizedEmail: "cross@chk-exec.invalid",
-            passwordHash: "x",
             displayName: "Cross Tenant",
             status: "active",
           });
@@ -166,10 +164,9 @@ describe("withTenant — wrong-context isolation (spec 07 §3)", () => {
           await tx.insert(users).values({
             id,
             tenantId: tenantA,
-            platformUserId: id,
+            platformUserId: randomUUID(),
             email,
             normalizedEmail: email,
-            passwordHash: "x",
             displayName: "Rollback",
             status: "active",
           });

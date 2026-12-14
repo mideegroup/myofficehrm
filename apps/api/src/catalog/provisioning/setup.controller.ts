@@ -9,7 +9,7 @@ import {
 } from "@nestjs/common";
 import type { Request } from "express";
 
-import { Public } from "../../shared/auth/decorators.js";
+import { PlatformScope, Public } from "../../shared/auth/decorators.js";
 import { rateLimited } from "../../shared/auth/errors.js";
 import {
   resolveRequestId,
@@ -32,9 +32,11 @@ import { SetupRateLimitService } from "./setup-rate-limit.service.js";
  *
  * Both routes are tenant-resolution-EXEMPT (app.module excludes them
  * from TenantResolutionMiddleware): a fresh deployment has no tenant to
- * resolve. `@Public()` + the service's own first-run/operator gate are
- * the guard — an always-open unauthenticated provisioner is a defect.
+ * resolve. `@PlatformScope()` + `@Public()` + the service's own
+ * first-run/operator gate are the guard — an always-open unauthenticated
+ * provisioner is a defect.
  */
+@PlatformScope()
 @Controller("setup")
 export class SetupController {
   constructor(

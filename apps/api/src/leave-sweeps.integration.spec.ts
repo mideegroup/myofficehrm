@@ -206,7 +206,9 @@ function specActor(tenantId: TenantId): AuthPrincipal {
   const permissions = new Set(["leave:read", "leave:write"]);
   return {
     userId: TEST_ACTOR_PRINCIPAL_ID as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId,
     user: {
       email: "sweeps-spec@example.invalid",
