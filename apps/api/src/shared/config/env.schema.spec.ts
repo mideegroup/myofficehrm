@@ -129,6 +129,24 @@ describe("empty-string normalization (the injector trap)", () => {
   });
 });
 
+describe("TENANT_FIXED_ID canonicalization", () => {
+  it("accepts uppercase UUID spelling and serves PostgreSQL-canonical lowercase", async () => {
+    const upper = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+    const lower = upper.toLowerCase();
+    expect(
+      validateEnv({ ...REQUIRED, TENANT_FIXED_ID: upper }).TENANT_FIXED_ID,
+    ).toBe(lower);
+
+    process.env.TENANT_FIXED_ID = upper;
+    try {
+      const config = await bootConfig();
+      expect(config.get("TENANT_FIXED_ID")).toBe(lower);
+    } finally {
+      delete process.env.TENANT_FIXED_ID;
+    }
+  });
+});
+
 describe("DEPLOYMENT_TOPOLOGY", () => {
   it("defaults to the canonical self-hosted topology and validates the SaaS input", () => {
     expect(validateEnv({ ...REQUIRED }).DEPLOYMENT_TOPOLOGY).toBe("selfhosted");

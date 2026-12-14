@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 
 import type { MeData, TenantSessionView } from "@myofficehrm/contracts";
 
@@ -11,6 +12,7 @@ import { AuthRepository } from "../../shared/auth/auth.repository.js";
 import {
   permissionDenied,
   principalStatusInvalid,
+  validationFailed,
 } from "../../shared/auth/errors.js";
 import {
   DEFAULT_SECURITY_POLICY,
@@ -20,6 +22,7 @@ import {
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
 import { auditMeta, type RequestMeta } from "../../shared/auth/request-meta.js";
 import type { SessionRow } from "../../shared/auth/rows.js";
+import type { Env } from "../../shared/config/env.schema.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 
 /** The admin permission that manages principals + their sessions. */
@@ -38,6 +41,8 @@ export class AuthService {
   constructor(
     @Inject(AuthRepository) private readonly repository: AuthRepository,
     @Inject(TenantContext) private readonly context: TenantContext,
+    @Inject(ConfigService)
+    private readonly config: ConfigService<Env, true>,
     @Optional()
     @Inject(MEMBERSHIP_INDEX)
     private readonly memberships?: MembershipIndex,
@@ -150,6 +155,19 @@ export class AuthService {
     },
     meta: RequestMeta,
   ): Promise<SecurityPolicyView> {
+    if (
+      this.config.get("DEPLOYMENT_TOPOLOGY", { infer: true }) === "saas" &&
+      input.allowedMfaMethods !== undefined &&
+      input.allowedMfaMethods.length === 0
+    ) {
+      throw validationFailed([
+        {
+          path: "allowedMfaMethods",
+          message:
+            "at least one supported MFA method is required on SaaS for privileged roles",
+        },
+      ]);
+    }
     if ((await this.repository.getSecurityPolicy()) === undefined) {
       await this.repository.createSecurityPolicy({
         ...DEFAULT_SECURITY_POLICY,

@@ -104,27 +104,68 @@ export async function provisionTenant(input: {
     "--setup-token",
     input.setupToken,
   ]);
-  // The CLI logs at warn+ to stdout around the pretty-printed result —
-  // the top-level `{` at column 0 is unambiguous (nested braces are
-  // indented; log lines never start with a brace).
+  return parseCliJson(stdout, "provision");
+}
+
+/** The CLI logs at warn+ to stdout around the pretty-printed result —
+ *  the top-level `{` at column 0 is unambiguous (nested braces are
+ *  indented; log lines never start with a brace). */
+function parseCliJson<T>(stdout: string, label: string): T {
   const start = stdout.search(/^\{/m);
   if (start < 0) {
-    throw new Error(`provision produced no JSON result:\n${stdout}`);
+    throw new Error(`${label} produced no JSON result:\n${stdout}`);
   }
-  return JSON.parse(stdout.slice(start)) as {
-    outcome: string;
-    tenantId: string;
-    slug: string;
-    inviteToken?: string;
-  };
+  return JSON.parse(stdout.slice(start)) as T;
 }
 
 /**
- * A business-schema fixture row via the postgres superuser — RLS does
- * not constrain fixtures (superusers bypass policies; the lane's psql
- * is not the app role). Used only where no CLI/API seam exists — the
- * role-less member's invite row (the mailer seam is Noop today, so a
- * token issued through `POST /auth/invite` is unrecoverable by design).
+ * Headless tenant-invite issuance — the same `dist/invite.js` operator
+ * seam a Noop-mailer install uses. adr/0008 invitations must already
+ * belong to an invited principal, so planting a bare user_tokens row is
+ * no longer a usable fixture; this creates/reuses the principal through
+ * the real graph and returns the raw token (a fixture credential).
+ */
+export async function inviteUser(input: {
+  tenantSlug: string;
+  email: string;
+  displayName: string;
+}): Promise<{ userId: string; token: string; expiresAt: string }> {
+  const stdout = await composeExec("api", [
+    "node",
+    "dist/invite.js",
+    "invite",
+    "--tenant",
+    input.tenantSlug,
+    "--email",
+    input.email,
+    "--display-name",
+    input.displayName,
+  ]);
+  return parseCliJson(stdout, "invite");
+}
+
+/** Mints the catalog Account password-reset token through the real
+ *  operator seam (adr/0008 — reset tokens no longer live in
+ *  business.user_tokens). */
+export async function resetPasswordToken(input: {
+  email: string;
+}): Promise<{ accountId: string; token: string; expiresAt: string }> {
+  const stdout = await composeExec("api", [
+    "node",
+    "dist/invite.js",
+    "reset",
+    "--email",
+    input.email,
+  ]);
+  return parseCliJson(stdout, "password reset");
+}
+
+/**
+ * A fixture SQL statement via the postgres superuser — RLS does not
+ * constrain fixtures (superusers bypass policies; the lane's psql is
+ * not the app role). Used only where no honest CLI/API seam exists
+ * (role grants and catalog-state reset); credential issuance itself
+ * goes through `dist/invite.js` above.
  *
  * `psql` is a TAGGED TEMPLATE: every interpolated `${value}` is emitted
  * as an escaped SQL string literal (single-quote doubling), so callers

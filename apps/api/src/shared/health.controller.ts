@@ -1,7 +1,7 @@
 import type { DataEnvelope, HealthData } from "@myofficehrm/contracts";
 import { Controller, Get, Req } from "@nestjs/common";
 
-import { Public } from "./auth/decorators.js";
+import { PlatformScope, Public } from "./auth/decorators.js";
 import {
   resolveRequestId,
   type RequestWithId,
@@ -10,8 +10,11 @@ import {
 /**
  * Liveness probe — envelope-adjacent success shape with service name +
  * requestId. No DB checks; real readiness probes land in Phase 1.
- * `@Public()` — liveness must never require a session.
+ * `@PlatformScope()` + `@Public()` — liveness must never require a
+ * session OR a resolvable tenant (it is the pre-provisioning install
+ * readiness signal).
  */
+@PlatformScope()
 @Controller("health")
 export class HealthController {
   @Public()

@@ -325,6 +325,17 @@ describe("role-based MFA when DEPLOYMENT_TOPOLOGY=saas", () => {
       }),
     ).toEqual({ kind: "enrollment-required" });
   });
+
+  it("a legacy empty method list does not lock out a verified privileged administrator", () => {
+    expect(
+      decide({
+        policy: { ...baseNoMfa, allowedMfaMethods: [] },
+        roleKeys: ["tenant-admin"],
+        mfaEnabled: true,
+        mfaVerifiedAt: new Date(),
+      }),
+    ).toEqual({ kind: "enter" });
+  });
 });
 
 describe("isLockedOut — the account-wide soft lock", () => {

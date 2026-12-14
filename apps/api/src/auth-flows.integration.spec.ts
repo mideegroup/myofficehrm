@@ -29,6 +29,7 @@ import {
   listAccountTokens,
   listMembershipsForTenant,
   markAccountEmailVerified,
+  setAccountStatus,
   upsertTenantMembership,
 } from "@myofficehrm/db-catalog";
 import type { TenantId } from "@myofficehrm/types";
@@ -52,6 +53,7 @@ import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { AuthTokenService } from "./shared/auth/auth.tokens.js";
 import { CredentialsService } from "./shared/auth/credentials.service.js";
 import { PLATFORM_SCOPE_KEY } from "./shared/auth/decorators.js";
+import { AUTH_MAILER, type AuthMailer } from "./shared/auth/mailer.js";
 import type {
   AuthPrincipal,
   PlatformPrincipal,
@@ -108,6 +110,7 @@ const tenants = {
   d: { id: randomUUID(), slug: `af-d-${run8}` },
   mfa: { id: randomUUID(), slug: `af-mfa-${run8}` },
   pol: { id: randomUUID(), slug: `af-pol-${run8}` },
+  saasMfa: { id: randomUUID(), slug: `af-saasmfa-${run8}` },
 };
 
 let app: INestApplicationContext;
@@ -127,6 +130,10 @@ let memberships: MembershipIndex;
 let sessions: PlatformSessionDirectory;
 let dek: TenantDekService;
 
+// Additional fixed-topology contexts share the URL-keyed runtime pools with
+// the main context. Keep them open for the rest of the suite and close them
+// in afterAll, where no further main-context query can be affected.
+const extraIdentityApps: INestApplicationContext[] = [];
 const accountIds: string[] = [];
 let previousDeploymentTopology: string | undefined;
 let previousTenantFixedId: string | undefined;
@@ -183,11 +190,14 @@ async function tenantRoute(
 }
 
 /** The real guard on an authenticated `@PlatformScope()` route. */
-async function platformRoute(bearer: string): Promise<PlatformPrincipal> {
+async function platformRoute(
+  bearer: string,
+  guardInstance: AuthGuard = guard,
+): Promise<PlatformPrincipal> {
   const request: Record<string, unknown> = {
     headers: { authorization: `Bearer ${bearer}` },
   };
-  await guard.canActivate(guardCtx(request, platformHandler));
+  await guardInstance.canActivate(guardCtx(request, platformHandler));
   return request["platformPrincipal"] as PlatformPrincipal;
 }
 
@@ -360,6 +370,28 @@ async function enrollMfa(principal: PlatformPrincipal): Promise<{
   return { secret, recoveryCodes: enrolled.recoveryCodes };
 }
 
+async function bootIdentityApp(): Promise<INestApplicationContext> {
+  const [{ SharedModule }, { CatalogModule }, { AuthModule }] =
+    await Promise.all([
+      import("./shared/shared.module.js"),
+      import("./catalog/catalog.module.js"),
+      import("./platform/auth/auth.module.js"),
+    ]);
+  @Module({
+    imports: [SharedModule, CatalogModule, AuthModule],
+    providers: [TenantResolutionMiddleware],
+  })
+  class TestIdentityModule {}
+  const instance = await NestFactory.createApplicationContext(
+    TestIdentityModule,
+    {
+      logger: false,
+    },
+  );
+  await instance.init();
+  return instance;
+}
+
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
@@ -374,21 +406,7 @@ beforeAll(async () => {
   process.env.TENANT_HOST_MAP = JSON.stringify({
     "d.example.test": tenants.d.slug,
   });
-  const [{ SharedModule }, { CatalogModule }, { AuthModule }] =
-    await Promise.all([
-      import("./shared/shared.module.js"),
-      import("./catalog/catalog.module.js"),
-      import("./platform/auth/auth.module.js"),
-    ]);
-  @Module({
-    imports: [SharedModule, CatalogModule, AuthModule],
-    providers: [TenantResolutionMiddleware],
-  })
-  class TestIdentityModule {}
-  app = await NestFactory.createApplicationContext(TestIdentityModule, {
-    logger: false,
-  });
-  await app.init();
+  app = await bootIdentityApp();
   context = app.get(TenantContext);
   repo = app.get(AuthRepository);
   tokens = app.get(AuthTokenService);
@@ -418,6 +436,7 @@ afterAll(async () => {
     await deleteTenantFixtureRows(ids);
     await platform.run((db) => deleteProvisioningFixtureRows(db, ids));
   } finally {
+    for (const extra of extraIdentityApps) await extra.close();
     await app.close();
     if (previousDeploymentTopology === undefined) {
       delete process.env.DEPLOYMENT_TOPOLOGY;
@@ -458,6 +477,54 @@ describe("global login (07 §1, adr/0008)", () => {
       );
       expect(row!.refreshTokenHash).toBe(tokens.hashToken(issued.refreshToken));
       expect(row!.refreshTokenHash).not.toContain(issued.refreshToken);
+    },
+    T,
+  );
+
+  envIt(
+    "uppercase TENANT_FIXED_ID canonicalizes fixed-deployment login auto-entry",
+    async () => {
+      const address = email("fixed-auto");
+      await onboard(tenants.a.id, address);
+      const previousFixed = process.env.TENANT_FIXED_ID;
+      process.env.TENANT_FIXED_ID = tenants.a.id.toUpperCase();
+      try {
+        const fixedApp = await bootIdentityApp();
+        extraIdentityApps.push(fixedApp);
+        const fixedAuth = fixedApp.get(AccountAuthService);
+        const fixedEntry = fixedApp.get(TenantEntryService);
+        const fixedContext = fixedApp.get(TenantContext);
+        const fixedGuard = fixedApp.get(AuthGuard);
+
+        const outcome = await fixedAuth.login(
+          { email: address, password: PASSWORD },
+          META,
+        );
+        if (outcome.mfaRequired) throw new Error("login required MFA");
+        const autoTenantId = outcome.issued.tokens.autoSelectTenantId;
+        expect(autoTenantId).toBe(tenants.a.id);
+
+        const fixedPrincipal = await platformRoute(
+          outcome.issued.tokens.accessToken,
+          fixedGuard,
+        );
+        const entered = await fixedContext.run(
+          { tenantId: tenants.a.id as TenantId, source: "fixed" },
+          () =>
+            fixedEntry.selectTenant(
+              fixedPrincipal,
+              { tenantId: autoTenantId ?? "" },
+              META,
+            ),
+        );
+        expect(entered.tenantId).toBe(tenants.a.id);
+      } finally {
+        if (previousFixed === undefined) {
+          delete process.env.TENANT_FIXED_ID;
+        } else {
+          process.env.TENANT_FIXED_ID = previousFixed;
+        }
+      }
     },
     T,
   );
@@ -845,6 +912,94 @@ describe("select-tenant (adr/0008)", () => {
   );
 
   envIt(
+    "SaaS rejects an empty MFA method policy; a legacy empty row still admits a verified privileged administrator",
+    async () => {
+      const address = email("saas-mfa-methods");
+      const { userId } = await onboard(tenants.saasMfa.id, address);
+      await run(tenants.saasMfa.id, async () => {
+        const audit = {
+          actorId: SYSTEM_PRINCIPAL_ID,
+          actorType: "system_job" as const,
+        };
+        let permission = await repo.findPermissionByKey("settings:write");
+        permission ??= await repo.createPermission(
+          { key: "settings:write", description: "Write tenant settings" },
+          {
+            ...audit,
+            action: "spec.permission.create",
+            entityType: "permission",
+          },
+        );
+        const role = await repo.createRole(
+          {
+            key: "tenant-admin",
+            name: "Tenant Administrator",
+            isSystem: true,
+          },
+          {
+            ...audit,
+            action: "spec.role.create",
+            entityType: "role",
+          },
+        );
+        await repo.grantPermissionToRole(role.id, permission.id, {
+          ...audit,
+          action: "spec.role-permission.grant",
+          entityType: "role",
+        });
+        await repo.assignUserRole(
+          { userId, roleId: role.id, createdBy: SYSTEM_PRINCIPAL_ID },
+          {
+            ...audit,
+            action: "spec.user-role.assign",
+            entityType: "userRole",
+          },
+        );
+      });
+
+      const issued = await login(address);
+      await enrollMfa(await principalOf(issued));
+      const entered = await select(issued, tenants.saasMfa.id);
+      const admin = await tenantRoute(tenants.saasMfa.id, entered.accessToken);
+      expect(admin.permissions.has("settings:write")).toBe(true);
+
+      // Create the real row through the administrative surface first, so the
+      // rejected empty write must prove it leaves the existing method intact.
+      await run(tenants.saasMfa.id, () =>
+        tenantAuth.updateSecurityPolicy(
+          admin,
+          { sessionIdleMinutes: 60 },
+          META,
+        ),
+      );
+      await expectHttpError(
+        run(tenants.saasMfa.id, () =>
+          tenantAuth.updateSecurityPolicy(
+            admin,
+            { allowedMfaMethods: [] },
+            META,
+          ),
+        ),
+        422,
+        "VALIDATION_FAILED",
+      );
+      expect(
+        (await run(tenants.saasMfa.id, () => tenantAuth.getSecurityPolicy()))
+          .allowedMfaMethods,
+      ).toEqual(["totp"]);
+
+      // Rows already empty before the write guard remain recoverable: the
+      // SaaS mandate heals them to the sole supported method instead of
+      // locking every privileged administrator out of the repair surface.
+      await setPolicy(tenants.saasMfa.id, { allowedMfaMethods: [] });
+      expect((await select(issued, tenants.saasMfa.id)).tenantId).toBe(
+        tenants.saasMfa.id,
+      );
+    },
+    T,
+  );
+
+  envIt(
     "password profile below the tenant floor → passwordChangeRequired (never a silent pass); sso_enforced → TENANT_ACCESS_DENIED",
     async () => {
       await setPolicy(tenants.pol.id, { minPasswordLength: 40 });
@@ -1057,6 +1212,12 @@ describe("token audiences + tenant resolution (adr/0008)", () => {
         select(hostLogin.issued, tenants.d.id),
       );
       expect(hostEntry.tenantId).toBe(tenants.d.id);
+      // UUID spelling is case-insensitive: a client replaying uppercase
+      // configuration/input still names the host's tenant.
+      const uppercaseEntry = await context.run(hostD, () =>
+        select(hostLogin.issued, tenants.d.id.toUpperCase()),
+      );
+      expect(uppercaseEntry.tenantId).toBe(tenants.d.id);
 
       // The neutral token-resolved origin still exposes every membership.
       const neutralEntry = await select(hostLogin.issued, tenants.a.id);
@@ -1362,7 +1523,7 @@ describe("principal status transitions and invitation lifecycle", () => {
   );
 
   envIt(
-    "a revocation racing invite-account creation leaves only an unusable invited Account",
+    "a revocation racing invite-account creation leaves an invited Account recoverable by verified-email reset",
     async () => {
       const address = email("racing-invite");
       const invite = await issueInvite(tenants.a.id, address);
@@ -1407,6 +1568,69 @@ describe("principal status transitions and invitation lifecycle", () => {
         401,
         "INVALID_CREDENTIALS",
       );
+
+      // Verified-email reset recovers the credential WITHOUT activating the
+      // Account: possession of the invite-proven mailbox can repair the
+      // interrupted first acceptance, but cannot sign in before a valid
+      // replacement invitation links the tenant principal.
+      const recoveredPassword = "Recovered!Passw0rd42";
+      const mailer = app.get<AuthMailer>(AUTH_MAILER);
+      const delivered: string[] = [];
+      const mailSpy = vi
+        .spyOn(mailer, "sendAuthToken")
+        .mockImplementation(async (input) => {
+          if (input.type === "passwordReset") delivered.push(input.token);
+        });
+      try {
+        await accountTokens.requestPasswordReset(address, META);
+      } finally {
+        mailSpy.mockRestore();
+      }
+      expect(delivered).toHaveLength(1);
+      const requested = await platform.run((db) =>
+        listAccountTokens(db, account!.id, "passwordReset"),
+      );
+      expect(requested.filter((row) => row.status === "pending")).toHaveLength(
+        1,
+      );
+      await accountTokens.resetPassword(
+        { token: delivered[0]!, newPassword: recoveredPassword },
+        META,
+      );
+      // The operator reset seam agrees with the public verified-email path
+      // for the interrupted invited Account too.
+      const minted = await accountTokens.mintPasswordResetForOperator(address);
+      expect(minted?.accountId).toBe(account!.id);
+      expect(
+        (await platform.run((db) => findAccountById(db, account!.id)))!.status,
+      ).toBe("invited");
+      await expectHttpError(
+        accountAuth.login(
+          { email: address, password: recoveredPassword },
+          META,
+        ),
+        401,
+        "INVALID_CREDENTIALS",
+      );
+
+      const replacement = await issueInvite(tenants.a.id, address);
+      const accepted = await invites.accept(
+        { token: replacement.token, password: recoveredPassword },
+        undefined,
+        META,
+      );
+      expect(accepted).toEqual({
+        tenantId: tenants.a.id,
+        accountCreated: false,
+      });
+      expect(
+        (await platform.run((db) => findAccountById(db, account!.id)))!.status,
+      ).toBe("active");
+      const relogin = await accountAuth.login(
+        { email: address, password: recoveredPassword },
+        META,
+      );
+      expect(relogin.mfaRequired).toBe(false);
     },
     T,
   );
@@ -1535,6 +1759,27 @@ describe("invite accept / reset / reconcile / Account erasure", () => {
           tokens.parseRefreshToken(issued.refreshToken)!.sessionId,
         ),
       ).toBeUndefined();
+    },
+    T,
+  );
+
+  envIt(
+    "disabled and deleted Accounts stay closed to credential recovery",
+    async () => {
+      for (const status of ["disabled", "deleted"] as const) {
+        const address = email(`reset-${status}`);
+        const { accountId } = await onboard(tenants.a.id, address);
+        await platform.run((db) => setAccountStatus(db, accountId, status));
+        await accountTokens.requestPasswordReset(address, META);
+        expect(
+          await platform.run((db) =>
+            listAccountTokens(db, accountId, "passwordReset"),
+          ),
+        ).toHaveLength(0);
+        await expect(
+          accountTokens.mintPasswordResetForOperator(address),
+        ).resolves.toBeUndefined();
+      }
     },
     T,
   );

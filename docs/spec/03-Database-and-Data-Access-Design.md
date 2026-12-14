@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 1.19
+version: 1.20
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D25), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
@@ -191,7 +191,10 @@ UNIQUE (platformUserId, kind)   -- one primary, at most one recovery
 
 ### AccountToken
 Password-reset, email-verify, and email-change tokens for Accounts (the
-invite token stays tenant-side — §3 UserToken).
+invite token stays tenant-side — §3 UserToken). A password-reset token may
+be issued for an `active` or `invited` Account behind a verified address;
+consuming it rotates the credential but never changes Account status, so an
+interrupted invited Account can recover without becoming sign-in capable.
 
 ```text
 id

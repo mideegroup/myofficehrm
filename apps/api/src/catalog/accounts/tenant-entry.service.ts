@@ -93,10 +93,14 @@ export class TenantEntryService {
     };
 
     const hostTenant = hostBoundTenantId(this.tenantContext.get());
-    if (hostTenant !== undefined && hostTenant !== input.tenantId) {
+    if (
+      hostTenant !== undefined &&
+      hostTenant.toLowerCase() !== input.tenantId.toLowerCase()
+    ) {
       // On fixed/vanity/subdomain origins the host is itself the tenant
       // authority. Accepting another workspace here would mint a token every
-      // later request must reject as a host/token disagreement.
+      // later request must reject as a host/token disagreement. UUID spelling
+      // is case-insensitive even though PostgreSQL emits lowercase text.
       return deny("host-tenant-mismatch");
     }
 

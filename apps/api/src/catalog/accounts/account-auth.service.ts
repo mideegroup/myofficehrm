@@ -378,7 +378,9 @@ export class AccountAuthService {
    */
   autoSelect(memberships: MembershipView[]): string | null {
     const fixed = this.config.get("TENANT_FIXED_ID", { infer: true });
-    if (fixed !== undefined && fixed !== "") return fixed;
+    // Env validation already canonicalizes the UUID; lowercase here too so
+    // the wire value stays PostgreSQL-canonical even for injected/test config.
+    if (fixed !== undefined && fixed !== "") return fixed.toLowerCase();
     const active = memberships.filter((m) => m.status === "active");
     return active.length === 1 ? active[0]!.tenantId : null;
   }

@@ -47,9 +47,12 @@ const envSchema = z.object({
     z.enum(["selfhosted", "saas", "dedicated"]).default("selfhosted"),
   ),
   // Self-hosted single-tenant deployment: every request resolves to this
-  // catalog `tenants.id` (isolation tier per adr/0007).
+  // catalog `tenants.id` (isolation tier per adr/0007). UUID spelling is
+  // case-insensitive; canonicalize to PostgreSQL's lowercase output so
+  // deployment config, catalog ids, auto-select and host binding compare
+  // the same value.
   TENANT_FIXED_ID: z.preprocess(
-    (v) => (v === "" ? undefined : v),
+    (v) => (v === "" ? undefined : typeof v === "string" ? v.toLowerCase() : v),
     z.uuid().optional(),
   ),
   // Configured host → tenant-slug mapping, JSON object

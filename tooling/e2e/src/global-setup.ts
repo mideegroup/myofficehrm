@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +5,12 @@ import { fileURLToPath } from "node:url";
 import { request } from "@playwright/test";
 
 import { acceptInvite, canLogin } from "./api.js";
-import { composeRestart, provisionTenant, psql } from "./compose.js";
+import {
+  composeRestart,
+  inviteUser,
+  provisionTenant,
+  psql,
+} from "./compose.js";
 import { E2E_SECRETS, MEMBER, MFA_USER, TENANTS } from "./e2e-env.js";
 import type { Fixtures } from "./fixtures.js";
 
@@ -20,14 +24,12 @@ import type { Fixtures } from "./fixtures.js";
  *  2. provision BOTH tenants via the real CLI (the token gate is what
  *     allows tenant N+1 — a first-run install could never hold two),
  *  3. accept each admin's invite through the real endpoint,
- *  4. land the role-less fixture users via a `user_tokens` row + the
- *     same invite-accept flow — the only seam for a non-admin user
- *     while `AUTH_MAILER` is Noop (a `POST /auth/invite` token exits
- *     only through the mailer port, so it is unrecoverable; canon
- *     ships no low-privilege role — `tenant-admin` holds every seeded
- *     key, so an admin can never see PERMISSION_DENIED), then reset
- *     their MFA state — a stale lane keeps enrollment, fixtures start
- *     unenrolled,
+ *  4. land the role-less fixture users through the same headless
+ *     `dist/invite.js` operator seam a Noop-mailer install uses, then
+ *     the real invite-accept flow (canon ships no low-privilege role —
+ *     `tenant-admin` holds every seeded key, so an admin can never see
+ *     PERMISSION_DENIED), then reset their catalog-side MFA state — a
+ *     stale lane keeps enrollment, fixtures start unenrolled,
  *  5. write `.auth/fixtures.json` — the tenant ids the specs resolve.
  */
 export default async function globalSetup(): Promise<void> {
@@ -74,35 +76,53 @@ export default async function globalSetup(): Promise<void> {
     }
   }
 
-  // The role-less fixtures — a user_tokens invite row (token_hash =
-  // sha256(raw), matching AuthTokenService.hashToken) consumed through
-  // the real invite-accept endpoint: user creation is the shipped
-  // path; only the token's ISSUANCE is a fixture.
+  // The role-less fixtures — adr/0008 invitations must belong to an
+  // invited principal, so the bare user_tokens fixture row is gone. The
+  // headless operator CLI creates/reuses the principal and returns the
+  // credential; acceptance remains the shipped HTTP path.
   for (const user of [MEMBER, MFA_USER]) {
-    if (!(await canLogin(TENANTS.alpha, user.email, user.password))) {
-      const raw = `e2e-${user.email}-invite`;
-      const hash = createHash("sha256").update(raw, "utf8").digest("hex");
-      await psql`INSERT INTO business.user_tokens
-        (tenant_id, email, type, token_hash, expires_at, status)
-        VALUES (${tenants["e2e-alpha"]!.tenantId}, ${user.email},
-        'invite', ${hash}, now() + interval '3 days', 'pending')
-        ON CONFLICT (tenant_id, token_hash) DO NOTHING`;
+    const status = await psql`SELECT status FROM business.users
+      WHERE tenant_id = ${tenants["e2e-alpha"]!.tenantId}
+      AND normalized_email = lower(${user.email})`;
+    if (status === "" || status === "invited") {
+      const invite = await inviteUser({
+        tenantSlug: TENANTS.alpha.slug,
+        email: user.email,
+        displayName: user.displayName,
+      });
       await acceptInvite(TENANTS.alpha, {
-        token: raw,
+        token: invite.token,
         password: user.password,
         displayName: user.displayName,
       });
+    } else if (status !== "active") {
+      throw new Error(
+        `${user.email}: fixture principal has unexpected status ${status}`,
+      );
     }
   }
 
   // Fixture users always start UNENROLLED. A stale lane (re-run without
   // `down -v`) keeps the mfa spec's enrollment — canLogin() still says
-  // true (mfaRequired is a 2xx), so the recreate branch above skips and
+  // true (mfaRequired is a 2xx), so the invite branch above skips and
   // the spec's login() would die on mfaRequired before the enroll leg.
-  await psql`UPDATE business.users
+  // MFA is Account-global catalog state under adr/0008; clear it there.
+  await psql`DELETE FROM catalog.mfa_recovery_codes rc
+    USING catalog.account_emails ae
+    WHERE rc.platform_user_id = ae.platform_user_id
+    AND lower(ae.email) IN (lower(${MEMBER.email}),
+    lower(${MFA_USER.email}))`;
+  await psql`UPDATE catalog.platform_users pu
     SET mfa_enabled = false, totp_secret = NULL
-    WHERE tenant_id = ${tenants["e2e-alpha"]!.tenantId}
-    AND normalized_email IN (lower(${MEMBER.email}),
+    FROM catalog.account_emails ae
+    WHERE ae.platform_user_id = pu.id
+    AND lower(ae.email) IN (lower(${MEMBER.email}),
+    lower(${MFA_USER.email}))`;
+  await psql`UPDATE catalog.platform_sessions ps
+    SET mfa_verified_at = NULL
+    FROM catalog.account_emails ae
+    WHERE ae.platform_user_id = ps.platform_user_id
+    AND lower(ae.email) IN (lower(${MEMBER.email}),
     lower(${MFA_USER.email}))`;
 
   const fixtures: Fixtures = {

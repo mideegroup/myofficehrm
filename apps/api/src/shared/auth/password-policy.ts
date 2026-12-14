@@ -287,9 +287,19 @@ export function applySaasPrivilegedMfaPolicy(
 ): SecurityPolicyView {
   const privileged =
     roleKeys?.some((key) => SAAS_PRIVILEGED_ROLE_KEYS.includes(key)) ?? false;
-  return deploymentTopology === "saas" && privileged
-    ? { ...policy, requireMfa: true }
-    : policy;
+  if (!(deploymentTopology === "saas" && privileged)) return policy;
+  return {
+    ...policy,
+    requireMfa: true,
+    // Rows written before the SaaS policy-write guard may carry an empty
+    // method list. TOTP is the only supported method, so the mandate heals
+    // that legacy state to the default rather than converting it into an
+    // unrecoverable privileged-administrator lockout.
+    allowedMfaMethods:
+      policy.allowedMfaMethods.length === 0
+        ? ["totp"]
+        : policy.allowedMfaMethods,
+  };
 }
 
 /**

@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.8
+version: 0.9
 owner: product owner
 depends-on: 00 (non-negotiables, F6–F8, D7, D23), 03 (§9 field groups,
             entities), adr/0008 (Accounts + token exchange), adr/0009
@@ -62,7 +62,10 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
 - **Password reset** (`AccountToken`) is delivered only to a *verified*
   primary or recovery address — an offboarded employee who lost the
   corporate mailbox recovers through their personal recovery email —
-  revokes all platform sessions, and never disables MFA
+  revokes all platform sessions, and never disables MFA. Active and
+  invited Accounts are both resettable; resetting an invited Account
+  preserves `invited` status, so recovery never becomes sign-in
+  capability before a valid invitation links and activates it
 - Global login telemetry → `AccountAuthEvent`; constant-shape failures
   (unknown account / wrong password / locked / non-active are
   indistinguishable in response and timing)
@@ -80,7 +83,11 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
     the tenant-wide flag is false. Not enrolled → `MFA_ENROLLMENT_REQUIRED`
     (enroll globally, then enter); enrolled but the platform session not
     MFA-verified → `MFA_STEP_UP_REQUIRED`; verified →
-    **enters immediately — no double 2FA**
+    **enters immediately — no double 2FA**. SaaS policy writes MUST NOT
+    remove the last supported MFA method. A pre-existing empty method list
+    is treated as `{totp}` for those mandated roles — the safe repair
+    transition, since TOTP is the only supported method — never as a
+    privileged-administrator lockout
   - `minPasswordLength` / `requiredPasswordClasses` /
     `maxPasswordAgeDays` vs the Account's non-secret password profile →
     `passwordChangeRequired` for that tenant, never a silent pass

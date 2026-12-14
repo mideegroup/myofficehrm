@@ -1,9 +1,7 @@
-import { createHash } from "node:crypto";
-
 import { expect, test } from "@playwright/test";
 
 import { acceptInvite, canLogin, login } from "../src/api.js";
-import { psql } from "../src/compose.js";
+import { inviteUser, psql, resetPasswordToken } from "../src/compose.js";
 import { loadFixtures } from "../src/fixtures.js";
 import { TENANTS } from "../src/e2e-env.js";
 
@@ -14,15 +12,14 @@ import { TENANTS } from "../src/e2e-env.js";
  * `POST /auth/password-reset/confirm`, end to end in a real browser.
  *
  * The mailer seam is `NoopAuthMailer`, so the token the api issued
- * through the request is unrecoverable by design — the spec plants a
- * `user_tokens` `passwordReset` row directly (`token_hash` =
- * sha256(raw)), the SAME seam global-setup uses for fixture invites,
- * then drives the confirm UI with the known raw. The dedicated
- * fixture user lands through a `user_tokens` invite row + the real
- * invite-accept endpoint (also the global-setup pattern); the reset
- * target password is unique per run so the password-history rule
- * (`PASSWORD_POLICY_VIOLATION`/`recently-used`) never collides with a
- * previous run's rotation on a live lane.
+ * through the request is unrecoverable by design — the spec mints one
+ * through the same `dist/invite.js reset` operator seam a real
+ * Noop-mailer install uses, then drives the confirm UI with the known
+ * raw. The dedicated fixture user lands through the operator invite
+ * seam + the real invite-accept endpoint (the global-setup pattern);
+ * the reset target password is unique per run so the password-history
+ * rule (`PASSWORD_POLICY_VIOLATION`/`recently-used`) never collides
+ * with a previous run's rotation on a live lane.
  *
  * The no-enumeration contract (`07` §1): the request response is
  * identical whether or not the email resolves — asserted for a real
@@ -36,37 +33,32 @@ const RESET_USER = {
   displayName: "Reset User",
   password: "E2e-Reset-Passw0rd-1",
 };
-const INVITE_TOKEN_RAW = `e2e-${RESET_USER.email}-invite`;
-const RESET_TOKEN_RAW = "e2e-password-reset-token-fixture";
-
-const sha256 = (value: string): string =>
-  createHash("sha256").update(value, "utf8").digest("hex");
-
 /** Converge the fixture user and report the password it currently
  *  accepts, when knowable: the seed password on a fresh lane or an
  *  un-rotated carryover; `null` when a prior run's unique reset target
  *  survives (unrecoverable — and unneeded — by design). Lands the user
- *  through the invite row + the real accept endpoint when absent. */
+ *  through the operator invite seam + the real accept endpoint when
+ *  absent or still invited. */
 async function ensureResetUser(tenantId: string): Promise<string | null> {
   if (await canLogin(alpha, RESET_USER.email, RESET_USER.password)) {
     return RESET_USER.password;
   }
-  const userId = await psql`SELECT id FROM business.users
+  const status = await psql`SELECT status FROM business.users
     WHERE tenant_id = ${tenantId}
     AND normalized_email = lower(${RESET_USER.email})`;
-  if (userId !== "") return null;
-  // Delete-then-insert: a used fixture invite row from an earlier run
-  // must not block the fresh pending one (`ON CONFLICT DO NOTHING`
-  // would keep the consumed row and the accept would die on it).
-  await psql`DELETE FROM business.user_tokens
-    WHERE tenant_id = ${tenantId} AND token_hash = ${sha256(INVITE_TOKEN_RAW)}`;
-  await psql`INSERT INTO business.user_tokens
-    (tenant_id, email, type, token_hash, expires_at, status)
-    VALUES (${tenantId}, ${RESET_USER.email},
-    'invite', ${sha256(INVITE_TOKEN_RAW)}, now() + interval '3 days',
-    'pending')`;
+  if (status === "active") return null;
+  if (status !== "" && status !== "invited") {
+    throw new Error(
+      `${RESET_USER.email}: fixture principal has unexpected status ${status}`,
+    );
+  }
+  const invite = await inviteUser({
+    tenantSlug: alpha.slug,
+    email: RESET_USER.email,
+    displayName: RESET_USER.displayName,
+  });
   await acceptInvite(alpha, {
-    token: INVITE_TOKEN_RAW,
+    token: invite.token,
     password: RESET_USER.password,
     displayName: RESET_USER.displayName,
   });
@@ -122,19 +114,12 @@ test("forgot-password request is oracle-free; the reset link round-trips to a ne
     page.getByText(/If an account exists for that address/),
   ).toBeVisible();
 
-  // ── The token the link carries — planted the way global-setup does. ──
-  const userId = await psql`SELECT id FROM business.users
-    WHERE tenant_id = ${tenantId}
-    AND normalized_email = lower(${RESET_USER.email})`;
-  await psql`DELETE FROM business.user_tokens
-    WHERE tenant_id = ${tenantId} AND token_hash = ${sha256(RESET_TOKEN_RAW)}`;
-  await psql`INSERT INTO business.user_tokens
-    (tenant_id, user_id, type, token_hash, expires_at, status)
-    VALUES (${tenantId}, ${userId}, 'passwordReset',
-    ${sha256(RESET_TOKEN_RAW)}, now() + interval '30 minutes', 'pending')`;
+  // ── The token the link carries — minted against the catalog Account
+  // through the operator seam (adr/0008), not planted in user_tokens. ──
+  const reset = await resetPasswordToken({ email: RESET_USER.email });
 
   // ── Confirm step — the emailed link's shape. ──
-  await page.goto(`${alpha.origin}/reset-password?token=${RESET_TOKEN_RAW}`);
+  await page.goto(`${alpha.origin}/reset-password?token=${reset.token}`);
   await page.locator("#reset-password").fill(newPassword);
   await page.locator("#reset-confirm").fill(newPassword);
   await page.getByRole("button", { name: "Reset password" }).click();

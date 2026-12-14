@@ -2,14 +2,14 @@
 
 <!--
 status: normative
-version: 0.12
+version: 0.13
 class: normative
 owner: product owner
 depends-on: 00 (F3, F6–F8, F13, D4, D8, D19, D23, D24), 03 (catalog schema, §11 RLS/migration rules),
             adr/0007 (placement + isolation tiers), adr/0008 (Accounts),
             adr/0009 (principals), adr/0010 (placement routing),
             12 (procurement assets)
-last-updated: 2026-12-14
+last-updated: 2026-12-15
 -->
 
 Deployment topology and the operations layer for all three modes. One
@@ -38,7 +38,10 @@ security effect is the canon SaaS mandate that seeded privileged tenant
 roles require MFA even when the tenant-wide `SecurityPolicy.requireMfa` is
 false (`07` §1). `TENANT_FIXED_ID`, `TENANT_HOST_MAP`, and
 `TENANT_BASE_DOMAIN` remain tenant-resolution sources and MUST NOT be used
-as proxies for topology.
+as proxies for topology. UUID configuration is case-insensitive:
+`TENANT_FIXED_ID` is accepted in either spelling and canonicalized to
+PostgreSQL's lowercase output before resolution, auto-selection, and
+host/token comparisons.
 
 The self-hosted row is the differentiator — `01`'s "easy to install" means
 *one compose file and Postgres*. Every optional dependency is exactly that:

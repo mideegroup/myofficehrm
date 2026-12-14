@@ -48,8 +48,8 @@ export const TENANTS = {
 } as const;
 
 /** Role-less fixture users — no canon low-privilege role exists
- *  (SEED_ROLES ships `tenant-admin` only), so these land through a
- *  user_tokens fixture row + the REAL invite-accept endpoint. */
+ *  (SEED_ROLES ships `tenant-admin` only), so these land through the
+ *  headless operator invite seam + the REAL invite-accept endpoint. */
 export const MEMBER = {
   email: "member@alpha.e2e.test",
   displayName: "Member User",

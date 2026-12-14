@@ -140,7 +140,10 @@ typed columns — tenant admins edit it via `withTenant()`, and
   **enters immediately**. MFA is verified once per platform session.
 - `allowed_mfa_methods` (`{totp}` today), `session_idle_minutes`,
   `session_absolute_minutes`, `sso_enforced` (reserved, inert until the
-  SSO pack).
+  SSO pack). SaaS policy writes must not empty the method list; a
+  pre-existing empty list is treated as `{totp}` for the mandated
+  privileged roles so enforcement cannot lock those administrators out
+  of the repair surface.
 - `min_password_length`, `required_password_classes`,
   `max_password_age_days` — evaluated against the Account's
   `password_profile` / `last_password_change_at`; a failure returns
@@ -212,7 +215,10 @@ server-side (`00` §3 amended). Sources:
    tier, login, picker, and app share **one origin**; the token is the
    resolution source (new `TenantContextValue.source = "token"`).
 
-If host and token both resolve, they MUST agree — otherwise 401. Routes
+If host and token both resolve, they MUST agree — otherwise 401. UUID
+spelling is case-insensitive: `TENANT_FIXED_ID` is canonicalized to
+PostgreSQL's lowercase form at configuration validation, and the host-bound
+tenant-selection comparison is case-insensitive for defense in depth. Routes
 are tenant-scoped by default; `@PlatformScope()` marks the routes that
 accept the platform token without tenant context (login, refresh,
 logout, mfa/*, tenants, select-tenant, account/*, password-reset/*,
@@ -233,7 +239,10 @@ ids remain ignored as resolution sources.
   requires re-authentication and notifies the primary address.
 - Password reset is delivered only to a **verified** primary or
   recovery address, revokes all platform sessions, and never disables
-  MFA.
+  MFA. Active and invited Accounts are both resettable; reset preserves
+  `invited` status, so a recipient can repair credentials interrupted
+  by invitation revocation without becoming sign-in capable before a
+  valid replacement invitation links and activates the Account.
 
 ### Invite acceptance
 

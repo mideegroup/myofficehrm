@@ -17,8 +17,8 @@ import type {
  * context.
  *
  * `@PlatformScope()` — the routes that run WITHOUT tenant context and
- * accept only the `aud=platform` token: login, refresh, logout, mfa/*,
- * memberships, select-tenant, account/*, password-reset/*,
+ * accept only the `aud=platform` token: health, setup/*, login, refresh,
+ * logout, mfa/*, memberships, select-tenant, account/*, password-reset/*,
  * email/verify, invite/accept, csrf. Audiences are never
  * interchangeable — a tenant token on a platform route (or the reverse)
  * is a 401.

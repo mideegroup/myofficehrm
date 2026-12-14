@@ -3,12 +3,15 @@ import { Inject, Injectable } from "@nestjs/common";
 import {
   findAccountById,
   findAccountByVerifiedEmail,
+  findAccountEmailByNormalized,
   insertAccountToken,
   listAccountEmails,
+  lockAccountById,
   lockAccountTokenByHash,
   markAccountEmailVerified,
   markAccountToken,
   revokePendingAccountTokens,
+  type AccountRow,
   type AccountTokenType,
   type PlatformExecutor,
 } from "@myofficehrm/db-catalog";
@@ -26,6 +29,12 @@ import { AccountAuthService } from "./account-auth.service.js";
 const RESET_TTL_MINUTES = 30;
 const VERIFY_TTL_HOURS = 24;
 
+/** Credential recovery never widens lifecycle state: active stays active,
+ *  invited stays invited, and disabled/deleted stay closed. */
+function isPasswordResettable(account: AccountRow): boolean {
+  return account.status === "active" || account.status === "invited";
+}
+
 /**
  * Account tokens (adr/0008, spec 03 §2 AccountToken) — password reset
  * and email verification on the catalog Account (the tenant invite
@@ -36,8 +45,11 @@ const VERIFY_TTL_HOURS = 24;
  * Password reset is delivered ONLY to a VERIFIED address — primary OR
  * recovery (an offboarded employee recovers through their personal
  * recovery address) — revokes every platform session, and never
- * disables MFA. The request is oracle-free: an unknown/unverified
- * address answers `ok` like a known one.
+ * disables MFA. ACTIVE and INVITED Accounts are resettable; the reset
+ * preserves `invited` status, so credential recovery never becomes
+ * sign-in capability before a valid invitation links and activates the
+ * Account. The request is oracle-free: an unknown/unverified address
+ * answers `ok` like a known one.
  */
 @Injectable()
 export class AccountTokenService {
@@ -55,7 +67,7 @@ export class AccountTokenService {
     const found = await this.platform.run((db) =>
       findAccountByVerifiedEmail(db, normalized),
     );
-    if (found === undefined || found.account.status !== "active") {
+    if (found === undefined || !isPasswordResettable(found.account)) {
       await this.auth.event(
         {
           eventType: "password-reset-request",
@@ -95,7 +107,9 @@ export class AccountTokenService {
    * address of the Account, the new password passes the platform policy,
    * then ONE platform tx sets the credential, revokes every platform
    * session (`credential-change` — every tenant session dies via psid),
-   * consumes the token, and audits. MFA is untouched.
+   * consumes the token, and audits. MFA and Account status are untouched —
+   * in particular, an INVITED Account recovers its credential without
+   * becoming sign-in capable.
    */
   async resetPassword(
     input: { token: string; newPassword: string },
@@ -121,11 +135,12 @@ export class AccountTokenService {
     const account = await this.platform.run((db) =>
       findAccountById(db, peek.platformUserId),
     );
+    const targetEmail = peek.targetEmail;
     if (
       account === undefined ||
-      account.status !== "active" ||
-      peek.targetEmail === null ||
-      !(await this.auth.isVerifiedAddressOf(account.id, peek.targetEmail))
+      !isPasswordResettable(account) ||
+      targetEmail === null ||
+      !(await this.auth.isVerifiedAddressOf(account.id, targetEmail))
     ) {
       throw invalidUserToken();
     }
@@ -135,9 +150,25 @@ export class AccountTokenService {
       if (token === undefined || token.status !== "pending") {
         throw invalidUserToken();
       }
+      // Re-lock and re-validate in the commit unit: a concurrent erase must
+      // not receive a fresh credential, and a concurrent activation/race must
+      // not let this write resurrect or alter an unexpected Account state.
+      // `applyCredential` never writes `status`, so a still-invited Account
+      // remains invited through the reset.
+      const lockedAccount = await lockAccountById(tx, account.id);
+      const target = await findAccountEmailByNormalized(tx, targetEmail);
+      if (
+        lockedAccount === undefined ||
+        !isPasswordResettable(lockedAccount) ||
+        target === undefined ||
+        target.platformUserId !== account.id ||
+        target.verifiedAt === null
+      ) {
+        throw invalidUserToken();
+      }
       await this.auth.applyCredential(
         tx,
-        account,
+        lockedAccount,
         newHash,
         input.newPassword,
         meta,
@@ -235,7 +266,7 @@ export class AccountTokenService {
    * The operator path (`invite.js reset`) — mints a reset token for the
    * Account behind a VERIFIED address and returns the raw value to the
    * operator (no enumeration concern: it answers the operator).
-   * `undefined` = no active Account owns a verified address.
+   * `undefined` = no active/invited Account owns a verified address.
    */
   async mintPasswordResetForOperator(
     email: string,
@@ -246,7 +277,7 @@ export class AccountTokenService {
     const found = await this.platform.run((db) =>
       findAccountByVerifiedEmail(db, normalized),
     );
-    if (found === undefined || found.account.status !== "active") {
+    if (found === undefined || !isPasswordResettable(found.account)) {
       return undefined;
     }
     const expiresAt = new Date(Date.now() + RESET_TTL_MINUTES * 60_000);
