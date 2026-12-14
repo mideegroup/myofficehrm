@@ -57,6 +57,11 @@ versioning follows SemVer once tagged releases begin.
   replacement invitation activates it; uppercase `TENANT_FIXED_ID` spelling
   is canonicalized so fixed-deployment auto-entry and host binding agree
   (specs `03` v1.20, `07` v0.9, `14` v0.13; ADR 0008 semantics updated).
+  Entitlement operator fix: the CLI reads its fixed-tenant default from the
+  validated `ConfigService` and canonicalizes `--tenant` UUID spelling, while
+  `EntitlementService` canonicalizes defensively at the fixed-tenant
+  comparison; uppercase `TENANT_FIXED_ID` can no longer make license upload
+  or refresh reject the configured tenant.
   **Pre-release schema reset:** CREATE migrations are reshaped and renumbered
   contiguously to 0001–0092; development databases must be rebuilt with
   `docker compose down -v` (destroys local database volumes; export anything
