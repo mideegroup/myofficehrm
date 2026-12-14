@@ -231,7 +231,9 @@ function actor(
   const permissions = new Set(extra.permissions ?? []);
   return {
     userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: tenantId as TenantId,
     user: {
       email: "workflows-spec@example.invalid",
@@ -296,10 +298,9 @@ async function seedUser(tenantId: string): Promise<UserRow> {
     authRepo.createUser({
       email,
       normalizedEmail: normalizeEmail(email),
-      passwordHash: "spec-not-a-login",
+      platformUserId: randomUUID(),
       displayName: "Workflows Spec User",
       status: "active",
-      emailVerifiedAt: new Date(),
     }),
   );
   seededUserIds.push({ tenantId, userId: user.id });
@@ -400,7 +401,6 @@ async function auditLog(tenantId: string) {
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
-  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "cd".repeat(32);
   app = await bootContext();
   context = app.get(TenantContext);

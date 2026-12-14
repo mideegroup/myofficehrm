@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 1.16
+version: 1.17
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D25), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity), adr/0010 (placement routing)
-last-updated: 2026-12-12
+last-updated: 2026-12-14
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -122,6 +122,12 @@ kept; meaning widened from "vendor operators" to every person. Never
 tenant authorization: tenant access is a business-schema `User`
 principal (§3) linked by `User.platformUserId`.
 
+All Account-owned catalog foreign keys use `ON DELETE RESTRICT`, including
+AccountToken and PlatformOperatorGrant. Account erasure is the explicit
+owner-tier child cleanup and tombstone operation in §11, never a parent
+DELETE. Catalog mutable tables use `created_at` / `updated_at`; append-only
+tables use `created_at` only, without business actor columns or rowversion.
+
 ```text
 Account (platform_users):
   id
@@ -142,7 +148,7 @@ Account (platform_users):
 
 PlatformSession:
   id
-  platformUserId          -- FK → Account ON DELETE CASCADE
+  platformUserId          -- FK → Account ON DELETE RESTRICT
   refreshTokenHash        -- sha256 of `<id>.<secret>`; raw never stored
   authMethod              -- password | sso
   mfaVerifiedAt?          -- set when the second factor passed — MFA is
@@ -162,7 +168,7 @@ breach — accepted, `adr/0008`).
 ### AccountEmail
 ```text
 id
-platformUserId          -- FK → Account ON DELETE CASCADE
+platformUserId          -- FK → Account ON DELETE RESTRICT
 email                   -- display form
 normalizedEmail         -- UNIQUE globally — ONE namespace across primary
                         -- and recovery: an address can never be one
@@ -195,12 +201,13 @@ AccountPasswordHistory: id, platformUserId, passwordHash, createdAt
 MfaRecoveryCode:        id, platformUserId, codeHash, usedAt?, createdAt
                         -- one-time; hashed at rest
 ```
-Both CASCADE with the Account.
+Both reference the Account with `ON DELETE RESTRICT`; owner-tier Account
+erasure explicitly deletes these children before tombstoning the Account.
 
 ### UserIdentity  (schema only — no writer until the SSO pack)
 ```text
 id
-platformUserId          -- FK → Account ON DELETE CASCADE
+platformUserId          -- FK → Account ON DELETE RESTRICT
 provider                -- oidc | saml (password stays on the Account row)
 subject                 -- provider-issued subject
 tenant_id?              -- set = tenant-scoped corporate identity;
@@ -216,7 +223,7 @@ authoritative — `select-tenant` re-verifies the business principal.
 
 ```text
 id
-platformUserId          -- FK → Account ON DELETE CASCADE
+platformUserId          -- FK → Account ON DELETE RESTRICT
 tenant_id               -- FK → Tenant (plain reference)
 businessUserId          -- VALUE ref → business User principal (§12)
 status                  -- mirror of the principal status
@@ -244,8 +251,11 @@ password-reset, email-change, lockout) — platform-side, the counterpart
 of the tenant `AuthenticationEvent` (§3), which records tenant entry.
 
 ```text
-id, platformUserId?, eventType, success, failureReason?, ip, userAgent,
+id, platformUserId?, emailAttempted?, eventType, success, failureReason?, ip, userAgent,
 createdAt
+-- platformUserId: FK → Account ON DELETE RESTRICT
+-- emailAttempted: normalized address, including misses with no Account;
+-- scrubbed during Account erasure
 
 INDEX (platform_user_id, ip, created_at)   -- progressive-lockout window
 ```
@@ -1624,10 +1634,14 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   `app_runtime`; owner-tier tenant teardown deletes principals last.
 - **Account erasure** is a separate catalog operator path (`adr/0008`):
   allowed only when the Account has no non-revoked memberships (or after
-  each tenant is anonymised); deletes the Account and its CASCADE
-  children (emails, tokens, password history, recovery codes, identities,
-  platform sessions, memberships). `platform_audit_logs` is untouched;
-  `PlatformDek` is never shredded by it.
+  each tenant is anonymised). The Account is retained as a tombstone:
+  set status to `deleted`, scrub display name, null password hash, TOTP
+  secret and password-profile fields, and disable MFA. Explicitly delete
+  its emails, tokens, password history, recovery codes, identities,
+  platform sessions, operator grants and memberships in FK-safe order;
+  all Account-owned catalog FKs use `ON DELETE RESTRICT`. Scrub
+  `AccountAuthEvent.emailAttempted` while retaining event telemetry.
+  `platform_audit_logs` is untouched; `PlatformDek` is never shredded by it.
 - Transactions stay inside one DB/one executor. Cross-domain writes
   (invite acceptance → catalog Account → business principal link →
   `TenantMembership`) are orchestrated idempotently with reconciliation,

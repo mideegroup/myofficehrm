@@ -13,6 +13,7 @@ import {
   numeric,
   pgSchema,
   primaryKey,
+  smallint,
   text,
   timestamp,
   unique,
@@ -30,8 +31,10 @@ import {
  * set in `migrations/` is its source of truth; the coverage check
  * asserts it structurally).
  *
- * Mirrors `migrations/0010–0021` — the `withTenant()` executor card
- * consumes these.
+ * Mirrors `migrations/0018–0027` — the `withTenant()` executor card
+ * consumes these. Credentials are not tenant data (adr/0008): the
+ * Account, its emails/tokens/recovery codes and platform sessions live in
+ * the catalog schema set.
  */
 export const business = pgSchema("business");
 
@@ -51,19 +54,10 @@ export const users = business.table(
     isVisible: boolean("is_visible").notNull().default(true),
     email: text("email"),
     normalizedEmail: text("normalized_email"),
-    emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
-    passwordHash: text("password_hash").notNull(),
     displayName: text("display_name").notNull(),
     status: text("status", {
       enum: ["invited", "active", "disabled", "revoked"],
     }).notNull(),
-    failedLoginAttempts: integer("failed_login_attempts").notNull().default(0),
-    lockedUntil: timestamp("locked_until", { withTimezone: true }),
-    lastPasswordChangeAt: timestamp("last_password_change_at", {
-      withTimezone: true,
-    }),
-    mfaEnabled: boolean("mfa_enabled").notNull().default(false),
-    totpSecret: text("totp_secret"),
     lastAccessAt: timestamp("last_access_at", { withTimezone: true }),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdBy: uuid("created_by"),
@@ -130,57 +124,19 @@ export const users = business.table(
   ],
 );
 
-export const passwordHistory = business.table(
-  "password_history",
-  {
-    tenantId: uuid("tenant_id").notNull(),
-    id: uuid("id").notNull().defaultRandom(),
-    userId: uuid("user_id").notNull(),
-    passwordHash: text("password_hash").notNull(),
-    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
-    createdBy: uuid("created_by"),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    updatedBy: uuid("updated_by"),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    deletedBy: uuid("deleted_by"),
-    deletedAt: timestamp("deleted_at", { withTimezone: true }),
-  },
-  (t) => [
-    primaryKey({ columns: [t.tenantId, t.id] }),
-    foreignKey({
-      columns: [t.tenantId, t.userId],
-      foreignColumns: [users.tenantId, users.id],
-    }).onDelete("cascade"),
-    index("password_history_tenant_user_idx").on(t.tenantId, t.userId),
-    foreignKey({
-      name: "password_history_created_by_actor_fkey",
-      columns: [t.tenantId, t.createdBy],
-      foreignColumns: [users.tenantId, users.id],
-    }).onDelete("restrict"),
-    foreignKey({
-      name: "password_history_updated_by_actor_fkey",
-      columns: [t.tenantId, t.updatedBy],
-      foreignColumns: [users.tenantId, users.id],
-    }).onDelete("restrict"),
-    foreignKey({
-      name: "password_history_deleted_by_actor_fkey",
-      columns: [t.tenantId, t.deletedBy],
-      foreignColumns: [users.tenantId, users.id],
-    }).onDelete("restrict"),
-  ],
-);
-
+/**
+ * `user_tokens` — spec 03 §3 UserToken (invite only, adr/0008). Reset /
+ * verify / email-change tokens live on the catalog Account
+ * (`catalog.account_tokens`). `acceptedPlatformUserId` is a VALUE ref to
+ * the Account that accepted (03 §12).
+ */
 export const userTokens = business.table(
   "user_tokens",
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     userId: uuid("user_id"),
-    // nullable — an invite may precede the User row
+    // the invited principal
     email: text("email"),
     employeeId: uuid("employee_id"),
     // value ref — Employee lands with org schema
@@ -201,8 +157,8 @@ export const userTokens = business.table(
     deletedBy: uuid("deleted_by"),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     usedAt: timestamp("used_at", { withTimezone: true }),
-    // value ref to a User id
     acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    acceptedPlatformUserId: uuid("accepted_platform_user_id"),
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
@@ -211,10 +167,7 @@ export const userTokens = business.table(
       columns: [t.tenantId, t.userId],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("cascade"),
-    check(
-      "user_tokens_type_check",
-      sql`${t.type} IN ('invite', 'passwordReset', 'emailVerify')`,
-    ),
+    check("user_tokens_type_check", sql`${t.type} IN ('invite')`),
     check(
       "user_tokens_status_check",
       sql`${t.status} IN ('pending', 'used', 'revoked', 'expired')`,
@@ -621,17 +574,26 @@ export const scopeGroupMembers = business.table(
   ],
 );
 
+/**
+ * `sessions` — spec 03 §3 Session (tenant session, adr/0008): a child of
+ * a catalog PlatformSession by VALUE ref (`platformSessionId`); no
+ * refresh credential. The partial unique is the create-or-reuse anchor.
+ */
 export const sessions = business.table(
   "sessions",
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     userId: uuid("user_id").notNull(),
-    refreshTokenHash: text("refresh_token_hash").notNull(),
+    platformSessionId: uuid("platform_session_id").notNull(),
+    mfaSatisfiedAt: timestamp("mfa_satisfied_at", { withTimezone: true }),
     deviceInfo: text("device_info"),
     userAgent: text("user_agent"),
     ip: inet("ip"),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    idleExpiresAt: timestamp("idle_expires_at", {
+      withTimezone: true,
+    }).notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdBy: uuid("created_by"),
@@ -652,12 +614,15 @@ export const sessions = business.table(
     foreignKey({
       columns: [t.tenantId, t.userId],
       foreignColumns: [users.tenantId, users.id],
-    }).onDelete("cascade"),
+    }).onDelete("restrict"),
     check(
       "sessions_revoked_reason_check",
-      sql`${t.revokedReason} IS NULL OR ${t.revokedReason} IN ('user-signout', 'admin-revoke', 'reuse-detected', 'expired', 'credential-change')`,
+      sql`${t.revokedReason} IS NULL OR ${t.revokedReason} IN ('user-signout', 'admin-revoke', 'expired', 'credential-change', 'principal-revoked')`,
     ),
     index("sessions_tenant_user_idx").on(t.tenantId, t.userId),
+    uniqueIndex("sessions_tenant_platform_session_live_key")
+      .on(t.tenantId, t.platformSessionId)
+      .where(isNull(t.revokedAt)),
     foreignKey({
       name: "sessions_created_by_actor_fkey",
       columns: [t.tenantId, t.createdBy],
@@ -670,51 +635,6 @@ export const sessions = business.table(
     }).onDelete("restrict"),
     foreignKey({
       name: "sessions_deleted_by_actor_fkey",
-      columns: [t.tenantId, t.deletedBy],
-      foreignColumns: [users.tenantId, users.id],
-    }).onDelete("restrict"),
-  ],
-);
-
-export const mfaRecoveryCodes = business.table(
-  "mfa_recovery_codes",
-  {
-    tenantId: uuid("tenant_id").notNull(),
-    id: uuid("id").notNull().defaultRandom(),
-    userId: uuid("user_id").notNull(),
-    codeHash: text("code_hash").notNull(),
-    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
-    createdBy: uuid("created_by"),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    updatedBy: uuid("updated_by"),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    deletedBy: uuid("deleted_by"),
-    deletedAt: timestamp("deleted_at", { withTimezone: true }),
-    usedAt: timestamp("used_at", { withTimezone: true }),
-  },
-  (t) => [
-    primaryKey({ columns: [t.tenantId, t.id] }),
-    foreignKey({
-      columns: [t.tenantId, t.userId],
-      foreignColumns: [users.tenantId, users.id],
-    }).onDelete("cascade"),
-    index("mfa_recovery_codes_tenant_user_idx").on(t.tenantId, t.userId),
-    foreignKey({
-      name: "mfa_recovery_codes_created_by_actor_fkey",
-      columns: [t.tenantId, t.createdBy],
-      foreignColumns: [users.tenantId, users.id],
-    }).onDelete("restrict"),
-    foreignKey({
-      name: "mfa_recovery_codes_updated_by_actor_fkey",
-      columns: [t.tenantId, t.updatedBy],
-      foreignColumns: [users.tenantId, users.id],
-    }).onDelete("restrict"),
-    foreignKey({
-      name: "mfa_recovery_codes_deleted_by_actor_fkey",
       columns: [t.tenantId, t.deletedBy],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
@@ -770,13 +690,27 @@ export const apiKeys = business.table(
   ],
 );
 
+/**
+ * `authentication_events` — spec 03 §3 AuthenticationEvent: tenant-ENTRY
+ * auditing (adr/0008). Global login telemetry is the catalog
+ * `account_auth_events`.
+ */
 export const authenticationEvents = business.table(
   "authentication_events",
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
     userId: uuid("user_id"),
-    eventType: text("event_type").notNull(),
+    eventType: text("event_type", {
+      enum: [
+        "tenant-entry",
+        "tenant-session-revoke",
+        "mfa-step-up",
+        "principal-status-change",
+        "invite-issue",
+        "invite-accept",
+      ],
+    }).notNull(),
     success: boolean("success").notNull(),
     failureReason: text("failure_reason"),
     ip: inet("ip"),
@@ -795,6 +729,10 @@ export const authenticationEvents = business.table(
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
+    check(
+      "authentication_events_event_type_check",
+      sql`${t.eventType} IN ('tenant-entry', 'tenant-session-revoke', 'mfa-step-up', 'principal-status-change', 'invite-issue', 'invite-accept')`,
+    ),
     index("authentication_events_tenant_created_idx").on(
       t.tenantId,
       t.createdAt,
@@ -868,22 +806,32 @@ export const tenantSettings = business.table(
   ],
 );
 
-// spec 03 §3 models this as THE tenant-level policy — a singleton per
-// tenant (UNIQUE (tenant_id)); a second row would be ambiguous config.
-export const passwordPolicies = business.table(
-  "password_policies",
+/**
+ * spec 03 §3 SecurityPolicy (was PasswordPolicy — adr/0008): THE tenant
+ * ENTRY policy, a singleton per tenant (UNIQUE (tenant_id)). Evaluated
+ * by select-tenant against the Account's MFA state + password profile;
+ * the credential itself is the platform credential policy's job.
+ */
+export const securityPolicies = business.table(
+  "security_policies",
   {
     tenantId: uuid("tenant_id").notNull(),
     id: uuid("id").notNull().defaultRandom(),
-    minLength: integer("min_length").notNull(),
-    requireUppercase: boolean("require_uppercase").notNull(),
-    requireLowercase: boolean("require_lowercase").notNull(),
-    requireDigit: boolean("require_digit").notNull(),
-    requireSpecial: boolean("require_special").notNull(),
-    expiryDays: integer("expiry_days").notNull(),
-    historyCount: integer("history_count").notNull(),
-    lockoutAttempts: integer("lockout_attempts").notNull(),
-    lockoutDurationMinutes: integer("lockout_duration_minutes").notNull(),
+    requireMfa: boolean("require_mfa").notNull().default(false),
+    allowedMfaMethods: text("allowed_mfa_methods")
+      .array()
+      .notNull()
+      .default(sql`'{totp}'`),
+    sessionIdleMinutes: integer("session_idle_minutes").notNull().default(60),
+    sessionAbsoluteMinutes: integer("session_absolute_minutes")
+      .notNull()
+      .default(720),
+    ssoEnforced: boolean("sso_enforced").notNull().default(false),
+    minPasswordLength: smallint("min_password_length").notNull().default(12),
+    requiredPasswordClasses: smallint("required_password_classes")
+      .notNull()
+      .default(0),
+    maxPasswordAgeDays: integer("max_password_age_days"),
     rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
     createdBy: uuid("created_by"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -898,19 +846,43 @@ export const passwordPolicies = business.table(
   },
   (t) => [
     primaryKey({ columns: [t.tenantId, t.id] }),
-    unique("password_policies_tenant_id_key").on(t.tenantId),
+    unique("security_policies_tenant_id_key").on(t.tenantId),
+    check(
+      "security_policies_allowed_mfa_methods_check",
+      sql`${t.allowedMfaMethods} <@ ARRAY['totp']::text[]`,
+    ),
+    check(
+      "security_policies_session_idle_minutes_check",
+      sql`${t.sessionIdleMinutes} > 0`,
+    ),
+    check(
+      "security_policies_session_absolute_minutes_check",
+      sql`${t.sessionAbsoluteMinutes} > 0`,
+    ),
+    check(
+      "security_policies_min_password_length_check",
+      sql`${t.minPasswordLength} > 0`,
+    ),
+    check(
+      "security_policies_required_password_classes_check",
+      sql`${t.requiredPasswordClasses} BETWEEN 0 AND 15`,
+    ),
+    check(
+      "security_policies_max_password_age_days_check",
+      sql`${t.maxPasswordAgeDays} IS NULL OR ${t.maxPasswordAgeDays} > 0`,
+    ),
     foreignKey({
-      name: "password_policies_created_by_actor_fkey",
+      name: "security_policies_created_by_actor_fkey",
       columns: [t.tenantId, t.createdBy],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
     foreignKey({
-      name: "password_policies_updated_by_actor_fkey",
+      name: "security_policies_updated_by_actor_fkey",
       columns: [t.tenantId, t.updatedBy],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
     foreignKey({
-      name: "password_policies_deleted_by_actor_fkey",
+      name: "security_policies_deleted_by_actor_fkey",
       columns: [t.tenantId, t.deletedBy],
       foreignColumns: [users.tenantId, users.id],
     }).onDelete("restrict"),
@@ -993,7 +965,7 @@ export const auditLogs = business.table(
   ],
 );
 
-// ── Org structure (spec 03 §4, P2-T5 — migrations 0025–0033) ──────────
+// ── Org structure (spec 03 §4, P2-T5 — migrations 0031–0039) ──────────
 //
 // The org scaffold every later module hangs off. Three conventions the
 // spec decisions carry that plain Drizzle can't fully express (the SQL
@@ -1479,7 +1451,7 @@ export const holidays = business.table(
   ],
 );
 
-// ── People (spec 03 §5 + employee-core §§2–3, P2-T6 — migrations 0034–0039) ──
+// ── People (spec 03 §5 + employee-core §§2–3, P2-T6 — migrations 0040–0045) ──
 //
 // The first DOMAIN entities — §10's two-layer record model: the domain
 // lifecycle (`status`, moved only by §3.2 lifecycle events) is
@@ -2030,7 +2002,7 @@ export const outboxEvents = business.table(
 );
 
 // ── Documents (spec 03 §8 FileObject + §5 EmployeeDocument, P2-T7 —
-//    migrations 0040–0041) ──────────────────────────────────────────
+//    migrations 0046–0047) ──────────────────────────────────────────
 //
 // `file_objects` is the byte-side record: `storageKey` is generated
 // (never derived from `originalName` — display-only untrusted text);
@@ -2373,7 +2345,7 @@ export const employeeDependants = business.table(
   ],
 );
 
-// ── §6 catalogs (the tenant-catalog pattern — migrations 0045/0046) ──
+// ── §6 catalogs (the tenant-catalog pattern — migrations 0051/0052) ──
 //
 // A curatable catalog per domain — TWO concrete tables, never one
 // polymorphic catalog. Shared shape:
@@ -2727,7 +2699,7 @@ export const delegations = business.table(
 );
 
 // ── Jobs & imports (spec 03 §8 ScheduledJob + ImportJob, P2-T9 —
-//    migrations 0049–0050) ───────────────────────────────────────────
+//    migrations 0055–0056) ───────────────────────────────────────────
 //
 // `scheduled_jobs` is the tenant-scoped job queue — adr/0007 cond 11's
 // first background surface. `payload` carries the job's only tenant

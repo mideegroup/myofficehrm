@@ -6,7 +6,7 @@ import {
   deleteQualificationTypes,
   ensureLeaveType,
   ensureNotificationTemplate,
-  ensurePasswordPolicy,
+  ensureSecurityPolicy,
   ensureRolePermission,
   ensureTenantSetting,
   ensureUserRole,
@@ -63,9 +63,8 @@ import {
   lifecycleEventExists,
   updateEmployee,
   updateEmployment,
-  SEED_PASSWORD_POLICY,
+  SEED_SECURITY_POLICY,
   SEED_PERMISSIONS,
-  SEED_PLACEHOLDER_PASSWORD_HASH,
   SEED_ROLE_PERMISSIONS,
   SEED_ROLES,
   SYSTEM_PRINCIPAL_ID,
@@ -122,11 +121,11 @@ export class TenantSeedRepository {
    * The `seed` step body — ONE `withTenant` transaction writing the
    * canonical business rows (spec 03 §2 seed step):
    *   1. SEED_ROLES + SEED_PERMISSIONS + grants (`resource:action`, 07 §2)
-   *   2. the PasswordPolicy singleton (SEED_PASSWORD_POLICY)
-   *   3. the initial admin User — `invited`, placeholder argon2id hash
-   *      (SEED_PLACEHOLDER_PASSWORD_HASH — no real credential exists
-   *      until invite-accept; seeding a plaintext or env-sourced
-   *      password is a defect)
+   *   2. the SecurityPolicy singleton (SEED_SECURITY_POLICY)
+   *   3. the initial admin principal — `invited`, NO Account and no
+   *      credential (adr/0008): the admin creates or links their global
+   *      Account at invite acceptance, which also writes the membership
+   *      index row
    *   4. an `invite` UserToken — sha256 at rest; the raw value returns to
    *      the orchestrator for the provision response (the delivery seam
    *      until a real mailer exists) — never for a log line.
@@ -149,7 +148,6 @@ export class TenantSeedRepository {
           isVisible: false,
           email: null,
           normalizedEmail: null,
-          passwordHash: SEED_PLACEHOLDER_PASSWORD_HASH,
           displayName: "System Job",
           status: "active",
           createdBy: SYSTEM_PRINCIPAL_ID,
@@ -187,9 +185,11 @@ export class TenantSeedRepository {
         }
       }
 
-      // 2. The tenant PasswordPolicy singleton.
-      await ensurePasswordPolicy(tx, tenantId, {
-        ...SEED_PASSWORD_POLICY,
+      // 2. The tenant SecurityPolicy singleton (the ENTRY policy —
+      //    adr/0008; the credential policy is platform-owned).
+      await ensureSecurityPolicy(tx, tenantId, {
+        ...SEED_SECURITY_POLICY,
+        allowedMfaMethods: [...SEED_SECURITY_POLICY.allowedMfaMethods],
         createdBy: SYSTEM_PRINCIPAL_ID,
       });
 
@@ -286,7 +286,6 @@ export class TenantSeedRepository {
       admin ??= await insertUser(tx, tenantId, {
         email: spec.email,
         normalizedEmail: spec.normalizedEmail,
-        passwordHash: SEED_PLACEHOLDER_PASSWORD_HASH,
         displayName: spec.displayName,
         status: "invited",
         createdBy: SYSTEM_PRINCIPAL_ID,
@@ -860,18 +859,14 @@ export class TenantSeedRepository {
     email: string,
   ): Promise<{ raw: string; expiresAt: Date }> {
     const now = new Date();
-    await revokePendingUserTokens(
-      tx,
-      user.id,
-      "invite",
-      now,
-      SYSTEM_PRINCIPAL_ID,
-    );
-    const raw = this.tokens.mintOpaqueToken();
+    await revokePendingUserTokens(tx, user.id, now, SYSTEM_PRINCIPAL_ID);
+    // `<tenantId>.<secret>` — acceptance is platform-scoped (adr/0008)
+    // and must locate this tenant's RLS'd token row.
+    const raw = this.tokens.mintInviteToken(tenantId);
     const expiresAt = new Date(now.getTime() + INVITE_TTL_HOURS * 3_600_000);
     const row = await insertUserToken(tx, tenantId, {
       userId: user.id,
-      email,
+      email: email.trim().toLowerCase(),
       type: "invite",
       tokenHash: this.tokens.hashToken(raw),
       expiresAt,

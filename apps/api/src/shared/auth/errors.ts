@@ -9,8 +9,8 @@ import { HttpException, HttpStatus } from "@nestjs/common";
  * `invalidCredentials()` is deliberately ONE shape: unknown user, wrong
  * password, locked, and non-active accounts all surface the same 401 —
  * the response is never a user-enumeration oracle (`07` §1). The
- * distinguishing detail lands in `AuthenticationEvent.failureReason`
- * instead (tenant-side telemetry, not a public answer).
+ * distinguishing detail lands in `AccountAuthEvent.failureReason`
+ * instead (platform telemetry, not a public answer).
  */
 export function invalidCredentials(): HttpException {
   return new HttpException(
@@ -99,6 +99,60 @@ export function userExists(): HttpException {
     {
       code: AUTH_ERROR_CODES.USER_EXISTS,
       message: "A user with this email already exists",
+    },
+    HttpStatus.CONFLICT,
+  );
+}
+
+/**
+ * select-tenant's constant-shape denial (adr/0008): unknown tenant,
+ * suspended tenant, and non-member/inactive principal are ONE answer —
+ * the response is never a tenant-membership oracle.
+ */
+export function tenantAccessDenied(): HttpException {
+  return new HttpException(
+    {
+      code: AUTH_ERROR_CODES.TENANT_ACCESS_DENIED,
+      message: "Access to this tenant is not available",
+    },
+    HttpStatus.FORBIDDEN,
+  );
+}
+
+/** The tenant requires MFA and the Account is not enrolled. */
+export function mfaEnrollmentRequired(): HttpException {
+  return new HttpException(
+    {
+      code: AUTH_ERROR_CODES.MFA_ENROLLMENT_REQUIRED,
+      message:
+        "This tenant requires multi-factor authentication — enroll first",
+    },
+    HttpStatus.FORBIDDEN,
+  );
+}
+
+/** Enrolled, but this platform session has not passed MFA — the body
+ *  carries the step-up challenge. */
+export function mfaStepUpRequired(details: {
+  mfaChallenge: string;
+  mfaChallengeExpiresIn: number;
+}): HttpException {
+  return new HttpException(
+    {
+      code: AUTH_ERROR_CODES.MFA_STEP_UP_REQUIRED,
+      message: "Verify your second factor to enter this tenant",
+      details,
+    },
+    HttpStatus.UNAUTHORIZED,
+  );
+}
+
+/** Invite accept as a new person, but an Account owns the address. */
+export function accountExists(): HttpException {
+  return new HttpException(
+    {
+      code: AUTH_ERROR_CODES.ACCOUNT_EXISTS,
+      message: "An account already exists for this address — sign in first",
     },
     HttpStatus.CONFLICT,
   );

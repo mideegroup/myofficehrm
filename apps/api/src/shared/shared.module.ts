@@ -6,7 +6,12 @@ import { AuditWriter } from "./audit/audit-writer.js";
 import { AuthGuard } from "./auth/auth.guard.js";
 import { AuthRepository } from "./auth/auth.repository.js";
 import { AuthTokenService } from "./auth/auth.tokens.js";
+import { CredentialsService } from "./auth/credentials.service.js";
+import { AUTH_MAILER, NoopAuthMailer } from "./auth/mailer.js";
+import { AuthRateLimitGuard } from "./auth/rate-limit.guard.js";
+import { AuthRateLimitService } from "./auth/rate-limit.service.js";
 import { ScopeResolver } from "./auth/scope-resolver.js";
+import { TenantAccessRepository } from "./auth/tenant-access.repository.js";
 import { CsrfGuard } from "./auth/csrf.guard.js";
 import { validateEnv } from "./config/env.schema.js";
 import { RuntimePoolLifecycle } from "./db/runtime-pool-lifecycle.js";
@@ -99,6 +104,13 @@ import { StudioRepository } from "./studio/studio.repository.js";
     TenantSeedRepository,
     AuthTokenService,
     AuthRepository,
+    // adr/0008 — the credential primitives + the business half of tenant
+    // entry/invite accept, shared by catalog/accounts and platform/auth.
+    TenantAccessRepository,
+    CredentialsService,
+    AuthRateLimitService,
+    AuthRateLimitGuard,
+    { provide: AUTH_MAILER, useClass: NoopAuthMailer },
     AuditWriter,
     OrgRepository,
     EmployeeRepository,
@@ -146,6 +158,11 @@ import { StudioRepository } from "./studio/studio.repository.js";
     TenantSeedRepository,
     AuthTokenService,
     AuthRepository,
+    TenantAccessRepository,
+    CredentialsService,
+    AuthRateLimitService,
+    AuthRateLimitGuard,
+    AUTH_MAILER,
     AuditWriter,
     OrgRepository,
     EmployeeRepository,

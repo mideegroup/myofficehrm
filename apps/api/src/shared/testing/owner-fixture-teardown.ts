@@ -1,5 +1,6 @@
 import {
   connectErasure,
+  deleteAccountFixtures,
   deleteBusinessRowsForTenants,
   resolveErasureDsn,
 } from "@myofficehrm/db-business";
@@ -19,6 +20,25 @@ export async function deleteTenantFixtureRows(
   const client = await connectErasure(resolveErasureDsn());
   try {
     await deleteBusinessRowsForTenants(client, [...tenantIds]);
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * Owner-tier teardown of fixture catalog Accounts (adr/0008) — every
+ * account-owned row in RESTRICT-safe order, then the Account. Runtime
+ * cannot do this: `account_auth_events`/`account_password_history` are
+ * append-only for app_runtime. Delete tenant rows first (the principal
+ * link is a value ref, so order between the two is free).
+ */
+export async function deleteAccountFixtureRows(
+  accountIds: readonly string[],
+): Promise<void> {
+  if (accountIds.length === 0) return;
+  const client = await connectErasure(resolveErasureDsn());
+  try {
+    await deleteAccountFixtures(client, [...accountIds]);
   } finally {
     await client.end();
   }

@@ -81,10 +81,9 @@ async function seedUser(tenantId: string, email: string): Promise<void> {
     await tx.insert(users).values({
       id,
       tenantId,
-      platformUserId: id,
+      platformUserId: randomUUID(),
       email,
       normalizedEmail: email,
-      passwordHash: "check-fixture-not-a-real-hash",
       displayName: "Check User",
       status: "active",
     });
@@ -293,10 +292,9 @@ describe("deny matrix through the executor path (spec 07 §3 / 08 §4)", () => {
           await tx.insert(users).values({
             id,
             tenantId: tenantB, // mismatched tenant_id under A's context
-            platformUserId: id,
+            platformUserId: randomUUID(),
             email: "cross@chk-pool.invalid",
             normalizedEmail: "cross@chk-pool.invalid",
-            passwordHash: "x",
             displayName: "Cross Tenant",
             status: "active",
           });

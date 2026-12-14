@@ -78,30 +78,10 @@ const envSchema = z.object({
     (v) => (v === "" ? undefined : v),
     z.string().min(32).optional(),
   ),
-  // AES-256-GCM key for `totpSecret` at rest — 64-char hex or base64
-  // (32 bytes either way). Unset = the MFA mechanism is unavailable;
-  // auth itself still works (07 §1 mechanism seam, not a boot gate).
-  AUTH_TOTP_ENCRYPTION_KEY: z.preprocess(
-    (v) => (v === "" ? undefined : v),
-    z.string().optional(),
-  ),
-  // Expand-contract gate for `totpSecret` writes (P2-T4, spec 14 §3):
-  // `dek1.` writes — enrollment AND the lazy v1→dek1 migration —
-  // activate only when true. Adjacent api versions share the business
-  // schema and the previous release reads `v1.` only, so writes must
-  // stay off until every live replica runs a build that reads both
-  // formats (a premature dek1 row locks out that user's second factor
-  // on the old replica). Reads accept BOTH envelopes regardless — the
-  // flag is the explicit rollback boundary for activating the writes.
-  // Default false = fleet-safe; the canonical single-container compose
-  // sets it true (no mixed-version window exists there).
-  AUTH_MFA_DEK_WRITE: z.preprocess(
-    (v) => (v === "" ? undefined : v),
-    z
-      .enum(["true", "false"])
-      .default("false")
-      .transform((v) => v === "true"),
-  ),
+  // The Account `totpSecret` is sealed under the PLATFORM DEK (`pdek1.`,
+  // adr/0008) — wrapped by the same KMS_MASTER_KEY as tenant DEKs; the
+  // legacy `v1.` app-key + dek-write rollout-flag scheme is
+  // retired (pre-release consolidation).
   // Authenticator-app issuer label for otpauth:// URIs.
   AUTH_MFA_ISSUER: z.preprocess(
     (v) => (v === "" ? undefined : v),

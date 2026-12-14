@@ -1,25 +1,37 @@
 import type {
-  AuthTokensData,
   LoginResultData,
   MeData,
+  MembershipView,
+  MfaEnrollData,
+  PlatformTokensData,
+  SelectTenantData,
 } from "@myofficehrm/contracts";
-import { api, applyTokens, clearTokens, refreshSession } from "./api";
+import {
+  api,
+  applyTenantEntry,
+  applyTokens,
+  clearTenantEntry,
+  clearTokens,
+  refreshSession,
+} from "./api";
 
 /**
- * The `/auth` surface (`13` §4, adr/0006) — thin wrappers over the api
- * transport in `./api.ts`. Credential routes pass
- * `refreshOnUnauthenticated: false`: their 401s are answers, not
+ * The `/auth` surface (`13` §4, adr/0006 as amended by adr/0008) — thin
+ * wrappers over the api transport in `./api.ts`, in the two-step
+ * exchange: global login → platform token + memberships; then
+ * `select-tenant` → the tenant token for one tenant. Credential routes
+ * pass `refreshOnUnauthenticated: false`: their 401s are answers, not
  * session-expiry signals.
  *
- * Tenant context is entirely server-side (adr/0004) — nothing here
- * sends anything tenant-related (`00` §3 forbids trusting
- * browser-supplied tenant ids).
+ * The tenant id sent to `select-tenant` is a REQUEST, never a
+ * resolution source: the api re-verifies membership authoritatively and
+ * answers one constant-shape `TENANT_ACCESS_DENIED` otherwise.
  */
 export const authApi = {
   /**
-   * Password login. `mfaRequired: false` stores the session pair and
-   * resolves the full token set; `mfaRequired: true` resolves only the
-   * challenge — `verifyMfa` completes the session.
+   * Password login. `mfaRequired: false` stores the platform pair and
+   * resolves the full token set (memberships + autoSelectTenantId);
+   * `mfaRequired: true` resolves only the challenge.
    */
   async login(input: {
     email: string;
@@ -39,8 +51,8 @@ export const authApi = {
     challenge: string;
     code?: string;
     recoveryCode?: string;
-  }): Promise<AuthTokensData> {
-    const { data } = await api<AuthTokensData>("/auth/mfa/verify", {
+  }): Promise<PlatformTokensData> {
+    const { data } = await api<PlatformTokensData>("/auth/mfa/verify", {
       method: "POST",
       body: {
         challenge: input.challenge,
@@ -55,19 +67,69 @@ export const authApi = {
     return data;
   },
 
+  /** Enter one tenant — stores the tenant token in memory. */
+  async selectTenant(tenantId: string): Promise<SelectTenantData> {
+    const { data } = await api<SelectTenantData>("/auth/select-tenant", {
+      method: "POST",
+      body: { tenantId },
+      refreshOnUnauthenticated: false,
+    });
+    applyTenantEntry(data);
+    return data;
+  },
+
+  /** Leave the entered tenant (the user-menu tenant switch). */
+  leaveTenant(): void {
+    clearTenantEntry();
+  },
+
+  async memberships(): Promise<MembershipView[]> {
+    const { data } = await api<MembershipView[]>("/auth/memberships");
+    return data;
+  },
+
+  /** The MFA enrollment gate (MFA_ENROLLMENT_REQUIRED). */
+  async enrollMfa(): Promise<MfaEnrollData> {
+    const { data } = await api<MfaEnrollData>("/auth/mfa/enroll", {
+      method: "POST",
+      body: {},
+    });
+    return data;
+  },
+
+  async confirmMfa(code: string): Promise<void> {
+    await api("/auth/mfa/confirm", {
+      method: "POST",
+      body: { code },
+      refreshOnUnauthenticated: false,
+    });
+  },
+
+  /** MFA_STEP_UP_REQUIRED — verify the factor on THIS platform session. */
+  async stepUpMfa(input: {
+    challenge: string;
+    code?: string;
+    recoveryCode?: string;
+  }): Promise<void> {
+    await api("/auth/mfa/step-up", {
+      method: "POST",
+      body: input,
+      refreshOnUnauthenticated: false,
+    });
+  },
+
   /**
    * Session bootstrap AND mid-session refresh — one shared single-flight
    * call over the httpOnly refresh cookie (it also re-mints the csrf
-   * pair when a fresh page load has the cookie but no in-memory token).
-   * Resolves `undefined` when no live session exists.
+   * pair, and re-enters the entered tenant). Resolves `undefined` when
+   * no live session exists.
    */
   refreshSession,
 
   /**
-   * Ends the session server-side (the refresh credential is its own
-   * authority — the call is unauthenticated by design) and always
-   * clears the memory-held pair. Failure is swallowed: an unreachable
-   * or already-dead credential still dies with the cookie's max-age.
+   * Global sign-out (every tenant session dies with the platform
+   * session) and always clears the memory-held tokens. Failure is
+   * swallowed: an already-dead credential still dies with the cookie.
    */
   async logout(): Promise<void> {
     try {
@@ -83,18 +145,16 @@ export const authApi = {
     }
   },
 
-  /** Authenticated identity read — proves the session end-to-end. */
+  /** Tenant identity read — proves the tenant session end-to-end. */
   async me(): Promise<MeData> {
     const { data } = await api<MeData>("/auth/me");
     return data;
   },
 
   /**
-   * `POST /auth/password-reset/request` (P2-T2) — oracle-free by
-   * contract: the api answers `{ ok: true }` whether or not the email
-   * resolves to a user (`07` §1), so the UI's post-submit state is
-   * identical either way. The reset link itself exits through the
-   * `AUTH_MAILER` port — never the response.
+   * `POST /auth/password-reset/request` — oracle-free by contract: the
+   * api answers `{ ok: true }` whether or not the address belongs to a
+   * verified Account address (`07` §1).
    */
   async requestPasswordReset(input: { email: string }): Promise<void> {
     await api("/auth/password-reset/request", {
@@ -105,11 +165,9 @@ export const authApi = {
   },
 
   /**
-   * `POST /auth/password-reset/confirm` (P2-T2) — the `UserToken`
-   * from the emailed link (`/reset-password?token=…`) plus the new
-   * password. `INVALID_USER_TOKEN` = dead link; the api's policy +
-   * history rules are enforced server-side (`PASSWORD_POLICY_VIOLATION`
-   * carries `details.violations` rule ids).
+   * `POST /auth/password-reset/confirm` — the Account token from the
+   * emailed link plus the new password (`PASSWORD_POLICY_VIOLATION`
+   * carries `details.violations`).
    */
   async confirmPasswordReset(input: {
     token: string;

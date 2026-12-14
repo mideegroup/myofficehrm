@@ -129,7 +129,7 @@ describe("platform audit chain (P1-T7)", () => {
         Array.from({ length: N }, (_, i) =>
           platformAudit.record({
             action: "spec.concurrent",
-            actorType: "system",
+            actorType: "system_job",
             entityType: "spec",
             newValues: { attempt: i },
           }),
@@ -237,7 +237,7 @@ describe("platform audit chain (P1-T7)", () => {
             id: randomUUID(),
             seq: (head?.seq ?? 0) + 1,
             actorId: null,
-            actorType: "system",
+            actorType: "system_job",
             action: "spec.forged",
             entityType: null,
             entityId: null,

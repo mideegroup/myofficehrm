@@ -28,7 +28,7 @@ import {
   resolveRequestId,
   type RequestWithId,
 } from "../../shared/request-id/request-id.interceptor.js";
-import { parseBody } from "../auth/auth.dto.js";
+import { parseBody } from "../../shared/auth/auth.dto.js";
 
 import {
   definitionDetailWire,

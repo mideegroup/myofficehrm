@@ -33,6 +33,11 @@ import { ReportRepository } from "./shared/reporting/report.repository.js";
 import { ReportService } from "./shared/reporting/report.service.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
 import {
+  TENANT_EXECUTOR,
+  type TenantExecutor,
+} from "./shared/db/tenant-executor.js";
+import {
+  activateInvitedPrincipalFixture,
   seedActorPrincipalFixtures,
   TEST_ACTOR_PRINCIPAL_ID,
   TEST_STRANGER_PRINCIPAL_ID,
@@ -176,7 +181,9 @@ function actor(
   const permissions = new Set(extra.permissions ?? ADMIN_KEYS);
   return {
     userId: (extra.userId ?? adminUserId) as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: tenantId as TenantId,
     user: {
       email: "report-admin-spec@example.invalid",
@@ -230,10 +237,9 @@ async function seedLimitedUser(
     authRepo.createUser({
       email,
       normalizedEmail: normalizeEmail(email),
-      passwordHash: "spec-not-a-login",
+      platformUserId: randomUUID(),
       displayName: "Limited Report Spec",
       status: "active",
-      emailVerifiedAt: new Date(),
     }),
   );
   const role = await run(tenantId, () =>
@@ -296,7 +302,6 @@ beforeAll(async () => {
   storageRoot = mkdtempSync(join(tmpdir(), "report-admin-spec-files-"));
   process.env.FILE_STORAGE_ROOT = storageRoot;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
-  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await bootContext();
   context = app.get(TenantContext);
@@ -318,7 +323,11 @@ beforeAll(async () => {
     displayName: "Report Admin Spec Admin",
   });
   adminUserId = seedResult.adminUserId;
-  await run(tenantA, () => authRepo.setStatus(adminUserId, "active"));
+  await activateInvitedPrincipalFixture(
+    app.get<TenantExecutor>(TENANT_EXECUTOR),
+    tenantA,
+    adminUserId,
+  );
   await run(tenantA, () => seedActorPrincipalFixtures(authRepo));
 
   const seedActor = actor(tenantA, {

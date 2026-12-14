@@ -15,17 +15,23 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   deleteProvisioningFixtureRows,
+  findAccountTokenByHash,
+  listMembershipsForTenant,
   selectTenantBySlug,
 } from "@myofficehrm/db-catalog";
 import type { TenantId } from "@myofficehrm/types";
 
-import type { RequestMeta } from "./platform/auth/auth.service.js";
-import { UserTokenService } from "./platform/auth/user-token.service.js";
+import { AccountTokenService } from "./catalog/accounts/account-token.service.js";
+import { InviteAcceptService } from "./catalog/accounts/invite-accept.service.js";
 import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { AuthTokenService } from "./shared/auth/auth.tokens.js";
 import { normalizeEmail } from "./shared/auth/password-policy.js";
+import type { RequestMeta } from "./shared/auth/request-meta.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
-import { deleteTenantFixtureRows } from "./shared/testing/owner-fixture-teardown.js";
+import {
+  deleteAccountFixtureRows,
+  deleteTenantFixtureRows,
+} from "./shared/testing/owner-fixture-teardown.js";
 
 /**
  * Operator `invite.js` coverage (P2-T13 review follow-up) — the review's
@@ -143,8 +149,10 @@ let app: INestApplicationContext;
 let context: TenantContext;
 let repo: AuthRepository;
 let tokens: AuthTokenService;
-let userTokens: UserTokenService;
+let invites: InviteAcceptService;
+let accountTokens: AccountTokenService;
 let config: ConfigService;
+const accountIds: string[] = [];
 let platform: SpecPlatformExecutor;
 
 const meta: RequestMeta = { userAgent: "invite.integration.spec" };
@@ -192,7 +200,8 @@ beforeAll(async () => {
   context = app.get(TenantContext);
   repo = app.get(AuthRepository);
   tokens = app.get(AuthTokenService);
-  userTokens = app.get(UserTokenService);
+  invites = app.get(InviteAcceptService);
+  accountTokens = app.get(AccountTokenService);
   config = app.get(ConfigService);
   platform = app.get<SpecPlatformExecutor>("PLATFORM_EXECUTOR");
 });
@@ -211,6 +220,9 @@ afterAll(async () => {
   // executor's fixture helper below.
   await deleteTenantFixtureRows([tenantId]);
   await platform.run((db) => deleteProvisioningFixtureRows(db, [tenantId]));
+  // adr/0008 — the Accounts the accepts created (owner-tier, RESTRICT
+  // order; the tenant's membership rows died with the tenant rows).
+  await deleteAccountFixtureRows(accountIds);
   await app?.close();
 });
 
@@ -280,23 +292,17 @@ describe("P2-T13 — operator invite.js/reset end-to-end", () => {
   );
 
   envIt(
-    "reset refuses a still-invited user — the accept path would reject it",
+    "reset refuses an address no Account owns — the invited admin has no Account yet (adr/0008)",
     async () => {
-      const run = await runScript(INVITE_TS, [
-        "reset",
-        "--tenant",
-        slug,
-        "--email",
-        ADMIN_EMAIL,
-      ]);
+      const run = await runScript(INVITE_TS, ["reset", "--email", ADMIN_EMAIL]);
       expect(run.code).not.toBe(0);
-      expect(run.stderr + run.stdout).toContain("invited");
+      expect(run.stderr + run.stdout).toContain("verified address");
     },
     TEST_TIMEOUT,
   );
 
   envIt(
-    "invite re-issue on the invited admin: token stores the NORMALIZED email, accept activates",
+    "invite re-issue on the invited admin: token stores the NORMALIZED email; accept creates the Account, links the principal, writes the index — a retry converges",
     async () => {
       const run = await runScript(INVITE_TS, [
         "invite",
@@ -309,39 +315,53 @@ describe("P2-T13 — operator invite.js/reset end-to-end", () => {
       const out = parseOutput(run.stdout);
       expect(out.type).toBe("invite");
       const raw = out.token as string;
-      expect(raw).toBeTruthy();
+      expect(raw.startsWith(`${tenantId}.`)).toBe(true);
 
-      await inTenant(async () => {
+      const admin = await inTenant(async () => {
         const row = await repo.findUserTokenByHash(tokens.hashToken(raw));
-        // Regression for the display-case bug: acceptInvite feeds
-        // token.email to findUserByNormalizedEmail verbatim — the row
-        // must carry the normalized form or the lookup misses and
-        // invite-accept mints a duplicate account.
         expect(row?.email).toBe(normalizeEmail(ADMIN_EMAIL));
-        const admin = await repo.findUserByNormalizedEmail(
+        const user = await repo.findUserByNormalizedEmail(
           normalizeEmail(ADMIN_EMAIL),
         );
-        expect(row?.userId).toBe(admin?.id);
-
-        await userTokens.acceptInvite(
-          {
-            token: raw,
-            password: PASSWORD,
-            displayName: "Spec Admin",
-          },
-          meta,
-        );
-        const after = await repo.findUserByNormalizedEmail(
-          normalizeEmail(ADMIN_EMAIL),
-        );
-        expect(after?.status).toBe("active");
+        expect(row?.userId).toBe(user?.id);
+        return user!;
       });
+
+      const first = await invites.accept(
+        { token: raw, password: PASSWORD, displayName: "Spec Admin" },
+        undefined,
+        meta,
+      );
+      expect(first).toEqual({ tenantId, accountCreated: true });
+      const after = await inTenant(() => repo.findUserById(admin.id));
+      expect(after?.status).toBe("active");
+      expect(after?.platformUserId).toBeTruthy();
+      accountIds.push(after!.platformUserId!);
+      const index = await platform.run((db) =>
+        listMembershipsForTenant(db, tenantId),
+      );
+      expect(index).toEqual([
+        expect.objectContaining({
+          platformUserId: after!.platformUserId,
+          businessUserId: admin.id,
+          status: "active",
+        }),
+      ]);
+
+      // Retry (e.g. the index write crashed): same token + password
+      // converges on the same Account, no duplicate.
+      const retry = await invites.accept(
+        { token: raw, password: PASSWORD },
+        undefined,
+        meta,
+      );
+      expect(retry).toEqual({ tenantId, accountCreated: false });
     },
     TEST_TIMEOUT,
   );
 
   envIt(
-    "email-addressed invite: accept creates a NEW active user under the normalized address",
+    "email-addressed invite: accept creates a NEW Account + active principal under the normalized address",
     async () => {
       const run = await runScript(INVITE_TS, [
         "invite",
@@ -355,47 +375,43 @@ describe("P2-T13 — operator invite.js/reset end-to-end", () => {
       expect(run.code).toBe(0);
       const raw = parseOutput(run.stdout).token as string;
 
-      await inTenant(async () => {
-        await userTokens.acceptInvite(
-          { token: raw, password: PASSWORD, displayName: "New User" },
-          meta,
-        );
-        const user = await repo.findUserByNormalizedEmail(
-          normalizeEmail(NEW_EMAIL),
-        );
-        expect(user?.status).toBe("active");
-      });
+      await invites.accept(
+        { token: raw, password: PASSWORD, displayName: "New User" },
+        undefined,
+        meta,
+      );
+      const user = await inTenant(() =>
+        repo.findUserByNormalizedEmail(normalizeEmail(NEW_EMAIL)),
+      );
+      expect(user?.status).toBe("active");
+      accountIds.push(user!.platformUserId!);
     },
     TEST_TIMEOUT,
   );
 
   envIt(
-    "reset on the now-active admin mints a consumable passwordReset token",
+    "reset (Account, global) on the admin's verified address mints a consumable passwordReset token",
     async () => {
-      const run = await runScript(INVITE_TS, [
-        "reset",
-        "--tenant",
-        slug,
-        "--email",
-        ADMIN_EMAIL,
-      ]);
+      const run = await runScript(INVITE_TS, ["reset", "--email", ADMIN_EMAIL]);
       expect(run.code).toBe(0);
       const out = parseOutput(run.stdout);
       expect(out.type).toBe("passwordReset");
       const raw = out.token as string;
 
-      await inTenant(async () => {
-        const row = await repo.findUserTokenByHash(tokens.hashToken(raw));
-        expect(row?.type).toBe("passwordReset");
-        expect(row?.status).toBe("pending");
+      const row = await platform.run((db) =>
+        findAccountTokenByHash(db, tokens.hashToken(raw)),
+      );
+      expect(row?.type).toBe("passwordReset");
+      expect(row?.status).toBe("pending");
 
-        await userTokens.resetPassword(
-          { token: raw, newPassword: NEW_PASSWORD },
-          meta,
-        );
-        const used = await repo.findUserTokenByHash(tokens.hashToken(raw));
-        expect(used?.status).toBe("used");
-      });
+      await accountTokens.resetPassword(
+        { token: raw, newPassword: NEW_PASSWORD },
+        meta,
+      );
+      const used = await platform.run((db) =>
+        findAccountTokenByHash(db, tokens.hashToken(raw)),
+      );
+      expect(used?.status).toBe("used");
     },
     TEST_TIMEOUT,
   );

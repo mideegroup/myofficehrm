@@ -994,13 +994,15 @@ export class ReportService {
       }
       const principal: AuthPrincipal = {
         userId: loaded.user.id as never,
-        sessionId: randomUUID() as never,
+        accountId: loaded.user.platformUserId ?? "",
+        tenantSessionId: randomUUID() as never,
+        platformSessionId: randomUUID(),
         tenantId: tenantId as never,
         user: {
-          email: loaded.user.email,
+          email: loaded.user.email ?? "",
           displayName: loaded.user.displayName,
           status: loaded.user.status,
-          emailVerified: loaded.user.emailVerifiedAt !== null,
+          emailVerified: true,
           mfaEnabled: false,
           passwordChangeRequired: false,
         },

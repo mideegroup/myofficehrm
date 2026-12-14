@@ -69,6 +69,71 @@ describe("erasure manifest (adr/0007 cond 12)", () => {
     expect(catalogTables.filter((t) => business.has(t))).toEqual([]);
   });
 
+  it("Account erasure (adr/0008): every account child precedes platform_users and is a delete; the Account itself tombstones", () => {
+    const order = ERASURE_CATALOG_ENTRIES.map((e) => e.table);
+    const accountRules = ERASURE_CATALOG_ENTRIES.flatMap((e) =>
+      (e.subject ?? [])
+        .filter((r) => r.scope === "account")
+        .map((r) => ({ table: e.table, rule: r })),
+    );
+    const accountTables = accountRules.map((r) => r.table);
+    for (const child of [
+      "tenant_memberships",
+      "user_identities",
+      "platform_sessions",
+      "account_emails",
+      "account_tokens",
+      "account_password_history",
+      "mfa_recovery_codes",
+      "platform_operator_grants",
+    ]) {
+      const rule = accountRules.find((r) => r.table === child)?.rule;
+      expect(rule, `${child}: account-scope rule`).toBeDefined();
+      expect(rule!.mode).toBe("delete");
+      expect(order.indexOf(child)).toBeLessThan(
+        order.indexOf("platform_users"),
+      );
+    }
+    expect(
+      accountRules.find((r) => r.table === "platform_users")?.rule.mode,
+    ).toBe("anonymize");
+    expect(
+      accountRules.find((r) => r.table === "account_auth_events")?.rule.via
+        .kind,
+    ).toBe("account_auth_identity");
+    // The global chain + platform key material are never touched.
+    expect(accountTables).not.toContain("platform_audit_logs");
+    expect(accountTables).not.toContain("platform_deks");
+    // Accounts belong to people, not tenants (14 §2).
+    expect(
+      ERASURE_CATALOG_ENTRIES.find((e) => e.table === "platform_users")?.tenant,
+    ).toBe("exempt");
+  });
+
+  it("subject:user erasure removes the principal's membership index row", () => {
+    const memberships = ERASURE_CATALOG_ENTRIES.find(
+      (e) => e.table === "tenant_memberships",
+    );
+    expect(memberships?.tenant).toBe("delete");
+    expect(
+      memberships?.subject?.some(
+        (r) => r.scope === "user" && r.via.kind === "membership",
+      ),
+    ).toBe(true);
+    // The retired per-tenant credential tables are gone from the manifest.
+    const business = ERASURE_BUSINESS_ENTRIES.map((e) => e.table);
+    for (const gone of [
+      "password_history",
+      "mfa_recovery_codes",
+      "password_policies",
+    ]) {
+      expect(business).not.toContain(gone);
+    }
+    expect(Object.keys(ERASURE_MANIFEST.encryptedColumns)).not.toContain(
+      "users.totp_secret",
+    );
+  });
+
   it("exempt dispositions carry a reason", () => {
     for (const e of [...ERASURE_BUSINESS_ENTRIES, ...ERASURE_CATALOG_ENTRIES]) {
       if (e.tenant === "exempt") {
@@ -166,8 +231,6 @@ describe("erasure manifest (adr/0007 cond 12)", () => {
       ["sessions", "users"],
       ["user_tokens", "users"],
       ["api_keys", "users"],
-      ["mfa_recovery_codes", "users"],
-      ["password_history", "users"],
       // P3-T1 — the leave/workflow/notification set: children precede
       // their referents. workflow_tasks→instances is CASCADE but the
       // pair ordering holds anyway (the walk deletes tasks before the

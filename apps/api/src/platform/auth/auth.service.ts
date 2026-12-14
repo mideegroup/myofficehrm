@@ -1,291 +1,44 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 
-import type { AuthTokensData, MeData } from "@myofficehrm/contracts";
+import type { MeData, TenantSessionView } from "@myofficehrm/contracts";
 
+import {
+  MEMBERSHIP_INDEX,
+  membershipStatusFor,
+  type MembershipIndex,
+} from "../../shared/auth/account-ports.js";
 import { AuthRepository } from "../../shared/auth/auth.repository.js";
+import { permissionDenied } from "../../shared/auth/errors.js";
 import {
-  isInteractiveUser,
-  type InteractiveUserRow,
-  type UserRow,
-} from "../../shared/auth/rows.js";
-import {
-  ACCESS_TOKEN_TTL_SECONDS,
-  AuthTokenService,
-  MFA_CHALLENGE_TTL_SECONDS,
-} from "../../shared/auth/auth.tokens.js";
-import {
-  invalidCredentials,
-  passwordPolicyViolation,
-} from "../../shared/auth/errors.js";
-import {
-  checkComplexity,
-  isLockedOut,
-  isPasswordExpired,
-  lockoutUntil,
-  normalizeEmail,
-  toPolicyView,
-  type PasswordPolicyView,
+  DEFAULT_SECURITY_POLICY,
+  toSecurityPolicyView,
+  type SecurityPolicyView,
 } from "../../shared/auth/password-policy.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import { auditMeta, type RequestMeta } from "../../shared/auth/request-meta.js";
+import type { SessionRow } from "../../shared/auth/rows.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
-import { CredentialsService } from "./credentials.service.js";
-import { SessionService } from "./session.service.js";
+
+/** The admin permission that manages principals + their sessions. */
+export const USER_MANAGE_PERMISSION = "user:manage";
 
 /**
- * The login/session orchestration (P1-T4 — spec `07` §1, `adr/0002`
- * as amended by `adr/0007`, `adr/0006` token mechanics):
- *
- * - **Constant-shape failures**: unknown user, wrong password, locked,
- *   and non-active accounts all surface the same `INVALID_CREDENTIALS`
- *   401 — and all pay the argon2 cost (`verifyDummy`/verify-anyway), so
- *   neither the response shape nor its timing is a user-enumeration
- *   oracle. The distinguishing reason lands in `AuthenticationEvent`.
- * - **`PasswordPolicy` consumer**: lockout
- *   (`failedLoginAttempts`/`lockedUntil` vs `lockoutAttempts`/
- *   `lockoutDurationMinutes`), expiry (`lastPasswordChangeAt` vs
- *   `expiryDays` → `passwordChangeRequired`), complexity + history on
- *   set (`PasswordPolicy` + `PasswordHistory`). Tenant row → defaults
- *   when absent.
- * - Every attempt post-resolution writes an `AuthenticationEvent` row;
- *   `userId` is nullable — failures may not resolve to a user.
- * - `mfaEnabled` users get a challenge token, not a session — the
- *   second factor gates session issuance.
+ * The TENANT side of auth (adr/0008) — what stays tenant-owned once the
+ * credential moved to the catalog Account: `me`, the tenant-session
+ * admin view + revocation (this tenant only), principal status changes
+ * (with the membership-index mirror), and SecurityPolicy administration.
+ * Login, refresh, MFA, password, reset, select-tenant and invite accept
+ * are the catalog Account surface (`catalog/accounts`).
  */
-export interface RequestMeta {
-  ip?: string;
-  userAgent?: string;
-  deviceInfo?: string;
-  /** The request-id interceptor's value — lands on the audit row. */
-  requestId?: string;
-}
-
-/**
- * Internal issue result — the wire `AuthTokensData` plus the cookie
- * material the controller sets (the csrf cookie value never appears in
- * the response body; the client gets the derived `csrfToken` only).
- */
-export interface IssuedTokens {
-  tokens: AuthTokensData;
-  refreshToken: string;
-  csrfCookieValue: string;
-}
-
-/**
- * RequestMeta → the audit row's request context (`requestId`/`ip`/
- * `userAgent`) — the three auth services share the mapping so every
- * audited flow lands the same metadata shape.
- */
-export function auditMeta(meta: RequestMeta): {
-  requestId?: string;
-  ip?: string;
-  userAgent?: string;
-} {
-  return {
-    ...(meta.requestId === undefined ? {} : { requestId: meta.requestId }),
-    ...(meta.ip === undefined ? {} : { ip: meta.ip }),
-    ...(meta.userAgent === undefined ? {} : { userAgent: meta.userAgent }),
-  };
-}
-
-export type LoginOutcome =
-  | { mfaRequired: true; mfaChallenge: string; mfaChallengeExpiresIn: number }
-  | { mfaRequired: false; issued: IssuedTokens };
-
-/** Cap the history argon2 sweep — a huge `historyCount` can't DoS set-password. */
-const HISTORY_VERIFY_CAP = 10;
-
 @Injectable()
 export class AuthService {
   constructor(
-    @Inject(AuthRepository)
-    private readonly repository: AuthRepository,
-    @Inject(AuthTokenService)
-    private readonly tokens: AuthTokenService,
-    @Inject(CredentialsService)
-    private readonly credentials: CredentialsService,
-    @Inject(SessionService)
-    private readonly sessions: SessionService,
-    @Inject(TenantContext)
-    private readonly context: TenantContext,
+    @Inject(AuthRepository) private readonly repository: AuthRepository,
+    @Inject(TenantContext) private readonly context: TenantContext,
+    @Optional()
+    @Inject(MEMBERSHIP_INDEX)
+    private readonly memberships?: MembershipIndex,
   ) {}
-
-  async login(
-    input: { email: string; password: string },
-    meta: RequestMeta,
-  ): Promise<LoginOutcome> {
-    const user = await this.repository.findUserByNormalizedEmail(
-      normalizeEmail(input.email),
-    );
-
-    if (user === undefined) {
-      await this.credentials.verifyDummy(input.password);
-      await this.repository.recordAuthEvent({
-        eventType: "login",
-        success: false,
-        meta,
-        failureReason: "bad-credentials",
-      });
-      throw invalidCredentials();
-    }
-    if (!isInteractiveUser(user)) {
-      await this.credentials.verifyDummy(input.password);
-      await this.repository.recordAuthEvent({
-        eventType: "login",
-        success: false,
-        meta,
-        failureReason: "bad-credentials",
-      });
-      throw invalidCredentials();
-    }
-
-    const policy = toPolicyView(await this.repository.getPasswordPolicy());
-    const passwordOk = await this.credentials.verifyPassword(
-      user.passwordHash,
-      input.password,
-    );
-    const now = new Date();
-
-    if (user.status !== "active") {
-      await this.repository.recordAuthEvent({
-        eventType: "login",
-        success: false,
-        meta,
-        failureReason: "account-not-active",
-        userId: user.id,
-      });
-      throw invalidCredentials();
-    }
-    if (isLockedOut(user.lockedUntil, now)) {
-      await this.repository.recordAuthEvent({
-        eventType: "login",
-        success: false,
-        meta,
-        failureReason: "locked",
-        userId: user.id,
-      });
-      throw invalidCredentials();
-    }
-    if (!passwordOk) {
-      const attempts = user.failedLoginAttempts + 1;
-      const locked = attempts >= policy.lockoutAttempts;
-      await this.repository.updateLoginState(user.id, {
-        failedLoginAttempts: locked ? 0 : attempts,
-        ...(locked ? { lockedUntil: lockoutUntil(policy, now) } : {}),
-      });
-      await this.repository.recordAuthEvent({
-        eventType: "login",
-        success: false,
-        meta,
-        failureReason: locked ? "locked" : "bad-credentials",
-        userId: user.id,
-      });
-      throw invalidCredentials();
-    }
-
-    await this.repository.updateLoginState(user.id, {
-      failedLoginAttempts: 0,
-      lockedUntil: null,
-      lastAccessAt: now,
-    });
-
-    if (user.mfaEnabled) {
-      const mfaChallenge = await this.tokens.signMfaChallenge({
-        sub: user.id,
-        tid: this.tenantId(),
-      });
-      await this.repository.recordAuthEvent({
-        eventType: "mfa-challenge",
-        success: true,
-        meta,
-        userId: user.id,
-      });
-      return {
-        mfaRequired: true,
-        mfaChallenge,
-        mfaChallengeExpiresIn: MFA_CHALLENGE_TTL_SECONDS,
-      };
-    }
-
-    const issued = await this.issueTokens(user, meta, policy);
-    await this.repository.recordAuthEvent({
-      eventType: "login",
-      success: true,
-      meta,
-      userId: user.id,
-    });
-    return { mfaRequired: false, issued };
-  }
-
-  /**
-   * Shared session-issuance path — login success AND the MFA-verify
-   * endpoint land here so the token pair/cookie shape is identical.
-   */
-  async issueTokens(
-    user: InteractiveUserRow,
-    meta: RequestMeta,
-    policy?: PasswordPolicyView,
-  ): Promise<IssuedTokens> {
-    const resolved =
-      policy ?? toPolicyView(await this.repository.getPasswordPolicy());
-    const { session, refreshToken } = await this.sessions.issueSession(
-      user,
-      meta,
-    );
-    const accessToken = await this.tokens.signAccessToken({
-      sub: user.id,
-      sid: session.id,
-      tid: this.tenantId(),
-    });
-    const csrf = this.tokens.issueCsrfMaterial();
-    return {
-      tokens: {
-        accessToken,
-        accessTokenExpiresIn: ACCESS_TOKEN_TTL_SECONDS,
-        refreshToken,
-        csrfToken: csrf.csrfToken,
-        user: toUserView(user, resolved),
-      },
-      refreshToken,
-      csrfCookieValue: csrf.cookieValue,
-    };
-  }
-
-  async refresh(
-    presentedToken: string,
-    meta: RequestMeta,
-  ): Promise<IssuedTokens> {
-    const { session, user, refreshToken } = await this.sessions.rotate(
-      presentedToken,
-      meta,
-    );
-    const accessToken = await this.tokens.signAccessToken({
-      sub: user.id,
-      sid: session.id,
-      tid: this.tenantId(),
-    });
-    const csrf = this.tokens.issueCsrfMaterial();
-    const policy = toPolicyView(await this.repository.getPasswordPolicy());
-    return {
-      tokens: {
-        accessToken,
-        accessTokenExpiresIn: ACCESS_TOKEN_TTL_SECONDS,
-        refreshToken,
-        csrfToken: csrf.csrfToken,
-        user: toUserView(user, policy),
-      },
-      refreshToken,
-      csrfCookieValue: csrf.cookieValue,
-    };
-  }
-
-  async logout(
-    presentedRefreshToken: string | undefined,
-    meta: RequestMeta,
-  ): Promise<void> {
-    if (presentedRefreshToken !== undefined) {
-      await this.sessions.revokeForRefreshToken(presentedRefreshToken, meta);
-    }
-  }
 
   me(principal: AuthPrincipal): MeData {
     return {
@@ -298,86 +51,144 @@ export class AuthService {
         mfaEnabled: principal.user.mfaEnabled,
         passwordChangeRequired: principal.user.passwordChangeRequired,
       },
-      sessionId: principal.sessionId,
+      accountId: principal.accountId,
+      tenantId: principal.tenantId,
+      tenantSessionId: principal.tenantSessionId,
       permissions: [...principal.permissions].sort(),
     };
   }
 
-  async changePassword(
-    principal: AuthPrincipal,
-    input: { currentPassword: string; newPassword: string },
-    meta: RequestMeta,
-  ): Promise<void> {
-    const user = await this.repository.findUserById(principal.userId);
-    if (user === undefined) throw invalidCredentials();
-    const ok = await this.credentials.verifyPassword(
-      user.passwordHash,
-      input.currentPassword,
-    );
-    if (!ok) {
-      await this.repository.recordAuthEvent({
-        eventType: "password-change",
-        success: false,
-        meta,
-        failureReason: "bad-credentials",
-        userId: user.id,
-      });
-      throw invalidCredentials();
-    }
-    const policy = toPolicyView(await this.repository.getPasswordPolicy());
-    await this.assertPasswordAllowed(user, input.newPassword, policy);
+  // ── Tenant sessions (07 §1 admin "active sessions") ─────────────────
 
-    const now = new Date();
-    const newHash = await this.credentials.hashPassword(input.newPassword);
-    // The credential-change unit: password + history + session revoke +
-    // the audit row in ONE commit (P1-T7) — every OTHER session dies so
-    // a stolen one can't survive the rotation.
-    await this.repository.applyCredentialChange({
-      userId: user.id,
-      newPasswordHash: newHash,
-      previousPasswordHash: user.passwordHash,
-      at: now,
-      exceptSessionId: principal.sessionId,
-      audit: {
-        action: "user.password.change",
-        actorId: user.id,
-        actorType: "user",
-        entityType: "user",
-        entityId: user.id,
-        changedFields: ["lastPasswordChangeAt", "passwordHash"],
-        previousValues: { passwordHash: user.passwordHash },
-        newValues: { passwordHash: newHash, lastPasswordChangeAt: now },
-        ...auditMeta(meta),
-      },
-    });
-    await this.repository.recordAuthEvent({
-      eventType: "password-change",
-      success: true,
-      meta,
-      userId: user.id,
-    });
+  /** Own sessions always; another principal's needs `user:manage`. */
+  async listSessions(
+    principal: AuthPrincipal,
+    userId: string,
+  ): Promise<TenantSessionView[]> {
+    this.assertSelfOrManager(principal, userId);
+    const rows = await this.repository.listSessionsForUser(userId);
+    return rows.map(toSessionView);
   }
 
   /**
-   * Complexity + history (`PasswordPolicy` × `PasswordHistory`) — shared
-   * by change/reset/invite-accept. Throws PASSWORD_POLICY_VIOLATION.
+   * Revoke one tenant session — THIS tenant only: the person's platform
+   * session and every other tenant stay live (adr/0008).
    */
-  async assertPasswordAllowed(
-    user: UserRow,
-    candidate: string,
-    policy: PasswordPolicyView,
+  async revokeSession(
+    principal: AuthPrincipal,
+    sessionId: string,
   ): Promise<void> {
-    const violations = checkComplexity(candidate, policy);
-    if (violations.length > 0) throw passwordPolicyViolation(violations);
-
-    const recent = await this.repository.listRecentPasswordHashes(
-      user.id,
-      Math.min(policy.historyCount, HISTORY_VERIFY_CAP),
+    const session = await this.repository.findSession(sessionId);
+    if (session === undefined) return;
+    this.assertSelfOrManager(principal, session.userId);
+    await this.repository.revokeSession(
+      sessionId,
+      session.userId === principal.userId ? "user-signout" : "admin-revoke",
+      principal.userId,
     );
-    for (const hash of [user.passwordHash, ...recent]) {
-      if (await this.credentials.verifyPassword(hash, candidate)) {
-        throw passwordPolicyViolation(["history-reuse"]);
+  }
+
+  // ── Principal status (adr/0009) + the index mirror (adr/0008) ───────
+
+  /**
+   * `active` ⇄ `disabled`, or terminal `revoked`. A disable/revoke kills
+   * the principal's tenant sessions here (`principal-revoked`); the
+   * membership index mirrors the new status (revoked → no row). The
+   * guard's per-request principal load already refuses a non-active
+   * principal, so the session revoke is belt-and-braces for the admin
+   * view.
+   */
+  async setPrincipalStatus(
+    principal: AuthPrincipal,
+    userId: string,
+    status: "active" | "disabled" | "revoked",
+    meta: RequestMeta,
+  ): Promise<void> {
+    const target = await this.repository.findUserById(userId);
+    if (target === undefined || target.status === "revoked") return;
+    if (status === "active" && target.platformUserId === null) {
+      // An invited principal activates only through invite acceptance
+      // (users_active_account_check would refuse it anyway).
+      return;
+    }
+    await this.repository.setStatus(userId, status, principal.userId);
+    if (status !== "active") {
+      await this.repository.revokeUserSessions(
+        userId,
+        "principal-revoked",
+        principal.userId,
+      );
+    }
+    await this.repository.recordAuthEvent({
+      eventType: "principal-status-change",
+      success: true,
+      meta,
+      userId,
+      failureReason: `${target.status}->${status}`,
+    });
+    if (target.platformUserId !== null && this.memberships !== undefined) {
+      const mirror = membershipStatusFor(status);
+      if (mirror === undefined) {
+        await this.memberships.remove(target.platformUserId, this.tenantId());
+      } else {
+        await this.memberships.upsert({
+          accountId: target.platformUserId,
+          tenantId: this.tenantId(),
+          businessUserId: userId,
+          status: mirror,
+        });
       }
+    }
+  }
+
+  // ── SecurityPolicy administration ──────────────────────────────────
+
+  async getSecurityPolicy(): Promise<SecurityPolicyView> {
+    return toSecurityPolicyView(await this.repository.getSecurityPolicy());
+  }
+
+  async updateSecurityPolicy(
+    principal: AuthPrincipal,
+    input: {
+      [K in keyof SecurityPolicyView]?: SecurityPolicyView[K] | undefined;
+    },
+    meta: RequestMeta,
+  ): Promise<SecurityPolicyView> {
+    if ((await this.repository.getSecurityPolicy()) === undefined) {
+      await this.repository.createSecurityPolicy({
+        ...DEFAULT_SECURITY_POLICY,
+        allowedMfaMethods: [...DEFAULT_SECURITY_POLICY.allowedMfaMethods],
+        createdBy: principal.userId,
+      });
+    }
+    const patch = Object.fromEntries(
+      Object.entries(input).filter(([, v]) => v !== undefined),
+    ) as Partial<SecurityPolicyView>;
+    const { allowedMfaMethods, ...rest } = patch;
+    const row = await this.repository.updateSecurityPolicy(
+      {
+        ...rest,
+        ...(allowedMfaMethods === undefined
+          ? {}
+          : { allowedMfaMethods: [...allowedMfaMethods] }),
+      },
+      {
+        action: "tenant.security-policy.update",
+        actorId: principal.userId,
+        actorType: "user",
+        entityType: "securityPolicy",
+        changedFields: Object.keys(patch).sort(),
+        newValues: patch,
+        ...auditMeta(meta),
+      },
+    );
+    return toSecurityPolicyView(row);
+  }
+
+  private assertSelfOrManager(principal: AuthPrincipal, userId: string): void {
+    if (userId === principal.userId) return;
+    if (!principal.permissions.has(USER_MANAGE_PERMISSION)) {
+      throw permissionDenied([USER_MANAGE_PERMISSION]);
     }
   }
 
@@ -386,21 +197,17 @@ export class AuthService {
   }
 }
 
-export function toUserView(
-  user: InteractiveUserRow,
-  policy: PasswordPolicyView,
-): AuthTokensData["user"] {
+function toSessionView(row: SessionRow): TenantSessionView {
   return {
-    id: user.id,
-    email: user.email,
-    displayName: user.displayName,
-    status: user.status,
-    emailVerified: user.emailVerifiedAt !== null,
-    mfaEnabled: user.mfaEnabled,
-    passwordChangeRequired: isPasswordExpired(
-      user.lastPasswordChangeAt,
-      policy,
-      new Date(),
-    ),
+    id: row.id,
+    userId: row.userId,
+    deviceInfo: row.deviceInfo,
+    userAgent: row.userAgent,
+    ip: row.ip,
+    createdAt: row.createdAt.toISOString(),
+    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+    expiresAt: row.expiresAt.toISOString(),
+    revokedAt: row.revokedAt?.toISOString() ?? null,
+    revokedReason: row.revokedReason,
   };
 }

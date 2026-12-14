@@ -8,7 +8,7 @@ import { base32Decode, totpCode } from "../src/totp.js";
 
 /**
  * `08` §6 "MFA flow" — the `mfaRequired` branch exercised end-to-end
- * (the lane pins `AUTH_TOTP_ENCRYPTION_KEY` so enrollment is real):
+ * (the lane pins `KMS_MASTER_KEY` so enrollment is real):
  * enroll + confirm via the api, then the UI's two-step login.
  *
  * The load-bearing assertion is the P1-T9 carry: a verify call whose

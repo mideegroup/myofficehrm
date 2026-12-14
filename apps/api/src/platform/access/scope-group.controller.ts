@@ -34,7 +34,7 @@ import {
   ScopeGroupService,
   type ScopeGroupRequestMeta,
 } from "./scope-group.service.js";
-import { parseBody } from "../auth/auth.dto.js";
+import { parseBody } from "../../shared/auth/auth.dto.js";
 
 /**
  * The scope-group admin surface (`03` §3's `scope_group_id`, employee-

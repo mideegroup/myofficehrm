@@ -5,16 +5,18 @@ import {
   canonicalPlatformInet,
   insertPlatformAuditLog,
   selectPlatformAuditHead,
+  type PlatformAuditActorType,
   type PlatformAuditLogRow,
   type PlatformTx,
 } from "@myofficehrm/db-catalog";
 
 import type { AuditEntryInput } from "../../shared/audit/audit-writer.js";
 
-/** The catalog chain keeps the pre-PR-C platform actor vocabulary; the
- *  business chain's principal vocabulary is intentionally not valid here. */
+/** The catalog chain's actor vocabulary is the principal vocabulary plus
+ *  `operator` (adr/0009) — `user` is an Account acting on itself,
+ *  `system_job` a system write (actor id NULL). */
 export type PlatformAuditEntryInput = Omit<AuditEntryInput, "actorType"> & {
-  actorType: "user" | "apikey" | "system";
+  actorType: PlatformAuditActorType;
 };
 import {
   computeAuditHash,

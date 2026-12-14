@@ -44,7 +44,7 @@ docker compose -p e2e down -v                        # teardown
 `compose.env` is the committed lane environment: `POSTGRES_DB=e2e`
 (scratch schema), non-default host ports (`WEB_PORT=18080`,
 `API_PORT=13000`), `PROVISIONING_SETUP_TOKEN` (operator mode — required
-for tenant #2), pinned `AUTH_TOKEN_SECRET`/`AUTH_TOTP_ENCRYPTION_KEY`
+for tenant #2), pinned `AUTH_TOKEN_SECRET`/`KMS_MASTER_KEY`
 (the spec mints a validly-signed expired challenge), `AUTH_RATE_LIMIT_MAX=500`
 (all proxied calls share one client-ip bucket), and
 `TENANT_HOST_MAP` — `127.0.0.1 → e2e-alpha`, `e2e-beta.test →

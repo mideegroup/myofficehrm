@@ -85,9 +85,9 @@ async function runtimeLegs(a: TenantFixture, b: TenantFixture): Promise<void> {
       try {
         await runtime.query(
           `INSERT INTO business.users
-             (tenant_id, email, normalized_email, password_hash, display_name, status)
+             (tenant_id, email, normalized_email, display_name, status)
            VALUES ($1, 'cross@tenant.invalid', 'cross@tenant.invalid',
-                   'x', 'Cross Tenant', 'active')`,
+                   'Cross Tenant', 'invited')`,
           [b.id],
         );
         return false;

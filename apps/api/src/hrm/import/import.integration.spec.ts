@@ -154,7 +154,9 @@ function actor(tenantId: string, userId: string): AuthPrincipal {
   const permissions = new Set(["employee:import", "identity:write"]);
   return {
     userId: userId as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: tenantId as TenantId,
     user: {
       email: "import-spec@example.invalid",
@@ -196,10 +198,9 @@ async function seedImportActor(tenantId: string): Promise<string> {
     const user = await authRepo.createUser({
       email: "importer@example.invalid",
       normalizedEmail: "importer@example.invalid",
-      passwordHash: "spec-placeholder",
+      platformUserId: randomUUID(),
       displayName: "Spec Importer",
       status: "active",
-      emailVerifiedAt: new Date(),
     });
     const role = await authRepo.createRole({
       key: "spec-import-role",

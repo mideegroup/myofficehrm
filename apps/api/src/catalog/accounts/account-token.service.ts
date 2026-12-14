@@ -1,0 +1,290 @@
+import { Inject, Injectable } from "@nestjs/common";
+
+import {
+  findAccountById,
+  findAccountByVerifiedEmail,
+  insertAccountToken,
+  listAccountEmails,
+  lockAccountTokenByHash,
+  markAccountEmailVerified,
+  markAccountToken,
+  revokePendingAccountTokens,
+  type AccountTokenType,
+  type PlatformExecutor,
+} from "@myofficehrm/db-catalog";
+
+import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
+import { invalidUserToken } from "../../shared/auth/errors.js";
+import { AUTH_MAILER, type AuthMailer } from "../../shared/auth/mailer.js";
+import { normalizeEmail } from "../../shared/auth/password-policy.js";
+import type { PlatformPrincipal } from "../../shared/auth/principal.js";
+import { auditMeta, type RequestMeta } from "../../shared/auth/request-meta.js";
+import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
+import { PLATFORM_EXECUTOR } from "../platform-executor.js";
+import { AccountAuthService } from "./account-auth.service.js";
+
+const RESET_TTL_MINUTES = 30;
+const VERIFY_TTL_HOURS = 24;
+
+/**
+ * Account tokens (adr/0008, spec 03 §2 AccountToken) — password reset
+ * and email verification on the catalog Account (the tenant invite
+ * stays tenant-side). Raw tokens are 32-byte random, sha256 at rest,
+ * single-use `pending → used | revoked | expired`; delivery exits
+ * through `AUTH_MAILER`.
+ *
+ * Password reset is delivered ONLY to a VERIFIED address — primary OR
+ * recovery (an offboarded employee recovers through their personal
+ * recovery address) — revokes every platform session, and never
+ * disables MFA. The request is oracle-free: an unknown/unverified
+ * address answers `ok` like a known one.
+ */
+@Injectable()
+export class AccountTokenService {
+  constructor(
+    @Inject(PLATFORM_EXECUTOR) private readonly platform: PlatformExecutor,
+    @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
+    @Inject(AccountAuthService) private readonly auth: AccountAuthService,
+    @Inject(PlatformAuditWriter) private readonly audit: PlatformAuditWriter,
+    @Inject(AUTH_MAILER) private readonly mailer: AuthMailer,
+  ) {}
+
+  /** `POST /auth/password-reset/request` — public, oracle-free. */
+  async requestPasswordReset(email: string, meta: RequestMeta): Promise<void> {
+    const normalized = normalizeEmail(email);
+    const found = await this.platform.run((db) =>
+      findAccountByVerifiedEmail(db, normalized),
+    );
+    if (found === undefined || found.account.status !== "active") {
+      await this.auth.event(
+        {
+          eventType: "password-reset-request",
+          success: false,
+          failureReason:
+            found === undefined
+              ? "unverified-or-unknown"
+              : "account-not-active",
+          ...(found === undefined
+            ? { emailAttempted: normalized }
+            : { platformUserId: found.account.id }),
+        },
+        meta,
+      );
+      return; // same response — no enumeration
+    }
+    await this.issue(
+      found.account.id,
+      "passwordReset",
+      found.email.normalizedEmail,
+      {
+        ttlMs: RESET_TTL_MINUTES * 60_000,
+      },
+    );
+    await this.auth.event(
+      {
+        eventType: "password-reset-request",
+        success: true,
+        platformUserId: found.account.id,
+      },
+      meta,
+    );
+  }
+
+  /**
+   * Consume a reset token: the target address must STILL be a verified
+   * address of the Account, the new password passes the platform policy,
+   * then ONE platform tx sets the credential, revokes every platform
+   * session (`credential-change` — every tenant session dies via psid),
+   * consumes the token, and audits. MFA is untouched.
+   */
+  async resetPassword(
+    input: { token: string; newPassword: string },
+    meta: RequestMeta,
+  ): Promise<void> {
+    const hash = this.tokens.hashToken(input.token);
+    const peek = await this.platform.transaction((tx) =>
+      lockAccountTokenByHash(tx, hash),
+    );
+    if (
+      peek === undefined ||
+      peek.type !== "passwordReset" ||
+      peek.status !== "pending"
+    ) {
+      throw invalidUserToken();
+    }
+    if (peek.expiresAt.getTime() <= Date.now()) {
+      await this.platform.run((db) =>
+        markAccountToken(db, peek.id, { status: "expired" }),
+      );
+      throw invalidUserToken();
+    }
+    const account = await this.platform.run((db) =>
+      findAccountById(db, peek.platformUserId),
+    );
+    if (
+      account === undefined ||
+      account.status !== "active" ||
+      peek.targetEmail === null ||
+      !(await this.auth.isVerifiedAddressOf(account.id, peek.targetEmail))
+    ) {
+      throw invalidUserToken();
+    }
+    const newHash = await this.auth.assertAndHash(account, input.newPassword);
+    await this.platform.transaction(async (tx) => {
+      const token = await lockAccountTokenByHash(tx, hash);
+      if (token === undefined || token.status !== "pending") {
+        throw invalidUserToken();
+      }
+      await this.auth.applyCredential(
+        tx,
+        account,
+        newHash,
+        input.newPassword,
+        meta,
+        {
+          action: "account.password.reset",
+        },
+      );
+      await markAccountToken(tx, token.id, {
+        status: "used",
+        usedAt: new Date(),
+      });
+    });
+    await this.auth.event(
+      {
+        eventType: "password-reset",
+        success: true,
+        platformUserId: account.id,
+      },
+      meta,
+    );
+  }
+
+  /** Re-send verification for the Account's unverified addresses. */
+  async requestEmailVerify(
+    principal: PlatformPrincipal,
+    meta: RequestMeta,
+  ): Promise<void> {
+    const emails = await this.platform.run((db) =>
+      listAccountEmails(db, principal.accountId),
+    );
+    for (const email of emails.filter((e) => e.verifiedAt === null)) {
+      await this.issue(
+        principal.accountId,
+        "emailVerify",
+        email.normalizedEmail,
+        {
+          ttlMs: VERIFY_TTL_HOURS * 3_600_000,
+        },
+      );
+    }
+    await this.auth.event(
+      {
+        eventType: "email-verify-request",
+        success: true,
+        platformUserId: principal.accountId,
+      },
+      meta,
+    );
+  }
+
+  /** Consume a verification token — stamps the address `verified_at`. */
+  async verifyEmail(token: string, meta: RequestMeta): Promise<void> {
+    const hash = this.tokens.hashToken(token);
+    const accountId = await this.platform.transaction(async (tx) => {
+      const row = await lockAccountTokenByHash(tx, hash);
+      if (
+        row === undefined ||
+        row.type !== "emailVerify" ||
+        row.status !== "pending" ||
+        row.targetEmail === null
+      ) {
+        throw invalidUserToken();
+      }
+      const now = new Date();
+      if (row.expiresAt.getTime() <= now.getTime()) {
+        await markAccountToken(tx, row.id, { status: "expired" });
+        return undefined;
+      }
+      const email = (await listAccountEmails(tx, row.platformUserId)).find(
+        (e) => e.normalizedEmail === row.targetEmail,
+      );
+      if (email === undefined) throw invalidUserToken();
+      await markAccountEmailVerified(tx, email.id, now);
+      await markAccountToken(tx, row.id, { status: "used", usedAt: now });
+      await this.audit.append(tx, {
+        action: "account.email.verified",
+        actorId: row.platformUserId,
+        actorType: "user",
+        entityType: "account",
+        entityId: row.platformUserId,
+        changedFields: ["verifiedAt"],
+        newValues: { kind: email.kind, verifiedAt: now },
+        ...auditMeta(meta),
+      });
+      return row.platformUserId;
+    });
+    if (accountId === undefined) throw invalidUserToken();
+    await this.auth.event(
+      { eventType: "email-verify", success: true, platformUserId: accountId },
+      meta,
+    );
+  }
+
+  /**
+   * The operator path (`invite.js reset`) — mints a reset token for the
+   * Account behind a VERIFIED address and returns the raw value to the
+   * operator (no enumeration concern: it answers the operator).
+   * `undefined` = no active Account owns a verified address.
+   */
+  async mintPasswordResetForOperator(
+    email: string,
+  ): Promise<
+    { token: string; expiresAt: Date; accountId: string } | undefined
+  > {
+    const normalized = normalizeEmail(email);
+    const found = await this.platform.run((db) =>
+      findAccountByVerifiedEmail(db, normalized),
+    );
+    if (found === undefined || found.account.status !== "active") {
+      return undefined;
+    }
+    const expiresAt = new Date(Date.now() + RESET_TTL_MINUTES * 60_000);
+    const token = await this.issue(
+      found.account.id,
+      "passwordReset",
+      found.email.normalizedEmail,
+      { ttlMs: RESET_TTL_MINUTES * 60_000, deliver: false },
+    );
+    return { token, expiresAt, accountId: found.account.id };
+  }
+
+  /** Mint + store + deliver one token (re-issue revokes older pending). */
+  private async issue(
+    accountId: string,
+    type: AccountTokenType,
+    target: string,
+    opts: { ttlMs: number; deliver?: boolean },
+  ): Promise<string> {
+    const raw = this.tokens.mintOpaqueToken();
+    await this.platform.transaction(async (tx) => {
+      await revokePendingAccountTokens(tx, accountId, type, new Date());
+      await insertAccountToken(tx, {
+        platformUserId: accountId,
+        type,
+        targetEmail: target,
+        tokenHash: this.tokens.hashToken(raw),
+        expiresAt: new Date(Date.now() + opts.ttlMs),
+      });
+    });
+    if (opts.deliver !== false) {
+      await this.mailer.sendAuthToken({
+        to: target,
+        type: type === "passwordReset" ? "passwordReset" : "emailVerify",
+        token: raw,
+        userId: accountId,
+      });
+    }
+    return raw;
+  }
+}

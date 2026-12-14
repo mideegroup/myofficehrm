@@ -11,7 +11,6 @@ import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
 import { ScopeGroupRepository } from "../../shared/access/scope-group.repository.js";
 import { AuthRepository } from "../../shared/auth/auth.repository.js";
-import { AuthTokenService } from "../../shared/auth/auth.tokens.js";
 import type {
   AuthPrincipal,
   ScopedGrant,
@@ -87,7 +86,6 @@ let scope: ScopeResolver;
 let repo: EmployeeRepository;
 let orgRepo: OrgRepository;
 let authRepo: AuthRepository;
-let tokens: AuthTokenService;
 let seeds: TenantSeedRepository;
 
 const seededUserIds: { tenantId: string; userId: string }[] = [];
@@ -183,7 +181,9 @@ function actor(
   );
   return {
     userId: (extra.userId ?? TEST_ACTOR_PRINCIPAL_ID) as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: tenantId as TenantId,
     user: {
       email: "scope-groups-spec@example.invalid",
@@ -270,10 +270,9 @@ async function seedUser(tenantId: string): Promise<UserRow> {
     authRepo.createUser({
       email,
       normalizedEmail: normalizeEmail(email),
-      passwordHash: "spec-not-a-login",
+      platformUserId: randomUUID(),
       displayName: "Scope Spec User",
       status: "active",
-      emailVerifiedAt: new Date(),
     }),
   );
   seededUserIds.push({ tenantId, userId: user.id });
@@ -286,28 +285,39 @@ async function loadScopedActor(
   tenantId: string,
   user: UserRow,
 ): Promise<AuthPrincipal> {
+  const psid = randomUUID();
   const session = await run(tenantId, () =>
     authRepo.createSession({
       id: randomUUID(),
       userId: user.id,
-      refreshTokenHash: tokens.hashToken(randomUUID()),
+      platformSessionId: psid,
       lastUsedAt: new Date(),
+      idleExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
       expiresAt: new Date(Date.now() + 60 * 60 * 1000),
     }),
   );
-  const loaded = await run(tenantId, () => authRepo.loadPrincipal(session.id));
+  const loaded = await run(tenantId, () =>
+    authRepo.loadPrincipal({
+      sessionId: session.id,
+      userId: user.id,
+      platformSessionId: psid,
+      accountId: user.platformUserId!,
+    }),
+  );
   expect(loaded).toBeDefined();
   return {
     userId: user.id as UserId,
-    sessionId: session.id as SessionId,
+    accountId: user.platformUserId!,
+    tenantSessionId: session.id as SessionId,
+    platformSessionId: psid,
     tenantId: tenantId as TenantId,
     user: {
       email: loaded!.user.email,
       displayName: loaded!.user.displayName,
       status: loaded!.user.status,
-      emailVerified: loaded!.user.emailVerifiedAt !== null,
-      mfaEnabled: loaded!.user.mfaEnabled,
-      passwordChangeRequired: loaded!.passwordChangeRequired,
+      emailVerified: true,
+      mfaEnabled: false,
+      passwordChangeRequired: false,
     },
     permissions: new Set(loaded!.permissions),
     roles: new Set(loaded!.roles),
@@ -354,7 +364,6 @@ async function seedScopedGrant(
 beforeAll(async () => {
   if (!DB) return;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
-  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "cd".repeat(32);
   app = await bootContext();
   context = app.get(TenantContext);
@@ -364,7 +373,6 @@ beforeAll(async () => {
   repo = app.get(EmployeeRepository);
   orgRepo = app.get(OrgRepository);
   authRepo = app.get(AuthRepository);
-  tokens = app.get(AuthTokenService);
   seeds = app.get(TenantSeedRepository);
   for (const tenantId of [tenantA, tenantB]) {
     await run(tenantId, () => seedActorPrincipalFixtures(authRepo));

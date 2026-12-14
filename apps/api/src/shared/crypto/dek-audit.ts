@@ -19,10 +19,14 @@ import type { AuditEntryInput } from "../audit/audit-writer.js";
  */
 export const DEK_AUDIT = "DEK_AUDIT";
 
-/** Platform-chain input shape without importing the catalog module —
- *  DEK lifecycle entries keep the pre-PR-C platform actor vocabulary. */
+/** The platform chain's actor vocabulary — the principal vocabulary plus
+ *  `operator` (adr/0009; catalog `platform_audit_logs.actor_type`). */
+export type PlatformAuditActorType =
+  "user" | "api_user" | "system_job" | "support" | "operator";
+
+/** Platform-chain input shape without importing the catalog module. */
 export type DekAuditEntry = Omit<AuditEntryInput, "actorType"> & {
-  actorType: "user" | "apikey" | "system";
+  actorType: PlatformAuditActorType;
 };
 
 export interface DekAudit {

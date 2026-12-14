@@ -11,7 +11,9 @@ import {
   assertSchemaCoveredByManifest,
   connectErasure,
   ERASURE_MANIFEST,
+  eraseAccountRows,
   eraseSubjectRows,
+  findAccountForErasure,
   eraseTenantRows,
   exportSubjectRows,
   exportTenantRows,
@@ -50,6 +52,8 @@ import { STORAGE_PROVIDER } from "./shared/documents/storage-provider.js";
  *     --employee <id> --confirm <employee-id> [--skip-export] [--out …]
  *   pnpm -F @myofficehrm/api erase tenant  --tenant <slug> \
  *     --confirm <slug> [--skip-export] [--out <dir-or-file>]
+ *   pnpm -F @myofficehrm/api erase account --account <uuid> \
+ *     --confirm <uuid> [--anonymize-tenants]   (adr/0008 tombstone)
  *   [--dsn <url>] — overrides ERASURE_DATABASE_URL →
  *                   MIGRATION_DATABASE_URL resolution.
  *
@@ -100,6 +104,8 @@ function usage(): never {
       "--confirm <employee-id> [--skip-export] [--out …]\n" +
       "       erase tenant  --tenant <slug> --confirm <slug> " +
       "[--skip-export] [--out …] [--id <tenant-uuid>]\n" +
+      "       erase account --account <uuid> --confirm <uuid> " +
+      "[--anonymize-tenants]\n" +
       "       [--dsn <url>] overrides ERASURE_DATABASE_URL → " +
       "MIGRATION_DATABASE_URL",
   );
@@ -291,8 +297,77 @@ async function deleteFileBytes(
   return { deleted, failures };
 }
 
+/**
+ * `erase account` — the catalog Account-erasure operator path (adr/0008,
+ * `03` §11): a TOMBSTONE (status='deleted', credentials scrubbed,
+ * account-owned children deleted, auth-event emails scrubbed). The
+ * precondition is zero non-revoked tenant principals — or
+ * `--anonymize-tenants` anonymises each one first in the same
+ * transaction. `platform_audit_logs`/`platform_deks` are never touched;
+ * the erasure itself lands on the platform chain.
+ */
+async function runAccountErasure(): Promise<void> {
+  const accountId = flagValue("--account");
+  if (accountId === undefined) usage();
+  if (flagValue("--confirm") !== accountId) {
+    console.error(
+      "erase account requires --confirm <account-id> re-typed verbatim",
+    );
+    process.exit(1);
+  }
+  const anonymizeTenants = flagSet("--anonymize-tenants");
+  const dsn = resolveErasureDsn(flagValue("--dsn"));
+  process.env.JOBS_RUNNER_ENABLED ??= "false";
+  const { AppModule } = await import("./app.module.js");
+  const app = await NestFactory.createApplicationContext(AppModule, {
+    logger: [...LOG_LEVELS],
+  });
+  const client = await connectErasure(dsn);
+  try {
+    const account = await findAccountForErasure(client, accountId);
+    if (account === undefined) {
+      throw new Error(`erase: no account '${accountId}'`);
+    }
+    await assertSchemaCoveredByManifest(client);
+    const result = await eraseAccountRows(client, accountId, {
+      anonymizeTenants,
+    });
+    await app.get(PlatformAuditWriter).record({
+      action: "account.erase",
+      actorType: "system_job",
+      entityType: "account",
+      entityId: accountId,
+      newValues: {
+        accountId,
+        anonymizeTenants,
+        deleted: result.deleted,
+        retained: result.retained,
+      },
+      userAgent: "erase.js",
+    });
+    const report = {
+      ok: true as const,
+      verb: "account" as const,
+      account: { id: accountId, status: "deleted" },
+      deleted: result.deleted,
+      retained: result.retained,
+      notes: result.notes,
+    };
+    await new Promise<void>((resolvePromise) => {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`, () =>
+        resolvePromise(),
+      );
+    });
+    process.exitCode = 0;
+  } finally {
+    await client.end();
+    await app.close();
+  }
+}
+
 async function main(): Promise<void> {
   const verb = process.argv[2];
+  if (verb === "account") return runAccountErasure();
   if (verb !== "export" && verb !== "subject" && verb !== "tenant") usage();
   const slug = flagValue("--tenant");
   if (slug === undefined) usage();
@@ -424,7 +499,7 @@ async function main(): Promise<void> {
     // the audit write joining the engine's pg tx.
     await ctx.audit.record({
       action: `tenant.erase.${verb}`,
-      actorType: "system",
+      actorType: "system_job",
       entityType: "tenant",
       entityId: tenant.id,
       newValues: {

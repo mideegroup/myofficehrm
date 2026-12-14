@@ -1,4 +1,4 @@
-import type { AuthUserView } from "./auth.js";
+import type { MeData } from "./auth.js";
 
 /**
  * ESS (employee self-service) wire shapes — spec `13` §1's BFF
@@ -73,7 +73,7 @@ export interface EssTenantInfo {
  * is a clean response, never an error.
  */
 export interface EssMeData {
-  user: AuthUserView;
+  user: MeData["user"];
   employee: Record<string, unknown> | null;
   tenant: EssTenantInfo;
 }

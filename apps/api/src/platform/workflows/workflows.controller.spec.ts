@@ -87,7 +87,9 @@ const TASK_ROW = {
 function principal(): AuthPrincipal {
   return {
     userId: randomUUID() as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: randomUUID() as TenantId,
     user: {
       email: "w@x.invalid",

@@ -331,9 +331,9 @@ describe("adr/0009 tenant principals, actor FKs, and scope_type", () => {
           runtime.query(
             `INSERT INTO business.users
                (tenant_id, id, user_type, platform_user_id, is_visible,
-                email, normalized_email, password_hash, display_name, status)
+                email, normalized_email, display_name, status)
              VALUES ($1, $2, $3, $4, $5, $6, lower($6),
-                     'check-not-a-real-hash', 'Principal Probe', $7)`,
+                     'Principal Probe', $7)`,
             [
               fixture.id,
               input.id,
@@ -353,7 +353,8 @@ describe("adr/0009 tenant principals, actor FKs, and scope_type", () => {
       };
 
       // Valid matrix representatives — including the fixture's constant
-      // system principal and the pre-PR-C self-id Account placeholder shape.
+      // system principal and an Account-bound support principal (the
+      // Account id is a value ref — adr/0008, 03 §12).
       const systemRows = await inTenant(runtime, fixture.id, () =>
         runtime.query<{
           user_type: string;
@@ -407,7 +408,16 @@ describe("adr/0009 tenant principals, actor FKs, and scope_type", () => {
 
       // One principal per Account per tenant, and the live-email
       // namespace rejects duplicates while a revoked row releases it.
-      const fixturePlatformId = "00000000-0000-0000-0000-000000000101";
+      // The fixture admin binds a REAL catalog Account (adr/0008).
+      const fixturePlatformId = (
+        await inTenant(runtime, fixture.id, () =>
+          runtime.query<{ platform_user_id: string }>(
+            `SELECT platform_user_id FROM business.users
+              WHERE tenant_id = $1 AND id = '00000000-0000-0000-0000-000000000101'`,
+            [fixture.id],
+          ),
+        )
+      ).rows[0]!.platform_user_id;
       await expectUserRejected(
         {
           id: randomUUID(),
@@ -554,8 +564,8 @@ describe("adr/0009 actor integrity and teardown", () => {
         await inTenant(runtime, fixture.id, async () => {
           await runtime.query(
             `INSERT INTO business.users
-             (tenant_id, id, user_type, password_hash, display_name, status)
-           VALUES ($1, $2, 'api_user', 'check-not-a-real-hash', 'API Principal', 'active')`,
+             (tenant_id, id, user_type, display_name, status)
+           VALUES ($1, $2, 'api_user', 'API Principal', 'active')`,
             [fixture.id, apiPrincipalId],
           );
           await runtime.query(

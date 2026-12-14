@@ -20,7 +20,6 @@ import {
   selectProvisioningJob,
   selectTenantBySlug,
   selectTenantForProvisioning,
-  upsertIdentityStub,
   type PlatformExecutor,
   type PlatformTx,
   type ProvisioningStep,
@@ -170,6 +169,13 @@ function tokenMatches(
 
 /**
  * The tenant provisioner (P1-T5) — the first module spanning BOTH
+ * executors. Steps: insertTenant → seed → entitlement → welcome →
+ * activate (spec 14 §2). The seeded admin stays an INVITED principal
+ * with no Account — the Account is created or linked, and the
+ * membership index row written, at invite acceptance (adr/0008); there
+ * is no catalog identity step.
+ *
+ * Seat:
  * executors, homed in `catalog/` because the matrix leaves no other
  * legal seat: the job ledger + orchestrator + catalog-side steps run on
  * the platform executor (constructed only here); the business-side
@@ -395,7 +401,7 @@ export class ProvisioningService {
     // write happened outside the audited path).
     await this.audit.append(tx, {
       action: "tenant.created",
-      actorType: "system",
+      actorType: "system_job",
       entityType: "tenant",
       entityId: id,
       newValues: {
@@ -564,28 +570,6 @@ export class ProvisioningService {
         state.inviteExpiresAt = seeded.inviteExpiresAt;
         return;
       }
-      case "registerStub": {
-        // The stub is DERIVED from business rows (spec 00 F7 —
-        // rebuildable; a reconcile job owns backfill later). It records
-        // the seeded admin (role-bound lookup, not the call's input, so
-        // a drifted retry input can't fork the identity).
-        const admin = await this.seed.findAdminUser(tenant.id);
-        if (admin === undefined) {
-          throw new Error("registerStub: seeded admin user not found");
-        }
-        if (admin.normalizedEmail === null) {
-          throw new Error("registerStub: seeded admin has no invite email");
-        }
-        const normalizedEmail = admin.normalizedEmail;
-        await this.platform.run((db) =>
-          upsertIdentityStub(db, {
-            normalizedEmail,
-            tenantId: tenant.id,
-            userId: admin.id,
-          }),
-        );
-        return;
-      }
       case "entitlement": {
         // The catalog row (the SaaS source — written verbatim from the
         // tenant's plan; features stay resolved-flags-empty) + the first
@@ -601,7 +585,7 @@ export class ProvisioningService {
             // provisioning narrative (spec 14 §6).
             await this.audit.append(tx, {
               action: "entitlement.created",
-              actorType: "system",
+              actorType: "system_job",
               entityType: "tenant",
               entityId: tenant.id,
               newValues: { planCode: tenant.planCode },
@@ -658,7 +642,7 @@ export class ProvisioningService {
             // the same commit it lands in.
             await this.audit.append(tx, {
               action: "tenant.activated",
-              actorType: "system",
+              actorType: "system_job",
               entityType: "tenant",
               entityId: tenant.id,
               changedFields: ["status"],

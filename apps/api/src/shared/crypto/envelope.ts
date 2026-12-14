@@ -5,10 +5,12 @@ import type { KmsEncryptionContext } from "@myofficehrm/sdk";
 /**
  * The envelope grammar for the encryption layer (`<version>.<iv>.<tag>.<ct>`
  * — base64 segments, mirroring the adr/0006 `v1.` convention it
- * supersedes). Two versions this file owns:
+ * supersedes). The versions this file owns:
  *
  *   - `kek1` — a DEK wrapped under the deployment KEK (`tenant_deks.wrapped_dek`)
- *   - `dek1` — a field sealed under a tenant DEK (`users.totp_secret`, …)
+ *   - `dek1` — a field sealed under a tenant DEK (`bank_accounts.account_number`, …)
+ *   - `pdek1` — a field sealed under the PLATFORM DEK (the Account
+ *     `platform_users.totp_secret` — adr/0008, catalog/crypto)
  *
  * Every seal draws a FRESH random 12-byte IV — the AES-GCM nonce rule:
  * nonces are never derived, countered, or reused under the same key

@@ -13,7 +13,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { listAuditLogs, sql } from "@myofficehrm/db-business";
 import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
-import { AuthRepository } from "./shared/auth/auth.repository.js";
 import type { AuthPrincipal, ScopedGrant } from "./shared/auth/principal.js";
 import {
   EnvKmsProvider,
@@ -24,6 +23,11 @@ import { InMemoryTenantKeyStore } from "./shared/crypto/tenant-key-store.js";
 import { OutboxService } from "./shared/outbox/outbox.service.js";
 import { TenantSeedRepository } from "./shared/provisioning/tenant-seed.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  TENANT_EXECUTOR,
+  type TenantExecutor,
+} from "./shared/db/tenant-executor.js";
+import { activateInvitedPrincipalFixture } from "./shared/testing/principal-fixtures.js";
 import { WebhookRepository } from "./shared/webhooks/webhook.repository.js";
 import { WebhookService } from "./shared/webhooks/webhook.service.js";
 
@@ -49,7 +53,6 @@ let webhooks: WebhookService;
 let webhookRepo: WebhookRepository;
 let outbox: OutboxService;
 let seeds: TenantSeedRepository;
-let authRepo: AuthRepository;
 let dek: TenantDekService;
 let adminUserId: string;
 
@@ -108,7 +111,9 @@ const KEYS = [
 function actor(tenantId: string, roles: string[] = []): AuthPrincipal {
   return {
     userId: adminUserId as UserId,
-    sessionId: randomUUID() as SessionId,
+    accountId: "00000000-0000-4000-8000-00000000acc1",
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: "00000000-0000-4000-8000-00000000a5e1",
     tenantId: tenantId as TenantId,
     user: {
       email: "webhook-spec@example.invalid",
@@ -150,7 +155,6 @@ beforeAll(async () => {
   storageRoot = mkdtempSync(join(tmpdir(), "webhook-spec-files-"));
   process.env.FILE_STORAGE_ROOT = storageRoot;
   process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
-  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
   app = await bootContext();
   context = app.get(TenantContext);
@@ -158,7 +162,6 @@ beforeAll(async () => {
   webhookRepo = app.get(WebhookRepository);
   outbox = app.get(OutboxService);
   seeds = app.get(TenantSeedRepository);
-  authRepo = app.get(AuthRepository);
   dek = app.get(TenantDekService);
   const adminEmail = `webhook-admin-${randomUUID()}@spec.invalid`;
   adminUserId = (
@@ -168,7 +171,11 @@ beforeAll(async () => {
       displayName: "Webhook Spec Admin",
     })
   ).adminUserId;
-  await run(tenantA, () => authRepo.setStatus(adminUserId, "active"));
+  await activateInvitedPrincipalFixture(
+    app.get<TenantExecutor>(TENANT_EXECUTOR),
+    tenantA,
+    adminUserId,
+  );
 }, TEST_TIMEOUT);
 
 afterAll(async () => {

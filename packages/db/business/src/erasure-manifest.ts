@@ -27,7 +27,7 @@
  *            "tombstone"           — the catalog row stays as a
  *                                     terminal marker (tenants)
  *            "exempt" + reason     — survives erasure by design
- *   subject (scope employee|user):
+ *   subject (scope employee|user|account):
  *            "delete"              — the subject's rows die
  *            "leave-append-only"   — the append-only chain is NOT
  *                                     pruned (hash-chain integrity —
@@ -38,7 +38,9 @@
  *                                     columns scrubbed (the principal
  *                                     contract: users rows are never
  *                                     hard-deleted at subject scope, so
- *                                     actor FKs remain valid)
+ *                                     actor FKs remain valid; the
+ *                                     Account tombstone + auth-event
+ *                                     email scrub at account scope)
  *   selfNull — self-FK columns NULL-ed before the table's delete:
  *             RESTRICT/NO ACTION self-references can't mass-delete
  *             mid-statement (the dropTenantFixtures precedent —
@@ -62,8 +64,12 @@ export type ErasureTenantDisposition =
 
 export type ErasureSubjectMode = "delete" | "leave-append-only" | "anonymize";
 
-/** The subject kinds the erasure verbs resolve to row ids. */
-export type ErasureScope = "employee" | "user";
+/**
+ * The subject kinds the erasure verbs resolve to row ids. `account` is
+ * the catalog Account-erasure path (adr/0008, 03 §11 — a separate
+ * owner-tier operator path, never part of per-tenant subject erasure).
+ */
+export type ErasureScope = "employee" | "user" | "account";
 
 /**
  * HOW a subject rule reaches its rows — a closed union the erasure
@@ -92,10 +98,17 @@ export type ErasureSubjectVia =
    */
   | { kind: "subject_file_refs" }
   /**
-   * `catalog.identity_stubs` — the linked user's sign-in discovery
-   * row (`user_id` value-ref OR the user's normalized email).
+   * `catalog.tenant_memberships` — the anonymised principal's picker
+   * index row in THIS tenant (`business_user_id` value ref). The Account
+   * and its other tenants are untouched (adr/0008).
    */
-  | { kind: "identity_stub" }
+  | { kind: "membership" }
+  /**
+   * `catalog.account_auth_events` (account scope) — rows bound to the
+   * Account AND misses that recorded one of its addresses in
+   * `email_attempted` (collected before the emails die).
+   */
+  | { kind: "account_auth_identity" }
   /**
    * `audit_logs` — the subject's footprint on BOTH reference axes:
    * rows they authored (`actor_id` = linked user) and rows naming
@@ -397,33 +410,40 @@ export const ERASURE_MANIFEST = {
       selfNull: ["manager_id"],
       subject: [{ scope: "employee", mode: "delete", via: { kind: "self" } }],
     },
-    // ── Identity & access — the linked user's account rows (`03` §3,
-    //    adr/0007 F7 amendment: tenant-scoped business rows) ──────────
+    // ── Identity & access — the linked principal's tenant-owned access
+    //    rows (`03` §3; credentials are catalog Account rows, adr/0008)
     {
       table: "authentication_events",
       tenant: "delete",
       subject: [
         {
           ...USER_ID,
-          note: "sign-in telemetry (ip/user-agent) IS personal data — erasure removes the linked user's rows (the 'telemetry survives user delete' posture covers lifecycle delete, not cond-12 erasure)",
+          note: "tenant-entry telemetry (ip/user-agent) IS personal data — erasure removes the linked principal's rows (the 'telemetry survives user delete' posture covers lifecycle delete, not cond-12 erasure)",
         },
       ],
     },
-    { table: "password_history", tenant: "delete", subject: [USER_ID] },
     {
       table: "user_tokens",
       tenant: "delete",
       subject: [
         {
           ...EMP,
-          note: "pending invite/reset tokens anchored to the subject's employee die — a minted link must never activate post-erasure",
+          note: "pending invite tokens anchored to the subject's employee die — a minted link must never activate post-erasure",
         },
         USER_ID,
       ],
     },
-    { table: "mfa_recovery_codes", tenant: "delete", subject: [USER_ID] },
     { table: "scope_groups", tenant: "delete" },
-    { table: "sessions", tenant: "delete", subject: [USER_ID] },
+    {
+      table: "sessions",
+      tenant: "delete",
+      subject: [
+        {
+          ...USER_ID,
+          note: "the principal's tenant sessions in THIS tenant die; the Account's platform sessions and its other tenants are untouched (adr/0008)",
+        },
+      ],
+    },
     {
       table: "api_keys",
       tenant: "delete",
@@ -445,7 +465,7 @@ export const ERASURE_MANIFEST = {
       reason:
         "P4-T11 ISO-3166-2 reference data is platform-global lookup content replicated into the business schema — it carries no tenant or subject data and survives tenant/subject erasure",
     },
-    { table: "password_policies", tenant: "delete" },
+    { table: "security_policies", tenant: "delete" },
     {
       table: "consistency_findings",
       tenant: "delete",
@@ -511,7 +531,7 @@ export const ERASURE_MANIFEST = {
           scope: "user",
           mode: "anonymize",
           via: { kind: "self" },
-          note: "tenant principals are never hard-deleted at subject scope (adr/0009): contact/display identity is scrubbed, status becomes revoked, platform_user_id clears, and the row survives so every actor FK stays valid",
+          note: "tenant principals are never hard-deleted at subject scope (adr/0009): contact/display identity is scrubbed, status becomes revoked, platform_user_id clears, and the row survives so every actor FK stays valid; the principal carries no credential (adr/0008), and its membership index row dies via the catalog `membership` rule",
         },
       ],
     },
@@ -522,6 +542,13 @@ export const ERASURE_MANIFEST = {
    * where present is a plain Tenant reference. Mirrored against
    * `policy-coverage.json`'s `catalogTables` — the coverage test
    * asserts every catalog table lands here with a disposition.
+   *
+   * Account scope (adr/0008, 03 §11 — `eraseAccountRows`): array order
+   * IS the FK-safe walk — every account-owned child precedes
+   * `platform_users` (their FKs are ON DELETE RESTRICT), and the Account
+   * row itself is TOMBSTONED (status='deleted', credentials scrubbed),
+   * never deleted, so retained `account_auth_events` / `platform_audit_logs`
+   * references stay valid.
    */
   catalog: [
     {
@@ -531,13 +558,145 @@ export const ERASURE_MANIFEST = {
         "terminal marker — `status='deleting'` + `deleted_at` set (the lifecycle CHECK has no 'deleted' status; the partial slug unique releases the name)",
     },
     {
-      table: "identity_stubs",
+      table: "tenant_memberships",
       tenant: "delete",
       subject: [
-        { scope: "user", mode: "delete", via: { kind: "identity_stub" } },
+        {
+          scope: "user",
+          mode: "delete",
+          via: { kind: "membership" },
+          note: "the anonymised principal's picker row in this tenant dies (anonymised principals have no row); the Account and its other tenants are untouched",
+        },
+        {
+          scope: "account",
+          mode: "delete",
+          via: { kind: "column", column: "platform_user_id" },
+        },
       ],
       reason:
-        "sign-in discovery index — the subject's stub dies at subject scope (org discovery must never resurrect an erased sign-in); the whole set dies at tenant scope",
+        "derived Account → tenant picker index — the tenant's rows die with the tenant; rebuildable from principals, never authoritative",
+    },
+    {
+      table: "user_identities",
+      tenant: "delete",
+      subject: [
+        {
+          scope: "account",
+          mode: "delete",
+          via: { kind: "column", column: "platform_user_id" },
+        },
+      ],
+      reason:
+        "tenant-scoped corporate identity links (tenant_id set) die with the tenant; global identities (tenant_id NULL) belong to the Account and die only with Account erasure",
+    },
+    {
+      table: "platform_sessions",
+      tenant: "exempt",
+      subject: [
+        {
+          scope: "account",
+          mode: "delete",
+          via: { kind: "column", column: "platform_user_id" },
+        },
+      ],
+      reason:
+        "the Account's global sessions — person-owned, never tenant data (adr/0008); tenant sessions are business rows",
+    },
+    {
+      table: "account_emails",
+      tenant: "exempt",
+      subject: [
+        {
+          scope: "account",
+          mode: "delete",
+          via: { kind: "column", column: "platform_user_id" },
+        },
+      ],
+      reason: "the Account's addresses — person-owned, never tenant data",
+    },
+    {
+      table: "account_tokens",
+      tenant: "exempt",
+      subject: [
+        {
+          scope: "account",
+          mode: "delete",
+          via: { kind: "column", column: "platform_user_id" },
+        },
+      ],
+      reason: "the Account's reset/verify/change tokens — person-owned",
+    },
+    {
+      table: "account_password_history",
+      tenant: "exempt",
+      subject: [
+        {
+          scope: "account",
+          mode: "delete",
+          via: { kind: "column", column: "platform_user_id" },
+          note: "append-only for app_runtime by grant — the Account-erasure delete is the owner-tier act the grant bounds",
+        },
+      ],
+      reason: "the Account's credential history — person-owned",
+    },
+    {
+      table: "mfa_recovery_codes",
+      tenant: "exempt",
+      subject: [
+        {
+          scope: "account",
+          mode: "delete",
+          via: { kind: "column", column: "platform_user_id" },
+        },
+      ],
+      reason: "the Account's MFA recovery codes — person-owned",
+    },
+    {
+      table: "platform_operator_grants",
+      tenant: "exempt",
+      subject: [
+        {
+          scope: "account",
+          mode: "delete",
+          via: { kind: "column", column: "platform_user_id" },
+        },
+      ],
+      reason:
+        "operator authority on an Account — platform-owned, never tenant data",
+    },
+    {
+      table: "account_auth_events",
+      tenant: "exempt",
+      subject: [
+        {
+          scope: "account",
+          mode: "anonymize",
+          via: { kind: "account_auth_identity" },
+          note: "global login telemetry is retained (the lockout/security record keeps its FK to the tombstoned Account) but email_attempted — the one free-text identity column — is scrubbed, including misses that recorded one of the Account's addresses",
+        },
+      ],
+      reason:
+        "global login telemetry — Account-scoped, never tenant data (tenant entry lands in business.authentication_events)",
+    },
+    {
+      table: "platform_users",
+      tenant: "exempt",
+      subject: [
+        {
+          scope: "account",
+          mode: "anonymize",
+          via: { kind: "self" },
+          note: "TOMBSTONE, never a row delete (03 §11): status='deleted', password_hash/totp_secret/password_profile_* NULL, mfa_enabled=false, display_name scrubbed — retained auth events and audit rows keep a valid reference",
+        },
+      ],
+      reason:
+        "Accounts belong to people, not tenants (14 §2) — tenant erasure leaves them; Account erasure is the separate operator path",
+    },
+    {
+      table: "platform_deks",
+      tenant: "exempt",
+      reason:
+        "platform-scope key material (purpose 'account-mfa') — every Account's TOTP ciphertext depends on it; never shredded by tenant or Account erasure",
     },
     {
       table: "entitlements",
@@ -564,17 +723,7 @@ export const ERASURE_MANIFEST = {
       table: "platform_audit_logs",
       tenant: "exempt",
       reason:
-        "the GLOBAL operator chain — records the erasure itself (tenant.dek.*/tenant.erase.* actions, `14` §6); deleting it would be the tamper the append-only posture exists to bound",
-    },
-    {
-      table: "platform_users",
-      tenant: "exempt",
-      reason: "vendor operator accounts — never tenant data",
-    },
-    {
-      table: "platform_sessions",
-      tenant: "exempt",
-      reason: "operator sessions — never tenant data",
+        "the GLOBAL operator chain — records the erasure itself (tenant.dek.*/tenant.erase.*/account.erase actions, `14` §6); deleting it would be the tamper the append-only posture exists to bound; Account erasure never touches it",
     },
     {
       table: "platform_settings",
@@ -630,7 +779,6 @@ export const ERASURE_MANIFEST = {
    * they land).
    */
   encryptedColumns: {
-    "users.totp_secret": "users.totp_secret",
     "bank_accounts.account_number": "bank_accounts.account_number",
     "bank_accounts.routing_code": "bank_accounts.routing_code",
     "tax_identifiers.value": "tax_identifiers.value",

@@ -159,7 +159,7 @@ export class EntitlementService implements OnModuleInit {
       // silent operator access).
       await this.audit.append(tx, {
         action: "entitlement.updated",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "tenant",
         entityId: tenantId,
         changedFields: Object.keys(input).filter(
@@ -187,7 +187,7 @@ export class EntitlementService implements OnModuleInit {
       await updateEntitlement(tx, tenantId, input);
       await this.audit.append(tx, {
         action: "entitlement.updated",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "tenant",
         entityId: tenantId,
         changedFields: Object.keys(input).filter(
@@ -259,7 +259,7 @@ export class EntitlementService implements OnModuleInit {
       });
       await this.audit.append(tx, {
         action: "license.uploaded",
-        actorType: "system",
+        actorType: "system_job",
         entityType: "tenant",
         entityId: tenantId,
         changedFields: ["licenseTokenId", "planCode", "validUntil"],

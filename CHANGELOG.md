@@ -7,6 +7,24 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Global Accounts and platform → tenant token exchange** (2026-12-14,
+  `feature/platform-accounts`, pending review): ADR 0008 catalog credential
+  ownership, verified Account emails, platform sessions and global MFA sealed
+  under `pdek1.`; audience-separated access tokens and authoritative
+  `select-tenant` policy checks with convergent tenant sessions. Tenant
+  principals retain RBAC and RLS without credential columns. Adds Account
+  tombstone erasure, idempotent invite linking and membership reconciliation,
+  plus the web tenant picker, switching and MFA enrollment gate. Spec 03
+  v1.17 reconciles RESTRICT Account FKs, tombstone erasure and normalized
+  attempted-email telemetry (D1–D3); catalog audit conventions, security-policy
+  naming and unconditional Account-email uniqueness follow D4–D6.
+  Pre-PR review: automatic stale-binding and expiry revocations stamp the
+  system principal; the optional `tenantSessionId` hint is explicitly
+  documented as currently ignored, with actor/convergence regression tests.
+  **Pre-release schema reset:** CREATE migrations are reshaped and renumbered
+  contiguously to 0001–0092; development databases must be rebuilt with
+  `docker compose down -v` (destroys local database volumes; export anything
+  needed first). Do not apply this rewritten history to an existing database.
 - **Tenant security principals, uniform audit tails, actor
   integrity, and explicit role scopes** (2026-12-12, on
   `feature/tenant-principals` — uncommitted pending owner review):

@@ -593,7 +593,9 @@ export class ImportService {
     const loaded = await this.authRepo.principalForUserTx(tx, actorId);
     return {
       userId: actorId as UserId,
-      sessionId: SYSTEM_SESSION_ID as SessionId,
+      accountId: SYSTEM_SESSION_ID,
+      tenantSessionId: SYSTEM_SESSION_ID as SessionId,
+      platformSessionId: SYSTEM_SESSION_ID,
       tenantId: this.tenantId() as TenantId,
       user: {
         email: "",

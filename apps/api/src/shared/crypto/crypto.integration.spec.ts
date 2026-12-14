@@ -7,7 +7,11 @@ import { Global, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { listAuditLogs } from "@myofficehrm/db-business";
+import {
+  getTenantSetting,
+  listAuditLogs,
+  upsertTenantSetting,
+} from "@myofficehrm/db-business";
 import type { TenantId } from "@myofficehrm/types";
 
 import { AuditWriter, type AuditEntryInput } from "../audit/audit-writer.js";
@@ -25,7 +29,8 @@ import { TenantDekService } from "./tenant-dek.service.js";
 /**
  * The business-side DEK proofs (P2-T4, adr/0007 cond 10 + spec `08` §4):
  * the security assertions that need REAL business rows — A↛B isolation
- * on `users.totp_secret`, crypto-shred against ciphertext that outlives
+ * on a real `tenant_settings` row (`bank_accounts.account_number` field
+ * envelope), crypto-shred against ciphertext that outlives
  * its key, and P1-T7 audit redaction proven against real `dek1.`
  * ciphertext, not a stand-in string.
  *
@@ -46,8 +51,24 @@ const DB =
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
-const FIELD = "users.totp_secret" as const;
-const SECRET_B32 = "JBSWY3DPEHPK3PXP";
+const FIELD = "bank_accounts.account_number" as const;
+const SECRET_B32 = "GB29NWBK60161331926819";
+/** A real business row holds the envelope at rest (adr/0008 moved the
+ *  TOTP seed to the platform DEK — catalog/crypto covers `pdek1.`). */
+const AT_REST_KEY = "spec.dek.at-rest";
+
+async function storeAtRest(tenantId: string, ciphertext: string) {
+  await executor.withTenant(tenantId, (tx) =>
+    upsertTenantSetting(tx, tenantId, AT_REST_KEY, { ciphertext }),
+  );
+}
+
+async function readAtRest(tenantId: string): Promise<string | undefined> {
+  const row = await executor.withTenant(tenantId, (tx) =>
+    getTenantSetting(tx, AT_REST_KEY),
+  );
+  return (row?.value as { ciphertext?: string } | undefined)?.ciphertext;
+}
 
 const tenantA = randomUUID();
 const tenantB = randomUUID();
@@ -59,8 +80,6 @@ let executor: TenantExecutor;
 let dek: TenantDekService;
 let repo: AuthRepository;
 let audit: AuditWriter;
-
-const specUsers: { tenantId: string; userId: string }[] = [];
 
 async function boot(): Promise<INestApplicationContext> {
   const [{ SharedModule }] = await Promise.all([import("../shared.module.js")]);
@@ -97,21 +116,6 @@ function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
   return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
 }
 
-async function seedUser(tenantId: string): Promise<{ id: string }> {
-  const user = await run(tenantId, () =>
-    repo.createUser({
-      email: `dek-spec-${randomUUID()}@spec.invalid`,
-      normalizedEmail: `dek-spec-${randomUUID()}@spec.invalid`,
-      passwordHash: "$argon2id$v=19$placeholder",
-      displayName: "DEK Spec",
-      status: "active",
-      emailVerifiedAt: new Date(),
-    }),
-  );
-  specUsers.push({ tenantId, userId: user.id });
-  return user;
-}
-
 beforeAll(async () => {
   if (!DB) return;
   process.env.KMS_MASTER_KEY ??= "ab".repeat(32);
@@ -135,21 +139,18 @@ describe("P2-T4 — DEK envelope encryption on real business rows", () => {
   envIt(
     "A↛B isolation on real rows: B's stored ciphertext is unreadable to A's DEK",
     async () => {
-      const userB = await seedUser(tenantB);
       const ctB = await dek.encryptField({
         tenantId: tenantB,
         field: FIELD,
         plaintext: SECRET_B32,
       });
-      await run(tenantB, () =>
-        repo.setMfa(userB.id, { mfaEnabled: true, totpSecret: ctB }),
-      );
+      await storeAtRest(tenantB, ctB);
 
       // The row at rest is the envelope — never the plaintext.
-      const stored = await run(tenantB, () => repo.findUserById(userB.id));
-      expect(stored!.totpSecret).toBe(ctB);
-      expect(stored!.totpSecret!.startsWith("dek1.")).toBe(true);
-      expect(stored!.totpSecret).not.toContain(SECRET_B32);
+      const stored = await readAtRest(tenantB);
+      expect(stored).toBe(ctB);
+      expect(stored!.startsWith("dek1.")).toBe(true);
+      expect(stored).not.toContain(SECRET_B32);
 
       // B reads its own ciphertext.
       await expect(
@@ -181,22 +182,18 @@ describe("P2-T4 — DEK envelope encryption on real business rows", () => {
   envIt(
     "crypto-shred: the stored ciphertext outlives its key and is unrecoverable",
     async () => {
-      const userC = await seedUser(tenantC);
       const ctC = await dek.encryptField({
         tenantId: tenantC,
         field: FIELD,
         plaintext: SECRET_B32,
       });
-      await run(tenantC, () =>
-        repo.setMfa(userC.id, { mfaEnabled: true, totpSecret: ctC }),
-      );
+      await storeAtRest(tenantC, ctC);
 
       expect(await dek.shred(tenantC)).toBe(1);
 
       // The row still holds the envelope — the key that opened it is
       // gone (cond 12 erasure primitive: ciphertext persists, key dies).
-      const stored = await run(tenantC, () => repo.findUserById(userC.id));
-      expect(stored!.totpSecret).toBe(ctC);
+      expect(await readAtRest(tenantC)).toBe(ctC);
       await expect(
         dek.decryptField({ tenantId: tenantC, field: FIELD, ciphertext: ctC }),
       ).rejects.toBeInstanceOf(DekNotFoundError);
