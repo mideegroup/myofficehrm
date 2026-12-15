@@ -182,7 +182,12 @@ export const accountTokens = catalog.table(
       .notNull()
       .references(() => platformUsers.id, { onDelete: "restrict" }),
     type: text("type", {
-      enum: ["passwordReset", "emailVerify", "emailChange"],
+      enum: [
+        "passwordReset",
+        "emailVerify",
+        "emailChange",
+        "emailChangeRevoke",
+      ],
     }).notNull(),
     targetEmail: text("target_email"),
     tokenHash: text("token_hash").notNull(),
@@ -197,7 +202,7 @@ export const accountTokens = catalog.table(
   (t) => [
     check(
       "account_tokens_type_check",
-      sql`${t.type} IN ('passwordReset', 'emailVerify', 'emailChange')`,
+      sql`${t.type} IN ('passwordReset', 'emailVerify', 'emailChange', 'emailChangeRevoke')`,
     ),
     check(
       "account_tokens_status_check",
@@ -393,6 +398,11 @@ export const accountAuthEvents = catalog.table(
         "password-reset",
         "email-verify-request",
         "email-verify",
+        "email-change-request",
+        "email-change",
+        "email-change-revoke",
+        "recovery-email-add",
+        "recovery-email-remove",
         "invite-accept",
         "select-tenant",
       ],
@@ -406,7 +416,7 @@ export const accountAuthEvents = catalog.table(
   (t) => [
     check(
       "account_auth_events_event_type_check",
-      sql`${t.eventType} IN ('login', 'logout', 'lockout', 'mfa-challenge', 'mfa-verify', 'mfa-enroll', 'mfa-confirm', 'mfa-disable', 'recovery-code', 'token-refresh', 'password-change', 'password-reset-request', 'password-reset', 'email-verify-request', 'email-verify', 'invite-accept', 'select-tenant')`,
+      sql`${t.eventType} IN ('login', 'logout', 'lockout', 'mfa-challenge', 'mfa-verify', 'mfa-enroll', 'mfa-confirm', 'mfa-disable', 'recovery-code', 'token-refresh', 'password-change', 'password-reset-request', 'password-reset', 'email-verify-request', 'email-verify', 'email-change-request', 'email-change', 'email-change-revoke', 'recovery-email-add', 'recovery-email-remove', 'invite-accept', 'select-tenant')`,
     ),
     index("account_auth_events_lockout_idx").on(
       t.platformUserId,

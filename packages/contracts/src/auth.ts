@@ -71,8 +71,19 @@ export interface MfaStepUpDetails {
 /** The person's global Account (catalog — adr/0008). */
 export interface AccountView {
   id: string;
-  /** The verified primary (sign-in) address. */
+  /** The current primary (sign-in) address — the old address while a
+   *  change awaits confirmation. */
   email: string;
+  /** Whether the current primary address is verified. */
+  emailVerified: boolean;
+  /** The recovery address, or null when none is configured. */
+  recoveryEmail: string | null;
+  /** Whether the recovery address is verified — password reset uses it
+   *  only when this is true. */
+  recoveryEmailVerified: boolean;
+  /** The pending primary-change target awaiting its verification token,
+   *  or null when no change is pending. */
+  pendingPrimaryEmail: string | null;
   displayName: string;
   status: string;
   mfaEnabled: boolean;

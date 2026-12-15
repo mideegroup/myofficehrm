@@ -57,6 +57,7 @@ export const en: TranslationDictionary = {
   "studio.menuStructureInvalid":
     "The structure helper appears when the JSON is valid.",
   "userMenu.profile": "Profile",
+  "userMenu.accountSecurity": "Account security",
   "nav.topNavigation": "Top navigation",
   "nav.openItem": "Open {{label}}",
   "nav.launcher.open": "Open app launcher",
@@ -754,4 +755,133 @@ export const en: TranslationDictionary = {
   "admin.leave.policies.edit.openEnded": "Open-ended (no end date)",
   "admin.leave.policies.edit.error.afterFrom":
     "The end date must be after the window's start.",
+
+  // ── Account security (PR-D — adr/0008 email change + recovery) ────
+  "accountSecurity.title": "Account security",
+  "accountSecurity.subtitle":
+    "Your sign-in credentials and recovery options — these apply to every organization you belong to.",
+  "accountSecurity.verified": "Verified",
+  "accountSecurity.unverified": "Unverified",
+  "accountSecurity.pendingChange": "Pending change",
+  "accountSecurity.done": "Done",
+  "accountSecurity.cancel": "Cancel",
+  "accountSecurity.sending": "Working…",
+
+  "accountSecurity.primaryEmail.rowLabel": "Sign-in email",
+  "accountSecurity.primaryEmail.rowDescription": "The address you sign in with",
+  "accountSecurity.primaryEmail.sheetTitle": "Sign-in email",
+  "accountSecurity.primaryEmail.summary": "Your primary sign-in address",
+  "accountSecurity.primaryEmail.details": "EMAIL DETAILS",
+  "accountSecurity.primaryEmail.current": "Current email",
+  "accountSecurity.primaryEmail.pending": "Pending new email",
+  "accountSecurity.primaryEmail.pendingHint":
+    "A change is waiting for confirmation — the verification link was sent to the new address. Your current email keeps working until the link is confirmed.",
+  "accountSecurity.primaryEmail.edit": "Change email",
+  "accountSecurity.primaryEmail.new": "New email",
+  "accountSecurity.primaryEmail.reauthHint":
+    "Confirm it's you — enter your current password and your second factor.",
+  "accountSecurity.primaryEmail.submit": "Send verification",
+  "accountSecurity.primaryEmail.sentVerify":
+    "We sent a verification link to {{email}} — the change completes when you follow it.",
+  "accountSecurity.primaryEmail.sentRevoke":
+    "We also notified {{email}} with a link to reverse the change — it stays valid for 7 days in case this wasn't you.",
+
+  "accountSecurity.recovery.rowLabel": "Recovery email",
+  "accountSecurity.recovery.rowDescription":
+    "A second address for password reset",
+  "accountSecurity.recovery.none": "Not configured",
+  "accountSecurity.recovery.sheetTitle": "Recovery email",
+  "accountSecurity.recovery.summary": "A backup address for account recovery",
+  "accountSecurity.recovery.details": "RECOVERY EMAIL",
+  "accountSecurity.recovery.current": "Recovery email",
+  "accountSecurity.recovery.new": "Recovery email",
+  "accountSecurity.recovery.purpose":
+    "Password reset links can go to this address once it is verified. Until then it cannot be used for recovery.",
+  "accountSecurity.recovery.unverifiedHint":
+    "This address is not verified yet — password reset cannot use it until the verification link is followed.",
+  "accountSecurity.recovery.resend": "Resend verification",
+  "accountSecurity.recovery.resent": "Verification sent",
+  "accountSecurity.recovery.edit": "Replace",
+  "accountSecurity.recovery.remove": "Remove",
+  "accountSecurity.recovery.reauthHint":
+    "Confirm it's you — enter your current password and your second factor.",
+  "accountSecurity.recovery.submit": "Save recovery email",
+  "accountSecurity.recovery.removeWarning":
+    "Removing {{email}} means password resets can no longer reach it. Confirm with your password and second factor.",
+  "accountSecurity.recovery.confirmRemove": "Remove recovery email",
+  "accountSecurity.recovery.sentVerify":
+    "We sent a verification link to {{email}} — the address can be used for recovery once it is verified.",
+  "accountSecurity.recovery.sentNotice":
+    "We also notified your primary address ({{email}}) that the recovery email changed.",
+  "accountSecurity.recovery.removedCopy":
+    "The recovery email was removed and your primary address ({{email}}) was notified.",
+
+  "accountSecurity.password.rowLabel": "Password",
+  "accountSecurity.password.rowDescription": "Your sign-in password",
+  "accountSecurity.password.sheetTitle": "Password",
+  "accountSecurity.password.summary": "Your sign-in password",
+  "accountSecurity.password.details": "PASSWORD",
+  "accountSecurity.password.set": "Set",
+  "accountSecurity.password.current": "Current password",
+  "accountSecurity.password.new": "New password",
+  "accountSecurity.password.confirm": "Confirm new password",
+  "accountSecurity.password.mismatch": "The passwords don't match.",
+  "accountSecurity.password.edit": "Change password",
+  "accountSecurity.password.submit": "Change password",
+  "accountSecurity.password.revokeHint":
+    "Changing your password signs out every session on every device — this tab continues on a fresh session.",
+  "accountSecurity.password.doneCopy":
+    "Your password changed. Every other session was signed out; this tab already continues on a fresh session.",
+
+  "accountSecurity.mfa.rowLabel": "Two-factor authentication",
+  "accountSecurity.mfa.rowDescription": "A TOTP authenticator code at sign-in",
+  "accountSecurity.mfa.sheetTitle": "Two-factor authentication",
+  "accountSecurity.mfa.summary": "TOTP two-factor authentication",
+  "accountSecurity.mfa.details": "TWO-FACTOR AUTHENTICATION",
+  "accountSecurity.mfa.enabled": "Two-factor is on",
+  "accountSecurity.mfa.disabled": "Two-factor is off",
+  "accountSecurity.mfa.on": "On",
+  "accountSecurity.mfa.off": "Off",
+  "accountSecurity.mfa.enabledHint":
+    "Sign-in asks for a code from your authenticator app after your password. Disabling removes that protection for every organization you belong to.",
+  "accountSecurity.mfa.disabledHint":
+    "Your password is the only sign-in step. Turning on two-factor protects every organization you belong to — some may require it.",
+  "accountSecurity.mfa.enroll": "Set up two-factor",
+  "accountSecurity.mfa.disable": "Disable",
+  "accountSecurity.mfa.disableWarning":
+    "Disabling two-factor removes the second sign-in step for every organization you belong to. Confirm with your password and a current code.",
+  "accountSecurity.mfa.confirmDisable": "Disable two-factor",
+  "accountSecurity.mfa.disabledCopy":
+    "Two-factor authentication is now off. You can set it up again at any time.",
+
+  "accountSecurity.reauth.currentPassword": "Current password",
+  "accountSecurity.reauth.authenticatorTab": "Authenticator",
+  "accountSecurity.reauth.recoveryTab": "Recovery code",
+  "accountSecurity.reauth.totpCode": "Authenticator code",
+  "accountSecurity.reauth.recoveryCode": "Recovery code",
+
+  "accountSecurity.errors.emailInvalid": "Enter a valid email address.",
+  "accountSecurity.errors.badPassword":
+    "That password is incorrect — try again.",
+  "accountSecurity.errors.badFactor":
+    "That code didn't work — check your authenticator and try again.",
+  "accountSecurity.errors.addressInUse":
+    "That address is already in use — sign in with it or choose another.",
+  "accountSecurity.errors.rateLimited":
+    "Too many attempts — try again in {{seconds}} seconds.",
+  "accountSecurity.errors.csrf": "Session check failed — try again.",
+  "accountSecurity.errors.passwordPolicy":
+    "The new password does not satisfy the policy: it must {{violations}}.",
+  "accountSecurity.errors.violation.min-length": "meet the minimum length",
+  "accountSecurity.errors.violation.require-uppercase":
+    "include an uppercase letter",
+  "accountSecurity.errors.violation.require-lowercase":
+    "include a lowercase letter",
+  "accountSecurity.errors.violation.require-digit": "include a digit",
+  "accountSecurity.errors.violation.require-special": "include a symbol",
+  "accountSecurity.errors.violation.history-reuse":
+    "not be a recently used password",
+  "accountSecurity.errors.generic":
+    "Something went wrong. Reference: {{reference}}",
+  "accountSecurity.errors.unknown": "Something went wrong.",
 };

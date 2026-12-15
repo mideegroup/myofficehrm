@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.12
+version: 0.13
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
 depends-on: 00 (F5, F7, F8, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes),
@@ -184,6 +184,26 @@ Rules:
   (`03` §3 Session) affects that tenant only; the same platform session
   cannot silently re-enter that tenant during refresh/reselection and must
   sign in globally again.
+- **Account self-service** (platform routes, re-authenticated):
+  `POST /auth/email/change/request` starts a primary-email change —
+  password re-authentication plus a fresh second factor when the Account
+  is MFA-enrolled; the api rejects an address present anywhere in the
+  global account-email namespace, mails the verification token to the NEW
+  address (`POST /auth/email/change/confirm` consumes it — public,
+  token-carrying), and mails the OLD address a 7-day "not me" revoke link
+  (`POST /auth/email/change/revoke` — public, constant-shape: a
+  consumed/expired/unknown token answers identically). Confirming moves
+  sign-in to the verified new address without killing sessions; revoking
+  reverts the primary row, kills EVERY platform session (tenant sessions
+  die with them), and retires any pending verification token.
+  `POST /auth/recovery-email` adds or replaces the recovery address
+  (same re-authentication; the row starts unverified and the primary
+  address is notified — an unverified recovery is never a password-reset
+  target); `POST /auth/recovery-email/remove` removes it. Recovery
+  verification rides the ordinary `POST /auth/email/verify` flow.
+  The Account view on login/refresh/`GET /auth/account` carries the
+  primary and recovery addresses with their verified state and any
+  pending primary-change target.
 
 ## 5. Conventions (canon — every endpoint follows)
 

@@ -3,7 +3,7 @@ import { Button, Field, Input } from "@myofficehrm/ui";
 import { ShieldCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { Navigate, useLocation } from "react-router";
+import { Navigate, useLocation, useNavigate } from "react-router";
 
 import { authApi } from "../../services/auth";
 import { usePinLight } from "../../theme/use-pin-light";
@@ -14,18 +14,30 @@ import { useAuth } from "./auth-context";
  * `MFA_ENROLLMENT_REQUIRED`. MFA is an ACCOUNT property — enrolling here
  * enables it for every tenant. Confirming marks this platform session
  * MFA-verified, so the retried entry passes without a second prompt.
+ *
+ * PR-D adds the voluntary path: the account-security surface links here
+ * with `{ voluntary: true, returnTo }` location state — no tenant gate
+ * involved, an entered tenant is fine, and confirming returns to the
+ * surface instead of entering a tenant.
  */
 export function MfaEnrollPage() {
   usePinLight();
   const { status, tenant, entryGate, enterTenant, clearGate } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
+  const state = (location.state ?? {}) as {
+    voluntary?: boolean;
+    returnTo?: string;
+  };
+  const voluntary = state.voluntary === true;
   const [material, setMaterial] = useState<MfaEnrollData | null>(null);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
-    if (status !== "authenticated" || entryGate?.kind !== "mfa-enrollment") {
+    if (status !== "authenticated") return;
+    if (!voluntary && entryGate?.kind !== "mfa-enrollment") {
       return;
     }
     let mounted = true;
@@ -40,12 +52,14 @@ export function MfaEnrollPage() {
     return () => {
       mounted = false;
     };
-  }, [status, entryGate]);
+  }, [status, entryGate, voluntary]);
 
   if (status !== "authenticated") return <Navigate to="/login" replace />;
-  if (tenant !== null) return <Navigate to="/" replace />;
-  if (entryGate?.kind !== "mfa-enrollment") {
-    return <Navigate to="/select-tenant" replace state={location.state} />;
+  if (!voluntary) {
+    if (tenant !== null) return <Navigate to="/" replace />;
+    if (entryGate?.kind !== "mfa-enrollment") {
+      return <Navigate to="/select-tenant" replace state={location.state} />;
+    }
   }
 
   const confirm = async (event: FormEvent): Promise<void> => {
@@ -58,6 +72,12 @@ export function MfaEnrollPage() {
     setError(null);
     try {
       await authApi.confirmMfa(code.trim());
+      if (voluntary) {
+        navigate(state.returnTo ?? "/account/security", { replace: true });
+        return;
+      }
+      // Gate mode — the render-time redirect guarantees the gate.
+      if (entryGate?.kind !== "mfa-enrollment") return;
       const target = entryGate.tenantId;
       clearGate();
       await enterTenant(target);
@@ -75,8 +95,9 @@ export function MfaEnrollPage() {
           <ShieldCheck size={24} aria-hidden="true" /> Set up two-factor
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          This organization requires two-factor authentication. Add your account
-          to an authenticator app, then enter the code it shows.
+          {voluntary
+            ? "Add your account to an authenticator app, then enter the code it shows. Two-factor applies to every organization you belong to."
+            : "This organization requires two-factor authentication. Add your account to an authenticator app, then enter the code it shows."}
         </p>
         {material !== null && (
           <div className="mt-6 flex flex-col gap-3 text-sm">

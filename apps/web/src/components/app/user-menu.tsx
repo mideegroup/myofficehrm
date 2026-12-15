@@ -9,7 +9,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@myofficehrm/ui";
-import { ArrowLeftRight, ChevronDown, LogOut, UserRound } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  LogOut,
+  ShieldCheck,
+  UserRound,
+} from "lucide-react";
 
 import { useAuth } from "../../features/auth/auth-context";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
@@ -86,6 +92,10 @@ export function UserMenu({
         <DropdownMenuItem onSelect={() => guardedNav("/profile")}>
           <UserRound size={14} aria-hidden="true" />
           {t("userMenu.profile")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => guardedNav("/account/security")}>
+          <ShieldCheck size={14} aria-hidden="true" />
+          {t("userMenu.accountSecurity")}
         </DropdownMenuItem>
         {canSwitch && (
           <DropdownMenuItem

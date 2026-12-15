@@ -2,12 +2,15 @@ import { createBrowserRouter } from "react-router";
 import { LoginPage } from "../features/auth/login-page";
 import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
+import { EmailChangeConfirmPage } from "../features/auth/email-change-confirm-page";
+import { EmailChangeRevokePage } from "../features/auth/email-change-revoke-page";
 import { MfaEnrollPage } from "../features/auth/mfa-enroll-page";
 import { RequireAuth } from "../features/auth/require-auth";
 import { TenantPickerPage } from "../features/auth/tenant-picker-page";
 import { DashboardPage } from "../features/dashboard/dashboard-page";
 import { EmployeeDetailPage } from "../features/employees/employee-detail-page";
 import { EmployeesPage } from "../features/employees/employees-page";
+import { AccountSecurityPage } from "../features/account/account-security-page";
 import { ProfilePage } from "../features/profile/profile-page";
 import {
   StudioDashboardsPage,
@@ -60,6 +63,19 @@ export const router = createBrowserRouter([
   {
     path: "/reset-password",
     element: <ResetPasswordPage />,
+    errorElement: <RouteError standalone />,
+  },
+  // PR-D — the emailed email-change links land here (public,
+  // token-carrying): confirm verifies the NEW address, revoke is the
+  // OLD address's 7-day "not me" remediation.
+  {
+    path: "/email-change/confirm",
+    element: <EmailChangeConfirmPage />,
+    errorElement: <RouteError standalone />,
+  },
+  {
+    path: "/email-change/revoke",
+    element: <EmailChangeRevokePage />,
     errorElement: <RouteError standalone />,
   },
   // adr/0008 — the second step of the token exchange (platform session,
@@ -170,6 +186,7 @@ export const router = createBrowserRouter([
             ],
           },
           { path: "profile", element: <ProfilePage /> },
+          { path: "account/security", element: <AccountSecurityPage /> },
           {
             element: <MaintenanceModuleLayout />,
             children: [

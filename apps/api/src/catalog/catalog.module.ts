@@ -4,6 +4,7 @@ import { SharedModule } from "../shared/shared.module.js";
 import { TENANT_DIRECTORY } from "../shared/tenancy/tenant-directory.js";
 import { TenantResolver } from "../shared/tenancy/tenant-resolver.js";
 import { AccountAuthService } from "./accounts/account-auth.service.js";
+import { AccountEmailService } from "./accounts/account-email.service.js";
 import { AccountMfaService } from "./accounts/account-mfa.service.js";
 import { AccountPortsModule } from "./accounts/account-ports.module.js";
 import { AccountTokenService } from "./accounts/account-token.service.js";
@@ -68,6 +69,7 @@ import { CatalogTenantDirectory } from "./tenant-directory.js";
     EntitlementService,
     PlatformAuditWriter,
     AccountAuthService,
+    AccountEmailService,
     AccountMfaService,
     AccountTokenService,
     TenantEntryService,

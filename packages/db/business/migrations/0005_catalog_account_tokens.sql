@@ -11,7 +11,7 @@ CREATE TABLE catalog.account_tokens (
                    REFERENCES catalog.platform_users (id)
                    ON DELETE RESTRICT,
   type             text        NOT NULL
-                   CHECK (type IN ('passwordReset', 'emailVerify', 'emailChange')),
+                   CHECK (type IN ('passwordReset', 'emailVerify', 'emailChange', 'emailChangeRevoke')),
   target_email     text,                 -- normalized delivery/verify target
   token_hash       text        NOT NULL, -- sha256; raw never stored
   expires_at       timestamptz NOT NULL,

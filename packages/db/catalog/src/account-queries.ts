@@ -183,6 +183,52 @@ export async function markAccountEmailVerified(
     .where(eq(accountEmails.id, id));
 }
 
+/** One address row of an Account by kind — primary/recovery lookup. */
+export async function findAccountEmailByKind(
+  db: Db,
+  platformUserId: string,
+  kind: "primary" | "recovery",
+): Promise<AccountEmailRow | undefined> {
+  const [row] = await db
+    .select()
+    .from(accountEmails)
+    .where(
+      and(
+        eq(accountEmails.platformUserId, platformUserId),
+        eq(accountEmails.kind, kind),
+      ),
+    )
+    .limit(1);
+  return row;
+}
+
+/**
+ * Move an address row to a different address in place — the primary-email
+ * change/revoke path preserves the row identity while the global
+ * normalized-email unique index arbitrates cross-account races.
+ */
+export async function updateAccountEmailAddress(
+  db: Db,
+  id: string,
+  input: { email: string; normalizedEmail: string; verifiedAt: Date },
+): Promise<AccountEmailRow | undefined> {
+  const rows = await db
+    .update(accountEmails)
+    .set({ ...input, updatedAt: new Date() })
+    .where(eq(accountEmails.id, id))
+    .returning();
+  return rows[0];
+}
+
+/** Delete one address row — recovery replacement/removal. */
+export async function deleteAccountEmail(db: Db, id: string): Promise<number> {
+  const rows = await db
+    .delete(accountEmails)
+    .where(eq(accountEmails.id, id))
+    .returning({ id: accountEmails.id });
+  return rows.length;
+}
+
 export async function setAccountStatus(
   db: Db,
   id: string,
@@ -499,7 +545,7 @@ export async function findLivePlatformSession(
   return row;
 }
 
-// ── Account tokens (passwordReset | emailVerify | emailChange) ────────
+// ── Account tokens (passwordReset | emailVerify | emailChange[Revoke]) ─
 
 export type AccountTokenRow = typeof accountTokens.$inferSelect;
 export type AccountTokenType = AccountTokenRow["type"];

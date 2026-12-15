@@ -290,6 +290,20 @@ export class AccountTokenService {
     return { token, expiresAt, accountId: found.account.id };
   }
 
+  /**
+   * Issue + deliver a verification token for one address row (primary or
+   * recovery). Recovery enrollment uses this after replacing the row; the
+   * generic resend path uses {@link requestEmailVerify}.
+   */
+  async issueEmailVerification(
+    accountId: string,
+    target: string,
+  ): Promise<void> {
+    await this.issue(accountId, "emailVerify", target, {
+      ttlMs: VERIFY_TTL_HOURS * 3_600_000,
+    });
+  }
+
   /** Mint + store + deliver one token (re-issue revokes older pending). */
   private async issue(
     accountId: string,

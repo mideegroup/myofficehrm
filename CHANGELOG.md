@@ -7,6 +7,27 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Account self-service hardening — email change + recovery** (2026-12-15,
+  `feature/account-recovery`, pending review): ADR 0008 "Email change and
+  account recovery" lands end to end. Re-authenticated (password + fresh
+  factor when MFA-enrolled) primary-email change with global-namespace
+  rejection across primary AND recovery rows of every Account; the two-token
+  design mails verification to the NEW address and a 7-day "not me" revoke
+  link to the OLD one. Confirm mutates the primary row in one locked
+  platform transaction; revoke reverts it, kills every platform session
+  (tenant sessions die via psid) with constant-shape answers for
+  consumed/expired/unknown tokens, and retires any pending verification
+  token so a public confirm cannot re-apply the change. Recovery-email
+  add/replace/remove re-authenticate, start unverified (never a reset
+  target until verified through the ordinary email-verify flow), and
+  notify the primary address. Token/event vocabularies consolidated in
+  place: `emailChangeRevoke` on `account_tokens`, the kebab-case
+  email-change/recovery events on `account_auth_events`. Web gains the
+  /account/security surface — MenuBuilder-style slide-over sheets for
+  sign-in email, recovery email (resend verification included), password
+  and MFA — plus the public /email-change/confirm and /email-change/revoke
+  landing pages (click-to-consume, never prefetch side effects) and the
+  user-menu entry (specs `03` v1.21, `13` v0.13).
 - **Global Accounts and platform → tenant token exchange** (2026-12-14,
   `feature/platform-accounts`, pending review): ADR 0008 catalog credential
   ownership, verified Account emails, platform sessions and global MFA sealed

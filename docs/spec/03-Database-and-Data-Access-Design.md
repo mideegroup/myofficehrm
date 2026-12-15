@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 1.20
+version: 1.21
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D25), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
@@ -195,11 +195,17 @@ invite token stays tenant-side — §3 UserToken). A password-reset token may
 be issued for an `active` or `invited` Account behind a verified address;
 consuming it rotates the credential but never changes Account status, so an
 interrupted invited Account can recover without becoming sign-in capable.
+A primary-email change mints the pair (`adr/0008`): `emailChange`
+verifies the NEW address (24h), while `emailChangeRevoke` targets the OLD
+normalized address with a 7-day TTL — consuming it reverts the primary row
+and revokes every platform session with credential-change semantics.
 
 ```text
 id
 platformUserId
-type                    -- passwordReset | emailVerify | emailChange
+type                    -- passwordReset | emailVerify | emailChange |
+                        --   emailChangeRevoke (7-day old-address
+                        --   "not me" revert link)
 targetEmail?            -- the address the token was sent to / verifies
 tokenHash               -- sha256; raw never stored
 expiresAt, usedAt?, status (pending | used | revoked | expired)
@@ -259,7 +265,9 @@ Operator authority is a grant — never implied by having an Account.
 
 ### AccountAuthEvent
 Global login telemetry (login, logout, mfa-challenge, token-refresh,
-password-reset, email-change, lockout) — platform-side, the counterpart
+password-reset, email-verify, email-change-request, email-change,
+email-change-revoke, recovery-email-add, recovery-email-remove, lockout)
+— platform-side, the counterpart
 of the tenant `AuthenticationEvent` (§3), which records tenant entry.
 
 ```text

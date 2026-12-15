@@ -397,6 +397,20 @@ export class AccountMfaService {
     );
   }
 
+  /**
+   * Re-authentication factor check for sensitive self-service writes
+   * (email/recovery changes): TOTP, or a single-use recovery code. This is
+   * deliberately a fresh proof — a session's existing mfaVerifiedAt does
+   * not substitute for the factor prompt these operations require.
+   */
+  async verifyReauthenticationFactor(
+    account: AccountRow,
+    input: { code?: string; recoveryCode?: string },
+    meta: RequestMeta,
+  ): Promise<boolean> {
+    return this.verifyFactor(account, input, meta);
+  }
+
   /** TOTP, or a single-use recovery code (consumed atomically). */
   private async verifyFactor(
     account: AccountRow,

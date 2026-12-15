@@ -20,6 +20,7 @@ import {
   insertPlatformSession,
   listAccountEmails,
   listAccountPasswordHistory,
+  listAccountTokens,
   lockPlatformSessionById,
   revokePlatformSession,
   revokePlatformSessionsForAccount,
@@ -386,12 +387,23 @@ export class AccountAuthService {
   }
 
   async accountView(account: AccountRow): Promise<AccountView> {
-    const emails = await this.platform.run((db) =>
-      listAccountEmails(db, account.id),
+    const [emails, pendingChanges] = await this.platform.run(async (db) => {
+      const rows = await listAccountEmails(db, account.id);
+      const pending = await listAccountTokens(db, account.id, "emailChange");
+      return [rows, pending] as const;
+    });
+    const primary = emails.find((e) => e.kind === "primary");
+    const recovery = emails.find((e) => e.kind === "recovery");
+    const pending = pendingChanges.find(
+      (row) => row.status === "pending" && row.targetEmail !== null,
     );
     return {
       id: account.id,
-      email: emails.find((e) => e.kind === "primary")?.email ?? "",
+      email: primary?.email ?? "",
+      emailVerified: primary?.verifiedAt != null,
+      recoveryEmail: recovery?.email ?? null,
+      recoveryEmailVerified: recovery?.verifiedAt != null,
+      pendingPrimaryEmail: pending?.targetEmail ?? null,
       displayName: account.displayName,
       status: account.status,
       mfaEnabled: account.mfaEnabled,

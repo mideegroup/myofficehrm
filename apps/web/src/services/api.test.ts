@@ -34,6 +34,10 @@ const TOKENS = {
   account: {
     id: "a1",
     email: "a@b.test",
+    emailVerified: true,
+    recoveryEmail: null,
+    recoveryEmailVerified: false,
+    pendingPrimaryEmail: null,
     displayName: "A",
     status: "active",
     mfaEnabled: false,
@@ -237,6 +241,17 @@ describe("credential posture (D7)", () => {
     expect(lastCall(fetchMock).headers.get("Authorization")).toBeNull();
     expect(isPlatformPath("/auth/select-tenant")).toBe(true);
     expect(isPlatformPath("/auth/mfa/step-up")).toBe(true);
+    // PR-D — every Account Security endpoint is platform-audience: a
+    // tenant token there would be an audience-misuse rejection (adr/0008).
+    expect(isPlatformPath("/auth/account")).toBe(true);
+    expect(isPlatformPath("/auth/email/change/request")).toBe(true);
+    expect(isPlatformPath("/auth/email/change/confirm")).toBe(true);
+    expect(isPlatformPath("/auth/email/change/revoke")).toBe(true);
+    expect(isPlatformPath("/auth/email/request-verify")).toBe(true);
+    expect(isPlatformPath("/auth/recovery-email")).toBe(true);
+    expect(isPlatformPath("/auth/recovery-email/remove")).toBe(true);
+    expect(isPlatformPath("/auth/change-password")).toBe(true);
+    expect(isPlatformPath("/auth/mfa/disable")).toBe(true);
     expect(isPlatformPath("/auth/me")).toBe(false);
     expect(isPlatformPath("/auth/sessions")).toBe(false);
   });

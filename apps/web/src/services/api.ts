@@ -169,7 +169,8 @@ export function isPlatformPath(path: string): boolean {
     PLATFORM_AUTH_ROUTES.has(rest) ||
     rest.startsWith("mfa/") ||
     rest.startsWith("password-reset/") ||
-    rest.startsWith("email/")
+    rest.startsWith("email/") ||
+    rest.startsWith("recovery-email")
   );
 }
 
