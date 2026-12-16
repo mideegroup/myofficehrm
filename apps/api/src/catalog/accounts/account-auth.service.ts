@@ -394,8 +394,14 @@ export class AccountAuthService {
     });
     const primary = emails.find((e) => e.kind === "primary");
     const recovery = emails.find((e) => e.kind === "recovery");
+    // An expired confirmation link is dead — surfacing it as pending would
+    // direct the user at a confirm the server no longer accepts.
+    const now = Date.now();
     const pending = pendingChanges.find(
-      (row) => row.status === "pending" && row.targetEmail !== null,
+      (row) =>
+        row.status === "pending" &&
+        row.targetEmail !== null &&
+        row.expiresAt.getTime() > now,
     );
     return {
       id: account.id,
@@ -584,24 +590,56 @@ export class AccountAuthService {
     if (account === undefined || account.passwordHash === null) {
       throw invalidCredentials();
     }
-    const ok = await this.credentials.verifyPassword(
-      account.passwordHash,
-      input.currentPassword,
-    );
-    if (!ok) {
+    const now = new Date();
+    const fail = async (failureReason: string): Promise<never> => {
       await this.event(
         {
           eventType: "password-change",
           success: false,
-          failureReason: "bad-credentials",
+          failureReason,
           platformUserId: account.id,
         },
         meta,
       );
       throw invalidCredentials();
+    };
+    // The current-password check is a password oracle like any other —
+    // it consults and feeds the same account-wide soft lock as login,
+    // so a hijacked session cannot grind the credential at rate-limit pace.
+    if (isLockedOut(account.lockedUntil, now)) {
+      return fail("account-soft-lock");
+    }
+    const ok = await this.credentials.verifyPassword(
+      account.passwordHash,
+      input.currentPassword,
+    );
+    if (!ok) {
+      const policy = await this.credentialPolicy();
+      const attempts = account.failedLoginAttempts + 1;
+      const locked = attempts >= policy.lockout.accountSoftLockAttempts;
+      await this.platform.run((db) =>
+        updateAccountLoginState(db, account.id, {
+          failedLoginAttempts: locked ? 0 : attempts,
+          ...(locked
+            ? {
+                lockedUntil: new Date(
+                  now.getTime() +
+                    policy.lockout.accountSoftLockMinutes * 60_000,
+                ),
+              }
+            : {}),
+        }),
+      );
+      return fail(locked ? "account-soft-lock" : "bad-credentials");
     }
     const newHash = await this.assertAndHash(account, input.newPassword);
     const issued = await this.platform.transaction(async (tx) => {
+      if (account.failedLoginAttempts > 0 || account.lockedUntil !== null) {
+        await updateAccountLoginState(tx, account.id, {
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+        });
+      }
       await this.applyCredential(
         tx,
         account,

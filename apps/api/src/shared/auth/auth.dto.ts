@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { isValidEmailAddress } from "@myofficehrm/contracts";
+
 import { validationFailed } from "./errors.js";
 
 /**
@@ -133,7 +135,13 @@ const reAuthenticationFields = {
 /** Primary-email change request — password re-auth plus a second factor
  *  when the Account is MFA-enrolled (enforced service-side). */
 export const emailChangeRequestBody = z.object({
-  newEmail: z.string().min(3).max(320),
+  // isValidEmailAddress — a malformed NEW address would move sign-in and
+  // future resets to a mailbox that can never receive mail.
+  newEmail: z
+    .string()
+    .min(3)
+    .max(320)
+    .refine(isValidEmailAddress, { message: "invalid email address" }),
   ...reAuthenticationFields,
 });
 
@@ -148,7 +156,13 @@ export const emailChangeRevokeBody = z.object({
 /** Recovery-email add/replace — the row starts unverified and receives
  *  the ordinary emailVerify token. */
 export const recoveryEmailAddBody = z.object({
-  email: z.string().min(3).max(320),
+  // Same syntax gate — a malformed replacement would destroy a working
+  // verified recovery row in favour of an undeliverable one.
+  email: z
+    .string()
+    .min(3)
+    .max(320)
+    .refine(isValidEmailAddress, { message: "invalid email address" }),
   ...reAuthenticationFields,
 });
 

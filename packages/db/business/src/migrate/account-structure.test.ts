@@ -40,13 +40,33 @@ const ACCOUNT_CHILDREN = [
 ] as const;
 
 describe("adr/0008 global-account migration structure", () => {
-  it("keeps one contiguous 0001–0092 sequence across both targets", () => {
+  it("keeps one contiguous 0001–0093 sequence across both targets", () => {
     const scanned = scanMigrations(MIGRATIONS_DIR);
     expect(scanned.map((m) => m.version)).toEqual(
-      Array.from({ length: 92 }, (_, i) => i + 1),
+      Array.from({ length: 93 }, (_, i) => i + 1),
     );
     expect(scanned[0]?.file).toBe("0001_catalog_tenants.sql");
-    expect(scanned.at(-1)?.file).toBe("0092_business_webhook_deliveries.sql");
+    expect(scanned.at(-1)?.file).toBe(
+      "0093_catalog_account_email_change_vocabulary.sql",
+    );
+  });
+
+  it("widens the token/event vocabularies forward-only in 0093, never in place", () => {
+    // Applied migrations are byte-immutable — the runner rejects a changed
+    // checksum and existing databases would never boot the API. The
+    // emailChangeRevoke / kebab-case vocabulary therefore lands as a
+    // forward ALTER and the original CREATE TABLE files must not carry it.
+    const widening = read("0093_catalog_account_email_change_vocabulary.sql");
+    expect(widening).toContain("ALTER TABLE catalog.account_tokens");
+    expect(widening).toContain("emailChangeRevoke");
+    expect(widening).toContain("ALTER TABLE catalog.account_auth_events");
+    expect(widening).toContain("email-change-request");
+    expect(read("0005_catalog_account_tokens.sql")).not.toContain(
+      "emailChangeRevoke",
+    );
+    expect(read("0012_catalog_account_auth_events.sql")).not.toContain(
+      "email-change-request",
+    );
   });
 
   it("retires the per-tenant credential tables and the identity stub", () => {

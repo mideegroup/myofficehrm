@@ -1,4 +1,4 @@
-import type { AccountView } from "@myofficehrm/contracts";
+import { isValidEmailAddress, type AccountView } from "@myofficehrm/contracts";
 import { Button, Input, StatusPill } from "@myofficehrm/ui";
 import { Pencil } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -49,7 +49,7 @@ export function PrimaryEmailSheet({
   }, [open]);
 
   const emailTrimmed = newEmail.trim();
-  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed);
+  const emailValid = isValidEmailAddress(emailTrimmed);
   const dirty = !sent && editing && (newEmail !== "" || reauth.dirty);
   const canSubmit =
     editing && emailValid && reauth.complete(account.mfaEnabled) && !pending;

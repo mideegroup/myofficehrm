@@ -763,6 +763,8 @@ export const en: TranslationDictionary = {
   "accountSecurity.verified": "Verified",
   "accountSecurity.unverified": "Unverified",
   "accountSecurity.pendingChange": "Pending change",
+  "accountSecurity.backToApp": "Back to app",
+  "accountSecurity.backToOrganizations": "Back to organizations",
   "accountSecurity.done": "Done",
   "accountSecurity.cancel": "Cancel",
   "accountSecurity.sending": "Working…",

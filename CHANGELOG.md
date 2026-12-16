@@ -20,14 +20,37 @@ versioning follows SemVer once tagged releases begin.
   token so a public confirm cannot re-apply the change. Recovery-email
   add/replace/remove re-authenticate, start unverified (never a reset
   target until verified through the ordinary email-verify flow), and
-  notify the primary address. Token/event vocabularies consolidated in
-  place: `emailChangeRevoke` on `account_tokens`, the kebab-case
-  email-change/recovery events on `account_auth_events`. Web gains the
-  /account/security surface — MenuBuilder-style slide-over sheets for
-  sign-in email, recovery email (resend verification included), password
-  and MFA — plus the public /email-change/confirm and /email-change/revoke
-  landing pages (click-to-consume, never prefetch side effects) and the
-  user-menu entry (specs `03` v1.21, `13` v0.13).
+  notify the primary address. Token/event vocabularies widen forward-only —
+  `emailChangeRevoke` on `account_tokens` and the kebab-case
+  email-change/recovery events on `account_auth_events` land in migration
+  0093, leaving the applied 0005/0012 byte-immutable for existing
+  databases. Web gains the /account/security surface — MenuBuilder-style
+  slide-over sheets for sign-in email, recovery email (resend verification
+  included), password and MFA — plus the public /email-change/confirm and
+  /email-change/revoke landing pages (click-to-consume, never prefetch side
+  effects) and the user-menu entry (specs `03` v1.21, `13` v0.13).
+  Review hardening: re-authentication runs INSIDE the write transaction
+  against the locked Account row, so the credential/MFA state being checked
+  cannot change underneath the commit, and a write rejected after the
+  factor proof rolls the recovery-code consumption back — a rejected edit
+  never burns a one-use code. Re-auth and change-password password failures
+  consult and feed the account-wide soft lock, closing the password-check
+  oracle a hijacked session could otherwise grind at rate-limit pace.
+  Re-issue revokes older pending verification links but never `emailChangeRevoke`
+  remediation tokens — an attacker who confirmed one change can no longer
+  burn the victim's live reversal link by requesting another; a "not me"
+  whose revert is blocked because the old address was re-taken still kills
+  every platform session and leaves the link live for retry; password reset
+  retires outstanding email-change verifications authorized under the old
+  credential; every consumer that locks both Account and token rows takes
+  the Account lock first, so overlapping confirm/revoke/re-issue serialize
+  instead of deadlocking; `accountView` stops surfacing pending changes
+  whose confirmation window has lapsed; new-address input is syntax-validated
+  in the DTOs and the web forms against one shared predicate; and
+  /account/security moves outside the tenant shell behind a platform-session
+  guard (with a picker entry point), so a user whose last membership was
+  revoked can still reach their credentials — the post-password-change
+  tenant re-entry routes through the MFA step-up gate instead of dropping it.
 - **Global Accounts and platform → tenant token exchange** (2026-12-14,
   `feature/platform-accounts`, pending review): ADR 0008 catalog credential
   ownership, verified Account emails, platform sessions and global MFA sealed

@@ -10,7 +10,8 @@ import { TenantPickerPage } from "../features/auth/tenant-picker-page";
 import { DashboardPage } from "../features/dashboard/dashboard-page";
 import { EmployeeDetailPage } from "../features/employees/employee-detail-page";
 import { EmployeesPage } from "../features/employees/employees-page";
-import { AccountSecurityPage } from "../features/account/account-security-page";
+import { AccountSecurityStandalone } from "../features/account/account-security-standalone";
+import { RequirePlatformSession } from "../features/auth/require-platform-session";
 import { ProfilePage } from "../features/profile/profile-page";
 import {
   StudioDashboardsPage,
@@ -88,6 +89,19 @@ export const router = createBrowserRouter([
   {
     path: "/mfa-enroll",
     element: <MfaEnrollPage />,
+    errorElement: <RouteError standalone />,
+  },
+  // The Account self-service surface is platform-scoped, not tenant
+  // work — it stands outside the app shell behind a platform-session
+  // guard so a user with no usable membership can still reach their
+  // credentials (the shell requires an entered tenant).
+  {
+    path: "/account/security",
+    element: (
+      <RequirePlatformSession>
+        <AccountSecurityStandalone />
+      </RequirePlatformSession>
+    ),
     errorElement: <RouteError standalone />,
   },
   {
@@ -186,7 +200,6 @@ export const router = createBrowserRouter([
             ],
           },
           { path: "profile", element: <ProfilePage /> },
-          { path: "account/security", element: <AccountSecurityPage /> },
           {
             element: <MaintenanceModuleLayout />,
             children: [

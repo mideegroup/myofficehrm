@@ -1,4 +1,4 @@
-import type { AccountView } from "@myofficehrm/contracts";
+import { isValidEmailAddress, type AccountView } from "@myofficehrm/contracts";
 import { Button, Input, StatusPill } from "@myofficehrm/ui";
 import { Pencil, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -59,7 +59,7 @@ export function RecoveryEmailSheet({
   }, [open]);
 
   const emailTrimmed = email.trim();
-  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed);
+  const emailValid = isValidEmailAddress(emailTrimmed);
   const inForm = mode !== "read" && !sent && !removed;
   const dirty = inForm && (email !== "" || reauth.dirty);
   const canSubmit =

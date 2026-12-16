@@ -5,6 +5,7 @@ import type { MfaEnrollData } from "@myofficehrm/contracts";
 import {
   consumeMfaRecoveryCode,
   findAccountById,
+  insertAccountAuthEvent,
   listAccountEmails,
   listUnusedMfaRecoveryCodes,
   lockAccountById,
@@ -14,6 +15,7 @@ import {
   setAccountMfaEnabled,
   type AccountRow,
   type PlatformExecutor,
+  type PlatformTx,
 } from "@myofficehrm/db-catalog";
 import { KmsUnavailableError } from "@myofficehrm/sdk";
 
@@ -399,16 +401,45 @@ export class AccountMfaService {
 
   /**
    * Re-authentication factor check for sensitive self-service writes
-   * (email/recovery changes): TOTP, or a single-use recovery code. This is
-   * deliberately a fresh proof — a session's existing mfaVerifiedAt does
-   * not substitute for the factor prompt these operations require.
+   * (email/recovery changes) — TOTP, or a single-use recovery code. This
+   * is deliberately a fresh proof: a session's existing mfaVerifiedAt
+   * does not substitute for the factor prompt these operations require.
+   *
+   * Everything writes through the caller's tx: the recovery-code lookup,
+   * consumption, and telemetry roll back when a write is rejected after
+   * the factor proof (a conflicting address, a validation failure) — a
+   * rejected edit must not burn a one-use code. The atomic conditional
+   * UPDATE keeps the one-use guarantee under concurrent submissions: the
+   * loser's consume matches zero rows.
    */
-  async verifyReauthenticationFactor(
+  async verifyReauthenticationFactorInTx(
+    tx: PlatformTx,
     account: AccountRow,
     input: { code?: string; recoveryCode?: string },
     meta: RequestMeta,
   ): Promise<boolean> {
-    return this.verifyFactor(account, input, meta);
+    if (input.code !== undefined) {
+      const secret = await this.loadSecret(account);
+      return secret !== undefined && verifyTotp(secret, input.code, Date.now());
+    }
+    if (input.recoveryCode === undefined) return false;
+    const hash = this.tokens.hashToken(
+      normalizeRecoveryCode(input.recoveryCode),
+    );
+    const unused = await listUnusedMfaRecoveryCodes(tx, account.id);
+    const match = unused.find((row) => row.codeHash === hash);
+    const consumed =
+      match !== undefined &&
+      (await consumeMfaRecoveryCode(tx, match.id, new Date()));
+    await insertAccountAuthEvent(tx, {
+      eventType: "recovery-code",
+      success: consumed,
+      platformUserId: account.id,
+      ...(consumed ? {} : { failureReason: "bad-code" }),
+      ip: meta.ip ?? null,
+      userAgent: meta.userAgent ?? null,
+    });
+    return consumed;
   }
 
   /** TOTP, or a single-use recovery code (consumed atomically). */

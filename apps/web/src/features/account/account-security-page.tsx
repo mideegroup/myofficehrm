@@ -8,6 +8,7 @@ import {
   MailCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router";
 
 import { t } from "../../i18n";
 import { authApi } from "../../services/auth";
@@ -29,7 +30,8 @@ type SheetKind = "primary" | "recovery" | "password" | "mfa" | null;
  * layout of the MenuBuilder.
  */
 export function AccountSecurityPage() {
-  const { tenant } = useAuth();
+  const { tenant, enterTenant, switchTenant } = useAuth();
+  const navigate = useNavigate();
   const [me, setMe] = useState<AccountMeData | null>(null);
   const [failed, setFailed] = useState(false);
   const [sheet, setSheet] = useState<SheetKind>(null);
@@ -50,14 +52,30 @@ export function AccountSecurityPage() {
 
   /** Password change revokes every session and issues a fresh platform
    *  pair (already applied by authApi) — the tenant session died with
-   *  the old psid, so re-enter on the fresh session. Best-effort: a
-   *  refusal drops the shell to the picker through the ordinary
-   *  refresh-recovery path. */
+   *  the old psid, so re-enter on the fresh session THROUGH the auth
+   *  context's gate-aware path: a raw select-tenant call would discard
+   *  an MFA step-up challenge and leave the shell on the revoked tenant
+   *  credential with no prompt. The stale entry clears first; when the
+   *  answer is a gate (or a refusal), the picker — which hosts the
+   *  step-up prompt — takes over with this page as the return
+   *  destination. */
   const reenterTenant = useCallback((): void => {
     if (tenant === null) return;
-    authApi.selectTenant(tenant.tenantId).catch(() => undefined);
+    const tenantId = tenant.tenantId;
+    switchTenant();
+    const toPicker = (): void => {
+      navigate("/select-tenant", {
+        replace: true,
+        state: { from: "/account/security" },
+      });
+    };
+    void enterTenant(tenantId)
+      .then((result) => {
+        if (result.kind !== "entered") toPicker();
+      })
+      .catch(toPicker);
     reload();
-  }, [tenant, reload]);
+  }, [tenant, enterTenant, switchTenant, navigate, reload]);
 
   if (failed) {
     return (

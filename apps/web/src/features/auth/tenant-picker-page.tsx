@@ -165,14 +165,20 @@ export function TenantPickerPage() {
           </div>
         )}
 
-        <Button
-          type="button"
-          variant="ghost"
-          className="mt-6"
-          onClick={() => void signOut()}
-        >
-          Sign out
-        </Button>
+        <div className="mt-6 flex items-center gap-4">
+          <Button type="button" variant="ghost" onClick={() => void signOut()}>
+            Sign out
+          </Button>
+          {/* Global credentials live outside any workspace — the only
+              path here for a user with no usable membership. */}
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => navigate("/account/security")}
+          >
+            Account security
+          </Button>
+        </div>
       </div>
     </main>
   );

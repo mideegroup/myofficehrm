@@ -2,10 +2,10 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import {
   deleteAccountEmail,
-  findAccountById,
   findAccountEmailByKind,
   findAccountEmailByNormalized,
   findAccountTokenByHash,
+  insertAccountAuthEvent,
   insertAccountEmail,
   insertAccountToken,
   isUniqueViolation,
@@ -16,6 +16,7 @@ import {
   revokePendingAccountTokens,
   revokePlatformSessionsForAccount,
   updateAccountEmailAddress,
+  updateAccountLoginState,
   type AccountRow,
   type PlatformDb,
   type PlatformExecutor,
@@ -33,7 +34,10 @@ import {
   validationFailed,
 } from "../../shared/auth/errors.js";
 import { AUTH_MAILER, type AuthMailer } from "../../shared/auth/mailer.js";
-import { normalizeEmail } from "../../shared/auth/password-policy.js";
+import {
+  isLockedOut,
+  normalizeEmail,
+} from "../../shared/auth/password-policy.js";
 import type { PlatformPrincipal } from "../../shared/auth/principal.js";
 import { auditMeta, type RequestMeta } from "../../shared/auth/request-meta.js";
 import { PlatformAuditWriter } from "../audit/platform-audit-writer.js";
@@ -54,6 +58,10 @@ type ReauthenticationInput = {
 type ReauthenticationEvent =
   "email-change-request" | "recovery-email-add" | "recovery-email-remove";
 
+/** Re-auth failure inside the write tx: the event commits (nothing else
+ *  was written yet) and the error is thrown after commit. */
+type ReauthResult = { ok: true } | { ok: false; error: unknown };
+
 /**
  * Account email self-service (adr/0008 "Email change and account
  * recovery", spec 07 §1) — primary-address change/verification/revoke and
@@ -61,10 +69,28 @@ type ReauthenticationEvent =
  *
  * Security invariants:
  *
- * - Every management write re-authenticates the caller with the current
- *   password, plus a fresh TOTP/recovery-code proof when the Account is
- *   MFA-enrolled. The session's existing `mfaVerifiedAt` is deliberately
- *   not a substitute.
+ * - **Lock ordering**: a transaction that needs both locks takes the
+ *   ACCOUNT row lock FIRST, then token rows. Confirm/revoke discover the
+ *   Account id through an unlocked pre-read (token rows are never
+ *   deleted, so the id is stable), lock the Account, then lock and
+ *   re-validate the token — the pre-read is advisory only. Without this
+ *   ordering, overlapping confirm/revoke/re-issue hold different token
+ *   rows while waiting on each other's Account lock and PostgreSQL
+ *   deadlocks one of them.
+ * - **Re-authentication happens INSIDE the write transaction** against
+ *   the locked Account row: the password/MFA state being checked cannot
+ *   change underneath the commit (a concurrent password change
+ *   serializes on the same row lock). Recovery-code consumption writes
+ *   through the tx too, so a write rejected afterwards (conflicting
+ *   address, validation failure) rolls the consumption back — a rejected
+ *   edit never burns a one-use code. Re-auth failure commits ONLY its
+ *   telemetry event, never a mutation.
+ * - Re-auth failures count toward the SAME account-wide soft lock as
+ *   login failures (`failedLoginAttempts`/`lockedUntil`), and a live
+ *   lock refuses re-authentication before any verification — the
+ *   sensitive-write routes are not a password oracle outside the
+ *   lockout. MFA-factor failures do not count: the factor is only
+ *   reachable behind a correct password.
  * - `account_emails.normalized_email` is ONE global namespace. A new
  *   primary or recovery address is rejected when any row — primary or
  *   recovery, own or another Account's — already uses it (the row being
@@ -72,12 +98,20 @@ type ReauthenticationEvent =
  * - Primary change is two-token: `emailChange` verifies the NEW address;
  *   `emailChangeRevoke` (7-day TTL) notifies the OLD address with the
  *   attacker-remediation "not me" link. Re-issue revokes older pending
- *   tokens of each type.
+ *   `emailChange` verification links only — a revoke token is the
+ *   remediation contract for its own transition and dies ONLY by use or
+ *   natural expiry. Otherwise an attacker who confirmed one change could
+ *   burn the victim's live reversal link simply by requesting another.
  * - Confirm/revoke mutate the primary row in one platform transaction
- *   that locks the token and Account, re-validates the state, writes the
+ *   that locks Account then token, re-validates the state, writes the
  *   audit row, and consumes the token. Revoke also revokes every platform
  *   session with `credential-change` semantics so tenant sessions die via
- *   the guard's psid check.
+ *   the guard's psid check — INCLUDING when the revert itself is blocked
+ *   because the old address was re-taken (an unverified recovery row
+ *   anywhere is enough to occupy it). That conflict path kills the
+ *   attacker's access without reverting, and leaves the revoke token
+ *   PENDING so the victim's remediation completes if the conflict
+ *   resolves inside the token's lifetime.
  * - Recovery rows start UNVERIFIED. Password reset already resolves only
  *   verified primary/recovery rows, so an unverified recovery row is inert
  *   without a second code path.
@@ -103,96 +137,113 @@ export class AccountEmailService {
     input: ReauthenticationInput & { newEmail: string },
     meta: RequestMeta,
   ): Promise<void> {
-    const account = await this.requireAccount(principal.accountId);
-    await this.reauthenticate(account, input, meta, "email-change-request");
-
     const normalized = normalizeEmail(input.newEmail);
     const changeToken = this.tokens.mintOpaqueToken();
     const revokeToken = this.tokens.mintOpaqueToken();
     const now = new Date();
-    let oldEmail: string;
+    type Outcome =
+      | { ok: true; oldEmail: string; accountId: string }
+      | { ok: false; error: unknown };
+    let outcome: Outcome;
     try {
-      oldEmail = await this.platform.transaction(async (tx) => {
-        const locked = await lockAccountById(tx, account.id);
-        if (locked === undefined || locked.status !== "active") {
-          throw unauthenticated("Session expired or revoked");
-        }
-        const primary = await findAccountEmailByKind(tx, account.id, "primary");
-        if (primary === undefined) {
-          throw unauthenticated("Session expired or revoked");
-        }
-        if (primary.normalizedEmail === normalized) {
-          throw validationFailed([
-            {
-              path: "newEmail",
-              message: "The new address must differ from the current one",
-            },
-          ]);
-        }
-        await this.assertAddressAvailable(tx, normalized);
+      outcome = await this.platform.transaction(
+        async (tx): Promise<Outcome> => {
+          const account = await lockAccountById(tx, principal.accountId);
+          if (account === undefined || account.status !== "active") {
+            throw unauthenticated("Session expired or revoked");
+          }
+          const reauth = await this.reauthenticateInTx(
+            tx,
+            account,
+            input,
+            meta,
+            "email-change-request",
+          );
+          if (!reauth.ok) return reauth;
+          const primary = await findAccountEmailByKind(
+            tx,
+            account.id,
+            "primary",
+          );
+          if (primary === undefined) {
+            throw unauthenticated("Session expired or revoked");
+          }
+          if (primary.normalizedEmail === normalized) {
+            throw validationFailed([
+              {
+                path: "newEmail",
+                message: "The new address must differ from the current one",
+              },
+            ]);
+          }
+          await this.assertAddressAvailable(tx, normalized);
 
-        await revokePendingAccountTokens(tx, account.id, "emailChange", now);
-        await revokePendingAccountTokens(
-          tx,
-          account.id,
-          "emailChangeRevoke",
-          now,
-        );
-        await insertAccountToken(tx, {
-          platformUserId: account.id,
-          type: "emailChange",
-          targetEmail: normalized,
-          tokenHash: this.tokens.hashToken(changeToken),
-          expiresAt: new Date(
-            now.getTime() + EMAIL_CHANGE_TTL_HOURS * 3_600_000,
-          ),
-        });
-        await insertAccountToken(tx, {
-          platformUserId: account.id,
-          type: "emailChangeRevoke",
-          targetEmail: primary.normalizedEmail,
-          tokenHash: this.tokens.hashToken(revokeToken),
-          expiresAt: new Date(
-            now.getTime() + EMAIL_CHANGE_REVOKE_TTL_DAYS * 86_400_000,
-          ),
-        });
-        await this.audit.append(tx, {
-          action: "account.email.change-requested",
-          actorId: account.id,
-          actorType: "user",
-          entityType: "account",
-          entityId: account.id,
-          changedFields: ["email"],
-          // Payloads carry NO raw addresses — platform_audit_logs is
-          // erasure-exempt and never scrubbed, so the forensic row holds
-          // structural metadata only (the account.email.verified pattern).
-          newValues: { kind: "primary", changePending: true },
-          ...auditMeta(meta),
-        });
-        return primary.normalizedEmail;
-      });
+          // Re-issue retires older pending VERIFICATION links of both
+          // parties' in-flight changes — but never emailChangeRevoke:
+          // the "not me" link is the remediation contract for its own
+          // transition and survives re-issue until use or expiry.
+          await revokePendingAccountTokens(tx, account.id, "emailChange", now);
+          await insertAccountToken(tx, {
+            platformUserId: account.id,
+            type: "emailChange",
+            targetEmail: normalized,
+            tokenHash: this.tokens.hashToken(changeToken),
+            expiresAt: new Date(
+              now.getTime() + EMAIL_CHANGE_TTL_HOURS * 3_600_000,
+            ),
+          });
+          await insertAccountToken(tx, {
+            platformUserId: account.id,
+            type: "emailChangeRevoke",
+            targetEmail: primary.normalizedEmail,
+            tokenHash: this.tokens.hashToken(revokeToken),
+            expiresAt: new Date(
+              now.getTime() + EMAIL_CHANGE_REVOKE_TTL_DAYS * 86_400_000,
+            ),
+          });
+          await this.audit.append(tx, {
+            action: "account.email.change-requested",
+            actorId: account.id,
+            actorType: "user",
+            entityType: "account",
+            entityId: account.id,
+            changedFields: ["email"],
+            // Payloads carry NO raw addresses — platform_audit_logs is
+            // erasure-exempt and never scrubbed, so the forensic row holds
+            // structural metadata only (the account.email.verified pattern).
+            newValues: { kind: "primary", changePending: true },
+            ...auditMeta(meta),
+          });
+          return {
+            ok: true,
+            oldEmail: primary.normalizedEmail,
+            accountId: account.id,
+          };
+        },
+      );
     } catch (error) {
       if (isUniqueViolation(error)) throw userExists();
       throw error;
     }
+    if (!outcome.ok) throw outcome.error;
 
     await this.mailer.sendAuthToken({
       to: normalized,
       type: "emailChange",
       token: changeToken,
-      userId: account.id,
+      userId: outcome.accountId,
     });
     await this.mailer.sendAuthToken({
-      to: oldEmail,
+      to: outcome.oldEmail,
       type: "emailChangeNotice",
       token: revokeToken,
-      userId: account.id,
+      userId: outcome.accountId,
     });
     await this.auth.event(
       {
         eventType: "email-change-request",
         success: true,
-        platformUserId: account.id,
+        platformUserId: outcome.accountId,
       },
       meta,
     );
@@ -201,12 +252,26 @@ export class AccountEmailService {
   /** `POST /auth/email/change/confirm` — public, token-carrying. */
   async confirmEmailChange(token: string, meta: RequestMeta): Promise<void> {
     const hash = this.tokens.hashToken(token);
+    // Unlocked pre-read — Account-id discovery + garbage rejection only;
+    // the authoritative validation re-runs on the locked row inside the tx.
+    const peek = await this.platform.run((db) =>
+      findAccountTokenByHash(db, hash),
+    );
+    if (peek === undefined || peek.type !== "emailChange") {
+      throw invalidUserToken();
+    }
     type Outcome =
       { ok: true; accountId: string } | { ok: false; reason: string };
     let outcome: Outcome;
     try {
       outcome = await this.platform.transaction(
         async (tx): Promise<Outcome> => {
+          // Account lock FIRST (the service-wide lock ordering), then the
+          // token row — see the class header.
+          const account = await lockAccountById(tx, peek.platformUserId);
+          if (account === undefined || account.status !== "active") {
+            return { ok: false, reason: "account-unavailable" };
+          }
           const row = await lockAccountTokenByHash(tx, hash);
           if (
             row === undefined ||
@@ -220,10 +285,6 @@ export class AccountEmailService {
           if (row.expiresAt.getTime() <= now.getTime()) {
             await markAccountToken(tx, row.id, { status: "expired" });
             return { ok: false, reason: "expired" };
-          }
-          const account = await lockAccountById(tx, row.platformUserId);
-          if (account === undefined || account.status !== "active") {
-            return { ok: false, reason: "account-unavailable" };
           }
           const primary = await findAccountEmailByKind(
             tx,
@@ -296,6 +357,12 @@ export class AccountEmailService {
    */
   async revokeEmailChange(token: string, meta: RequestMeta): Promise<void> {
     const hash = this.tokens.hashToken(token);
+    const peek = await this.platform.run((db) =>
+      findAccountTokenByHash(db, hash),
+    );
+    if (peek === undefined || peek.type !== "emailChangeRevoke") {
+      return; // constant shape — a garbage token is indistinguishable
+    }
     type Outcome =
       | { acted: true; accountId: string }
       | { acted: false; reason: string; accountId?: string };
@@ -303,6 +370,10 @@ export class AccountEmailService {
     try {
       outcome = await this.platform.transaction(
         async (tx): Promise<Outcome> => {
+          const account = await lockAccountById(tx, peek.platformUserId);
+          if (account === undefined || account.status === "deleted") {
+            return { acted: false, reason: "account-unavailable" };
+          }
           const row = await lockAccountTokenByHash(tx, hash);
           if (
             row === undefined ||
@@ -317,10 +388,6 @@ export class AccountEmailService {
             await markAccountToken(tx, row.id, { status: "expired" });
             return { acted: false, reason: "expired" };
           }
-          const account = await lockAccountById(tx, row.platformUserId);
-          if (account === undefined || account.status === "deleted") {
-            return { acted: false, reason: "account-unavailable" };
-          }
           const primary = await findAccountEmailByKind(
             tx,
             account.id,
@@ -334,10 +401,27 @@ export class AccountEmailService {
             row.targetEmail,
           );
           if (conflict !== undefined && conflict.id !== primary.id) {
-            await markAccountToken(tx, row.id, {
-              status: "revoked",
-              usedAt: now,
-            });
+            // The old address is occupied again — ANY row, even an
+            // unverified recovery one, is enough: the revert would either
+            // fail on the unique index or hand the victim's sign-in to
+            // whoever controls that row. The revert is impossible, but the
+            // "not me" click still means compromise — so every platform
+            // session dies and pending verification links are retired
+            // exactly as in a full remediation. The token itself stays
+            // PENDING: if the conflict clears inside its lifetime the
+            // victim's retry can still complete the revert.
+            await revokePlatformSessionsForAccount(
+              tx,
+              account.id,
+              "credential-change",
+              now,
+            );
+            await revokePendingAccountTokens(
+              tx,
+              account.id,
+              "emailChange",
+              now,
+            );
             return {
               acted: false,
               reason: "target-unavailable",
@@ -432,74 +516,96 @@ export class AccountEmailService {
     input: ReauthenticationInput & { email: string },
     meta: RequestMeta,
   ): Promise<void> {
-    const account = await this.requireAccount(principal.accountId);
-    await this.reauthenticate(account, input, meta, "recovery-email-add");
-
     const display = input.email.trim();
     const normalized = normalizeEmail(input.email);
-    let primaryEmail: string;
+    type Outcome =
+      | { ok: true; primaryEmail: string; accountId: string }
+      | { ok: false; error: unknown };
+    let outcome: Outcome;
     try {
-      primaryEmail = await this.platform.transaction(async (tx) => {
-        const locked = await lockAccountById(tx, account.id);
-        if (locked === undefined || locked.status !== "active") {
-          throw unauthenticated("Session expired or revoked");
-        }
-        const primary = await findAccountEmailByKind(tx, account.id, "primary");
-        if (primary === undefined) {
-          throw unauthenticated("Session expired or revoked");
-        }
-        const conflict = await findAccountEmailByNormalized(tx, normalized);
-        const replacingSameRow =
-          conflict !== undefined &&
-          conflict.platformUserId === account.id &&
-          conflict.kind === "recovery";
-        if (conflict !== undefined && !replacingSameRow) throw userExists();
+      outcome = await this.platform.transaction(
+        async (tx): Promise<Outcome> => {
+          const account = await lockAccountById(tx, principal.accountId);
+          if (account === undefined || account.status !== "active") {
+            throw unauthenticated("Session expired or revoked");
+          }
+          const reauth = await this.reauthenticateInTx(
+            tx,
+            account,
+            input,
+            meta,
+            "recovery-email-add",
+          );
+          if (!reauth.ok) return reauth;
+          const primary = await findAccountEmailByKind(
+            tx,
+            account.id,
+            "primary",
+          );
+          if (primary === undefined) {
+            throw unauthenticated("Session expired or revoked");
+          }
+          const conflict = await findAccountEmailByNormalized(tx, normalized);
+          const replacingSameRow =
+            conflict !== undefined &&
+            conflict.platformUserId === account.id &&
+            conflict.kind === "recovery";
+          if (conflict !== undefined && !replacingSameRow) throw userExists();
 
-        const existing = await findAccountEmailByKind(
-          tx,
-          account.id,
-          "recovery",
-        );
-        if (existing !== undefined) await deleteAccountEmail(tx, existing.id);
-        await insertAccountEmail(tx, {
-          platformUserId: account.id,
-          email: display,
-          normalizedEmail: normalized,
-          kind: "recovery",
-          verifiedAt: null,
-        });
-        await this.audit.append(tx, {
-          action: "account.recovery.added",
-          actorId: account.id,
-          actorType: "user",
-          entityType: "account",
-          entityId: account.id,
-          changedFields: ["recoveryEmail"],
-          previousValues: { recoveryConfigured: existing !== undefined },
-          newValues: { kind: "recovery", verifiedAt: null },
-          ...auditMeta(meta),
-        });
-        return primary.email;
-      });
+          const existing = await findAccountEmailByKind(
+            tx,
+            account.id,
+            "recovery",
+          );
+          if (existing !== undefined) await deleteAccountEmail(tx, existing.id);
+          await insertAccountEmail(tx, {
+            platformUserId: account.id,
+            email: display,
+            normalizedEmail: normalized,
+            kind: "recovery",
+            verifiedAt: null,
+          });
+          await this.audit.append(tx, {
+            action: "account.recovery.added",
+            actorId: account.id,
+            actorType: "user",
+            entityType: "account",
+            entityId: account.id,
+            changedFields: ["recoveryEmail"],
+            previousValues: { recoveryConfigured: existing !== undefined },
+            newValues: { kind: "recovery", verifiedAt: null },
+            ...auditMeta(meta),
+          });
+          return {
+            ok: true,
+            primaryEmail: primary.email,
+            accountId: account.id,
+          };
+        },
+      );
     } catch (error) {
       if (isUniqueViolation(error)) throw userExists();
       throw error;
     }
+    if (!outcome.ok) throw outcome.error;
 
     // Verification rides the ordinary emailVerify consumer — it resolves any
     // address row, primary or recovery. Re-issue semantics revoke the older
     // verification links, including links for the replaced recovery row.
-    await this.accountTokens.issueEmailVerification(account.id, normalized);
+    await this.accountTokens.issueEmailVerification(
+      outcome.accountId,
+      normalized,
+    );
     await this.mailer.sendAuthToken({
-      to: primaryEmail,
+      to: outcome.primaryEmail,
       type: "recoveryEmailNotice",
-      userId: account.id,
+      userId: outcome.accountId,
     });
     await this.auth.event(
       {
         eventType: "recovery-email-add",
         success: true,
-        platformUserId: account.id,
+        platformUserId: outcome.accountId,
       },
       meta,
     );
@@ -511,89 +617,134 @@ export class AccountEmailService {
     input: ReauthenticationInput,
     meta: RequestMeta,
   ): Promise<void> {
-    const account = await this.requireAccount(principal.accountId);
-    await this.reauthenticate(account, input, meta, "recovery-email-remove");
-
-    const result = await this.platform.transaction(async (tx) => {
-      const locked = await lockAccountById(tx, account.id);
-      if (locked === undefined || locked.status !== "active") {
-        throw unauthenticated("Session expired or revoked");
-      }
-      const primary = await findAccountEmailByKind(tx, account.id, "primary");
-      const existing = await findAccountEmailByKind(tx, account.id, "recovery");
-      if (primary === undefined || existing === undefined) {
-        return { removed: false as const, primaryEmail: primary?.email ?? "" };
-      }
-      await deleteAccountEmail(tx, existing.id);
-      // Verification links minted for the removed row must not become live
-      // again if the same address is re-added inside their TTL.
-      const verifyTokens = await listAccountTokens(
-        tx,
-        account.id,
-        "emailVerify",
-      );
-      const now = new Date();
-      for (const row of verifyTokens) {
-        if (
-          row.status === "pending" &&
-          row.targetEmail === existing.normalizedEmail
-        ) {
-          await markAccountToken(tx, row.id, {
-            status: "revoked",
-            usedAt: now,
-          });
+    type Outcome =
+      | { ok: true; removed: boolean; primaryEmail: string; accountId: string }
+      | { ok: false; error: unknown };
+    const outcome = await this.platform.transaction(
+      async (tx): Promise<Outcome> => {
+        const account = await lockAccountById(tx, principal.accountId);
+        if (account === undefined || account.status !== "active") {
+          throw unauthenticated("Session expired or revoked");
         }
-      }
-      await this.audit.append(tx, {
-        action: "account.recovery.removed",
-        actorId: account.id,
-        actorType: "user",
-        entityType: "account",
-        entityId: account.id,
-        changedFields: ["recoveryEmail"],
-        previousValues: { recoveryConfigured: true },
-        newValues: { recoveryConfigured: false },
-        ...auditMeta(meta),
-      });
-      return { removed: true as const, primaryEmail: primary.email };
-    });
+        const reauth = await this.reauthenticateInTx(
+          tx,
+          account,
+          input,
+          meta,
+          "recovery-email-remove",
+        );
+        if (!reauth.ok) return reauth;
+        const primary = await findAccountEmailByKind(tx, account.id, "primary");
+        const existing = await findAccountEmailByKind(
+          tx,
+          account.id,
+          "recovery",
+        );
+        if (primary === undefined || existing === undefined) {
+          return {
+            ok: true,
+            removed: false,
+            primaryEmail: primary?.email ?? "",
+            accountId: account.id,
+          };
+        }
+        await deleteAccountEmail(tx, existing.id);
+        // Verification links minted for the removed row must not become live
+        // again if the same address is re-added inside their TTL.
+        const verifyTokens = await listAccountTokens(
+          tx,
+          account.id,
+          "emailVerify",
+        );
+        const now = new Date();
+        for (const row of verifyTokens) {
+          if (
+            row.status === "pending" &&
+            row.targetEmail === existing.normalizedEmail
+          ) {
+            await markAccountToken(tx, row.id, {
+              status: "revoked",
+              usedAt: now,
+            });
+          }
+        }
+        await this.audit.append(tx, {
+          action: "account.recovery.removed",
+          actorId: account.id,
+          actorType: "user",
+          entityType: "account",
+          entityId: account.id,
+          changedFields: ["recoveryEmail"],
+          previousValues: { recoveryConfigured: true },
+          newValues: { recoveryConfigured: false },
+          ...auditMeta(meta),
+        });
+        return {
+          ok: true,
+          removed: true,
+          primaryEmail: primary.email,
+          accountId: account.id,
+        };
+      },
+    );
+    if (!outcome.ok) throw outcome.error;
 
-    if (result.removed) {
+    if (outcome.removed) {
       await this.mailer.sendAuthToken({
-        to: result.primaryEmail,
+        to: outcome.primaryEmail,
         type: "recoveryEmailNotice",
-        userId: account.id,
+        userId: outcome.accountId,
       });
     }
     await this.auth.event(
       {
         eventType: "recovery-email-remove",
         success: true,
-        platformUserId: account.id,
+        platformUserId: outcome.accountId,
       },
       meta,
     );
   }
 
-  private async requireAccount(accountId: string): Promise<AccountRow> {
-    const account = await this.platform.run((db) =>
-      findAccountById(db, accountId),
-    );
-    if (account === undefined || account.status !== "active") {
-      throw unauthenticated("Session expired or revoked");
-    }
-    return account;
-  }
-
-  /** Password first, then a fresh MFA proof when enrolled. Failures are
-   *  telemetry under the operation's event type; the public error shape is
-   *  the existing invalid-credentials / MFA pair. */
-  private async reauthenticate(
+  /**
+   * Password first, then a fresh MFA proof when enrolled — inside the
+   * caller's write transaction, against the LOCKED Account row (see the
+   * class header). Failure writes ONLY its telemetry event (and the
+   * lockout counter) and returns the error to throw after the tx commits,
+   * so the audit trail survives while no mutation does.
+   *
+   * Password failures count toward the account-wide soft lock with the
+   * login path's exact semantics, and a live lock refuses verification —
+   * these routes are not a password-check oracle outside the lockout.
+   * Success resets the counter as login does.
+   */
+  private async reauthenticateInTx(
+    tx: PlatformTx,
     account: AccountRow,
     input: ReauthenticationInput,
     meta: RequestMeta,
     eventType: ReauthenticationEvent,
-  ): Promise<void> {
+  ): Promise<ReauthResult> {
+    const now = new Date();
+    const fail = async (
+      failureReason: string,
+      error: unknown,
+    ): Promise<ReauthResult> => {
+      await insertAccountAuthEvent(tx, {
+        eventType,
+        success: false,
+        failureReason,
+        platformUserId: account.id,
+        ip: meta.ip ?? null,
+        userAgent: meta.userAgent ?? null,
+      });
+      return { ok: false, error };
+    };
+
+    if (isLockedOut(account.lockedUntil, now)) {
+      return fail("account-soft-lock", invalidCredentials());
+    }
+
     const passwordOk =
       account.passwordHash !== null &&
       (await this.credentials.verifyPassword(
@@ -601,19 +752,35 @@ export class AccountEmailService {
         input.password,
       ));
     if (!passwordOk) {
-      await this.auth.event(
-        {
-          eventType,
-          success: false,
-          failureReason: "bad-credentials",
-          platformUserId: account.id,
-        },
-        meta,
+      const policy = await this.auth.credentialPolicy();
+      const attempts = account.failedLoginAttempts + 1;
+      const locked = attempts >= policy.lockout.accountSoftLockAttempts;
+      await updateAccountLoginState(tx, account.id, {
+        failedLoginAttempts: locked ? 0 : attempts,
+        ...(locked
+          ? {
+              lockedUntil: new Date(
+                now.getTime() + policy.lockout.accountSoftLockMinutes * 60_000,
+              ),
+            }
+          : {}),
+      });
+      return fail(
+        locked ? "account-soft-lock" : "bad-credentials",
+        invalidCredentials(),
       );
-      throw invalidCredentials();
     }
-    if (!account.mfaEnabled) return;
-    const factorOk = await this.mfa.verifyReauthenticationFactor(
+
+    if (account.failedLoginAttempts > 0 || account.lockedUntil !== null) {
+      await updateAccountLoginState(tx, account.id, {
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      });
+    }
+
+    if (!account.mfaEnabled) return { ok: true };
+    const factorOk = await this.mfa.verifyReauthenticationFactorInTx(
+      tx,
       account,
       {
         ...(input.code === undefined ? {} : { code: input.code }),
@@ -624,17 +791,9 @@ export class AccountEmailService {
       meta,
     );
     if (!factorOk) {
-      await this.auth.event(
-        {
-          eventType,
-          success: false,
-          failureReason: "bad-code",
-          platformUserId: account.id,
-        },
-        meta,
-      );
-      throw mfaFailed();
+      return fail("bad-code", mfaFailed());
     }
+    return { ok: true };
   }
 
   /** Best-effort telemetry for a genuinely-failed "not me" remediation —

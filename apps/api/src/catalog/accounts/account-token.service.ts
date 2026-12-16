@@ -146,6 +146,10 @@ export class AccountTokenService {
     }
     const newHash = await this.auth.assertAndHash(account, input.newPassword);
     await this.platform.transaction(async (tx) => {
+      // Account lock FIRST, then the token row — the catalog lock ordering
+      // (account-email.service.ts header): token-first here would deadlock
+      // against the email-change confirm/revoke consumers.
+      const lockedAccount = await lockAccountById(tx, account.id);
       const token = await lockAccountTokenByHash(tx, hash);
       if (token === undefined || token.status !== "pending") {
         throw invalidUserToken();
@@ -155,7 +159,6 @@ export class AccountTokenService {
       // not let this write resurrect or alter an unexpected Account state.
       // `applyCredential` never writes `status`, so a still-invited Account
       // remains invited through the reset.
-      const lockedAccount = await lockAccountById(tx, account.id);
       const target = await findAccountEmailByNormalized(tx, targetEmail);
       if (
         lockedAccount === undefined ||
@@ -175,6 +178,19 @@ export class AccountTokenService {
         {
           action: "account.password.reset",
         },
+      );
+      // A pending email-change verification was authorized under the OLD
+      // credential. If it outlives the reset, its holder can still confirm
+      // and move sign-in — and every future password reset — to an address
+      // they control, undoing the recovery. The revocation dies with the
+      // old credential exactly like the sessions applyCredential revokes.
+      // (`emailChangeRevoke` tokens deliberately survive: they are the
+      // victim's own remediation, delivered to their previous mailbox.)
+      await revokePendingAccountTokens(
+        tx,
+        account.id,
+        "emailChange",
+        new Date(),
       );
       await markAccountToken(tx, token.id, {
         status: "used",
