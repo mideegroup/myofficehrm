@@ -753,6 +753,14 @@ export class AccountAuthService {
     // (`emailChangeRevoke` tokens deliberately survive: they are the
     // victim's own remediation, delivered to their previous mailbox.)
     await revokePendingAccountTokens(tx, account.id, "emailChange", now);
+    // Outstanding password-reset links die with the old credential too.
+    // They were minted — possibly to a mailbox the attacker controls —
+    // inside the compromise window; once the credential moves, a surviving
+    // link would let its holder simply reset the password AGAIN and retake
+    // the account after the victim's own remediation. The consuming token
+    // of a reset in flight is already `used` by the time this runs
+    // (resetPassword marks it first), so the sweep cannot self-revoke.
+    await revokePendingAccountTokens(tx, account.id, "passwordReset", now);
     await this.audit.append(tx, {
       action: audit.action,
       actorId: account.id,

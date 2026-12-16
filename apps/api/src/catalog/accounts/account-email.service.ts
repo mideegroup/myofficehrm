@@ -14,6 +14,7 @@ import {
   lockAccountById,
   lockAccountTokenByHash,
   markAccountToken,
+  revokeNewerPendingAccountTokens,
   revokePendingAccountTokens,
   revokePlatformSessionsForAccount,
   updateAccountEmailAddress,
@@ -455,20 +456,23 @@ export class AccountEmailService {
           await revokePendingAccountTokens(tx, account.id, "emailChange", now);
           await markAccountToken(tx, row.id, { status: "used", usedAt: now });
           // The remediation COMPLETED — the primary now rests at the
-          // address this token restored (or never left). Every OTHER
-          // pending revoke link belongs to a different transition whose
-          // target is by construction some other mailbox — intermediate
-          // stops of an attacker's chain. Left alive, such a link lets a
-          // former mailbox holder reverse the victim's restoration and
-          // regain sign-in/password-reset authority over the account, so
-          // a completed remediation retires them all. (The consumed token
-          // is already `used`, so the sweep cannot self-revoke; the
-          // conflict path above deliberately does NOT sweep — there the
-          // victim's own alternates may still be their only way back.)
-          await revokePendingAccountTokens(
+          // address this token restored (or never left). NEWER revoke
+          // links belong to later transitions of the chain: left alive,
+          // such a link lets a former mailbox holder re-walk the victim's
+          // restoration and regain sign-in/password-reset authority over
+          // the account, so a completed remediation retires them. OLDER
+          // links restore strictly earlier states — deeper remediations
+          // of the same chain — and must survive: otherwise a compromised
+          // intermediate mailbox could click first and burn the original
+          // owner's way back. (The consumed token is already `used`, so
+          // the sweep cannot self-revoke; the conflict path above
+          // deliberately does NOT sweep — there the victim's own
+          // alternates may still be their only way back.)
+          await revokeNewerPendingAccountTokens(
             tx,
             account.id,
             "emailChangeRevoke",
+            row.createdAt,
             now,
           );
           await this.audit.append(tx, {
@@ -607,27 +611,7 @@ export class AccountEmailService {
             // by construction), so the user's LATEST intent is the only
             // one a stray click can complete. Row-backed verification
             // links are untouched.
-            const remainingRows = new Set(
-              (await listAccountEmails(tx, account.id)).map(
-                (e) => e.normalizedEmail,
-              ),
-            );
-            for (const token of await listAccountTokens(
-              tx,
-              account.id,
-              "emailVerify",
-            )) {
-              if (
-                token.status === "pending" &&
-                token.targetEmail !== null &&
-                !remainingRows.has(token.targetEmail)
-              ) {
-                await markAccountToken(tx, token.id, {
-                  status: "revoked",
-                  usedAt: new Date(),
-                });
-              }
-            }
+            await this.revokeOrphanedVerifyTokens(tx, account.id);
             await this.audit.append(tx, {
               action: "account.recovery.replace-requested",
               actorId: account.id,
@@ -656,6 +640,14 @@ export class AccountEmailService {
             kind: "recovery",
             verifiedAt: null,
           });
+
+          // The replaced row is gone — its pending verification links now
+          // target NO row, which the emailVerify consumer reads as a STAGED
+          // replacement: a click on the former mailbox's link would install
+          // that address as the VERIFIED recovery, handing it reset
+          // authority. The fresh write supersedes them — sweep exactly as
+          // removal does.
+          await this.revokeOrphanedVerifyTokens(tx, account.id);
           await this.audit.append(tx, {
             action: "account.recovery.added",
             actorId: account.id,
@@ -747,29 +739,7 @@ export class AccountEmailService {
         // a stale staged click must not recreate one. A pending link whose
         // target still matches a surviving row (an unverified primary) is
         // untouched.
-        const verifyTokens = await listAccountTokens(
-          tx,
-          account.id,
-          "emailVerify",
-        );
-        const remaining = new Set(
-          (await listAccountEmails(tx, account.id)).map(
-            (e) => e.normalizedEmail,
-          ),
-        );
-        const now = new Date();
-        for (const row of verifyTokens) {
-          if (
-            row.status === "pending" &&
-            row.targetEmail !== null &&
-            !remaining.has(row.targetEmail)
-          ) {
-            await markAccountToken(tx, row.id, {
-              status: "revoked",
-              usedAt: now,
-            });
-          }
-        }
+        await this.revokeOrphanedVerifyTokens(tx, account.id);
         await this.audit.append(tx, {
           action: "account.recovery.removed",
           actorId: account.id,
@@ -919,6 +889,33 @@ export class AccountEmailService {
       );
     } catch {
       // Telemetry must never break the constant-shape response.
+    }
+  }
+
+  /** Retire every pending verification link whose target no longer
+   *  matches an address row of the Account. Rowless targets are read as
+   *  STAGED recovery replacements by the emailVerify consumer, so any
+   *  write that orphans a verification target — removal, replacement,
+   *  re-request — must sweep them or a stale click installs an address
+   *  the user just moved away from as their verified recovery. Links
+   *  whose target still matches a surviving row (an unverified primary)
+   *  are untouched. */
+  private async revokeOrphanedVerifyTokens(
+    tx: PlatformTx,
+    accountId: string,
+  ): Promise<void> {
+    const remaining = new Set(
+      (await listAccountEmails(tx, accountId)).map((e) => e.normalizedEmail),
+    );
+    const now = new Date();
+    for (const row of await listAccountTokens(tx, accountId, "emailVerify")) {
+      if (
+        row.status === "pending" &&
+        row.targetEmail !== null &&
+        !remaining.has(row.targetEmail)
+      ) {
+        await markAccountToken(tx, row.id, { status: "revoked", usedAt: now });
+      }
     }
   }
 

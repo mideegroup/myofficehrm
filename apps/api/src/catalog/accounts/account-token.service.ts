@@ -120,8 +120,10 @@ export class AccountTokenService {
     meta: RequestMeta,
   ): Promise<void> {
     const hash = this.tokens.hashToken(input.token);
-    const peek = await this.platform.transaction((tx) =>
-      lockAccountTokenByHash(tx, hash),
+    // Unlocked pre-read — garbage rejection only; the commit unit
+    // re-locks and revalidates under the Account row lock.
+    const peek = await this.platform.run((db) =>
+      findAccountTokenByHash(db, hash),
     );
     if (
       peek === undefined ||
@@ -173,6 +175,14 @@ export class AccountTokenService {
       ) {
         throw invalidUserToken();
       }
+      // The consuming token is marked used FIRST: applyCredential
+      // retires every other pending reset link (and the pending
+      // email-change verifications) authorized inside the compromise
+      // window, and the sweep must not catch this one on the way.
+      await markAccountToken(tx, token.id, {
+        status: "used",
+        usedAt: new Date(),
+      });
       await this.auth.applyCredential(
         tx,
         lockedAccount,
@@ -183,12 +193,6 @@ export class AccountTokenService {
           action: "account.password.reset",
         },
       );
-      // applyCredential retires the pending email-change verifications
-      // authorized under the old credential along with the sessions.
-      await markAccountToken(tx, token.id, {
-        status: "used",
-        usedAt: new Date(),
-      });
     });
     await this.auth.event(
       {
@@ -311,12 +315,17 @@ export class AccountTokenService {
       }
 
       // No row carries the target — a staged recovery replacement.
+      // A failure here RETIRES the link and then answers with the
+      // expiration sentinel: throwing inside the transaction would roll
+      // the revocation back, leaving a link live that can complete once
+      // the blocking state clears — the error must be raised after the
+      // commit, exactly like the expired-token path.
       const recovery = emails.find((e) => e.kind === "recovery");
       if (recovery === undefined) {
         // The recovery row was removed after staging — removal intent
         // wins; the stale link dies instead of recreating the row.
         await markAccountToken(tx, row.id, { status: "revoked", usedAt: now });
-        throw invalidUserToken();
+        return undefined;
       }
       const conflict = await findAccountEmailByNormalized(tx, row.targetEmail);
       if (conflict !== undefined) {
@@ -324,7 +333,7 @@ export class AccountTokenService {
         // can never honestly complete, so it dies rather than lying in
         // wait for the address to be released.
         await markAccountToken(tx, row.id, { status: "revoked", usedAt: now });
-        throw invalidUserToken();
+        return undefined;
       }
       await deleteAccountEmail(tx, recovery.id);
       await insertAccountEmail(tx, {
@@ -405,6 +414,15 @@ export class AccountTokenService {
   ): Promise<string> {
     const raw = this.tokens.mintOpaqueToken();
     await this.platform.transaction(async (tx) => {
+      // Account lock FIRST — the catalog lock ordering. The re-issue
+      // update below locks the existing token row and the insert needs a
+      // key-share on the Account (foreign-key check); consumers like
+      // resetPassword hold the account row lock while waiting on the same
+      // token. Without this lock the two orderings invert — issuance
+      // holds the token and waits on the account while confirmation
+      // holds the account and waits on the token — and PostgreSQL aborts
+      // one request with a deadlock error.
+      await lockAccountById(tx, accountId);
       // Scoped to the TARGET: re-issuing verification for one address
       // must not burn a live verification link staged for another —
       // independent pending verifications coexist by design.

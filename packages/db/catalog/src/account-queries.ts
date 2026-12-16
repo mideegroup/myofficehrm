@@ -665,6 +665,34 @@ export async function revokePendingAccountTokensForTarget(
     );
 }
 
+/** Reversal-chain semantics: retire pending revoke links minted AFTER
+ *  the given token. In a chain of transitions A→B→C the tokens form a
+ *  timeline — a completed reversal undoes every LATER transition, so the
+ *  links minted for them must die (they would re-walk the victim's
+ *  restoration), while OLDER links restore strictly earlier — victim-
+ *  controlled — states and must survive: a former-mailbox click that
+ *  reverts one step cannot be allowed to burn the owner's deeper
+ *  remediation. Tie timestamps survive (conservative direction). */
+export async function revokeNewerPendingAccountTokens(
+  db: Db,
+  platformUserId: string,
+  type: AccountTokenType,
+  createdAfter: Date,
+  at: Date,
+): Promise<void> {
+  await db
+    .update(accountTokens)
+    .set({ status: "revoked", usedAt: at, updatedAt: new Date() })
+    .where(
+      and(
+        eq(accountTokens.platformUserId, platformUserId),
+        eq(accountTokens.type, type),
+        eq(accountTokens.status, "pending"),
+        gt(accountTokens.createdAt, createdAfter),
+      ),
+    );
+}
+
 // ── MFA recovery codes ────────────────────────────────────────────────
 
 export type MfaRecoveryCodeRow = typeof mfaRecoveryCodes.$inferSelect;

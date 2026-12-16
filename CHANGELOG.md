@@ -72,6 +72,25 @@ versioning follows SemVer once tagged releases begin.
   incapability); verification re-issue is target-scoped so independent
   pending verifications coexist; and the shared email syntax predicate
   enforces the 63-character DNS label limit.
+  Third review round: the reversal-chain sweep is depth-aware — a
+  completed reversal retires only NEWER revoke links, so an attacker who
+  clicks an intermediate mailbox's link first can no longer burn the
+  owner's deeper remediation, while the owner's restoration still kills
+  every intermediate link of the chain; replacing an unverified recovery
+  address retires the former mailbox's outstanding verification link —
+  unswept, its rowless target would read as a staged replacement and the
+  click would install the abandoned address as the VERIFIED recovery;
+  completing (or changing) a password retires every other outstanding
+  reset link, so a reset link sitting in a compromised mailbox cannot be
+  used to retake the account after the victim's own remediation;
+  staged-replacement clicks that fail on a claimed or removed target now
+  commit the link's revocation before answering (return-sentinel instead
+  of in-transaction throw), so the dead link cannot complete later when
+  the blocking state clears; token issuance takes the Account row lock
+  before touching token rows — the same ordering as every consumer — so
+  overlapping reset reissue and confirmation serialize instead of
+  deadlocking (plus the resetPassword peek no longer takes a pointless
+  row lock outside the commit unit).
 - **Global Accounts and platform → tenant token exchange** (2026-12-14,
   `feature/platform-accounts`, pending review): ADR 0008 catalog credential
   ownership, verified Account emails, platform sessions and global MFA sealed
