@@ -1904,7 +1904,10 @@ async function mfaSecretOf(accountId: string): Promise<Buffer> {
  * delivery seam is how the tests observe which token went to which
  * address without ever touching raw rows' hashes.
  */
-async function captureMail<T>(fn: () => Promise<T>): Promise<{
+async function captureMail<T>(
+  fn: () => Promise<T>,
+  opts: { deliverable?: boolean } = {},
+): Promise<{
   result: T;
   deliveries: AuthMailerInput[];
 }> {
@@ -1915,11 +1918,18 @@ async function captureMail<T>(fn: () => Promise<T>): Promise<{
     .mockImplementation(async (input) => {
       deliveries.push(input);
     });
+  // The injected seam is the Noop — honest about its incapability — but
+  // the tests exercise the flows AS IF delivery existed: capturing the
+  // handoff is the point. The gate test overrides with deliverable:false.
+  const capability = vi
+    .spyOn(mailer, "canDeliver")
+    .mockReturnValue(opts.deliverable ?? true);
   try {
     const result = await fn();
     return { result, deliveries };
   } finally {
     spy.mockRestore();
+    capability.mockRestore();
   }
 }
 
@@ -2914,6 +2924,411 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
       } finally {
         vi.useRealTimers();
       }
+    },
+    T,
+  );
+
+  envIt(
+    "a completed reversal retires the intermediate mailboxes' reversal links — the chain cannot be re-walked backwards",
+    async () => {
+      const a = email("chain-a");
+      const b = email("chain-b");
+      const c = email("chain-c");
+      await onboard(tenants.a.id, a);
+      const principal = await principalOf(await login(a));
+
+      // A → B, confirmed. The victim's remediation link rides mailbox A.
+      const first = await captureMail(() =>
+        accountEmails.requestEmailChange(
+          principal,
+          { newEmail: b, password: PASSWORD },
+          META,
+        ),
+      );
+      await accountEmails.confirmEmailChange(
+        tokenOf(first.deliveries, "emailChange", b),
+        META,
+      );
+      const revokeToA = tokenOf(first.deliveries, "emailChangeNotice", a);
+
+      // B → C, confirmed. THAT link rides the intermediate mailbox B.
+      const second = await captureMail(() =>
+        accountEmails.requestEmailChange(
+          principal,
+          { newEmail: c, password: PASSWORD },
+          META,
+        ),
+      );
+      await accountEmails.confirmEmailChange(
+        tokenOf(second.deliveries, "emailChange", c),
+        META,
+      );
+      const revokeToB = tokenOf(second.deliveries, "emailChangeNotice", b);
+
+      // The victim reverses the whole chain from their own mailbox — the
+      // primary rests at A again.
+      await accountEmails.revokeEmailChange(revokeToA, META);
+      let emails = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(a);
+
+      // The intermediate mailbox's reversal link is DEAD: consuming it
+      // answers in the constant shape but moves nothing — a former mailbox
+      // holder cannot re-walk the chain and regain reset authority.
+      const intermediate = await platform.run((db) =>
+        findAccountTokenByHash(db, tokens.hashToken(revokeToB)),
+      );
+      expect(intermediate?.status).toBe("revoked");
+      await accountEmails.revokeEmailChange(revokeToB, META);
+      emails = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(a);
+    },
+    T,
+  );
+
+  envIt(
+    "password change retires an outstanding email-change verification, exactly like reset does",
+    async () => {
+      const address = email("ec-pwchange");
+      const target = email("ec-pwchange-t");
+      await onboard(tenants.a.id, address);
+      const issued = await login(address);
+      const principal = await principalOf(issued);
+
+      const changeCapture = await captureMail(() =>
+        accountEmails.requestEmailChange(
+          principal,
+          { newEmail: target, password: PASSWORD },
+          META,
+        ),
+      );
+      const verifyToken = tokenOf(
+        changeCapture.deliveries,
+        "emailChange",
+        target,
+      );
+
+      await accountAuth.changePassword(
+        principal,
+        { currentPassword: PASSWORD, newPassword: "Rotated!Passw0rd3" },
+        META,
+      );
+
+      // The confirmation was authorized under the OLD password — it dies
+      // with the credential instead of redirecting future resets.
+      await expectHttpError(
+        accountEmails.confirmEmailChange(verifyToken, META),
+        400,
+        "INVALID_USER_TOKEN",
+      );
+      const emails = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(
+        address,
+      );
+    },
+    T,
+  );
+
+  envIt(
+    "re-authentication inside the write transaction never acquires a second pool connection",
+    async () => {
+      // The pool-starvation regression test: while ANY transaction is open,
+      // a read that checks out ANOTHER pooled connection is the deadlock
+      // pattern — enough overlapping edits and every slot is owned by a tx
+      // waiting on a read no free connection can serve. Instrument the
+      // executor: an authenticator-protected edit (the deepest nesting —
+      // policy lookup + DEK key lookup + recovery-code tables) must perform
+      // ZERO pool reads while its write transaction is open.
+      const address = email("pool-mfa");
+      await onboard(tenants.a.id, address);
+      const issued = await login(address);
+      const principal = await principalOf(issued);
+      const { secret } = await enrollMfa(principal);
+
+      let openTx = 0;
+      let nestedPoolReads = 0;
+      const instrumented = platform as unknown as {
+        run: (fn: never) => Promise<unknown>;
+        transaction: (fn: never) => Promise<unknown>;
+      };
+      const origRun = instrumented.run;
+      const origTx = instrumented.transaction;
+      instrumented.run = async (fn) => {
+        if (openTx > 0) nestedPoolReads += 1;
+        return origRun(fn);
+      };
+      instrumented.transaction = async (fn) => {
+        openTx += 1;
+        try {
+          return await origTx(fn);
+        } finally {
+          openTx -= 1;
+        }
+      };
+      try {
+        await captureMail(() =>
+          accountEmails.setRecoveryEmail(
+            principal,
+            {
+              email: email("pool-mfa-rec"),
+              password: PASSWORD,
+              code: totpCode(secret, Date.now()),
+            },
+            META,
+          ),
+        );
+      } finally {
+        instrumented.run = origRun;
+        instrumented.transaction = origTx;
+      }
+      expect(nestedPoolReads).toBe(0);
+    },
+    T,
+  );
+
+  envIt(
+    "replacing a VERIFIED recovery row stages the replacement — the working reset path survives until verification, then swaps atomically",
+    async () => {
+      const address = email("rec-stage");
+      const first = email("rec-stage-old");
+      const second = email("rec-stage-new");
+      await onboard(tenants.a.id, address);
+      const issued = await login(address);
+      const principal = await principalOf(issued);
+
+      // Establish a VERIFIED recovery row.
+      const add = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: first, password: PASSWORD },
+          META,
+        ),
+      );
+      await accountTokens.verifyEmail(
+        tokenOf(add.deliveries, "emailVerify", first),
+        META,
+      );
+
+      // Replace it — the verified row must survive untouched; the only
+      // artifact is the staged verification link to the new address.
+      const replace = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: second, password: PASSWORD },
+          META,
+        ),
+      );
+      const stagedToken = tokenOf(replace.deliveries, "emailVerify", second);
+      let rows = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      const recovery = rows.find((e) => e.kind === "recovery");
+      expect(recovery?.normalizedEmail).toBe(first);
+      expect(recovery?.verifiedAt).not.toBeNull();
+      expect(rows.some((e) => e.normalizedEmail === second)).toBe(false);
+
+      // The view surfaces the pending replacement without disturbing the
+      // effective one.
+      const account = (await platform.run((db) =>
+        findAccountById(db, principal.accountId),
+      ))!;
+      const view = await accountAuth.accountView(account);
+      expect(view.recoveryEmail).toBe(first);
+      expect(view.pendingRecoveryEmail).toBe(second);
+
+      // The OLD address keeps its reset authority throughout the interim.
+      const interimReset = await captureMail(() =>
+        accountTokens.requestPasswordReset(first, META),
+      );
+      expect(
+        interimReset.deliveries.some(
+          (d) => d.type === "passwordReset" && d.to === first,
+        ),
+      ).toBe(true);
+
+      // Verify — the swap is atomic: the new row exists already verified,
+      // the old one is gone, reset authority moves with it.
+      await accountTokens.verifyEmail(stagedToken, META);
+      rows = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      const recoveryRows = rows.filter((e) => e.kind === "recovery");
+      expect(recoveryRows).toHaveLength(1);
+      expect(recoveryRows[0]!.normalizedEmail).toBe(second);
+      expect(recoveryRows[0]!.verifiedAt).not.toBeNull();
+      const afterView = await accountAuth.accountView(account);
+      expect(afterView.recoveryEmail).toBe(second);
+      expect(afterView.pendingRecoveryEmail).toBeNull();
+      const movedReset = await captureMail(() =>
+        accountTokens.requestPasswordReset(second, META),
+      );
+      expect(
+        movedReset.deliveries.some(
+          (d) => d.type === "passwordReset" && d.to === second,
+        ),
+      ).toBe(true);
+    },
+    T,
+  );
+
+  envIt(
+    "replacing a verified recovery row is refused when verification delivery is unavailable — the row survives",
+    async () => {
+      const address = email("rec-gate");
+      const first = email("rec-gate-old");
+      await onboard(tenants.a.id, address);
+      const issued = await login(address);
+      const principal = await principalOf(issued);
+
+      const add = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: first, password: PASSWORD },
+          META,
+        ),
+      );
+      await accountTokens.verifyEmail(
+        tokenOf(add.deliveries, "emailVerify", first),
+        META,
+      );
+
+      // The Noop seam is honest about its incapability — a replacement
+      // whose verification could never complete must be refused, not
+      // silently staged into a lie.
+      await captureMail(
+        async () => {
+          await expectHttpError(
+            accountEmails.setRecoveryEmail(
+              principal,
+              { email: email("rec-gate-new"), password: PASSWORD },
+              META,
+            ),
+            422,
+            "VALIDATION_FAILED",
+          );
+        },
+        { deliverable: false },
+      );
+      const rows = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      const recovery = rows.find((e) => e.kind === "recovery");
+      expect(recovery?.normalizedEmail).toBe(first);
+      expect(recovery?.verifiedAt).not.toBeNull();
+    },
+    T,
+  );
+
+  envIt(
+    "removing recovery retires the staged replacement link — the stale click recreates nothing",
+    async () => {
+      const address = email("rec-rmstage");
+      const first = email("rec-rmstage-old");
+      const second = email("rec-rmstage-new");
+      await onboard(tenants.a.id, address);
+      const issued = await login(address);
+      const principal = await principalOf(issued);
+
+      const add = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: first, password: PASSWORD },
+          META,
+        ),
+      );
+      await accountTokens.verifyEmail(
+        tokenOf(add.deliveries, "emailVerify", first),
+        META,
+      );
+      const replace = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: second, password: PASSWORD },
+          META,
+        ),
+      );
+      const stagedToken = tokenOf(replace.deliveries, "emailVerify", second);
+
+      await accountEmails.removeRecoveryEmail(
+        principal,
+        { password: PASSWORD },
+        META,
+      );
+
+      // The staged link died with the removal — clicking it recreates no
+      // row the user just said they did not want.
+      await expectHttpError(
+        accountTokens.verifyEmail(stagedToken, META),
+        400,
+        "INVALID_USER_TOKEN",
+      );
+      const rows = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      expect(rows.some((e) => e.kind === "recovery")).toBe(false);
+      expect(rows.some((e) => e.normalizedEmail === second)).toBe(false);
+    },
+    T,
+  );
+
+  envIt(
+    "re-requesting a replacement retires the older staged link — only the latest intent can complete",
+    async () => {
+      const address = email("rec-restage");
+      const first = email("rec-restage-old");
+      const x = email("rec-restage-x");
+      const y = email("rec-restage-y");
+      await onboard(tenants.a.id, address);
+      const issued = await login(address);
+      const principal = await principalOf(issued);
+
+      const add = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: first, password: PASSWORD },
+          META,
+        ),
+      );
+      await accountTokens.verifyEmail(
+        tokenOf(add.deliveries, "emailVerify", first),
+        META,
+      );
+
+      const stageX = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: x, password: PASSWORD },
+          META,
+        ),
+      );
+      const tokenX = tokenOf(stageX.deliveries, "emailVerify", x);
+      const stageY = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: y, password: PASSWORD },
+          META,
+        ),
+      );
+      const tokenY = tokenOf(stageY.deliveries, "emailVerify", y);
+
+      // The older staged link is dead; only the latest completes the swap.
+      await expectHttpError(
+        accountTokens.verifyEmail(tokenX, META),
+        400,
+        "INVALID_USER_TOKEN",
+      );
+      await accountTokens.verifyEmail(tokenY, META);
+      const rows = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      const recovery = rows.find((e) => e.kind === "recovery");
+      expect(recovery?.normalizedEmail).toBe(y);
+      expect(recovery?.verifiedAt).not.toBeNull();
     },
     T,
   );

@@ -817,6 +817,10 @@ export const en: TranslationDictionary = {
     "We also notified your primary address ({{email}}) that the recovery email changed.",
   "accountSecurity.recovery.removedCopy":
     "The recovery email was removed and your primary address ({{email}}) was notified.",
+  "accountSecurity.recovery.pendingHint":
+    "A replacement is waiting for verification at {{email}} — your current recovery address keeps working until the new one is verified.",
+  "accountSecurity.recovery.sentVerifyStaged":
+    "We sent a verification link to {{email}} — your current recovery address keeps working until the new one is verified.",
 
   "accountSecurity.password.rowLabel": "Password",
   "accountSecurity.password.rowDescription": "Your sign-in password",

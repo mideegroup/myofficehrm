@@ -1,16 +1,20 @@
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
+  deleteAccountEmail,
   findAccountById,
   findAccountByVerifiedEmail,
+  findAccountTokenByHash,
   findAccountEmailByNormalized,
+  insertAccountEmail,
   insertAccountToken,
   listAccountEmails,
+  listAccountTokens,
   lockAccountById,
   lockAccountTokenByHash,
   markAccountEmailVerified,
   markAccountToken,
-  revokePendingAccountTokens,
+  revokePendingAccountTokensForTarget,
   type AccountRow,
   type AccountTokenType,
   type PlatformExecutor,
@@ -179,19 +183,8 @@ export class AccountTokenService {
           action: "account.password.reset",
         },
       );
-      // A pending email-change verification was authorized under the OLD
-      // credential. If it outlives the reset, its holder can still confirm
-      // and move sign-in — and every future password reset — to an address
-      // they control, undoing the recovery. The revocation dies with the
-      // old credential exactly like the sessions applyCredential revokes.
-      // (`emailChangeRevoke` tokens deliberately survive: they are the
-      // victim's own remediation, delivered to their previous mailbox.)
-      await revokePendingAccountTokens(
-        tx,
-        account.id,
-        "emailChange",
-        new Date(),
-      );
+      // applyCredential retires the pending email-change verifications
+      // authorized under the old credential along with the sessions.
       await markAccountToken(tx, token.id, {
         status: "used",
         usedAt: new Date(),
@@ -207,23 +200,42 @@ export class AccountTokenService {
     );
   }
 
-  /** Re-send verification for the Account's unverified addresses. */
+  /**
+   * Re-send verification for the Account's unverified addresses — and
+   * for a STAGED recovery replacement, whose target matches no row by
+   * construction. Re-issuing is target-scoped: refreshing one link never
+   * burns another address's live verification.
+   */
   async requestEmailVerify(
     principal: PlatformPrincipal,
     meta: RequestMeta,
   ): Promise<void> {
-    const emails = await this.platform.run((db) =>
-      listAccountEmails(db, principal.accountId),
-    );
-    for (const email of emails.filter((e) => e.verifiedAt === null)) {
-      await this.issue(
+    const [emails, verifyTokens] = await this.platform.run(async (db) => {
+      const rows = await listAccountEmails(db, principal.accountId);
+      const tokens = await listAccountTokens(
+        db,
         principal.accountId,
         "emailVerify",
-        email.normalizedEmail,
-        {
-          ttlMs: VERIFY_TTL_HOURS * 3_600_000,
-        },
       );
+      return [rows, tokens] as const;
+    });
+    const rowTargets = new Set(emails.map((e) => e.normalizedEmail));
+    const targets = new Set(
+      emails.filter((e) => e.verifiedAt === null).map((e) => e.normalizedEmail),
+    );
+    for (const token of verifyTokens) {
+      if (
+        token.status === "pending" &&
+        token.targetEmail !== null &&
+        !rowTargets.has(token.targetEmail)
+      ) {
+        targets.add(token.targetEmail);
+      }
+    }
+    for (const target of targets) {
+      await this.issue(principal.accountId, "emailVerify", target, {
+        ttlMs: VERIFY_TTL_HOURS * 3_600_000,
+      });
     }
     await this.auth.event(
       {
@@ -235,10 +247,37 @@ export class AccountTokenService {
     );
   }
 
-  /** Consume a verification token — stamps the address `verified_at`. */
+  /**
+   * Consume a verification token — stamps the address `verified_at`.
+   *
+   * Two shapes share the `emailVerify` type:
+   * - a token whose target matches an EXISTING row verifies it in place
+   *   (first verification of a primary or a directly-added recovery row);
+   * - a token whose target matches NO row is a STAGED recovery
+   *   replacement (setRecoveryEmail never disturbs a working verified
+   *   row): consuming it atomically swaps the recovery row for the new
+   *   address, already verified. The swap re-validates the global
+   *   namespace and requires a recovery row to still exist — removal
+   *   wins over a stale staged link.
+   *
+   * Lock ordering follows the catalog discipline — Account row first,
+   * then the token row — so this consumer cannot deadlock against the
+   * email-change confirm/revoke consumers.
+   */
   async verifyEmail(token: string, meta: RequestMeta): Promise<void> {
     const hash = this.tokens.hashToken(token);
+    // Unlocked pre-read — Account-id discovery + garbage rejection only.
+    const peek = await this.platform.run((db) =>
+      findAccountTokenByHash(db, hash),
+    );
+    if (peek === undefined || peek.type !== "emailVerify") {
+      throw invalidUserToken();
+    }
     const accountId = await this.platform.transaction(async (tx) => {
+      const account = await lockAccountById(tx, peek.platformUserId);
+      if (account === undefined || account.status === "deleted") {
+        throw invalidUserToken();
+      }
       const row = await lockAccountTokenByHash(tx, hash);
       if (
         row === undefined ||
@@ -253,20 +292,57 @@ export class AccountTokenService {
         await markAccountToken(tx, row.id, { status: "expired" });
         return undefined;
       }
-      const email = (await listAccountEmails(tx, row.platformUserId)).find(
-        (e) => e.normalizedEmail === row.targetEmail,
-      );
-      if (email === undefined) throw invalidUserToken();
-      await markAccountEmailVerified(tx, email.id, now);
+      const emails = await listAccountEmails(tx, account.id);
+      const email = emails.find((e) => e.normalizedEmail === row.targetEmail);
+      if (email !== undefined) {
+        await markAccountEmailVerified(tx, email.id, now);
+        await markAccountToken(tx, row.id, { status: "used", usedAt: now });
+        await this.audit.append(tx, {
+          action: "account.email.verified",
+          actorId: row.platformUserId,
+          actorType: "user",
+          entityType: "account",
+          entityId: row.platformUserId,
+          changedFields: ["verifiedAt"],
+          newValues: { kind: email.kind, verifiedAt: now },
+          ...auditMeta(meta),
+        });
+        return row.platformUserId;
+      }
+
+      // No row carries the target — a staged recovery replacement.
+      const recovery = emails.find((e) => e.kind === "recovery");
+      if (recovery === undefined) {
+        // The recovery row was removed after staging — removal intent
+        // wins; the stale link dies instead of recreating the row.
+        await markAccountToken(tx, row.id, { status: "revoked", usedAt: now });
+        throw invalidUserToken();
+      }
+      const conflict = await findAccountEmailByNormalized(tx, row.targetEmail);
+      if (conflict !== undefined) {
+        // Another Account occupied the address after staging — this link
+        // can never honestly complete, so it dies rather than lying in
+        // wait for the address to be released.
+        await markAccountToken(tx, row.id, { status: "revoked", usedAt: now });
+        throw invalidUserToken();
+      }
+      await deleteAccountEmail(tx, recovery.id);
+      await insertAccountEmail(tx, {
+        platformUserId: account.id,
+        email: row.targetEmail,
+        normalizedEmail: row.targetEmail,
+        kind: "recovery",
+        verifiedAt: now,
+      });
       await markAccountToken(tx, row.id, { status: "used", usedAt: now });
       await this.audit.append(tx, {
-        action: "account.email.verified",
+        action: "account.recovery.replaced",
         actorId: row.platformUserId,
         actorType: "user",
         entityType: "account",
         entityId: row.platformUserId,
-        changedFields: ["verifiedAt"],
-        newValues: { kind: email.kind, verifiedAt: now },
+        changedFields: ["recoveryEmail"],
+        newValues: { kind: "recovery", verifiedAt: now, staged: true },
         ...auditMeta(meta),
       });
       return row.platformUserId;
@@ -329,7 +405,16 @@ export class AccountTokenService {
   ): Promise<string> {
     const raw = this.tokens.mintOpaqueToken();
     await this.platform.transaction(async (tx) => {
-      await revokePendingAccountTokens(tx, accountId, type, new Date());
+      // Scoped to the TARGET: re-issuing verification for one address
+      // must not burn a live verification link staged for another —
+      // independent pending verifications coexist by design.
+      await revokePendingAccountTokensForTarget(
+        tx,
+        accountId,
+        type,
+        target,
+        new Date(),
+      );
       await insertAccountToken(tx, {
         platformUserId: accountId,
         type,

@@ -18,7 +18,8 @@
  * api DTOs and the web forms so a malformed value is rejected before
  * submission, never after a write. One `@`, a dot-atom local part (no
  * whitespace, no leading/trailing/consecutive dots), and a dotted domain
- * of non-empty alphanumeric/hyphen labels (no leading/trailing hyphens).
+ * of alphanumeric/hyphen labels within DNS limits (≤63 chars each, no
+ * leading/trailing hyphens).
  * This is deliberately stricter than the lookup-only DTOs (login/reset
  * request): a malformed address accepted as a NEW primary/recovery row
  * replaces a working verified one with a mailbox that can never receive
@@ -38,8 +39,10 @@ export function isValidEmailAddress(value: string): boolean {
   }
   const labels = domain.split(".");
   if (labels.length < 2) return false;
-  return labels.every((label) =>
-    /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
+  return labels.every(
+    (label) =>
+      label.length <= 63 &&
+      /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
   );
 }
 
@@ -111,6 +114,11 @@ export interface AccountView {
   /** Whether the recovery address is verified — password reset uses it
    *  only when this is true. */
   recoveryEmailVerified: boolean;
+  /** The staged recovery-replacement target awaiting its verification
+   *  token, or null when no replacement is pending. While set, the
+   *  current `recoveryEmail` is still the effective one — the staged
+   *  address takes over only when its verification completes. */
+  pendingRecoveryEmail: string | null;
   /** The pending primary-change target awaiting its verification token,
    *  or null when no change is pending. */
   pendingPrimaryEmail: string | null;

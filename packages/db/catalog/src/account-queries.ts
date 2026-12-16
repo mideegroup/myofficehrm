@@ -642,6 +642,29 @@ export async function revokePendingAccountTokens(
     );
 }
 
+/** Re-issue semantics scoped to ONE target: older pending tokens of the
+ *  type die first, but only those aimed at the same address — verifying
+ *  one mailbox must never burn a live verification link for another. */
+export async function revokePendingAccountTokensForTarget(
+  db: Db,
+  platformUserId: string,
+  type: AccountTokenType,
+  targetEmail: string,
+  at: Date,
+): Promise<void> {
+  await db
+    .update(accountTokens)
+    .set({ status: "revoked", usedAt: at, updatedAt: new Date() })
+    .where(
+      and(
+        eq(accountTokens.platformUserId, platformUserId),
+        eq(accountTokens.type, type),
+        eq(accountTokens.targetEmail, targetEmail),
+        eq(accountTokens.status, "pending"),
+      ),
+    );
+}
+
 // ── MFA recovery codes ────────────────────────────────────────────────
 
 export type MfaRecoveryCodeRow = typeof mfaRecoveryCodes.$inferSelect;

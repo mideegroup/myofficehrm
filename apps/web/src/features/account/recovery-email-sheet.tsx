@@ -203,7 +203,13 @@ export function RecoveryEmailSheet({
       {sent ? (
         <div className="space-y-2.5">
           <div className="rounded-lg border border-border px-3.5 py-3 text-[13px] leading-relaxed">
-            {t("accountSecurity.recovery.sentVerify", { email: emailTrimmed })}
+            {account.recoveryEmailVerified
+              ? t("accountSecurity.recovery.sentVerifyStaged", {
+                  email: emailTrimmed,
+                })
+              : t("accountSecurity.recovery.sentVerify", {
+                  email: emailTrimmed,
+                })}
           </div>
           <div className="rounded-lg border border-border px-3.5 py-3 text-[13px] leading-relaxed text-muted-foreground">
             {t("accountSecurity.recovery.sentNotice", {
@@ -234,6 +240,25 @@ export function RecoveryEmailSheet({
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   {t("accountSecurity.recovery.purpose")}
                 </p>
+                {account.pendingRecoveryEmail !== null ? (
+                  <div className="rounded-lg border border-border px-3.5 py-3">
+                    <p className="text-[13px] leading-relaxed">
+                      {t("accountSecurity.recovery.pendingHint", {
+                        email: account.pendingRecoveryEmail,
+                      })}
+                    </p>
+                    <Button
+                      variant="secondary"
+                      className="mt-2.5 h-8"
+                      disabled={pending || resent}
+                      onClick={() => void resend()}
+                    >
+                      {resent
+                        ? t("accountSecurity.recovery.resent")
+                        : t("accountSecurity.recovery.resend")}
+                    </Button>
+                  </div>
+                ) : null}
                 {!account.recoveryEmailVerified ? (
                   <div className="rounded-lg border border-border px-3.5 py-3">
                     <p className="text-[13px] leading-relaxed">

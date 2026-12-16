@@ -6,8 +6,10 @@ import {
   listDecryptablePlatformDeks,
   listPlatformDeksForRewrap,
   updatePlatformDekWrap,
+  type PlatformDb,
   type PlatformDekRow,
   type PlatformExecutor,
+  type PlatformTx,
 } from "@myofficehrm/db-catalog";
 import { KmsUnavailableError, type KMSProvider } from "@myofficehrm/sdk";
 
@@ -117,18 +119,37 @@ export class PlatformDekService {
     );
   }
 
+  /**
+   * Runs one catalog read either on the pool (default) or inside the
+   * caller's transaction. The distinction is load-bearing, not stylistic:
+   * a transaction that holds its connection while a nested read waits
+   * for ANOTHER pool connection starves the pool once enough such
+   * transactions overlap — every slot is owned by a tx waiting on a
+   * read no free connection can serve. Re-authentication inside write
+   * transactions therefore passes its tx down here.
+   */
+  private read<T>(
+    db: PlatformDb | PlatformTx | undefined,
+    fn: (handle: PlatformDb | PlatformTx) => Promise<T>,
+  ): Promise<T> {
+    return db === undefined ? this.executor.run(fn) : fn(db);
+  }
+
   /** `pdek1.` ciphertext → plaintext; never provisions a DEK. */
   async decryptField(input: {
     purpose: PlatformDekPurpose;
     field: PlatformEncryptedField;
     accountId: string;
     ciphertext: string;
+    /** The caller's transaction — never acquire a second pool
+     *  connection from inside one (see {@link read}). */
+    db?: PlatformDb | PlatformTx;
   }): Promise<string> {
     if (!input.ciphertext.startsWith(`${PLATFORM_DEK_FIELD_VERSION}.`)) {
       throw new FieldCipherError("unrecognized platform field envelope");
     }
-    const rows = await this.executor.run((db) =>
-      listDecryptablePlatformDeks(db, input.purpose),
+    const rows = await this.read(input.db, (handle) =>
+      listDecryptablePlatformDeks(handle, input.purpose),
     );
     if (rows.length === 0) {
       throw new DekNotFoundError(

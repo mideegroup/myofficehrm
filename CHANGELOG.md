@@ -51,6 +51,27 @@ versioning follows SemVer once tagged releases begin.
   guard (with a picker entry point), so a user whose last membership was
   revoked can still reach their credentials — the post-password-change
   tenant re-entry routes through the MFA step-up gate instead of dropping it.
+  Second review round: a COMPLETED reversal now retires every other pending
+  `emailChangeRevoke` link, so an intermediate mailbox of an attacker's
+  chain cannot re-walk the restoration backwards into reset authority;
+  password CHANGE retires outstanding email-change verifications exactly
+  like reset (the revocation moved inside `applyCredential`, the shared
+  credential-change unit); re-authentication never acquires a second pool
+  connection inside its write transaction — the credential-policy and
+  platform-DEK key reads thread the caller's tx, closing the
+  pool-starvation deadlock a burst of authenticator-protected edits could
+  otherwise hang the whole runtime pool with (instrumented regression
+  test: zero nested pool reads); recovery replacement is now STAGED — a
+  verified recovery row is never deleted before its replacement verifies,
+  the pending replacement lives in the verification token and the
+  emailVerify consumer performs the atomic swap (re-requesting retires
+  older staged links, removal kills them, resend re-issues them, the
+  account view surfaces `pendingRecoveryEmail`), and replacing a verified
+  row is refused outright where verification delivery is unavailable
+  (`AuthMailer.canDeliver()` — the shipped Noop seam is honest about its
+  incapability); verification re-issue is target-scoped so independent
+  pending verifications coexist; and the shared email syntax predicate
+  enforces the 63-character DNS label limit.
 - **Global Accounts and platform → tenant token exchange** (2026-12-14,
   `feature/platform-accounts`, pending review): ADR 0008 catalog credential
   ownership, verified Account emails, platform sessions and global MFA sealed

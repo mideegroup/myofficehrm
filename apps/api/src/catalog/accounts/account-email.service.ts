@@ -9,6 +9,7 @@ import {
   insertAccountEmail,
   insertAccountToken,
   isUniqueViolation,
+  listAccountEmails,
   listAccountTokens,
   lockAccountById,
   lockAccountTokenByHash,
@@ -453,6 +454,23 @@ export class AccountEmailService {
           // pending emailChange token dies with the revocation.
           await revokePendingAccountTokens(tx, account.id, "emailChange", now);
           await markAccountToken(tx, row.id, { status: "used", usedAt: now });
+          // The remediation COMPLETED — the primary now rests at the
+          // address this token restored (or never left). Every OTHER
+          // pending revoke link belongs to a different transition whose
+          // target is by construction some other mailbox — intermediate
+          // stops of an attacker's chain. Left alive, such a link lets a
+          // former mailbox holder reverse the victim's restoration and
+          // regain sign-in/password-reset authority over the account, so
+          // a completed remediation retires them all. (The consumed token
+          // is already `used`, so the sweep cannot self-revoke; the
+          // conflict path above deliberately does NOT sweep — there the
+          // victim's own alternates may still be their only way back.)
+          await revokePendingAccountTokens(
+            tx,
+            account.id,
+            "emailChangeRevoke",
+            now,
+          );
           await this.audit.append(tx, {
             action: "account.email.revoked",
             actorId: account.id,
@@ -550,13 +568,86 @@ export class AccountEmailService {
             conflict !== undefined &&
             conflict.platformUserId === account.id &&
             conflict.kind === "recovery";
-          if (conflict !== undefined && !replacingSameRow) throw userExists();
 
           const existing = await findAccountEmailByKind(
             tx,
             account.id,
             "recovery",
           );
+
+          if (existing !== undefined && existing.verifiedAt !== null) {
+            // ── Replacing a VERIFIED recovery row: STAGE the replacement
+            // instead of writing it. The verified row is the account's
+            // working password-reset path — deleting it before the
+            // replacement verifies would leave the account with NO
+            // recovery path in the interim, and permanently so wherever
+            // verification delivery is unavailable. The pending
+            // replacement lives only in the verification token; the
+            // emailVerify consumer performs the atomic swap.
+            if (existing.normalizedEmail === normalized) {
+              throw validationFailed([
+                {
+                  path: "email",
+                  message: "The new address must differ from the current one",
+                },
+              ]);
+            }
+            if (!this.mailer.canDeliver()) {
+              throw validationFailed([
+                {
+                  path: "email",
+                  message:
+                    "This deployment cannot deliver verification mail — the current recovery address stays in place",
+                },
+              ]);
+            }
+            if (conflict !== undefined) throw userExists();
+            // One logical replacement is pending at a time: re-requesting
+            // retires every other staged link (their targets match no row
+            // by construction), so the user's LATEST intent is the only
+            // one a stray click can complete. Row-backed verification
+            // links are untouched.
+            const remainingRows = new Set(
+              (await listAccountEmails(tx, account.id)).map(
+                (e) => e.normalizedEmail,
+              ),
+            );
+            for (const token of await listAccountTokens(
+              tx,
+              account.id,
+              "emailVerify",
+            )) {
+              if (
+                token.status === "pending" &&
+                token.targetEmail !== null &&
+                !remainingRows.has(token.targetEmail)
+              ) {
+                await markAccountToken(tx, token.id, {
+                  status: "revoked",
+                  usedAt: new Date(),
+                });
+              }
+            }
+            await this.audit.append(tx, {
+              action: "account.recovery.replace-requested",
+              actorId: account.id,
+              actorType: "user",
+              entityType: "account",
+              entityId: account.id,
+              changedFields: ["recoveryEmail"],
+              newValues: { kind: "recovery", staged: true },
+              ...auditMeta(meta),
+            });
+            return {
+              ok: true,
+              primaryEmail: primary.email,
+              accountId: account.id,
+            };
+          }
+
+          // ── No verified row in place: the direct write destroys
+          //    nothing (an unverified row was never a reset target).
+          if (conflict !== undefined && !replacingSameRow) throw userExists();
           if (existing !== undefined) await deleteAccountEmail(tx, existing.id);
           await insertAccountEmail(tx, {
             platformUserId: account.id,
@@ -650,17 +741,28 @@ export class AccountEmailService {
         }
         await deleteAccountEmail(tx, existing.id);
         // Verification links minted for the removed row must not become live
-        // again if the same address is re-added inside their TTL.
+        // again if the same address is re-added inside their TTL — and a
+        // STAGED replacement link (target matches no row) must die with the
+        // removal too: the user just said they want no recovery address, so
+        // a stale staged click must not recreate one. A pending link whose
+        // target still matches a surviving row (an unverified primary) is
+        // untouched.
         const verifyTokens = await listAccountTokens(
           tx,
           account.id,
           "emailVerify",
         );
+        const remaining = new Set(
+          (await listAccountEmails(tx, account.id)).map(
+            (e) => e.normalizedEmail,
+          ),
+        );
         const now = new Date();
         for (const row of verifyTokens) {
           if (
             row.status === "pending" &&
-            row.targetEmail === existing.normalizedEmail
+            row.targetEmail !== null &&
+            !remaining.has(row.targetEmail)
           ) {
             await markAccountToken(tx, row.id, {
               status: "revoked",
@@ -752,7 +854,10 @@ export class AccountEmailService {
         input.password,
       ));
     if (!passwordOk) {
-      const policy = await this.auth.credentialPolicy();
+      // Inside the write tx by construction — the policy read MUST use
+      // the same connection: a nested pool read here is exactly the
+      // starvation pattern the tx-threading exists to close.
+      const policy = await this.auth.credentialPolicy(tx);
       const attempts = account.failedLoginAttempts + 1;
       const locked = attempts >= policy.lockout.accountSoftLockAttempts;
       await updateAccountLoginState(tx, account.id, {

@@ -35,6 +35,12 @@ export type AuthMailerInput = {
 
 export interface AuthMailer {
   sendAuthToken(input: AuthMailerInput): Promise<void>;
+  /** Whether token delivery actually reaches a mailbox. When false,
+   *  flows whose completion depends on delivery (verification links)
+   *  must not pretend a handoff happened — a write whose verification
+   *  can never complete is a destructive lie the user cannot detect.
+   */
+  canDeliver(): boolean;
 }
 
 @Injectable()
@@ -47,5 +53,9 @@ export class NoopAuthMailer implements AuthMailer {
         "(delivery seam: no mailer configured; the token is not logged)",
     );
     return Promise.resolve();
+  }
+
+  canDeliver(): boolean {
+    return false;
   }
 }

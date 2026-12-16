@@ -14,6 +14,7 @@ import {
   setAccountMfa,
   setAccountMfaEnabled,
   type AccountRow,
+  type PlatformDb,
   type PlatformExecutor,
   type PlatformTx,
 } from "@myofficehrm/db-catalog";
@@ -419,7 +420,7 @@ export class AccountMfaService {
     meta: RequestMeta,
   ): Promise<boolean> {
     if (input.code !== undefined) {
-      const secret = await this.loadSecret(account);
+      const secret = await this.loadSecret(account, tx);
       return secret !== undefined && verifyTotp(secret, input.code, Date.now());
     }
     if (input.recoveryCode === undefined) return false;
@@ -477,8 +478,14 @@ export class AccountMfaService {
     return consumed;
   }
 
-  /** The sealed secret → key bytes; `undefined` = unreadable/absent. */
-  private async loadSecret(account: AccountRow): Promise<Buffer | undefined> {
+  /** The sealed secret → key bytes; `undefined` = unreadable/absent.
+   *  `db` threads the caller's transaction into the DEK key lookup so
+   *  in-transaction verification never waits on a second pooled
+   *  connection (the pool-starvation pattern). */
+  private async loadSecret(
+    account: AccountRow,
+    db?: PlatformDb | PlatformTx,
+  ): Promise<Buffer | undefined> {
     if (account.totpSecret === null) return undefined;
     try {
       return base32Decode(
@@ -487,6 +494,7 @@ export class AccountMfaService {
           field: "platform_users.totp_secret",
           accountId: account.id,
           ciphertext: account.totpSecret,
+          ...(db === undefined ? {} : { db }),
         }),
       );
     } catch (err) {

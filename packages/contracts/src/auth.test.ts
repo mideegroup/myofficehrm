@@ -46,4 +46,12 @@ describe("isValidEmailAddress", () => {
     expect(isValidEmailAddress(`${"a".repeat(65)}@x.com`)).toBe(false);
     expect(isValidEmailAddress(`p@${"a".repeat(256)}.com`)).toBe(false);
   });
+
+  it("enforces the 63-character DNS label limit", () => {
+    // Exactly 63 is a valid label; 64 is not — a mailbox at such a
+    // domain can never receive mail even though the total domain length
+    // stays well under the 255 ceiling.
+    expect(isValidEmailAddress(`p@${"a".repeat(63)}.com`)).toBe(true);
+    expect(isValidEmailAddress(`p@${"a".repeat(64)}.com`)).toBe(false);
+  });
 });
