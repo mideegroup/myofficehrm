@@ -246,7 +246,6 @@ describe("credential posture (D7)", () => {
     expect(isPlatformPath("/auth/account")).toBe(true);
     expect(isPlatformPath("/auth/email/change/request")).toBe(true);
     expect(isPlatformPath("/auth/email/change/confirm")).toBe(true);
-    expect(isPlatformPath("/auth/email/change/revoke")).toBe(true);
     expect(isPlatformPath("/auth/email/request-verify")).toBe(true);
     expect(isPlatformPath("/auth/recovery-email")).toBe(true);
     expect(isPlatformPath("/auth/recovery-email/remove")).toBe(true);

@@ -243,17 +243,6 @@ export const authApi = {
     });
   },
 
-  /** Public token consumption — the 7-day "not me" link sent to the
-   *  OLD address. Constant-shape server-side: a dead token answers
-   *  identically to a live one. */
-  async revokeEmailChange(input: { token: string }): Promise<void> {
-    await api("/auth/email/change/revoke", {
-      method: "POST",
-      body: { token: input.token },
-      refreshOnUnauthenticated: false,
-    });
-  },
-
   /** Recovery-email add/replace — re-authenticated; the row starts
    *  unverified. */
   async setRecoveryEmail(input: {

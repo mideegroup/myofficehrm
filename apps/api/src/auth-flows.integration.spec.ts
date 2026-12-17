@@ -18,7 +18,6 @@ import {
   touchSession,
 } from "@myofficehrm/db-business";
 import {
-  deleteAccountEmail,
   deleteProvisioningFixtureRows,
   deleteTenantMembership,
   findAccountById,
@@ -26,6 +25,7 @@ import {
   findAccountTokenByHash,
   findPlatformSessionById,
   insertAccountEmail,
+  insertAccountToken,
   insertTenant,
   listAccountEmails,
   listAccountAuthEvents,
@@ -1730,7 +1730,7 @@ describe("invite accept / reset / reconcile / Account erasure", () => {
   );
 
   envIt(
-    "password reset is delivered only to VERIFIED addresses (primary or recovery); consuming it revokes sessions and keeps MFA",
+    "password reset resolves the VERIFIED PRIMARY only — a recovery address, verified or not, is never a reset target; consuming revokes sessions",
     async () => {
       const address = email("reset");
       const { accountId } = await onboard(tenants.a.id, address);
@@ -1752,16 +1752,26 @@ describe("invite accept / reset / reconcile / Account erasure", () => {
         ),
       ).toHaveLength(0);
 
+      // Even a VERIFIED recovery address is never a normal-reset target —
+      // recovery-address-based recovery is a separate workflow (V1 gate).
       await platform.run((db) =>
         markAccountEmailVerified(db, emailId, new Date()),
       );
+      await accountTokens.requestPasswordReset(recovery, META);
+      expect(
+        await platform.run((db) =>
+          listAccountTokens(db, accountId, "passwordReset"),
+        ),
+      ).toHaveLength(0);
+
+      // The verified primary resolves; consuming the reset revokes sessions.
       const issued = await login(address);
-      const minted = await accountTokens.mintPasswordResetForOperator(recovery);
+      const minted = await accountTokens.mintPasswordResetForOperator(address);
       expect(minted?.accountId).toBe(accountId);
       const rows = await platform.run((db) =>
         listAccountTokens(db, accountId, "passwordReset"),
       );
-      expect(rows.some((r) => r.targetEmail === recovery)).toBe(true);
+      expect(rows.some((r) => r.targetEmail === address)).toBe(true);
       await accountTokens.resetPassword(
         { token: minted!.token, newPassword: "Reset!Passw0rd2027" },
         META,
@@ -1771,6 +1781,56 @@ describe("invite accept / reset / reconcile / Account erasure", () => {
           tokens.parseRefreshToken(issued.refreshToken)!.sessionId,
         ),
       ).toBeUndefined();
+    },
+    T,
+  );
+
+  envIt(
+    "the operator reset seam resolves ANY verified address — but delivers nothing to it",
+    async () => {
+      const address = email("op-pin");
+      const recovery = email("op-pin-r");
+      const { accountId } = await onboard(tenants.a.id, address);
+      const issued = await login(address);
+      const principal = await principalOf(issued);
+
+      const add = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: recovery, password: PASSWORD },
+          META,
+        ),
+      );
+      await accountTokens.verifyEmail(
+        tokenOf(add.deliveries, "emailVerify", recovery),
+        META,
+      );
+
+      // Strict-primary governs the PUBLIC reset form only. The operator
+      // seam deliberately resolves any verified address — a trusted
+      // operator can locate the account by whichever verified address its
+      // owner offers — but nothing is ever delivered to that address:
+      // the raw token answers the operator alone, so no access accrues
+      // to the recovery mailbox.
+      const capture = await captureMail(() =>
+        accountTokens.mintPasswordResetForOperator(recovery),
+      );
+      expect(capture.result?.accountId).toBe(accountId);
+      expect(capture.result?.token).not.toBe("");
+      expect(
+        capture.deliveries.filter((d) => d.type === "passwordReset"),
+      ).toHaveLength(0);
+      // The minted link is live and account-bound — the operator's
+      // out-of-band handoff is the only delivery channel.
+      await accountTokens.resetPassword(
+        { token: capture.result!.token, newPassword: "Operator!Passw0rd1" },
+        META,
+      );
+      const session = await accountAuth.login(
+        { email: address, password: "Operator!Passw0rd1" },
+        META,
+      );
+      expect(session.mfaRequired).toBe(false);
     },
     T,
   );
@@ -1945,7 +2005,7 @@ function tokenOf(
 
 describe("Account email change + recovery (adr/0008 — PR-D)", () => {
   envIt(
-    "email change happy path: verify link to the NEW address, revoke link to the OLD; sign-in moves and the old address fails indistinguishably",
+    "email change happy path: verify link to the NEW address, tokenless notices to the OLD; completion moves sign-in and kills every session",
     async () => {
       const oldAddress = email("ec-old");
       const newAddress = email("ec-new");
@@ -1961,9 +2021,21 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
         ),
       );
       const verifyToken = tokenOf(deliveries, "emailChange", newAddress);
-      const revokeToken = tokenOf(deliveries, "emailChangeNotice", oldAddress);
       expect(verifyToken).not.toBe("");
-      expect(revokeToken).not.toBe("");
+      // The request-time notice to the current address is informational
+      // only — it exists, and it carries NO token anyone could act on.
+      const requested = deliveries.find(
+        (d) => d.type === "emailChangeRequestedNotice" && d.to === oldAddress,
+      );
+      expect(requested).toBeDefined();
+      expect("token" in requested!).toBe(false);
+      // No reversal token is minted anywhere — the type no longer exists
+      // in issuance.
+      expect(
+        await platform.run((db) =>
+          listAccountTokens(db, principal.accountId, "emailChangeRevoke"),
+        ),
+      ).toHaveLength(0);
       // Nothing changed yet — the primary is the old address until confirm.
       await login(oldAddress);
       await expectHttpError(
@@ -1972,7 +2044,23 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
         "INVALID_CREDENTIALS",
       );
 
-      await accountEmails.confirmEmailChange(verifyToken, META);
+      const completion = await captureMail(() =>
+        accountEmails.confirmEmailChange(verifyToken, META),
+      );
+
+      // The completed change is credential-grade: every pre-existing
+      // platform session dies with it.
+      expect(
+        await sessions.isLive(
+          tokens.parseRefreshToken(issued.refreshToken)!.sessionId,
+        ),
+      ).toBeUndefined();
+      // The completion notice to the previous address is tokenless too.
+      const completedNotice = completion.deliveries.find(
+        (d) => d.type === "emailChangeCompletedNotice" && d.to === oldAddress,
+      );
+      expect(completedNotice).toBeDefined();
+      expect("token" in completedNotice!).toBe(false);
 
       // New address signs in; the old one is indistinguishable from unknown.
       const moved = await accountAuth.login(
@@ -2030,14 +2118,12 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
         401,
         "MFA_FAILED",
       );
-      // No pending tokens of either type exist after the failures.
-      for (const type of ["emailChange", "emailChangeRevoke"] as const) {
-        expect(
-          await platform.run((db) =>
-            listAccountTokens(db, principal.accountId, type),
-          ),
-        ).toHaveLength(0);
-      }
+      // No pending verification token exists after the failures.
+      expect(
+        await platform.run((db) =>
+          listAccountTokens(db, principal.accountId, "emailChange"),
+        ),
+      ).toHaveLength(0);
       // The correct factor + password passes.
       await captureMail(() =>
         accountEmails.requestEmailChange(
@@ -2130,7 +2216,7 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
   );
 
   envIt(
-    "re-issue revokes older pending verification links but never the 'not me' remediation tokens",
+    "re-issue retires the superseded verification link — only the latest intent can complete",
     async () => {
       const address = email("ec-reissue");
       await onboard(tenants.a.id, address);
@@ -2149,11 +2235,6 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
         "emailChange",
         first.deliveries.find((d) => d.type === "emailChange")!.to,
       );
-      const firstRevoke = tokenOf(
-        first.deliveries,
-        "emailChangeNotice",
-        address,
-      );
       await captureMail(() =>
         accountEmails.requestEmailChange(
           principal,
@@ -2167,335 +2248,18 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
       );
       expect(verifyRows.filter((r) => r.status === "pending")).toHaveLength(1);
       expect(verifyRows.filter((r) => r.status === "revoked")).toHaveLength(1);
-      // Revoke tokens: BOTH stay pending — a "not me" link is the
-      // remediation contract for its own transition and dies only by use
-      // or expiry. Otherwise re-requesting a change would let an attacker
-      // burn the victim's live reversal path.
-      const revokeRows = await platform.run((db) =>
-        listAccountTokens(db, principal.accountId, "emailChangeRevoke"),
-      );
-      expect(revokeRows.filter((r) => r.status === "pending")).toHaveLength(2);
-      expect(revokeRows.filter((r) => r.status === "revoked")).toHaveLength(0);
+      // The superseded link cannot complete.
       await expectHttpError(
         accountEmails.confirmEmailChange(firstVerify, META),
         400,
         "INVALID_USER_TOKEN",
       );
-      // The first revoke link is still live remediation — clicking it kills
-      // the sessions and retires every pending verification link.
-      await accountEmails.revokeEmailChange(firstRevoke, META);
-      expect(
-        await sessions.isLive(
-          tokens.parseRefreshToken(issued.refreshToken)!.sessionId,
-        ),
-      ).toBeUndefined();
-      const verifyAfter = await platform.run((db) =>
-        listAccountTokens(db, principal.accountId, "emailChange"),
-      );
-      expect(verifyAfter.filter((r) => r.status === "pending")).toHaveLength(0);
     },
     T,
   );
 
   envIt(
-    "a change confirmed then superseded by a fresh request cannot burn the victim's reversal link — it still reverts to their address",
-    async () => {
-      const victim = email("ec-tk-victim");
-      const attacker1 = email("ec-tk-a1");
-      const attacker2 = email("ec-tk-a2");
-      await onboard(tenants.a.id, victim);
-      const issued = await login(victim);
-      const principal = await principalOf(issued);
-
-      // victim → attacker1, confirmed. The reversal link for THAT
-      // transition is the victim's only remediation path.
-      const first = await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: attacker1, password: PASSWORD },
-          META,
-        ),
-      );
-      const victimRevoke = tokenOf(
-        first.deliveries,
-        "emailChangeNotice",
-        victim,
-      );
-      await accountEmails.confirmEmailChange(
-        tokenOf(first.deliveries, "emailChange", attacker1),
-        META,
-      );
-      // The account holder then requests attacker1 → attacker2. Whether or
-      // not the second change ever completes, the first reversal link must
-      // survive — re-issue revokes verification links, never remediation.
-      await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: attacker2, password: PASSWORD },
-          META,
-        ),
-      );
-      const revokeRows = await platform.run((db) =>
-        listAccountTokens(db, principal.accountId, "emailChangeRevoke"),
-      );
-      expect(revokeRows.filter((r) => r.status === "pending")).toHaveLength(2);
-
-      await accountEmails.revokeEmailChange(victimRevoke, META);
-      // The primary is back at the victim's address — sign-in restored.
-      await login(victim);
-      await expectHttpError(
-        accountAuth.login({ email: attacker1, password: PASSWORD }, META),
-        401,
-        "INVALID_CREDENTIALS",
-      );
-      // And the in-flight attacker2 verification died with the remediation,
-      // so it cannot re-apply a change after the victim acted.
-      const verifyRows = await platform.run((db) =>
-        listAccountTokens(db, principal.accountId, "emailChange"),
-      );
-      expect(verifyRows.filter((r) => r.status === "pending")).toHaveLength(0);
-    },
-    T,
-  );
-
-  envIt(
-    "post-confirm revoke reverts the primary, kills every platform session, and is constant-shape for consumed/unknown tokens",
-    async () => {
-      const oldAddress = email("ec-rv-old");
-      const newAddress = email("ec-rv-new");
-      await onboard(tenants.a.id, oldAddress);
-      const issued = await login(oldAddress);
-      const principal = await principalOf(issued);
-
-      const { deliveries } = await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: newAddress, password: PASSWORD },
-          META,
-        ),
-      );
-      const verifyToken = tokenOf(deliveries, "emailChange", newAddress);
-      const revokeToken = tokenOf(deliveries, "emailChangeNotice", oldAddress);
-      await accountEmails.confirmEmailChange(verifyToken, META);
-
-      // Two live sessions — the original plus a fresh sign-in on the new
-      // address; the revoke must kill BOTH (attacker remediation).
-      const second = await login(newAddress);
-      expect(
-        await sessions.isLive(
-          tokens.parseRefreshToken(issued.refreshToken)!.sessionId,
-        ),
-      ).toBeDefined();
-
-      await accountEmails.revokeEmailChange(revokeToken, META);
-
-      // Primary reverted — old signs in, new fails indistinguishably.
-      await login(oldAddress);
-      await expectHttpError(
-        accountAuth.login({ email: newAddress, password: PASSWORD }, META),
-        401,
-        "INVALID_CREDENTIALS",
-      );
-      // Both pre-revocation sessions are dead.
-      for (const issuedSession of [issued, second]) {
-        expect(
-          await sessions.isLive(
-            tokens.parseRefreshToken(issuedSession.refreshToken)!.sessionId,
-          ),
-        ).toBeUndefined();
-      }
-      // Constant shape: consumed, unknown — all resolve identically.
-      await accountEmails.revokeEmailChange(revokeToken, META);
-      await accountEmails.revokeEmailChange("not-a-real-token", META);
-    },
-    T,
-  );
-
-  envIt(
-    "pre-confirm revoke kills the pending verification token and every session — the victim's 'not me' before the attacker confirms",
-    async () => {
-      const address = email("ec-rv-pre");
-      const target = email("ec-rv-pretarget");
-      await onboard(tenants.a.id, address);
-      const issued = await login(address);
-      const principal = await principalOf(issued);
-
-      const { deliveries } = await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: target, password: PASSWORD },
-          META,
-        ),
-      );
-      const verifyToken = tokenOf(deliveries, "emailChange", target);
-      const revokeToken = tokenOf(deliveries, "emailChangeNotice", address);
-
-      // The victim reacts BEFORE anything is confirmed.
-      await accountEmails.revokeEmailChange(revokeToken, META);
-
-      // The attacker's verification link is dead — confirm is public and
-      // needs only the token, so the revocation must retire it.
-      await expectHttpError(
-        accountEmails.confirmEmailChange(verifyToken, META),
-        400,
-        "INVALID_USER_TOKEN",
-      );
-      // The session the request rode is dead.
-      expect(
-        await sessions.isLive(
-          tokens.parseRefreshToken(issued.refreshToken)!.sessionId,
-        ),
-      ).toBeUndefined();
-      // The primary never moved.
-      const emails = await platform.run((db) =>
-        listAccountEmails(db, principal.accountId),
-      );
-      expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(
-        address,
-      );
-      // Sign-in still works on the unchanged address (fresh credential).
-      await login(address);
-    },
-    T,
-  );
-
-  envIt(
-    "an expired revoke token is constant-shape and does NOT revert",
-    async () => {
-      const oldAddress = email("ec-exp-old");
-      const newAddress = email("ec-exp-new");
-      await onboard(tenants.a.id, oldAddress);
-      const issued = await login(oldAddress);
-      const principal = await principalOf(issued);
-
-      const { deliveries } = await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: newAddress, password: PASSWORD },
-          META,
-        ),
-      );
-      const verifyToken = tokenOf(deliveries, "emailChange", newAddress);
-      const revokeToken = tokenOf(deliveries, "emailChangeNotice", oldAddress);
-      await accountEmails.confirmEmailChange(verifyToken, META);
-
-      // Past the 7-day window the link is dead weight — the answer shape
-      // is unchanged but nothing reverts.
-      vi.useFakeTimers();
-      try {
-        vi.setSystemTime(Date.now() + 8 * 86_400_000);
-        await accountEmails.revokeEmailChange(revokeToken, META);
-      } finally {
-        vi.useRealTimers();
-      }
-      // The new address still signs in; the old one stays dead.
-      await login(newAddress);
-      await expectHttpError(
-        accountAuth.login({ email: oldAddress, password: PASSWORD }, META),
-        401,
-        "INVALID_CREDENTIALS",
-      );
-    },
-    T,
-  );
-
-  envIt(
-    "revoke against a re-taken old address is constant-shape, does not revert, and writes target-conflict telemetry",
-    async () => {
-      const oldAddress = email("ec-cf-old");
-      const newAddress = email("ec-cf-new");
-      await onboard(tenants.a.id, oldAddress);
-      const issued = await login(oldAddress);
-      const principal = await principalOf(issued);
-
-      const { deliveries } = await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: newAddress, password: PASSWORD },
-          META,
-        ),
-      );
-      const revokeToken = tokenOf(deliveries, "emailChangeNotice", oldAddress);
-      await accountEmails.confirmEmailChange(
-        tokenOf(deliveries, "emailChange", newAddress),
-        META,
-      );
-
-      // The old address is free after the confirm — a DIFFERENT account
-      // re-takes it (unverified rows occupy the namespace too).
-      const otherAddress = email("ec-cf-other");
-      await onboard(tenants.a.id, otherAddress);
-      const other = await principalOf(await login(otherAddress));
-      await captureMail(() =>
-        accountEmails.setRecoveryEmail(
-          other,
-          { email: oldAddress, password: PASSWORD },
-          META,
-        ),
-      );
-
-      // A fresh sign-in on the new address — the conflicted remediation
-      // must still kill it: "not me" means compromise even when the revert
-      // itself is impossible.
-      const attackerSession = await login(newAddress);
-      expect(
-        await sessions.isLive(
-          tokens.parseRefreshToken(attackerSession.refreshToken)!.sessionId,
-        ),
-      ).toBeDefined();
-
-      // The victim's "not me" click cannot revert — the answer shape is
-      // unchanged, the primary stays put, and the failure earns telemetry.
-      await accountEmails.revokeEmailChange(revokeToken, META);
-      const emails = await platform.run((db) =>
-        listAccountEmails(db, principal.accountId),
-      );
-      expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(
-        newAddress,
-      );
-      const events = await platform.run((db) =>
-        listAccountAuthEvents(db, {
-          platformUserId: principal.accountId,
-          eventType: "email-change-revoke",
-        }),
-      );
-      expect(
-        events.some((e) => !e.success && e.failureReason === "target-conflict"),
-      ).toBe(true);
-      expect(events.some((e) => e.success)).toBe(false);
-      // …but the compromise remediation is NOT skipped: every platform
-      // session died even though the row could not revert.
-      expect(
-        await sessions.isLive(
-          tokens.parseRefreshToken(attackerSession.refreshToken)!.sessionId,
-        ),
-      ).toBeUndefined();
-      // The token stays PENDING — it is not consumed by a remediation that
-      // never reverted, so the victim can retry if the conflict clears.
-      const tokenRow = await platform.run((db) =>
-        findAccountTokenByHash(db, tokens.hashToken(revokeToken)),
-      );
-      expect(tokenRow?.status).toBe("pending");
-
-      // The conflict clears (the other account drops the recovery row) —
-      // the victim's retry now completes the full revert.
-      const conflictRow = await platform.run((db) =>
-        findAccountEmailByNormalized(db, oldAddress),
-      );
-      await platform.run((db) => deleteAccountEmail(db, conflictRow!.id));
-      await accountEmails.revokeEmailChange(revokeToken, META);
-      await login(oldAddress);
-      await expectHttpError(
-        accountAuth.login({ email: newAddress, password: PASSWORD }, META),
-        401,
-        "INVALID_CREDENTIALS",
-      );
-    },
-    T,
-  );
-
-  envIt(
-    "recovery add starts unverified and is NOT usable for password reset; after verification it IS",
+    "recovery add starts unverified and verifies through the ordinary flow — but is NEVER a password-reset target, verified or not",
     async () => {
       const address = email("rec-main");
       const recovery = email("rec-backup");
@@ -2543,16 +2307,15 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
         rows.find((e) => e.kind === "recovery")?.verifiedAt,
       ).not.toBeNull();
 
-      // Verified: reset now delivers to the recovery address.
-      const resetCapture = await captureMail(() =>
-        accountTokens.requestPasswordReset(recovery, META),
-      );
-      const resetToken = tokenOf(
-        resetCapture.deliveries,
-        "passwordReset",
-        recovery,
-      );
-      expect(resetToken).not.toBe("");
+      // Even VERIFIED, the recovery address is never a normal-reset
+      // target — strict sign-in-only routing; recovery-address-based
+      // recovery is a separate workflow (V1 gate).
+      await accountTokens.requestPasswordReset(recovery, META);
+      expect(
+        await platform.run((db) =>
+          listAccountTokens(db, principal.accountId, "passwordReset"),
+        ),
+      ).toHaveLength(0);
     },
     T,
   );
@@ -2845,54 +2608,6 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
   );
 
   envIt(
-    "overlapping confirm + revoke never deadlock — the victim-protective end state is consistent under either ordering",
-    async () => {
-      for (let round = 0; round < 5; round += 1) {
-        const address = email(`ec-dl-${round}`);
-        const target = email(`ec-dl-t-${round}`);
-        await onboard(tenants.a.id, address);
-        const issued = await login(address);
-        const principal = await principalOf(issued);
-        const { deliveries } = await captureMail(() =>
-          accountEmails.requestEmailChange(
-            principal,
-            { newEmail: target, password: PASSWORD },
-            META,
-          ),
-        );
-        const verifyToken = tokenOf(deliveries, "emailChange", target);
-        const revokeToken = tokenOf(deliveries, "emailChangeNotice", address);
-
-        // Both consumers at once — the account-first lock ordering means
-        // they serialize instead of deadlocking; the loser reads the
-        // transitioned state and answers inside the token contract.
-        const [confirmResult, revokeResult] = await Promise.allSettled([
-          accountEmails.confirmEmailChange(verifyToken, META),
-          accountEmails.revokeEmailChange(revokeToken, META),
-        ]);
-        // Revoke is constant-shape — it never rejects. Confirm either
-        // lands or fails as INVALID_USER_TOKEN; a deadlock would surface
-        // as a 500-class error, which is the defect on trial here.
-        expect(revokeResult.status).toBe("fulfilled");
-        if (confirmResult.status === "rejected") {
-          expect(confirmResult.reason).toBeInstanceOf(HttpException);
-          expect((confirmResult.reason as HttpException).getStatus()).toBe(400);
-        }
-        // Every interleaving ends victim-protective: confirm-then-revoke
-        // is reverted, revoke-first retires the verification — the primary
-        // is the victim's address either way, never half-moved.
-        const emails = await platform.run((db) =>
-          listAccountEmails(db, principal.accountId),
-        );
-        expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(
-          address,
-        );
-      }
-    },
-    T,
-  );
-
-  envIt(
     "accountView hides the pending change once the confirmation window lapses",
     async () => {
       const address = email("ec-pendexp");
@@ -2924,128 +2639,6 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
       } finally {
         vi.useRealTimers();
       }
-    },
-    T,
-  );
-
-  envIt(
-    "a completed reversal retires the intermediate mailboxes' reversal links — the chain cannot be re-walked backwards",
-    async () => {
-      const a = email("chain-a");
-      const b = email("chain-b");
-      const c = email("chain-c");
-      await onboard(tenants.a.id, a);
-      const principal = await principalOf(await login(a));
-
-      // A → B, confirmed. The victim's remediation link rides mailbox A.
-      const first = await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: b, password: PASSWORD },
-          META,
-        ),
-      );
-      await accountEmails.confirmEmailChange(
-        tokenOf(first.deliveries, "emailChange", b),
-        META,
-      );
-      const revokeToA = tokenOf(first.deliveries, "emailChangeNotice", a);
-
-      // B → C, confirmed. THAT link rides the intermediate mailbox B.
-      const second = await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: c, password: PASSWORD },
-          META,
-        ),
-      );
-      await accountEmails.confirmEmailChange(
-        tokenOf(second.deliveries, "emailChange", c),
-        META,
-      );
-      const revokeToB = tokenOf(second.deliveries, "emailChangeNotice", b);
-
-      // The victim reverses the whole chain from their own mailbox — the
-      // primary rests at A again.
-      await accountEmails.revokeEmailChange(revokeToA, META);
-      let emails = await platform.run((db) =>
-        listAccountEmails(db, principal.accountId),
-      );
-      expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(a);
-
-      // The intermediate mailbox's reversal link is DEAD: consuming it
-      // answers in the constant shape but moves nothing — a former mailbox
-      // holder cannot re-walk the chain and regain reset authority.
-      const intermediate = await platform.run((db) =>
-        findAccountTokenByHash(db, tokens.hashToken(revokeToB)),
-      );
-      expect(intermediate?.status).toBe("revoked");
-      await accountEmails.revokeEmailChange(revokeToB, META);
-      emails = await platform.run((db) =>
-        listAccountEmails(db, principal.accountId),
-      );
-      expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(a);
-    },
-    T,
-  );
-
-  envIt(
-    "an intermediate mailbox reversing first cannot burn the owner's deeper remediation link",
-    async () => {
-      const a = email("preempt-a");
-      const b = email("preempt-b");
-      const c = email("preempt-c");
-      await onboard(tenants.a.id, a);
-      const principal = await principalOf(await login(a));
-
-      // Attack chain A → B → C: the owner's remediation link rides mailbox
-      // A; the intermediate link rides the attacker-controlled mailbox B.
-      const first = await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: b, password: PASSWORD },
-          META,
-        ),
-      );
-      await accountEmails.confirmEmailChange(
-        tokenOf(first.deliveries, "emailChange", b),
-        META,
-      );
-      const revokeToA = tokenOf(first.deliveries, "emailChangeNotice", a);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      const second = await captureMail(() =>
-        accountEmails.requestEmailChange(
-          principal,
-          { newEmail: c, password: PASSWORD },
-          META,
-        ),
-      );
-      await accountEmails.confirmEmailChange(
-        tokenOf(second.deliveries, "emailChange", c),
-        META,
-      );
-      const revokeToB = tokenOf(second.deliveries, "emailChangeNotice", b);
-
-      // The attacker reverses one step FIRST — the primary reverts to their
-      // intermediate mailbox B. A sweep that retired every other link here
-      // would burn the owner's way back; the newer-only sweep must not.
-      await accountEmails.revokeEmailChange(revokeToB, META);
-      let emails = await platform.run((db) =>
-        listAccountEmails(db, principal.accountId),
-      );
-      expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(b);
-      const ownerLink = await platform.run((db) =>
-        findAccountTokenByHash(db, tokens.hashToken(revokeToA)),
-      );
-      expect(ownerLink?.status).toBe("pending");
-
-      // The owner's deeper remediation still completes — the primary rests
-      // at A, and the attacker's intermediate link cannot re-walk anything.
-      await accountEmails.revokeEmailChange(revokeToA, META);
-      emails = await platform.run((db) =>
-        listAccountEmails(db, principal.accountId),
-      );
-      expect(emails.find((e) => e.kind === "primary")!.normalizedEmail).toBe(a);
     },
     T,
   );
@@ -3101,55 +2694,41 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
   );
 
   envIt(
-    "completing a password reset retires every other outstanding reset link",
+    "a reset link minted to the old address dies when the email change completes — it cannot retake the account",
     async () => {
-      const address = email("reset-sweep");
-      const recovery = email("reset-sweep-r");
-      await onboard(tenants.a.id, address);
-      const issued = await login(address);
+      const oldAddress = email("reset-flee-old");
+      const newAddress = email("reset-flee-new");
+      await onboard(tenants.a.id, oldAddress);
+      const issued = await login(oldAddress);
       const principal = await principalOf(issued);
 
-      // Verify a recovery row so reset links can target both mailboxes.
-      const add = await captureMail(() =>
-        accountEmails.setRecoveryEmail(
+      // A reset link rides the compromised mailbox — minted before the
+      // victim escapes. (Anyone can mint one; the request is public.)
+      const resetCapture = await captureMail(() =>
+        accountTokens.requestPasswordReset(oldAddress, META),
+      );
+      const staleToken = tokenOf(
+        resetCapture.deliveries,
+        "passwordReset",
+        oldAddress,
+      );
+
+      // The victim moves their sign-in to a safe mailbox.
+      const change = await captureMail(() =>
+        accountEmails.requestEmailChange(
           principal,
-          { email: recovery, password: PASSWORD },
+          { newEmail: newAddress, password: PASSWORD },
           META,
         ),
       );
-      await accountTokens.verifyEmail(
-        tokenOf(add.deliveries, "emailVerify", recovery),
+      await accountEmails.confirmEmailChange(
+        tokenOf(change.deliveries, "emailChange", newAddress),
         META,
       );
 
-      // One link rides the primary, one rides the recovery — say the
-      // recovery mailbox is the compromised one the victim is escaping.
-      const primaryLink = await captureMail(() =>
-        accountTokens.requestPasswordReset(address, META),
-      );
-      const recoveryLink = await captureMail(() =>
-        accountTokens.requestPasswordReset(recovery, META),
-      );
-      const safeToken = tokenOf(
-        primaryLink.deliveries,
-        "passwordReset",
-        address,
-      );
-      const staleToken = tokenOf(
-        recoveryLink.deliveries,
-        "passwordReset",
-        recovery,
-      );
-
-      // The victim completes the reset through the safe mailbox.
-      await accountTokens.resetPassword(
-        { token: safeToken, newPassword: "Recovered!Passw0rd9" },
-        META,
-      );
-
-      // The compromised mailbox's outstanding link must NOT survive — its
-      // holder could otherwise reset the password again and retake the
-      // account after the victim's own remediation.
+      // The stale link in the abandoned mailbox must be dead — it was a
+      // credential-minting bearer instrument aimed at exactly the mailbox
+      // the victim escaped.
       await expectHttpError(
         accountTokens.resetPassword(
           { token: staleToken, newPassword: "Attacker!Passw0rd1" },
@@ -3160,6 +2739,101 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
       );
       const row = await platform.run((db) =>
         findAccountTokenByHash(db, tokens.hashToken(staleToken)),
+      );
+      expect(row?.status).toBe("revoked");
+      expect(issued.refreshToken).not.toBe("");
+    },
+    T,
+  );
+
+  envIt(
+    "an email-change token whose target became occupied after issuance dies constant-shape — the primary never moves",
+    async () => {
+      const address = email("conflict-owner");
+      const contested = email("conflict-target");
+      await onboard(tenants.a.id, address);
+      const issued = await login(address);
+      const principal = await principalOf(issued);
+
+      // Request the move while the target is free — a pending change
+      // stages no row, so it does not reserve the namespace.
+      const change = await captureMail(() =>
+        accountEmails.requestEmailChange(
+          principal,
+          { newEmail: contested, password: PASSWORD },
+          META,
+        ),
+      );
+      const changeToken = tokenOf(change.deliveries, "emailChange", contested);
+
+      // A competing account takes the address first.
+      await onboard(tenants.a.id, contested);
+
+      // Constant-shape rejection; the token row is revoked — never
+      // replayable — and the primary stays exactly where it was.
+      await expectHttpError(
+        accountEmails.confirmEmailChange(changeToken, META),
+        400,
+        "INVALID_USER_TOKEN",
+      );
+      const row = await platform.run((db) =>
+        findAccountTokenByHash(db, tokens.hashToken(changeToken)),
+      );
+      expect(row?.status).toBe("revoked");
+      const rows = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      expect(rows.find((e) => e.kind === "primary")?.normalizedEmail).toBe(
+        address,
+      );
+      await login(address); // old credentials still good — nothing moved
+    },
+    T,
+  );
+
+  envIt(
+    "completing a password reset retires every other outstanding reset link",
+    async () => {
+      const address = email("reset-sweep");
+      const { accountId } = await onboard(tenants.a.id, address);
+      await login(address);
+
+      // Strict sign-in-only routing means the public flow can never hold
+      // two live links at once (re-issue retires the same-target pending,
+      // an email change retires all). The sweep inside applyCredential is
+      // the invariant underneath — proven white-box: two live links exist
+      // (a future recovery workflow could mint cross-target ones), one is
+      // completed, the other must die.
+      const rawSafe = tokens.mintOpaqueToken();
+      const rawStale = tokens.mintOpaqueToken();
+      const expires = new Date(Date.now() + 30 * 60_000);
+      await platform.run(async (db) => {
+        for (const raw of [rawSafe, rawStale]) {
+          await insertAccountToken(db, {
+            platformUserId: accountId,
+            type: "passwordReset",
+            targetEmail: address,
+            tokenHash: tokens.hashToken(raw),
+            expiresAt: expires,
+          });
+        }
+      });
+
+      await accountTokens.resetPassword(
+        { token: rawSafe, newPassword: "Recovered!Passw0rd9" },
+        META,
+      );
+
+      await expectHttpError(
+        accountTokens.resetPassword(
+          { token: rawStale, newPassword: "Attacker!Passw0rd1" },
+          META,
+        ),
+        400,
+        "INVALID_USER_TOKEN",
+      );
+      const row = await platform.run((db) =>
+        findAccountTokenByHash(db, tokens.hashToken(rawStale)),
       );
       expect(row?.status).toBe("revoked");
       const session = await accountAuth.login(
@@ -3374,7 +3048,7 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
   );
 
   envIt(
-    "replacing a VERIFIED recovery row stages the replacement — the working reset path survives until verification, then swaps atomically",
+    "replacing a VERIFIED recovery row stages the replacement — the working verified method survives until verification, then swaps atomically",
     async () => {
       const address = email("rec-stage");
       const first = email("rec-stage-old");
@@ -3423,18 +3097,8 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
       expect(view.recoveryEmail).toBe(first);
       expect(view.pendingRecoveryEmail).toBe(second);
 
-      // The OLD address keeps its reset authority throughout the interim.
-      const interimReset = await captureMail(() =>
-        accountTokens.requestPasswordReset(first, META),
-      );
-      expect(
-        interimReset.deliveries.some(
-          (d) => d.type === "passwordReset" && d.to === first,
-        ),
-      ).toBe(true);
-
       // Verify — the swap is atomic: the new row exists already verified,
-      // the old one is gone, reset authority moves with it.
+      // the old one is gone, the verified method moves with it.
       await accountTokens.verifyEmail(stagedToken, META);
       rows = await platform.run((db) =>
         listAccountEmails(db, principal.accountId),
@@ -3446,14 +3110,6 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
       const afterView = await accountAuth.accountView(account);
       expect(afterView.recoveryEmail).toBe(second);
       expect(afterView.pendingRecoveryEmail).toBeNull();
-      const movedReset = await captureMail(() =>
-        accountTokens.requestPasswordReset(second, META),
-      );
-      expect(
-        movedReset.deliveries.some(
-          (d) => d.type === "passwordReset" && d.to === second,
-        ),
-      ).toBe(true);
     },
     T,
   );

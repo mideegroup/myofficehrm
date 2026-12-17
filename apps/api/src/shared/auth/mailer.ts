@@ -12,19 +12,20 @@ import { Injectable, Logger } from "@nestjs/common";
 export const AUTH_MAILER = "AUTH_MAILER" as const;
 
 type TokenDelivery = {
-  type:
-    | "invite"
-    | "passwordReset"
-    | "emailVerify"
-    | "emailChange"
-    | "emailChangeNotice";
+  type: "invite" | "passwordReset" | "emailVerify" | "emailChange";
   /** The raw token to embed in the delivery link — handle like a password. */
   token: string;
 };
 
 type NoticeDelivery = {
-  /** A security notification only — no credential or action link. */
-  type: "recoveryEmailNotice";
+  /** A security notification only — the contract carries no token, so no
+   *  implementation can embed a credential or action link. The sign-in
+   *  email notices tell the recipient to contact their administrator if
+   *  the change was unauthorized — never to click a reversal link. */
+  type:
+    | "recoveryEmailNotice"
+    | "emailChangeRequestedNotice"
+    | "emailChangeCompletedNotice";
 };
 
 export type AuthMailerInput = {

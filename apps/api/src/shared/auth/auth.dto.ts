@@ -149,10 +149,6 @@ export const emailChangeConfirmBody = z.object({
   token: z.string().min(1).max(512),
 });
 
-export const emailChangeRevokeBody = z.object({
-  token: z.string().min(1).max(512),
-});
-
 /** Recovery-email add/replace — the row starts unverified and receives
  *  the ordinary emailVerify token. */
 export const recoveryEmailAddBody = z.object({
@@ -197,7 +193,6 @@ export type InviteAcceptBody = z.infer<typeof inviteAcceptBody>;
 export type EmailVerifyBody = z.infer<typeof emailVerifyBody>;
 export type EmailChangeRequestBody = z.infer<typeof emailChangeRequestBody>;
 export type EmailChangeConfirmBody = z.infer<typeof emailChangeConfirmBody>;
-export type EmailChangeRevokeBody = z.infer<typeof emailChangeRevokeBody>;
 export type RecoveryEmailAddBody = z.infer<typeof recoveryEmailAddBody>;
 export type RecoveryEmailRemoveBody = z.infer<typeof recoveryEmailRemoveBody>;
 export type MfaVerifyBody = z.infer<typeof mfaVerifyBody>;

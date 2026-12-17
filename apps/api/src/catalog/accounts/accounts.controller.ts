@@ -26,7 +26,6 @@ import {
   changePasswordBody,
   emailChangeConfirmBody,
   emailChangeRequestBody,
-  emailChangeRevokeBody,
   emailVerifyBody,
   inviteAcceptBody,
   loginBody,
@@ -318,24 +317,6 @@ export class AccountsController {
     return { data: { ok: true }, requestId: requestIdOf(request) };
   }
 
-  /** Email-change revoke — public, token-carrying, constant shape: a
-   *  consumed/expired/unknown token answers identically (the 7-day
-   *  attacker-remediation link sent to the OLD address). */
-  @Public()
-  @UseGuards(AuthRateLimitGuard)
-  @Post("email/change/revoke")
-  async emailChangeRevoke(
-    @Body() body: unknown,
-    @Req() request: Request & RequestWithId,
-  ): Promise<DataEnvelope<{ ok: true }>> {
-    const input = parseBody(emailChangeRevokeBody, body);
-    await this.accountEmails.revokeEmailChange(
-      input.token,
-      requestMeta(request),
-    );
-    return { data: { ok: true }, requestId: requestIdOf(request) };
-  }
-
   /** Invite accept — a signed-in caller links the current Account; a
    *  new person creates one (the token proves the address). */
   @Public()
@@ -452,7 +433,8 @@ export class AccountsController {
 
   /** Primary-email change request — re-authenticated (password +
    *  fresh MFA when enrolled). The verification link goes to the NEW
-   *  address; the OLD address gets the 7-day "not me" revoke link. */
+   *  address; the OLD address receives an informational notice — no
+   *  action link exists. */
   @UseGuards(AuthRateLimitGuard)
   @Post("email/change/request")
   async emailChangeRequest(

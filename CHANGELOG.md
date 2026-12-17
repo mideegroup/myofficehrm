@@ -91,6 +91,30 @@ versioning follows SemVer once tagged releases begin.
   overlapping reset reissue and confirmation serialize instead of
   deadlocking (plus the resetPassword peek no longer takes a pointless
   row lock outside the commit unit).
+  Design simplification (2026-12-16, owner-directed): automatic email
+  reversal is REMOVED. Bearer reversal links create an adversarial
+  ordering game with no correct sweep semantics — a kill-all sweep lets
+  a faster (or pre-clicking) attacker burn the victim's only remediation,
+  a depth-aware sweep leaves stale former-mailbox authority alive after
+  recovery — so the victim's remediation moves to the verified recovery
+  method and administrator-assisted paths, both mandatory V1 release
+  gates (docs/roadmap/account-security-deferred.md). The sign-in email
+  change is now single-token: verification of the NEW address completes
+  the change in one locked transaction and revokes every platform session
+  (credential-grade — the user signs in fresh); the previous address
+  receives informational security notifications at request time and at
+  completion, neither carrying any reversal or recovery link and both
+  advising administrator contact for unauthorized changes. Password
+  reset resolves the verified PRIMARY only — never a recovery address:
+  recovery-address-based recovery is a separate workflow with its own
+  verification, rate-limiting, and audit discipline. The
+  `emailChangeRevoke` token/event vocabulary stays dormant in the
+  schema (no migration, no contraction); the revoke consumer, endpoint,
+  landing page, and sweep machinery are deleted. The api now warns
+  loudly at production bootstrap when the bound mailer cannot deliver —
+  the notifications are the victim's only detection channel, and the
+  real delivery integration is itself a V1 gate. Specs `07` v0.10,
+  `03` v1.22.
 - **Global Accounts and platform → tenant token exchange** (2026-12-14,
   `feature/platform-accounts`, pending review): ADR 0008 catalog credential
   ownership, verified Account emails, platform sessions and global MFA sealed

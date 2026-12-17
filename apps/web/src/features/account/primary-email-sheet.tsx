@@ -18,8 +18,10 @@ import {
  * StatusPill; Edit flips into the re-authenticated change form
  * (new address + password + fresh factor when enrolled). A successful
  * request explains the two emails the api sent: the verification link
- * to the NEW address and the 7-day "not me" revoke link to the OLD
- * one; the surface row then shows the pending state until confirm.
+ * to the NEW address and the informational security notice to the OLD
+ * one (no reversal link exists — the notice advises contacting an
+ * administrator); the surface row then shows the pending state until
+ * confirm.
  */
 export function PrimaryEmailSheet({
   open,

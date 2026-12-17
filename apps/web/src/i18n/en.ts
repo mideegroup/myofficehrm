@@ -786,7 +786,7 @@ export const en: TranslationDictionary = {
   "accountSecurity.primaryEmail.sentVerify":
     "We sent a verification link to {{email}} — the change completes when you follow it.",
   "accountSecurity.primaryEmail.sentRevoke":
-    "We also notified {{email}} with a link to reverse the change — it stays valid for 7 days in case this wasn't you.",
+    "We also notified {{email}} that a change was requested — no action is possible from that email; if this wasn't you, contact your administrator.",
 
   "accountSecurity.recovery.rowLabel": "Recovery email",
   "accountSecurity.recovery.rowDescription":

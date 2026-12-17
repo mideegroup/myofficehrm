@@ -750,8 +750,6 @@ export class AccountAuthService {
     // still confirm and move sign-in — and every future password reset —
     // to an address they control, undoing the recovery. The revocation
     // dies with the old credential exactly like the sessions above.
-    // (`emailChangeRevoke` tokens deliberately survive: they are the
-    // victim's own remediation, delivered to their previous mailbox.)
     await revokePendingAccountTokens(tx, account.id, "emailChange", now);
     // Outstanding password-reset links die with the old credential too.
     // They were minted — possibly to a mailbox the attacker controls —

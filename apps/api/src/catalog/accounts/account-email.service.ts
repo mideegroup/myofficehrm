@@ -1,4 +1,4 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import {
   deleteAccountEmail,
@@ -14,7 +14,6 @@ import {
   lockAccountById,
   lockAccountTokenByHash,
   markAccountToken,
-  revokeNewerPendingAccountTokens,
   revokePendingAccountTokens,
   revokePlatformSessionsForAccount,
   updateAccountEmailAddress,
@@ -49,7 +48,6 @@ import { AccountMfaService } from "./account-mfa.service.js";
 import { AccountTokenService } from "./account-token.service.js";
 
 const EMAIL_CHANGE_TTL_HOURS = 24;
-const EMAIL_CHANGE_REVOKE_TTL_DAYS = 7;
 
 type ReauthenticationInput = {
   password: string;
@@ -97,29 +95,34 @@ type ReauthResult = { ok: true } | { ok: false; error: unknown };
  *   primary or recovery address is rejected when any row — primary or
  *   recovery, own or another Account's — already uses it (the row being
  *   replaced is the only recovery exception).
- * - Primary change is two-token: `emailChange` verifies the NEW address;
- *   `emailChangeRevoke` (7-day TTL) notifies the OLD address with the
- *   attacker-remediation "not me" link. Re-issue revokes older pending
- *   `emailChange` verification links only — a revoke token is the
- *   remediation contract for its own transition and dies ONLY by use or
- *   natural expiry. Otherwise an attacker who confirmed one change could
- *   burn the victim's live reversal link simply by requesting another.
- * - Confirm/revoke mutate the primary row in one platform transaction
- *   that locks Account then token, re-validates the state, writes the
- *   audit row, and consumes the token. Revoke also revokes every platform
- *   session with `credential-change` semantics so tenant sessions die via
- *   the guard's psid check — INCLUDING when the revert itself is blocked
- *   because the old address was re-taken (an unverified recovery row
- *   anywhere is enough to occupy it). That conflict path kills the
- *   attacker's access without reverting, and leaves the revoke token
- *   PENDING so the victim's remediation completes if the conflict
- *   resolves inside the token's lifetime.
+ * - Primary change is single-token: `emailChange` verifies the NEW
+ *   address, and re-issue revokes older pending verification links.
+ *   The current verified address stays active until verification
+ *   completes — there is NO reversal/"not me" remediation link: the
+ *   previous address receives informational security notifications
+ *   only (at request time and again at completion), advising the
+ *   recipient to contact their administrator if the change was
+ *   unauthorized. Automatic reversal was removed deliberately:
+ *   bearer reversal links create an adversarial ordering game with no
+ *   correct sweep semantics (a kill-all sweep lets a faster attacker
+ *   burn the victim's remediation; a depth-aware sweep leaves stale
+ *   former-mailbox authority alive), so remediation moved to the
+ *   verified-recovery-method and administrator-assisted paths
+ *   instead (docs/adr/0008).
+ * - Confirm mutates the primary row in one platform transaction that
+ *   locks Account then token, re-validates the state, writes the audit
+ *   row, and consumes the token. A completed change is credential-grade:
+ *   it also revokes every platform session with `credential-change`
+ *   semantics so tenant sessions die via the guard's psid check, and
+ *   the user signs in fresh with the new address.
  * - Recovery rows start UNVERIFIED. Password reset already resolves only
  *   verified primary/recovery rows, so an unverified recovery row is inert
  *   without a second code path.
  */
 @Injectable()
 export class AccountEmailService {
+  private readonly logger = new Logger(AccountEmailService.name);
+
   constructor(
     @Inject(PLATFORM_EXECUTOR) private readonly platform: PlatformExecutor,
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
@@ -141,7 +144,6 @@ export class AccountEmailService {
   ): Promise<void> {
     const normalized = normalizeEmail(input.newEmail);
     const changeToken = this.tokens.mintOpaqueToken();
-    const revokeToken = this.tokens.mintOpaqueToken();
     const now = new Date();
     type Outcome =
       | { ok: true; oldEmail: string; accountId: string }
@@ -180,10 +182,9 @@ export class AccountEmailService {
           }
           await this.assertAddressAvailable(tx, normalized);
 
-          // Re-issue retires older pending VERIFICATION links of both
-          // parties' in-flight changes — but never emailChangeRevoke:
-          // the "not me" link is the remediation contract for its own
-          // transition and survives re-issue until use or expiry.
+          // Re-issue retires older pending verification links — a
+          // superseded link must never complete a change the user no
+          // longer intends.
           await revokePendingAccountTokens(tx, account.id, "emailChange", now);
           await insertAccountToken(tx, {
             platformUserId: account.id,
@@ -192,15 +193,6 @@ export class AccountEmailService {
             tokenHash: this.tokens.hashToken(changeToken),
             expiresAt: new Date(
               now.getTime() + EMAIL_CHANGE_TTL_HOURS * 3_600_000,
-            ),
-          });
-          await insertAccountToken(tx, {
-            platformUserId: account.id,
-            type: "emailChangeRevoke",
-            targetEmail: primary.normalizedEmail,
-            tokenHash: this.tokens.hashToken(revokeToken),
-            expiresAt: new Date(
-              now.getTime() + EMAIL_CHANGE_REVOKE_TTL_DAYS * 86_400_000,
             ),
           });
           await this.audit.append(tx, {
@@ -235,12 +227,22 @@ export class AccountEmailService {
       token: changeToken,
       userId: outcome.accountId,
     });
-    await this.mailer.sendAuthToken({
-      to: outcome.oldEmail,
-      type: "emailChangeNotice",
-      token: revokeToken,
-      userId: outcome.accountId,
-    });
+    // Request-time heads-up to the current verified address — informational
+    // only, no reversal/recovery link exists. It tells the recipient to
+    // contact their administrator if the change was unauthorized.
+    // Fire-and-forget: the request has committed, so a delivery failure
+    // must never surface as a request failure or skip the audit record.
+    try {
+      await this.mailer.sendAuthToken({
+        to: outcome.oldEmail,
+        type: "emailChangeRequestedNotice",
+        userId: outcome.accountId,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `email-change request notice delivery failed for account ${outcome.accountId}: ${String(error)}`,
+      );
+    }
     await this.auth.event(
       {
         eventType: "email-change-request",
@@ -263,7 +265,8 @@ export class AccountEmailService {
       throw invalidUserToken();
     }
     type Outcome =
-      { ok: true; accountId: string } | { ok: false; reason: string };
+      | { ok: true; accountId: string; previousEmail: string }
+      | { ok: false; reason: string };
     let outcome: Outcome;
     try {
       outcome = await this.platform.transaction(
@@ -314,6 +317,7 @@ export class AccountEmailService {
             return { ok: false, reason: "target-unavailable" };
           }
 
+          const previousEmail = primary.normalizedEmail;
           const updated = await updateAccountEmailAddress(tx, primary.id, {
             email: row.targetEmail,
             normalizedEmail: row.targetEmail,
@@ -322,6 +326,37 @@ export class AccountEmailService {
           if (updated === undefined) {
             return { ok: false, reason: "state-changed" };
           }
+          // A completed sign-in email change is credential-grade: every
+          // existing session — including any an attacker holds — dies, and
+          // the user signs in fresh with the new address.
+          const sessionsRevoked = await revokePlatformSessionsForAccount(
+            tx,
+            account.id,
+            "credential-change",
+            now,
+          );
+          // Rewriting the primary row in place orphans any verification
+          // token minted for the OLD address — the same invariant the
+          // recovery writes enforce. Today primaries are always born
+          // verified so no such token exists, but the sweep costs nothing
+          // and keeps the invariant true if a future path ever issues
+          // one: a rowless target reads as a staged recovery replacement
+          // to the emailVerify consumer.
+          await this.revokeOrphanedVerifyTokens(tx, account.id);
+          // Outstanding reset links die with the address move: they were
+          // minted — by anyone, the reset request is public — to the OLD
+          // mailbox, which is exactly the mailbox a victim escaping
+          // compromise is abandoning. A surviving link is a credential-
+          // minting bearer instrument in that mailbox: its holder could
+          // simply reset the password and retake the account after the
+          // change. Re-requesting a reset at the new address is cheap;
+          // the invariant matters more than the convenience.
+          await revokePendingAccountTokens(
+            tx,
+            account.id,
+            "passwordReset",
+            now,
+          );
           await markAccountToken(tx, row.id, { status: "used", usedAt: now });
           await this.audit.append(tx, {
             action: "account.email.changed",
@@ -330,10 +365,14 @@ export class AccountEmailService {
             entityType: "account",
             entityId: account.id,
             changedFields: ["email", "normalizedEmail", "verifiedAt"],
-            newValues: { kind: "primary", verifiedAt: updated.verifiedAt },
+            newValues: {
+              kind: "primary",
+              verifiedAt: updated.verifiedAt,
+              platformSessionsRevoked: sessionsRevoked,
+            },
             ...auditMeta(meta),
           });
-          return { ok: true, accountId: account.id };
+          return { ok: true, accountId: account.id, previousEmail };
         },
       );
     } catch (error) {
@@ -341,190 +380,26 @@ export class AccountEmailService {
       throw error;
     }
     if (!outcome.ok) throw invalidUserToken();
+    // The completion notice is informational only — no reversal or recovery
+    // link exists. It tells the previous mailbox to contact their
+    // administrator if the change was unauthorized. Fire-and-forget: the
+    // change has committed (sessions already revoked), so a delivery
+    // failure must never surface as a request failure or skip the audit
+    // record.
+    try {
+      await this.mailer.sendAuthToken({
+        to: outcome.previousEmail,
+        type: "emailChangeCompletedNotice",
+        userId: outcome.accountId,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `email-change completion notice delivery failed for account ${outcome.accountId}: ${String(error)}`,
+      );
+    }
     await this.auth.event(
       {
         eventType: "email-change",
-        success: true,
-        platformUserId: outcome.accountId,
-      },
-      meta,
-    );
-  }
-
-  /**
-   * `POST /auth/email/change/revoke` — public, token-carrying, constant
-   * shape. Unknown/consumed/expired/unactionable tokens all end as the same
-   * `{ ok: true }` answer; only a live token that actually reverts the row
-   * writes telemetry/audit.
-   */
-  async revokeEmailChange(token: string, meta: RequestMeta): Promise<void> {
-    const hash = this.tokens.hashToken(token);
-    const peek = await this.platform.run((db) =>
-      findAccountTokenByHash(db, hash),
-    );
-    if (peek === undefined || peek.type !== "emailChangeRevoke") {
-      return; // constant shape — a garbage token is indistinguishable
-    }
-    type Outcome =
-      | { acted: true; accountId: string }
-      | { acted: false; reason: string; accountId?: string };
-    let outcome: Outcome;
-    try {
-      outcome = await this.platform.transaction(
-        async (tx): Promise<Outcome> => {
-          const account = await lockAccountById(tx, peek.platformUserId);
-          if (account === undefined || account.status === "deleted") {
-            return { acted: false, reason: "account-unavailable" };
-          }
-          const row = await lockAccountTokenByHash(tx, hash);
-          if (
-            row === undefined ||
-            row.type !== "emailChangeRevoke" ||
-            row.status !== "pending" ||
-            row.targetEmail === null
-          ) {
-            return { acted: false, reason: "invalid" };
-          }
-          const now = new Date();
-          if (row.expiresAt.getTime() <= now.getTime()) {
-            await markAccountToken(tx, row.id, { status: "expired" });
-            return { acted: false, reason: "expired" };
-          }
-          const primary = await findAccountEmailByKind(
-            tx,
-            account.id,
-            "primary",
-          );
-          if (primary === undefined) {
-            return { acted: false, reason: "state-changed" };
-          }
-          const conflict = await findAccountEmailByNormalized(
-            tx,
-            row.targetEmail,
-          );
-          if (conflict !== undefined && conflict.id !== primary.id) {
-            // The old address is occupied again — ANY row, even an
-            // unverified recovery one, is enough: the revert would either
-            // fail on the unique index or hand the victim's sign-in to
-            // whoever controls that row. The revert is impossible, but the
-            // "not me" click still means compromise — so every platform
-            // session dies and pending verification links are retired
-            // exactly as in a full remediation. The token itself stays
-            // PENDING: if the conflict clears inside its lifetime the
-            // victim's retry can still complete the revert.
-            await revokePlatformSessionsForAccount(
-              tx,
-              account.id,
-              "credential-change",
-              now,
-            );
-            await revokePendingAccountTokens(
-              tx,
-              account.id,
-              "emailChange",
-              now,
-            );
-            return {
-              acted: false,
-              reason: "target-unavailable",
-              accountId: account.id,
-            };
-          }
-
-          let restored = primary;
-          if (primary.normalizedEmail !== row.targetEmail) {
-            const updated = await updateAccountEmailAddress(tx, primary.id, {
-              email: row.targetEmail,
-              normalizedEmail: row.targetEmail,
-              verifiedAt: now,
-            });
-            if (updated === undefined) {
-              return { acted: false, reason: "state-changed" };
-            }
-            restored = updated;
-          }
-          const sessionsRevoked = await revokePlatformSessionsForAccount(
-            tx,
-            account.id,
-            "credential-change",
-            now,
-          );
-          // Confirm is PUBLIC — it needs only the token. A pending
-          // verification link the attacker controls would survive the
-          // session wipe and re-apply the change afterwards, so every
-          // pending emailChange token dies with the revocation.
-          await revokePendingAccountTokens(tx, account.id, "emailChange", now);
-          await markAccountToken(tx, row.id, { status: "used", usedAt: now });
-          // The remediation COMPLETED — the primary now rests at the
-          // address this token restored (or never left). NEWER revoke
-          // links belong to later transitions of the chain: left alive,
-          // such a link lets a former mailbox holder re-walk the victim's
-          // restoration and regain sign-in/password-reset authority over
-          // the account, so a completed remediation retires them. OLDER
-          // links restore strictly earlier states — deeper remediations
-          // of the same chain — and must survive: otherwise a compromised
-          // intermediate mailbox could click first and burn the original
-          // owner's way back. (The consumed token is already `used`, so
-          // the sweep cannot self-revoke; the conflict path above
-          // deliberately does NOT sweep — there the victim's own
-          // alternates may still be their only way back.)
-          await revokeNewerPendingAccountTokens(
-            tx,
-            account.id,
-            "emailChangeRevoke",
-            row.createdAt,
-            now,
-          );
-          await this.audit.append(tx, {
-            action: "account.email.revoked",
-            actorId: account.id,
-            actorType: "user",
-            entityType: "account",
-            entityId: account.id,
-            changedFields: ["email", "normalizedEmail", "verifiedAt"],
-            newValues: {
-              kind: "primary",
-              verifiedAt: restored.verifiedAt,
-              platformSessionsRevoked: sessionsRevoked,
-            },
-            ...auditMeta(meta),
-          });
-          return { acted: true, accountId: account.id };
-        },
-      );
-    } catch (error) {
-      // A cross-account unique race loses silently by design — the response
-      // shape must not disclose whether the token or address state exists.
-      // The chain-head advisory lock serializes audit seq assignment, so a
-      // 23505 here is the address-conflict race in practice; the telemetry
-      // re-read is best-effort and never affects the response.
-      if (isUniqueViolation(error)) {
-        const lost = await this.platform
-          .run((db) => findAccountTokenByHash(db, hash))
-          .catch(() => undefined);
-        if (lost !== undefined && lost.type === "emailChangeRevoke") {
-          await this.remediationConflictEvent(lost.platformUserId, meta);
-        }
-        return;
-      }
-      throw error;
-    }
-    if (!outcome.acted) {
-      // A live revoke token whose remediation is blocked because the old
-      // address is already taken is a security-relevant failure — unlike
-      // noise outcomes (unknown/consumed/expired links) it earns telemetry,
-      // best-effort so it can never break the constant shape.
-      if (
-        outcome.reason === "target-unavailable" &&
-        outcome.accountId !== undefined
-      ) {
-        await this.remediationConflictEvent(outcome.accountId, meta);
-      }
-      return;
-    }
-    await this.auth.event(
-      {
-        eventType: "email-change-revoke",
         success: true,
         platformUserId: outcome.accountId,
       },
@@ -869,27 +744,6 @@ export class AccountEmailService {
       return fail("bad-code", mfaFailed());
     }
     return { ok: true };
-  }
-
-  /** Best-effort telemetry for a genuinely-failed "not me" remediation —
-   *  swallows its own errors so the constant-shape contract never breaks. */
-  private async remediationConflictEvent(
-    accountId: string,
-    meta: RequestMeta,
-  ): Promise<void> {
-    try {
-      await this.auth.event(
-        {
-          eventType: "email-change-revoke",
-          success: false,
-          failureReason: "target-conflict",
-          platformUserId: accountId,
-        },
-        meta,
-      );
-    } catch {
-      // Telemetry must never break the constant-shape response.
-    }
   }
 
   /** Retire every pending verification link whose target no longer

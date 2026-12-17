@@ -6,12 +6,16 @@
 -- place — strictly additive, so every existing row satisfies the new
 -- constraint and expand-contract holds.
 --
---   · account_tokens.type        += 'emailChangeRevoke' — the 7-day
---     "not me" reversal link delivered to the OLD primary address.
+--   · account_tokens.type        += 'emailChangeRevoke' — RESERVED,
+--     dormant vocabulary: the reversal design was removed before
+--     release (adr/0008) and no writer or consumer exists. It stays in
+--     the CHECK because constraints move forward-only — a contraction
+--     would buy nothing pre-release.
 --   · account_auth_events.event_type += the email-change/recovery
 --     telemetry types ('email-change-request', 'email-change',
---     'email-change-revoke', 'recovery-email-add',
---     'recovery-email-remove').
+--     'recovery-email-add', 'recovery-email-remove') plus the dormant
+--     'email-change-revoke' (reserved — same removal; no writer
+--     exists).
 ALTER TABLE catalog.account_tokens
   DROP CONSTRAINT account_tokens_type_check,
   ADD CONSTRAINT account_tokens_type_check

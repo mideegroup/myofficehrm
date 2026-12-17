@@ -92,7 +92,7 @@ export function EmailChangeConfirmPage() {
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
             {state === "done"
-              ? "Your sign-in email has changed — use the new address everywhere you signed in before."
+              ? "Your sign-in email has changed. All existing sessions were signed out — sign in again with the new address."
               : state === "dead"
                 ? "That confirmation link is invalid or has expired — links are single-use. Request a fresh change from your account security settings."
                 : "Confirming makes this address your new sign-in email. Your old address stops working for sign-in immediately."}
@@ -108,7 +108,8 @@ export function EmailChangeConfirmPage() {
                 className="mt-0.5 shrink-0 text-success-foreground"
               />
               <p className="text-[13px] leading-relaxed">
-                Sign in with your new address — existing sessions keep working.
+                For your security, all existing sessions were signed out — sign
+                in again with your new address.
               </p>
             </div>
             <Button

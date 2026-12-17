@@ -46,14 +46,19 @@ function isPasswordResettable(account: AccountRow): boolean {
  * single-use `pending → used | revoked | expired`; delivery exits
  * through `AUTH_MAILER`.
  *
- * Password reset is delivered ONLY to a VERIFIED address — primary OR
- * recovery (an offboarded employee recovers through their personal
- * recovery address) — revokes every platform session, and never
- * disables MFA. ACTIVE and INVITED Accounts are resettable; the reset
- * preserves `invited` status, so credential recovery never becomes
- * sign-in capability before a valid invitation links and activates the
- * Account. The request is oracle-free: an unknown/unverified address
- * answers `ok` like a known one.
+ * Password reset is delivered ONLY to the VERIFIED sign-in (primary)
+ * address — strict sign-in-email-only self-service: a verified recovery
+ * address never receives a normal reset (recovery-address-based recovery
+ * is a separate future workflow — adr/0008, V1 gate). Completing a reset
+ * revokes every platform session and never disables MFA. ACTIVE and
+ * INVITED Accounts are resettable; the reset preserves `invited` status,
+ * so credential recovery never becomes sign-in capability before a valid
+ * invitation links and activates the Account. The request is oracle-free:
+ * an unknown/unverified address answers `ok` like a known one. The
+ * operator seam ({@link mintPasswordResetForOperator}) is the deliberate
+ * exception to strict-primary RESOLUTION — a trusted operator may locate
+ * the Account by any verified address, and nothing is ever delivered to
+ * it: the raw token answers the operator alone.
  */
 @Injectable()
 export class AccountTokenService {
@@ -68,8 +73,11 @@ export class AccountTokenService {
   /** `POST /auth/password-reset/request` — public, oracle-free. */
   async requestPasswordReset(email: string, meta: RequestMeta): Promise<void> {
     const normalized = normalizeEmail(email);
+    // Strict sign-in-email-only: a normal password reset never routes
+    // through a verified recovery address — recovery-address-based
+    // recovery is a separate workflow (docs/adr/0008, V1 gate).
     const found = await this.platform.run((db) =>
-      findAccountByVerifiedEmail(db, normalized),
+      findAccountByVerifiedEmail(db, normalized, { kind: "primary" }),
     );
     if (found === undefined || !isPasswordResettable(found.account)) {
       await this.auth.event(
@@ -368,6 +376,12 @@ export class AccountTokenService {
    * Account behind a VERIFIED address and returns the raw value to the
    * operator (no enumeration concern: it answers the operator).
    * `undefined` = no active/invited Account owns a verified address.
+   * Resolution is deliberately kind-less — the operator may locate the
+   * Account by ANY verified address (primary or recovery): nothing is
+   * ever delivered to it (`deliver: false`), so no access accrues to
+   * that mailbox. This is the admin-assisted shape the strict
+   * sign-in-only doctrine exempts — the primary-only rule governs the
+   * public self-service form, not the trusted operator channel.
    */
   async mintPasswordResetForOperator(
     email: string,

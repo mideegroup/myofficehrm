@@ -3,7 +3,6 @@ import { LoginPage } from "../features/auth/login-page";
 import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
 import { EmailChangeConfirmPage } from "../features/auth/email-change-confirm-page";
-import { EmailChangeRevokePage } from "../features/auth/email-change-revoke-page";
 import { MfaEnrollPage } from "../features/auth/mfa-enroll-page";
 import { RequireAuth } from "../features/auth/require-auth";
 import { TenantPickerPage } from "../features/auth/tenant-picker-page";
@@ -67,16 +66,10 @@ export const router = createBrowserRouter([
     errorElement: <RouteError standalone />,
   },
   // PR-D — the emailed email-change links land here (public,
-  // token-carrying): confirm verifies the NEW address, revoke is the
-  // OLD address's 7-day "not me" remediation.
+  // token-carrying): confirm verifies the NEW address.
   {
     path: "/email-change/confirm",
     element: <EmailChangeConfirmPage />,
-    errorElement: <RouteError standalone />,
-  },
-  {
-    path: "/email-change/revoke",
-    element: <EmailChangeRevokePage />,
     errorElement: <RouteError standalone />,
   },
   // adr/0008 — the second step of the token exchange (platform session,
