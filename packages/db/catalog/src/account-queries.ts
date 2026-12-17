@@ -295,10 +295,26 @@ export async function setAccountPassword(
       passwordProfileLength: input.profileLength,
       passwordProfileClasses: input.profileClasses,
       lastPasswordChangeAt: input.changedAt,
+      credentialsChangedAt: input.changedAt,
       failedLoginAttempts: 0,
       lockedUntil: null,
       updatedAt: new Date(),
     })
+    .where(eq(platformUsers.id, id));
+}
+
+/** Bump the credential-state epoch without touching the password —
+ *  the sign-in email change path: authentication-in-progress (the
+ *  stateless MFA login challenge) was authorized under the retired
+ *  credential state and must die with it. */
+export async function markAccountCredentialsChanged(
+  db: Db,
+  id: string,
+  at: Date,
+): Promise<void> {
+  await db
+    .update(platformUsers)
+    .set({ credentialsChangedAt: at, updatedAt: new Date() })
     .where(eq(platformUsers.id, id));
 }
 

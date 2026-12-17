@@ -85,6 +85,10 @@ export interface MfaChallengeClaims {
   purpose: MfaChallengePurpose;
   /** Step-up only — the platform session the verification lands on. */
   psid?: string;
+  /** Millisecond-precision issued-at — populated by verification; the
+   *  credential-epoch check rejects challenges minted before the last
+   *  credential-state change. Absent at mint input (set by the signer). */
+  iatms?: number;
 }
 
 /** FileObject download-token claims — `sub` is the FileObject id the
@@ -184,6 +188,12 @@ export class AuthTokenService {
   async signMfaChallenge(claims: MfaChallengeClaims): Promise<string> {
     return new SignJWT({
       purpose: claims.purpose,
+      // Millisecond-precision issuance stamp — the credential-epoch check
+      // needs finer granularity than the second-precision JWT iat, or a
+      // legitimate challenge minted in the same second as a credential
+      // change would false-reject (and the inverse ambiguity would leave
+      // a same-second attack window).
+      iatms: Date.now(),
       ...(claims.psid === undefined ? {} : { psid: claims.psid }),
     })
       .setProtectedHeader({ alg: "HS256" })
@@ -214,6 +224,7 @@ export class AuthTokenService {
     return {
       sub: payload.sub as string,
       purpose,
+      iatms: typeof payload["iatms"] === "number" ? payload["iatms"] : 0,
       ...(typeof payload["psid"] === "string" ? { psid: payload["psid"] } : {}),
     };
   }

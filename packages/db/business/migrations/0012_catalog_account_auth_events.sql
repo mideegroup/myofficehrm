@@ -11,6 +11,9 @@
 -- window — persistent and correct across api instances. The index below
 -- is that window read.
 --
+-- 'email-change-revoke' is RESERVED, dormant vocabulary — the reversal
+-- design was removed before release (adr/0008) and no writer exists.
+--
 -- Append-only for app_runtime (SELECT, INSERT): telemetry is never
 -- rewritten at runtime. Owner-tier Account erasure scrubs
 -- email_attempted — policy-coverage.json grantExceptions records the set.
@@ -28,6 +31,9 @@ CREATE TABLE catalog.account_auth_events (
                      'token-refresh', 'password-change',
                      'password-reset-request', 'password-reset',
                      'email-verify-request', 'email-verify',
+                     'email-change-request', 'email-change',
+                     'recovery-email-add', 'recovery-email-remove',
+                     'email-change-revoke',
                      'invite-accept', 'select-tenant')),
   success          boolean     NOT NULL,
   failure_reason   text,

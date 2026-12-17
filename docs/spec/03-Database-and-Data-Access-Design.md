@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 1.22
+version: 1.23
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D25), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity), adr/0010 (placement routing)
-last-updated: 2026-12-16
+last-updated: 2026-12-17
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -143,6 +143,13 @@ Account (platform_users):
                           -- lockout control — the per-(account, ip)
                           -- dimension is counted from AccountAuthEvent
   lastPasswordChangeAt
+  credentialsChangedAt  -- credential-state epoch: any write to the
+                          -- sign-in credential state (password set/
+                          -- change/reset, completed sign-in email
+                          -- change) bumps it; the stateless MFA login
+                          -- challenge is rejected when minted before it,
+                          -- so authentication-in-progress dies with the
+                          -- retired credential state
   mfaEnabled
   totpSecret              -- `pdek1.` envelope under the platform DEK
   lastLoginAt

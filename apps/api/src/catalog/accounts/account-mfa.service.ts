@@ -308,6 +308,30 @@ export class AccountMfaService {
       );
       throw unauthenticated("Invalid or expired MFA challenge");
     }
+    // Credential-epoch check: the challenge is a stateless artifact of
+    // authentication-in-progress authorized under the credential state
+    // at mint time. A password change/reset or a completed sign-in email
+    // change revokes every SESSION — the same state move must also kill
+    // half-completed authentication, or a challenge minted under the old
+    // credentials (with factor access) still completes into a fresh
+    // session after the victim remediates. Step-up challenges need no
+    // check here: they bind to a live platform session, which credential
+    // revocation already kills.
+    if (
+      account.credentialsChangedAt !== null &&
+      (claims.iatms ?? 0) <= account.credentialsChangedAt.getTime()
+    ) {
+      await this.auth.event(
+        {
+          eventType: "mfa-verify",
+          success: false,
+          failureReason: "credentials-changed",
+          platformUserId: account.id,
+        },
+        meta,
+      );
+      throw unauthenticated("Invalid or expired MFA challenge");
+    }
     if (!(await this.verifyFactor(account, input, meta))) {
       await this.auth.event(
         {

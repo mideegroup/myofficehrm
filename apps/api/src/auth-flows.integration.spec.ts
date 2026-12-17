@@ -690,6 +690,119 @@ describe("Account MFA (pdek1. — adr/0008)", () => {
     },
     T,
   );
+
+  envIt(
+    "a password change kills an outstanding login challenge — half-completed authentication dies with the credential",
+    async () => {
+      const address = email("mfa-epoch-pw");
+      await onboard(tenants.a.id, address);
+      const first = await login(address);
+      const { secret } = await enrollMfa(await principalOf(first));
+
+      // A second login passes the password gate and holds a live challenge.
+      const challenged = await accountAuth.login(
+        { email: address, password: PASSWORD },
+        META,
+      );
+      if (!challenged.mfaRequired) throw new Error("expected challenge");
+
+      // The user changes the password from their existing session.
+      await accountAuth.changePassword(
+        await principalOf(first),
+        { currentPassword: PASSWORD, newPassword: "Rotated!Passw0rd55" },
+        META,
+      );
+
+      // The in-flight challenge was authorized under the retired
+      // credential — a valid factor must not complete it anymore.
+      await expectHttpError(
+        mfa.verifyChallenge(
+          {
+            challenge: challenged.mfaChallenge,
+            code: totpCode(secret, Date.now()),
+          },
+          META,
+        ),
+        401,
+        "UNAUTHENTICATED",
+      );
+      // …while a fresh login under the new password challenges fine.
+      const renewed = await accountAuth.login(
+        { email: address, password: "Rotated!Passw0rd55" },
+        META,
+      );
+      if (!renewed.mfaRequired) throw new Error("expected challenge");
+      const issued = await mfa.verifyChallenge(
+        { challenge: renewed.mfaChallenge, code: totpCode(secret, Date.now()) },
+        META,
+      );
+      expect((await principalOf(issued)).accountId).not.toBe("");
+    },
+    T,
+  );
+
+  envIt(
+    "a completed sign-in email change kills an outstanding login challenge minted against the retired address",
+    async () => {
+      const address = email("mfa-epoch-em");
+      const newAddress = email("mfa-epoch-em-new");
+      await onboard(tenants.a.id, address);
+      const first = await login(address);
+      const principal = await principalOf(first);
+      const { secret } = await enrollMfa(principal);
+
+      // The attacker — or the victim on another device — is mid-login:
+      // password passed, challenge in hand.
+      const challenged = await accountAuth.login(
+        { email: address, password: PASSWORD },
+        META,
+      );
+      if (!challenged.mfaRequired) throw new Error("expected challenge");
+
+      // The victim completes a sign-in email change.
+      const change = await captureMail(() =>
+        accountEmails.requestEmailChange(
+          principal,
+          {
+            newEmail: newAddress,
+            password: PASSWORD,
+            code: totpCode(secret, Date.now()),
+          },
+          META,
+        ),
+      );
+      await accountEmails.confirmEmailChange(
+        tokenOf(change.deliveries, "emailChange", newAddress),
+        META,
+      );
+
+      // The outstanding challenge dies with the retired credential state —
+      // valid factor or not, it must never complete into a fresh session.
+      await expectHttpError(
+        mfa.verifyChallenge(
+          {
+            challenge: challenged.mfaChallenge,
+            code: totpCode(secret, Date.now()),
+          },
+          META,
+        ),
+        401,
+        "UNAUTHENTICATED",
+      );
+      // A fresh login at the NEW address still challenges and completes —
+      // the epoch kills the past, not the future.
+      const renewed = await accountAuth.login(
+        { email: newAddress, password: PASSWORD },
+        META,
+      );
+      if (!renewed.mfaRequired) throw new Error("expected challenge");
+      await mfa.verifyChallenge(
+        { challenge: renewed.mfaChallenge, code: totpCode(secret, Date.now()) },
+        META,
+      );
+    },
+    T,
+  );
 });
 
 // ── Platform refresh ──────────────────────────────────────────────────
@@ -2742,6 +2855,66 @@ describe("Account email change + recovery (adr/0008 — PR-D)", () => {
       );
       expect(row?.status).toBe("revoked");
       expect(issued.refreshToken).not.toBe("");
+    },
+    T,
+  );
+
+  envIt(
+    "a staged recovery replacement survives a sign-in email change — the confirm sweep is scoped to the retired address only",
+    async () => {
+      const address = email("scoped-owner");
+      const newSignin = email("scoped-owner-new");
+      const backup = email("scoped-backup");
+      const newBackup = email("scoped-backup-new");
+      await onboard(tenants.a.id, address);
+      const issued = await login(address);
+      const principal = await principalOf(issued);
+
+      // Verified recovery row, then a staged replacement in flight.
+      const add = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: backup, password: PASSWORD },
+          META,
+        ),
+      );
+      await accountTokens.verifyEmail(
+        tokenOf(add.deliveries, "emailVerify", backup),
+        META,
+      );
+      const replace = await captureMail(() =>
+        accountEmails.setRecoveryEmail(
+          principal,
+          { email: newBackup, password: PASSWORD },
+          META,
+        ),
+      );
+      const stagedToken = tokenOf(replace.deliveries, "emailVerify", newBackup);
+
+      // The user moves their sign-in elsewhere — nothing about the two
+      // flows touches the same address.
+      const change = await captureMail(() =>
+        accountEmails.requestEmailChange(
+          principal,
+          { newEmail: newSignin, password: PASSWORD },
+          META,
+        ),
+      );
+      await accountEmails.confirmEmailChange(
+        tokenOf(change.deliveries, "emailChange", newSignin),
+        META,
+      );
+
+      // The staged replacement is legitimate in-flight state: its link
+      // still verifies and completes the atomic swap.
+      await accountTokens.verifyEmail(stagedToken, META);
+      const rows = await platform.run((db) =>
+        listAccountEmails(db, principal.accountId),
+      );
+      const recoveryRows = rows.filter((e) => e.kind === "recovery");
+      expect(recoveryRows).toHaveLength(1);
+      expect(recoveryRows[0]!.normalizedEmail).toBe(newBackup);
+      expect(recoveryRows[0]!.verifiedAt).not.toBeNull();
     },
     T,
   );

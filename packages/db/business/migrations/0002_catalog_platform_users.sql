@@ -13,7 +13,11 @@
 -- plaintext (it discloses length on a DB breach — accepted, adr/0008).
 -- failed_login_attempts/locked_until carry the account-wide SOFT lock
 -- only; the per-(account, ip) lockout dimension is counted from
--- catalog.account_auth_events. totp_secret is the `pdek1.` envelope under
+-- catalog.account_auth_events. credentials_changed_at is the credential-state
+-- epoch: every credential write (password set/change/reset, completed sign-in
+-- email change) bumps it, and the stateless MFA login challenge is rejected
+-- when minted before it — authentication-in-progress dies with the retired
+-- credential state (CWE-613). totp_secret is the `pdek1.` envelope under
 -- the platform DEK (catalog.platform_deks, purpose 'account-mfa').
 -- Catalog convention: created_at/updated_at only — no rowversion, no actor
 -- FKs, no RLS (platform-global, adr/0007).
@@ -30,6 +34,7 @@ CREATE TABLE catalog.platform_users (
   failed_login_attempts    integer     NOT NULL DEFAULT 0,
   locked_until             timestamptz,          -- account-wide soft lock; null while unlocked
   last_password_change_at  timestamptz,          -- vs SecurityPolicy.max_password_age_days
+  credentials_changed_at   timestamptz,          -- credential-state epoch — see header
   mfa_enabled              boolean     NOT NULL DEFAULT false,
   totp_secret              text,                 -- `pdek1.` envelope (platform DEK)
   last_login_at            timestamptz,

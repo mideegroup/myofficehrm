@@ -86,6 +86,9 @@ export const platformUsers = catalog.table(
     lastPasswordChangeAt: timestamp("last_password_change_at", {
       withTimezone: true,
     }),
+    credentialsChangedAt: timestamp("credentials_changed_at", {
+      withTimezone: true,
+    }),
     mfaEnabled: boolean("mfa_enabled").notNull().default(false),
     totpSecret: text("totp_secret"),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),

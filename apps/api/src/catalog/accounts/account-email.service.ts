@@ -13,6 +13,7 @@ import {
   listAccountTokens,
   lockAccountById,
   lockAccountTokenByHash,
+  markAccountCredentialsChanged,
   markAccountToken,
   revokePendingAccountTokens,
   revokePlatformSessionsForAccount,
@@ -335,14 +336,22 @@ export class AccountEmailService {
             "credential-change",
             now,
           );
-          // Rewriting the primary row in place orphans any verification
-          // token minted for the OLD address — the same invariant the
-          // recovery writes enforce. Today primaries are always born
-          // verified so no such token exists, but the sweep costs nothing
-          // and keeps the invariant true if a future path ever issues
-          // one: a rowless target reads as a staged recovery replacement
-          // to the emailVerify consumer.
-          await this.revokeOrphanedVerifyTokens(tx, account.id);
+          // Retire verification links minted for the RETIRED address —
+          // scoped to previousEmail exactly. A rowless target reads as a
+          // staged recovery replacement to the emailVerify consumer, so a
+          // link aimed at the retired sign-in must not survive to install
+          // it as a verified recovery. The sweep must NOT widen to every
+          // rowless target: a staged recovery replacement is rowless BY
+          // DESIGN until its verification completes, and an unscoped
+          // sweep would kill legitimate in-flight replacements whose
+          // targets share nothing with this change. (Today primaries are
+          // always born verified, so no such token exists — the sweep is
+          // the invariant, not a live case.)
+          await this.revokeVerifyTokensForTarget(tx, account.id, previousEmail);
+          // Authentication-in-progress dies with the credential state:
+          // the stateless MFA login challenges outstanding against the
+          // retired sign-in were authorized under it.
+          await markAccountCredentialsChanged(tx, account.id, now);
           // Outstanding reset links die with the address move: they were
           // minted — by anyone, the reset request is public — to the OLD
           // mailbox, which is exactly the mailbox a victim escaping
@@ -744,6 +753,25 @@ export class AccountEmailService {
       return fail("bad-code", mfaFailed());
     }
     return { ok: true };
+  }
+
+  /** Retire pending verification links aimed at ONE exact address —
+   *  the sign-in-change confirm sweep: the retired primary must never
+   *  re-enter the namespace through a stale verification click. Narrow
+   *  by design — unlike the rowless-orphan sweep, a staged recovery
+   *  replacement targeting a DIFFERENT address is legitimate in-flight
+   *  state and survives. */
+  private async revokeVerifyTokensForTarget(
+    tx: PlatformTx,
+    accountId: string,
+    targetEmail: string,
+  ): Promise<void> {
+    const now = new Date();
+    for (const row of await listAccountTokens(tx, accountId, "emailVerify")) {
+      if (row.status === "pending" && row.targetEmail === targetEmail) {
+        await markAccountToken(tx, row.id, { status: "revoked", usedAt: now });
+      }
+    }
   }
 
   /** Retire every pending verification link whose target no longer

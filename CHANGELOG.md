@@ -20,11 +20,12 @@ versioning follows SemVer once tagged releases begin.
   token so a public confirm cannot re-apply the change. Recovery-email
   add/replace/remove re-authenticate, start unverified (never a reset
   target until verified through the ordinary email-verify flow), and
-  notify the primary address. Token/event vocabularies widen forward-only —
+  notify the primary address. The token/event vocabularies — the dormant
   `emailChangeRevoke` on `account_tokens` and the kebab-case
-  email-change/recovery events on `account_auth_events` land in migration
-  0093, leaving the applied 0005/0012 byte-immutable for existing
-  databases. Web gains the /account/security surface — MenuBuilder-style
+  email-change/recovery events on `account_auth_events` — are authored
+  directly into the base CREATE TABLE migrations (pre-release: no
+  production databases exist, so the schema reads as-designed rather than
+  as a chain of forward ALTERs). Web gains the /account/security surface — MenuBuilder-style
   slide-over sheets for sign-in email, recovery email (resend verification
   included), password and MFA — plus the public /email-change/confirm and
   /email-change/revoke landing pages (click-to-consume, never prefetch side
@@ -115,6 +116,22 @@ versioning follows SemVer once tagged releases begin.
   the notifications are the victim's only detection channel, and the
   real delivery integration is itself a V1 gate. Specs `07` v0.10,
   `03` v1.22.
+  Security review fixes (2026-12-17): the stateless MFA login challenge
+  is now bound to a credential-state epoch —
+  `platform_users.credentials_changed_at` (authored into the base 0002
+  migration), bumped by every credential
+  write (password set/change/reset through `setAccountPassword`,
+  sign-in email change at confirm) — so authentication-in-progress
+  authorized under retired credentials can no longer complete into a
+  fresh session after the victim remediates (CWE-613); and the
+  confirm-time verification sweep is scoped to the retired address
+  exactly, fixing collateral damage where the rowless-orphan sweep
+  killed legitimate staged recovery replacements in flight (a staged
+  replacement is rowless BY DESIGN until its verification completes).
+  Regression proofs: password-change and email-change both kill
+  outstanding challenges while fresh logins challenge and complete;
+  a staged recovery replacement survives a sign-in change and swaps
+  atomically. Spec `03` v1.23.
 - **Global Accounts and platform → tenant token exchange** (2026-12-14,
   `feature/platform-accounts`, pending review): ADR 0008 catalog credential
   ownership, verified Account emails, platform sessions and global MFA sealed
