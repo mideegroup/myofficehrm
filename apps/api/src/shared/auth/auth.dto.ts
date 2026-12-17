@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { isValidEmailAddress } from "@myofficehrm/contracts";
+
 import { validationFailed } from "./errors.js";
 
 /**
@@ -121,6 +123,47 @@ export const emailVerifyBody = z.object({
   token: z.string().min(1).max(512),
 });
 
+const reAuthenticationFields = {
+  password: z.string().min(1).max(256),
+  code: z
+    .string()
+    .regex(/^\d{6}$/)
+    .optional(),
+  recoveryCode: z.string().min(1).max(64).optional(),
+} as const;
+
+/** Primary-email change request — password re-auth plus a second factor
+ *  when the Account is MFA-enrolled (enforced service-side). */
+export const emailChangeRequestBody = z.object({
+  // isValidEmailAddress — a malformed NEW address would move sign-in and
+  // future resets to a mailbox that can never receive mail.
+  newEmail: z
+    .string()
+    .min(3)
+    .max(320)
+    .refine(isValidEmailAddress, { message: "invalid email address" }),
+  ...reAuthenticationFields,
+});
+
+export const emailChangeConfirmBody = z.object({
+  token: z.string().min(1).max(512),
+});
+
+/** Recovery-email add/replace — the row starts unverified and receives
+ *  the ordinary emailVerify token. */
+export const recoveryEmailAddBody = z.object({
+  // Same syntax gate — a malformed replacement would destroy a working
+  // verified recovery row in favour of an undeliverable one.
+  email: z
+    .string()
+    .min(3)
+    .max(320)
+    .refine(isValidEmailAddress, { message: "invalid email address" }),
+  ...reAuthenticationFields,
+});
+
+export const recoveryEmailRemoveBody = z.object(reAuthenticationFields);
+
 export const mfaVerifyBody = z
   .object({
     challenge: z.string().min(1).max(4096),
@@ -148,6 +191,10 @@ export type PasswordResetBody = z.infer<typeof passwordResetBody>;
 export type InviteBody = z.infer<typeof inviteBody>;
 export type InviteAcceptBody = z.infer<typeof inviteAcceptBody>;
 export type EmailVerifyBody = z.infer<typeof emailVerifyBody>;
+export type EmailChangeRequestBody = z.infer<typeof emailChangeRequestBody>;
+export type EmailChangeConfirmBody = z.infer<typeof emailChangeConfirmBody>;
+export type RecoveryEmailAddBody = z.infer<typeof recoveryEmailAddBody>;
+export type RecoveryEmailRemoveBody = z.infer<typeof recoveryEmailRemoveBody>;
 export type MfaVerifyBody = z.infer<typeof mfaVerifyBody>;
 export type MfaConfirmBody = z.infer<typeof mfaConfirmBody>;
 export type SelectTenantBody = z.infer<typeof selectTenantBody>;

@@ -20,7 +20,9 @@ import {
   insertPlatformSession,
   listAccountEmails,
   listAccountPasswordHistory,
+  listAccountTokens,
   lockPlatformSessionById,
+  revokePendingAccountTokens,
   revokePlatformSession,
   revokePlatformSessionsForAccount,
   rotatePlatformSessionToken,
@@ -127,11 +129,18 @@ export class AccountAuthService {
     @Inject(TenantContext) private readonly tenantContext: TenantContext,
   ) {}
 
-  /** The platform credential policy — `platform_settings` or defaults. */
-  async credentialPolicy(): Promise<PlatformCredentialPolicy> {
-    const value = await this.platform.run((db) =>
-      findPlatformSetting(db, PLATFORM_PASSWORD_POLICY_KEY),
-    );
+  /** The platform credential policy — `platform_settings` or defaults.
+   *  Pass the caller's transaction when inside one: a nested pool read
+   *  while the tx holds its connection is the pool-starvation pattern
+   *  (platform-dek.service.ts `read`). */
+  async credentialPolicy(
+    db?: PlatformDb | PlatformTx,
+  ): Promise<PlatformCredentialPolicy> {
+    const value = await (db === undefined
+      ? this.platform.run((handle) =>
+          findPlatformSetting(handle, PLATFORM_PASSWORD_POLICY_KEY),
+        )
+      : findPlatformSetting(db, PLATFORM_PASSWORD_POLICY_KEY));
     return parsePlatformCredentialPolicy(value);
   }
 
@@ -386,12 +395,44 @@ export class AccountAuthService {
   }
 
   async accountView(account: AccountRow): Promise<AccountView> {
-    const emails = await this.platform.run((db) =>
-      listAccountEmails(db, account.id),
+    const [emails, pendingChanges, verifyTokens] = await this.platform.run(
+      async (db) => {
+        const rows = await listAccountEmails(db, account.id);
+        const pending = await listAccountTokens(db, account.id, "emailChange");
+        const verify = await listAccountTokens(db, account.id, "emailVerify");
+        return [rows, pending, verify] as const;
+      },
+    );
+    const primary = emails.find((e) => e.kind === "primary");
+    const recovery = emails.find((e) => e.kind === "recovery");
+    // An expired confirmation link is dead — surfacing it as pending would
+    // direct the user at a confirm the server no longer accepts.
+    const now = Date.now();
+    const pending = pendingChanges.find(
+      (row) =>
+        row.status === "pending" &&
+        row.targetEmail !== null &&
+        row.expiresAt.getTime() > now,
+    );
+    // A staged recovery replacement is a live verification token whose
+    // target matches NO existing row — row-backed verification tokens
+    // belong to the rows themselves, not to a pending replacement.
+    const rowTargets = new Set(emails.map((e) => e.normalizedEmail));
+    const staged = verifyTokens.find(
+      (row) =>
+        row.status === "pending" &&
+        row.targetEmail !== null &&
+        row.expiresAt.getTime() > now &&
+        !rowTargets.has(row.targetEmail),
     );
     return {
       id: account.id,
-      email: emails.find((e) => e.kind === "primary")?.email ?? "",
+      email: primary?.email ?? "",
+      emailVerified: primary?.verifiedAt != null,
+      recoveryEmail: recovery?.email ?? null,
+      recoveryEmailVerified: recovery?.verifiedAt != null,
+      pendingRecoveryEmail: staged?.targetEmail ?? null,
+      pendingPrimaryEmail: pending?.targetEmail ?? null,
       displayName: account.displayName,
       status: account.status,
       mfaEnabled: account.mfaEnabled,
@@ -572,24 +613,56 @@ export class AccountAuthService {
     if (account === undefined || account.passwordHash === null) {
       throw invalidCredentials();
     }
-    const ok = await this.credentials.verifyPassword(
-      account.passwordHash,
-      input.currentPassword,
-    );
-    if (!ok) {
+    const now = new Date();
+    const fail = async (failureReason: string): Promise<never> => {
       await this.event(
         {
           eventType: "password-change",
           success: false,
-          failureReason: "bad-credentials",
+          failureReason,
           platformUserId: account.id,
         },
         meta,
       );
       throw invalidCredentials();
+    };
+    // The current-password check is a password oracle like any other —
+    // it consults and feeds the same account-wide soft lock as login,
+    // so a hijacked session cannot grind the credential at rate-limit pace.
+    if (isLockedOut(account.lockedUntil, now)) {
+      return fail("account-soft-lock");
+    }
+    const ok = await this.credentials.verifyPassword(
+      account.passwordHash,
+      input.currentPassword,
+    );
+    if (!ok) {
+      const policy = await this.credentialPolicy();
+      const attempts = account.failedLoginAttempts + 1;
+      const locked = attempts >= policy.lockout.accountSoftLockAttempts;
+      await this.platform.run((db) =>
+        updateAccountLoginState(db, account.id, {
+          failedLoginAttempts: locked ? 0 : attempts,
+          ...(locked
+            ? {
+                lockedUntil: new Date(
+                  now.getTime() +
+                    policy.lockout.accountSoftLockMinutes * 60_000,
+                ),
+              }
+            : {}),
+        }),
+      );
+      return fail(locked ? "account-soft-lock" : "bad-credentials");
     }
     const newHash = await this.assertAndHash(account, input.newPassword);
     const issued = await this.platform.transaction(async (tx) => {
+      if (account.failedLoginAttempts > 0 || account.lockedUntil !== null) {
+        await updateAccountLoginState(tx, account.id, {
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+        });
+      }
       await this.applyCredential(
         tx,
         account,
@@ -672,6 +745,20 @@ export class AccountAuthService {
       "credential-change",
       now,
     );
+    // A pending email-change verification was authorized under the OLD
+    // credential. If it outlives the credential change, its holder can
+    // still confirm and move sign-in — and every future password reset —
+    // to an address they control, undoing the recovery. The revocation
+    // dies with the old credential exactly like the sessions above.
+    await revokePendingAccountTokens(tx, account.id, "emailChange", now);
+    // Outstanding password-reset links die with the old credential too.
+    // They were minted — possibly to a mailbox the attacker controls —
+    // inside the compromise window; once the credential moves, a surviving
+    // link would let its holder simply reset the password AGAIN and retake
+    // the account after the victim's own remediation. The consuming token
+    // of a reset in flight is already `used` by the time this runs
+    // (resetPassword marks it first), so the sweep cannot self-revoke.
+    await revokePendingAccountTokens(tx, account.id, "passwordReset", now);
     await this.audit.append(tx, {
       action: audit.action,
       actorId: account.id,

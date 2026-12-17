@@ -1,16 +1,20 @@
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
+  deleteAccountEmail,
   findAccountById,
   findAccountByVerifiedEmail,
+  findAccountTokenByHash,
   findAccountEmailByNormalized,
+  insertAccountEmail,
   insertAccountToken,
   listAccountEmails,
+  listAccountTokens,
   lockAccountById,
   lockAccountTokenByHash,
   markAccountEmailVerified,
   markAccountToken,
-  revokePendingAccountTokens,
+  revokePendingAccountTokensForTarget,
   type AccountRow,
   type AccountTokenType,
   type PlatformExecutor,
@@ -42,14 +46,19 @@ function isPasswordResettable(account: AccountRow): boolean {
  * single-use `pending → used | revoked | expired`; delivery exits
  * through `AUTH_MAILER`.
  *
- * Password reset is delivered ONLY to a VERIFIED address — primary OR
- * recovery (an offboarded employee recovers through their personal
- * recovery address) — revokes every platform session, and never
- * disables MFA. ACTIVE and INVITED Accounts are resettable; the reset
- * preserves `invited` status, so credential recovery never becomes
- * sign-in capability before a valid invitation links and activates the
- * Account. The request is oracle-free: an unknown/unverified address
- * answers `ok` like a known one.
+ * Password reset is delivered ONLY to the VERIFIED sign-in (primary)
+ * address — strict sign-in-email-only self-service: a verified recovery
+ * address never receives a normal reset (recovery-address-based recovery
+ * is a separate future workflow — adr/0008, V1 gate). Completing a reset
+ * revokes every platform session and never disables MFA. ACTIVE and
+ * INVITED Accounts are resettable; the reset preserves `invited` status,
+ * so credential recovery never becomes sign-in capability before a valid
+ * invitation links and activates the Account. The request is oracle-free:
+ * an unknown/unverified address answers `ok` like a known one. The
+ * operator seam ({@link mintPasswordResetForOperator}) is the deliberate
+ * exception to strict-primary RESOLUTION — a trusted operator may locate
+ * the Account by any verified address, and nothing is ever delivered to
+ * it: the raw token answers the operator alone.
  */
 @Injectable()
 export class AccountTokenService {
@@ -64,8 +73,11 @@ export class AccountTokenService {
   /** `POST /auth/password-reset/request` — public, oracle-free. */
   async requestPasswordReset(email: string, meta: RequestMeta): Promise<void> {
     const normalized = normalizeEmail(email);
+    // Strict sign-in-email-only: a normal password reset never routes
+    // through a verified recovery address — recovery-address-based
+    // recovery is a separate workflow (docs/adr/0008, V1 gate).
     const found = await this.platform.run((db) =>
-      findAccountByVerifiedEmail(db, normalized),
+      findAccountByVerifiedEmail(db, normalized, { kind: "primary" }),
     );
     if (found === undefined || !isPasswordResettable(found.account)) {
       await this.auth.event(
@@ -116,8 +128,10 @@ export class AccountTokenService {
     meta: RequestMeta,
   ): Promise<void> {
     const hash = this.tokens.hashToken(input.token);
-    const peek = await this.platform.transaction((tx) =>
-      lockAccountTokenByHash(tx, hash),
+    // Unlocked pre-read — garbage rejection only; the commit unit
+    // re-locks and revalidates under the Account row lock.
+    const peek = await this.platform.run((db) =>
+      findAccountTokenByHash(db, hash),
     );
     if (
       peek === undefined ||
@@ -146,6 +160,10 @@ export class AccountTokenService {
     }
     const newHash = await this.auth.assertAndHash(account, input.newPassword);
     await this.platform.transaction(async (tx) => {
+      // Account lock FIRST, then the token row — the catalog lock ordering
+      // (account-email.service.ts header): token-first here would deadlock
+      // against the email-change confirm/revoke consumers.
+      const lockedAccount = await lockAccountById(tx, account.id);
       const token = await lockAccountTokenByHash(tx, hash);
       if (token === undefined || token.status !== "pending") {
         throw invalidUserToken();
@@ -155,7 +173,6 @@ export class AccountTokenService {
       // not let this write resurrect or alter an unexpected Account state.
       // `applyCredential` never writes `status`, so a still-invited Account
       // remains invited through the reset.
-      const lockedAccount = await lockAccountById(tx, account.id);
       const target = await findAccountEmailByNormalized(tx, targetEmail);
       if (
         lockedAccount === undefined ||
@@ -166,6 +183,14 @@ export class AccountTokenService {
       ) {
         throw invalidUserToken();
       }
+      // The consuming token is marked used FIRST: applyCredential
+      // retires every other pending reset link (and the pending
+      // email-change verifications) authorized inside the compromise
+      // window, and the sweep must not catch this one on the way.
+      await markAccountToken(tx, token.id, {
+        status: "used",
+        usedAt: new Date(),
+      });
       await this.auth.applyCredential(
         tx,
         lockedAccount,
@@ -176,10 +201,6 @@ export class AccountTokenService {
           action: "account.password.reset",
         },
       );
-      await markAccountToken(tx, token.id, {
-        status: "used",
-        usedAt: new Date(),
-      });
     });
     await this.auth.event(
       {
@@ -191,23 +212,42 @@ export class AccountTokenService {
     );
   }
 
-  /** Re-send verification for the Account's unverified addresses. */
+  /**
+   * Re-send verification for the Account's unverified addresses — and
+   * for a STAGED recovery replacement, whose target matches no row by
+   * construction. Re-issuing is target-scoped: refreshing one link never
+   * burns another address's live verification.
+   */
   async requestEmailVerify(
     principal: PlatformPrincipal,
     meta: RequestMeta,
   ): Promise<void> {
-    const emails = await this.platform.run((db) =>
-      listAccountEmails(db, principal.accountId),
-    );
-    for (const email of emails.filter((e) => e.verifiedAt === null)) {
-      await this.issue(
+    const [emails, verifyTokens] = await this.platform.run(async (db) => {
+      const rows = await listAccountEmails(db, principal.accountId);
+      const tokens = await listAccountTokens(
+        db,
         principal.accountId,
         "emailVerify",
-        email.normalizedEmail,
-        {
-          ttlMs: VERIFY_TTL_HOURS * 3_600_000,
-        },
       );
+      return [rows, tokens] as const;
+    });
+    const rowTargets = new Set(emails.map((e) => e.normalizedEmail));
+    const targets = new Set(
+      emails.filter((e) => e.verifiedAt === null).map((e) => e.normalizedEmail),
+    );
+    for (const token of verifyTokens) {
+      if (
+        token.status === "pending" &&
+        token.targetEmail !== null &&
+        !rowTargets.has(token.targetEmail)
+      ) {
+        targets.add(token.targetEmail);
+      }
+    }
+    for (const target of targets) {
+      await this.issue(principal.accountId, "emailVerify", target, {
+        ttlMs: VERIFY_TTL_HOURS * 3_600_000,
+      });
     }
     await this.auth.event(
       {
@@ -219,10 +259,37 @@ export class AccountTokenService {
     );
   }
 
-  /** Consume a verification token — stamps the address `verified_at`. */
+  /**
+   * Consume a verification token — stamps the address `verified_at`.
+   *
+   * Two shapes share the `emailVerify` type:
+   * - a token whose target matches an EXISTING row verifies it in place
+   *   (first verification of a primary or a directly-added recovery row);
+   * - a token whose target matches NO row is a STAGED recovery
+   *   replacement (setRecoveryEmail never disturbs a working verified
+   *   row): consuming it atomically swaps the recovery row for the new
+   *   address, already verified. The swap re-validates the global
+   *   namespace and requires a recovery row to still exist — removal
+   *   wins over a stale staged link.
+   *
+   * Lock ordering follows the catalog discipline — Account row first,
+   * then the token row — so this consumer cannot deadlock against the
+   * email-change confirm/revoke consumers.
+   */
   async verifyEmail(token: string, meta: RequestMeta): Promise<void> {
     const hash = this.tokens.hashToken(token);
+    // Unlocked pre-read — Account-id discovery + garbage rejection only.
+    const peek = await this.platform.run((db) =>
+      findAccountTokenByHash(db, hash),
+    );
+    if (peek === undefined || peek.type !== "emailVerify") {
+      throw invalidUserToken();
+    }
     const accountId = await this.platform.transaction(async (tx) => {
+      const account = await lockAccountById(tx, peek.platformUserId);
+      if (account === undefined || account.status === "deleted") {
+        throw invalidUserToken();
+      }
       const row = await lockAccountTokenByHash(tx, hash);
       if (
         row === undefined ||
@@ -237,20 +304,62 @@ export class AccountTokenService {
         await markAccountToken(tx, row.id, { status: "expired" });
         return undefined;
       }
-      const email = (await listAccountEmails(tx, row.platformUserId)).find(
-        (e) => e.normalizedEmail === row.targetEmail,
-      );
-      if (email === undefined) throw invalidUserToken();
-      await markAccountEmailVerified(tx, email.id, now);
+      const emails = await listAccountEmails(tx, account.id);
+      const email = emails.find((e) => e.normalizedEmail === row.targetEmail);
+      if (email !== undefined) {
+        await markAccountEmailVerified(tx, email.id, now);
+        await markAccountToken(tx, row.id, { status: "used", usedAt: now });
+        await this.audit.append(tx, {
+          action: "account.email.verified",
+          actorId: row.platformUserId,
+          actorType: "user",
+          entityType: "account",
+          entityId: row.platformUserId,
+          changedFields: ["verifiedAt"],
+          newValues: { kind: email.kind, verifiedAt: now },
+          ...auditMeta(meta),
+        });
+        return row.platformUserId;
+      }
+
+      // No row carries the target — a staged recovery replacement.
+      // A failure here RETIRES the link and then answers with the
+      // expiration sentinel: throwing inside the transaction would roll
+      // the revocation back, leaving a link live that can complete once
+      // the blocking state clears — the error must be raised after the
+      // commit, exactly like the expired-token path.
+      const recovery = emails.find((e) => e.kind === "recovery");
+      if (recovery === undefined) {
+        // The recovery row was removed after staging — removal intent
+        // wins; the stale link dies instead of recreating the row.
+        await markAccountToken(tx, row.id, { status: "revoked", usedAt: now });
+        return undefined;
+      }
+      const conflict = await findAccountEmailByNormalized(tx, row.targetEmail);
+      if (conflict !== undefined) {
+        // Another Account occupied the address after staging — this link
+        // can never honestly complete, so it dies rather than lying in
+        // wait for the address to be released.
+        await markAccountToken(tx, row.id, { status: "revoked", usedAt: now });
+        return undefined;
+      }
+      await deleteAccountEmail(tx, recovery.id);
+      await insertAccountEmail(tx, {
+        platformUserId: account.id,
+        email: row.targetEmail,
+        normalizedEmail: row.targetEmail,
+        kind: "recovery",
+        verifiedAt: now,
+      });
       await markAccountToken(tx, row.id, { status: "used", usedAt: now });
       await this.audit.append(tx, {
-        action: "account.email.verified",
+        action: "account.recovery.replaced",
         actorId: row.platformUserId,
         actorType: "user",
         entityType: "account",
         entityId: row.platformUserId,
-        changedFields: ["verifiedAt"],
-        newValues: { kind: email.kind, verifiedAt: now },
+        changedFields: ["recoveryEmail"],
+        newValues: { kind: "recovery", verifiedAt: now, staged: true },
         ...auditMeta(meta),
       });
       return row.platformUserId;
@@ -267,6 +376,12 @@ export class AccountTokenService {
    * Account behind a VERIFIED address and returns the raw value to the
    * operator (no enumeration concern: it answers the operator).
    * `undefined` = no active/invited Account owns a verified address.
+   * Resolution is deliberately kind-less — the operator may locate the
+   * Account by ANY verified address (primary or recovery): nothing is
+   * ever delivered to it (`deliver: false`), so no access accrues to
+   * that mailbox. This is the admin-assisted shape the strict
+   * sign-in-only doctrine exempts — the primary-only rule governs the
+   * public self-service form, not the trusted operator channel.
    */
   async mintPasswordResetForOperator(
     email: string,
@@ -290,6 +405,20 @@ export class AccountTokenService {
     return { token, expiresAt, accountId: found.account.id };
   }
 
+  /**
+   * Issue + deliver a verification token for one address row (primary or
+   * recovery). Recovery enrollment uses this after replacing the row; the
+   * generic resend path uses {@link requestEmailVerify}.
+   */
+  async issueEmailVerification(
+    accountId: string,
+    target: string,
+  ): Promise<void> {
+    await this.issue(accountId, "emailVerify", target, {
+      ttlMs: VERIFY_TTL_HOURS * 3_600_000,
+    });
+  }
+
   /** Mint + store + deliver one token (re-issue revokes older pending). */
   private async issue(
     accountId: string,
@@ -299,7 +428,25 @@ export class AccountTokenService {
   ): Promise<string> {
     const raw = this.tokens.mintOpaqueToken();
     await this.platform.transaction(async (tx) => {
-      await revokePendingAccountTokens(tx, accountId, type, new Date());
+      // Account lock FIRST — the catalog lock ordering. The re-issue
+      // update below locks the existing token row and the insert needs a
+      // key-share on the Account (foreign-key check); consumers like
+      // resetPassword hold the account row lock while waiting on the same
+      // token. Without this lock the two orderings invert — issuance
+      // holds the token and waits on the account while confirmation
+      // holds the account and waits on the token — and PostgreSQL aborts
+      // one request with a deadlock error.
+      await lockAccountById(tx, accountId);
+      // Scoped to the TARGET: re-issuing verification for one address
+      // must not burn a live verification link staged for another —
+      // independent pending verifications coexist by design.
+      await revokePendingAccountTokensForTarget(
+        tx,
+        accountId,
+        type,
+        target,
+        new Date(),
+      );
       await insertAccountToken(tx, {
         platformUserId: accountId,
         type,

@@ -49,6 +49,30 @@ describe("adr/0008 global-account migration structure", () => {
     expect(scanned.at(-1)?.file).toBe("0092_business_webhook_deliveries.sql");
   });
 
+  it("carries the email-change/recovery vocabulary in the base CREATE scripts", () => {
+    // Pre-release consolidation: the schema is authored as-designed — the
+    // final vocabulary lives in the original CREATE TABLE scripts, never
+    // in follow-on ALTER migrations (no production databases exist; every
+    // deployment migrates fresh). emailChangeRevoke / email-change-revoke
+    // are RESERVED dormant members — the reversal design was removed
+    // before release (adr/0008) and no writer exists.
+    const tokens = read("0005_catalog_account_tokens.sql");
+    expect(tokens).toContain("'emailChangeRevoke'");
+    const events = read("0012_catalog_account_auth_events.sql");
+    for (const type of [
+      "email-change-request",
+      "email-change",
+      "email-change-revoke",
+      "recovery-email-add",
+      "recovery-email-remove",
+    ]) {
+      expect(events).toContain(type);
+    }
+    expect(
+      files.filter((f) => /alter|vocabulary|credentials_changed/.test(f)),
+    ).toEqual([]);
+  });
+
   it("retires the per-tenant credential tables and the identity stub", () => {
     for (const gone of [
       /_catalog_identity_stubs\.sql$/,
@@ -84,6 +108,7 @@ describe("adr/0008 global-account migration structure", () => {
     expect(sql).toContain(
       "status IN ('invited', 'active', 'disabled', 'deleted')",
     );
+    expect(sql).toContain("credentials_changed_at timestamptz");
     expect(sql).not.toMatch(/\bnormalized_email\b/);
     const emails = byTable("catalog", "account_emails").sql;
     expect(emails).toContain(

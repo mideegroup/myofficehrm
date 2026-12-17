@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 1.20
+version: 1.23
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D25), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity), adr/0010 (placement routing)
-last-updated: 2026-12-15
+last-updated: 2026-12-17
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -143,6 +143,13 @@ Account (platform_users):
                           -- lockout control — the per-(account, ip)
                           -- dimension is counted from AccountAuthEvent
   lastPasswordChangeAt
+  credentialsChangedAt  -- credential-state epoch: any write to the
+                          -- sign-in credential state (password set/
+                          -- change/reset, completed sign-in email
+                          -- change) bumps it; the stateless MFA login
+                          -- challenge is rejected when minted before it,
+                          -- so authentication-in-progress dies with the
+                          -- retired credential state
   mfaEnabled
   totpSecret              -- `pdek1.` envelope under the platform DEK
   lastLoginAt
@@ -195,11 +202,18 @@ invite token stays tenant-side — §3 UserToken). A password-reset token may
 be issued for an `active` or `invited` Account behind a verified address;
 consuming it rotates the credential but never changes Account status, so an
 interrupted invited Account can recover without becoming sign-in capable.
+A primary-email change mints a single `emailChange` token (`adr/0008`):
+it verifies the NEW address (24h), and completion rewrites the primary row
+and revokes every platform session with credential-change semantics. The
+`emailChangeRevoke` type is dormant vocabulary — automatic reversal was
+removed (adr/0008); the previous address receives informational
+notifications only.
 
 ```text
 id
 platformUserId
-type                    -- passwordReset | emailVerify | emailChange
+type                    -- passwordReset | emailVerify | emailChange |
+                        --   emailChangeRevoke (dormant — reversal removed)
 targetEmail?            -- the address the token was sent to / verifies
 tokenHash               -- sha256; raw never stored
 expiresAt, usedAt?, status (pending | used | revoked | expired)
@@ -259,7 +273,9 @@ Operator authority is a grant — never implied by having an Account.
 
 ### AccountAuthEvent
 Global login telemetry (login, logout, mfa-challenge, token-refresh,
-password-reset, email-change, lockout) — platform-side, the counterpart
+password-reset, email-verify, email-change-request, email-change,
+email-change-revoke, recovery-email-add, recovery-email-remove, lockout)
+— platform-side, the counterpart
 of the tenant `AuthenticationEvent` (§3), which records tenant entry.
 
 ```text

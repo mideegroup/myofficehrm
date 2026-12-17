@@ -5,6 +5,7 @@ import type { MfaEnrollData } from "@myofficehrm/contracts";
 import {
   consumeMfaRecoveryCode,
   findAccountById,
+  insertAccountAuthEvent,
   listAccountEmails,
   listUnusedMfaRecoveryCodes,
   lockAccountById,
@@ -13,7 +14,9 @@ import {
   setAccountMfa,
   setAccountMfaEnabled,
   type AccountRow,
+  type PlatformDb,
   type PlatformExecutor,
+  type PlatformTx,
 } from "@myofficehrm/db-catalog";
 import { KmsUnavailableError } from "@myofficehrm/sdk";
 
@@ -305,6 +308,30 @@ export class AccountMfaService {
       );
       throw unauthenticated("Invalid or expired MFA challenge");
     }
+    // Credential-epoch check: the challenge is a stateless artifact of
+    // authentication-in-progress authorized under the credential state
+    // at mint time. A password change/reset or a completed sign-in email
+    // change revokes every SESSION — the same state move must also kill
+    // half-completed authentication, or a challenge minted under the old
+    // credentials (with factor access) still completes into a fresh
+    // session after the victim remediates. Step-up challenges need no
+    // check here: they bind to a live platform session, which credential
+    // revocation already kills.
+    if (
+      account.credentialsChangedAt !== null &&
+      (claims.iatms ?? 0) <= account.credentialsChangedAt.getTime()
+    ) {
+      await this.auth.event(
+        {
+          eventType: "mfa-verify",
+          success: false,
+          failureReason: "credentials-changed",
+          platformUserId: account.id,
+        },
+        meta,
+      );
+      throw unauthenticated("Invalid or expired MFA challenge");
+    }
     if (!(await this.verifyFactor(account, input, meta))) {
       await this.auth.event(
         {
@@ -397,6 +424,49 @@ export class AccountMfaService {
     );
   }
 
+  /**
+   * Re-authentication factor check for sensitive self-service writes
+   * (email/recovery changes) — TOTP, or a single-use recovery code. This
+   * is deliberately a fresh proof: a session's existing mfaVerifiedAt
+   * does not substitute for the factor prompt these operations require.
+   *
+   * Everything writes through the caller's tx: the recovery-code lookup,
+   * consumption, and telemetry roll back when a write is rejected after
+   * the factor proof (a conflicting address, a validation failure) — a
+   * rejected edit must not burn a one-use code. The atomic conditional
+   * UPDATE keeps the one-use guarantee under concurrent submissions: the
+   * loser's consume matches zero rows.
+   */
+  async verifyReauthenticationFactorInTx(
+    tx: PlatformTx,
+    account: AccountRow,
+    input: { code?: string; recoveryCode?: string },
+    meta: RequestMeta,
+  ): Promise<boolean> {
+    if (input.code !== undefined) {
+      const secret = await this.loadSecret(account, tx);
+      return secret !== undefined && verifyTotp(secret, input.code, Date.now());
+    }
+    if (input.recoveryCode === undefined) return false;
+    const hash = this.tokens.hashToken(
+      normalizeRecoveryCode(input.recoveryCode),
+    );
+    const unused = await listUnusedMfaRecoveryCodes(tx, account.id);
+    const match = unused.find((row) => row.codeHash === hash);
+    const consumed =
+      match !== undefined &&
+      (await consumeMfaRecoveryCode(tx, match.id, new Date()));
+    await insertAccountAuthEvent(tx, {
+      eventType: "recovery-code",
+      success: consumed,
+      platformUserId: account.id,
+      ...(consumed ? {} : { failureReason: "bad-code" }),
+      ip: meta.ip ?? null,
+      userAgent: meta.userAgent ?? null,
+    });
+    return consumed;
+  }
+
   /** TOTP, or a single-use recovery code (consumed atomically). */
   private async verifyFactor(
     account: AccountRow,
@@ -432,8 +502,14 @@ export class AccountMfaService {
     return consumed;
   }
 
-  /** The sealed secret → key bytes; `undefined` = unreadable/absent. */
-  private async loadSecret(account: AccountRow): Promise<Buffer | undefined> {
+  /** The sealed secret → key bytes; `undefined` = unreadable/absent.
+   *  `db` threads the caller's transaction into the DEK key lookup so
+   *  in-transaction verification never waits on a second pooled
+   *  connection (the pool-starvation pattern). */
+  private async loadSecret(
+    account: AccountRow,
+    db?: PlatformDb | PlatformTx,
+  ): Promise<Buffer | undefined> {
     if (account.totpSecret === null) return undefined;
     try {
       return base32Decode(
@@ -442,6 +518,7 @@ export class AccountMfaService {
           field: "platform_users.totp_secret",
           accountId: account.id,
           ciphertext: account.totpSecret,
+          ...(db === undefined ? {} : { db }),
         }),
       );
     } catch (err) {

@@ -2,12 +2,15 @@ import { createBrowserRouter } from "react-router";
 import { LoginPage } from "../features/auth/login-page";
 import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
+import { EmailChangeConfirmPage } from "../features/auth/email-change-confirm-page";
 import { MfaEnrollPage } from "../features/auth/mfa-enroll-page";
 import { RequireAuth } from "../features/auth/require-auth";
 import { TenantPickerPage } from "../features/auth/tenant-picker-page";
 import { DashboardPage } from "../features/dashboard/dashboard-page";
 import { EmployeeDetailPage } from "../features/employees/employee-detail-page";
 import { EmployeesPage } from "../features/employees/employees-page";
+import { AccountSecurityStandalone } from "../features/account/account-security-standalone";
+import { RequirePlatformSession } from "../features/auth/require-platform-session";
 import { ProfilePage } from "../features/profile/profile-page";
 import {
   StudioDashboardsPage,
@@ -62,6 +65,13 @@ export const router = createBrowserRouter([
     element: <ResetPasswordPage />,
     errorElement: <RouteError standalone />,
   },
+  // PR-D — the emailed email-change links land here (public,
+  // token-carrying): confirm verifies the NEW address.
+  {
+    path: "/email-change/confirm",
+    element: <EmailChangeConfirmPage />,
+    errorElement: <RouteError standalone />,
+  },
   // adr/0008 — the second step of the token exchange (platform session,
   // no tenant entered yet) and the MFA enrollment gate.
   {
@@ -72,6 +82,19 @@ export const router = createBrowserRouter([
   {
     path: "/mfa-enroll",
     element: <MfaEnrollPage />,
+    errorElement: <RouteError standalone />,
+  },
+  // The Account self-service surface is platform-scoped, not tenant
+  // work — it stands outside the app shell behind a platform-session
+  // guard so a user with no usable membership can still reach their
+  // credentials (the shell requires an entered tenant).
+  {
+    path: "/account/security",
+    element: (
+      <RequirePlatformSession>
+        <AccountSecurityStandalone />
+      </RequirePlatformSession>
+    ),
     errorElement: <RouteError standalone />,
   },
   {

@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.12
+version: 0.14
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
 depends-on: 00 (F5, F7, F8, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes),
             adr/0008 (Accounts + token exchange)
-last-updated: 2026-12-15
+last-updated: 2026-12-17
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -184,6 +184,32 @@ Rules:
   (`03` §3 Session) affects that tenant only; the same platform session
   cannot silently re-enter that tenant during refresh/reselection and must
   sign in globally again.
+- **Account self-service** (platform routes, re-authenticated):
+  `POST /auth/email/change/request` starts a primary-email change —
+  password re-authentication plus a fresh second factor when the Account
+  is MFA-enrolled; the api rejects an address present anywhere in the
+  global account-email namespace, mails the verification token to the NEW
+  address (`POST /auth/email/change/confirm` consumes it — public,
+  token-carrying, constant-shape: a consumed/expired/unknown token answers
+  identically), and mails the CURRENT address an informational security
+  notice that carries no action link. Confirming moves sign-in to the
+  verified new address, kills EVERY platform session (tenant sessions die
+  with them), retires any outstanding password-reset links, and mails the
+  PREVIOUS address a second informational notice — again with no action
+  link: a recipient who does not recognize the change is directed to
+  their administrator (administrator-assisted recovery is a V1-gated
+  capability — `docs/roadmap/account-security-deferred.md`).
+  `POST /auth/password-reset/request` resolves the verified sign-in
+  (primary) address only — a recovery address, verified or not, never
+  receives a normal reset; recovery-address-based recovery is a separate
+  future workflow.
+  `POST /auth/recovery-email` adds or replaces the recovery address
+  (same re-authentication; the row starts unverified and the primary
+  address is notified); `POST /auth/recovery-email/remove` removes it.
+  Recovery verification rides the ordinary `POST /auth/email/verify` flow.
+  The Account view on login/refresh/`GET /auth/account` carries the
+  primary and recovery addresses with their verified state and any
+  pending primary-change target.
 
 ## 5. Conventions (canon — every endpoint follows)
 

@@ -183,6 +183,52 @@ export async function markAccountEmailVerified(
     .where(eq(accountEmails.id, id));
 }
 
+/** One address row of an Account by kind — primary/recovery lookup. */
+export async function findAccountEmailByKind(
+  db: Db,
+  platformUserId: string,
+  kind: "primary" | "recovery",
+): Promise<AccountEmailRow | undefined> {
+  const [row] = await db
+    .select()
+    .from(accountEmails)
+    .where(
+      and(
+        eq(accountEmails.platformUserId, platformUserId),
+        eq(accountEmails.kind, kind),
+      ),
+    )
+    .limit(1);
+  return row;
+}
+
+/**
+ * Move an address row to a different address in place — the primary-email
+ * change/revoke path preserves the row identity while the global
+ * normalized-email unique index arbitrates cross-account races.
+ */
+export async function updateAccountEmailAddress(
+  db: Db,
+  id: string,
+  input: { email: string; normalizedEmail: string; verifiedAt: Date },
+): Promise<AccountEmailRow | undefined> {
+  const rows = await db
+    .update(accountEmails)
+    .set({ ...input, updatedAt: new Date() })
+    .where(eq(accountEmails.id, id))
+    .returning();
+  return rows[0];
+}
+
+/** Delete one address row — recovery replacement/removal. */
+export async function deleteAccountEmail(db: Db, id: string): Promise<number> {
+  const rows = await db
+    .delete(accountEmails)
+    .where(eq(accountEmails.id, id))
+    .returning({ id: accountEmails.id });
+  return rows.length;
+}
+
 export async function setAccountStatus(
   db: Db,
   id: string,
@@ -249,10 +295,26 @@ export async function setAccountPassword(
       passwordProfileLength: input.profileLength,
       passwordProfileClasses: input.profileClasses,
       lastPasswordChangeAt: input.changedAt,
+      credentialsChangedAt: input.changedAt,
       failedLoginAttempts: 0,
       lockedUntil: null,
       updatedAt: new Date(),
     })
+    .where(eq(platformUsers.id, id));
+}
+
+/** Bump the credential-state epoch without touching the password —
+ *  the sign-in email change path: authentication-in-progress (the
+ *  stateless MFA login challenge) was authorized under the retired
+ *  credential state and must die with it. */
+export async function markAccountCredentialsChanged(
+  db: Db,
+  id: string,
+  at: Date,
+): Promise<void> {
+  await db
+    .update(platformUsers)
+    .set({ credentialsChangedAt: at, updatedAt: new Date() })
     .where(eq(platformUsers.id, id));
 }
 
@@ -499,7 +561,7 @@ export async function findLivePlatformSession(
   return row;
 }
 
-// ── Account tokens (passwordReset | emailVerify | emailChange) ────────
+// ── Account tokens (passwordReset | emailVerify | emailChange[Revoke]) ─
 
 export type AccountTokenRow = typeof accountTokens.$inferSelect;
 export type AccountTokenType = AccountTokenRow["type"];
@@ -591,6 +653,29 @@ export async function revokePendingAccountTokens(
       and(
         eq(accountTokens.platformUserId, platformUserId),
         eq(accountTokens.type, type),
+        eq(accountTokens.status, "pending"),
+      ),
+    );
+}
+
+/** Re-issue semantics scoped to ONE target: older pending tokens of the
+ *  type die first, but only those aimed at the same address — verifying
+ *  one mailbox must never burn a live verification link for another. */
+export async function revokePendingAccountTokensForTarget(
+  db: Db,
+  platformUserId: string,
+  type: AccountTokenType,
+  targetEmail: string,
+  at: Date,
+): Promise<void> {
+  await db
+    .update(accountTokens)
+    .set({ status: "revoked", usedAt: at, updatedAt: new Date() })
+    .where(
+      and(
+        eq(accountTokens.platformUserId, platformUserId),
+        eq(accountTokens.type, type),
+        eq(accountTokens.targetEmail, targetEmail),
         eq(accountTokens.status, "pending"),
       ),
     );

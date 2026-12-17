@@ -89,7 +89,11 @@ describe("mfa challenge — short-lived bridge, not a session", () => {
       purpose: "mfa-challenge",
     });
     const claims = await tokens.verifyMfaChallenge(challenge, "mfa-challenge");
-    expect(claims).toEqual({ sub: ACCOUNT, purpose: "mfa-challenge" });
+    expect(claims).toEqual({
+      sub: ACCOUNT,
+      purpose: "mfa-challenge",
+      iatms: expect.any(Number),
+    });
     expect(claims).not.toHaveProperty("tid");
 
     const access = await tokens.signPlatformAccessToken({
@@ -119,7 +123,12 @@ describe("mfa challenge — short-lived bridge, not a session", () => {
     });
     await expect(
       tokens.verifyMfaChallenge(stepUp, "mfa-step-up"),
-    ).resolves.toEqual({ sub: ACCOUNT, purpose: "mfa-step-up", psid: PSID });
+    ).resolves.toEqual({
+      sub: ACCOUNT,
+      purpose: "mfa-step-up",
+      psid: PSID,
+      iatms: expect.any(Number),
+    });
   });
 });
 

@@ -7,6 +7,131 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Account self-service hardening — email change + recovery** (2026-12-15,
+  `feature/account-recovery`, pending review): ADR 0008 "Email change and
+  account recovery" lands end to end. Re-authenticated (password + fresh
+  factor when MFA-enrolled) primary-email change with global-namespace
+  rejection across primary AND recovery rows of every Account; the two-token
+  design mails verification to the NEW address and a 7-day "not me" revoke
+  link to the OLD one. Confirm mutates the primary row in one locked
+  platform transaction; revoke reverts it, kills every platform session
+  (tenant sessions die via psid) with constant-shape answers for
+  consumed/expired/unknown tokens, and retires any pending verification
+  token so a public confirm cannot re-apply the change. Recovery-email
+  add/replace/remove re-authenticate, start unverified (never a reset
+  target until verified through the ordinary email-verify flow), and
+  notify the primary address. The token/event vocabularies — the dormant
+  `emailChangeRevoke` on `account_tokens` and the kebab-case
+  email-change/recovery events on `account_auth_events` — are authored
+  directly into the base CREATE TABLE migrations (pre-release: no
+  production databases exist, so the schema reads as-designed rather than
+  as a chain of forward ALTERs). Web gains the /account/security surface — MenuBuilder-style
+  slide-over sheets for sign-in email, recovery email (resend verification
+  included), password and MFA — plus the public /email-change/confirm and
+  /email-change/revoke landing pages (click-to-consume, never prefetch side
+  effects) and the user-menu entry (specs `03` v1.21, `13` v0.13).
+  Review hardening: re-authentication runs INSIDE the write transaction
+  against the locked Account row, so the credential/MFA state being checked
+  cannot change underneath the commit, and a write rejected after the
+  factor proof rolls the recovery-code consumption back — a rejected edit
+  never burns a one-use code. Re-auth and change-password password failures
+  consult and feed the account-wide soft lock, closing the password-check
+  oracle a hijacked session could otherwise grind at rate-limit pace.
+  Re-issue revokes older pending verification links but never `emailChangeRevoke`
+  remediation tokens — an attacker who confirmed one change can no longer
+  burn the victim's live reversal link by requesting another; a "not me"
+  whose revert is blocked because the old address was re-taken still kills
+  every platform session and leaves the link live for retry; password reset
+  retires outstanding email-change verifications authorized under the old
+  credential; every consumer that locks both Account and token rows takes
+  the Account lock first, so overlapping confirm/revoke/re-issue serialize
+  instead of deadlocking; `accountView` stops surfacing pending changes
+  whose confirmation window has lapsed; new-address input is syntax-validated
+  in the DTOs and the web forms against one shared predicate; and
+  /account/security moves outside the tenant shell behind a platform-session
+  guard (with a picker entry point), so a user whose last membership was
+  revoked can still reach their credentials — the post-password-change
+  tenant re-entry routes through the MFA step-up gate instead of dropping it.
+  Second review round: a COMPLETED reversal now retires every other pending
+  `emailChangeRevoke` link, so an intermediate mailbox of an attacker's
+  chain cannot re-walk the restoration backwards into reset authority;
+  password CHANGE retires outstanding email-change verifications exactly
+  like reset (the revocation moved inside `applyCredential`, the shared
+  credential-change unit); re-authentication never acquires a second pool
+  connection inside its write transaction — the credential-policy and
+  platform-DEK key reads thread the caller's tx, closing the
+  pool-starvation deadlock a burst of authenticator-protected edits could
+  otherwise hang the whole runtime pool with (instrumented regression
+  test: zero nested pool reads); recovery replacement is now STAGED — a
+  verified recovery row is never deleted before its replacement verifies,
+  the pending replacement lives in the verification token and the
+  emailVerify consumer performs the atomic swap (re-requesting retires
+  older staged links, removal kills them, resend re-issues them, the
+  account view surfaces `pendingRecoveryEmail`), and replacing a verified
+  row is refused outright where verification delivery is unavailable
+  (`AuthMailer.canDeliver()` — the shipped Noop seam is honest about its
+  incapability); verification re-issue is target-scoped so independent
+  pending verifications coexist; and the shared email syntax predicate
+  enforces the 63-character DNS label limit.
+  Third review round: the reversal-chain sweep is depth-aware — a
+  completed reversal retires only NEWER revoke links, so an attacker who
+  clicks an intermediate mailbox's link first can no longer burn the
+  owner's deeper remediation, while the owner's restoration still kills
+  every intermediate link of the chain; replacing an unverified recovery
+  address retires the former mailbox's outstanding verification link —
+  unswept, its rowless target would read as a staged replacement and the
+  click would install the abandoned address as the VERIFIED recovery;
+  completing (or changing) a password retires every other outstanding
+  reset link, so a reset link sitting in a compromised mailbox cannot be
+  used to retake the account after the victim's own remediation;
+  staged-replacement clicks that fail on a claimed or removed target now
+  commit the link's revocation before answering (return-sentinel instead
+  of in-transaction throw), so the dead link cannot complete later when
+  the blocking state clears; token issuance takes the Account row lock
+  before touching token rows — the same ordering as every consumer — so
+  overlapping reset reissue and confirmation serialize instead of
+  deadlocking (plus the resetPassword peek no longer takes a pointless
+  row lock outside the commit unit).
+  Design simplification (2026-12-16, owner-directed): automatic email
+  reversal is REMOVED. Bearer reversal links create an adversarial
+  ordering game with no correct sweep semantics — a kill-all sweep lets
+  a faster (or pre-clicking) attacker burn the victim's only remediation,
+  a depth-aware sweep leaves stale former-mailbox authority alive after
+  recovery — so the victim's remediation moves to the verified recovery
+  method and administrator-assisted paths, both mandatory V1 release
+  gates (docs/roadmap/account-security-deferred.md). The sign-in email
+  change is now single-token: verification of the NEW address completes
+  the change in one locked transaction and revokes every platform session
+  (credential-grade — the user signs in fresh); the previous address
+  receives informational security notifications at request time and at
+  completion, neither carrying any reversal or recovery link and both
+  advising administrator contact for unauthorized changes. Password
+  reset resolves the verified PRIMARY only — never a recovery address:
+  recovery-address-based recovery is a separate workflow with its own
+  verification, rate-limiting, and audit discipline. The
+  `emailChangeRevoke` token/event vocabulary stays dormant in the
+  schema (no migration, no contraction); the revoke consumer, endpoint,
+  landing page, and sweep machinery are deleted. The api now warns
+  loudly at production bootstrap when the bound mailer cannot deliver —
+  the notifications are the victim's only detection channel, and the
+  real delivery integration is itself a V1 gate. Specs `07` v0.10,
+  `03` v1.22.
+  Security review fixes (2026-12-17): the stateless MFA login challenge
+  is now bound to a credential-state epoch —
+  `platform_users.credentials_changed_at` (authored into the base 0002
+  migration), bumped by every credential
+  write (password set/change/reset through `setAccountPassword`,
+  sign-in email change at confirm) — so authentication-in-progress
+  authorized under retired credentials can no longer complete into a
+  fresh session after the victim remediates (CWE-613); and the
+  confirm-time verification sweep is scoped to the retired address
+  exactly, fixing collateral damage where the rowless-orphan sweep
+  killed legitimate staged recovery replacements in flight (a staged
+  replacement is rowless BY DESIGN until its verification completes).
+  Regression proofs: password-change and email-change both kill
+  outstanding challenges while fresh logins challenge and complete;
+  a staged recovery replacement survives a sign-in change and swaps
+  atomically. Spec `03` v1.23.
 - **Global Accounts and platform → tenant token exchange** (2026-12-14,
   `feature/platform-accounts`, pending review): ADR 0008 catalog credential
   ownership, verified Account emails, platform sessions and global MFA sealed

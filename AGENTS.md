@@ -190,6 +190,14 @@ proves every denied edge fires and every allowed edge stays silent
   grep the `*.integration.spec.ts` files for affected keys and run the
   DB-gated suites explicitly (P4-T9's employee-route addition silently
   staled two P4-T8 expectations; caught only in P4-T10 review).
+  Run them with the role-canonical URLs from `.env.example`
+  (`app_runtime` for BUSINESS/CATALOG, `app_migration` for MIGRATION)
+  — never as the superuser: postgres bypasses RLS, which breaks
+  tenant-scoped fixture semantics (cross-tenant rows become visible,
+  seeding guards misfire) and catalog-table ownership/erasure grants,
+  producing deterministic FK/permission failures unrelated to the code
+  under test. The database itself must also be bootstrapped + applied
+  through those roles, or catalog tables end up owned by the superuser.
 - **Runtime:** `cp .env.example .env` → `docker compose up --build` —
   api on `:3000` (`/health` returns the canon envelope), web on `:80`,
   postgres loopback-only on `127.0.0.1:5432`. The one-shot `migrate`

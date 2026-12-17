@@ -13,6 +13,39 @@
  * never redefine (P1-T4, adr/0006, adr/0008).
  */
 
+/**
+ * Pragmatic email syntax validation for NEW address input — shared by the
+ * api DTOs and the web forms so a malformed value is rejected before
+ * submission, never after a write. One `@`, a dot-atom local part (no
+ * whitespace, no leading/trailing/consecutive dots), and a dotted domain
+ * of alphanumeric/hyphen labels within DNS limits (≤63 chars each, no
+ * leading/trailing hyphens).
+ * This is deliberately stricter than the lookup-only DTOs (login/reset
+ * request): a malformed address accepted as a NEW primary/recovery row
+ * replaces a working verified one with a mailbox that can never receive
+ * mail — `pat@example..com` passes naive `@`-and-a-dot checks exactly
+ * that way.
+ */
+export function isValidEmailAddress(value: string): boolean {
+  if (value.length < 3 || value.length > 320) return false;
+  const at = value.indexOf("@");
+  if (at <= 0 || at !== value.lastIndexOf("@")) return false;
+  const local = value.slice(0, at);
+  const domain = value.slice(at + 1);
+  if (local.length > 64 || domain.length > 255) return false;
+  if (!/^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+$/.test(local)) return false;
+  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) {
+    return false;
+  }
+  const labels = domain.split(".");
+  if (labels.length < 2) return false;
+  return labels.every(
+    (label) =>
+      label.length <= 63 &&
+      /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label),
+  );
+}
+
 /** Canon `error.code` values the auth surface emits (stable machines). */
 export const AUTH_ERROR_CODES = {
   /** Credential failures — ONE shape for unknown account, wrong
@@ -71,8 +104,24 @@ export interface MfaStepUpDetails {
 /** The person's global Account (catalog — adr/0008). */
 export interface AccountView {
   id: string;
-  /** The verified primary (sign-in) address. */
+  /** The current primary (sign-in) address — the old address while a
+   *  change awaits confirmation. */
   email: string;
+  /** Whether the current primary address is verified. */
+  emailVerified: boolean;
+  /** The recovery address, or null when none is configured. */
+  recoveryEmail: string | null;
+  /** Whether the recovery address is verified — password reset uses it
+   *  only when this is true. */
+  recoveryEmailVerified: boolean;
+  /** The staged recovery-replacement target awaiting its verification
+   *  token, or null when no replacement is pending. While set, the
+   *  current `recoveryEmail` is still the effective one — the staged
+   *  address takes over only when its verification completes. */
+  pendingRecoveryEmail: string | null;
+  /** The pending primary-change target awaiting its verification token,
+   *  or null when no change is pending. */
+  pendingPrimaryEmail: string | null;
   displayName: string;
   status: string;
   mfaEnabled: boolean;

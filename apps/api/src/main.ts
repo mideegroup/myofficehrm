@@ -3,9 +3,11 @@ import "reflect-metadata";
 import { ConfigService } from "@nestjs/config";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
+import { Logger } from "@nestjs/common";
 import type { LogLevel } from "@nestjs/common";
 
 import { AppModule } from "./app.module.js";
+import { AUTH_MAILER, type AuthMailer } from "./shared/auth/mailer.js";
 import type { Env } from "./shared/config/env.schema.js";
 
 // Bootstrap-time logger levels — ConfigModule still validates LOG_LEVEL for
@@ -40,6 +42,26 @@ async function bootstrap(): Promise<void> {
   // No `X-Powered-By: Express` — the framework banner is free
   // fingerprinting surface for zero value (review N7).
   app.disable("x-powered-by");
+
+  // A production deployment whose mailer cannot deliver discards every
+  // security-critical notification — verification links, reset links,
+  // and the sign-in-email change notices that are the victim's only
+  // detection channel. The mail delivery integration is a V1 release
+  // gate; until it lands this warning is the only tripwire against a
+  // silently incapable production deployment.
+  const mailer = app.get<AuthMailer>(AUTH_MAILER);
+  if (
+    config.get("NODE_ENV", { infer: true }) === "production" &&
+    !mailer.canDeliver()
+  ) {
+    Logger.error(
+      "SECURITY WARNING: no mail delivery is configured — verification, " +
+        "password-reset, and account-security notification emails are being " +
+        "silently discarded. Configure a delivery-capable mailer before " +
+        "serving real users.",
+      "Bootstrap",
+    );
+  }
 
   app.enableShutdownHooks();
   await app.listen(port);

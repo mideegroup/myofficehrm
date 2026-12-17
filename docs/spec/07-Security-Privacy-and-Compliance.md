@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.9
+version: 0.10
 owner: product owner
 depends-on: 00 (non-negotiables, F6–F8, D7, D23), 03 (§9 field groups,
             entities), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity)
-last-updated: 2026-12-15
+last-updated: 2026-12-16
 -->
 
 HR systems hold the most sensitive data a company owns — salaries, bank
@@ -55,17 +55,27 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
   `MfaRecoveryCode` one-time recovery codes on the Account
 - **Emails** (`AccountEmail`): one global uniqueness namespace across
   primary and recovery addresses. Primary-email change requires
-  re-authentication (password + MFA when enrolled) and verification of the
-  new address, and notifies the old address with a 7-day "not me" revoke
-  link. A recovery email is verified before use; adding/changing it
-  requires re-authentication and notifies the primary address
-- **Password reset** (`AccountToken`) is delivered only to a *verified*
-  primary or recovery address — an offboarded employee who lost the
-  corporate mailbox recovers through their personal recovery email —
-  revokes all platform sessions, and never disables MFA. Active and
-  invited Accounts are both resettable; resetting an invited Account
-  preserves `invited` status, so recovery never becomes sign-in
-  capability before a valid invitation links and activates it
+  re-authentication (password + MFA when enrolled — step-up semantics),
+  keeps the current verified address active until the new address
+  verifies, completes in one locked platform transaction, and revokes
+  every platform session — the user signs in fresh with the new address.
+  The previous address receives informational security notifications
+  only (at request time and at completion) — no reversal or recovery
+  link exists; the notices advise contacting an administrator if the
+  change was unauthorized. Automatic email reversal was removed
+  deliberately (adr/0008): bearer reversal links have no correct sweep
+  semantics under adversarial click ordering. A recovery email is
+  verified before use; adding/changing it requires re-authentication
+  and notifies the primary address
+- **Password reset** (`AccountToken`) is delivered only to the *verified
+  primary* (the current sign-in address) — never to historical
+  addresses, never through a recovery address. Recovery-address-based
+  recovery is a separate workflow (V1 release gate —
+  `docs/roadmap/account-security-deferred.md`). Reset revokes all
+  platform sessions and never disables MFA. Active and invited Accounts
+  are both resettable; resetting an invited Account preserves `invited`
+  status, so recovery never becomes sign-in capability before a valid
+  invitation links and activates it
 - Global login telemetry → `AccountAuthEvent`; constant-shape failures
   (unknown account / wrong password / locked / non-active are
   indistinguishable in response and timing)

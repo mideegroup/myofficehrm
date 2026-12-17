@@ -233,16 +233,55 @@ ids remain ignored as resolution sources.
   primary and another account's recovery (reset ambiguity / takeover
   vector).
 - Primary email change requires re-authentication (password + MFA when
-  enrolled), verification of the new address, and notifies the old
-  address with a 7-day "not me" revoke link.
+  enrolled — step-up semantics: unenrolled users are never blocked for
+  lacking MFA). The current verified address stays active until the new
+  address verifies; verification completes the change in one locked
+  platform transaction and — being credential-grade — revokes every
+  platform session, so the user signs in fresh with the new address.
+- The previous address receives **informational security notifications
+  only** — one when the change is requested, one when it completes.
+  Neither carries a reversal or recovery link; both advise the recipient
+  to contact their administrator if the change was unauthorized.
+  **Automatic email reversal was removed deliberately** (2026-12-16):
+  bearer reversal links create an adversarial ordering game with no
+  correct sweep semantics — a kill-all sweep lets a faster (or
+  pre-clicking) attacker burn the victim's only remediation, while a
+  depth-aware sweep leaves stale former-mailbox authority alive after
+  recovery — and the victim's true remediation belongs to the verified
+  recovery method and administrator-assisted paths below.
 - A recovery email is verified before use; adding or changing it
-  requires re-authentication and notifies the primary address.
-- Password reset is delivered only to a **verified** primary or
-  recovery address, revokes all platform sessions, and never disables
+  requires re-authentication and notifies the primary address. Recovery
+  methods never include historical or original-registration addresses
+  automatically.
+- Password reset is delivered only to the **verified primary** (the
+  current sign-in address) — never to historical addresses and never
+  through a recovery address: recovery-address-based recovery is a
+  separate workflow with its own verification, rate-limiting, and audit
+  discipline. Reset revokes all platform sessions and never disables
   MFA. Active and invited Accounts are both resettable; reset preserves
   `invited` status, so a recipient can repair credentials interrupted
   by invitation revocation without becoming sign-in capable before a
   valid replacement invitation links and activates the Account.
+
+**Deferred to separate tasks — mandatory before the V1 release**
+(registered as V1 release gates; requirements captured in
+`docs/roadmap/account-security-deferred.md`):
+
+- **Account Recovery** — user-configured verified recovery methods
+  (multiple emails, mobile numbers) under User Profile, recovery flow
+  with hint-based method selection, rate limiting, enumeration
+  protection, and audit.
+- **Administrator-assisted recovery** — System Administrator authority:
+  sign-in email correction, secure password reset, authentication-factor
+  review, full session revocation, audited.
+- **Manage Users** administration menu.
+- **Email-history review** — user-visible sign-in email change history
+  with "Not Me" audit events (reusing the existing audit; no new table
+  without reviewing audit first; retention/erasure rules TBD).
+- **Self-hosted operator break-glass** recovery runbook.
+- **Mail + cache service integration** — until it lands, the Noop mailer
+  discards all security mail and the api warns loudly at production
+  bootstrap.
 
 ### Invite acceptance
 

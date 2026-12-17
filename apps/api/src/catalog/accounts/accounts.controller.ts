@@ -24,6 +24,8 @@ import type { Request, Response } from "express";
 
 import {
   changePasswordBody,
+  emailChangeConfirmBody,
+  emailChangeRequestBody,
   emailVerifyBody,
   inviteAcceptBody,
   loginBody,
@@ -35,6 +37,8 @@ import {
   parseBody,
   passwordResetBody,
   passwordResetRequestBody,
+  recoveryEmailAddBody,
+  recoveryEmailRemoveBody,
   refreshBody,
   selectTenantBody,
 } from "../../shared/auth/auth.dto.js";
@@ -67,6 +71,7 @@ import {
   AccountAuthService,
   type IssuedPlatformTokens,
 } from "./account-auth.service.js";
+import { AccountEmailService } from "./account-email.service.js";
 import { AccountMfaService } from "./account-mfa.service.js";
 import { AccountTokenService } from "./account-token.service.js";
 import { InviteAcceptService } from "./invite-accept.service.js";
@@ -105,6 +110,8 @@ export class AccountsController {
     @Inject(AccountMfaService) private readonly mfa: AccountMfaService,
     @Inject(AccountTokenService)
     private readonly accountTokens: AccountTokenService,
+    @Inject(AccountEmailService)
+    private readonly accountEmails: AccountEmailService,
     @Inject(TenantEntryService) private readonly entry: TenantEntryService,
     @Inject(InviteAcceptService) private readonly invites: InviteAcceptService,
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
@@ -293,6 +300,23 @@ export class AccountsController {
     return { data: { ok: true }, requestId: requestIdOf(request) };
   }
 
+  /** Email-change confirm — public, token-carrying. One platform
+   *  transaction moves the primary row to the verified new address. */
+  @Public()
+  @UseGuards(AuthRateLimitGuard)
+  @Post("email/change/confirm")
+  async emailChangeConfirm(
+    @Body() body: unknown,
+    @Req() request: Request & RequestWithId,
+  ): Promise<DataEnvelope<{ ok: true }>> {
+    const input = parseBody(emailChangeConfirmBody, body);
+    await this.accountEmails.confirmEmailChange(
+      input.token,
+      requestMeta(request),
+    );
+    return { data: { ok: true }, requestId: requestIdOf(request) };
+  }
+
   /** Invite accept — a signed-in caller links the current Account; a
    *  new person creates one (the token proves the address). */
   @Public()
@@ -402,6 +426,83 @@ export class AccountsController {
   ): Promise<DataEnvelope<{ ok: true }>> {
     await this.accountTokens.requestEmailVerify(
       principal,
+      requestMeta(request),
+    );
+    return { data: { ok: true }, requestId: requestIdOf(request) };
+  }
+
+  /** Primary-email change request — re-authenticated (password +
+   *  fresh MFA when enrolled). The verification link goes to the NEW
+   *  address; the OLD address receives an informational notice — no
+   *  action link exists. */
+  @UseGuards(AuthRateLimitGuard)
+  @Post("email/change/request")
+  async emailChangeRequest(
+    @CurrentAccount() principal: PlatformPrincipal,
+    @Body() body: unknown,
+    @Req() request: Request & RequestWithId,
+  ): Promise<DataEnvelope<{ ok: true }>> {
+    const input = parseBody(emailChangeRequestBody, body);
+    await this.accountEmails.requestEmailChange(
+      principal,
+      {
+        newEmail: input.newEmail,
+        password: input.password,
+        ...(input.code === undefined ? {} : { code: input.code }),
+        ...(input.recoveryCode === undefined
+          ? {}
+          : { recoveryCode: input.recoveryCode }),
+      },
+      requestMeta(request),
+    );
+    return { data: { ok: true }, requestId: requestIdOf(request) };
+  }
+
+  /** Recovery-email add/replace — re-authenticated; the row starts
+   *  unverified and the verification link rides the ordinary
+   *  emailVerify flow. The PRIMARY address is notified. */
+  @UseGuards(AuthRateLimitGuard)
+  @Post("recovery-email")
+  async recoveryEmailAdd(
+    @CurrentAccount() principal: PlatformPrincipal,
+    @Body() body: unknown,
+    @Req() request: Request & RequestWithId,
+  ): Promise<DataEnvelope<{ ok: true }>> {
+    const input = parseBody(recoveryEmailAddBody, body);
+    await this.accountEmails.setRecoveryEmail(
+      principal,
+      {
+        email: input.email,
+        password: input.password,
+        ...(input.code === undefined ? {} : { code: input.code }),
+        ...(input.recoveryCode === undefined
+          ? {}
+          : { recoveryCode: input.recoveryCode }),
+      },
+      requestMeta(request),
+    );
+    return { data: { ok: true }, requestId: requestIdOf(request) };
+  }
+
+  /** Recovery-email removal — re-authenticated; the primary address is
+   *  notified. */
+  @UseGuards(AuthRateLimitGuard)
+  @Post("recovery-email/remove")
+  async recoveryEmailRemove(
+    @CurrentAccount() principal: PlatformPrincipal,
+    @Body() body: unknown,
+    @Req() request: Request & RequestWithId,
+  ): Promise<DataEnvelope<{ ok: true }>> {
+    const input = parseBody(recoveryEmailRemoveBody, body);
+    await this.accountEmails.removeRecoveryEmail(
+      principal,
+      {
+        password: input.password,
+        ...(input.code === undefined ? {} : { code: input.code }),
+        ...(input.recoveryCode === undefined
+          ? {}
+          : { recoveryCode: input.recoveryCode }),
+      },
       requestMeta(request),
     );
     return { data: { ok: true }, requestId: requestIdOf(request) };

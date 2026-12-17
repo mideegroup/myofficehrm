@@ -1,4 +1,5 @@
 import type {
+  AccountMeData,
   LoginResultData,
   MeData,
   MembershipView,
@@ -176,6 +177,137 @@ export const authApi = {
     await api("/auth/password-reset/confirm", {
       method: "POST",
       body: { token: input.token, newPassword: input.newPassword },
+      refreshOnUnauthenticated: false,
+    });
+  },
+
+  // ── Account self-service hardening (adr/0008 email change +
+  //    recovery, PR-D) ─────────────────────────────────────────────
+
+  /** Fresh Account read for the security surface — the context copy
+   *  is a login-time snapshot, never a live view. */
+  async account(): Promise<AccountMeData> {
+    const { data } = await api<AccountMeData>("/auth/account");
+    return data;
+  },
+
+  /** Password change — the api revokes EVERY platform session (tenant
+   *  sessions die with them) and issues a fresh one; applying the
+   *  returned pair keeps this tab on the new session. */
+  async changePassword(input: {
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<PlatformTokensData> {
+    const { data } = await api<PlatformTokensData>("/auth/change-password", {
+      method: "POST",
+      body: {
+        currentPassword: input.currentPassword,
+        newPassword: input.newPassword,
+      },
+      refreshOnUnauthenticated: false,
+    });
+    applyTokens(data);
+    return data;
+  },
+
+  /** Re-authenticated management writes carry the password (+ a
+   *  second factor when enrolled) — their 401s are answers, not
+   *  session-expiry signals, so refresh stays off. */
+  async requestEmailChange(input: {
+    newEmail: string;
+    password: string;
+    code?: string;
+    recoveryCode?: string;
+  }): Promise<void> {
+    await api("/auth/email/change/request", {
+      method: "POST",
+      body: {
+        newEmail: input.newEmail,
+        password: input.password,
+        ...(input.code === undefined ? {} : { code: input.code }),
+        ...(input.recoveryCode === undefined
+          ? {}
+          : { recoveryCode: input.recoveryCode }),
+      },
+      refreshOnUnauthenticated: false,
+    });
+  },
+
+  /** Public token consumption — the verification link sent to the
+   *  NEW address. */
+  async confirmEmailChange(input: { token: string }): Promise<void> {
+    await api("/auth/email/change/confirm", {
+      method: "POST",
+      body: { token: input.token },
+      refreshOnUnauthenticated: false,
+    });
+  },
+
+  /** Recovery-email add/replace — re-authenticated; the row starts
+   *  unverified. */
+  async setRecoveryEmail(input: {
+    email: string;
+    password: string;
+    code?: string;
+    recoveryCode?: string;
+  }): Promise<void> {
+    await api("/auth/recovery-email", {
+      method: "POST",
+      body: {
+        email: input.email,
+        password: input.password,
+        ...(input.code === undefined ? {} : { code: input.code }),
+        ...(input.recoveryCode === undefined
+          ? {}
+          : { recoveryCode: input.recoveryCode }),
+      },
+      refreshOnUnauthenticated: false,
+    });
+  },
+
+  async removeRecoveryEmail(input: {
+    password: string;
+    code?: string;
+    recoveryCode?: string;
+  }): Promise<void> {
+    await api("/auth/recovery-email/remove", {
+      method: "POST",
+      body: {
+        password: input.password,
+        ...(input.code === undefined ? {} : { code: input.code }),
+        ...(input.recoveryCode === undefined
+          ? {}
+          : { recoveryCode: input.recoveryCode }),
+      },
+      refreshOnUnauthenticated: false,
+    });
+  },
+
+  /** Resend verification to every unverified Account address (the
+   *  recovery sheet's resend action — platform-authenticated). */
+  async requestEmailVerify(): Promise<void> {
+    await api("/auth/email/request-verify", {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  /** MFA disable — re-authenticated (password + the factor being
+   *  retired). */
+  async disableMfa(input: {
+    password: string;
+    code?: string;
+    recoveryCode?: string;
+  }): Promise<void> {
+    await api("/auth/mfa/disable", {
+      method: "POST",
+      body: {
+        password: input.password,
+        ...(input.code === undefined ? {} : { code: input.code }),
+        ...(input.recoveryCode === undefined
+          ? {}
+          : { recoveryCode: input.recoveryCode }),
+      },
       refreshOnUnauthenticated: false,
     });
   },
