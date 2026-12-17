@@ -2,19 +2,20 @@
 
 <!--
 status: normative
-version: 0.9.4
+version: 0.9.5
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
-            D18, D19, D20, D23), adr/0008, adr/0009, 01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
+            D18, D19, D20, D23, D26), adr/0008, adr/0009, adr/0011,
+            01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
             conventions), 03 (§3 identity entities, §4–§5 organisation +
-            people canon, §8 platform entities, §9 field groups, §10
-            conventions + record lifecycle, §11 access rules), 05 (§4
-            pipeline contracts), 06 (§1 approvals, §2 events, §4
-            notifications), 07 (§2 authorization, §4 encryption, §5 file
+            people canon + employment-scoping framework, §8 platform entities,
+            §9 field groups, §10 conventions + record lifecycle, §11 access
+            rules), 05 (§4 pipeline contracts), 06 (§1 approvals, §2 events,
+            §4 notifications), 07 (§2 authorization, §4 encryption, §5 file
             security, §8 privacy), 08 (§4 security tests, §7 DoD), 09 (§4
             phase scope), 13 (§1 ESS surface, §5 conventions), 14 (§4
             metering, §5 portability), adr/0007 (conditions 10–12)
-last-updated: 2026-12-12
+last-updated: 2026-12-18
 -->
 
 Phase-2 build spec per `09` §4. Entity shapes live in `03` §§4–5 — they are
@@ -145,6 +146,11 @@ manual transition).
   overlapping active row is a write-time 422-class rejection; a future
   row (`startDate > today`, e.g. a pre-dated rehire) MAY coexist and
   becomes active on its start date (§3.3 application rules).
+- Employment-scoped writers follow `03` §5 / D26 exactly: default to the
+  stint covering the record's effective/event date; in the overlap
+  window, or for retro/future-dated writes, the caller MUST pass
+  `employment_id` explicitly; unresolved ambiguity rejects rather than
+  silently choosing the active stint.
 - `Employment.status` — canon names the column, not the values;
   **[DECIDED]** `active | future | ended` (derivation: `future` while
   `startDate` is ahead, `ended` once `endDate` lands or a
@@ -172,22 +178,31 @@ to all addresses (`03` §9 table rows `identity` covers `Address`).
 fields + field-group tags stand):
 
 - `CompensationRecord` — effective-dated (`effectiveFrom`/`effectiveTo`,
-  `03` §10). **[DECIDED]** windows for one employee MUST NOT overlap;
-  exactly one open-ended (`effectiveTo IS NULL`) row = the current
-  compensation. `reason` `hire|review|promotion|correction`; `correction`
-  supersedes, never edits, a prior row (append-only — audit needs the
-  trail). The mechanics landed in P2-T10: a correction's `supersedesId`
-  is written at INSERT on the NEW row (never an edit — `supersededBy`
-  derives at read), and a succession write closes the open-ended
-  predecessor's `effectiveTo` in the same transaction — the single
-  `UPDATE(effective_to)` column-grant seam on an otherwise
-  `SELECT, INSERT` table. A non-correction insert overlapping any live
-  window it cannot close → `409`; a `correction` must name a LIVE row on
-  the same employee → `422` otherwise. `amountMinor bigint` +
+  `03` §10) and **employment-scoped** (D26): each row binds
+  `(tenant_id, employment_id, employee_id)` to the owning stint.
+  **[DECIDED]** windows within one employment stint MUST NOT overlap;
+  exactly one open-ended (`effectiveTo IS NULL`) row per stint = the
+  current compensation for that stint. `reason`
+  `hire|review|promotion|correction`; `correction` supersedes, never
+  edits, a prior row (append-only — audit needs the trail). The mechanics
+  landed in P2-T10: a correction's `supersedesId` is written at INSERT on
+  the NEW row (never an edit — `supersededBy` derives at read), and a
+  succession write closes the open-ended predecessor's `effectiveTo` in
+  the same transaction — the single `UPDATE(effective_to)` column-grant
+  seam on an otherwise `SELECT, INSERT` table. A non-correction insert
+  overlapping any live window it cannot close → `409`; a `correction`
+  must name a LIVE row on the same employment → `422` otherwise, and a
+  correction chain never crosses a stint boundary. `amountMinor bigint` +
   `currencyCode char(3)` per `03` §10 / `00` D18 — wire shape per `13`
   §5, never major-unit floats. No update or delete route exists — a
-  wrong record is corrected, never removed; removal only rides the
-  `Employee` CASCADE (`03` §10's valueless-child rule).
+  wrong record is corrected, never removed. Erasure/retention uses the
+  owner-tier manifest path (`03` §11); employment-scoped compensation is
+  not a valueless person child disposable through runtime cascade.
+- **Rehire compensation (D26):** a rehire MUST write a new
+  `CompensationRecord` for the new stint with `reason=hire`. Old-stint
+  compensation never carries forward implicitly — not as a copied row,
+  not as an open-ended window, and not as the correction chain's
+  predecessor.
 - `BankAccount` — `accountNumber`/`routingCode` encrypted at rest
   (`03` §5/§9). **[DECIDED]** at most one `isPrimary = true` per
   employee — setting a new primary clears the old in the same
@@ -260,7 +275,7 @@ mutation + the outbox event + audit rows commit together or not at all
 | `reinstatement` | `Employee.status = active` — returns from suspension only (a `separated` employee returns via `rehire`, never this) | `{ suspensionEventId }` |
 | `resignation` | `Employment.endDate` + `status=ended`; `Employee.status=separated`; `Termination` row (voluntary class) | `{ noticeDate?, lastWorkingDate, reason }` |
 | `termination` | `Termination` row (terminationDate, lastWorkingDate, reasonCode, noticePeriodDays?); `Employment.endDate` + `status=ended`; `Employee.status=separated` | `{ reasonCode, noticePeriodDays? }` |
-| `rehire` | NEW `Employment` row — new `employeeNumber`, new period; `Employee.status=active`; mirrors updated | new employment snapshot + `priorEmploymentId` |
+| `rehire` | NEW `Employment` row — new `employeeNumber`, new period — plus the new stint's required `CompensationRecord(reason=hire)` (D26); `Employee.status=active`; mirrors updated | new employment snapshot + `priorEmploymentId` |
 
 - `managerId` writes through `promotion`/`transfer`/`hire`/`rehire` run
   the §4.4 cycle check in the same transaction AND a temporal
@@ -850,13 +865,18 @@ Recorded rulings:
 - New tenant-scoped tables carry `(tenant_id, id)` PKs, composite FKs,
   RLS+`FORCE` and `policy-coverage.json` enumeration — the `adr/0007`
   canon of the P1-T1 identity set (`phase-1-backlog` P1-T1).
-- Unique indexes: `Employment (tenant_id, employeeNumber)` · `Employee
+- Unique indexes: `Employment (tenant_id, employeeNumber)` · `Employment
+  (tenant_id, id, employeeId)` as the D26 composite-FK target · `Employee
   (tenant_id, userId)` partial · `TaxIdentifier (tenant_id, employeeId,
   country, type)` · `Address (tenant_id, employeeId, type)` ·
   normalized `(tenant_id, code)` on `LegalEntity` (canon) +
   `Department`/`CostCenter`/`Location` (§4.2/4.3 [DECIDED]) ·
   `Delegation` overlap guard is app-enforced (no clean exclusion
   constraint without an extension — recorded, not demanded).
+- Employment-scoped rows declare the D26 composite FK `(tenant_id,
+  employment_id, employee_id) → employments (tenant_id, id, employee_id)`;
+  compensation and termination retrofits to that shape are implementation
+  follow-up, not part of this documentation decision.
 - `LifecycleEvent` append-only grant posture per §3.1.
 
 ## 10. API & ESS Surface
@@ -871,6 +891,9 @@ Recorded rulings:
   `files/{id}/content` (signed issuance) · `imports` (upload → mapping
   → validate → import → summary) · the §6 row set ·
   `employees/{id}/{compensation,bank-accounts,tax-identifiers}`.
+  Compensation reads expose `employmentId`; writes accept it as the
+  explicit-stint discriminator whenever D26 resolution requires one and
+  always verify that the supplied stint belongs to the path employee.
 - ESS (`13` §1 — canon contract, embedded deploy per D13 default):
   Phase-2 subset = `GET /bff/v1/me` (+linked employee) ·
   `GET/PATCH /me/profile` — Phase-2 PATCH covers non-grouped own fields

@@ -2,10 +2,11 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.6
 owner: product owner
-depends-on: 00 (decisions), 12 (edition boundary), 15 (payroll detail)
-last-updated: 2026-12-12
+depends-on: 00 (decisions incl. D26), 12 (edition boundary), 15 (payroll
+            detail), adr/0011 (employment scoping)
+last-updated: 2026-12-18
 -->
 
 Two principles govern this document:
@@ -65,7 +66,9 @@ management** (resignation workflow, exit checklist, clearance, F&F handoff to
 payroll, exit interviews) · Expenses & claims · Assets · HR help desk/cases ·
 Policy management + acknowledgements · Compensation management (revision cycles,
 pay bands) · Benefits administration *(jurisdiction-dependent, premium
-candidate)* · Performance mgmt (goals, reviews, cycles) ·
+candidate)* · Retirement & pension administration *(country-neutral
+framework + jurisdiction rules, premium candidate)* · Performance mgmt
+(goals, reviews, cycles) ·
 Advanced attendance (shifts/roster, geofence, devices) `premium` ·
 Visual workflow designer `premium` · Advanced & scheduled reporting `premium` ·
 People analytics (headcount, attrition, absence trends) `premium` ·
@@ -121,6 +124,7 @@ The full map — every recorded module, version, edition, key dependencies.
 | Performance mgmt — goals, reviews, competencies, feedback, cycles | V2 | free | employees, workflows |
 | Compensation management | V2 | free | Grade, CompensationRecord |
 | Benefits administration | V2+ | premium candidate | jurisdiction pack |
+| Retirement & pension administration | V2+ | premium candidate | employment scoping (D26), payroll, jurisdiction pack |
 | Statutory pack #2 (Australia) + future packs | V2 | premium | pack interface, `15` |
 | Multi-company consolidation | V2 | premium | LegalEntity (F12) |
 | Shift basics (ShiftTemplate + ShiftAssignment) | V1.1 | free | WorkSchedule seam (`03` §4) |
@@ -175,12 +179,13 @@ One line each, recorded now so V2 doesn't redesign V1:
   rostered `ShiftAssignment` > `WorkSchedule` pattern > not-scheduled
   (`03` §4). Roster feeds attendance day-status AND the categorized
   payroll segments — the award-interpretation link (§3).
-- **Attendance → Payroll**: attendance aggregates AND categorized time
-  segments (hours by day-type, time-band, penalty category) are *inputs to
-  payroll runs* — segmentation exists so award/agreement interpretation
-  (`15`) can consume it later. Produced via the attendance module's public
-  interface, never by payroll reading attendance tables directly — and
-  neither module invents its own answer.
+- **Attendance → Payroll**: stint-keyed `AttendanceSegment` rows
+  (categorized hours by day-type, time-band, penalty category) are the
+  only attendance inputs to payroll runs — consumers aggregate/net them,
+  and segmentation exists so award/agreement interpretation (`15`) can
+  consume the same dimensions later. Produced via the attendance module's
+  public interface, never by payroll reading attendance tables directly —
+  and neither module invents its own answer.
 - **Leave → Payroll**: approved unpaid leave produces deduction inputs;
   leave **encashment** (cash-out — annual cap or on exit) produces earning
   inputs for the same run.
@@ -192,6 +197,16 @@ One line each, recorded now so V2 doesn't redesign V1:
   settlement the payroll run consumes.
 - **Compensation management → Payroll**: approved revision cycles write new
   `CompensationRecord` rows; payroll reads compensation only from there.
+- **Retirement/Pension ↔ Payroll**: employment-scoped enrolments and
+  elections are payroll inputs; calculated employee/employer contribution
+  outcomes are employment-scoped contribution records. Jurisdiction rules
+  stay in statutory packs (`15` §2); pension fund membership remains
+  person-scoped and scheme/plan definitions remain configuration (D26).
+
+Every pipeline contract for an employment-scoped record carries
+`employmentId` as its ownership key; `employeeId` may ride along as the
+D26 consistency guard or a person-centric display/filter convenience, but
+it is never the ownership key.
 
 Mechanism: modules publish domain events via the outbox (`03` §8, `00` D14)
 and expose read interfaces; cross-module table reads are a review violation.

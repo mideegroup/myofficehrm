@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.6.0
+version: 0.7.0
 owner: product owner
-last-updated: 2026-12-12
+last-updated: 2026-12-18
 -->
 
 This is the read-first document — the product's constitution. Everything else in
@@ -205,7 +205,8 @@ must resolve by deadline.
 | D22 | Module extension model | decided | ONE extension contract for every module kind (core/premium/partner/customer-developed): modules pin published `sdk`/`ui`/`theme`/`contracts` as versioned deps — never source refs into this repo; platform capabilities (concurrency UI, record-lock UI, App Launcher, slide-over sheets, workflows + future) are host-rendered and invoked/slotted via the sdk client contract, never vendored; module manifest declares id/version/`minPlatformVersion`/owned tables/permission keys/`recordType`s/nav/required capabilities; module tables carry a module-scoped prefix + every business-table invariant (tenant_id+RLS+FORCE, `rowversion`, erasure manifest, grant posture — checked structurally); one React runtime via externals enforced at module build; module load/migration failure isolates to the module; hosted catalog gates on review/signing; core modules dogfood the same contract | `02` §14 |
 | D23 | Tenant security principals + actor integrity | decided | `business.users.user_type ∈ {user, api_user, system_job, support}` + `is_visible` + status `invited/active/disabled/revoked`; constant `SYSTEM_PRINCIPAL_ID` per tenant; one `support` principal per operator per tenant; API keys bind to an `api_user` principal and inherit RBAC via `user_roles` (no `scopes` jsonb); **every tenant-scoped business table carries the uniform ownership/audit tail** `rowversion, created_by, created_at, updated_by, updated_at, deleted_by, deleted_at` (append-only tables included); every business actor column (the tail's `created_by`/`updated_by`/`deleted_by` + domain actors) is a composite FK → `users` (RESTRICT; NO ACTION on users' self-refs; tenantless ISO reference tables exempt); principals never hard-deleted at runtime (grant); subject erasure = anonymisation; `user_roles.scope_type ∈ {all, self, scoped}` | `03`,`07`,`adr/0009` |
 | D24 | Tenant placement routing seam | decided | `catalog.tenants.isolation_tier ∈ {shared, dedicated}` + logical `db_cluster_key` (connection strings env-only); `TENANT_EXECUTOR` = routing executor behind the unchanged `TenantExecutor` interface; unknown key fails closed; per-cluster migration iteration deferred | `02`,`03`,`adr/0010` |
-| D25 | Employment-stint-bound leave | decided — build deferred | employment-scoped leave rows (entitlements, balances, requests, adjustments) bind to `employment_id` via composite FK `(tenant_id, employment_id, employee_id)` → `employments`; balance unique per employment; `employee_id` CASCADE → RESTRICT; concurrent contracts remain undecided (`employments_one_active_per_employee_key` stands) — separate follow-up card | `03`,`leave`,`adr/0009` |
+| D25 | Employment-stint-bound leave | decided — build deferred | employment-scoped leave rows (entitlements, balances, requests, adjustments) bind to `employment_id` via composite FK `(tenant_id, employment_id, employee_id)` → `employments`; balance unique per employment; `employee_id` CASCADE → RESTRICT; concurrent contracts remain undecided (`employments_one_active_per_employee_key` stands) — separate follow-up card; generalized by D26 without changing this leave ruling | `03`,`leave`,`adr/0009`,`adr/0011` |
+| D26 | Employment scoping + record ownership | decided | every employee-related record type classifies on exactly one axis — employment-scoped, person-scoped, configuration/reference, or exempt process machinery; the complete 14-category employment-scoped inventory lives in `03` §5; `employments` gains `UNIQUE (tenant_id, id, employee_id)` and every employment-scoped row uses composite FK `(tenant_id, employment_id, employee_id)`; writers default to the stint covering the effective/event date but MUST receive explicit `employment_id` in overlap/retro/future-dated cases; rehire writes a new `CompensationRecord(reason=hire)` and correction chains never cross stints; attendance shapes corrected pre-build; retirement/pension splits fund membership (person) from enrolments/contributions (employment) and scheme/plan definitions (configuration), with jurisdiction rules pack-owned | `03`,`employee-core`,`attendance`,`05`,`15`,`adr/0011` |
 
 ### Superseded (kept so alternatives are never re-litigated blindly)
 
@@ -268,6 +269,7 @@ Read in order. Docs are **normative spec** (build to it), **strategy**
 | Tenant token | Server-signed access token (`aud=tenant`, `tid`) minted by `select-tenant` after an authoritative membership check — a tenant-resolution source |
 | User (Tenant Security Principal) | Tenant-scoped `business.users` row for anything that can act in a tenant — `user` (human member), `api_user`, `system_job`, `support`; every business actor column references one (`adr/0009`) |
 | Employee | HR-domain person record; may link to a User, may exist without one |
+| Employment (stint) | One employment period of an Employee; rehire = a new row. Employment-scoped records bind to this stint, never merely to the person (D26) |
 | Custom field | Organisation-defined field attached to a core entity |
 | Workflow | Organisation-defined trigger→condition→action/approval chain |
 | Entitlement | What a deployment is licensed/allowed to use (plan + license token) |

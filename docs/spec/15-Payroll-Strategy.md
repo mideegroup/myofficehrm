@@ -2,13 +2,14 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 class: strategy (entities & contracts named here are normative for the V1.5 build;
                 jurisdiction scoring stays open until 00 D10 resolves)
 owner: product owner
-depends-on: 00 (F6, F12, D2, D10, D14), 03 (§13 deferred seam, §10 money rules),
-            05 (§4 pipeline contracts), 12 (edition boundary)
-last-updated: 2026-11-23
+depends-on: 00 (F6, F12, D2, D10, D14, D26), 03 (§5 employment scoping,
+            §13 deferred seam, §10 money rules), 05 (§4 pipeline contracts),
+            12 (edition boundary), adr/0011 (employment scoping)
+last-updated: 2026-12-18
 -->
 
 The "& Payroll" half of the product name. Two commitments define everything
@@ -31,16 +32,23 @@ below:
 | Entity | Purpose |
 |--------|---------|
 | `PayComponent` | Catalog of earnings/deductions/employer-contributions/reimbursements. Typed: `fixed \| formula \| attendance-derived \| statutory` |
-| `SalaryStructure` | Component assignments + values per employee; defaults via Grade/Position |
+| `SalaryStructure` | Component assignments + values per employment stint; defaults via Grade/Position |
 | `PayCycle` / `PayPeriod` | Frequency, cut-off, pay date; a cycle covers a defined employee group (entity, location, or explicit PayGroup) |
 | `PayRun` | The batch: `draft → calculated → verified → approved → locked → distributed`. A resumable job, not a request-response |
-| `PayRunLine` | Per employee, per component, computed value — **immutable once locked** |
-| `Payslip` | Versioned artifact: PDF + structured data (template is config-engine surface) |
-| `PayrollInput` | Generic input envelope absorbing the pipeline contracts — attendance aggregates, unpaid leave, expenses, F&F, loans, retro adjustments |
-| `YtdAccumulator` | YTD aggregates per employee per component-type. Statutory calcs (annualized tax) need YTD, and YTD **snapshots into the run** for reproducibility — this is the hard part, design it first |
-| `LoanAgreement` / `LoanRecovery` | Advances/loans: principal, schedule, outstanding balance; recovery emits PayrollInput lines until settled |
+| `PayRunLine` | Per employment stint, per component, computed value — **immutable once locked** |
+| `Payslip` | Versioned per-employment artifact: PDF + structured data (template is config-engine surface) |
+| `PayrollInput` | Generic input envelope absorbing the pipeline contracts — attendance segments, unpaid leave, expenses, F&F, loans, retro adjustments — carrying the employment stint whenever the input is employment-scoped |
+| `YtdAccumulator` | YTD aggregates per employment stint per component-type. Statutory calcs (annualized tax) need YTD, and YTD **snapshots into the run** for reproducibility — this is the hard part, design it first |
+| `LoanAgreement` / `LoanRecovery` | Employment-scoped advances/loans: principal, schedule, outstanding balance; recovery emits PayrollInput lines until settled |
 | `PayrollJournal` | GL-export artifact per run: account mappings, totals, export status (accounting is a provider integration, `06`) |
 | `StatutoryPackVersion` (installed) | Which pack+version each entity/legal-entity pins |
+
+D26 classifies these rows by type, not by module: employment-level inputs,
+salary-structure assignments, pay-run lines, payslips, YTD accumulators,
+and loan/recovery records are employment-scoped; pay-component catalogs,
+cycles/periods/groups, and statutory-pack installation rows are
+configuration/reference; PayRun batch/control rows, run-level outputs such
+as `PayrollJournal`, and processing events are process machinery.
 
 ### Calculation model — the key design decision
 
@@ -99,12 +107,36 @@ the formula DSL).
   requires — feeds `03` §5 validation) · **`seedContent`** — jurisdiction
   leave types, holiday calendar, required `PayComponent`s provisioned into
   the tenant's business-schema scope at pack install.
-- **Receives from engine**: employee context — entity, compensation, YTD
-  aggregates, attendance/leave aggregates, period. The engine owns inputs;
-  the pack owns country knowledge.
+- **Receives from engine**: employment context — entity, compensation, YTD
+  aggregates, attendance/leave aggregates, period — plus the person-level
+  identifiers a statute genuinely requires. The engine owns inputs; the
+  pack owns country knowledge.
 - **Lifecycle**: author → verify (golden vectors) → publish → deprecate.
   Tenant pins pack version; mid-year law changes ship as a new pack version
   with a new effective range.
+
+### Retirement & pension boundary (D26)
+
+The country-neutral Retirement & Pension framework is recordkeeping and
+orchestration, not a hard-coded jurisdiction rules engine. Its ownership
+split is fixed by `03` §5 / `adr/0011`:
+
+- pension fund membership is **person-scoped** — it survives rehire
+  untouched;
+- enrolments, elections, and employee/employer contribution records are
+  **employment-scoped** — they belong to the stint that created the
+  obligation;
+- pension scheme/plan definitions are **configuration/reference** —
+  reusable setup, never employment history.
+
+`socialContributions(ee/er)` remains a pack-owned extension point.
+Jurisdiction packs own rates, caps, eligibility, tax treatment, and
+statutory reporting rules. The engine supplies employment context; the
+framework stores the membership/enrolment/contribution records those rules
+operate over. The system must support Australian superannuation, US 401(k),
+UK Workplace Pension, Sri Lankan EPF/ETF, etc., without hard-coding any one
+jurisdiction into core. US and UK are design proof points only — launch
+sequencing remains D10 (Sri Lanka pack #1, Australia pack #2).
 
 ### Trust & contribution model
 
