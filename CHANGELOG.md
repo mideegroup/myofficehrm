@@ -7,6 +7,32 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Spec: employment-scoping framework + retirement/pension ownership split**
+  (2026-12-18, `feature/employment-scoping-spec`, uncommitted pending owner
+  review; docs only — no code or migrations): ADR **0011** and `00` **D26**
+  record the four-axis record-ownership framework (employment-scoped,
+  person-scoped, configuration/reference, exempt process machinery) with the
+  complete 14-category employment-scoped inventory; `employments` gains the
+  `UNIQUE (tenant_id, id, employee_id)` composite-FK target and every
+  employment-scoped row binds `(tenant_id, employment_id, employee_id)` so a
+  record cannot point at another employee's stint. The global write rule is
+  covering-stint resolution by default with explicit `employment_id` in overlap,
+  retro, and future-dated writes. `03` v1.24 carries the inventory and target
+  shapes; `employee-core` v0.9.5 records the rehire compensation rule (new
+  stint requires `CompensationRecord(reason=hire)`; no implicit carry-forward;
+  correction chains never cross stints); `attendance` v0.2 corrects the
+  pre-build shapes (`timesheets` unique per employment, stint-bound clock/
+  correction/TOIL/segment contracts, nullable-employment open shifts); `leave`
+  v0.9.4 keeps D25 decided/deferred as one application of the generalized
+  framework; `05` v0.6 adds the Retirement & pension administration module row
+  and pipeline contract; `15` v0.3 aligns employment-level payroll artefact
+  descriptions with stint ownership and fixes the country-neutral pension
+  boundary — fund membership person-scoped, enrolments/contributions
+  employment-scoped, scheme/plan definitions configuration —
+  `socialContributions(ee/er)` and jurisdiction rules remain pack-owned; the
+  system supports Australian superannuation, US 401(k), UK Workplace
+  Pension, Sri Lankan EPF/ETF, etc.; PR-E and the leave stint-binding
+  implementation card remain follow-up work.
 - **Account self-service hardening — email change + recovery** (2026-12-15,
   `feature/account-recovery`, pending review): ADR 0008 "Email change and
   account recovery" lands end to end. Re-authenticated (password + fresh

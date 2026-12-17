@@ -31,8 +31,9 @@ at the moment they are decided.
 | 0006 | Auth token & secret mechanics | D7 detail, F8 detail | accepted — amended by 0008 | 2026-11-24 |
 | 0007 | Tenant data placement — shared business DB + PostgreSQL RLS | F6, F7, F13, F14 | accepted — amended by 0008 (F7), 0010 (placement) | 2026-11-23 |
 | 0008 | Global accounts & two-step tenant token exchange | F7, F8, F13, D7, D20 | accepted | 2026-12-12 |
-| 0009 | Tenant security principals & referential actor integrity | D23, D25 | accepted | 2026-12-12 |
+| 0009 | Tenant security principals & referential actor integrity | D23, D25 | accepted — D25 generalized by 0011 | 2026-12-12 |
 | 0010 | Tenant placement routing seam | D24 (F3/F6 detail) | accepted | 2026-12-12 |
+| 0011 | Employment-scoping framework | D26 (generalizes D25) | accepted | 2026-12-18 |
 
 Later ADR slots deliberately unnumbered until their module specs exist:
 `CustomFieldValue` shape and `ThemeToken` shape (Phase-4), payroll DSL +

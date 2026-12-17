@@ -2,31 +2,31 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 depends-on: 00 (§2 three-layer model, §3 non-negotiables, §4 boundaries,
             §5 permanent non-goals, §6 decision log — F6, F7, F14, D13,
-            D14, D18, §9 change control), 01 (§4 V1 scope, §5 boundaries),
-            02 (§2 buckets — hrm/shared/bff, §4 tenancy, §7 outbox, §8
-            time primitives, §9 cache, §10 API conventions), 03 (§3 RBAC +
-            scoped roles + Delegation, §4 org + WorkSchedule +
+            D14, D18, D26, §9 change control), 01 (§4 V1 scope, §5
+            boundaries), 02 (§2 buckets — hrm/shared/bff, §4 tenancy, §7
+            outbox, §8 time primitives, §9 cache, §10 API conventions),
+            03 (§3 RBAC + scoped roles + Delegation, §4 org + WorkSchedule +
             ShiftTemplate/ShiftAssignment + calendars, §5 people +
-            employment, §6 leave + AttendanceCorrection placeholder,
-            §7 workflow entities, §8 AuditLog/OutboxEvent/Notification/
-            ScheduledJob/WebhookSubscription/TenantSetting, §9 field
-            groups, §10 conventions + record lifecycle, §11 access rules +
-            erasure manifest, §12 integrity, §13 deferred attendance
-            detail), 05 (§1 V1.1 scope, §2 module map, §3 payroll-domain
-            context, §4 pipeline contracts), 06 (§1 one approval
-            abstraction, §2 events/outbox, §4 notifications, §5 provider
-            boundary, §6 webhooks + API conventions), 07 (§2
-            authorization, §3 tenancy, §4 encryption, §6 application
-            security, §7 audit, §8 privacy), 08 (§3 compatibility, §4
-            security tests, §7 DoD, §9 seeds), 09 (§8 Phase-6 scope,
-            §11 task template), 12 (§3 edition boundary), 13 (§1
-            attendance/schedule/correction rows, §2 versioning, §3
-            capabilities, §5 conventions, §7 non-goals), 14 (§3
-            expand-contract, §4 metering, §5 export/erasure, §6
+            employment + employment-scoping framework, §6 leave +
+            AttendanceCorrection placeholder, §7 workflow entities, §8
+            AuditLog/OutboxEvent/Notification/ScheduledJob/
+            WebhookSubscription/TenantSetting, §9 field groups, §10
+            conventions + record lifecycle, §11 access rules + erasure
+            manifest, §12 integrity, §13 deferred attendance detail),
+            05 (§1 V1.1 scope, §2 module map, §3 payroll-domain context,
+            §4 pipeline contracts), 06 (§1 one approval abstraction, §2
+            events/outbox, §4 notifications, §5 provider boundary, §6
+            webhooks + API conventions), 07 (§2 authorization, §3 tenancy,
+            §4 encryption, §6 application security, §7 audit, §8 privacy),
+            08 (§3 compatibility, §4 security tests, §7 DoD, §9 seeds),
+            09 (§8 Phase-6 scope, §11 task template), 12 (§3 edition
+            boundary), 13 (§1 attendance/schedule/correction rows, §2
+            versioning, §3 capabilities, §5 conventions, §7 non-goals),
+            14 (§3 expand-contract, §4 metering, §5 export/erasure, §6
             observability), 15 (§1 PayrollInput + determinism/immutability,
             payroll consumes pipeline never tables), modules/employee-core
             (§2 employment span + status seam, §4 org/manager chain,
@@ -38,8 +38,9 @@ depends-on: 00 (§2 three-layer model, §3 non-negotiables, §4 boundaries,
             §9 API/ESS boundary, §10 parallel-systems boundary, §17
             events/audit, §18 consistency lane),
             roadmap/development-roadmap (§2 phase plan, §3 authoring
-            rule), adr/0007 (conds 5, 11–12)
-last-updated: 2026-12-06
+            rule), adr/0007 (conds 5, 11–12), adr/0011 (employment
+            scoping)
+last-updated: 2026-12-18
 -->
 
 Phase-6 build spec per `09` §8. `03` carries the roster and correction
@@ -76,6 +77,14 @@ justified, **MAY** = permitted.
   `(tenant_id, …)` keys per `03` §§10–11. Repositories receive only the
   `withTenant()` executor (`03` §11, `adr/0007` conds 6–8); this module
   never touches the platform executor or the raw pool.
+- Attendance facts are **employment-scoped** (D26/`adr/0011`, `03` §5):
+  every clock event, timesheet, timesheet entry, correction, overtime/TOIL
+  accrual linkage, segment, and assigned shift carries `employment_id`
+  plus the `employee_id` composite-FK consistency guard. Writers resolve
+  the stint by the record's effective/event date; overlap, retro, and
+  future-dated writes require explicit `employment_id` and unresolved
+  ambiguity rejects. Shift templates, overtime rules, work schedules, and
+  holiday calendars remain configuration/reference.
 - Module home: `apps/api/src/hrm/attendance/` (`02` §2 bucket —
   attendance is core HR alongside employee-core and leave). Shared
   cross-module machinery lives in `apps/api/src/shared/` only when a
@@ -107,8 +116,9 @@ justified, **MAY** = permitted.
   and reporting remain platform REST surfaces.
 - Open `00` §6 items this module touches: **D14** (transactional outbox —
   attendance events are same-transaction facts), **D13** (BFF embedded by
-  default), **F6/F7/F14** (tenant isolation and per-tenant identity).
-  Any deviation is a `00` §9 stop-and-raise.
+  default), **F6/F7/F14** (tenant isolation and per-tenant identity),
+  **D26** (employment scoping). Any deviation is a `00` §9
+  stop-and-raise.
 
 ## 2. Time, Service Dates & Day-Status Resolution
 
@@ -187,7 +197,8 @@ exceptions          unresolved clock pairing, overlap, missing schedule
 ```text
 ShiftTemplate:   id, tenant_id, name, startTime, endTime, breaks (JSONB),
                  color
-ShiftAssignment: id, tenant_id, employeeId (nullable = open shift), date,
+ShiftAssignment: id, tenant_id, employmentId (nullable = open shift),
+                 employeeId (nullable with employmentId), date,
                  shiftTemplateId, status
 ```
 
@@ -226,10 +237,15 @@ happened.
 
 ### 3.2 `ShiftAssignment` semantics [DECIDED]
 
-- `date` is the service date of the scheduled start. `employeeId NULL`
-  is an open shift: a planning placeholder only. Open shifts do not
-  create attendance expectation, may not be clocked against, and do not
-  segment. Claiming/swapping open shifts is **[DEFERRED — D-P6-4]**.
+- `date` is the service date of the scheduled start. `employmentId NULL`
+  (with `employeeId NULL`) is an open shift: a planning placeholder only.
+  Open shifts do not create attendance expectation, may not be clocked
+  against, and do not segment. An assigned row carries both columns and
+  binds `(tenant_id, employment_id, employee_id)` → `employments
+  (tenant_id, id, employee_id)`; the pair MUST be null/not-null together.
+  Assignment writes resolve the stint under D26 — the covering stint by
+  default, explicit `employment_id` in overlap/retro/future-dated cases.
+  Claiming/swapping open shifts is **[DEFERRED — D-P6-4]**.
 - `status` vocabulary is exactly `scheduled | cancelled`. Cancellation
   is a domain state transition; it preserves roster history and removes
   future expectation. The visibility archive/restore lifecycle remains
@@ -264,7 +280,7 @@ ClockEvent evidence → TimesheetEntry canonical intervals
 ### 4.2 `ClockEvent` [DECIDED + F-ATT-3]
 
 ```text
-ClockEvent: id, tenant_id, employeeId,
+ClockEvent: id, tenant_id, employmentId, employeeId,
             direction             -- in | out
             occurredAt            -- server-stamped instant
             recordedAt            -- insertion instant
@@ -279,6 +295,12 @@ ClockEvent: id, tenant_id, employeeId,
   supply `occurredAt`; a wrong or missed time is corrected through
   §6, never by editing the event. Offline capture and provider/device
   imports are **[DEFERRED — D-P6-3]**.
+- Capture mints are employment-scoped at insertion. The writer resolves
+  `employmentId` under D26 from the server-stamped instant. When that
+  resolution overlaps the current/future stints or is otherwise ambiguous,
+  the caller MUST supply `employmentId` explicitly; unresolved ambiguity
+  rejects rather than guessing. `employeeId` is the composite-FK
+  consistency guard, never a second ownership axis.
 - Events are append-only facts. There is no update path for direction or
   instant; visibility lifecycle remains administrative only. A mistaken
   fact stays visible as evidence and the correction layer changes the
@@ -294,8 +316,8 @@ ClockEvent: id, tenant_id, employeeId,
 
 ### 4.3 Pairing clock events into draft entries [DECIDED]
 
-Timesheet assembly sorts an employee's clock events by `occurredAt` in
-the §2.1 timezone and pairs `in → out` sequentially:
+Timesheet assembly sorts one employment stint's clock events by
+`occurredAt` in the §2.1 timezone and pairs `in → out` sequentially:
 
 - an `in` pairs with the next `out` within 18 hours, including across
   midnight;
@@ -312,7 +334,7 @@ windows and automatic shift-aware pairing are **[DEFERRED — D-P6-6]**.
 ### 4.4 `Timesheet` and `TimesheetEntry` [DECIDED + F-ATT-3]
 
 ```text
-Timesheet:      id, tenant_id, employeeId,
+Timesheet:      id, tenant_id, employmentId, employeeId,
                 periodStart, periodEnd,       -- ISO week, inclusive dates
                 timezone,                     -- materialized §2.1 chain
                 status                        -- draft | submitted | approved
@@ -321,21 +343,32 @@ Timesheet:      id, tenant_id, employeeId,
                 idempotencyKey?, createdBy, createdAt, updatedAt,
                 deletedAt, purgedAt
 
-TimesheetEntry: id, tenant_id, timesheetId, serviceDate,
-                startAt, endAt,
+TimesheetEntry: id, tenant_id, timesheetId, employmentId, employeeId,
+                serviceDate, startAt, endAt,
                 origin                -- clock | correction
                 clockInEventId?, clockOutEventId?, correctionId?,
                 createdBy, createdAt, updatedAt, deletedAt, purgedAt
 ```
 
-- One timesheet exists per `(tenant_id, employeeId, periodStart)`. The
-  Phase-6 period is the ISO week Monday–Sunday. Tenant-configurable
-  period lengths/start days are **[DEFERRED — D-P6-1]**.
+- One timesheet exists per `(tenant_id, employment_id, period_start)`.
+  The Phase-6 period is the ISO week Monday–Sunday. Tenant-configurable
+  period lengths/start days are **[DEFERRED — D-P6-1]**. A mid-period
+  rehire therefore has separate stint timesheets for the same ISO week;
+  neither entries nor segments merge across them. `employeeId` rides
+  every row as the D26 consistency guard; person-centric reads may filter
+  it, but ownership and uniqueness are stint-keyed.
+- Timesheet writers resolve the stint under the global D26 rule. A
+  retro/future-dated write or any overlap-window write requires explicit
+  `employment_id`; ambiguity rejects rather than defaulting to the active
+  stint.
 - `TimesheetEntry` rows are dependent children of their timesheet. They
-  are mutable only inside the controlled assembly/correction writers:
-  pre-approval assembly may regenerate them; an approved correction may
-  rewrite the affected canonical interval in the same transaction as its
-  decision. No REST PATCH exposes them directly.
+  carry the same `employmentId`/`employeeId` pair as the owning
+  timesheet; a cross-stint entry is invalid even when its service date
+  falls inside the period. Entries are mutable only inside the controlled
+  assembly/correction writers: pre-approval assembly may regenerate them;
+  an approved correction may rewrite the affected canonical interval in
+  the same transaction as its decision. No REST PATCH exposes them
+  directly.
 - `origin='clock'` entries carry both event refs when paired.
   `origin='correction'` entries carry the controlling correction id.
   Raw clock refs remain evidence even when a correction changes the
@@ -410,7 +443,7 @@ approval, using `workflow-reporting.md` §6.1 verbatim:
 | `readPermission` | `attendance:read` |
 | approval-required | `true` |
 | subject employee resolver | `Timesheet.employeeId` |
-| initial assignee resolver | subject employee's active-employment manager mirror |
+| initial assignee resolver | subject employment's manager mirror |
 | update target | `attendance.timesheet.apply-approval` |
 
 The trigger is transactional because the submit write must atomically
@@ -458,7 +491,7 @@ no direct decide endpoint that bypasses the generalized engine.
 replay contracts require:
 
 ```text
-AttendanceCorrection: id, tenant_id, employeeId,
+AttendanceCorrection: id, tenant_id, employmentId, employeeId,
                       clockEventId?, date,
                       requestedInAt?, requestedOutAt?,
                       reason, status,
@@ -479,6 +512,10 @@ AttendanceCorrection: id, tenant_id, employeeId,
   missing-interval correction requires both. The resulting interval
   must have `start < end`, be within 24 hours, and intersect `date` in
   the employee timezone.
+- Corrections are inherently retro/future-dated writes: the caller MUST
+  supply `employment_id` explicitly (D26). `employeeId` is the
+  consistency guard and must match the supplied stint; a correction can
+  never retarget evidence or a timesheet owned by another stint.
 - `reason` is required non-empty at submission. It is audit/subject
   detail, never a workflow condition fact.
 - Corrections never edit `ClockEvent`. Approval applies a canonical
@@ -504,12 +541,12 @@ The correction is the canonical attendance correction subject named by
 | `readPermission` | `attendance:read` |
 | approval-required | `true` |
 | subject employee resolver | `AttendanceCorrection.employeeId` |
-| initial assignee resolver | subject employee's active-employment manager mirror |
+| initial assignee resolver | subject employment's manager mirror |
 | update target | `attendance.correction.apply-approval` |
 
 The trigger event payload carries at minimum `correctionId`,
-`employeeId`, `date`, `taskId`, `assigneeEmployeeId`, `actorId`, and
-`tenant_id`. The transactional trigger is required because the
+`employeeId`, `employmentId`, `date`, `taskId`, `assigneeEmployeeId`,
+`actorId`, and `tenant_id`. The transactional trigger is required because the
 submission response and correction row must atomically bind the minted
 workflow task; there is no eventually consistent approval bypass.
 
@@ -541,8 +578,8 @@ Rejection/cancellation applies no entry or segment mutation. A correction
 against a draft/unapproved timesheet may apply before initial
 segmentation; the later initial approval produces the first segment set
 already including the correction. A correction can never target a
-nonexistent employee, a foreign tenant row, or a purged/archived
-timesheet.
+nonexistent employee or employment, a foreign tenant row, a stint other
+than its explicit `employmentId`, or a purged/archived timesheet.
 
 No second approval path exists. REST routes may submit/cancel and expose
 detail; decide authority remains only the generalized approvals surface
@@ -623,19 +660,24 @@ fixed Phase-6 rate of **1 hour per hour**:
 relevant rule flag/enabled state permits accrual.
 
 - Accrual posts a positive `LeaveEntitlement` to the configured
-  hour-unit TOIL type with source metadata naming the timesheet/segment
-  batch. It is idempotent per `(tenant_id, timesheetId, segmentSequence)`
-  so workflow/outbox replay never double-posts.
+  hour-unit TOIL type for the owning timesheet's employment stint, with
+  source metadata naming the employment/timesheet/segment batch. It is
+  idempotent per `(tenant_id, employmentId, timesheetId,
+  segmentSequence)` so workflow/outbox replay never double-posts. TOIL
+  never posts to a person-level ledger divorced from the stint.
 - A correction that reduces already-accrued overtime posts a negative
-  `LeaveAdjustment` naming the amendment batch; one that increases it
-  posts the positive delta. Published segments are never mutated to
-  create this effect.
+  `LeaveAdjustment` on the same employment stint naming the amendment
+  batch; one that increases it posts the positive delta. Published
+  segments are never mutated to create this effect.
 - TOIL expiry, carryover, conversion rates other than 1:1, and cash-out
   are leave/payroll policy concerns outside Phase 6 — **[DEFERRED —
   D-P6-9]**.
 - Attendance never writes `LeaveBalance` directly. It uses the leave
   module's posting seam so the leave ledger write discipline, balance
-  materialization, audit, and events remain owned by leave.
+  materialization, audit, and events remain owned by leave. Because those
+  postings are employment-scoped leave rows, the D25/D26 leave retrofit is
+  a predecessor of the attendance implementation; the current person-keyed
+  built state is not an acceptable fallback target.
 
 ## 8. The Segment Contract — Payroll's Only Attendance Input
 
@@ -665,7 +707,7 @@ the segment contract.
 ### 8.2 `AttendanceSegment` shape [DECIDED + F-ATT-4]
 
 ```text
-AttendanceSegment: id, tenant_id, employeeId,
+AttendanceSegment: id, tenant_id, employmentId, employeeId,
                    timesheetId, correctionId?,
                    segmentSequence,         -- monotonic per timesheet
                    amendmentSequence,       -- 0 initial; >0 correction
@@ -689,6 +731,10 @@ AttendanceSegment: id, tenant_id, employeeId,
 - `segmentSequence` is assigned atomically per timesheet and is stable
   for the batch. `amendmentSequence=0` is initial approval; each approved
   correction batch increments it.
+- `employmentId` is part of the payroll contract identity: payroll
+  consumes time for a stint, not for an abstract person. `employeeId` is
+  the consistency guard and may support person-centric inspection, but it
+  never substitutes for the stint key.
 - `timesheetId`/`correctionId` are lineage references only. They do not
   make the timesheet or correction part of the payroll contract object.
 - Segments are tenant-scoped business rows but runtime grants are
@@ -752,8 +798,9 @@ apps/api/src/shared/attendance/segment-contract.ts
 That file MAY export only:
 
 - the `AttendanceSegment` contract type/DTO shape;
-- query/filter types whose fields name employees, service-date range,
-  segment ids, and amendment sequences — never table/repository types;
+- query/filter types whose fields name employments (and, only as a
+  person-centric convenience, employees), service-date range, segment
+  ids, and amendment sequences — never table/repository types;
 - the dependency-injection token `ATTENDANCE_SEGMENT_CONTRACT`.
 
 The implementation lives in `apps/api/src/hrm/attendance/` and is
@@ -769,12 +816,14 @@ that rule is implementation scope, not optional prose.
 
 ### 8.6 Contract query posture [DECIDED]
 
-The contract returns segment rows filtered by employee ids and service
+The contract returns segment rows filtered by employment ids and service
 date range. It does not aggregate away amendment signs; consumers net by
 summing `durationSeconds` across the dimensions they need. Response rows
-are ordered by `(employeeId, serviceDate, startAt, segmentSequence, id)`
-for deterministic consumption. The interface never exposes raw SQL,
-timesheet entities, clock events, or table cursors.
+are ordered by `(employmentId, serviceDate, startAt, segmentSequence,
+id)` for deterministic consumption. The interface never exposes raw SQL,
+timesheet entities, clock events, or table cursors. Employee-id filters
+MAY exist only as person-centric convenience outside payroll's canonical
+consumption path; payroll keys consumption by employment.
 
 ## 9. Leave Integration — Day-Status Without Double Counting
 
@@ -788,9 +837,11 @@ The integration seam is two-part [DECIDED]:
    day-status projection invalidation/recompute;
 2. a narrow shared read port,
    `apps/api/src/shared/leave/day-status-contract.ts`, exposes approved
-   leave coverage as `{employeeId, date, seconds, unit, requestId}` to
-   attendance. Leave implements/registers it; attendance never reads
-   leave tables or reconstructs accrual/request rules.
+   leave coverage as `{employeeId, employmentId, date, seconds, unit,
+   requestId}` to attendance. Leave implements/registers it; attendance
+   never reads leave tables or reconstructs accrual/request rules, and it
+   matches coverage to the timesheet's employment rather than inferring a
+   person-level overlap.
 
 No-double-counting posture [DECIDED]:
 
@@ -880,7 +931,7 @@ GET /attendance/timesheets/:id
 POST /attendance/timesheets/:id/submit
 GET/POST /attendance/corrections · GET /attendance/corrections/:id
 POST /attendance/corrections/:id/cancel
-GET /attendance/segments?employeeId&from&to
+GET /attendance/segments?employmentId&from&to
 POST /attendance/kiosk/clock-events
 GET/PUT /attendance/policy
 ```
@@ -889,7 +940,11 @@ Conventions: canon envelope + cursor pagination + request IDs +
 `Idempotency-Key` on row-minting mutations (`02` §10). Every route
 enforces §11 server-side. Approval decisions are not duplicated here;
 they ride `/bff/v1/approvals` for ESS actors and the generalized workflow
-inspection surface for administrators.
+inspection surface for administrators. The collection routes also accept
+`employmentId` as the canonical stint filter; `employeeId` remains a
+person-centric convenience over the stored consistency guard. Mutation
+commands that resolve to a stint carry explicit `employmentId` whenever
+D26 requires it.
 
 `GET /attendance/segments` is an administrative inspection read. It is
 not the payroll consumption mechanism and does not weaken §8.5.
@@ -898,14 +953,15 @@ not the payroll consumption mechanism and does not weaken §8.5.
 
 Phase-6 kiosk is a **supervised shared-device** mode: a dedicated
 principal explicitly granted `attendance:kiosk` mints clock events for a
-selected employee through `POST /attendance/kiosk/clock-events`. The
-tenant's `attendance.policy` may carry an IP CIDR allowlist; when
+selected employee through `POST /attendance/kiosk/clock-events`; when
+D26 resolution is ambiguous the kiosk write must name `employmentId`.
+The tenant's `attendance.policy` may carry an IP CIDR allowlist; when
 non-empty, kiosk writes outside it fail closed. The kiosk principal,
-employee id, IP, and user agent audit together. This is not employee
-non-repudiation proof; PIN/QR/device-trust capture is **[DEFERRED —
-D-P6-3]**. ESS self clock writes are not IP-restricted unless the policy
-explicitly names them, and any such restriction must fail with a
-cannonically-shaped 403, never a silent drop.
+employee id, employment id, IP, and user agent audit together. This is
+not employee non-repudiation proof; PIN/QR/device-trust capture is
+**[DEFERRED — D-P6-3]**. ESS self clock writes are not IP-restricted unless
+the policy explicitly names them, and any such restriction must fail with a
+canonically-shaped 403, never a silent drop.
 
 `attendance.policy` is a `TenantSetting` JSON value with a schema-owned
 bounded shape: kiosk CIDRs, geo-capture `off|optional|required`, and
@@ -916,9 +972,9 @@ ESS IP-restriction mode. It contains no executable content (`00` §3).
 | `13` §1 row | Server semantics [DECIDED] |
 |---|---|
 | `GET /bff/v1/attendance/today` | Caller-linked employee's current service-date projection: day-status source/type, expected seconds, worked seconds, approved-leave seconds, absence seconds, open/paired entry summary, unresolved exception count, and whether a clock `in` is currently open. Raw IP/geo values never appear. |
-| `POST /bff/v1/clock-events` | `{direction:'in'|'out', geo?}` mints a server-stamped clock event for the caller-linked employee; honors `Idempotency-Key`; validates geo shape but never geofences; returns the event id/direction/server instant and refreshed today projection. |
+| `POST /bff/v1/clock-events` | `{direction:'in'|'out', geo?, employmentId?}` mints a server-stamped clock event for the caller-linked employee; `employmentId` is required when D26 resolution is ambiguous (the overlap case) and must belong to that employee; honors `Idempotency-Key`; validates geo shape but never geofences; returns the event id/direction/server instant and refreshed today projection. |
 | `GET /bff/v1/schedule` | Caller-linked employee's date-range schedule projection: explicit assignments first, otherwise work-schedule expectation, with holiday/rest-day classification. Open shifts belonging to nobody are never exposed as the caller's schedule. |
-| `POST /bff/v1/attendance/corrections` | Submit a correction for the caller-linked employee under §6; honors `Idempotency-Key`; returns the correction + bound task summary. Another employee cannot be addressed because the subject employee is bound server-side. |
+| `POST /bff/v1/attendance/corrections` | Submit a correction for the caller-linked employee under §6; the request carries explicit `employmentId` (corrections are retro/future-dated writes under D26) and the server verifies that the stint belongs to the caller-linked employee; honors `Idempotency-Key`; returns the correction + bound task summary. Another employee cannot be addressed because the subject employee is bound server-side. |
 
 `capabilities.modules.attendance` and `capabilities.modules.schedule`
 flip true only when the corresponding routes ship. No timesheet admin,
@@ -1022,13 +1078,13 @@ The existing `consistency.check` lane gains these assertion classes:
 
 | # | Assertion class | Severity |
 |---|---|---|
-| A1 | Orphan segments — segment lineage references a missing/unapproved timesheet, unknown correction, or unknown employee | error |
+| A1 | Orphan segments — segment lineage references a missing/unapproved timesheet, unknown correction, or unknown employment/person pair | error |
 | A2 | Unsegmented approved timesheets — approved with `segmentedAt` NULL or positive canonical work but no initial segment batch after the retry window; zero-work sheets require the stamp | error |
-| A3 | Segment/coverage drift — net signed seconds negative, positive segments overlap for one employee/instant, reversal dimensions mismatch the reversed row, or a segment is reversed twice | error |
+| A3 | Segment/coverage drift — net signed seconds negative, positive segments overlap for one employment/instant, reversal dimensions mismatch the reversed row, or a segment is reversed twice | error |
 | A4 | Unapproved segmentation — any segment exists for a timesheet not currently approved | error |
 | A5 | Clock/timesheet drift — submitted/approved timesheet contains unresolved pairing exceptions, dangling clock references, overlapping canonical entries, or entries outside the period | error |
 | A6 | Workflow binding drift — submitted timesheet/correction without a pending workflow instance, approved correction never applied, or terminal instance/subject status contradiction | error |
-| A7 | Roster drift — overlapping live assignments, dangling template/employee references, or invalid template break geometry | warning |
+| A7 | Roster drift — overlapping live assignments, dangling template/employment references, mismatched assignment employment/person pairs, or invalid template break geometry | warning |
 | A8 | Overtime/TOIL drift — multiple live default rules, dangling TOIL type, positive eligible overtime without matching accrual posture, or reversal/accrual idempotency drift | warning |
 | A9 | Policy/kiosk drift — malformed CIDRs, geo required while policy disables ESS capture, or kiosk events outside a stored allowlist that predates policy hardening | warning |
 
@@ -1044,16 +1100,20 @@ are idempotent domain convergers, separate from assertions.
   All carry `(tenant_id,id)` PKs, RLS + `FORCE`,
   `policy-coverage.json` enumeration, and `ERASURE_MANIFEST` entries in
   the same migrating change (`adr/0007` cond 12).
-- **FK postures [DECIDED]:** employee references are composite
+- **FK postures [DECIDED]:** employment-scoped attendance rows carry
+  `employment_id` + `employee_id` and reference `employments
+  (tenant_id, id, employee_id)` as the D26 three-column composite FK,
   `RESTRICT` because attendance history has standalone operational and
   statutory value; erasure deletes in manifest order rather than relying
-  on runtime cascade. `timesheet_entries` cascade to their owning
-  timesheet as dependent children. Entries reference clock events and
-  corrections by composite `RESTRICT` where enforceable; workflow subject
-  references remain value refs, no FK, by the engine invariant. Segment
-  lineage references timesheet/correction as composite `RESTRICT`;
-  `reversalOfSegmentId` references the segment it reverses with a unique
-  constraint.
+  on runtime cascade. `shift_assignments` allows the pair to be NULL for
+  an open shift and CHECKs that the columns are null/not-null together.
+  `timesheet_entries` cascade to their owning timesheet as dependent
+  children while carrying the same employment/person pair. Entries
+  reference clock events and corrections by composite `RESTRICT` where
+  enforceable; workflow subject references remain value refs, no FK, by
+  the engine invariant. Segment lineage references timesheet/correction
+  as composite `RESTRICT`; `reversalOfSegmentId` references the segment
+  it reverses with a unique constraint.
 - **Grant postures [DECIDED]:** `clock_events` and
   `attendance_segments` are append-only (`SELECT, INSERT`);
   `timesheet_entries` is runtime `SELECT, INSERT, UPDATE` only because
@@ -1061,7 +1121,7 @@ are idempotent domain convergers, separate from assertions.
   `timesheets`/`attendance_corrections` are `SELECT, INSERT, UPDATE` for
   status/decision transitions; shift/overtime reference rows standard
   DML. No runtime DELETE is granted on append-only fact/ledger tables.
-- **Uniques [DECIDED]:** `timesheets (tenant_id, employee_id,
+- **Uniques [DECIDED]:** `timesheets (tenant_id, employment_id,
   period_start)`; `clock_events (tenant_id, idempotency_key)` partial;
   `attendance_corrections (tenant_id, idempotency_key)` partial;
   `attendance_segments (tenant_id, reversal_of_segment_id)` partial;
@@ -1072,11 +1132,11 @@ are idempotent domain convergers, separate from assertions.
   columns because canon requires the layer uniformly, but no product
   lifecycle endpoint exposes archive-as-delete for clock events or
   segments; subject/tenant erasure is the deletion path.
-- Erasure scope: clock events, timesheets/entries, corrections, and
-  segments are `subject:employee` data and register in FK-safe order;
-  shift templates/assignments and overtime rules are tenant configuration
-  but assignments containing employee ids are subject-covered. Audit logs
-  stay append-only at subject scope per `03` §11. Legal-hold/statutory
+- Erasure scope: clock events, timesheets/entries, corrections, segments,
+  and non-open shift assignments are `subject:employee` /
+  employment-scoped data and register in FK-safe order; shift templates
+  and overtime rules are tenant configuration. Audit logs stay
+  append-only at subject scope per `03` §11. Legal-hold/statutory
   retention mediation remains the existing `07` §8 policy-engine gap,
   not a Phase-6 invention.
 

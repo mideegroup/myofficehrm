@@ -2,12 +2,13 @@
 
 <!--
 status: normative
-version: 1.23
+version: 1.24
 owner: product owner
-depends-on: 00 (F6–F8, F12–F14, D18, D23–D25), adr/0007 (placement + RLS
+depends-on: 00 (F6–F8, F12–F14, D18, D23–D26), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
-            (principals + actor integrity), adr/0010 (placement routing)
-last-updated: 2026-12-17
+            (principals + actor integrity), adr/0010 (placement routing),
+            adr/0011 (employment scoping)
+last-updated: 2026-12-18
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -770,9 +771,17 @@ this is the third source in day-status resolution (`05` §4).
 ```text
 ShiftTemplate:   id, tenant_id, name, startTime, endTime, breaks (JSONB),
                  color
-ShiftAssignment: id, tenant_id, employeeId (nullable = open shift), date,
+ShiftAssignment: id, tenant_id, employmentId (nullable = open shift),
+                 employeeId (nullable with employmentId), date,
                  shiftTemplateId, status
 ```
+
+`ShiftTemplate` and `WorkSchedule` are configuration/reference. A
+`ShiftAssignment` is employment-scoped (D26): an assigned row binds the
+stint through the composite FK `(tenant_id, employment_id, employee_id)
+→ employments (tenant_id, id, employee_id)`; an open shift carries both
+`employment_id` and `employee_id` as NULL, and the two columns MUST be
+null/not-null together.
 
 ### HolidayCalendar / Holiday
 ```text
@@ -866,13 +875,17 @@ as the denormalized current number, updated on employment change (list/grid
 reads don't join). `LifecycleEvent` still logs probation/confirmation
 transitions — the dates here are queryable denormalized state.
 
-**Stints (D25, `adr/0009`):** one `Employee` row is the person in a
-tenant; each `Employment` row is one employment period (re-hire = a new
-row). Employment-scoped records bind to the stint, not the person — the
-leave binding is decided and lands in a follow-up card (§6). Concurrent
-contracts remain undecided: `employments_one_active_per_employee_key`
-(one `active` stint per employee) stands. The follow-up adds `UNIQUE
-(tenant_id, id, employee_id)` here as the composite-FK target.
+**Stints (D25/D26, `adr/0009`/`adr/0011`):** one `Employee` row is the
+person in a tenant; each `Employment` row is one employment period
+(re-hire = a new row). Employment-scoped records bind to the stint, not
+merely to the person. `employments` gains `UNIQUE (tenant_id, id,
+employee_id)` as the composite-FK target. Concurrent contracts remain
+undecided: `employments_one_active_per_employee_key` (one `active`
+stint per employee) stands, while a `future` rehire MAY coexist with
+the still-active current stint. The complete ownership inventory and
+write-resolution rule are in **Record ownership — employment scoping**
+below; the leave binding remains a decided, deferred application of it
+(§6).
 
 ### LifecycleEvent
 Transition log complementing Employment history — probation, confirmation,
@@ -898,6 +911,7 @@ offboarding.
 id
 tenant_id
 employmentId
+employeeId              -- composite-FK consistency guard (D26)
 terminationDate
 lastWorkingDate
 reasonCode
@@ -910,13 +924,17 @@ createdAt
 ```
 
 Termination holds the structured record; `LifecycleEvent` still logs the
-transition event — not redundant, different jobs.
+transition event — not redundant, different jobs. As an employment-scoped
+record it references `(tenant_id, employment_id, employee_id)` →
+`employments (tenant_id, id, employee_id)`; the person guard can never
+point at a different employee's stint.
 
 ### CompensationRecord  (field-group: `compensation` — restricted)
 ```text
 id
 tenant_id
-employeeId
+employmentId
+employeeId              -- composite-FK consistency guard (D26)
 effectiveFrom
 effectiveTo
 amountMinor
@@ -929,6 +947,13 @@ supersedesId            -- the row a `correction` replaces; NULL otherwise.
 actorId
 createdAt
 ```
+
+Compensation is employment-scoped (D26): the row references `(tenant_id,
+employment_id, employee_id)` → `employments (tenant_id, id,
+employee_id)`. Windows are non-overlapping within one employment stint.
+A rehire MUST write a new `CompensationRecord` for the new stint with
+`reason=hire`; old-stint compensation never carries forward implicitly.
+A correction chain (`supersedesId`) never crosses a stint boundary.
 
 ### BankAccount  (field-group: `financial` — restricted + encrypted)
 ```text
@@ -1034,6 +1059,107 @@ toDate
 active
 ```
 
+### Record ownership — employment scoping (D26, `adr/0011`)
+
+`Employee` is the person root; `Employment` is the stint anchor. Every
+employee-related dependent record type classifies on **exactly one** of
+four axes. The classification is by **record type, never by module** —
+one module may own records on several axes.
+
+#### Employment-scoped records
+
+Employment-scoped records bind to the employment stint
+(`employment_id`), not merely to the person. The complete category
+inventory is:
+
+1. **Leave** — entitlements, balances, requests, adjustments.
+2. **Compensation** — `CompensationRecord` and later compensation-
+   management write results.
+3. **Termination** — `Termination` (already implemented as
+   per-employment).
+4. **Attendance** — clock events, timesheets, timesheet entries,
+   attendance corrections, overtime/TOIL accrual records or postings,
+   payroll-bound attendance segments.
+5. **Payroll** — employment-level payroll inputs, salary-structure
+   assignments, pay-run lines, payslips, YTD accumulators, loan
+   agreements/recoveries, and equivalent per-employment payroll
+   artefacts. Payroll catalogs and cycles are configuration/reference;
+   batch/run control and run-level output rows are process machinery.
+6. **Onboarding** — onboarding cases, checklist-item instances,
+   submissions, and completion records.
+7. **Offboarding** — exit cases, checklist-item instances, clearance,
+   resignation/exit-completion, and full-and-final handoff records.
+8. **Contracts** — employment-contract instances, versions, signature
+   envelopes, and acceptance records.
+9. **Probation** — probation review instances, outcomes, and review
+   decisions.
+10. **Benefits** — benefit enrolments, elections, beneficiary-level
+    coverage records, and benefit claims.
+11. **Expenses & claims** — expense claims, claim lines, and
+    reimbursement outcomes.
+12. **Assets** — asset assignment/custody/return records.
+13. **Shift assignments** — `ShiftAssignment` rows.
+14. **Retirement/Pension enrolments & contributions** — enrolment /
+    election records and employee/employer contribution records.
+
+#### Person-scoped records
+
+Person-scoped records survive rehire untouched and continue to bind the
+`Employee` person root: addresses, emergency contacts, dependants,
+documents, notes, skills, qualifications, bank accounts, tax
+identifiers, custom-field values, **and pension fund membership**. A
+document artefact is person-scoped even when its content concerns
+employment; the contract-management record that uses it is the
+employment-scoped row.
+
+#### Configuration/reference records
+
+Configuration/reference records are neither person- nor
+employment-scoped: org structure, leave types/policies, shift
+templates, work schedules, holiday calendars, workflow/report
+definitions, and pension scheme/plan definitions. They define the
+world employment records are written into; they are not themselves
+events in one person's employment.
+
+#### Process machinery
+
+Process machinery is exempt by design: lifecycle events (the append-only
+transition log; employment references inside event payloads are value
+refs), workflow instances/tasks, audit/outbox rows, and notifications.
+These rows record or coordinate processes; they do not acquire
+employment ownership merely because their payloads name one.
+
+#### Composite FK and write resolution
+
+Every employment-scoped table carries `employment_id` and the
+`employee_id` consistency guard and declares:
+
+```text
+FOREIGN KEY (tenant_id, employment_id, employee_id)
+  REFERENCES employments (tenant_id, id, employee_id)
+```
+
+A row can therefore never reference a stint belonging to a different
+employee. Nullable `employment_id` is permitted only where the record
+type explicitly supports an unassigned state — the designed case is an
+open `ShiftAssignment` — and `employee_id` MUST be null/not-null
+together with it.
+
+Exactly one `active` stint exists per employee, but a future-dated
+rehire (`status='future'`) MAY coexist with the still-active current
+stint. Writers therefore MUST NOT treat "the active stint" as a
+universal default:
+
+- writers default to the stint whose half-open `[startDate, endDate)`
+  interval covers the record's effective/event date;
+- in the overlap window, or for retro/future-dated writes, the caller
+  MUST pass `employment_id` explicitly;
+- a writer that cannot resolve one unambiguous stint MUST reject rather
+  than silently choose one.
+
+This is the single write-path ruling for leave, attendance, payroll,
+and every later module.
+
 ## 6. Business DB — Leave (tenant-scoped)
 
 ### LeaveType
@@ -1091,17 +1217,19 @@ LeaveAdjustment:  id, tenant_id, employeeId, leaveTypeId, period, amount,
                   reason, actorId, createdAt
 ```
 
-**Decided, build deferred (D25, `adr/0009`) — employment-stint binding.**
-All four tables gain `employmentId NOT NULL` with a composite FK
-`(tenant_id, employment_id, employee_id) → employments (tenant_id, id,
-employee_id)` (the employment must belong to the same employee);
-`LeaveBalance`'s unique becomes `(tenant_id, employment_id,
-leave_type_id, period)`; `ON DELETE CASCADE` on `employee_id` becomes
-`RESTRICT` (leave history is never disposable; `purgeEmployeeData`
-ordering adapts). A re-hire's new stint therefore starts a clean ledger
-instead of colliding with the prior stint's balances. Shipped in its own
-follow-up card (ledger, sweeps, queries, `leave.md`, compat); the shapes
-above remain the built state until then.
+**Decided, build deferred (D25, generalized by D26 — `adr/0009` /
+`adr/0011`) — employment-stint binding.** All four tables gain
+`employmentId NOT NULL` with a composite FK `(tenant_id, employment_id,
+employee_id) → employments (tenant_id, id, employee_id)` (the employment
+must belong to the same employee); `LeaveBalance`'s unique becomes
+`(tenant_id, employment_id, leave_type_id, period)`; `ON DELETE CASCADE`
+on `employee_id` becomes `RESTRICT` (leave history is never disposable;
+`purgeEmployeeData` ordering adapts). A re-hire's new stint therefore
+starts a clean ledger instead of colliding with the prior stint's
+balances. Writes resolve `employment_id` under §5's global rule — the
+covering stint by default, explicit in overlap/retro/future-dated cases.
+Shipped in its own follow-up card (ledger, sweeps, queries, `leave.md`, compat); the
+shapes above remain the built state until then.
 
 ### AttendanceCorrection  (placeholder — attendance core lands V1.1, `05`)
 
@@ -1111,7 +1239,8 @@ a workflow decision, not a direct edit.
 ```text
 id
 tenant_id
-employeeId
+employmentId
+employeeId              -- composite-FK consistency guard (D26)
 clockEventId / date
 requestedInAt
 requestedOutAt
@@ -1119,6 +1248,9 @@ reason
 status
 workflowInstanceId
 ```
+
+Attendance corrections are employment-scoped under the §5 framework; the
+detailed pre-build shape lives in `modules/attendance` §6.
 
 ## 7. Business DB — Configuration Entities (tenant-scoped)
 
@@ -1728,9 +1860,18 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
 - Payroll domain entities (PayComponent, PayRun, Payslip, PayPeriod…) → `15`;
   the V1 schema already contains everything payroll plugs into
   (CompensationRecord, BankAccount, TaxIdentifier, LegalEntity, WorkSchedule).
-- Attendance domain detail (ClockEvent, ShiftAssignment, OvertimeRule) → V1.1
-  spec at that milestone; WorkSchedule/Delegation/AttendanceCorrection
-  placeholders included now.
+  Employment-level payroll artefacts classify as employment-scoped under
+  §5; catalogs/configuration and batch/run machinery do not inherit that
+  label merely by living in the payroll module.
+- Retirement & Pension framework entities → the future module spec; §5
+  fixes the ownership split now (fund membership person-scoped,
+  enrolments/contributions employment-scoped, scheme/plan definitions
+  configuration/reference) and `15` §2 keeps jurisdiction rules in the
+  statutory-pack seam.
+- Attendance domain detail (ClockEvent, ShiftAssignment, OvertimeRule) →
+  `modules/attendance`; WorkSchedule/Delegation/AttendanceCorrection
+  placeholders included now. The attendance spec is employment-keyed
+  under §5 before implementation.
 - `HealthIncident` (HSE incident log → investigation workflow → regulatory
   report) → Later bucket (`05` §2); placeholder only.
 - Reporting/metering rollups across tenants → `14`; catalog-side aggregate
