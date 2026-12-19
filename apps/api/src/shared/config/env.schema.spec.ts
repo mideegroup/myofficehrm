@@ -5,7 +5,11 @@ import { ConfigModule, ConfigService } from "@nestjs/config";
 import { NestFactory } from "@nestjs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ENV_SCHEMA_KEYS, validateEnv } from "./env.schema.js";
+import {
+  ENV_SCHEMA_KEYS,
+  parseBusinessDatabaseUrls,
+  validateEnv,
+} from "./env.schema.js";
 
 /**
  * The empty-string env trap (P1-T11) — the "" = unset boundary.
@@ -34,6 +38,7 @@ const REQUIRED = {
 // The optional keys an injector can poison — the four observed on the
 // virgin-install path plus the rest of the optional surface.
 const TRAP_KEYS = [
+  "BUSINESS_DATABASE_URLS",
   "TENANT_FIXED_ID",
   "TENANT_HOST_MAP",
   "TENANT_BASE_DOMAIN",
@@ -126,6 +131,58 @@ describe("empty-string normalization (the injector trap)", () => {
     process.env.TENANT_HOST_MAP = '{"h.test":"acme"}';
     const config = await bootConfig();
     expect(config.get("TENANT_HOST_MAP")).toBe('{"h.test":"acme"}');
+  });
+});
+
+describe("BUSINESS_DATABASE_URLS placement map validation", () => {
+  const additionalUrl =
+    "postgresql://app_runtime:secret@cluster-a.internal:5432/myofficehrm";
+
+  it("accepts a valid additional logical-cluster map while BUSINESS_DATABASE_URL remains authoritative for default", () => {
+    const raw = JSON.stringify({ "cluster-a": additionalUrl });
+    const env = validateEnv({ ...REQUIRED, BUSINESS_DATABASE_URLS: raw });
+    expect(env.BUSINESS_DATABASE_URLS).toBe(raw);
+    expect(parseBusinessDatabaseUrls(env.BUSINESS_DATABASE_URLS)).toEqual({
+      "cluster-a": additionalUrl,
+    });
+  });
+
+  it.each([
+    ["malformed JSON", "{"],
+    ["a JSON array", "[]"],
+    ["a JSON scalar", '"cluster-a"'],
+    ["an empty key", JSON.stringify({ "": additionalUrl })],
+    ["a non-string value", JSON.stringify({ "cluster-a": 42 })],
+    ["an empty URL", JSON.stringify({ "cluster-a": "" })],
+    ["an invalid URL", JSON.stringify({ "cluster-a": "not a url" })],
+    [
+      "reserved default redefinition",
+      JSON.stringify({ default: additionalUrl }),
+    ],
+  ])("fails fast on %s", (_label, raw) => {
+    expect(() =>
+      validateEnv({ ...REQUIRED, BUSINESS_DATABASE_URLS: raw }),
+    ).toThrow(/BUSINESS_DATABASE_URLS/);
+  });
+
+  it("never echoes connection strings or credentials in validation errors", () => {
+    let text = "";
+    try {
+      validateEnv({
+        ...REQUIRED,
+        BUSINESS_DATABASE_URLS: JSON.stringify({
+          "cluster-a": "not a url",
+          default: additionalUrl,
+        }),
+      });
+    } catch (error) {
+      text = error instanceof Error ? error.message : String(error);
+    }
+    expect(text).toContain("BUSINESS_DATABASE_URLS");
+    expect(text).toContain("cluster-a");
+    expect(text).not.toContain(additionalUrl);
+    expect(text).not.toContain("secret");
+    expect(text).not.toContain("cluster-a.internal");
   });
 });
 

@@ -29,6 +29,7 @@ import {
   PLATFORM_EXECUTOR,
   platformExecutorProvider,
 } from "../platform-executor.js";
+import { TenantDirectoryPortsModule } from "../tenant-directory-ports.module.js";
 import {
   ProvisioningService,
   type ProvisionInput,
@@ -134,7 +135,10 @@ beforeAll(async () => {
   })
   class SpecCryptoModule {}
   @Module({
-    imports: [SharedModule, SpecCryptoModule],
+    // Same production placement fallback as the operator-mode sibling:
+    // provisioning calls withTenant() without ambient context, so the
+    // routing executor needs the real catalog directory port.
+    imports: [SharedModule, SpecCryptoModule, TenantDirectoryPortsModule],
     providers: [
       platformExecutorProvider,
       PlatformAuditWriter,

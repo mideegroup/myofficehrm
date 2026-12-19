@@ -30,6 +30,7 @@ import { OrgRepository } from "../../shared/org/org.repository.js";
 import { OutboxService } from "../../shared/outbox/outbox.service.js";
 import { SEED_SYSADMIN_ROLE_KEY } from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { specTenantDirectory } from "../../shared/jobs/spec-tenant-directory.js";
 import { OrgService } from "../org/org.service.js";
 import { EmployeeController } from "./employee.controller.js";
 import { lifecycleEventBody, parseBody } from "./employee.dto.js";
@@ -111,6 +112,25 @@ const TEST_TIMEOUT = 60_000;
 const tenantA = randomUUID();
 const tenantB = randomUUID();
 
+const directoryModule = specTenantDirectory([
+  {
+    id: tenantA as TenantId,
+    slug: "spec-employee-a",
+    name: "spec-employee-a",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+  {
+    id: tenantB as TenantId,
+    slug: "spec-employee-b",
+    name: "spec-employee-b",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+]);
+
 let app: INestApplicationContext;
 let context: TenantContext;
 let employees: EmployeeService;
@@ -153,7 +173,13 @@ async function bootContext(): Promise<INestApplicationContext> {
   })
   class SpecCryptoModule {}
   @Module({
-    imports: [SharedModule, HrmModule, SpecCryptoModule, specPorts.module],
+    imports: [
+      SharedModule,
+      HrmModule,
+      SpecCryptoModule,
+      specPorts.module,
+      directoryModule,
+    ],
   })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
@@ -164,7 +190,15 @@ async function bootContext(): Promise<INestApplicationContext> {
 }
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
 }
 
 const META: EmployeeRequestMeta = {

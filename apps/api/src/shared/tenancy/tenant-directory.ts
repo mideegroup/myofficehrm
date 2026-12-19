@@ -12,12 +12,15 @@ import type { TenantId } from "@myofficehrm/types";
  */
 export const TENANT_DIRECTORY = "TENANT_DIRECTORY" as const;
 
-/** The subset of `catalog.tenants` resolution returns. */
+/** The subset of `catalog.tenants` resolution and placement routing return. */
 export interface TenantRecord {
   id: TenantId;
   slug: string;
   name: string;
   status: string;
+  /** Metadata carried with placement; `dbClusterKey` is the routing key. */
+  isolationTier: string;
+  dbClusterKey: string;
 }
 
 export interface TenantDirectory {

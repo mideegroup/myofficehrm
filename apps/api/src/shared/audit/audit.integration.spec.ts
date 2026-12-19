@@ -24,6 +24,7 @@ import {
 import { TenantDekService } from "../crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "../crypto/tenant-key-store.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
+import { specTenantDirectory } from "../jobs/spec-tenant-directory.js";
 import { deleteTenantFixtureRows } from "../testing/owner-fixture-teardown.js";
 import { seedActorPrincipalFixtures } from "../testing/principal-fixtures.js";
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
@@ -66,6 +67,27 @@ const tenantB = randomUUID();
 const tenantFork = randomUUID();
 const tenantTamper = randomUUID();
 
+function directoryRecord(tenantId: string) {
+  return {
+    id: tenantId as TenantId,
+    slug: `spec-audit-${tenantId.slice(0, 8)}`,
+    name: "Spec Audit Tenant",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  };
+}
+
+// Read live by the directory double — audit tests mint one additional
+// chain-scoped tenant mid-file, so `run` registers it before first use.
+const directoryTenants = [
+  directoryRecord(tenantA),
+  directoryRecord(tenantB),
+  directoryRecord(tenantFork),
+  directoryRecord(tenantTamper),
+];
+const directoryModule = specTenantDirectory(directoryTenants);
+
 let app: INestApplicationContext;
 let context: TenantContext;
 let executor: TenantExecutor;
@@ -93,7 +115,7 @@ async function boot(): Promise<INestApplicationContext> {
     exports: [TenantDekService],
   })
   class SpecCryptoModule {}
-  @Module({ imports: [SharedModule, SpecCryptoModule] })
+  @Module({ imports: [SharedModule, SpecCryptoModule, directoryModule] })
   class TestAuditModule {}
   const ctx = await NestFactory.createApplicationContext(TestAuditModule, {
     logger: false,
@@ -103,7 +125,20 @@ async function boot(): Promise<INestApplicationContext> {
 }
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+  if (
+    !directoryTenants.some((tenant) => tenant.id === (tenantId as TenantId))
+  ) {
+    directoryTenants.push(directoryRecord(tenantId));
+  }
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
 }
 
 function entry(over: Partial<AuditEntryInput> = {}): AuditEntryInput {

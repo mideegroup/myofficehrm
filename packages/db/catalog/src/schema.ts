@@ -44,11 +44,17 @@ export const tenants = catalog.table(
       .notNull()
       .defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    isolationTier: text("isolation_tier").notNull().default("shared"),
+    dbClusterKey: text("db_cluster_key").notNull().default("default"),
   },
   (t) => [
     check(
       "tenants_status_check",
       sql`${t.status} IN ('provisioning', 'active', 'suspended', 'deleting')`,
+    ),
+    check(
+      "tenants_isolation_tier_check",
+      sql`${t.isolationTier} IN ('shared', 'dedicated')`,
     ),
     uniqueIndex("tenants_slug_key")
       .on(t.slug)

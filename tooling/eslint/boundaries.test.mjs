@@ -91,6 +91,7 @@ const SYMBOL = {
     /platform executor is constructed in catalog\/ and never re-exported/,
   catalogTenant: /catalog\/ never goes through withTenant\(\)/,
   resolution: /resolution runs once in middleware/,
+  placement: /tenant-placement routing internals are confined to shared\/db/,
 };
 
 const expectViolation = async (file, expected) => {
@@ -265,6 +266,30 @@ test("catalog ↛ TENANT_EXECUTOR via allowed shared/ edge (never withTenant)", 
     SYMBOL.catalogTenant,
   ));
 
+test("hrm ↛ BusinessPoolRegistry via allowed shared/ edge (adr/0010 confinement)", () =>
+  expectSymbolViolation(
+    "apps/api/src/hrm/placement-internals.ts",
+    SYMBOL.placement,
+  ));
+
+test("catalog ↛ TenantDbResolver via allowed shared/ edge (adr/0010 confinement)", () =>
+  expectSymbolViolation(
+    "apps/api/src/catalog/placement-internals.ts",
+    SYMBOL.placement,
+  ));
+
+test("api root ↛ RoutingTenantExecutor (composition root is not the routing seam)", () =>
+  expectSymbolViolation(
+    "apps/api/src/placement-internals.ts",
+    SYMBOL.placement,
+  ));
+
+test("shared outside db ↛ TenantPlacementError (internal sibling confinement)", () =>
+  expectSymbolViolation(
+    "apps/api/src/shared/placement-internals.ts",
+    SYMBOL.placement,
+  ));
+
 test("shared ↛ re-export of PLATFORM_EXECUTOR (never re-exported clause)", async () => {
   await expectSymbolViolation(
     "apps/api/src/shared/platform-reexport.ts",
@@ -316,3 +341,6 @@ test("hrm → TENANT_EXECUTOR + TenantContext (the allowed contract)", () =>
 
 test("api root → TenantResolutionMiddleware (consumer.apply seam)", () =>
   expectClean("apps/api/src/app.ts"));
+
+test("shared/db tenant-executor composition may import the sibling placement internals", () =>
+  expectClean("apps/api/src/shared/db/tenant-executor.ts"));

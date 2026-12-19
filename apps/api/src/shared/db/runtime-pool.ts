@@ -1,14 +1,15 @@
 import pg from "pg";
 
 /**
- * The shared runtime pool registry (spec 02 §4: "one shared pool per
- * deployment — no per-tenant pools to govern").
+ * The runtime pool registry (adr/0010): one URL-keyed pool per configured
+ * cluster/database URL — never per tenant.
  *
  * Pools are keyed by connection URL: the canonical deployment points
  * `CATALOG_DATABASE_URL` and `BUSINESS_DATABASE_URL` at the same physical
  * database as the same `app_runtime` role, so both executors share ONE
- * `pg.Pool`. Split physical databases stay optional topology — they get
- * one pool each, still never per-tenant (adr/0007).
+ * `pg.Pool`. Split physical databases and future additional placement
+ * clusters stay optional topology — each configured URL gets one pool,
+ * still never per-tenant (adr/0007).
  *
  * The raw pool never leaves the construction seams: `getRuntimePool` is
  * importable only here (`shared/` executor construction) and in

@@ -61,9 +61,11 @@ import { StudioRepository } from "./studio/studio.repository.js";
 /**
  * Foundation layer — infra seams every bucket may consume: validated env
  * config (global), request-ID interceptor, canon error-envelope filter,
- * health endpoint; plus the Phase-1 tenancy seams: the shared runtime
- * pool registry, the `TENANT_EXECUTOR` (`withTenant()`) business data
- * path, and request-scoped tenant context/resolution (P1-T2, adr/0004).
+ * health endpoint; plus the Phase-1 tenancy seams: the URL-keyed runtime
+ * pool registry (one pool per configured cluster/database URL, never per
+ * tenant), the placement-routing `TENANT_EXECUTOR` (`withTenant()`)
+ * business data path, and request-scoped tenant context/resolution
+ * (P1-T2, adr/0004, adr/0010).
  *
  * P1-T4 adds the shared auth substrate: `AuthTokenService` (token
  * mechanics, adr/0006), `AuthRepository` (the business-DB identity
@@ -149,8 +151,10 @@ import { StudioRepository } from "./studio/studio.repository.js";
     WebhookService,
   ],
   // TenantResolver is deliberately NOT provided/exported here: its
-  // TENANT_DIRECTORY dependency is catalog/-provided, so CatalogModule
-  // instantiates it (the catalog read can never live in shared/).
+  // TENANT_DIRECTORY dependency is catalog/-implemented, so CatalogModule
+  // instantiates it. The routing executor instead injects that port
+  // optionally through the catalog-side @Global() ports module — absence
+  // in a shared-only test composition fails closed, never silently default.
   exports: [
     tenantExecutorProvider.provide,
     TenantContext,

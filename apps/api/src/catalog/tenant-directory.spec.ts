@@ -84,13 +84,34 @@ describe("CatalogTenantDirectory — the TENANT_DIRECTORY seam", () => {
       slug: SLUG,
       name: "Executor Check Cat",
       status: "active",
+      isolationTier: "shared",
+      dbClusterKey: "default",
     });
   });
 
-  envIt("findTenantById resolves the same row", async () => {
-    const record = await directory.findTenantById(tenantId as TenantId);
-    expect(record?.slug).toBe(SLUG);
-  });
+  envIt(
+    "findTenantById resolves the same row with placement metadata",
+    async () => {
+      const record = await directory.findTenantById(tenantId as TenantId);
+      expect(record).toMatchObject({
+        slug: SLUG,
+        isolationTier: "shared",
+        dbClusterKey: "default",
+      });
+    },
+  );
+
+  envIt(
+    "listActiveTenants returns placement metadata for claim fan-out",
+    async () => {
+      const rows = await directory.listActiveTenants();
+      expect(rows.find((r) => r.id === tenantId)).toMatchObject({
+        slug: SLUG,
+        isolationTier: "shared",
+        dbClusterKey: "default",
+      });
+    },
+  );
 
   envIt("soft-deleted tenants never resolve", async () => {
     expect(await directory.findTenantBySlug(SLUG_DELETED)).toBeUndefined();

@@ -165,7 +165,15 @@ const ADMIN_EMAIL = "Spec.Admin@Invite-Spec.invalid"; // mixed-case on purpose
 const NEW_EMAIL = "New.User@Invite-Spec.invalid";
 
 function inTenant<T>(fn: () => Promise<T>): Promise<T> {
-  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
 }
 
 beforeAll(async () => {

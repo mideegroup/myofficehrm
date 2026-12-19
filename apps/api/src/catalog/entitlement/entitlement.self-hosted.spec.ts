@@ -44,6 +44,7 @@ import {
   PLATFORM_EXECUTOR,
   platformExecutorProvider,
 } from "../platform-executor.js";
+import { TenantDirectoryPortsModule } from "../tenant-directory-ports.module.js";
 import { ENTITLEMENT_ERROR_CODES } from "./errors.js";
 import { EntitlementService } from "./entitlement.service.js";
 
@@ -171,7 +172,9 @@ beforeAll(async () => {
   })
   class SpecCryptoModule {}
   @Module({
-    imports: [SharedModule, SpecCryptoModule],
+    // The fixed tenant is a real catalog row; use the production global
+    // directory port for explicit tenant-id placement fallback.
+    imports: [SharedModule, SpecCryptoModule, TenantDirectoryPortsModule],
     providers: [
       platformExecutorProvider,
       PlatformAuditWriter,
@@ -201,8 +204,14 @@ beforeAll(async () => {
       planCode: "community",
     }),
   );
-  await context.run({ tenantId: FIXED_TENANT as TenantId, source: "job" }, () =>
-    seedSystemPrincipalFixture(authRepo),
+  await context.run(
+    {
+      tenantId: FIXED_TENANT as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    () => seedSystemPrincipalFixture(authRepo),
   );
 });
 

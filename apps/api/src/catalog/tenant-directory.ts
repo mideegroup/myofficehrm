@@ -51,7 +51,16 @@ export class CatalogTenantDirectory implements TenantDirectory {
 }
 
 function toRecord(
-  row: { id: string; slug: string; name: string; status: string } | undefined,
+  row:
+    | {
+        id: string;
+        slug: string;
+        name: string;
+        status: string;
+        isolationTier: string;
+        dbClusterKey: string;
+      }
+    | undefined,
 ): TenantRecord | undefined {
   // Brand at the trust boundary — the package layer is string-typed.
   return row === undefined ? undefined : { ...row, id: row.id as TenantId };

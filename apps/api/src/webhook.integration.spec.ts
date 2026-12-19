@@ -23,6 +23,7 @@ import { InMemoryTenantKeyStore } from "./shared/crypto/tenant-key-store.js";
 import { OutboxService } from "./shared/outbox/outbox.service.js";
 import { TenantSeedRepository } from "./shared/provisioning/tenant-seed.repository.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { specTenantDirectory } from "./shared/jobs/spec-tenant-directory.js";
 import {
   TENANT_EXECUTOR,
   type TenantExecutor,
@@ -46,6 +47,18 @@ const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 60_000;
 
 const tenantA = randomUUID();
+
+const directoryModule = specTenantDirectory([
+  {
+    id: tenantA as TenantId,
+    slug: "spec-webhook",
+    name: "spec-webhook",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+]);
+
 let storageRoot = "";
 let app: INestApplicationContext;
 let context: TenantContext;
@@ -73,7 +86,7 @@ async function bootContext(): Promise<INestApplicationContext> {
     exports: [TenantDekService],
   })
   class SpecCryptoModule {}
-  @Module({ imports: [SharedModule, SpecCryptoModule] })
+  @Module({ imports: [SharedModule, SpecCryptoModule, directoryModule] })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
     logger: false,
@@ -83,7 +96,15 @@ async function bootContext(): Promise<INestApplicationContext> {
 }
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
 }
 
 function grant(keys: readonly string[]): ScopedGrant {

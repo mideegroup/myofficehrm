@@ -39,6 +39,8 @@ export interface TenantLookup {
   slug: string;
   name: string;
   status: string;
+  isolationTier: string;
+  dbClusterKey: string;
 }
 
 const TENANT_SELECT = {
@@ -46,6 +48,8 @@ const TENANT_SELECT = {
   slug: tenants.slug,
   name: tenants.name,
   status: tenants.status,
+  isolationTier: tenants.isolationTier,
+  dbClusterKey: tenants.dbClusterKey,
 } as const;
 
 /** Active-sense tenant read by id — soft-deleted rows never resolve. */

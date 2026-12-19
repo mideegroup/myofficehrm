@@ -83,14 +83,20 @@ const DB =
 const envIt = DB ? it : it.skip;
 const TEST_TIMEOUT = 90_000;
 const jobTenant = randomUUID();
-const directoryProvider = specTenantDirectory([
-  {
-    id: jobTenant as TenantId,
-    slug: "spec-workflow-sla",
+function directoryRecord(tenantId: string) {
+  return {
+    id: tenantId as TenantId,
+    slug: `spec-workflow-sla-${tenantId.slice(0, 8)}`,
     name: "Spec Workflow SLA",
     status: "active",
-  },
-]);
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  };
+}
+// Read live by the directory double — most workflow fixtures mint a
+// per-test tenant id, so `run` registers that row before first use.
+const directoryTenants = [directoryRecord(jobTenant)];
+const directoryModule = specTenantDirectory(directoryTenants);
 
 let app: INestApplicationContext;
 let context: TenantContext;
@@ -185,8 +191,14 @@ async function bootContext(): Promise<INestApplicationContext> {
   })
   class SpecCryptoModule {}
   @Module({
-    imports: [SharedModule, PlatformModule, HrmModule, SpecCryptoModule],
-    providers: [JobRunnerService, directoryProvider, JobConsumersService],
+    imports: [
+      SharedModule,
+      PlatformModule,
+      HrmModule,
+      SpecCryptoModule,
+      directoryModule,
+    ],
+    providers: [JobRunnerService, JobConsumersService],
   })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
@@ -197,6 +209,11 @@ async function bootContext(): Promise<INestApplicationContext> {
 }
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+  if (
+    !directoryTenants.some((tenant) => tenant.id === (tenantId as TenantId))
+  ) {
+    directoryTenants.push(directoryRecord(tenantId));
+  }
   return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
 }
 

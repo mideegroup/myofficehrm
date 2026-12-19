@@ -16,11 +16,13 @@ import { getRuntimePool, closeRuntimePools } from "./runtime-pool.js";
 /**
  * Production-pool isolation suite (adr/0007 conds 8 + 9 — the piece
  * T1's migrate-CLI `isolation` check cannot prove): every leg runs
- * through the PRODUCTION construction — `createTenantExecutor(
- * getRuntimePool(BUSINESS_DATABASE_URL))`, the same two calls
- * `tenantExecutorProvider` makes — over a real-size `pg.Pool`
- * connecting as `app_runtime` (`NOSUPERUSER NOBYPASSRLS`). Spec 07 §3's
- * connection-reuse attack surface meets spec 08 §4's
+ * through the INNER per-cluster construction — `createTenantExecutor(
+ * getRuntimePool(BUSINESS_DATABASE_URL))`. After adr/0010 the production
+ * provider wraps that executor in the placement router; this suite
+ * deliberately isolates the unchanged pool/RLS behavior underneath it,
+ * while routing behavior is covered separately. The pool is a real-size
+ * `pg.Pool` connecting as `app_runtime` (`NOSUPERUSER NOBYPASSRLS`).
+ * Spec 07 §3's connection-reuse attack surface meets spec 08 §4's
  * production-role/pool requirement: superuser or table-owner
  * connections would mask RLS failures, and T2's `max: 1` smoke could
  * not cover concurrent transactions.

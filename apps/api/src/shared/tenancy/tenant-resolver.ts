@@ -217,6 +217,8 @@ export class TenantResolver {
       tenantId: record.id,
       slug: record.slug,
       name: record.name,
+      isolationTier: record.isolationTier,
+      dbClusterKey: record.dbClusterKey,
       source,
     };
   }

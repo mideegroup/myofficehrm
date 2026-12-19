@@ -32,6 +32,7 @@ import { EmployeeRepository } from "../../shared/employee/employee.repository.js
 import { OrgRepository } from "../../shared/org/org.repository.js";
 import { TenantSeedRepository } from "../../shared/provisioning/tenant-seed.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { specTenantDirectory } from "../../shared/jobs/spec-tenant-directory.js";
 import { SCOPE_GROUP_ERROR_CODES } from "./scope-group.errors.js";
 import { ScopeGroupService } from "./scope-group.service.js";
 import type { ScopeGroupRequestMeta } from "./scope-group.service.js";
@@ -78,6 +79,25 @@ const TEST_TIMEOUT = 60_000;
 const tenantA = randomUUID();
 const tenantB = randomUUID();
 
+const directoryModule = specTenantDirectory([
+  {
+    id: tenantA as TenantId,
+    slug: "spec-scope-a",
+    name: "spec-scope-a",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+  {
+    id: tenantB as TenantId,
+    slug: "spec-scope-b",
+    name: "spec-scope-b",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+]);
+
 let app: INestApplicationContext;
 let context: TenantContext;
 let scopeGroups: ScopeGroupService;
@@ -117,7 +137,9 @@ async function bootContext(): Promise<INestApplicationContext> {
     exports: [TenantDekService],
   })
   class SpecCryptoModule {}
-  @Module({ imports: [SharedModule, PlatformModule, SpecCryptoModule] })
+  @Module({
+    imports: [SharedModule, PlatformModule, SpecCryptoModule, directoryModule],
+  })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
     logger: false,
@@ -127,7 +149,15 @@ async function bootContext(): Promise<INestApplicationContext> {
 }
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
 }
 
 const META: ScopeGroupRequestMeta = {

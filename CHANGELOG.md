@@ -7,6 +7,37 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **PR-E tenant-placement routing seam** (2026-12-18,
+  `feature/tenant-placement-routing`, uncommitted pending owner review):
+  ADR 0010 lands behind the unchanged `TenantExecutor` interface. Migration
+  `0093_catalog_tenant_placement` expands `catalog.tenants` with
+  `isolation_tier` (`shared`/`dedicated`, default `shared`) and logical
+  `db_cluster_key` (default `default`); `0001` remains immutable. Tenant
+  lookup, directory records, resolved request contexts, and fixtures now
+  carry placement metadata. `BUSINESS_DATABASE_URL` remains the canonical
+  `default` cluster; optional JSON `BUSINESS_DATABASE_URLS` is boot-validated
+  as additional logical-key/URL config, never stored in the catalog or echoed
+  in errors. The internal `BusinessPoolRegistry` constructs executors lazily
+  once per logical cluster over the existing URL-keyed pools — never per
+  tenant — while `TenantDbResolver` resolves context-first and otherwise
+  reads `TENANT_DIRECTORY` with a 30-second positive-only cache. The routing
+  executor fails closed for missing/unreadable placement, unknown or
+  unconfigured keys, and every non-`default` key even when configured because
+  per-cluster migration iteration remains deferred; allowed `default` tenants
+  use the unchanged transaction-scoped RLS executor. Job payloads still carry
+  only `tenant_id` and route through the same fallback. Composition uses the
+  catalog-side global tenant-directory ports module without crossing the
+  shared/catalog boundary, and the placement internals are confined by
+  boundary lint with negative/positive fixture proofs. DB-gated integration
+  suites now either carry resolved shared/default placement or bind honest
+  directory fixtures for explicit tenant-id paths rather than weakening
+  routing. Verification: `pnpm turbo build typecheck lint` 45/45; root
+  `pnpm test` 31/31 turbo tasks (api 360 passed, 585 DB-gated skipped there
+  as designed); boundary-lint self-test 47/47; fresh scratch-DB migration
+  bootstrap/apply/coverage/drift all pass through `0093`; full DB-backed api
+  suite 75/75 files and 945/945 tests, including tenant directory,
+  executor/pool isolation, provisioning, job-runner, and auth-flow lanes.
+  `pnpm format:check` PASS.
 - **Spec: employment-scoping framework + retirement/pension ownership split**
   (2026-12-18, `feature/employment-scoping-spec`, uncommitted pending owner
   review; docs only — no code or migrations): ADR **0011** and `00` **D26**

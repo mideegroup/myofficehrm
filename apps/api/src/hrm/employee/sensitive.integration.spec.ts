@@ -31,6 +31,7 @@ import {
 } from "../../shared/org/org.repository.js";
 import { TenantSeedRepository } from "../../shared/provisioning/tenant-seed.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { specTenantDirectory } from "../../shared/jobs/spec-tenant-directory.js";
 import { OrgService } from "../org/org.service.js";
 import type { OrgRequestMeta } from "../org/org.service.js";
 import { EmployeeService } from "./employee.service.js";
@@ -87,6 +88,25 @@ const TEST_TIMEOUT = 60_000;
 const tenantA = randomUUID();
 const tenantB = randomUUID();
 
+const directoryModule = specTenantDirectory([
+  {
+    id: tenantA as TenantId,
+    slug: "spec-sensitive-a",
+    name: "spec-sensitive-a",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+  {
+    id: tenantB as TenantId,
+    slug: "spec-sensitive-b",
+    name: "spec-sensitive-b",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+]);
+
 let app: INestApplicationContext;
 let context: TenantContext;
 let sensitive: SensitiveService;
@@ -127,7 +147,9 @@ async function bootContext(): Promise<INestApplicationContext> {
     exports: [TenantDekService],
   })
   class SpecCryptoModule {}
-  @Module({ imports: [SharedModule, HrmModule, SpecCryptoModule] })
+  @Module({
+    imports: [SharedModule, HrmModule, SpecCryptoModule, directoryModule],
+  })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {
     logger: false,
@@ -137,7 +159,15 @@ async function bootContext(): Promise<INestApplicationContext> {
 }
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
 }
 
 const META: SensitiveRequestMeta & EmployeeRequestMeta & OrgRequestMeta = {
