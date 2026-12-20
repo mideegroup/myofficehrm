@@ -25,6 +25,11 @@ export interface TenantContextValue {
   /** Catalog `tenants.name` — set when resolution read the row; `job`
    *  contexts re-establish by id only, like `slug`. */
   name?: string;
+  /** Catalog placement metadata — set when resolution read the row. Sparse
+   *  job/test contexts may carry only `tenantId`; placement resolution then
+   *  falls back to `TENANT_DIRECTORY` rather than assuming `default`. */
+  isolationTier?: string;
+  dbClusterKey?: string;
   source: TenantResolutionSource;
 }
 

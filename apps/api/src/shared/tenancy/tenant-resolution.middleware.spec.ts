@@ -35,6 +35,8 @@ function middleware(
     tid: string,
   ) => Promise<TenantContextValue | undefined> = async (tid) => ({
     tenantId: tid as TenantId,
+    isolationTier: "shared",
+    dbClusterKey: "default",
     source: "token",
   }),
 ) {
@@ -59,7 +61,13 @@ function tenantToken(tid: string): Promise<string> {
 
 const hostResolved = async (): Promise<HostOutcome> => ({
   status: "resolved",
-  value: { tenantId: HOST_TENANT, slug: "acme", source: "subdomain" },
+  value: {
+    tenantId: HOST_TENANT,
+    slug: "acme",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+    source: "subdomain",
+  },
 });
 
 describe("TenantResolutionMiddleware (spec 02 §4, adr/0008 — server-side sources only)", () => {

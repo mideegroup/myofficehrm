@@ -17,6 +17,74 @@ import { z } from "zod";
  * empty-string schema keys from BOTH the merged config object and
  * `process.env` itself — see its docstring for the verified mechanics.
  */
+
+function inspectBusinessDatabaseUrls(raw: string): {
+  urls: Record<string, string>;
+  errors: string[];
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {
+      urls: {},
+      errors: ["BUSINESS_DATABASE_URLS must be valid JSON"],
+    };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return {
+      urls: {},
+      errors: [
+        "BUSINESS_DATABASE_URLS must be a JSON object keyed by cluster name",
+      ],
+    };
+  }
+
+  const urls: Record<string, string> = {};
+  const errors: string[] = [];
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key.length === 0) {
+      errors.push("BUSINESS_DATABASE_URLS keys must be non-empty strings");
+      continue;
+    }
+    if (key === "default") {
+      errors.push(
+        "BUSINESS_DATABASE_URLS must not redefine the reserved cluster key 'default'",
+      );
+      continue;
+    }
+    if (typeof value !== "string" || value.length === 0) {
+      errors.push(
+        `BUSINESS_DATABASE_URLS['${key}'] must be a non-empty URL string`,
+      );
+      continue;
+    }
+    try {
+      new URL(value);
+    } catch {
+      errors.push(`BUSINESS_DATABASE_URLS['${key}'] must be a valid URL`);
+      continue;
+    }
+    urls[key] = value;
+  }
+  return { urls, errors };
+}
+
+/**
+ * Parse the optional logical-cluster → connection-URL map (adr/0010).
+ * `BUSINESS_DATABASE_URL` remains authoritative for `default`; this map
+ * carries only additional keys. Validation errors name logical keys but
+ * never echo connection strings or credentials.
+ */
+export function parseBusinessDatabaseUrls(
+  raw: string | undefined,
+): Readonly<Record<string, string>> {
+  if (raw === undefined) return {};
+  const { urls, errors } = inspectBusinessDatabaseUrls(raw);
+  if (errors.length > 0) throw new Error(errors.join("; "));
+  return Object.freeze(urls);
+}
+
 const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
@@ -38,7 +106,27 @@ const envSchema = z.object({
       .transform((v) => v === "true"),
   ),
   CATALOG_DATABASE_URL: z.url(),
+  // Authoritative connection URL for the reserved logical cluster key
+  // `default` (adr/0010). Optional additional placement keys live in the
+  // JSON map below — env-only, never catalog rows.
   BUSINESS_DATABASE_URL: z.url(),
+  BUSINESS_DATABASE_URLS: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z
+      .string()
+      .optional()
+      .superRefine((raw, ctx) => {
+        if (raw === undefined) return;
+        try {
+          parseBusinessDatabaseUrls(raw);
+        } catch (error) {
+          ctx.addIssue({
+            code: "custom",
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }),
+  ),
   // The deployment topology (spec 14 §1). Security-relevant because SaaS
   // implies MFA for privileged tenant roles (07 §1); self-hosted and
   // dedicated deployments leave MFA to the tenant SecurityPolicy.

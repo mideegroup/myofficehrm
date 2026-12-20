@@ -107,9 +107,23 @@ const META: EmployeeRequestMeta = { ip: "127.0.0.1", userAgent: "import-spec" };
  *  two fixture tenants so `tick()`'s fan-out stays hermetic (the
  *  binding lives under `shared/` — the hrm bucket can't import the
  *  token itself). */
-const directoryProvider = specTenantDirectory([
-  { id: tenantA, slug: "spec-import-a", name: "A", status: "active" },
-  { id: tenantB, slug: "spec-import-b", name: "B", status: "active" },
+const directoryModule = specTenantDirectory([
+  {
+    id: tenantA,
+    slug: "spec-import-a",
+    name: "A",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+  {
+    id: tenantB,
+    slug: "spec-import-b",
+    name: "B",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
 ]);
 
 async function bootContext(): Promise<INestApplicationContext> {
@@ -135,8 +149,8 @@ async function bootContext(): Promise<INestApplicationContext> {
   })
   class SpecCryptoModule {}
   @Module({
-    imports: [SharedModule, HrmModule, SpecCryptoModule],
-    providers: [JobRunnerService, JobConsumersService, directoryProvider],
+    imports: [SharedModule, HrmModule, SpecCryptoModule, directoryModule],
+    providers: [JobRunnerService, JobConsumersService],
   })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {

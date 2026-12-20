@@ -17,12 +17,16 @@ const TENANT_A: TenantRecord = {
   slug: "acme",
   name: "Acme Corp",
   status: "active",
+  isolationTier: "shared",
+  dbClusterKey: "default",
 };
 const TENANT_B: TenantRecord = {
   id: "00000000-0000-4000-8000-00000000000b" as TenantId,
   slug: "beta",
   name: "Beta LLC",
   status: "active",
+  isolationTier: "shared",
+  dbClusterKey: "default",
 };
 const FIXED_ID = "00000000-0000-4000-8000-00000000000f";
 
@@ -74,6 +78,8 @@ describe("TenantResolver — source precedence (spec 02 §4, adr/0004)", () => {
       tenantId: TENANT_A.id,
       slug: "acme",
       name: "Acme Corp",
+      isolationTier: "shared",
+      dbClusterKey: "default",
       source: "fixed",
     });
     expect(directory.findTenantById).toHaveBeenCalledWith(FIXED_ID);
@@ -113,6 +119,8 @@ describe("TenantResolver — source precedence (spec 02 §4, adr/0004)", () => {
       tenantId: TENANT_B.id,
       slug: "beta",
       name: "Beta LLC",
+      isolationTier: "shared",
+      dbClusterKey: "default",
       source: "host-map",
     });
     expect(directory.findTenantBySlug).toHaveBeenCalledWith("beta");
@@ -132,6 +140,8 @@ describe("TenantResolver — source precedence (spec 02 §4, adr/0004)", () => {
       tenantId: TENANT_A.id,
       slug: "acme",
       name: "Acme Corp",
+      isolationTier: "shared",
+      dbClusterKey: "default",
       source: "subdomain",
     });
     expect(directory.findTenantBySlug).toHaveBeenCalledWith("acme");
@@ -257,7 +267,12 @@ describe("TenantResolver — adr/0008 token source + non-throwing host outcome",
       findTenantById: vi.fn(async () => TENANT_B),
     });
     const ctx = await resolver({}, directory).resolveTokenTenant(TENANT_B.id);
-    expect(ctx).toMatchObject({ tenantId: TENANT_B.id, source: "token" });
+    expect(ctx).toMatchObject({
+      tenantId: TENANT_B.id,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "token",
+    });
   });
 
   it("a token tid naming a suspended or missing tenant yields no context", async () => {

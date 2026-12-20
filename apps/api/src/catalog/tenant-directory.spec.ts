@@ -36,6 +36,7 @@ const SLUG_DELETED = "chk-exec-cat-deleted";
 let executor: PlatformExecutor;
 let directory: CatalogTenantDirectory;
 let tenantId: string;
+let deletedTenantId: string;
 
 beforeAll(async () => {
   if (!DB) return;
@@ -46,7 +47,7 @@ beforeAll(async () => {
   tenantId = await executor.run((db) =>
     insertTenant(db, { slug: SLUG, name: "Executor Check Cat" }),
   );
-  await executor.run((db) =>
+  deletedTenantId = await executor.run((db) =>
     insertTenant(db, {
       slug: SLUG_DELETED,
       name: "Executor Check Deleted",
@@ -84,16 +85,40 @@ describe("CatalogTenantDirectory — the TENANT_DIRECTORY seam", () => {
       slug: SLUG,
       name: "Executor Check Cat",
       status: "active",
+      isolationTier: "shared",
+      dbClusterKey: "default",
     });
   });
 
-  envIt("findTenantById resolves the same row", async () => {
-    const record = await directory.findTenantById(tenantId as TenantId);
-    expect(record?.slug).toBe(SLUG);
-  });
+  envIt(
+    "findTenantById resolves the same row with placement metadata",
+    async () => {
+      const record = await directory.findTenantById(tenantId as TenantId);
+      expect(record).toMatchObject({
+        slug: SLUG,
+        isolationTier: "shared",
+        dbClusterKey: "default",
+      });
+    },
+  );
+
+  envIt(
+    "listActiveTenants returns placement metadata for claim fan-out",
+    async () => {
+      const rows = await directory.listActiveTenants();
+      expect(rows.find((r) => r.id === tenantId)).toMatchObject({
+        slug: SLUG,
+        isolationTier: "shared",
+        dbClusterKey: "default",
+      });
+    },
+  );
 
   envIt("soft-deleted tenants never resolve", async () => {
     expect(await directory.findTenantBySlug(SLUG_DELETED)).toBeUndefined();
+    expect(
+      await directory.findTenantById(deletedTenantId as TenantId),
+    ).toBeUndefined();
   });
 
   envIt(

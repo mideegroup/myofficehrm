@@ -133,6 +133,7 @@ const DOMAIN_FILES =
   "apps/api/src/{platform,studio,hrm,payroll,bff}/**/*.{ts,tsx}";
 const API_ROOT_FILES = ["apps/api/src/*.{ts,tsx}", "apps/api/*.{ts,tsx}"];
 const SHARED_FILES = "apps/api/src/shared/**/*.{ts,tsx}";
+const SHARED_DB_FILES = "apps/api/src/shared/db/**/*.{ts,tsx}";
 const CATALOG_FILES = "apps/api/src/catalog/**/*.{ts,tsx}";
 const NON_API_FILES = [
   "apps/web/**/*.{ts,tsx}",
@@ -192,6 +193,16 @@ const RESOLUTION_INTERNALS = [
   "TenantUnresolvedError",
   "TENANT_UNRESOLVED_CODE",
 ];
+const TENANT_PLACEMENT_INTERNALS = [
+  "BusinessPoolRegistry",
+  "BusinessPoolRegistryDependencies",
+  "TenantDbResolver",
+  "RoutingTenantExecutor",
+  "TenantPlacementError",
+  "TenantPlacement",
+  "DEFAULT_BUSINESS_CLUSTER_KEY",
+  "TENANT_PLACEMENT_CACHE_TTL_MS",
+];
 
 const SEAM_BAN_MESSAGE =
   "AGENTS.md boundary: the raw pool and executor factories never leave the shared//catalog/ construction seams — repositories receive executors via DI (TENANT_EXECUTOR token), never a pool or a factory.";
@@ -201,6 +212,8 @@ const CATALOG_TENANT_BAN_MESSAGE =
   "AGENTS.md boundary: catalog/ never goes through withTenant() — catalog data is read via the platform executor only (spec 03 §11 structural asymmetry).";
 const RESOLUTION_BAN_MESSAGE =
   "AGENTS.md boundary: tenant resolution runs once in middleware — domain code consumes the ambient TenantContext, never re-resolves.";
+const PLACEMENT_BAN_MESSAGE =
+  "adr/0010 boundary: tenant-placement routing internals are confined to shared/db — consumers receive only the unchanged TENANT_EXECUTOR contract.";
 
 /**
  * `importNames` misses namespace imports (`import * as seam`) and `export
@@ -233,6 +246,32 @@ const platformNamesBan = {
     "createPlatformExecutor",
   ],
   message: PLATFORM_BAN_MESSAGE,
+};
+const placementSpecifierBans = [
+  {
+    group: ["**/db/business-pool-registry", "**/db/business-pool-registry.js"],
+    message: PLACEMENT_BAN_MESSAGE,
+  },
+  {
+    group: ["**/db/tenant-db-resolver", "**/db/tenant-db-resolver.js"],
+    message: PLACEMENT_BAN_MESSAGE,
+  },
+  {
+    group: [
+      "**/db/routing-tenant-executor",
+      "**/db/routing-tenant-executor.js",
+    ],
+    message: PLACEMENT_BAN_MESSAGE,
+  },
+  {
+    group: ["**/db/tenant-placement", "**/db/tenant-placement.js"],
+    message: PLACEMENT_BAN_MESSAGE,
+  },
+];
+const placementNamesBan = {
+  group: ["**"],
+  importNames: TENANT_PLACEMENT_INTERNALS,
+  message: PLACEMENT_BAN_MESSAGE,
 };
 
 const boundariesConfig = {
@@ -567,6 +606,8 @@ export default [
             seamNamesBan,
             platformSpecifierBan,
             platformNamesBan,
+            ...placementSpecifierBans,
+            placementNamesBan,
             {
               group: ["**"],
               importNames: [
@@ -595,6 +636,8 @@ export default [
             seamNamesBan,
             platformSpecifierBan,
             platformNamesBan,
+            ...placementSpecifierBans,
+            placementNamesBan,
             {
               group: ["**"],
               importNames: RESOLUTION_INTERNALS,
@@ -607,9 +650,31 @@ export default [
   },
 
   // shared/: the never-re-exported clause — the platform executor must
-  // not pass through it, by name or by specifier.
+  // not pass through it, by name or by specifier. Placement routing
+  // internals are likewise confined to shared/db (adr/0010).
   {
     files: [SHARED_FILES],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            platformSpecifierBan,
+            platformNamesBan,
+            ...placementSpecifierBans,
+            placementNamesBan,
+          ],
+        },
+      ],
+    },
+  },
+
+  // shared/db/ is the one construction seam where the routing internals
+  // may meet. Flat-config rule replacement means this narrower entry must
+  // restate the platform-executor bans while deliberately omitting the
+  // placement bans — the public surface stays tenant-executor.ts.
+  {
+    files: [SHARED_DB_FILES],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -636,6 +701,8 @@ export default [
               importNames: TENANT_EXECUTOR_INTERNALS,
               message: CATALOG_TENANT_BAN_MESSAGE,
             },
+            ...placementSpecifierBans,
+            placementNamesBan,
           ],
         },
       ],
@@ -655,7 +722,11 @@ export default [
       "no-restricted-imports": [
         "error",
         {
-          patterns: [poolSpecifierBan, platformSpecifierBan],
+          patterns: [
+            poolSpecifierBan,
+            platformSpecifierBan,
+            ...placementSpecifierBans,
+          ],
         },
       ],
     },

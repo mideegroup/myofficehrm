@@ -11,9 +11,11 @@ import { SharedModule } from "./shared/shared.module.js";
 /**
  * The job-runner module (P2-T9, adr/0007 cond 11) — composition-root
  * wiring rather than `shared/` (shared may only import shared): the
- * runner's claim enumeration needs `TENANT_DIRECTORY`, a provider that
- * exists only in `CatalogModule`'s context (the platform executor is
- * sealed there). The consumer registrations live here too — `hrm` may
+ * runner's claim enumeration needs `TENANT_DIRECTORY`, whose catalog
+ * implementation reaches this root through CatalogModule's global ports
+ * module while the platform executor remains sealed inside catalog/.
+ * Sparse job contexts use the same directory fallback for adr/0010
+ * placement routing. The consumer registrations live here too — `hrm` may
  * only import `hrm`+`shared` (the element matrix bars `hrm → api`), so
  * this root module composes `JobConsumersService` over the domain
  * providers HrmModule exports rather than HrmModule reaching up for

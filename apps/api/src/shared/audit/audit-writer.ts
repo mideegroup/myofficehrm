@@ -12,6 +12,7 @@ import {
   type AuditLogRow,
   type BusinessAuditActorType,
 } from "@myofficehrm/db-business";
+import type { TenantId } from "@myofficehrm/types";
 
 import {
   TENANT_EXECUTOR,
@@ -28,6 +29,17 @@ import {
 } from "./canonical.js";
 import { redactAuditValues } from "./redact.js";
 import { verifyChain, type ChainVerifyResult } from "./verify.js";
+
+/**
+ * Catalog-originated placement the audit-verification operator path trusts
+ * for routing. This is never request- or job-payload input: the catalog-side
+ * verifier reads it from `catalog.tenants` with tombstones intentionally
+ * included, then carries it through the unchanged routing executor checks.
+ */
+export interface TrustedAuditTenantPlacement {
+  isolationTier: string;
+  dbClusterKey: string;
+}
 
 /**
  * One audit entry — the caller's half of the chain row. Everything not
@@ -193,5 +205,31 @@ export class AuditWriter {
       listAuditLogs(tx),
     );
     return verifyChain(rows, "business.audit_logs");
+  }
+
+  /**
+   * Verify one tenant chain with placement already read from catalog by the
+   * audit-verification operator path. The placement is carried as a
+   * non-request tenant context only so `TenantDbResolver` applies its normal
+   * readability checks and `RoutingTenantExecutor` still refuses unknown,
+   * unconfigured, or deferred clusters before opening the RLS-scoped read.
+   * It does not make a tombstoned tenant live, does not bypass RLS, and must
+   * never be fed request- or job-payload placement. The `job` source is the
+   * existing non-request server-side provenance operator CLIs use; no job
+   * payload is involved here.
+   */
+  async verifyForTrustedPlacement(
+    tenantId: string,
+    placement: TrustedAuditTenantPlacement,
+  ): Promise<ChainVerifyResult> {
+    return this.context.run(
+      {
+        tenantId: tenantId as TenantId,
+        isolationTier: placement.isolationTier,
+        dbClusterKey: placement.dbClusterKey,
+        source: "job",
+      },
+      () => this.verifyFor(tenantId),
+    );
   }
 }

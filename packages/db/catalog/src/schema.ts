@@ -37,6 +37,8 @@ export const tenants = catalog.table(
     status: text("status").notNull(),
     region: text("region").notNull(),
     planCode: text("plan_code").notNull(),
+    isolationTier: text("isolation_tier").notNull().default("shared"),
+    dbClusterKey: text("db_cluster_key").notNull().default("default"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -49,6 +51,10 @@ export const tenants = catalog.table(
     check(
       "tenants_status_check",
       sql`${t.status} IN ('provisioning', 'active', 'suspended', 'deleting')`,
+    ),
+    check(
+      "tenants_isolation_tier_check",
+      sql`${t.isolationTier} IN ('shared', 'dedicated')`,
     ),
     uniqueIndex("tenants_slug_key")
       .on(t.slug)

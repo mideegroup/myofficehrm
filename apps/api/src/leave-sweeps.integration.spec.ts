@@ -86,12 +86,14 @@ const TEST_TIMEOUT = 120_000;
 
 const tenantA = randomUUID() as TenantId;
 
-const directoryProvider = specTenantDirectory([
+const directoryModule = specTenantDirectory([
   {
     id: tenantA,
     slug: "spec-sweeps-a",
     name: "Spec Sweeps A",
     status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
   },
 ]);
 
@@ -131,13 +133,8 @@ async function boot(): Promise<INestApplicationContext> {
   // LeaveSweepsService + JobConsumersService register every handler
   // on init, so `tickTenant` drives production code end-to-end.
   @Module({
-    imports: [SharedModule, HrmModule, SpecCryptoModule],
-    providers: [
-      JobRunnerService,
-      directoryProvider,
-      LeaveSweepsService,
-      JobConsumersService,
-    ],
+    imports: [SharedModule, HrmModule, SpecCryptoModule, directoryModule],
+    providers: [JobRunnerService, LeaveSweepsService, JobConsumersService],
   })
   class TestSweepsModule {}
   const ctx = await NestFactory.createApplicationContext(TestSweepsModule, {

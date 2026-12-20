@@ -19,6 +19,7 @@ import { REDACTED } from "../audit/redact.js";
 import { AuthRepository } from "../auth/auth.repository.js";
 import { TENANT_EXECUTOR, type TenantExecutor } from "../db/tenant-executor.js";
 import { TenantContext } from "../tenancy/tenant-context.js";
+import { specTenantDirectory } from "../jobs/spec-tenant-directory.js";
 import { deleteTenantFixtureRows } from "../testing/owner-fixture-teardown.js";
 import { seedActorPrincipalFixtures } from "../testing/principal-fixtures.js";
 import { EnvKmsProvider, parseKmsMasterKey } from "./env-kms.provider.js";
@@ -74,6 +75,33 @@ const tenantA = randomUUID();
 const tenantB = randomUUID();
 const tenantC = randomUUID();
 
+const directoryModule = specTenantDirectory([
+  {
+    id: tenantA as TenantId,
+    slug: "spec-crypto-a",
+    name: "spec-crypto-a",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+  {
+    id: tenantB as TenantId,
+    slug: "spec-crypto-b",
+    name: "spec-crypto-b",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+  {
+    id: tenantC as TenantId,
+    slug: "spec-crypto-c",
+    name: "spec-crypto-c",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+]);
+
 let app: INestApplicationContext;
 let context: TenantContext;
 let executor: TenantExecutor;
@@ -103,7 +131,7 @@ async function boot(): Promise<INestApplicationContext> {
     exports: [TenantDekService],
   })
   class SpecCryptoModule {}
-  @Module({ imports: [SharedModule, SpecCryptoModule] })
+  @Module({ imports: [SharedModule, SpecCryptoModule, directoryModule] })
   class TestCryptoModule {}
   const ctx = await NestFactory.createApplicationContext(TestCryptoModule, {
     logger: false,
@@ -113,7 +141,15 @@ async function boot(): Promise<INestApplicationContext> {
 }
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
 }
 
 beforeAll(async () => {

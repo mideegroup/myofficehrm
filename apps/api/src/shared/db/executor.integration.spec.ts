@@ -13,14 +13,21 @@ import type { TenantId } from "@myofficehrm/types";
 
 import { TenantContext } from "../tenancy/tenant-context.js";
 import { TenantProbeRepository } from "../tenancy/tenant-probe.repository.js";
+import { BusinessPoolRegistry } from "./business-pool-registry.js";
+import { RoutingTenantExecutor } from "./routing-tenant-executor.js";
+import { TenantDbResolver } from "./tenant-db-resolver.js";
 
 /**
  * Executor-layer abuse/leak cases (spec 07 §3, spec 08 §4 — the
  * tenant-resolution/executor surface): wrong-context, stale context on
  * reused pooled connections, cross-tenant write rejection, rollback,
  * and the job re-establish path. Runs through `createTenantExecutor`
- * over a REAL `pg.Pool` connecting as `app_runtime` — the production
- * role; superuser connections would mask RLS failures (adr/0007 cond 9).
+ * over a REAL `pg.Pool` connecting as `app_runtime` — after adr/0010 this
+ * is deliberately the INNER per-cluster executor, not the full routing
+ * executor; it isolates the unchanged transaction-scoped RLS path while
+ * the routing/fail-closed seam is covered by the sibling unit specs.
+ * The production role matters: superuser connections would mask RLS
+ * failures (adr/0007 cond 9).
  *
  * DB-gated like the migration runner's checks (`checks.test.ts`): needs
  * BUSINESS_DATABASE_URL + MIGRATION_ADMIN_URL against a bootstrapped,
@@ -210,6 +217,44 @@ describe("withTenant — context-leak smoke on a reused pooled connection", () =
     async () => {
       expect(await visibleEmails(tenantA)).toEqual([USER_A]);
       expect(await visibleEmails(tenantB)).toEqual([USER_B]);
+    },
+  );
+});
+
+describe("full routing executor (adr/0010)", () => {
+  envIt(
+    "default/shared placement reaches the unchanged transaction-scoped RLS path through directory fallback",
+    async () => {
+      const context = new TenantContext();
+      const resolver = new TenantDbResolver(context, {
+        findTenantById: async () => ({
+          id: tenantA as TenantId,
+          slug: SLUG_A,
+          name: "Executor Check A",
+          status: "active",
+          isolationTier: "shared",
+          dbClusterKey: "default",
+        }),
+        findTenantBySlug: async () => undefined,
+        listActiveTenants: async () => [],
+      });
+      const registry = new BusinessPoolRegistry(
+        process.env.BUSINESS_DATABASE_URL!,
+        {},
+        { poolForUrl: () => pool },
+      );
+      const routing = new RoutingTenantExecutor(resolver, registry);
+
+      const count = await context.run(
+        { tenantId: tenantA as TenantId, source: "job" },
+        () =>
+          routing.withTenant(tenantA, async (tx) => {
+            const rows = await tx.select({ id: users.id }).from(users);
+            return rows.length;
+          }),
+      );
+
+      expect(count).toBe(1);
     },
   );
 });

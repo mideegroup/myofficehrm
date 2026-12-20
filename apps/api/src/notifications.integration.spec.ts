@@ -92,12 +92,14 @@ const TEST_TIMEOUT = 60_000;
 
 const tenantA = randomUUID();
 
-const directoryProvider = specTenantDirectory([
+const directoryModule = specTenantDirectory([
   {
     id: tenantA as TenantId,
     slug: "spec-notifs-a",
     name: "Spec Notifs A",
     status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
   },
 ]);
 
@@ -143,10 +145,10 @@ async function boot(): Promise<INestApplicationContext> {
   })
   class SpecCryptoModule {}
   @Module({
-    imports: [SharedModule, HrmModule, SpecCryptoModule],
+    imports: [SharedModule, HrmModule, SpecCryptoModule, directoryModule],
     // The runner + the `document.expiring` consumer — the sweeps
     // spec's composition; `tickTenant` drives the real emitter.
-    providers: [JobRunnerService, directoryProvider, JobConsumersService],
+    providers: [JobRunnerService, JobConsumersService],
   })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {

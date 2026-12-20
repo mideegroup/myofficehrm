@@ -38,6 +38,7 @@ import {
   PLATFORM_EXECUTOR,
   platformExecutorProvider,
 } from "../platform-executor.js";
+import { TenantDirectoryPortsModule } from "../tenant-directory-ports.module.js";
 import {
   ProvisioningKillSignal,
   ProvisioningService,
@@ -140,7 +141,11 @@ async function boot(): Promise<INestApplicationContext> {
   })
   class SpecCryptoModule {}
   @Module({
-    imports: [SharedModule, SpecCryptoModule],
+    // The production global directory port is load-bearing for adr/0010:
+    // the provisioning seed/refresh steps call withTenant() outside an
+    // ambient tenant context, so the routing executor must fall back to
+    // the real catalog directory rather than silently assuming default.
+    imports: [SharedModule, SpecCryptoModule, TenantDirectoryPortsModule],
     providers: [
       platformExecutorProvider,
       PlatformAuditWriter,
@@ -159,7 +164,15 @@ async function boot(): Promise<INestApplicationContext> {
 }
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
 }
 
 function input(slug: string): ProvisionInput {

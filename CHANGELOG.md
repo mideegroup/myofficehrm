@@ -7,6 +7,39 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **PR-E tenant-placement routing seam** (2026-12-18,
+  `feature/tenant-placement-routing`, uncommitted pending owner review):
+  ADR 0010 lands behind the unchanged `TenantExecutor` interface. The
+  pre-release-consolidated `0001_catalog_tenants.sql` authors
+  `catalog.tenants` with `isolation_tier` (`shared`/`dedicated`, default
+  `shared`) and logical `db_cluster_key` (default `default`) in spec 03 §2
+  field order; no follow-on placement ALTER migration is added. Tenant
+  lookup, directory records, resolved request contexts, and fixtures now
+  carry placement metadata. `BUSINESS_DATABASE_URL` remains the canonical
+  `default` cluster; optional JSON `BUSINESS_DATABASE_URLS` is boot-validated
+  as additional logical-key/URL config, never stored in the catalog or echoed
+  in errors. The internal `BusinessPoolRegistry` constructs executors lazily
+  once per logical cluster over the existing URL-keyed pools — never per
+  tenant — while `TenantDbResolver` resolves context-first and otherwise
+  reads `TENANT_DIRECTORY` with a 30-second positive-only cache. The routing
+  executor fails closed for missing/unreadable placement, unknown or
+  unconfigured keys, and every non-`default` key even when configured because
+  per-cluster migration iteration remains deferred; allowed `default` tenants
+  use the unchanged transaction-scoped RLS executor. Job payloads still carry
+  only `tenant_id` and route through the same fallback. Composition uses the
+  catalog-side global tenant-directory ports module without crossing the
+  shared/catalog boundary, and the placement internals are confined by
+  boundary lint with negative/positive fixture proofs. DB-gated integration
+  suites now either carry resolved shared/default placement or bind honest
+  directory fixtures for explicit tenant-id paths rather than weakening
+  routing. Verification: `pnpm turbo build typecheck lint` 45/45; root
+  `pnpm test` 31/31 turbo tasks (api 360 passed, 585 DB-gated skipped there
+  as designed); boundary-lint self-test 47/47; fresh scratch-DB migration
+  bootstrap/apply/coverage/drift all pass on a fresh scratch database over
+  the consolidated `0001`–`0092` sequence; full DB-backed api suite 75/75
+  files and 945/945 tests, including tenant directory,
+  executor/pool isolation, provisioning, job-runner, and auth-flow lanes.
+  `pnpm format:check` PASS.
 - **Spec: employment-scoping framework + retirement/pension ownership split**
   (2026-12-18, `feature/employment-scoping-spec`, uncommitted pending owner
   review; docs only — no code or migrations): ADR **0011** and `00` **D26**
@@ -893,6 +926,48 @@ versioning follows SemVer once tagged releases begin.
   npm/package catalog dependency changed; `pnpm-lock.yaml` is unchanged.
 
 ### Fixed
+
+- **Compose pass-through for additional cluster URLs** (2026-12-20,
+  `feature/tenant-placement-routing` — uncommitted pending owner review):
+  the canonical api service now list-passes `BUSINESS_DATABASE_URLS`.
+  Previously an operator could set the optional map in the copied env file
+  without it reaching the container at all, so the api skipped boot
+  validation and treated every additional cluster key as unconfigured.
+  The migration service intentionally remains without the runtime-only map.
+  Bare list pass-through preserves unset semantics — Compose renders the
+  canonical unset state as `null` in `docker compose config`, rather
+  than materializing an empty string — while a set malformed or valid value
+  reaches the api unchanged. The runtime refusal of all non-default
+  placements is unchanged. Verification: `docker compose config --quiet`
+  PASS; shell/env-file valid-map exact pass-through PASS; malformed-JSON
+  exact pass-through PASS; absent canonical-unset rendering PASS;
+  migration service absence PASS; focused env/routing/composition specs
+  38/38 PASS.
+
+- **Audit verification after tenant erasure** (2026-12-20,
+  `feature/tenant-placement-routing`): `audit verify` no longer aborts
+  when `catalog.tenants` contains an erasure tombstone. Whole-deployment
+  verification and the explicit `--tenant` form resolve placement through
+  audit-only catalog reads that intentionally include tombstoned rows, then
+  pass that catalog-originated placement into the tenant-scoped audit read.
+  The unchanged routing executor still validates readability, cluster
+  configuration, and the current non-`default` refusal before opening the
+  RLS-scoped transaction; unknown tenant ids continue to fail closed, and
+  the normal `TENANT_DIRECTORY` remains live-only (by id as well as slug).
+  Under the current erasure manifest a fully erased tenant reports an empty
+  valid business chain instead of suppressing the platform and live-tenant
+  results. Regression coverage drives the production tombstone+erase
+  sequence and proves single-tenant verification, whole-deployment
+  verification with a live tenant still reported, fail-closed unknown ids,
+  and live-only directory behavior. `docs/architecture/audit.md` and
+  `multi-tenancy.md` v0.6 document the operator-only seam. Verification:
+  focused erasure regression PASS; tenant-directory DB spec 7/7; manual CLI
+  whole-deployment and `--tenant` verification both exit 0 on a tombstoned
+  fixture (the pre-fix reproduction exited 1 with placement-missing before
+  printing results); full DB-backed api suite 75/75 files and 946/946 tests;
+  `pnpm turbo build typecheck lint` 45/45; root `pnpm test` 31/31 turbo
+  tasks (api 360 passed, 586 DB-gated skipped without env as designed);
+  boundary-lint self-test 47/47; `pnpm format:check` PASS.
 
 - **Menu leaf validation** (2026-12-07, on
   `bugfix/menu-leaf-validation` — uncommitted pending owner review): menu

@@ -39,7 +39,7 @@ const ACCOUNT_CHILDREN = [
   "account_auth_events",
 ] as const;
 
-describe("adr/0008 global-account migration structure", () => {
+describe("migration structural gates", () => {
   it("keeps one contiguous 0001–0092 sequence across both targets", () => {
     const scanned = scanMigrations(MIGRATIONS_DIR);
     expect(scanned.map((m) => m.version)).toEqual(
@@ -47,6 +47,22 @@ describe("adr/0008 global-account migration structure", () => {
     );
     expect(scanned[0]?.file).toBe("0001_catalog_tenants.sql");
     expect(scanned.at(-1)?.file).toBe("0092_business_webhook_deliveries.sql");
+  });
+
+  it("authors adr/0010 tenant placement in the base tenants CREATE script", () => {
+    // Pre-release consolidation: the schema is authored as-designed — the
+    // final placement columns live in the original CREATE TABLE script in
+    // spec 03 §2 field order, never in a follow-on ALTER migration (no
+    // production databases exist; every deployment migrates fresh).
+    const tenants = read("0001_catalog_tenants.sql");
+    expect(tenants).toContain("target: catalog");
+    expect(tenants).toContain(
+      "plan_code text NOT NULL, isolation_tier text NOT NULL DEFAULT 'shared', db_cluster_key text NOT NULL DEFAULT 'default', created_at",
+    );
+    expect(tenants).toContain(
+      "CONSTRAINT tenants_isolation_tier_check CHECK (isolation_tier IN ('shared', 'dedicated'))",
+    );
+    expect(files.filter((f) => /tenant_placement/.test(f))).toEqual([]);
   });
 
   it("carries the email-change/recovery vocabulary in the base CREATE scripts", () => {

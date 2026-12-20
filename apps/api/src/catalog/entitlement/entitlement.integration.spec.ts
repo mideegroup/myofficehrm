@@ -34,6 +34,7 @@ import {
   PLATFORM_EXECUTOR,
   platformExecutorProvider,
 } from "../platform-executor.js";
+import { TenantDirectoryPortsModule } from "../tenant-directory-ports.module.js";
 import { EntitlementService } from "./entitlement.service.js";
 
 /**
@@ -95,7 +96,9 @@ beforeAll(async () => {
 
   const { SharedModule } = await import("../../shared/shared.module.js");
   @Module({
-    imports: [SharedModule, SpecCryptoModule],
+    // Real catalog rows back these fixtures; the production global port is
+    // the placement fallback for the explicit tenant-id refresh/check path.
+    imports: [SharedModule, SpecCryptoModule, TenantDirectoryPortsModule],
     providers: [
       platformExecutorProvider,
       PlatformAuditWriter,
@@ -118,7 +121,13 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!DB) return;
   try {
-    for (const id of tenantIds) await settings.deleteAllFor(id);
+    // Teardown is not a placement-routing assertion: carry the same
+    // fully-resolved shared/default context the fixture uses. This also
+    // covers the zero-catalog-read proof's deliberately catalog-less
+    // business-only tenant without weakening the runtime fallback rule.
+    for (const id of tenantIds) {
+      await run(id, () => settings.deleteAllFor(id));
+    }
     await deleteTenantFixtureRows(tenantIds);
     await platform.run((db) => deleteProvisioningFixtureRows(db, tenantIds));
   } finally {
@@ -130,7 +139,15 @@ afterAll(async () => {
 });
 
 function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
-  return context.run({ tenantId: tenantId as TenantId, source: "job" }, fn);
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
 }
 
 async function fixtureTenant(features: Record<string, boolean> = {}) {
@@ -255,20 +272,34 @@ describe("zero-catalog-read proof — the check path (spec 14 §4)", () => {
 
       const isolatedCheck = isolated.get(EntitlementCheckService);
       const isolatedRepo = isolated.get(EntitlementRepository);
+      const isolatedContext = isolated.get(TenantContext);
       const tenantId = randomUUID(); // needs no catalog row — pure business path
       tenantIds.push(tenantId);
       await run(tenantId, () => seedSystemPrincipalFixture(authRepo));
       const snap = baselineSnapshot("catalog", "pro", new Date());
       snap.features = { "module:payroll-lk": true };
-      await isolatedRepo.writeSnapshotFor(tenantId, snap);
-
-      expect(
-        await isolatedCheck.hasFeatureFor(tenantId, "module:payroll-lk"),
-      ).toBe(true);
-      expect(await isolatedCheck.hasFeatureFor(tenantId, "module:x")).toBe(
-        false,
+      // The isolated module has neither a platform executor nor even a
+      // directory double. A fully-resolved placement context is therefore
+      // the honest business-only fixture; the proof remains that no
+      // platform-executor token exists in this graph at all.
+      await isolatedContext.run(
+        {
+          tenantId: tenantId as TenantId,
+          isolationTier: "shared",
+          dbClusterKey: "default",
+          source: "job",
+        },
+        async () => {
+          await isolatedRepo.writeSnapshotFor(tenantId, snap);
+          expect(
+            await isolatedCheck.hasFeatureFor(tenantId, "module:payroll-lk"),
+          ).toBe(true);
+          expect(await isolatedCheck.hasFeatureFor(tenantId, "module:x")).toBe(
+            false,
+          );
+          await isolatedRepo.deleteAllFor(tenantId);
+        },
       );
-      await isolatedRepo.deleteAllFor(tenantId);
       // No isolated.close(): the runtime pool registry is a
       // process-global singleton keyed by URL, so closing this second
       // context runs SharedModule's pool-lifecycle hook and ends the

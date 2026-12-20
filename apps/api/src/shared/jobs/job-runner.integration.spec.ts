@@ -79,9 +79,23 @@ let employeeRepo: EmployeeRepository;
 
 /** The runner enumerates through the port — the spec binds only the
  *  two fixture tenants so `tick()`'s fan-out stays hermetic. */
-const directoryProvider = specTenantDirectory([
-  { id: tenantA, slug: "spec-jobs-a", name: "Spec Jobs A", status: "active" },
-  { id: tenantB, slug: "spec-jobs-b", name: "Spec Jobs B", status: "active" },
+const directoryModule = specTenantDirectory([
+  {
+    id: tenantA,
+    slug: "spec-jobs-a",
+    name: "Spec Jobs A",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
+  {
+    id: tenantB,
+    slug: "spec-jobs-b",
+    name: "Spec Jobs B",
+    status: "active",
+    isolationTier: "shared",
+    dbClusterKey: "default",
+  },
 ]);
 
 async function bootContext(): Promise<INestApplicationContext> {
@@ -106,8 +120,8 @@ async function bootContext(): Promise<INestApplicationContext> {
   })
   class SpecCryptoModule {}
   @Module({
-    imports: [SharedModule, SpecCryptoModule],
-    providers: [JobRunnerService, directoryProvider],
+    imports: [SharedModule, SpecCryptoModule, directoryModule],
+    providers: [JobRunnerService],
   })
   class TestModule {}
   const ctx = await NestFactory.createApplicationContext(TestModule, {

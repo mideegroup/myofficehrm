@@ -152,9 +152,9 @@ async function main(): Promise<void> {
       return;
     }
 
-    // The provider binds under the TENANT_DIRECTORY string token in
-    // CatalogModule; `useClass` means the resolved instance IS the
-    // concrete directory.
+    // The provider binds under the TENANT_DIRECTORY string token through
+    // CatalogModule's global ports module; `useClass` means the resolved
+    // instance IS the concrete directory.
     const directory = app.get<CatalogTenantDirectory>("TENANT_DIRECTORY");
     const context = app.get(TenantContext);
     const repo = app.get(AuthRepository);
@@ -171,7 +171,12 @@ async function main(): Promise<void> {
     const displayName = flagValue("--display-name") ?? normalized;
 
     const result = await context.run(
-      { tenantId: tenant.id, source: "job" },
+      {
+        tenantId: tenant.id,
+        isolationTier: tenant.isolationTier,
+        dbClusterKey: tenant.dbClusterKey,
+        source: "job",
+      },
       async () => {
         const user = await repo.findUserByNormalizedEmail(normalized);
         if (user !== undefined && user.status !== "invited") {

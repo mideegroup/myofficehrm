@@ -39,6 +39,8 @@ export interface TenantLookup {
   slug: string;
   name: string;
   status: string;
+  isolationTier: string;
+  dbClusterKey: string;
 }
 
 const TENANT_SELECT = {
@@ -46,6 +48,8 @@ const TENANT_SELECT = {
   slug: tenants.slug,
   name: tenants.name,
   status: tenants.status,
+  isolationTier: tenants.isolationTier,
+  dbClusterKey: tenants.dbClusterKey,
 } as const;
 
 /** Active-sense tenant read by id — soft-deleted rows never resolve. */
@@ -72,6 +76,46 @@ export async function selectTenantBySlug(
     .where(and(eq(tenants.slug, slug), isNull(tenants.deletedAt)))
     .limit(1);
   return rows[0];
+}
+
+/**
+ * Placement the audit-verification operator surface trusts for routing.
+ * These reads deliberately include `deleted_at` tombstones: tenant erasure
+ * leaves the catalog row in place, and whole-deployment verification still
+ * enumerates it. They are NOT tenant-resolution reads — the normal tenant
+ * directory remains live-only — and callers must not use them to make a
+ * tombstoned tenant addressable by product traffic.
+ */
+export interface TenantAuditPlacement {
+  id: string;
+  isolationTier: string;
+  dbClusterKey: string;
+}
+
+const TENANT_AUDIT_PLACEMENT_SELECT = {
+  id: tenants.id,
+  isolationTier: tenants.isolationTier,
+  dbClusterKey: tenants.dbClusterKey,
+} as const;
+
+/** Audit-verification placement read by id — tombstones included on purpose. */
+export async function selectTenantAuditPlacement(
+  db: PlatformDb | PlatformTx,
+  id: string,
+): Promise<TenantAuditPlacement | undefined> {
+  const rows = await db
+    .select(TENANT_AUDIT_PLACEMENT_SELECT)
+    .from(tenants)
+    .where(eq(tenants.id, id))
+    .limit(1);
+  return rows[0];
+}
+
+/** Whole-deployment audit-verification enumeration — tombstones included. */
+export async function listTenantAuditPlacements(
+  db: PlatformDb | PlatformTx,
+): Promise<TenantAuditPlacement[]> {
+  return db.select(TENANT_AUDIT_PLACEMENT_SELECT).from(tenants);
 }
 
 export interface InsertTenantInput {
