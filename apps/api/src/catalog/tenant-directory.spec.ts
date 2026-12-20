@@ -36,6 +36,7 @@ const SLUG_DELETED = "chk-exec-cat-deleted";
 let executor: PlatformExecutor;
 let directory: CatalogTenantDirectory;
 let tenantId: string;
+let deletedTenantId: string;
 
 beforeAll(async () => {
   if (!DB) return;
@@ -46,7 +47,7 @@ beforeAll(async () => {
   tenantId = await executor.run((db) =>
     insertTenant(db, { slug: SLUG, name: "Executor Check Cat" }),
   );
-  await executor.run((db) =>
+  deletedTenantId = await executor.run((db) =>
     insertTenant(db, {
       slug: SLUG_DELETED,
       name: "Executor Check Deleted",
@@ -115,6 +116,9 @@ describe("CatalogTenantDirectory — the TENANT_DIRECTORY seam", () => {
 
   envIt("soft-deleted tenants never resolve", async () => {
     expect(await directory.findTenantBySlug(SLUG_DELETED)).toBeUndefined();
+    expect(
+      await directory.findTenantById(deletedTenantId as TenantId),
+    ).toBeUndefined();
   });
 
   envIt(

@@ -2,7 +2,8 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import {
   listPlatformAuditLogs,
-  listTenants,
+  listTenantAuditPlacements,
+  selectTenantAuditPlacement,
   type PlatformAuditLogRow,
   type PlatformExecutor,
   type PlatformTx,
@@ -77,9 +78,33 @@ export class PlatformAuditWriter {
   }
 
   /**
+   * Single-tenant verification for the `audit verify --tenant` operator
+   * form. Placement comes from the catalog audit-placement read, which
+   * intentionally includes erasure tombstones; a missing row deliberately
+   * falls back to the normal live-only routing path so absent placement
+   * still fails closed instead of assuming `default`.
+   */
+  async verifyTenant(tenantId: string): Promise<ChainVerifyResult> {
+    const placement = await this.executor.run((db) =>
+      selectTenantAuditPlacement(db, tenantId),
+    );
+    if (placement === undefined) {
+      return this.auditWriter.verifyFor(tenantId);
+    }
+    return this.auditWriter.verifyForTrustedPlacement(tenantId, placement);
+  }
+
+  /**
    * Whole-deployment verification — the `audit verify` default: the
    * platform chain plus every tenant's business chain (enumerated via
-   * `catalog.tenants`). `ok` requires every chain to hold.
+   * `catalog.tenants`, including erasure tombstones). `ok` requires every
+   * chain to hold.
+   *
+   * The enumeration read carries placement and the verifier passes it into
+   * the tenant-scoped read as trusted operator placement. That keeps audit
+   * verification available after erasure without weakening the normal
+   * live-only tenant directory or bypassing the routing executor's cluster
+   * checks.
    *
    * Tenants are enumerated and verified sequentially — fine at Phase-1
    * scale; add pagination/bounded parallelism before running this
@@ -91,12 +116,14 @@ export class PlatformAuditWriter {
     tenants: { tenantId: string; result: ChainVerifyResult }[];
   }> {
     const platform = await this.verify();
-    const tenants = await this.executor.run((db) => listTenants(db));
+    const tenants = await this.executor.run((db) =>
+      listTenantAuditPlacements(db),
+    );
     const results: { tenantId: string; result: ChainVerifyResult }[] = [];
     for (const t of tenants) {
       results.push({
         tenantId: t.id,
-        result: await this.auditWriter.verifyFor(t.id),
+        result: await this.auditWriter.verifyForTrustedPlacement(t.id, t),
       });
     }
     return {

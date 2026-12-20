@@ -26,16 +26,22 @@ import {
   resolveEraseSubject,
   SUBJECT_TYPE_LEAVE_REQUEST,
   SYSTEM_PRINCIPAL_ID,
+  tombstoneTenant,
   WORKFLOW_TYPE_LEAVE_REQUEST,
   type ErasureSubject,
   type ErasureTenant,
 } from "@myofficehrm/db-business";
 import type { StorageProvider } from "@myofficehrm/sdk";
+import type { TenantId } from "@myofficehrm/types";
 
 import { PlatformAuditWriter } from "./catalog/audit/platform-audit-writer.js";
+import { AuditWriter } from "./shared/audit/audit-writer.js";
+import { AuthRepository } from "./shared/auth/auth.repository.js";
 import { DekNotFoundError } from "./shared/crypto/errors.js";
 import { TenantDekService } from "./shared/crypto/tenant-dek.service.js";
 import { STORAGE_PROVIDER } from "./shared/documents/storage-provider.js";
+import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { seedSystemPrincipalFixture } from "./shared/testing/principal-fixtures.js";
 
 /**
  * P2-T14 / adr/0007 cond 12 — the erasure arc proven end-to-end on a
@@ -85,6 +91,9 @@ let client: Awaited<ReturnType<typeof connectErasure>>;
 let dek: TenantDekService;
 let storage: StorageProvider;
 let audit: PlatformAuditWriter;
+let businessAudit: AuditWriter;
+let authRepo: AuthRepository;
+let tenantContext: TenantContext;
 /** Fixture Accounts — owner-tier hard delete at teardown (the product
  *  path tombstones; app_runtime can't delete append-only children). */
 const accountIds: string[] = [];
@@ -811,6 +820,45 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
   };
 }
 
+/**
+ * Minimal tenant with one production-written, hash-valid business audit
+ * row. Unlike the arc's fixture rows above (which exist to exercise the
+ * erasure walk, not chain validity), this chain must verify both before
+ * and after the tenant-erasure routing regression path is exercised.
+ */
+async function seedAuditVerificationTenant(
+  auditSlug: string,
+): Promise<ErasureTenant> {
+  const tenantId = randomUUID();
+  await q(
+    `INSERT INTO catalog.tenants (id, slug, name, status, region, plan_code)
+     VALUES ($1, $2, 'Audit Erasure Spec', 'active', 'dev', 'free')`,
+    [tenantId, auditSlug],
+  );
+  await tenantContext.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    () => seedSystemPrincipalFixture(authRepo),
+  );
+  await businessAudit.recordFor(tenantId, {
+    action: "spec.audit-erasure.seed",
+    actorType: "system_job",
+    entityType: "tenant",
+    entityId: tenantId,
+  });
+  return {
+    id: tenantId,
+    slug: auditSlug,
+    name: "Audit Erasure Spec",
+    status: "active",
+    deletedAt: null,
+  };
+}
+
 const EMPLOYEE_KEYED = [
   "addresses",
   "bank_accounts",
@@ -848,6 +896,9 @@ describe("cond-12 erasure arc (P2-T14)", () => {
     dek = app.get(TenantDekService);
     storage = app.get<StorageProvider>(STORAGE_PROVIDER);
     audit = app.get(PlatformAuditWriter);
+    businessAudit = app.get(AuditWriter);
+    authRepo = app.get(AuthRepository);
+    tenantContext = app.get(TenantContext);
     client = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
     // Self-heal: a prior run killed mid-guard-test leaves spec_orphan
     // behind, and the manifest guard would then reject every erasure
@@ -1560,6 +1611,75 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           WHERE action = 'tenant.erase.subject'`,
       );
       expect(eraseRows.rows.length).toBeGreaterThanOrEqual(1);
+    },
+    TEST_TIMEOUT,
+  );
+
+  envIt(
+    "audit verification survives tenant erasure — single-tenant and whole-deployment forms keep reporting",
+    async () => {
+      const erased = await seedAuditVerificationTenant(
+        `era-audit-e-${randomUUID().slice(0, 8)}`,
+      );
+      const live = await seedAuditVerificationTenant(
+        `era-audit-l-${randomUUID().slice(0, 8)}`,
+      );
+      try {
+        // Both fixture chains are valid while the tenants are live — the
+        // post-erasure assertions below are therefore about routing, not
+        // about pre-existing divergence.
+        const erasedBefore = await businessAudit.verifyFor(erased.id);
+        const liveBefore = await businessAudit.verifyFor(live.id);
+        expect(erasedBefore.rows).toBe(1);
+        expect(liveBefore.rows).toBe(1);
+        expect(erasedBefore.ok).toBe(true);
+        expect(liveBefore.ok).toBe(true);
+
+        // The production erase order: commit the quiescing tombstone,
+        // then walk/delete the tenant rows. Tenant-scope audit rows are
+        // deleted by the erasure manifest, so the tombstoned chain is an
+        // empty valid chain — but verification must still route and report
+        // it instead of failing placement before any result is printed.
+        await tombstoneTenant(client, erased);
+        const erasure = await eraseTenantRows(client, erased);
+        expect(erasure.deleted["business.audit_logs"]).toBe(1);
+
+        const single = await audit.verifyTenant(erased.id);
+        expect(single.ok).toBe(true);
+        expect(single.rows).toBe(0);
+
+        // The tombstone-aware seam is not a fallback for absent placement:
+        // an id with no catalog row at all still fails closed rather than
+        // verifying an implicit default-cluster chain.
+        await expect(audit.verifyTenant(randomUUID())).rejects.toThrow(
+          /placement is missing/,
+        );
+
+        const all = await audit.verifyAll();
+        expect(all.platform.ok).toBe(true);
+        const erasedResult = all.tenants.find((t) => t.tenantId === erased.id);
+        const liveResult = all.tenants.find((t) => t.tenantId === live.id);
+        expect(erasedResult?.result.ok).toBe(true);
+        expect(erasedResult?.result.rows).toBe(0);
+        expect(liveResult?.result.ok).toBe(true);
+        expect(liveResult?.result.rows).toBe(1);
+      } finally {
+        // Retire both fixture tenants even when an assertion fails. The
+        // erasure walk is idempotent; the final catalog hard-delete is
+        // fixture teardown only (the product posture keeps tombstones).
+        for (const fixture of [live, erased]) {
+          try {
+            await eraseTenantRows(client, fixture);
+          } catch {
+            // cleanup only — never mask the spec's own failure
+          }
+          try {
+            await q(`DELETE FROM catalog.tenants WHERE id = $1`, [fixture.id]);
+          } catch {
+            // cleanup only — never mask the spec's own failure
+          }
+        }
+      }
     },
     TEST_TIMEOUT,
   );

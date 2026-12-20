@@ -927,6 +927,31 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Audit verification after tenant erasure** (2026-12-20,
+  `feature/tenant-placement-routing`): `audit verify` no longer aborts
+  when `catalog.tenants` contains an erasure tombstone. Whole-deployment
+  verification and the explicit `--tenant` form resolve placement through
+  audit-only catalog reads that intentionally include tombstoned rows, then
+  pass that catalog-originated placement into the tenant-scoped audit read.
+  The unchanged routing executor still validates readability, cluster
+  configuration, and the current non-`default` refusal before opening the
+  RLS-scoped transaction; unknown tenant ids continue to fail closed, and
+  the normal `TENANT_DIRECTORY` remains live-only (by id as well as slug).
+  Under the current erasure manifest a fully erased tenant reports an empty
+  valid business chain instead of suppressing the platform and live-tenant
+  results. Regression coverage drives the production tombstone+erase
+  sequence and proves single-tenant verification, whole-deployment
+  verification with a live tenant still reported, fail-closed unknown ids,
+  and live-only directory behavior. `docs/architecture/audit.md` and
+  `multi-tenancy.md` v0.6 document the operator-only seam. Verification:
+  focused erasure regression PASS; tenant-directory DB spec 7/7; manual CLI
+  whole-deployment and `--tenant` verification both exit 0 on a tombstoned
+  fixture (the pre-fix reproduction exited 1 with placement-missing before
+  printing results); full DB-backed api suite 75/75 files and 946/946 tests;
+  `pnpm turbo build typecheck lint` 45/45; root `pnpm test` 31/31 turbo
+  tasks (api 360 passed, 586 DB-gated skipped without env as designed);
+  boundary-lint self-test 47/47; `pnpm format:check` PASS.
+
 - **Menu leaf validation** (2026-12-07, on
   `bugfix/menu-leaf-validation` — uncommitted pending owner review): menu
   writes, imports, and publish-time revalidation now evaluate parentage

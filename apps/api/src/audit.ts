@@ -5,7 +5,6 @@ import { NestFactory } from "@nestjs/core";
 
 import { AppModule } from "./app.module.js";
 import { PlatformAuditWriter } from "./catalog/audit/platform-audit-writer.js";
-import { AuditWriter } from "./shared/audit/audit-writer.js";
 import type { ChainVerifyResult } from "./shared/audit/verify.js";
 
 /**
@@ -66,7 +65,7 @@ async function main(): Promise<void> {
     if (tenant !== undefined && platformOnly) usage();
 
     if (tenant !== undefined) {
-      const result = await app.get(AuditWriter).verifyFor(tenant);
+      const result = await app.get(PlatformAuditWriter).verifyTenant(tenant);
       report(result);
       ok = result.ok;
     } else if (platformOnly) {

@@ -119,6 +119,19 @@ divergence with row id:
  "divergence":{"seq":7,"id":"…","reason":"hash — stored hash ≠ recomputed canonical hash (edited row)"}}
 ```
 
+Erasure tombstones do not make verification unavailable. The tenant
+enumeration and `--tenant` lookup use audit-only catalog placement reads
+that intentionally include `deleted_at` rows, because tenant erasure leaves
+the catalog row as a tombstone. That placement is trusted only because this
+operator path read it from catalog; it is passed into the tenant-scoped read
+so the unchanged placement router still validates readability, cluster
+configuration, and the current non-`default` refusal before opening the
+RLS-scoped transaction. The normal `TENANT_DIRECTORY` remains live-only and
+product traffic never uses the tombstone-aware reads. Under the current
+erasure manifest, a fully erased tenant's business chain is normally empty
+(the tenant-scoped rows are deleted); verification must still report that
+result rather than aborting the whole deployment's output.
+
 ## Redaction — never the value, never its hash
 
 `previous_values`/`new_values` pass through `redact.ts` before hashing
@@ -175,10 +188,10 @@ when the audited write happens on a request path.
 | Path | Role |
 |---|---|
 | `apps/api/src/shared/audit/canonical.ts` | the envelope + canonicalJson + hash — the contract |
-| `…/audit-writer.ts` | business writer: lock → head → hash → append; `verifyFor(tenant)` |
+| `…/audit-writer.ts` | business writer: lock → head → hash → append; `verifyFor` + the trusted-placement verification seam |
 | `…/verify.ts` | recompute-and-verify (first divergence, divergence classes) |
 | `…/redact.ts` | denylist + suffix rules → `"[REDACTED]"` |
-| `apps/api/src/catalog/audit/platform-audit-writer.ts` | global-chain twin + `verifyAll` |
+| `apps/api/src/catalog/audit/platform-audit-writer.ts` | global-chain twin + `verifyTenant`/`verifyAll` |
 | `apps/api/src/audit.ts` | CLI (`pnpm -F @myofficehrm/api run audit verify`) |
 | `packages/db/business/migrations/0025_business_audit_logs.sql` | the table — PK `(tenant_id, id)`, `UNIQUE (tenant_id, seq)`, RLS+FORCE, restricted grants |
 | `…/0026_catalog_platform_audit_logs_seq.sql` | platform `seq` amendment + grant revoke |

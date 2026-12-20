@@ -2,7 +2,7 @@
 
 <!--
 status: explainer
-version: 0.5
+version: 0.6
 owner: product owner
 class: explainer — how the tenancy mechanism works in code (spec 10 §2);
        normative rules live in spec 02 §4 / 03 §11 / adr/0007 + adr/0010,
@@ -13,7 +13,7 @@ depends-on: adr/0007 (placement + conditions), adr/0004 (this design),
             02 §4 (tenancy mechanics), 03 §11 (executor paths),
             03 §8 (audit chains), 13 §5 (error envelope),
             14 §1–2 (setup/provisioning flow), 08 §6 (e2e evidence)
-last-updated: 2026-12-18
+last-updated: 2026-12-20
 landed: P1-T2 — apps/api/src/shared/{db,tenancy}/,
         apps/api/src/catalog/, packages/db/{catalog,business}/src/
         {executor,queries}.ts;
@@ -28,7 +28,9 @@ landed: P1-T2 — apps/api/src/shared/{db,tenancy}/,
         (§2); the two named e2e deny cases (§8);
         PR-E — adr/0010 tenant-placement routing seam: catalog placement
         metadata, the routing `TENANT_EXECUTOR`, env-only cluster URLs,
-        fail-closed non-default posture (§3–6)
+        fail-closed non-default posture (§3–6);
+        PR-E audit-erasure follow-up — tombstone-aware operator audit
+        placement without weakening live-only resolution (§5)
 -->
 
 P1-T2 turned the structural boundary rules into the request pipeline:
@@ -208,6 +210,14 @@ database:
 2. read the tenant through `TENANT_DIRECTORY` (the sparse job/test path)
    and cache only the positive placement result for 30 seconds. Missing
    tenants, unreadable rows, and lookup failures are never negative-cached.
+
+One operator-only audit-verification path deliberately supplies the first
+branch itself: `PlatformAuditWriter` reads placement through catalog queries
+that include erasure tombstones, then `AuditWriter` carries that trusted
+placement in a non-request tenant context. This keeps `audit verify`
+available after tenant erasure without changing the live-only
+`TENANT_DIRECTORY` or weakening the routing executor's checks; product
+traffic never uses the tombstone-aware reads.
 
 The routing executor fails closed before any business transaction when
 placement is missing/unreadable, when the key is unknown or unconfigured,
