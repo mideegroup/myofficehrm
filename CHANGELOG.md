@@ -9,10 +9,11 @@ versioning follows SemVer once tagged releases begin.
 ### Features
 - **PR-E tenant-placement routing seam** (2026-12-18,
   `feature/tenant-placement-routing`, uncommitted pending owner review):
-  ADR 0010 lands behind the unchanged `TenantExecutor` interface. Migration
-  `0093_catalog_tenant_placement` expands `catalog.tenants` with
-  `isolation_tier` (`shared`/`dedicated`, default `shared`) and logical
-  `db_cluster_key` (default `default`); `0001` remains immutable. Tenant
+  ADR 0010 lands behind the unchanged `TenantExecutor` interface. The
+  pre-release-consolidated `0001_catalog_tenants.sql` authors
+  `catalog.tenants` with `isolation_tier` (`shared`/`dedicated`, default
+  `shared`) and logical `db_cluster_key` (default `default`) in spec 03 §2
+  field order; no follow-on placement ALTER migration is added. Tenant
   lookup, directory records, resolved request contexts, and fixtures now
   carry placement metadata. `BUSINESS_DATABASE_URL` remains the canonical
   `default` cluster; optional JSON `BUSINESS_DATABASE_URLS` is boot-validated
@@ -34,8 +35,9 @@ versioning follows SemVer once tagged releases begin.
   routing. Verification: `pnpm turbo build typecheck lint` 45/45; root
   `pnpm test` 31/31 turbo tasks (api 360 passed, 585 DB-gated skipped there
   as designed); boundary-lint self-test 47/47; fresh scratch-DB migration
-  bootstrap/apply/coverage/drift all pass through `0093`; full DB-backed api
-  suite 75/75 files and 945/945 tests, including tenant directory,
+  bootstrap/apply/coverage/drift all pass on a fresh scratch database over
+  the consolidated `0001`–`0092` sequence; full DB-backed api suite 75/75
+  files and 945/945 tests, including tenant directory,
   executor/pool isolation, provisioning, job-runner, and auth-flow lanes.
   `pnpm format:check` PASS.
 - **Spec: employment-scoping framework + retirement/pension ownership split**

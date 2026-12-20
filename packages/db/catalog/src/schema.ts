@@ -37,6 +37,8 @@ export const tenants = catalog.table(
     status: text("status").notNull(),
     region: text("region").notNull(),
     planCode: text("plan_code").notNull(),
+    isolationTier: text("isolation_tier").notNull().default("shared"),
+    dbClusterKey: text("db_cluster_key").notNull().default("default"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -44,8 +46,6 @@ export const tenants = catalog.table(
       .notNull()
       .defaultNow(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
-    isolationTier: text("isolation_tier").notNull().default("shared"),
-    dbClusterKey: text("db_cluster_key").notNull().default("default"),
   },
   (t) => [
     check(

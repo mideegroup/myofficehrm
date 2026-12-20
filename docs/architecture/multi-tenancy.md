@@ -183,9 +183,10 @@ PR-E adds the placement map without putting connection material in the
 database:
 
 - `catalog.tenants.isolation_tier` and `catalog.tenants.db_cluster_key`
-  (migration `0093`) are logical placement metadata. New rows default to
-  `shared`/`default`; `isolation_tier` is metadata carried with placement
-  while `db_cluster_key` is the routing key.
+  are logical placement metadata, authored in spec order in the
+  pre-release-consolidated base tenant table definition. New rows default
+  to `shared`/`default`; `isolation_tier` is metadata carried with
+  placement while `db_cluster_key` is the routing key.
 - `BUSINESS_DATABASE_URL` remains authoritative for the reserved logical
   key `default`. Optional `BUSINESS_DATABASE_URLS` is a JSON object of
   additional logical keys to env-only connection URLs. Boot validation
