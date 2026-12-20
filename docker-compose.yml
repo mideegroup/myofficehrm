@@ -110,9 +110,11 @@ services:
       context: .
       dockerfile: apps/api/Dockerfile
     # List-form `environment:` (P1-T11): a bare `- VAR` passes the value
-    # through when set and OMITS the key when unset — the old map form's
-    # `${VAR:-}` materialized every unset var as "" and an injected empty
-    # string reads as SET inside the api (the empty-string env trap).
+    # through when set and leaves it unset in the container when absent —
+    # `docker compose config` renders that canonical unset state as null.
+    # The old map form's `${VAR:-}` materialized every unset var as ""
+    # and an injected empty string reads as SET inside the api (the
+    # empty-string env trap).
     # The api also normalizes ""→unset at boot (env.schema.ts), so this
     # is belt-and-suspenders for the canonical install's own injector;
     # the optional keys stay bare-pass-through, keys with real defaults
@@ -133,6 +135,10 @@ services:
       # are for host-run dev (api process outside the compose network).
       - CATALOG_DATABASE_URL=postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
       - BUSINESS_DATABASE_URL=postgresql://app_runtime:${APP_RUNTIME_DB_PASSWORD:-app_runtime}@postgres:5432/${POSTGRES_DB:-myofficehrm}
+      # Optional additional logical cluster URLs are env-only. Keep this
+      # bare pass-through so malformed JSON reaches the api boot validator
+      # instead of being silently dropped by Compose; unset stays unset.
+      - BUSINESS_DATABASE_URLS
       # Deployment topology + server-side tenant resolution (adr/0004) —
       # topology defaults to selfhosted; resolution keys absent = unset.
       # The self-host install pins TENANT_FIXED_ID after first-tenant

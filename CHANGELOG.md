@@ -927,6 +927,23 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Compose pass-through for additional cluster URLs** (2026-12-20,
+  `feature/tenant-placement-routing` — uncommitted pending owner review):
+  the canonical api service now list-passes `BUSINESS_DATABASE_URLS`.
+  Previously an operator could set the optional map in the copied env file
+  without it reaching the container at all, so the api skipped boot
+  validation and treated every additional cluster key as unconfigured.
+  The migration service intentionally remains without the runtime-only map.
+  Bare list pass-through preserves unset semantics — Compose renders the
+  canonical unset state as `null` in `docker compose config`, rather
+  than materializing an empty string — while a set malformed or valid value
+  reaches the api unchanged. The runtime refusal of all non-default
+  placements is unchanged. Verification: `docker compose config --quiet`
+  PASS; shell/env-file valid-map exact pass-through PASS; malformed-JSON
+  exact pass-through PASS; absent canonical-unset rendering PASS;
+  migration service absence PASS; focused env/routing/composition specs
+  38/38 PASS.
+
 - **Audit verification after tenant erasure** (2026-12-20,
   `feature/tenant-placement-routing`): `audit verify` no longer aborts
   when `catalog.tenants` contains an erasure tombstone. Whole-deployment
