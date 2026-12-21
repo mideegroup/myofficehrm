@@ -2,7 +2,7 @@
 
 <!--
 status: approved
-version: 0.14
+version: 0.15
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
@@ -324,7 +324,12 @@ precondition, not a lock:
   session's next save meets the 409 instead of silently overwriting
   what the import landed.
 - **Client contract — never lose edits [DECIDED]:** forms hold the
-  load-time baseline + draft; on 409 the embedded `current` record
+  load-time baseline + draft; a 409 WITHOUT `current` (the caller's
+  read authorization is gone — the wire bullet's bare conflict)
+  cannot merge: surface the server's rejection plainly, never
+  fabricate the fresh side — adapters and retry helpers rethrow the
+  original error untouched rather than reading the absent record.
+  On a 409 with `current` the embedded record
   IS the fresh side of a three-way merge (baseline/draft/fresh —
   no re-fetch): fields the user dirtied where the server did not
   move auto-apply; fields BOTH sides changed go to a modal naming

@@ -577,4 +577,34 @@ describe("patchApplying", () => {
     ).rejects.toThrow("boom");
     expect(api.patchMenu).toHaveBeenCalledTimes(1);
   });
+
+  it("a BARE conflict (no `current`) rethrows the original error and never issues a second PATCH", async () => {
+    /* `02` §10.1 v0.14 — the caller lost read authorization mid-session:
+     * there is no fresh record to re-apply the operation onto. A retry
+     * would carry undefined id/token, and reading the missing record
+     * must not mask the server's conflict message with a TypeError. */
+    const bare = new ConcurrentModificationApiError({
+      code: "STUDIO_MENU_CONCURRENT_MODIFICATION",
+      message: "The record was modified by another user since it was loaded",
+      status: 409,
+      current: undefined,
+    });
+    const api = {
+      patchMenu: vi.fn().mockRejectedValue(bare),
+    } as unknown as MenuWriteApi;
+
+    const failure = await patchApplying(
+      api,
+      detail(4, [item("a")]),
+      rename,
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(failure).toBe(bare);
+    expect((failure as Error).message).toBe(
+      "The record was modified by another user since it was loaded",
+    );
+    expect(api.patchMenu).toHaveBeenCalledTimes(1);
+  });
 });

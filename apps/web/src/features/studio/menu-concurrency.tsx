@@ -71,7 +71,11 @@ export function useConcurrentController<T extends RowversionedView>(
 
 /** Projects a write's read-DTO result — and a 409's `current`, which is
  *  that same DTO — into the controller's record shape, so the merge
- *  compares like with like. */
+ *  compares like with like. A BARE conflict (no `current` — the caller
+ *  lost read authorization, `02` §10.1 v0.14) has no DTO to project:
+ *  the original error rethrows untouched so the controller's fallback
+ *  surfaces the server's conflict message instead of a TypeError from
+ *  reading the missing record. */
 export async function viewWrite<Dto, T>(
   write: Promise<Dto>,
   view: (dto: Dto) => T,
@@ -79,7 +83,8 @@ export async function viewWrite<Dto, T>(
   try {
     return view(await write);
   } catch (error) {
-    if (!isConcurrentModificationApiError(error)) throw error;
+    if (!isConcurrentModificationApiError(error) || error.current === undefined)
+      throw error;
     throw new ConcurrentModificationApiError({
       code: error.code,
       message: error.message,

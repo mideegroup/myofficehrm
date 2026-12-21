@@ -320,6 +320,25 @@ versioning follows SemVer once tagged releases begin.
   pass), PR-C (Accounts + exchange), PR-D (account
   recovery hardening), PR-E (placement seam); the leave stint binding is
   its own card.
+- **Web — bare conflicts surface as the server's rejection, never a
+  TypeError** (2026-12-21, on `feature/menu-rowversion-wiring-reapply`
+  — uncommitted pending owner review): regression fix for the v0.14
+  disclosure boundary's client blast radius. When a stale write meets
+  the bare conflict (no `current` — read authorization revoked
+  mid-session, write retained), two consumers ahead of the controller's
+  fallback read the missing record: the `viewWrite` DTO adapter
+  projected `view(undefined)` and the labels-tab `patchApplying` retry
+  helper read `current.id` — both produced a JavaScript TypeError the
+  error panel displayed instead of the stale-write message. Both now
+  rethrow the ORIGINAL typed error untouched: no fabrication, and no
+  second PATCH ever issues from the labels helper (it would carry
+  undefined id/token). The controller's existing fallback then surfaces
+  the server's conflict message. `02` v0.15 §10.1's client contract
+  rules the posture: a 409 without `current` cannot merge — surface the
+  rejection plainly, never fabricate the fresh side. Regressions:
+  `menu-concurrency.test.ts` pins the adapter preserving the original
+  error instance; `menu-write-path` pins no second PATCH on a bare
+  conflict (web studio+hooks suites 64/64).
 - **Studio menus — conflict payload bounded by read authorization
   (CWE-862)** (2026-12-21, on `feature/menu-rowversion-wiring-reapply`
   — uncommitted pending owner review): `02` v0.14 §10.1 rules the

@@ -508,7 +508,12 @@ export async function patchApplying(
       target.rowversion,
     );
   } catch (err) {
-    if (!isConcurrentModificationApiError(err)) throw err;
+    /* A BARE conflict (no `current` — the caller lost read authorization)
+     * has nothing to re-apply onto: no second PATCH ever issues (it
+     * would carry undefined id/token), and the original error surfaces
+     * the server's conflict message. */
+    if (!isConcurrentModificationApiError(err) || err.current === undefined)
+      throw err;
     const current = err.current as StudioMenuDefinition;
     await api.patchMenu(
       current.id,
