@@ -1,8 +1,8 @@
 # myOfficeHRM — Technical Architecture
 
 <!--
-status: normative
-version: 0.11
+status: approved
+version: 0.13
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
@@ -279,12 +279,41 @@ precondition, not a lock:
   the endpoint's normal read projection, so the conflict payload is
   exactly the shape the client loaded and the merge needs no
   re-fetch round trip.
+- **Optional wire posture during the rollout [DECIDED]:**
+  `expectedRowversion` is OPTIONAL on mutating endpoints while the
+  per-surface rollout proceeds — the precondition applies exactly
+  when the caller sends it, and a precondition-less write keeps
+  legacy behavior (and legacy lost-update risk) so surfaces and
+  their clients land incrementally. Tightening a surface to
+  mandatory is ruled per-surface once its consumers implement the
+  merge loop — a surface that never tightens still gains the full
+  protection for every client that sends the token.
 - **Hard rejection, no server merge [DECIDED]:** any version move
   rejects the whole save — no per-field server-side merging (the
   config-engine §7.2 posture: simplicity beats merge logic for a
   race that should be rare). Lanes that intentionally bypass the
   precondition — a system write ruled always-wins — declare it
   per-endpoint, never silently.
+- **Stale-before-state ordering [DECIDED]:** on every guarded write
+  the precondition is checked BEFORE lifecycle/state validation, so
+  a record that moved underneath the caller always earns the 409
+  envelope with `current` — even when the same move (a first
+  publish, a visibility flip, an opened workspace) also made the
+  write itself ineligible. A fresh or absent token still hits state
+  validation unchanged: receiving `current` must never make an
+  invalid retry writable. Authorization (ownership, privilege) still
+  precedes the precondition — an unauthorized actor learns nothing
+  of the row's state from how it settles.
+- **Declared bypass lanes stay honest [DECIDED]:** lanes ruled
+  always-wins name themselves per-endpoint in the surface's docs —
+  never silently. Studio menu import-apply is the first declared
+  lane: applying a bundle is a deliberate declarative overwrite (the
+  operator asks for the artifact to become what the bundle says —
+  name and content), so it takes no precondition. The bypass is
+  one-directional — the lane's WRITES still bump `rowversion` and
+  stamp the writer on every row they touch, so a concurrent editing
+  session's next save meets the 409 instead of silently overwriting
+  what the import landed.
 - **Client contract — never lose edits [DECIDED]:** forms hold the
   load-time baseline + draft; on 409 the embedded `current` record
   IS the fresh side of a three-way merge (baseline/draft/fresh —
@@ -295,7 +324,11 @@ precondition, not a lock:
   the auto-merged state and leaves the true conflicts as per-field
   keep-mine/take-theirs — then the save retries with the fresh
   `rowversion`. The merged state is applied BEFORE the modal
-  opens; a conflict resolution is never whole-record either/or. A
+  opens; a conflict resolution is never whole-record either/or. The
+  baseline REBASES to `current` on every conflict — reverting the
+  draft (cancel) restores the current baseline, never the load-time
+  record, so a dismissed-then-cancelled edit cannot resurrect stale
+  content as a dirty draft already holding the newer token. A
   shared `useConcurrentRecord` primitive (§11) implements the
   loop once for every surface — a host-provided capability modules
   invoke (§14), never reimplement.

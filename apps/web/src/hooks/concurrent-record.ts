@@ -69,6 +69,11 @@ export interface ConcurrentRecordController<T extends RowversionedView> {
   keepMine: () => Promise<SaveOutcome<T>>;
   /** Close without saving — the resolved merge stays as the draft. */
   dismissConflict: () => void;
+  /** Discard unsaved edits: the draft resets to the CURRENT baseline.
+   *  After a dismissed conflict that baseline is the server's record —
+   *  never the originally loaded one — so reverting can never resurrect
+   *  overwritten state as a dirty draft. */
+  revertDraft: () => void;
 }
 
 export function isDirty<T>(state: ConcurrentRecordState<T>): boolean {
@@ -211,6 +216,11 @@ export function createConcurrentRecord<T extends RowversionedView>(
     dismissConflict: () => {
       if (state.conflict === undefined) return;
       set({ status: "ready", draft: resolvedDraft(), conflict: undefined });
+    },
+    revertDraft: () => {
+      const { baseline } = state;
+      if (baseline === undefined) return;
+      set({ status: "ready", draft: baseline, conflict: undefined });
     },
   };
 }

@@ -417,6 +417,22 @@ export function MenuHierarchyPanel({
       installItems(draft.items, current.items);
   };
 
+  /* Cancel restores the controller's CURRENT baseline — after a
+   * dismissed conflict that is the server's record, not the detail the
+   * panel originally loaded. Restoring the prop instead would resurrect
+   * overwritten content as a dirty draft whose save (the controller
+   * holds the newer token) silently replaces the other window's work. */
+  const cancelContentEdits = () => {
+    if (record === null) return;
+    content.controller.revertDraft();
+    const { baseline: base } = content.controller.getState();
+    if (base === undefined) {
+      setTree(itemsToTree(detailItemsToInput(record.items)));
+      return;
+    }
+    installItems(base.items, base.items);
+  };
+
   const publish = () => {
     /* Cross-artifact singleton: publishing suspends the incumbent live
      * artifact — confirm whenever one exists, and for the workspace
@@ -1010,12 +1026,7 @@ export function MenuHierarchyPanel({
                       size="sm"
                       variant="secondary"
                       disabled={saving}
-                      onClick={() => {
-                        const restored = itemsToTree(
-                          detailItemsToInput(record.items),
-                        );
-                        setTree(restored);
-                      }}
+                      onClick={cancelContentEdits}
                     >
                       {t("studio.menuBuilder.cancel")}
                     </Button>

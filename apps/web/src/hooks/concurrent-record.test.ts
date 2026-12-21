@@ -181,6 +181,49 @@ describe("concurrent record — save + 409 retry flow", () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  it("cancel after dismiss restores the SERVER record, never the originally loaded one", async () => {
+    /* The hierarchy panel's Cancel flow: both windows load the original
+     * (name "Main"), the other window saves "Theirs", this window's
+     * drafted "Mine" save conflicts. Dismissing keeps the merged draft
+     * — but cancelling the edit must revert to the server's current
+     * record (the controller's rebased baseline), not the load-time
+     * original, or the reverted stale content would sit dirty with the
+     * newer token and its save would silently overwrite "Theirs". */
+    const current: Menu = { ...LOADED, rowversion: 7, name: "Theirs" };
+    const save = vi.fn().mockRejectedValueOnce(conflict409(current));
+    const controller = await loaded(save);
+
+    controller.setDraft((d) => ({ ...d, name: "Mine" }));
+    await controller.save();
+    controller.dismissConflict();
+    expect(controller.getState().draft?.name).toBe("Mine");
+
+    controller.revertDraft();
+
+    const state = controller.getState();
+    expect(state.status).toBe("ready");
+    expect(state.conflict).toBeUndefined();
+    expect(state.baseline).toEqual(current);
+    /* The reverted draft IS the server record — distinct from LOADED,
+     * the originally loaded baseline, whose resurrection was the bug. */
+    expect(state.draft).toEqual(current);
+    expect(state.draft).not.toEqual(LOADED);
+    expect(isDirty(state)).toBe(false);
+  });
+
+  it("cancel without a conflict reverts ordinary unsaved edits to the baseline", async () => {
+    const controller = await loaded(vi.fn());
+
+    controller.setDraft((d) => ({ ...d, name: "Mine", icon: "star" }));
+    expect(isDirty(controller.getState())).toBe(true);
+
+    controller.revertDraft();
+
+    const state = controller.getState();
+    expect(state.draft).toEqual(LOADED);
+    expect(isDirty(state)).toBe(false);
+  });
+
   it("a non-conflict failure lands on `error` — no modal", async () => {
     const failure = new ApiError({
       code: "VALIDATION_FAILED",

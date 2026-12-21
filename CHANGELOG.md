@@ -320,6 +320,52 @@ versioning follows SemVer once tagged releases begin.
   pass), PR-C (Accounts + exchange), PR-D (account
   recovery hardening), PR-E (placement seam); the leave stint binding is
   its own card.
+- **Studio menus §10.1 hardening — review findings closed, import lane
+  simplified to a declared unguarded write** (2026-12-21, on
+  `feature/menu-rowversion-wiring-reapply` — uncommitted pending owner
+  review): `02` v0.13 §10.1 records the stale-before-state ordering rule,
+  the declared-bypass-lane honesty rule, the baseline-rebase revert rule,
+  and the optional-wire-posture rollout rule — `expectedRowversion` is
+  optional on mutating endpoints while the per-surface rollout proceeds,
+  tightening to mandatory ruled per-surface once its consumers implement
+  the merge loop (closing the mandatory-vs-optional gap found in the
+  contract review); the spec header moves to `status: approved` on owner
+  sign-off. Three review findings closed in the rowversion/UI-conflict scope.
+  (1) Menu-bearing import bundles now demand `studio:read` in addition to
+  the controller's `studio:write` — menu keys are tenant-guessable slugs
+  and the import report/conflict surface discloses artifact state (dry-run
+  included), so the write key alone no longer oracles menu content; the
+  gate is menu-scoped, other kinds unchanged. (2) The hierarchy panel's
+  Cancel reverts to the controller's CURRENT baseline (the rebased server
+  record after a dismissed conflict) via the controller's new
+  `revertDraft` instead of the load-time detail prop — the
+  dismiss-then-cancel flow can no longer resurrect stale content as a
+  dirty draft already holding the newer token. (3) Stale-before-state
+  ordering on every guarded direct write (content PATCH, rename,
+  unpublish, visibility transitions, restore/unpurge): a first publish /
+  unpublish / visibility flip in another window now earns the editor the
+  409 envelope with `current` instead of a bare `STUDIO_DEF_STATE_INVALID`,
+  while a fresh-token retry of an ineligible write still rejects on state
+  — receiving `current` never makes an invalid write writable;
+  authorization (workspace ownership, transition privilege, the
+  restore-retitle write key) still precedes the precondition so an
+  unauthorized actor learns nothing. The two import-lane findings (the
+  replacement-copy token collision and the guarded-import rename reversion)
+  close by REMOVAL rather than mechanism: import-apply had no consumer of
+  its precondition — portable bundles are cross-environment and the web
+  client never sends one — so the guarded-import capability is withdrawn
+  as speculative generality. Import-apply is now `02` §10.1's first
+  DECLARED unguarded lane: applying a bundle is a deliberate declarative
+  overwrite (name and content), taking no precondition; the write-side
+  invariant still holds — every definition row the import writes bumps
+  its rowversion + writer stamp, so a concurrent editing session's next
+  save meets the 409 instead of silently overwriting imported content.
+  RecordLock remains a separate future responsibility — nothing here
+  pre-builds it. Tests: DB-gated `studio-menu-concurrency` spec keeps the
+  lifecycle-precondition coverage and gains the publish-race,
+  unpublish-race, and import-overwrite-bumps-workspace-token cases (6/6);
+  `studio-builders` gains the read-gate case; web gains the `revertDraft`
+  + dismiss-then-cancel controller tests (13/13).
 - **Studio menus — first `02` §10.1 consumer (`rowversion` wired end to
   end)** (2026-12-10, on `feature/menu-rowversion-wiring-reapply` —
   uncommitted pending owner review): `02` v0.11 records the landing order;

@@ -638,38 +638,49 @@ export abstract class StudioCanonicalDefinitionService<
     await this.repo.withTx(async (tx) => {
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical, workspace, requested } = pair;
-      if (canonical.purgedAt !== null)
-        throw studioDefStateInvalid("edit content", "purged");
+      /* Resolution and ownership first: workspace writes are a
+       * modification of the artifact — only the lock owner (the
+       * workspace's creator by construction) may even learn how the
+       * precondition settles. The target is always the addressed row. */
       let target: Row;
       if (requested.isWorkspace) {
         if (workspace === undefined || workspace.id !== requested.id)
           throw studioDefNotFound();
-        /* Workspace writes are a modification of the artifact — only the
-         * lock owner (the workspace's creator by construction). */
         await this.assertWriteNotLocked(tx, workspace, actor);
         target = workspace;
-      } else if (workspace !== undefined) {
-        /* §7.5 — while a workspace exists, direct canonical content writes
-         * are blocked for EVERYONE including the owner: the workspace is
-         * then the artifact's only content write path. */
-        throw studioDefStateInvalid("edit content", "workspace-open");
-      } else if (canonical.status !== "draft") {
-        /* Ever-published canonical content is frozen between publishes. */
-        throw studioDefStateInvalid("edit content", canonical.status);
       } else {
         target = canonical;
       }
       /* `02` §10.1 — the content write is a direct write of the target
-       * row (always the addressed row here): fail fast on a stale token,
-       * then bump the target's rowversion + writer stamp atomically before
-       * the content replace. The lock cannot catch this case — two tabs
-       * of the same owner hold the same workspace lock. */
+       * row: fail fast on a stale token BEFORE lifecycle-state
+       * validation, so a record that moved underneath the caller always
+       * earns the 409 envelope with `current` — even when the same move
+       * (a first publish, a visibility flip, an opened workspace) also
+       * made the edit itself ineligible. A fresh or absent token falls
+       * through to the state machine unchanged: receiving `current`
+       * must never make an invalid retry writable. The lock cannot
+       * catch the same-owner case — two tabs of the owner hold the
+       * same workspace lock. */
       const { expectedRowversion } = input;
       await assertExpectedRowversion(
         target,
         expectedRowversion,
         this.concurrency(tx, requested.id),
       );
+      if (canonical.purgedAt !== null)
+        throw studioDefStateInvalid("edit content", "purged");
+      if (!requested.isWorkspace) {
+        if (workspace !== undefined) {
+          /* §7.5 — while a workspace exists, direct canonical content
+           * writes are blocked for EVERYONE including the owner: the
+           * workspace is then the artifact's only content write path. */
+          throw studioDefStateInvalid("edit content", "workspace-open");
+        }
+        if (canonical.status !== "draft") {
+          /* Ever-published canonical content is frozen between publishes. */
+          throw studioDefStateInvalid("edit content", canonical.status);
+        }
+      }
       const prepared = await this.validateContent(tx, target, input, actor);
       await this.writeDefinition(tx, target, {}, actor, {
         addressedId: requested.id,
@@ -1049,15 +1060,19 @@ export abstract class StudioCanonicalDefinitionService<
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical } = pair;
       key = canonical.key;
-      this.assertLive(canonical, "unpublish");
-      if (canonical.status !== "published")
-        throw studioDefStateInvalid("unpublish", canonical.status);
+      /* `02` §10.1 — the stale-token check precedes lifecycle-state
+       * validation: a record that moved (another unpublish, a rename, an
+       * archive) earns the 409 envelope with `current`; a fresh or
+       * absent token still rejects here when the flip is ineligible. */
       await this.assertCanonicalPrecondition(
         tx,
         pair,
         "unpublish",
         precondition,
       );
+      this.assertLive(canonical, "unpublish");
+      if (canonical.status !== "published")
+        throw studioDefStateInvalid("unpublish", canonical.status);
       /* Status flip ONLY — content, version, and the published stamps
        * stay untouched, so republishing is the lightweight rollback.
        * Lifecycle transitions are exempt from the workspace lock. */
@@ -1111,6 +1126,25 @@ export abstract class StudioCanonicalDefinitionService<
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical, workspace } = pair;
       key = canonical.key;
+      /* Authorization first — an actor without the transition's privilege
+       * learns nothing about the artifact's state. */
+      if (
+        transition === "unpurge" &&
+        actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true
+      ) {
+        throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
+      }
+      /* `02` §10.1 — fail fast on a stale token BEFORE the workspace is
+       * destroyed, and BEFORE lifecycle-state validation: a record that
+       * moved earns the 409 envelope with `current` even when the move
+       * also made the transition ineligible; a fresh or absent token
+       * still rejects on state below. */
+      await this.assertCanonicalPrecondition(
+        tx,
+        pair,
+        transition,
+        precondition,
+      );
       if (transition === "archive" && canonical.status === "published") {
         throw studioDefStateInvalid("archive", "published");
       }
@@ -1122,19 +1156,6 @@ export abstract class StudioCanonicalDefinitionService<
         unpurge: "purged",
       }[transition];
       if (state !== required) throw studioDefStateInvalid(transition, state);
-      if (
-        transition === "unpurge" &&
-        actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true
-      ) {
-        throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
-      }
-      /* Fail fast on a stale token BEFORE the workspace is destroyed. */
-      await this.assertCanonicalPrecondition(
-        tx,
-        pair,
-        transition,
-        precondition,
-      );
       const patch = {
         archive: { deletedAt: new Date(), deletedBy: actor.userId },
         restore: { deletedAt: null, deletedBy: null },

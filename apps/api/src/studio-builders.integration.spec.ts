@@ -1444,6 +1444,101 @@ describe("P4-T8 studio builders", () => {
   );
 
   envIt(
+    "menu-bearing bundles require studio:read — the write key alone cannot oracle menu content, even on a dry run",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const tenantId = await freshTenant();
+      await run(tenantId, async () => {
+        const a = actor(tenantId);
+        const writeOnlyNoRead: AuthPrincipal = {
+          ...a,
+          permissions: new Set(["studio:write"]),
+        };
+        await repo.withTx((tx) =>
+          insertPermission(tx, tenantId, { key: "employee:read" }),
+        );
+        const menuBundle = (mode: "dry-run" | "apply") => ({
+          mode,
+          bundle: {
+            formatVersion: 1,
+            exportedAt: new Date().toISOString(),
+            tenantId: randomUUID(),
+            defs: [
+              {
+                kind: "menu",
+                key: "oracle-nav",
+                name: "Oracle nav",
+                version: 1,
+                schemaVersion: 1,
+                content: {
+                  items: [{ key: "employee", label: "People", position: 1 }],
+                },
+              },
+            ],
+          },
+        });
+        const meta = {
+          ip: "203.0.113.10",
+          userAgent: "studio-builders-spec/1.0",
+          requestId: randomUUID(),
+        };
+
+        /* Dry-run discloses as much as apply — the conflict echo carries
+         * the full read projection and the report discloses lifecycle
+         * state — so both modes refuse the read-less writer up front. */
+        await expectHttp(
+          definitions.import(menuBundle("dry-run"), writeOnlyNoRead, meta),
+          403,
+          "PERMISSION_DENIED",
+        );
+        await expectHttp(
+          definitions.import(menuBundle("apply"), writeOnlyNoRead, meta),
+          403,
+          "PERMISSION_DENIED",
+        );
+
+        /* Nothing landed from the denied apply. */
+        const rows = await repo.withTx((tx) =>
+          repo.listMenuDefinitionsByKey(tx, "oracle-nav", true),
+        );
+        expect(rows).toEqual([]);
+
+        /* The gate is menu-scoped: the same read-less writer is NOT
+         * permission-denied on a menu-less bundle (per-def validation
+         * errors are fine — the permission oracle is what must close). */
+        const formOnly = await definitions
+          .import(
+            {
+              mode: "dry-run",
+              bundle: {
+                formatVersion: 1,
+                exportedAt: new Date().toISOString(),
+                tenantId: randomUUID(),
+                defs: [
+                  {
+                    kind: "form",
+                    key: "probe-form",
+                    version: 1,
+                    schemaVersion: 1,
+                    content: {},
+                  },
+                ],
+              },
+            },
+            writeOnlyNoRead,
+            meta,
+          )
+          .catch((e: unknown) => e);
+        expect(code(formOnly)).not.toBe("PERMISSION_DENIED");
+
+        /* The read-bearing writer passes the gate. */
+        const report = await definitions.import(menuBundle("dry-run"), a, meta);
+        expect(report.defs[0]?.errors).toEqual([]);
+      });
+    },
+  );
+
+  envIt(
     "dashboards round-trip lifecycle and enforce registry, propSchema, and grid bounds",
     { timeout: TEST_TIMEOUT },
     async () => {

@@ -609,6 +609,20 @@ export class StudioDefinitionsService {
     ) {
       throw permissionDenied(["report:write"]);
     }
+    /* A menu-bearing bundle is also a READ operation: menu keys are
+     * tenant-guessable slugs, and a guarded menu import's conflict
+     * echoes the artifact's full read projection as the 409 `current` —
+     * in dry-run too, with no write ever landing — while the report's
+     * action/version disclose lifecycle state either way. The write key
+     * alone must not oracle menu content, so menu entries demand the
+     * read key in addition to the controller's studio:write (the same
+     * per-kind escalation as workflow/report above). */
+    if (
+      defs.some((entry) => isObject(entry) && entry["kind"] === "menu") &&
+      !actor.permissions.has("studio:read")
+    ) {
+      throw permissionDenied(["studio:read"]);
+    }
 
     if (mode === "dry-run") {
       try {
@@ -763,7 +777,6 @@ export class StudioDefinitionsService {
           schemaVersion: number;
           name?: string | undefined;
           description?: string | null | undefined;
-          expectedRowversion?: number | undefined;
           content: unknown;
         };
       }
@@ -874,24 +887,6 @@ export class StudioDefinitionsService {
         menuName = rawObj["name"].trim();
       }
     }
-    /* `02` §10.1 — a menu entry may carry the landing row's token (the
-     * menus surface's import-apply precondition); optional per-surface
-     * rollout, so portable bundles without it import unchanged. */
-    let expectedRowversion: number | undefined;
-    if (kind === "menu" && rawObj["expectedRowversion"] !== undefined) {
-      const value = rawObj["expectedRowversion"];
-      if (!Number.isInteger(value) || (value as number) <= 0) {
-        errors.push(
-          issue(
-            `${base}.expectedRowversion`,
-            "bad-value-type",
-            "expectedRowversion must be a positive integer",
-          ),
-        );
-      } else {
-        expectedRowversion = value as number;
-      }
-    }
     const fallbackKind = kind ?? "form";
     const fallbackKey = typeof keyValue === "string" ? keyValue : "<invalid>";
     if (errors.length > 0) {
@@ -915,7 +910,6 @@ export class StudioDefinitionsService {
         schemaVersion: schemaValue as number,
         name: metadata?.name ?? menuName,
         description: metadata?.description,
-        expectedRowversion,
         content: rawObj["content"],
       },
     };
@@ -930,7 +924,6 @@ export class StudioDefinitionsService {
       schemaVersion: number;
       name?: string | undefined;
       description?: string | null | undefined;
-      expectedRowversion?: number | undefined;
       content: unknown;
     },
     base: string,
@@ -1495,7 +1488,6 @@ export class StudioDefinitionsService {
     entry: {
       key: string;
       name?: string | undefined;
-      expectedRowversion?: number | undefined;
     },
     raw: unknown,
     base: string,
@@ -1580,7 +1572,6 @@ export class StudioDefinitionsService {
         key: entry.key,
         name: chainName,
         content,
-        expectedRowversion: entry.expectedRowversion,
       },
       actor,
     );

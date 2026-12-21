@@ -38,14 +38,18 @@ import {
 
 /**
  * `02` §10.1 — the Studio MENUS surface as the contract's first consumer.
- * Direct writes (rename, content saves, status/visibility flips,
- * import-apply) take `expectedRowversion`: stale → `409
+ * Direct writes (rename, content saves, status/visibility flips) take
+ * `expectedRowversion`: stale → `409
  * STUDIO_MENU_CONCURRENT_MODIFICATION` whose `current` is the endpoint's
  * normal read DTO (the same `get` projection the client loaded); fresh →
  * the write lands and the token moves; absent → unchanged behavior (the
  * precondition is not mandatory yet — per-surface rollout). The lifecycle
  * machine (workspace lock, publish's `STUDIO_EDIT_STALE`) is untouched:
  * the two-tabs-same-owner case is exactly what only rowversion catches.
+ * Import-apply is the declared unguarded lane — no precondition — but its
+ * writes still bump the landing row's token, so a concurrent editing
+ * session's next save meets the 409 instead of silently overwriting the
+ * imported content.
  */
 
 const DB =
@@ -478,22 +482,10 @@ describe("02 §10.1 — studio menus optimistic concurrency", () => {
         });
         expect(restored.deletedAt).toBeNull();
 
-        // Import-apply names the landing row (canonical here — no
-        // workspace): stale rejects, fresh lands.
-        await expectConflict(
-          repo.withTx((tx) =>
-            menus.applyImport(
-              tx,
-              {
-                key: restored.key,
-                name: "Flip nav",
-                content: { items: [item("imported", "Imported", 1)] },
-                expectedRowversion: stale,
-              },
-              a,
-            ),
-          ),
-        );
+        // Import-apply is the declared unguarded lane: no precondition,
+        // the bundle's content lands as a deliberate overwrite. The
+        // artifact here is ever-published with no open workspace, so the
+        // import checks out a fresh editing copy.
         const landed = await repo.withTx((tx) =>
           menus.applyImport(
             tx,
@@ -501,12 +493,155 @@ describe("02 §10.1 — studio menus optimistic concurrency", () => {
               key: restored.key,
               name: "Flip nav",
               content: { items: [item("imported", "Imported", 1)] },
-              expectedRowversion: restored.rowversion,
             },
             a,
           ),
         );
         expect(landed.action).toBe("import-to-workspace");
+      });
+    },
+  );
+
+  envIt(
+    "stale-token ordering: a first publish in another window 409s the stale save with `current`; the fresh retry is state-invalid, never writable",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Race Writer");
+      const [a] = actors as [AuthPrincipal];
+      await run(tenantId, async () => {
+        /* Two windows load the same draft. Window one publishes it — the
+         * first publish RETAINS the canonical row and advances its
+         * rowversion. Window two's save still carries the draft-era
+         * token: it must learn the row moved (409 + current), not a
+         * bare lifecycle refusal that strands the editor without the
+         * §10.1 envelope. */
+        const draft = await menus.create({ name: "Race nav" }, a);
+        const seeded = await menus.patch(
+          draft.id,
+          { items: [item("seed", "Seed", 1)] },
+          a,
+        );
+        const loaded = await menus.get(draft.id, a);
+        expect(loaded.rowversion).toBe(seeded.rowversion);
+
+        const published = await menus.publish(draft.id, a);
+        expect(published.status).toBe("published");
+
+        const conflict = await expectConflict(
+          menus.patch(
+            draft.id,
+            {
+              items: [item("late", "Late", 1)],
+              expectedRowversion: loaded.rowversion,
+            },
+            a,
+          ),
+        );
+        expect(conflict.current.status).toBe("published");
+        expect(conflict.current.rowversion).toBe(published.rowversion);
+        expect(conflict.current).toEqual(await menus.get(draft.id, a));
+
+        /* Retrying with the FRESH token the 409 just handed back hits the
+         * lifecycle guard: published content is frozen and receiving
+         * `current` must not make an invalid write writable. */
+        const retry = await menus
+          .patch(
+            draft.id,
+            {
+              items: [item("late", "Late", 1)],
+              expectedRowversion: conflict.current.rowversion,
+            },
+            a,
+          )
+          .catch((e: unknown) => e);
+        expect(code(retry)).toBe("STUDIO_DEF_STATE_INVALID");
+      });
+    },
+  );
+
+  envIt(
+    "stale-token ordering on visibility flips: re-unpublishing with the pre-flip token 409s; with the fresh token it is state-invalid",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Flip Racer");
+      const [a] = actors as [AuthPrincipal];
+      await run(tenantId, async () => {
+        const draft = await menus.create({ name: "Flip race nav" }, a);
+        await menus.patch(draft.id, { items: [item("seed", "Seed", 1)] }, a);
+        const published = await menus.publish(draft.id, a);
+        const suspended = await menus.unpublish(draft.id, a, {
+          expectedRowversion: published.rowversion,
+        });
+        expect(suspended.status).toBe("suspended");
+
+        /* The publish-era token is now stale: the repeat unpublish must
+         * 409 with `current` rather than report the state refusal. */
+        const conflict = await expectConflict(
+          menus.unpublish(draft.id, a, {
+            expectedRowversion: published.rowversion,
+          }),
+        );
+        expect(conflict.current.status).toBe("suspended");
+        expect(conflict.current.rowversion).toBe(suspended.rowversion);
+
+        /* Fresh token + ineligible state → the lifecycle guard speaks. */
+        const retry = await menus
+          .unpublish(draft.id, a, {
+            expectedRowversion: conflict.current.rowversion,
+          })
+          .catch((e: unknown) => e);
+        expect(code(retry)).toBe("STUDIO_DEF_STATE_INVALID");
+      });
+    },
+  );
+
+  envIt(
+    "import overwrite bumps the workspace token — the editing session's next save 409s instead of silently replacing the imported content",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Import Writer");
+      const [a] = actors as [AuthPrincipal];
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Import lane nav" }, a);
+        await menus.patch(created.id, { items: [item("seed", "Seed", 1)] }, a);
+        await menus.publish(created.id, a);
+        const workspace = await menus.edit(created.id, a);
+        const base = workspace.rowversion;
+
+        /* The lane itself is unguarded — applying the bundle is a
+         * deliberate overwrite and needs no token… */
+        const landed = await repo.withTx((tx) =>
+          menus.applyImport(
+            tx,
+            {
+              key: created.key,
+              name: "Import lane nav",
+              content: { items: [item("imported", "Imported", 1)] },
+            },
+            a,
+          ),
+        );
+        expect(landed.action).toBe("import-to-workspace");
+
+        /* …but the overwrite is a write of the workspace row, so the
+         * editing session holding the pre-import token learns the world
+         * moved — the 409 carries the imported content as `current`. */
+        const conflict = await expectConflict(
+          menus.patch(
+            workspace.id,
+            {
+              items: [item("session", "Session edit", 1)],
+              expectedRowversion: base,
+            },
+            a,
+          ),
+        );
+        expect(conflict.current.isWorkspace).toBe(true);
+        expect(
+          (conflict.current.items as { key: string }[]).map((i) => i.key),
+        ).toEqual(["imported"]);
+        const detail = await menus.get(workspace.id, a);
+        expect(detail.rowversion).toBeGreaterThan(base);
       });
     },
   );
