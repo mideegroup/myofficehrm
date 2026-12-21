@@ -2,7 +2,7 @@
 
 <!--
 status: approved
-version: 0.13
+version: 0.14
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
@@ -278,7 +278,16 @@ precondition, not a lock:
   carries `error` plus `current` — the row re-serialized through
   the endpoint's normal read projection, so the conflict payload is
   exactly the shape the client loaded and the merge needs no
-  re-fetch round trip.
+  re-fetch round trip. `current` embeds EXACTLY when the caller
+  passes the read authorization the endpoint's detail read demands:
+  read and write are independent keys, a write-only caller can
+  fabricate staleness at zero cost, and an unguarded `current`
+  would oracle the content of any addressed row in any visibility
+  state — so the write-only caller receives the bare conflict (the
+  rejection itself is the write path's own semantics: their save IS
+  stale). Interactive editors with valid read authorization receive
+  `current`, allowing conflict resolution without an additional
+  fetch.
 - **Optional wire posture during the rollout [DECIDED]:**
   `expectedRowversion` is OPTIONAL on mutating endpoints while the
   per-surface rollout proceeds — the precondition applies exactly

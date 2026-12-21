@@ -16,6 +16,10 @@ import type { ApiError, ErrorEnvelope } from "./index.js";
  *   {@link ConcurrentModificationError} body: the canon `error` plus
  *   `current` — the row re-serialized through the endpoint's NORMAL
  *   read projection, so the client's three-way merge needs no re-fetch.
+ *   `current` is embedded EXACTLY when the caller passes the read
+ *   authorization the endpoint's detail read demands — read and write
+ *   are independent keys, so a write-only caller receives the bare
+ *   conflict and the projection never becomes a read oracle.
  *
  * Rollout is per-surface: an endpoint that has not adopted the
  * precondition keeps accepting bodies without `expectedRowversion`
@@ -95,22 +99,26 @@ export interface ConcurrentModificationApiError extends ApiError {
 /**
  * The 409 body: the canon envelope plus `current` — `T` is the
  * endpoint's normal read DTO, exactly the shape the client loaded.
+ * `current` is present EXACTLY when the caller passed the endpoint's
+ * read authorization: interactive editors always hold it (the edit
+ * started from a read), so the merge never re-fetches; a write-only
+ * caller still receives the conflict — never the projection.
  */
 export interface ConcurrentModificationError<
   T = unknown,
 > extends ErrorEnvelope {
   error: ConcurrentModificationApiError;
-  current: T;
+  current?: T;
 }
 
-/** Structural guard for a decoded response body. */
+/** Structural guard for a decoded response body. The conflict code is
+ *  the discriminator — `current` is absent for write-only callers. */
 export function isConcurrentModificationError(
   body: unknown,
 ): body is ConcurrentModificationError {
   if (typeof body !== "object" || body === null) return false;
   const { error } = body as { error?: unknown };
   return (
-    "current" in body &&
     typeof error === "object" &&
     error !== null &&
     typeof (error as { code?: unknown }).code === "string" &&

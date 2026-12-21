@@ -327,14 +327,22 @@ export abstract class StudioCanonicalDefinitionService<
   /** The conflict context for a write addressed at `addressedId`: the 409
    *  `current` is that row re-read through the endpoint's NORMAL detail
    *  projection inside the same (row-locked) transaction — exactly the
-   *  DTO the client loaded. */
+   *  DTO the client loaded. The projection embeds EXACTLY when the actor
+   *  holds `studio:read` (the key the detail endpoints demand): read and
+   *  write are independent keys, and a write-only caller can fabricate
+   *  staleness at zero cost — an unguarded `current` would oracle the
+   *  content of any addressed row in any visibility state, archived
+   *  included (CWE-862). Interactive editors always hold the read key —
+   *  the edit started from a read — so the merge never re-fetches. */
   protected concurrency(
     tx: BusinessTx,
     addressedId: string,
+    actor: Actor,
   ): ConcurrencyContext<Row, Detail> & { notFound: typeof studioDefNotFound } {
     return {
       domain: `STUDIO_${this.kind.toUpperCase()}`,
       serialize: () => this.readDetail(tx, addressedId),
+      embedCurrent: actor.permissions?.has("studio:read") === true,
       notFound: studioDefNotFound,
     };
   }
@@ -349,6 +357,7 @@ export abstract class StudioCanonicalDefinitionService<
     pair: ArtifactPair<Row>,
     attempted: string,
     precondition: RowversionPrecondition,
+    actor: Actor,
   ): Promise<void> {
     const { expectedRowversion } = precondition;
     if (expectedRowversion === undefined) return;
@@ -360,7 +369,7 @@ export abstract class StudioCanonicalDefinitionService<
     await assertExpectedRowversion(
       pair.canonical,
       expectedRowversion,
-      this.concurrency(tx, pair.requested.id),
+      this.concurrency(tx, pair.requested.id, actor),
     );
   }
 
@@ -385,7 +394,7 @@ export abstract class StudioCanonicalDefinitionService<
         expectedRowversion,
         expectedStatus,
       }),
-      this.concurrency(tx, addressedId),
+      this.concurrency(tx, addressedId, actor),
     );
   }
 
@@ -665,7 +674,7 @@ export abstract class StudioCanonicalDefinitionService<
       await assertExpectedRowversion(
         target,
         expectedRowversion,
-        this.concurrency(tx, requested.id),
+        this.concurrency(tx, requested.id, actor),
       );
       if (canonical.purgedAt !== null)
         throw studioDefStateInvalid("edit content", "purged");
@@ -1069,6 +1078,7 @@ export abstract class StudioCanonicalDefinitionService<
         pair,
         "unpublish",
         precondition,
+        actor,
       );
       this.assertLive(canonical, "unpublish");
       if (canonical.status !== "published")
@@ -1144,6 +1154,7 @@ export abstract class StudioCanonicalDefinitionService<
         pair,
         transition,
         precondition,
+        actor,
       );
       if (transition === "archive" && canonical.status === "published") {
         throw studioDefStateInvalid("archive", "published");

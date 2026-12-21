@@ -42,8 +42,13 @@ describe("isConcurrentModificationError", () => {
     ).toBe(true);
   });
 
-  it("rejects a plain error envelope and other 409 codes", () => {
-    expect(isConcurrentModificationError({ error: body.error })).toBe(false);
+  it("accepts the bare conflict a write-only caller receives", () => {
+    /* `current` embeds only when the caller is read-authorized — the
+     * conflict without it is still the contract's 409 shape. */
+    expect(isConcurrentModificationError({ error: body.error })).toBe(true);
+  });
+
+  it("rejects other 409 codes and non-objects", () => {
     expect(
       isConcurrentModificationError({
         error: { ...body.error, code: "STUDIO_MENU_NAME_IN_USE" },

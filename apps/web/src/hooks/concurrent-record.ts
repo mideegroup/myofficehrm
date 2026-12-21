@@ -137,7 +137,16 @@ export function createConcurrentRecord<T extends RowversionedView>(
       });
       return { status: "saved", record };
     } catch (error) {
-      if (!isConcurrentModificationApiError(error)) {
+      /* A conflict without `current` cannot merge — the server embeds
+       * the projection only for read-authorized callers, and the merge
+       * needs the fresh record. Interactive editors always hold the
+       * read key (the edit started from a read), so this is the
+       * permission-revoked-mid-session edge: surface it as a plain
+       * save failure rather than crashing the merge. */
+      if (
+        !isConcurrentModificationApiError(error) ||
+        error.current === undefined
+      ) {
         set({ status: "ready", error });
         return { status: "error", error };
       }

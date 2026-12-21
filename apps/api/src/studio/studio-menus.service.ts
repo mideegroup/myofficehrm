@@ -387,7 +387,7 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
        * precedes lifecycle-state validation, so a record that moved
        * underneath the caller earns the 409 envelope with `current`
        * rather than a bare state rejection. */
-      await this.assertCanonicalPrecondition(tx, pair, "rename", input);
+      await this.assertCanonicalPrecondition(tx, pair, "rename", input, actor);
       if (canonical.purgedAt !== null)
         throw studioDefStateInvalid("rename", "purged");
       const from = canonical.name ?? "";
@@ -467,7 +467,13 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
        * 409 envelope with `current` even when the move also made the
        * transition ineligible; a fresh or absent token still rejects on
        * state below. */
-      await this.assertCanonicalPrecondition(tx, pair, operation, precondition);
+      await this.assertCanonicalPrecondition(
+        tx,
+        pair,
+        operation,
+        precondition,
+        actor,
+      );
       const state = this.visibilityState(canonical);
       const restorable =
         operation === "restore" ? state === "archived" : state === "purged";

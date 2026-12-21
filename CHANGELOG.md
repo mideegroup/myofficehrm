@@ -320,6 +320,36 @@ versioning follows SemVer once tagged releases begin.
   pass), PR-C (Accounts + exchange), PR-D (account
   recovery hardening), PR-E (placement seam); the leave stint binding is
   its own card.
+- **Studio menus — conflict payload bounded by read authorization
+  (CWE-862)** (2026-12-21, on `feature/menu-rowversion-wiring-reapply`
+  — uncommitted pending owner review): `02` v0.14 §10.1 rules the
+  disclosure boundary. The 409 `current` — the row re-serialized through
+  the endpoint's normal read projection — embeds EXACTLY when the caller
+  passes the read authorization the endpoint's detail read demands.
+  Read and write are independent keys: a write-only principal
+  (`studio:write` without `studio:read` — an automation/api-key shape)
+  can fabricate staleness at zero cost (any wrong token value IS a
+  stale token), so an unguarded `current` was a non-mutating read
+  oracle over any addressed row in any visibility state — archived,
+  deliberately-withdrawn content included, the amplification the
+  stale-before-state ordering added. The write-only caller still
+  receives the bare conflict — the rejection itself is the write
+  path's own semantics: their save IS stale — while interactive
+  editors with valid read authorization receive `current`, allowing
+  conflict resolution without an additional fetch (the owner-approved
+  spec wording). Implementation: `ConcurrencyContext`
+  gains a REQUIRED `embedCurrent` decision per surface; the
+  serializer is skipped entirely when false; the canon filter never
+  grows a `current` key for a bare conflict; the contracts guard keys
+  on the reserved conflict code alone; the web merge loop falls back
+  to plain-error surfacing when no projection arrives (the
+  permission-revoked-mid-session edge). Tests: DB-gated concurrency
+  spec gains the write-only oracle proof (fabricated staleness,
+  nothing disclosed — archived rows included — the write still
+  rejected) plus the read-holder contrast (7/7); machinery, filter,
+  contracts, and web unit coverage. The pre-existing success path —
+  successful mutations returning full details to write-only callers —
+  remains as previously accepted, a separate consideration.
 - **Studio menus §10.1 hardening — review findings closed, import lane
   simplified to a declared unguarded write** (2026-12-21, on
   `feature/menu-rowversion-wiring-reapply` — uncommitted pending owner

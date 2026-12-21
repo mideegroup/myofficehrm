@@ -241,6 +241,29 @@ describe("concurrent record — save + 409 retry flow", () => {
     expect(state.conflict).toBeUndefined();
     expect(state.error).toBe(failure);
   });
+
+  it("a conflict WITHOUT `current` cannot merge — plain-error fallback, no modal", async () => {
+    /* The server embeds the projection only for read-authorized callers
+     * (CWE-862): the write-only or permission-revoked-mid-session edge
+     * surfaces as a plain save failure instead of crashing the merge. */
+    const bare = new ConcurrentModificationApiError({
+      code: "STUDIO_MENU_CONCURRENT_MODIFICATION",
+      message: "modified",
+      status: 409,
+      requestId: "req-409",
+      current: undefined,
+    });
+    const controller = await loaded(() => Promise.reject(bare));
+
+    controller.setDraft((d) => ({ ...d, name: "Mine" }));
+    const outcome = await controller.save();
+
+    expect(outcome).toEqual({ status: "error", error: bare });
+    const state = controller.getState();
+    expect(state.status).toBe("ready");
+    expect(state.conflict).toBeUndefined();
+    expect(state.draft?.name).toBe("Mine");
+  });
 });
 
 describe("conflict attribution — who the modal names", () => {

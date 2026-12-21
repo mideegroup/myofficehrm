@@ -185,10 +185,13 @@ function code(error: unknown): string | undefined {
     : undefined;
 }
 
-/** Awaits the expected 409 and returns the exception carrying `current`. */
-async function expectConflict(
-  promise: Promise<unknown>,
-): Promise<ConcurrentModificationException<MenuDefinitionDetail>> {
+/** Awaits the expected 409 and returns the exception carrying `current`
+ *  — the fixture actors hold `studio:read`, so the projection embeds. */
+async function expectConflict(promise: Promise<unknown>): Promise<
+  ConcurrentModificationException<MenuDefinitionDetail> & {
+    current: MenuDefinitionDetail;
+  }
+> {
   const err = await promise.then(
     () => undefined,
     (e: unknown) => e,
@@ -197,7 +200,10 @@ async function expectConflict(
   const conflict = err as ConcurrentModificationException<MenuDefinitionDetail>;
   expect(conflict.getStatus()).toBe(409);
   expect(code(conflict)).toBe(CONFLICT);
-  return conflict;
+  expect(conflict.current).toBeDefined();
+  return conflict as ConcurrentModificationException<MenuDefinitionDetail> & {
+    current: MenuDefinitionDetail;
+  };
 }
 
 /** The wire body the canon filter emits for an exception. */
@@ -642,6 +648,92 @@ describe("02 §10.1 — studio menus optimistic concurrency", () => {
         ).toEqual(["imported"]);
         const detail = await menus.get(workspace.id, a);
         expect(detail.rowversion).toBeGreaterThan(base);
+      });
+    },
+  );
+
+  envIt(
+    "the conflict projection embeds only for read-authorized callers — a write-only caller's fabricated staleness oracles nothing, archived rows included (CWE-862)",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Read Writer");
+      const [a] = actors as [AuthPrincipal];
+      /* `studio:write` without `studio:read` — the write-only principal
+       * (an automation/api key shape). Detail reads are denied to it at
+       * the controller; the conflict payload must not become the back
+       * door. */
+      const writeOnly: AuthPrincipal = {
+        ...a,
+        permissions: new Set(
+          [...a.permissions].filter((p) => p !== "studio:read"),
+        ),
+      };
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Oracle nav" }, a);
+        await menus.patch(
+          created.id,
+          { items: [item("secret", "Secret item", 1)] },
+          a,
+        );
+        await menus.publish(created.id, a);
+
+        /* The oracle needs no prior read: any wrong token value is
+         * fabricated staleness by construction. The write-only caller
+         * still learns the row moved — that IS the write path's own
+         * semantics — but the projection never leaves the process. */
+        const bare = await menus
+          .unpublish(created.id, writeOnly, { expectedRowversion: 1 })
+          .catch((e: unknown) => e);
+        expect(bare).toBeInstanceOf(ConcurrentModificationException);
+        const bareConflict = bare as ConcurrentModificationException;
+        expect(code(bareConflict)).toBe(CONFLICT);
+        expect(bareConflict.current).toBeUndefined();
+        const bareBody = wireBody(bareConflict);
+        expect(bareBody).not.toHaveProperty("current");
+        expect((bareBody["error"] as { code: string }).code).toBe(CONFLICT);
+        expect(JSON.stringify(bareBody)).not.toContain("Secret item");
+
+        /* Nothing landed — the write itself stays rejected. */
+        expect((await menus.get(created.id, a)).status).toBe("published");
+
+        /* The interactive editor (read + write) gets the full envelope
+         * for the same stale write — the merge UX is unchanged. */
+        const full = await expectConflict(
+          menus.unpublish(created.id, a, { expectedRowversion: 1 }),
+        );
+        expect(full.current.status).toBe("published");
+        expect(
+          (full.current.items as { key: string }[]).map((i) => i.key),
+        ).toEqual(["secret"]);
+
+        /* The reviewer's escalation: archived content is deliberately
+         * withdrawn — the write-only caller cannot unpublish it (state)
+         * and must not read it through the conflict either. */
+        const live = await menus.get(created.id, a);
+        const suspended = await menus.unpublish(created.id, a, {
+          expectedRowversion: live.rowversion,
+        });
+        await menus.archive(created.id, a, {
+          expectedRowversion: suspended.rowversion,
+        });
+        const archivedBare = await menus
+          .unpublish(created.id, writeOnly, { expectedRowversion: 1 })
+          .catch((e: unknown) => e);
+        expect(archivedBare).toBeInstanceOf(ConcurrentModificationException);
+        expect(
+          (archivedBare as ConcurrentModificationException).current,
+        ).toBeUndefined();
+        expect(JSON.stringify(wireBody(archivedBare))).not.toContain(
+          "Secret item",
+        );
+
+        /* …while the read-authorized caller still receives the archived
+         * projection as `current` — the stale-before-state ordering is
+         * unchanged for editors. */
+        const archivedFull = await expectConflict(
+          menus.unpublish(created.id, a, { expectedRowversion: 1 }),
+        );
+        expect(archivedFull.current.deletedAt).not.toBeNull();
       });
     },
   );
