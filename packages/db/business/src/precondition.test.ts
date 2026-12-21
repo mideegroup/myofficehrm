@@ -53,6 +53,8 @@ const ROW: MenuDefinitionRow = {
   purgedAt: null,
 };
 
+const ACTOR = "00000000-0000-4000-8000-0000000000bb";
+
 /** A row as node-postgres returns it in `rowMode: "array"`. */
 function wireRow(row: MenuDefinitionRow): unknown[] {
   return COLUMNS.map((column) => {
@@ -158,6 +160,25 @@ describe("updateMenuDefinition — §10.1 preconditioned form", () => {
 
     expect(whereOf(calls[0])).toMatch(/"status" = \$\d+/);
     expect(calls[0]?.values).toContain("draft");
+    expect(boundRowversion(calls[0])).toBe(5);
+  });
+
+  it("stamps updated_by in the SET beside the bump — the conflict modal's writer", async () => {
+    const updated = { ...ROW, updatedBy: ACTOR, rowversion: 6 };
+    const { tx, calls } = fakeTx([[updated]]);
+
+    const result = await updateMenuDefinition(
+      tx,
+      ROW.id,
+      { updatedBy: ACTOR },
+      { expectedRowversion: 5 },
+    );
+
+    expect(result).toEqual({ outcome: "updated", row: updated });
+    const text = calls[0]?.text ?? "";
+    const set = text.slice(0, text.toLowerCase().indexOf(" where "));
+    expect(set).toMatch(/"updated_by" = \$\d+/);
+    expect(calls[0]?.values).toContain(ACTOR);
     expect(boundRowversion(calls[0])).toBe(5);
   });
 

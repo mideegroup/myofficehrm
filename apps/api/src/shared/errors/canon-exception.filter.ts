@@ -85,9 +85,12 @@ export class CanonExceptionFilter implements ExceptionFilter {
     }
 
     // `02` §10.1 — the conflict body carries the fresh read DTO beside
-    // the canon error so the client merges without a re-fetch.
+    // the canon error so the client merges without a re-fetch — but only
+    // when the service embedded it: a write-only caller's bare conflict
+    // must not grow a `current` key here (undefined is not a projection).
     const envelope: ErrorEnvelope | ConcurrentModificationError =
-      exception instanceof ConcurrentModificationException
+      exception instanceof ConcurrentModificationException &&
+      exception.current !== undefined
         ? {
             error: error as ConcurrentModificationError["error"],
             current: exception.current,

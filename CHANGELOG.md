@@ -320,6 +320,141 @@ versioning follows SemVer once tagged releases begin.
   pass), PR-C (Accounts + exchange), PR-D (account
   recovery hardening), PR-E (placement seam); the leave stint binding is
   its own card.
+- **Web — bare conflicts surface as the server's rejection, never a
+  TypeError** (2026-12-21, on `feature/menu-rowversion-wiring-reapply`
+  — uncommitted pending owner review): regression fix for the v0.14
+  disclosure boundary's client blast radius. When a stale write meets
+  the bare conflict (no `current` — read authorization revoked
+  mid-session, write retained), two consumers ahead of the controller's
+  fallback read the missing record: the `viewWrite` DTO adapter
+  projected `view(undefined)` and the labels-tab `patchApplying` retry
+  helper read `current.id` — both produced a JavaScript TypeError the
+  error panel displayed instead of the stale-write message. Both now
+  rethrow the ORIGINAL typed error untouched: no fabrication, and no
+  second PATCH ever issues from the labels helper (it would carry
+  undefined id/token). The controller's existing fallback then surfaces
+  the server's conflict message. `02` v0.15 §10.1's client contract
+  rules the posture: a 409 without `current` cannot merge — surface the
+  rejection plainly, never fabricate the fresh side. Regressions:
+  `menu-concurrency.test.ts` pins the adapter preserving the original
+  error instance; `menu-write-path` pins no second PATCH on a bare
+  conflict (web studio+hooks suites 64/64).
+- **Studio menus — conflict payload bounded by read authorization
+  (CWE-862)** (2026-12-21, on `feature/menu-rowversion-wiring-reapply`
+  — uncommitted pending owner review): `02` v0.14 §10.1 rules the
+  disclosure boundary. The 409 `current` — the row re-serialized through
+  the endpoint's normal read projection — embeds EXACTLY when the caller
+  passes the read authorization the endpoint's detail read demands.
+  Read and write are independent keys: a write-only principal
+  (`studio:write` without `studio:read` — an automation/api-key shape)
+  can fabricate staleness at zero cost (any wrong token value IS a
+  stale token), so an unguarded `current` was a non-mutating read
+  oracle over any addressed row in any visibility state — archived,
+  deliberately-withdrawn content included, the amplification the
+  stale-before-state ordering added. The write-only caller still
+  receives the bare conflict — the rejection itself is the write
+  path's own semantics: their save IS stale — while interactive
+  editors with valid read authorization receive `current`, allowing
+  conflict resolution without an additional fetch (the owner-approved
+  spec wording). Implementation: `ConcurrencyContext`
+  gains a REQUIRED `embedCurrent` decision per surface; the
+  serializer is skipped entirely when false; the canon filter never
+  grows a `current` key for a bare conflict; the contracts guard keys
+  on the reserved conflict code alone; the web merge loop falls back
+  to plain-error surfacing when no projection arrives (the
+  permission-revoked-mid-session edge). Tests: DB-gated concurrency
+  spec gains the write-only oracle proof (fabricated staleness,
+  nothing disclosed — archived rows included — the write still
+  rejected) plus the read-holder contrast (7/7); machinery, filter,
+  contracts, and web unit coverage. The pre-existing success path —
+  successful mutations returning full details to write-only callers —
+  remains as previously accepted, a separate consideration.
+- **Studio menus §10.1 hardening — review findings closed, import lane
+  simplified to a declared unguarded write** (2026-12-21, on
+  `feature/menu-rowversion-wiring-reapply` — uncommitted pending owner
+  review): `02` v0.13 §10.1 records the stale-before-state ordering rule,
+  the declared-bypass-lane honesty rule, the baseline-rebase revert rule,
+  and the optional-wire-posture rollout rule — `expectedRowversion` is
+  optional on mutating endpoints while the per-surface rollout proceeds,
+  tightening to mandatory ruled per-surface once its consumers implement
+  the merge loop (closing the mandatory-vs-optional gap found in the
+  contract review); the spec header moves to `status: approved` on owner
+  sign-off. Three review findings closed in the rowversion/UI-conflict scope.
+  (1) Menu-bearing import bundles now demand `studio:read` in addition to
+  the controller's `studio:write` — menu keys are tenant-guessable slugs
+  and the import report/conflict surface discloses artifact state (dry-run
+  included), so the write key alone no longer oracles menu content; the
+  gate is menu-scoped, other kinds unchanged. (2) The hierarchy panel's
+  Cancel reverts to the controller's CURRENT baseline (the rebased server
+  record after a dismissed conflict) via the controller's new
+  `revertDraft` instead of the load-time detail prop — the
+  dismiss-then-cancel flow can no longer resurrect stale content as a
+  dirty draft already holding the newer token. (3) Stale-before-state
+  ordering on every guarded direct write (content PATCH, rename,
+  unpublish, visibility transitions, restore/unpurge): a first publish /
+  unpublish / visibility flip in another window now earns the editor the
+  409 envelope with `current` instead of a bare `STUDIO_DEF_STATE_INVALID`,
+  while a fresh-token retry of an ineligible write still rejects on state
+  — receiving `current` never makes an invalid write writable;
+  authorization (workspace ownership, transition privilege, the
+  restore-retitle write key) still precedes the precondition so an
+  unauthorized actor learns nothing. The two import-lane findings (the
+  replacement-copy token collision and the guarded-import rename reversion)
+  close by REMOVAL rather than mechanism: import-apply had no consumer of
+  its precondition — portable bundles are cross-environment and the web
+  client never sends one — so the guarded-import capability is withdrawn
+  as speculative generality. Import-apply is now `02` §10.1's first
+  DECLARED unguarded lane: applying a bundle is a deliberate declarative
+  overwrite (name and content), taking no precondition; the write-side
+  invariant still holds — every definition row the import writes bumps
+  its rowversion + writer stamp, so a concurrent editing session's next
+  save meets the 409 instead of silently overwriting imported content.
+  RecordLock remains a separate future responsibility — nothing here
+  pre-builds it. Tests: DB-gated `studio-menu-concurrency` spec keeps the
+  lifecycle-precondition coverage and gains the publish-race,
+  unpublish-race, and import-overwrite-bumps-workspace-token cases (6/6);
+  `studio-builders` gains the read-gate case; web gains the `revertDraft`
+  + dismiss-then-cancel controller tests (13/13).
+- **Studio menus — first `02` §10.1 consumer (`rowversion` wired end to
+  end)** (2026-12-10, on `feature/menu-rowversion-wiring-reapply` —
+  uncommitted pending owner review): `02` v0.11 records the landing order;
+  the menus surface adopts the optimistic-concurrency contract for every
+  DIRECT write; the config-engine lifecycle guards are
+  unchanged (the workspace row stays the pessimistic lock →
+  `STUDIO_ARTIFACT_LOCKED`; publish's `base_version` check stays
+  `STUDIO_EDIT_STALE`; publish/edit/cancel-edit take no token). The uniform
+  audit tail already provides `business.menu_definitions.updated_by` through
+  migration `0076` (a composite actor FK in the current schema); every write
+  path stamps it from the actor (inserts, content saves, rename, publish +
+  incumbent suspension, unpublish, visibility flips, import). Read DTOs
+  (detail + list summaries) extend `RowversionedView`: `rowversion` +
+  `updatedBy {id, name}` of the ADDRESSED row (workspace or canonical),
+  resolved through the same user lookup as the lock-owner payload. Direct
+  write bodies extend `ExpectedRowversion` (optional — per-surface rollout):
+  PATCH content (workspace / draft canonical — now also bumps the target
+  row's token + writer), rename, unpublish, archive/restore/purge/unpurge,
+  and import-apply (a menu bundle entry's `expectedRowversion` names the
+  landing row). Services resolve FOR UPDATE → `assertExpectedRowversion`
+  early (before any dependent write, e.g. archive's workspace destroy) →
+  the guard-form `updateMenuDefinition` → `resolvePreconditionedUpdate`
+  (missing → `STUDIO_DEF_NOT_FOUND`, stale → `409
+  STUDIO_MENU_CONCURRENT_MODIFICATION` with `current` re-read through the
+  endpoint's normal detail projection in the same transaction). A
+  canonical-record write carrying a workspace token is refused
+  (`STUDIO_DEF_STATE_INVALID` — the token names the addressed row). Web:
+  the grid's rename/unpublish/visibility verbs and the hierarchy panel's
+  content save (incl. the pre-publish save) drive the bare
+  `createConcurrentRecord` controller over menu-shaped records and render
+  the shared `ConflictModal` (menu field labels, item-summary formatting);
+  the labels-tab write router sends the token of the row it just read and,
+  its draft being an item operation, replays the operation once on the
+  409's `current`. `ConflictModal` attribution: the signed-in user's own
+  write → "You saved changes in another window."; another user → named;
+  no stamp → generic. Tests: DB-gated `studio-menu-concurrency` spec
+  (stale/fresh/absent rename with `current` = the read DTO, two-tabs
+  same-owner workspace save, draft/unpublish/archive/restore/import),
+  db-business fake-client `updated_by` SET shape, web router replay +
+  attribution; existing studio integration specs green.
 
 - **Platform optimistic-concurrency primitive — `rowversion` wire +
   client contract** (2026-12-10, on `feature/platform-rowversion-contract`

@@ -22,6 +22,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
 import { useShell } from "../../hooks/use-shell";
 import { t } from "../../i18n";
+import { valuesEqual } from "../../lib/merge-draft";
 import { studioApi } from "../../services/studio";
 import type {
   MenuItemInput,
@@ -46,6 +47,13 @@ import {
   treeToItems,
   type MenuTreeNode,
 } from "./menu-write-path";
+import {
+  MenuConflictDialog,
+  menuContentRecord,
+  useConcurrentController,
+  viewWrite,
+  type MenuContentRecord,
+} from "./menu-concurrency";
 import { StudioErrorDetails } from "./studio-error-details";
 
 type SheetState =
@@ -221,17 +229,47 @@ export function MenuHierarchyPanel({
     };
   });
 
+  /* `02` §10.1 — the panel's content save is a DIRECT write of the
+   * loaded row (the workspace, or a never-published draft canonical).
+   * The controller's baseline is the row the working tree was seeded
+   * from: its rowversion rides every save as `expectedRowversion`, so a
+   * stale save (the lock owner's other tab — the lock cannot tell the
+   * two apart) is rejected with 409 and opens the shared modal instead
+   * of silently overwriting. */
+  const seededRecord = useRef<MenuContentRecord | null>(null);
+  const content = useConcurrentController<MenuContentRecord>({
+    load: async () => seededRecord.current!,
+    save: (draft, expectedRowversion) =>
+      viewWrite(
+        studioApi.patchMenu(draft.id, {
+          items: draft.items,
+          expectedRowversion,
+        }),
+        menuContentRecord,
+      ),
+  });
+  const seedController = (next: MenuContentRecord) => {
+    seededRecord.current = next;
+    void content.controller.load();
+  };
+
   /** Reseed the working tree when a different record loads, or when the
-   *  same record refetches and nothing local is unsaved. Fail-loud
-   *  means NO rebase: while an editing session is open the lock
-   *  guarantees nobody else can write, so a same-record divergence is
-   *  the owner's own write from another tab — saving overwrites whole
-   *  content either way, and the local tree wins the screen. */
+   *  same record refetches and nothing local is unsaved. A dirty tree
+   *  keeps its seed token (a save then meets the 409 + merge) — unless
+   *  the refetch moved only the token, never the content (e.g. a rename
+   *  of the draft canonical), which rebases the token silently: the
+   *  three-way merge of an unmoved field is the draft. */
   const seededRecordId = useRef<string | null>(null);
   useEffect(() => {
     const sameRecord = record !== null && record.id === seededRecordId.current;
-    if (sameRecord && liveState.current.dirty) return;
+    if (sameRecord && liveState.current.dirty) {
+      const fresh = menuContentRecord(record);
+      if (valuesEqual(fresh.items, seededRecord.current?.items))
+        seedController(fresh);
+      return;
+    }
     seededRecordId.current = record === null ? null : record.id;
+    if (record !== null) seedController(menuContentRecord(record));
     const next = itemsToTree(
       record === null ? [] : detailItemsToInput(record.items),
     );
@@ -240,6 +278,22 @@ export function MenuHierarchyPanel({
     setSheet({ kind: "closed" });
     setPending(null);
   }, [record]);
+
+  /** Lands a resolved conflict's items in the working tree; `saved` is
+   *  the server-side state the dirty check compares against. */
+  const installItems = (working: MenuItemInput[], saved: MenuItemInput[]) => {
+    setTree(itemsToTree(working));
+    setBaseline(JSON.stringify(treeToItems(itemsToTree(saved))));
+  };
+
+  /** Saves the working tree through the controller — `false` when a 409
+   *  handed over to the conflict modal. */
+  const saveItems = async (): Promise<boolean> => {
+    content.controller.setDraft((draft) => ({ ...draft, items }));
+    const outcome = await content.controller.save();
+    if (outcome.status === "error") throw outcome.error;
+    return outcome.status === "saved";
+  };
 
   /** Reconcile the JSON buffer against the displayed record. The buffer
    *  is a single atomic state — owner/seed/text transition together, so
@@ -259,10 +313,10 @@ export function MenuHierarchyPanel({
     if (next !== jsonBuffer) setJsonBuffer(next);
   }, [items, view, record, jsonBuffer]);
 
-  const persistItems = async (patch: () => Promise<unknown>) => {
+  const persistItems = async (patch: () => Promise<boolean>) => {
     setSaving(true);
     try {
-      await patch();
+      if (!(await patch())) return;
       /* The written tree is the new saved baseline — set it before the
        * refetch lands so a normalized round-trip can't read as unsaved. */
       setBaseline(JSON.stringify(items));
@@ -320,20 +374,64 @@ export function MenuHierarchyPanel({
     /* publish — PATCH the pending tree first when dirty, then publish.
      * A stale rejection (the canonical moved — e.g. the owner's own
      * rename) surfaces as 409 STUDIO_EDIT_STALE with cancel/re-checkout
-     * guidance; the workspace content is already saved, nothing lost. */
+     * guidance; the workspace content is already saved, nothing lost.
+     * A stale CONTENT save (§10.1) stops before publish: the conflict
+     * modal resolves it and the owner publishes again. */
     void persistItems(async () => {
-      if (liveState.current.dirty) {
-        await studioApi.patchMenu(record.id, { items });
-      }
+      if (liveState.current.dirty && !(await saveItems())) return false;
       const detail = await studioApi.publishMenu(record.id);
       onLoaded(detail);
+      return true;
     });
   };
 
-  const saveContent = () =>
-    void persistItems(async () => {
-      await studioApi.patchMenu(record!.id, { items });
-    });
+  const saveContent = () => void persistItems(saveItems);
+
+  /* Conflict-modal resolutions — the controller transitions first, then
+   * the working tree follows the controller's resolved state. */
+  const conflictTakeTheirs = () => {
+    content.controller.takeTheirs();
+    const { baseline: current } = content.controller.getState();
+    if (current !== undefined) installItems(current.items, current.items);
+    onChanged();
+  };
+  const conflictKeepMine = async () => {
+    setSaving(true);
+    try {
+      const outcome = await content.controller.keepMine();
+      if (outcome.status === "saved") {
+        installItems(outcome.record.items, outcome.record.items);
+        setError(null);
+        onChanged();
+      } else if (outcome.status === "error") {
+        setError(outcome.error);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+  const conflictDismiss = () => {
+    content.controller.dismissConflict();
+    const { baseline: current, draft } = content.controller.getState();
+    if (current !== undefined && draft !== undefined)
+      installItems(draft.items, current.items);
+  };
+
+  /* Cancel restores the controller's CURRENT baseline — after a
+   * dismissed conflict that is the server's record, not the detail the
+   * panel originally loaded. Restoring the prop instead would resurrect
+   * overwritten content as a dirty draft whose save (the controller
+   * holds the newer token) silently replaces the other window's work. */
+  const cancelContentEdits = () => {
+    if (record === null) return;
+    content.controller.revertDraft();
+    const { baseline: base } = content.controller.getState();
+    if (base === undefined) {
+      setTree(itemsToTree(detailItemsToInput(record.items)));
+      return;
+    }
+    installItems(base.items, base.items);
+  };
 
   const publish = () => {
     /* Cross-artifact singleton: publishing suspends the incumbent live
@@ -928,12 +1026,7 @@ export function MenuHierarchyPanel({
                       size="sm"
                       variant="secondary"
                       disabled={saving}
-                      onClick={() => {
-                        const restored = itemsToTree(
-                          detailItemsToInput(record.items),
-                        );
-                        setTree(restored);
-                      }}
+                      onClick={cancelContentEdits}
                     >
                       {t("studio.menuBuilder.cancel")}
                     </Button>
@@ -988,6 +1081,13 @@ export function MenuHierarchyPanel({
           onConfirm={() => void runPending()}
         />
       ) : null}
+      <MenuConflictDialog
+        controller={content.controller}
+        state={content.state}
+        onTakeTheirs={conflictTakeTheirs}
+        onKeepMine={() => void conflictKeepMine()}
+        onDismiss={conflictDismiss}
+      />
     </Card>
   );
 }

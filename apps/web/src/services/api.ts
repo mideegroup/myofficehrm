@@ -96,12 +96,18 @@ export class ApiError extends Error {
  * `current` (the endpoint's read DTO as it stands now) so
  * `useConcurrentRecord` can merge without a re-fetch. Never flatten this
  * into a generic error toast: it is the fresh side of the merge.
+ * `current` is absent when the caller lacks the endpoint's read
+ * authorization — unreachable for an interactive editor (the edit
+ * started from a read) — and a merge is impossible without it, so the
+ * controller falls back to plain-error surfacing.
  */
 export class ConcurrentModificationApiError<T = unknown> extends ApiError {
-  readonly current: T;
+  readonly current: T | undefined;
 
   constructor(
-    init: ConstructorParameters<typeof ApiError>[0] & { current: T },
+    init: ConstructorParameters<typeof ApiError>[0] & {
+      current: T | undefined;
+    },
   ) {
     super(init);
     this.name = "ConcurrentModificationApiError";

@@ -1,6 +1,6 @@
 import { appNavGroups } from "../../config/nav";
-import { ApiError } from "../../services/api";
-import { studioApi } from "../../services/studio";
+import { ApiError, isConcurrentModificationApiError } from "../../services/api";
+import { precondition, studioApi } from "../../services/studio";
 import type {
   MenuItemInput,
   MenuItemRow,
@@ -438,7 +438,12 @@ export function resetItem(
 export interface MenuWriteApi {
   getMenu(id: string): Promise<StudioMenuDefinition>;
   createMenu(): Promise<StudioMenuDefinition>;
-  patchMenu(id: string, items: MenuItemInput[]): Promise<unknown>;
+  /** `expectedRowversion` — the `02` §10.1 token of the row just read. */
+  patchMenu(
+    id: string,
+    items: MenuItemInput[],
+    expectedRowversion?: number,
+  ): Promise<unknown>;
   editMenu(id: string): Promise<StudioMenuDefinition>;
   cancelMenuEdit(id: string): Promise<StudioMenuDefinition>;
   publishMenu(id: string): Promise<StudioMenuDefinition>;
@@ -464,7 +469,8 @@ export const studioMenuApi: MenuWriteApi = {
     }
     throw new Error("no available menu artifact name");
   },
-  patchMenu: (id, items) => studioApi.patchMenu(id, { items }),
+  patchMenu: (id, items, expectedRowversion) =>
+    studioApi.patchMenu(id, { items, ...precondition(expectedRowversion) }),
   editMenu: (id) => studioApi.editMenu(id),
   cancelMenuEdit: (id) => studioApi.cancelMenuEdit(id),
   publishMenu: (id) => studioApi.publishMenu(id),
@@ -481,6 +487,39 @@ export class MenuArtifactLockedError extends Error {
   ) {
     super("menu artifact has an open editing session");
     this.name = "MenuArtifactLockedError";
+  }
+}
+
+/** `02` §10.1 — the router's content write sends the token of the row it
+ *  just read. Its "draft" is an item OPERATION, not a record snapshot:
+ *  on a 409 the operation re-applies to the conflict's `current` (the row
+ *  as it now stands) and retries ONCE with that token — the
+ *  operation-level merge, which keeps the other writer's content. A
+ *  second 409 surfaces to the caller. */
+export async function patchApplying(
+  api: MenuWriteApi,
+  target: StudioMenuDefinition,
+  apply: (items: MenuItemInput[]) => MenuItemInput[],
+): Promise<void> {
+  try {
+    await api.patchMenu(
+      target.id,
+      apply(detailItemsToInput(target.items)),
+      target.rowversion,
+    );
+  } catch (err) {
+    /* A BARE conflict (no `current` — the caller lost read authorization)
+     * has nothing to re-apply onto: no second PATCH ever issues (it
+     * would carry undefined id/token), and the original error surfaces
+     * the server's conflict message. */
+    if (!isConcurrentModificationApiError(err) || err.current === undefined)
+      throw err;
+    const current = err.current as StudioMenuDefinition;
+    await api.patchMenu(
+      current.id,
+      apply(detailItemsToInput(current.items)),
+      current.rowversion,
+    );
   }
 }
 
@@ -509,10 +548,7 @@ export async function persistToLiveNav(
 
   const writeWorkspaceThenPublish = async (canonicalId: string) => {
     const workspace = await api.editMenu(canonicalId);
-    await api.patchMenu(
-      workspace.id,
-      apply(detailItemsToInput(workspace.items)),
-    );
+    await patchApplying(api, workspace, apply);
     await api.publishMenu(workspace.id);
   };
 
@@ -549,10 +585,7 @@ export async function persistToLiveNav(
     if (only.canonical.status === "draft") {
       /* Never-published — edited in place, then first publish. */
       const detail = await api.getMenu(only.canonical.id);
-      await api.patchMenu(
-        only.canonical.id,
-        apply(detailItemsToInput(detail.items)),
-      );
+      await patchApplying(api, detail, apply);
       await api.publishMenu(only.canonical.id);
       return;
     }
@@ -563,7 +596,7 @@ export async function persistToLiveNav(
 
   const created = await api.createMenu();
   const detail = await api.getMenu(created.id);
-  await api.patchMenu(created.id, apply(detailItemsToInput(detail.items)));
+  await patchApplying(api, detail, apply);
   await api.publishMenu(created.id);
 }
 

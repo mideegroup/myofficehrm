@@ -69,10 +69,30 @@ export interface ConcurrentRecordController<T extends RowversionedView> {
   keepMine: () => Promise<SaveOutcome<T>>;
   /** Close without saving — the resolved merge stays as the draft. */
   dismissConflict: () => void;
+  /** Discard unsaved edits: the draft resets to the CURRENT baseline.
+   *  After a dismissed conflict that baseline is the server's record —
+   *  never the originally loaded one — so reverting can never resurrect
+   *  overwritten state as a dirty draft. */
+  revertDraft: () => void;
 }
 
 export function isDirty<T>(state: ConcurrentRecordState<T>): boolean {
   return !valuesEqual(state.baseline, state.draft);
+}
+
+/** Who the conflict modal names: the signed-in user's own other window,
+ *  another named user, or an unattributed writer (no stored stamp). */
+export type ConflictAttribution =
+  { kind: "self" } | { kind: "other"; name: string } | { kind: "unknown" };
+
+export function conflictAttribution(
+  updatedBy: RowversionedView["updatedBy"],
+  currentUserId: string | null | undefined,
+): ConflictAttribution {
+  if (updatedBy === null || updatedBy === undefined) return { kind: "unknown" };
+  if (currentUserId != null && updatedBy.id === currentUserId)
+    return { kind: "self" };
+  return { kind: "other", name: updatedBy.name };
 }
 
 export function createConcurrentRecord<T extends RowversionedView>(
@@ -117,7 +137,16 @@ export function createConcurrentRecord<T extends RowversionedView>(
       });
       return { status: "saved", record };
     } catch (error) {
-      if (!isConcurrentModificationApiError(error)) {
+      /* A conflict without `current` cannot merge — the server embeds
+       * the projection only for read-authorized callers, and the merge
+       * needs the fresh record. Interactive editors always hold the
+       * read key (the edit started from a read), so this is the
+       * permission-revoked-mid-session edge: surface it as a plain
+       * save failure rather than crashing the merge. */
+      if (
+        !isConcurrentModificationApiError(error) ||
+        error.current === undefined
+      ) {
         set({ status: "ready", error });
         return { status: "error", error };
       }
@@ -196,6 +225,11 @@ export function createConcurrentRecord<T extends RowversionedView>(
     dismissConflict: () => {
       if (state.conflict === undefined) return;
       set({ status: "ready", draft: resolvedDraft(), conflict: undefined });
+    },
+    revertDraft: () => {
+      const { baseline } = state;
+      if (baseline === undefined) return;
+      set({ status: "ready", draft: baseline, conflict: undefined });
     },
   };
 }

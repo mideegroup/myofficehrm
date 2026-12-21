@@ -39,7 +39,12 @@ const notFound = () =>
     HttpStatus.NOT_FOUND,
   );
 
-const context = { domain: "STUDIO_MENU", serialize, notFound };
+const context = {
+  domain: "STUDIO_MENU",
+  serialize,
+  notFound,
+  embedCurrent: true,
+};
 
 function fakeHost(request: Partial<Request>, response: Partial<Response>) {
   return {
@@ -88,6 +93,27 @@ describe("CanonExceptionFilter — 409 conflict body", () => {
         requestId: "req-9",
       },
       current: { id: "m1", name: "Theirs", rowversion: 7 },
+    });
+  });
+
+  it("a write-only caller's conflict emits NO `current` key", () => {
+    /* CWE-862 — the bare conflict is still the 409 with the domain code;
+     * the read projection never leaves the process for a caller who
+     * lacks the endpoint's read authorization. */
+    const filter = new CanonExceptionFilter();
+    const request = { requestId: "req-11", get: vi.fn() } as unknown as Request;
+    const response = fakeResponse();
+
+    filter.catch(
+      new ConcurrentModificationException("STUDIO_MENU", undefined),
+      fakeHost(request, response),
+    );
+
+    expect(response.status).toHaveBeenCalledWith(409);
+    const body = response.json.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body).not.toHaveProperty("current");
+    expect(body).toMatchObject({
+      error: { code: "STUDIO_MENU_CONCURRENT_MODIFICATION" },
     });
   });
 
@@ -172,5 +198,20 @@ describe("assertExpectedRowversion", () => {
     )) as ConcurrentModificationException;
     expect(error).toBeInstanceOf(ConcurrentModificationException);
     expect(error.current).toEqual(serialize(ROW));
+  });
+
+  it("embedCurrent false skips the serializer and carries no projection", async () => {
+    const serializeSpy = vi.fn(serialize);
+    const error = (await caught(
+      assertExpectedRowversion(ROW, 6, {
+        ...context,
+        embedCurrent: false,
+        serialize: serializeSpy,
+      }),
+    )) as ConcurrentModificationException;
+    expect(error).toBeInstanceOf(ConcurrentModificationException);
+    expect(error.code).toBe("STUDIO_MENU_CONCURRENT_MODIFICATION");
+    expect(error.current).toBeUndefined();
+    expect(serializeSpy).not.toHaveBeenCalled();
   });
 });

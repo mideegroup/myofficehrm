@@ -1,7 +1,19 @@
+import type {
+  ExpectedRowversion,
+  RowversionActor,
+  RowversionedView,
+} from "@myofficehrm/contracts";
+
 import type { BusinessTx } from "../shared/db/tenant-executor.js";
 
 import { TenantContext } from "../shared/tenancy/tenant-context.js";
 import { permissionDenied } from "../shared/auth/errors.js";
+import {
+  assertExpectedRowversion,
+  resolvePreconditionedUpdate,
+  type ConcurrencyContext,
+  type PreconditionedUpdateResult,
+} from "../shared/errors/concurrent-modification.js";
 import {
   isUniqueViolation,
   SEED_SYSADMIN_ROLE_KEY,
@@ -41,12 +53,30 @@ export interface CanonicalDefinitionRow {
   idempotencyFingerprint: string | null;
   publishedAt: Date | null;
   publishedBy: string | null;
+  /** `02` §10.1 — the concurrency token + last-writer stamp. */
+  rowversion: number;
+  updatedBy: string | null;
   createdAt: Date;
   updatedAt: Date;
   createdBy: string | null;
   deletedAt: Date | null;
   purgedAt: Date | null;
 }
+
+/** `02` §10.1's precondition as the direct-write verbs accept it —
+ *  optional until the surface makes it mandatory (per-surface rollout). */
+export type RowversionPrecondition = {
+  [K in keyof ExpectedRowversion]?: ExpectedRowversion[K] | undefined;
+};
+
+/** The guard-object form of the kind's definition-row update. */
+export interface CanonicalUpdateGuard extends RowversionPrecondition {
+  expectedStatus?: CanonicalStatus | undefined;
+}
+
+type ActorRefResolver = (
+  userId: string | null,
+) => Promise<RowversionActor | null>;
 
 export interface InsertCanonicalRowInput {
   key: string;
@@ -68,13 +98,19 @@ export interface InsertCanonicalRowInput {
 /** Artifact-centric projection fields every canonical-model summary/detail
  *  carries. Workspace rows project the canonical artifact's lifecycle —
  *  their own stored `draft` status is machinery, never a lifecycle state. */
-export interface CanonicalProjection {
+export interface CanonicalProjection extends RowversionedView {
   canonicalId: string;
   isWorkspace: boolean;
   baseVersion: number | null;
   workspaceId: string | null;
   lockedBy: string | null;
   lockedAt: Date | null;
+  /** `02` §10.1 — the ADDRESSED row's token: a direct write echoes it as
+   *  `expectedRowversion` against that same row (the workspace's on an
+   *  editing copy, the canonical record's otherwise). */
+  rowversion: number;
+  /** The addressed row's last writer, resolved to a display name. */
+  updatedBy: RowversionActor | null;
 }
 
 export interface CanonicalSummary extends CanonicalProjection {
@@ -114,7 +150,7 @@ interface ArtifactPair<Row> {
 export abstract class StudioCanonicalDefinitionService<
   Row extends CanonicalDefinitionRow,
   CreateInput extends object,
-  PatchInput extends object,
+  PatchInput extends RowversionPrecondition,
   PreparedContent,
   ChildRow,
   Detail,
@@ -163,6 +199,14 @@ export abstract class StudioCanonicalDefinitionService<
     patch: Record<string, unknown>,
     expectedStatus?: CanonicalStatus | undefined,
   ): Promise<Row | undefined>;
+  /** `02` §10.1 — the preconditioned form: settles into `updated |
+   *  notFound | conflict`, never a silent zero-rows. */
+  protected abstract updateDefinitionGuarded(
+    tx: BusinessTx,
+    id: string,
+    patch: Record<string, unknown>,
+    guard: CanonicalUpdateGuard,
+  ): Promise<PreconditionedUpdateResult<Row>>;
   protected abstract deleteDefinition(
     tx: BusinessTx,
     id: string,
@@ -243,7 +287,28 @@ export abstract class StudioCanonicalDefinitionService<
     return { canonical, workspace, requested };
   }
 
-  protected projectionFor(pair: ArtifactPair<Row>): CanonicalProjection {
+  /** A per-read memo resolving writer ids to the `{id, name}` actor ref —
+   *  the same user lookup the lock-owner payload uses. A vanished user
+   *  projects as an absent writer. */
+  protected actorRefs(tx: BusinessTx): ActorRefResolver {
+    const cache = new Map<string, RowversionActor | null>();
+    return async (userId) => {
+      if (userId === null) return null;
+      if (!cache.has(userId)) {
+        const user = await this.repo.findUserById(tx, userId);
+        cache.set(
+          userId,
+          user === undefined ? null : { id: user.id, name: user.displayName },
+        );
+      }
+      return cache.get(userId) ?? null;
+    };
+  }
+
+  protected async projectionFor(
+    pair: ArtifactPair<Row>,
+    actorRef: ActorRefResolver,
+  ): Promise<CanonicalProjection> {
     const { canonical, workspace, requested } = pair;
     return {
       canonicalId: canonical.id,
@@ -252,7 +317,85 @@ export abstract class StudioCanonicalDefinitionService<
       workspaceId: workspace?.id ?? null,
       lockedBy: workspace?.createdBy ?? null,
       lockedAt: workspace?.createdAt ?? null,
+      rowversion: requested.rowversion,
+      updatedBy: await actorRef(requested.updatedBy),
     };
+  }
+
+  /* ── `02` §10.1 — the direct-write precondition ──────────────────── */
+
+  /** The conflict context for a write addressed at `addressedId`: the 409
+   *  `current` is that row re-read through the endpoint's NORMAL detail
+   *  projection inside the same (row-locked) transaction — exactly the
+   *  DTO the client loaded. The projection embeds EXACTLY when the actor
+   *  holds `studio:read` (the key the detail endpoints demand): read and
+   *  write are independent keys, and a write-only caller can fabricate
+   *  staleness at zero cost — an unguarded `current` would oracle the
+   *  content of any addressed row in any visibility state, archived
+   *  included (CWE-862). Interactive editors always hold the read key —
+   *  the edit started from a read — so the merge never re-fetches. */
+  protected concurrency(
+    tx: BusinessTx,
+    addressedId: string,
+    actor: Actor,
+  ): ConcurrencyContext<Row, Detail> & { notFound: typeof studioDefNotFound } {
+    return {
+      domain: `STUDIO_${this.kind.toUpperCase()}`,
+      serialize: () => this.readDetail(tx, addressedId),
+      embedCurrent: actor.permissions?.has("studio:read") === true,
+      notFound: studioDefNotFound,
+    };
+  }
+
+  /** Early check for a canonical-record write (identity metadata, status
+   *  and visibility flips) — runs after the FOR UPDATE resolve and BEFORE
+   *  any dependent write. The token names the addressed row, so a
+   *  preconditioned canonical-record write must address the canonical id:
+   *  a workspace token can never vouch for the canonical record. */
+  protected async assertCanonicalPrecondition(
+    tx: BusinessTx,
+    pair: ArtifactPair<Row>,
+    attempted: string,
+    precondition: RowversionPrecondition,
+    actor: Actor,
+  ): Promise<void> {
+    const { expectedRowversion } = precondition;
+    if (expectedRowversion === undefined) return;
+    if (pair.requested.isWorkspace)
+      throw studioDefStateInvalid(
+        `${attempted} with expectedRowversion`,
+        "workspace-addressed",
+      );
+    await assertExpectedRowversion(
+      pair.canonical,
+      expectedRowversion,
+      this.concurrency(tx, pair.requested.id, actor),
+    );
+  }
+
+  /** Every direct definition-row write: stamps the writer and, when the
+   *  request carried a precondition, runs the conditional UPDATE and
+   *  settles it (missing → 404, stale → 409 with `current`). Without one
+   *  the legacy form keeps its exact semantics (`undefined` on a missed
+   *  status guard) — per-surface rollout. */
+  protected async writeDefinition(
+    tx: BusinessTx,
+    row: Row,
+    patch: Record<string, unknown>,
+    actor: Actor,
+    options: CanonicalUpdateGuard & { addressedId: string },
+  ): Promise<Row | undefined> {
+    const { addressedId, expectedRowversion, expectedStatus } = options;
+    const stamped = { ...patch, updatedBy: actor.userId };
+    if (expectedRowversion === undefined)
+      return this.updateDefinition(tx, row.id, stamped, expectedStatus);
+    return resolvePreconditionedUpdate(
+      await this.updateDefinitionGuarded(tx, row.id, stamped, {
+        expectedRowversion,
+        expectedStatus,
+      }),
+      this.concurrency(tx, addressedId, actor),
+    );
   }
 
   /** §7.5 — the workspace's existence IS the artifact lock, ownership-scoped.
@@ -317,9 +460,13 @@ export abstract class StudioCanonicalDefinitionService<
     });
   }
 
-  protected summary(row: Row, pair: ArtifactPair<Row>): CanonicalSummary {
+  protected async summary(
+    row: Row,
+    pair: ArtifactPair<Row>,
+    actorRef: ActorRefResolver,
+  ): Promise<CanonicalSummary> {
     const { canonical } = pair;
-    const projection = this.projectionFor(pair);
+    const projection = await this.projectionFor(pair, actorRef);
     return {
       id: row.id,
       key: canonical.key,
@@ -401,8 +548,12 @@ export abstract class StudioCanonicalDefinitionService<
         : 0;
       const page = filtered.slice(start, start + query.limit);
       const last = page.at(-1);
+      const actorRef = this.actorRefs(tx);
+      const items: CanonicalSummary[] = [];
+      for (const { row, pair } of page)
+        items.push(await this.summary(row, pair, actorRef));
       return {
-        items: page.map(({ row, pair }) => this.summary(row, pair)),
+        items,
         nextCursor:
           start + page.length < filtered.length && last !== undefined
             ? last.row.id
@@ -414,15 +565,19 @@ export abstract class StudioCanonicalDefinitionService<
 
   async get(id: string, _actor: Actor): Promise<Detail> {
     void _actor;
-    return this.repo.withTx(async (tx) => {
-      const pair = await this.resolveArtifact(tx, id, false);
-      return this.detail(
-        pair.requested,
-        await this.loadContent(tx, pair.requested),
-        this.projectionFor(pair),
-        pair.canonical,
-      );
-    });
+    return this.repo.withTx((tx) => this.readDetail(tx, id));
+  }
+
+  /** The detail read projection inside a caller's transaction — `get`'s
+   *  body, and the 409 `current` serializer. */
+  protected async readDetail(tx: BusinessTx, id: string): Promise<Detail> {
+    const pair = await this.resolveArtifact(tx, id, false);
+    return this.detail(
+      pair.requested,
+      await this.loadContent(tx, pair.requested),
+      await this.projectionFor(pair, this.actorRefs(tx)),
+      pair.canonical,
+    );
   }
 
   /* ── create (canonical draft) ───────────────────────────────────── */
@@ -492,28 +647,54 @@ export abstract class StudioCanonicalDefinitionService<
     await this.repo.withTx(async (tx) => {
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical, workspace, requested } = pair;
-      if (canonical.purgedAt !== null)
-        throw studioDefStateInvalid("edit content", "purged");
+      /* Resolution and ownership first: workspace writes are a
+       * modification of the artifact — only the lock owner (the
+       * workspace's creator by construction) may even learn how the
+       * precondition settles. The target is always the addressed row. */
       let target: Row;
       if (requested.isWorkspace) {
         if (workspace === undefined || workspace.id !== requested.id)
           throw studioDefNotFound();
-        /* Workspace writes are a modification of the artifact — only the
-         * lock owner (the workspace's creator by construction). */
         await this.assertWriteNotLocked(tx, workspace, actor);
         target = workspace;
-      } else if (workspace !== undefined) {
-        /* §7.5 — while a workspace exists, direct canonical content writes
-         * are blocked for EVERYONE including the owner: the workspace is
-         * then the artifact's only content write path. */
-        throw studioDefStateInvalid("edit content", "workspace-open");
-      } else if (canonical.status !== "draft") {
-        /* Ever-published canonical content is frozen between publishes. */
-        throw studioDefStateInvalid("edit content", canonical.status);
       } else {
         target = canonical;
       }
+      /* `02` §10.1 — the content write is a direct write of the target
+       * row: fail fast on a stale token BEFORE lifecycle-state
+       * validation, so a record that moved underneath the caller always
+       * earns the 409 envelope with `current` — even when the same move
+       * (a first publish, a visibility flip, an opened workspace) also
+       * made the edit itself ineligible. A fresh or absent token falls
+       * through to the state machine unchanged: receiving `current`
+       * must never make an invalid retry writable. The lock cannot
+       * catch the same-owner case — two tabs of the owner hold the
+       * same workspace lock. */
+      const { expectedRowversion } = input;
+      await assertExpectedRowversion(
+        target,
+        expectedRowversion,
+        this.concurrency(tx, requested.id, actor),
+      );
+      if (canonical.purgedAt !== null)
+        throw studioDefStateInvalid("edit content", "purged");
+      if (!requested.isWorkspace) {
+        if (workspace !== undefined) {
+          /* §7.5 — while a workspace exists, direct canonical content
+           * writes are blocked for EVERYONE including the owner: the
+           * workspace is then the artifact's only content write path. */
+          throw studioDefStateInvalid("edit content", "workspace-open");
+        }
+        if (canonical.status !== "draft") {
+          /* Ever-published canonical content is frozen between publishes. */
+          throw studioDefStateInvalid("edit content", canonical.status);
+        }
+      }
       const prepared = await this.validateContent(tx, target, input, actor);
+      await this.writeDefinition(tx, target, {}, actor, {
+        addressedId: requested.id,
+        expectedRowversion,
+      });
       await this.deleteContent(tx, target);
       await this.insertContent(tx, target, prepared, actor);
       /* §7.6 — NO audit rows for content edits: intermediate states never
@@ -878,26 +1059,43 @@ export abstract class StudioCanonicalDefinitionService<
 
   /* ── unpublish — the lightweight status flip ────────────────────── */
 
-  async unpublish(id: string, actor: Actor): Promise<Detail> {
+  async unpublish(
+    id: string,
+    actor: Actor,
+    precondition: RowversionPrecondition = {},
+  ): Promise<Detail> {
     let key = "";
     const canonicalId = await this.repo.withTx(async (tx) => {
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical } = pair;
       key = canonical.key;
+      /* `02` §10.1 — the stale-token check precedes lifecycle-state
+       * validation: a record that moved (another unpublish, a rename, an
+       * archive) earns the 409 envelope with `current`; a fresh or
+       * absent token still rejects here when the flip is ineligible. */
+      await this.assertCanonicalPrecondition(
+        tx,
+        pair,
+        "unpublish",
+        precondition,
+        actor,
+      );
       this.assertLive(canonical, "unpublish");
       if (canonical.status !== "published")
         throw studioDefStateInvalid("unpublish", canonical.status);
       /* Status flip ONLY — content, version, and the published stamps
        * stay untouched, so republishing is the lightweight rollback.
        * Lifecycle transitions are exempt from the workspace lock. */
-      const updated = await this.updateDefinition(
+      const updated = await this.writeDefinition(
         tx,
-        canonical.id,
+        canonical,
+        { status: "suspended" },
+        actor,
         {
-          updatedBy: actor.userId,
-          status: "suspended",
+          addressedId: id,
+          expectedStatus: "published",
+          expectedRowversion: precondition.expectedRowversion,
         },
-        "published",
       );
       if (updated === undefined)
         throw studioDefStateInvalid("unpublish", canonical.status);
@@ -931,49 +1129,58 @@ export abstract class StudioCanonicalDefinitionService<
     actor: Actor,
     transition: "archive" | "restore" | "purge" | "unpurge",
     reason?: string,
+    precondition: RowversionPrecondition = {},
   ): Promise<Detail> {
     let key = "";
     const canonicalId = await this.repo.withTx(async (tx) => {
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical, workspace } = pair;
       key = canonical.key;
+      /* Authorization first — an actor without the transition's privilege
+       * learns nothing about the artifact's state. */
+      if (
+        transition === "unpurge" &&
+        actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true
+      ) {
+        throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
+      }
+      /* `02` §10.1 — fail fast on a stale token BEFORE the workspace is
+       * destroyed, and BEFORE lifecycle-state validation: a record that
+       * moved earns the 409 envelope with `current` even when the move
+       * also made the transition ineligible; a fresh or absent token
+       * still rejects on state below. */
+      await this.assertCanonicalPrecondition(
+        tx,
+        pair,
+        transition,
+        precondition,
+        actor,
+      );
       if (transition === "archive" && canonical.status === "published") {
         throw studioDefStateInvalid("archive", "published");
       }
       const state = this.visibilityState(canonical);
-      let workspaceDiscarded = false;
-      if (transition === "archive") {
-        if (state !== "live") throw studioDefStateInvalid("archive", state);
-        workspaceDiscarded = await this.destroyWorkspace(tx, workspace);
-        await this.updateDefinition(tx, canonical.id, {
-          updatedBy: actor.userId,
-          deletedAt: new Date(),
-          deletedBy: actor.userId,
-        });
-      } else if (transition === "restore") {
-        if (state !== "archived") throw studioDefStateInvalid("restore", state);
-        await this.updateDefinition(tx, canonical.id, {
-          updatedBy: actor.userId,
-          deletedAt: null,
-          deletedBy: null,
-        });
-      } else if (transition === "purge") {
-        if (state !== "archived") throw studioDefStateInvalid("purge", state);
-        workspaceDiscarded = await this.destroyWorkspace(tx, workspace);
-        await this.updateDefinition(tx, canonical.id, {
-          updatedBy: actor.userId,
-          purgedAt: new Date(),
-        });
-      } else {
-        if (state !== "purged") throw studioDefStateInvalid("unpurge", state);
-        if (actor.roles?.has(SEED_SYSADMIN_ROLE_KEY) !== true) {
-          throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
-        }
-        await this.updateDefinition(tx, canonical.id, {
-          updatedBy: actor.userId,
-          purgedAt: null,
-        });
-      }
+      const required = {
+        archive: "live",
+        restore: "archived",
+        purge: "archived",
+        unpurge: "purged",
+      }[transition];
+      if (state !== required) throw studioDefStateInvalid(transition, state);
+      const patch = {
+        archive: { deletedAt: new Date(), deletedBy: actor.userId },
+        restore: { deletedAt: null, deletedBy: null },
+        purge: { purgedAt: new Date() },
+        unpurge: { purgedAt: null },
+      }[transition];
+      const workspaceDiscarded =
+        transition === "archive" || transition === "purge"
+          ? await this.destroyWorkspace(tx, workspace)
+          : false;
+      await this.writeDefinition(tx, canonical, patch, actor, {
+        addressedId: id,
+        expectedRowversion: precondition.expectedRowversion,
+      });
       const action = {
         archive: "studio.def.archived",
         restore: "studio.def.restored",
@@ -996,14 +1203,29 @@ export abstract class StudioCanonicalDefinitionService<
     return this.get(canonicalId, actor);
   }
 
-  archive(id: string, actor: Actor): Promise<Detail> {
-    return this.visibilityMutation(id, actor, "archive");
+  archive(
+    id: string,
+    actor: Actor,
+    precondition: RowversionPrecondition = {},
+  ): Promise<Detail> {
+    return this.visibilityMutation(
+      id,
+      actor,
+      "archive",
+      undefined,
+      precondition,
+    );
   }
   restore(id: string, actor: Actor): Promise<Detail> {
     return this.visibilityMutation(id, actor, "restore");
   }
-  purge(id: string, actor: Actor, reason: string): Promise<Detail> {
-    return this.visibilityMutation(id, actor, "purge", reason);
+  purge(
+    id: string,
+    actor: Actor,
+    reason: string,
+    precondition: RowversionPrecondition = {},
+  ): Promise<Detail> {
+    return this.visibilityMutation(id, actor, "purge", reason, precondition);
   }
   unpurge(id: string, actor: Actor): Promise<Detail> {
     return this.visibilityMutation(id, actor, "unpurge");
@@ -1030,7 +1252,10 @@ export abstract class StudioCanonicalDefinitionService<
       const snapshot = this.detail(
         canonical,
         await this.loadContent(tx, canonical),
-        this.projectionFor({ ...pair, requested: canonical }),
+        await this.projectionFor(
+          { ...pair, requested: canonical },
+          this.actorRefs(tx),
+        ),
         canonical,
       );
       await this.writeAudit(tx, actor, {

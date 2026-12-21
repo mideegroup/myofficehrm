@@ -5,6 +5,10 @@ import {
 import type { PreconditionedUpdateResult } from "@myofficehrm/db-business";
 import { HttpException, HttpStatus } from "@nestjs/common";
 
+/** Re-exported for domain buckets, which never import db-business
+ *  directly — a preconditioned repo result passes through them typed. */
+export type { PreconditionedUpdateResult };
+
 /**
  * `02` §10.1's api half — the one way a service emits
  * `409 <DOMAIN>_CONCURRENT_MODIFICATION`.
@@ -12,7 +16,12 @@ import { HttpException, HttpStatus } from "@nestjs/common";
  * The 409 body is the canon envelope plus `current`: the row
  * re-serialized through the endpoint's NORMAL read projection (the same
  * DTO the client loaded), so the client's three-way merge needs no
- * re-fetch. `CanonExceptionFilter` lifts {@link
+ * re-fetch. `current` embeds EXACTLY when the caller passed the read
+ * authorization the endpoint's detail read demands — read and write
+ * are independent keys, so a write-only caller receives the bare
+ * conflict and the payload never becomes a read oracle (the conflict
+ * itself is the write path's own semantics: their save IS stale).
+ * `CanonExceptionFilter` lifts {@link
  * ConcurrentModificationException.current} to the body's top level.
  *
  * 404 vs 409: the service resolves the row first (inside the row-locked
@@ -31,8 +40,9 @@ export class ConcurrentModificationException<
 
   constructor(
     domain: string,
-    /** The endpoint's read DTO for the row as it stands now. */
-    readonly current: T,
+    /** The endpoint's read DTO for the row as it stands now — `undefined`
+     *  when the caller lacks the endpoint's read authorization. */
+    readonly current: T | undefined,
     message: string = DEFAULT_MESSAGE,
   ) {
     const code = concurrentModificationCode(domain);
@@ -49,17 +59,23 @@ export interface ConcurrencyContext<Row, View> {
   /** The surface's error-code family (`"STUDIO_MENU"`, `"EMPLOYEE"`…). */
   domain: string;
   serialize: ReadSerializer<Row, View>;
+  /** Whether the caller passed the read authorization the endpoint's
+   *  detail read demands. Required so every surface decides explicitly:
+   *  `true` embeds the read projection as `current`; `false` skips the
+   *  serialization read entirely and the conflict carries no projection. */
+  embedCurrent: boolean;
   message?: string | undefined;
 }
 
-/** Throws the 409 for `row` re-serialized through the read projection. */
+/** Throws the 409 for `row` re-serialized through the read projection —
+ *  or the bare conflict when the caller is not read-authorized. */
 export async function concurrentModification<Row, View>(
   row: Row,
   context: ConcurrencyContext<Row, View>,
 ): Promise<never> {
   throw new ConcurrentModificationException(
     context.domain,
-    await context.serialize(row),
+    context.embedCurrent ? await context.serialize(row) : undefined,
     context.message,
   );
 }

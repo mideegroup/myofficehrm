@@ -36,13 +36,13 @@ import {
   cn,
 } from "@myofficehrm/ui";
 import { ListTree, Lock, MoreHorizontal, Plus } from "lucide-react";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatInstant } from "../../i18n";
 import { t } from "../../i18n";
 import { useShell } from "../../hooks/use-shell";
 import { ApiError } from "../../services/api";
-import { studioApi } from "../../services/studio";
+import { precondition, studioApi } from "../../services/studio";
 import type {
   MenuVersionSummary,
   StudioMenuDefinition,
@@ -59,7 +59,20 @@ import {
   type MenuArtifact,
   type MenuView,
 } from "./menu-write-path";
+import {
+  MenuConflictDialog,
+  menuIdentityRecord,
+  useConcurrentController,
+  viewWrite,
+  type MenuIdentityRecord,
+} from "./menu-concurrency";
 import { StudioErrorDetails } from "./studio-error-details";
+
+/** A direct canonical-row write — sends the row's token (`02` §10.1). */
+type DirectWrite = (
+  draft: MenuIdentityRecord,
+  expectedRowversion: number,
+) => Promise<StudioMenuDefinition>;
 
 type PendingAction =
   | { kind: "publish"; artifact: MenuArtifact; viaWorkspace: boolean }
@@ -206,6 +219,46 @@ export function MenuVersionsGrid({
 
   const incumbent = publishedArtifact(artifacts);
 
+  /* `02` §10.1 — rename, unpublish, and the visibility flips are DIRECT
+   * writes of the canonical row: each sends the token the grid loaded,
+   * and a 409 opens the shared conflict modal for that row (the merge is
+   * against the record the grid holds; keep-mine retries with the fresh
+   * token). Publish/edit/cancel-edit keep their own guards. */
+  const directTarget = useRef<{
+    row: MenuVersionSummary;
+    write: DirectWrite;
+  } | null>(null);
+  const direct = useConcurrentController<MenuIdentityRecord>({
+    load: async () => menuIdentityRecord(directTarget.current!.row),
+    save: (draft, expectedRowversion) =>
+      viewWrite(
+        directTarget.current!.write(draft, expectedRowversion),
+        menuIdentityRecord,
+      ),
+  });
+  /** Runs one direct write; resolves `"conflict"` when the modal took
+   *  over, throws non-conflict failures to the caller's usual handling. */
+  const runDirect = async (
+    row: MenuVersionSummary,
+    write: DirectWrite,
+    edit?: (draft: MenuIdentityRecord) => MenuIdentityRecord,
+  ): Promise<"saved" | "conflict"> => {
+    directTarget.current = { row, write };
+    await direct.controller.load();
+    if (edit !== undefined) direct.controller.setDraft(edit);
+    const outcome = await direct.controller.save();
+    if (outcome.status === "error") throw outcome.error;
+    return outcome.status;
+  };
+  const conflictKeepMine = async () => {
+    const outcome = await direct.controller.keepMine();
+    if (outcome.status === "error") setActionError(outcome.error);
+    if (outcome.status === "saved") {
+      setActionError(null);
+      onChanged();
+    }
+  };
+
   /** Every row action routes through `pending` — nothing calls the API
    *  from a bare onClick. */
   const runAction = async (reason?: string) => {
@@ -235,14 +288,20 @@ export function MenuVersionsGrid({
         onChanged();
         onLoaded(detail);
         return;
-      } else if (pending.kind === "unpublish") {
-        await studioApi.unpublishMenu(pending.row.id);
       } else {
-        await studioApi.menuAction(
-          pending.row.id,
-          pending.kind,
-          pending.kind === "purge" ? { reason } : undefined,
+        const { row, kind } = pending;
+        const outcome = await runDirect(row, (_draft, expectedRowversion) =>
+          kind === "unpublish"
+            ? studioApi.unpublishMenu(row.id, expectedRowversion)
+            : studioApi.menuAction(row.id, kind, {
+                ...(kind === "purge" ? { reason } : {}),
+                ...precondition(expectedRowversion),
+              }),
         );
+        if (outcome === "conflict") {
+          setPending(null);
+          return;
+        }
       }
       setPending(null);
       setActionError(null);
@@ -295,12 +354,22 @@ export function MenuVersionsGrid({
         onLoaded(detail);
         return;
       }
-      if (nameDialog.mode === "rename") {
-        await studioApi.renameMenu(nameDialog.row.id, name);
-      } else {
-        await studioApi.menuAction(nameDialog.row.id, nameDialog.mode, {
-          name,
-        });
+      const { row, mode } = nameDialog;
+      const outcome = await runDirect(
+        row,
+        (draft, expectedRowversion) =>
+          mode === "rename"
+            ? studioApi.renameMenu(row.id, draft.name, expectedRowversion)
+            : studioApi.menuAction(row.id, mode, {
+                name: draft.name,
+                ...precondition(expectedRowversion),
+              }),
+        (draft) => ({ ...draft, name }),
+      );
+      if (outcome === "conflict") {
+        setNameDialog(null);
+        setNameError(null);
+        return;
       }
       setNameDialog(null);
       setNameError(null);
@@ -834,6 +903,20 @@ export function MenuVersionsGrid({
           onConfirm={() => void runAction()}
         />
       ) : null}
+
+      <MenuConflictDialog
+        controller={direct.controller}
+        state={direct.state}
+        onTakeTheirs={() => {
+          direct.controller.takeTheirs();
+          onChanged();
+        }}
+        onKeepMine={() => void conflictKeepMine()}
+        onDismiss={() => {
+          direct.controller.dismissConflict();
+          onChanged();
+        }}
+      />
     </Card>
   );
 }

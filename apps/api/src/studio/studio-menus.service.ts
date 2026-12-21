@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import type { RowversionActor, RowversionedView } from "@myofficehrm/contracts";
 import { Inject, Injectable } from "@nestjs/common";
 import type { BusinessTx } from "../shared/db/tenant-executor.js";
 
@@ -49,7 +50,9 @@ import { stableFingerprint } from "./studio-composite-definition.service.js";
 import {
   StudioCanonicalDefinitionService,
   type CanonicalProjection,
+  type CanonicalUpdateGuard,
   type InsertCanonicalRowInput,
+  type RowversionPrecondition,
 } from "./studio-canonical-definition.service.js";
 import {
   studioDefStateInvalid,
@@ -129,7 +132,9 @@ export function menuNameTaken(
   );
 }
 
-export interface MenuDefinitionDetail {
+/** `GET /studio/menus/:id` — `02` §10.1's first consumer: `rowversion` +
+ *  `updatedBy` are the ADDRESSED row's (see `CanonicalProjection`). */
+export interface MenuDefinitionDetail extends RowversionedView {
   id: string;
   key: string;
   canonicalId: string;
@@ -149,6 +154,8 @@ export interface MenuDefinitionDetail {
   createdBy: string | null;
   deletedAt: Date | null;
   purgedAt: Date | null;
+  rowversion: number;
+  updatedBy: RowversionActor | null;
   items: unknown[];
 }
 
@@ -205,6 +212,8 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
       publishedAt: input.publishedAt,
       publishedBy: input.publishedBy,
       createdBy: input.createdBy,
+      /* `02` §10.1 — a minted row's last writer is its creator. */
+      updatedBy: input.createdBy,
       idempotencyKey: input.idempotencyKey,
       idempotencyFingerprint: input.idempotencyFingerprint,
     });
@@ -216,6 +225,14 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
     expectedStatus?: "draft" | "published" | "suspended",
   ) {
     return this.repo.updateMenuDefinition(tx, id, patch, expectedStatus);
+  }
+  protected updateDefinitionGuarded(
+    tx: BusinessTx,
+    id: string,
+    patch: Record<string, unknown>,
+    guard: CanonicalUpdateGuard,
+  ) {
+    return this.repo.updateMenuDefinition(tx, id, patch, guard);
   }
   protected deleteDefinition(tx: BusinessTx, id: string) {
     return this.repo.deleteMenuDefinition(tx, id);
@@ -362,9 +379,17 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
     await this.repo.withTx(async (tx) => {
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical, workspace } = pair;
+      /* Ownership before information: a non-owner of a locked artifact
+       * never learns how the precondition settles. */
+      await this.assertWriteNotLocked(tx, workspace, actor);
+      /* `02` §10.1 — a stale token rejects even a no-op rename: the
+       * caller's view of the record is out of date either way. The check
+       * precedes lifecycle-state validation, so a record that moved
+       * underneath the caller earns the 409 envelope with `current`
+       * rather than a bare state rejection. */
+      await this.assertCanonicalPrecondition(tx, pair, "rename", input, actor);
       if (canonical.purgedAt !== null)
         throw studioDefStateInvalid("rename", "purged");
-      await this.assertWriteNotLocked(tx, workspace, actor);
       const from = canonical.name ?? "";
       const to = input.name;
       if (from === to) return;
@@ -372,9 +397,9 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
         `menu-name:${menuNameKey(to)}`,
       ]);
       await this.assertMenuNameAvailable(tx, to, canonical.key);
-      await this.updateDefinition(tx, canonical.id, {
-        updatedBy: actor.userId,
-        name: to,
+      await this.writeDefinition(tx, canonical, { name: to }, actor, {
+        addressedId: id,
+        expectedRowversion: input.expectedRowversion,
       });
       await this.writeAudit(tx, actor, {
         action: "studio.menu.renamed",
@@ -395,23 +420,26 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
     id: string,
     actor: Actor,
     name?: string,
+    precondition: RowversionPrecondition = {},
   ): Promise<MenuDefinitionDetail> {
-    return this.restoreOrUnpurge(id, actor, "restore", name);
+    return this.restoreOrUnpurge(id, actor, "restore", name, precondition);
   }
 
   override async unpurge(
     id: string,
     actor: Actor,
     name?: string,
+    precondition: RowversionPrecondition = {},
   ): Promise<MenuDefinitionDetail> {
-    return this.restoreOrUnpurge(id, actor, "unpurge", name);
+    return this.restoreOrUnpurge(id, actor, "unpurge", name, precondition);
   }
 
   private async restoreOrUnpurge(
     id: string,
     actor: Actor,
     operation: "restore" | "unpurge",
-    replacementName?: string,
+    replacementName: string | undefined,
+    precondition: RowversionPrecondition,
   ): Promise<MenuDefinitionDetail> {
     await this.repo.withTx(async (tx) => {
       if (
@@ -421,13 +449,36 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
         throw permissionDenied([`role:${SEED_SYSADMIN_ROLE_KEY}`]);
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical } = pair;
+      const from = canonical.name ?? "";
+      const to = replacementName ?? from;
+      if (to !== from) {
+        /* Rename-then-restore is a COMPOUND operation: the retitle is a
+         * rename, so it demands the rename permission on top of the
+         * endpoint's studio:restore — a restore-only actor must never
+         * retitle through this path (the dedicated rename endpoint
+         * requires studio:write). Authorization precedes the
+         * precondition so an unauthorized actor learns nothing of the
+         * artifact's state. */
+        if (actor.permissions?.has("studio:write") !== true)
+          throw permissionDenied(["studio:write"]);
+      }
+      /* `02` §10.1 — the stale-token check precedes lifecycle-state
+       * validation: a record that moved underneath the caller earns the
+       * 409 envelope with `current` even when the move also made the
+       * transition ineligible; a fresh or absent token still rejects on
+       * state below. */
+      await this.assertCanonicalPrecondition(
+        tx,
+        pair,
+        operation,
+        precondition,
+        actor,
+      );
       const state = this.visibilityState(canonical);
       const restorable =
         operation === "restore" ? state === "archived" : state === "purged";
       if (!restorable) throw studioDefStateInvalid(operation, state);
 
-      const from = canonical.name ?? "";
-      const to = replacementName ?? from;
       /* §7.1's folded-name unique covers canonical rows in EVERY
        * visibility state, so the artifact's own name can never be taken
        * while it exists — a restore-time collision is structurally
@@ -441,27 +492,23 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
       );
       if (conflict && to === from) throw studioMenuNameInUse(from);
       if (to !== from) {
-        /* Rename-then-restore is a COMPOUND operation: the retitle is a
-         * rename, so it demands the rename permission on top of the
-         * endpoint's studio:restore — a restore-only actor must never
-         * retitle through this path (the dedicated rename endpoint
-         * requires studio:write). */
-        if (actor.permissions?.has("studio:write") !== true)
-          throw permissionDenied(["studio:write"]);
         await this.repo.lockStudioImportNames(tx, [
           `menu-name:${menuNameKey(to)}`,
         ]);
         await this.assertMenuNameAvailable(tx, to, canonical.key);
-        await this.updateDefinition(tx, canonical.id, {
-          updatedBy: actor.userId,
-          name: to,
-        });
       }
-      const patch =
-        operation === "restore"
-          ? { deletedAt: null, deletedBy: null, updatedBy: actor.userId }
-          : { purgedAt: null, updatedBy: actor.userId };
-      const updated = await this.updateDefinition(tx, canonical.id, patch);
+      /* One conditional write lands the retitle (if any) with the
+       * visibility flip — a single rowversion move. */
+      const patch = {
+        ...(to === from ? {} : { name: to }),
+        ...(operation === "restore"
+          ? { deletedAt: null, deletedBy: null }
+          : { purgedAt: null }),
+      };
+      const updated = await this.writeDefinition(tx, canonical, patch, actor, {
+        addressedId: id,
+        expectedRowversion: precondition.expectedRowversion,
+      });
       if (updated === undefined)
         throw studioDefStateInvalid(operation, "concurrent");
       if (to !== from) {
@@ -493,7 +540,15 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
    *  workspace → one is checked out from the canonical record; a
    *  never-published artifact's draft canonical updates directly. The
    *  imported name applies to the canonical record — the caller owns
-   *  availability validation. Returns the landing row id + report version. */
+   *  availability validation. Returns the landing row id + report version.
+   *
+   *  `02` §10.1 — a DECLARED unguarded lane: applying a bundle is a
+   *  deliberate declarative overwrite (the operator asks for the artifact
+   *  to become what the bundle says — name and content), so the lane takes
+   *  no precondition. The rowversion write-path invariant still holds:
+   *  every definition row the import writes bumps its token + writer
+   *  stamp, so a concurrent editing session's next save meets the 409
+   *  rather than silently overwriting the imported content. */
   async applyImport(
     tx: BusinessTx,
     input: {
@@ -537,6 +592,8 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
 
     if (canonical.purgedAt !== null)
       throw studioDefStateInvalid("import", "purged");
+    if (workspace !== undefined)
+      await this.assertWriteNotLocked(tx, workspace, actor);
 
     /* §8.3 — the imported name lands on the canonical record IMMEDIATELY,
      * audited via `renamed`: it is live identity metadata, permanent (it
@@ -545,11 +602,10 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
      * The write must land BEFORE a fresh workspace is minted. */
     const renameNeeded =
       canonical.name !== null && canonical.name !== input.name;
-    const writeCanonicalName = async () => {
-      if (!renameNeeded) return;
-      await this.updateDefinition(tx, canonical.id, {
-        updatedBy: actor.userId,
-        name: input.name,
+    const writeCanonicalName = async (): Promise<boolean> => {
+      if (!renameNeeded) return false;
+      await this.writeDefinition(tx, canonical, { name: input.name }, actor, {
+        addressedId: canonical.id,
       });
       await this.writeAudit(tx, actor, {
         action: "studio.menu.renamed",
@@ -562,10 +618,10 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
           source: "import",
         },
       });
+      return true;
     };
 
     if (workspace !== undefined) {
-      await this.assertWriteNotLocked(tx, workspace, actor);
       await writeCanonicalName();
       const prepared = await this.validateContent(
         tx,
@@ -573,6 +629,12 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
         input.content,
         actor,
       );
+      /* The content replace is a write of the workspace row — bump its
+       * token + writer stamp, so an editing session holding the pre-import
+       * token cannot silently overwrite the imported content. */
+      await this.writeDefinition(tx, workspace, {}, actor, {
+        addressedId: workspace.id,
+      });
       await this.deleteContent(tx, workspace);
       await this.insertContent(tx, workspace, prepared, actor);
       return {
@@ -583,13 +645,19 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
     }
 
     if (canonical.status === "draft") {
-      await writeCanonicalName();
+      const renamed = await writeCanonicalName();
       const prepared = await this.validateContent(
         tx,
         canonical,
         input.content,
         actor,
       );
+      /* The content replace is a write of the draft canonical — bump its
+       * token + writer unless the name write already did. */
+      if (!renamed)
+        await this.writeDefinition(tx, canonical, {}, actor, {
+          addressedId: canonical.id,
+        });
       await this.deleteContent(tx, canonical);
       await this.insertContent(tx, canonical, prepared, actor);
       return {
@@ -868,6 +936,8 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
       createdBy: row.createdBy,
       deletedAt: canonical.deletedAt,
       purgedAt: canonical.purgedAt,
+      rowversion: projection.rowversion,
+      updatedBy: projection.updatedBy,
       items: content.map((item) => ({
         id: item.id,
         key: item.key,

@@ -609,6 +609,20 @@ export class StudioDefinitionsService {
     ) {
       throw permissionDenied(["report:write"]);
     }
+    /* A menu-bearing bundle is also a READ operation: menu keys are
+     * tenant-guessable slugs, and the import report — in dry-run too,
+     * with no write ever landing — discloses artifact existence and
+     * lifecycle state through its per-def action outcomes
+     * (create vs replace vs import-to-workspace) and version numbers.
+     * The write key alone must not oracle menu state, so menu entries
+     * demand the read key in addition to the controller's studio:write
+     * (the same per-kind escalation as workflow/report above). */
+    if (
+      defs.some((entry) => isObject(entry) && entry["kind"] === "menu") &&
+      !actor.permissions.has("studio:read")
+    ) {
+      throw permissionDenied(["studio:read"]);
+    }
 
     if (mode === "dry-run") {
       try {
@@ -1471,7 +1485,10 @@ export class StudioDefinitionsService {
 
   private async applyMenu(
     tx: BusinessTx,
-    entry: { key: string; name?: string | undefined },
+    entry: {
+      key: string;
+      name?: string | undefined;
+    },
     raw: unknown,
     base: string,
     actor: AuthPrincipal,
@@ -1551,7 +1568,11 @@ export class StudioDefinitionsService {
      * never-published → the draft canonical updates directly. */
     const applied = await this.menus.applyImport(
       tx,
-      { key: entry.key, name: chainName, content },
+      {
+        key: entry.key,
+        name: chainName,
+        content,
+      },
       actor,
     );
     if (audit) {

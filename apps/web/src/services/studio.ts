@@ -1,3 +1,5 @@
+import type { ExpectedRowversion } from "@myofficehrm/contracts";
+
 import { api } from "./api";
 
 async function apiData<T>(
@@ -32,6 +34,12 @@ const query = (params: Record<string, string | number | undefined>) => {
 };
 
 const idem = () => crypto.randomUUID();
+
+/** The optional `02` §10.1 precondition, omitted when absent. */
+export const precondition = (
+  expectedRowversion: number | undefined,
+): Partial<ExpectedRowversion> =>
+  expectedRowversion === undefined ? {} : { expectedRowversion };
 
 export const studioApi = {
   registry: () => apiData<StudioRegistry>("/studio/registry"),
@@ -122,7 +130,13 @@ export const studioApi = {
       body,
       idempotencyKey: idem(),
     }),
-  patchMenu: (id: string, body: Record<string, unknown>) =>
+  /* `02` §10.1 — the menus surface's DIRECT writes carry the addressed
+   * row's `expectedRowversion` (optional until the precondition becomes
+   * mandatory); publish/edit/cancel-edit never do. */
+  patchMenu: (
+    id: string,
+    body: { items: unknown[] } & Partial<ExpectedRowversion>,
+  ) =>
     apiData<StudioMenuDefinition>(`/studio/menus/${id}`, {
       method: "PATCH",
       body,
@@ -163,15 +177,15 @@ export const studioApi = {
       method: "POST",
       body: {},
     }),
-  unpublishMenu: (id: string) =>
+  unpublishMenu: (id: string, expectedRowversion?: number) =>
     apiData<StudioMenuDefinition>(`/studio/menus/${id}/unpublish`, {
       method: "POST",
-      body: {},
+      body: precondition(expectedRowversion),
     }),
-  renameMenu: (id: string, name: string) =>
+  renameMenu: (id: string, name: string, expectedRowversion?: number) =>
     apiData<StudioMenuDefinition>(`/studio/menus/${id}/rename`, {
       method: "POST",
-      body: { name },
+      body: { name, ...precondition(expectedRowversion) },
     }),
   deleteMenu: (id: string) =>
     apiData<{ deleted?: boolean }>(`/studio/menus/${id}`, {

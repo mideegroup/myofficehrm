@@ -1,3 +1,4 @@
+import type { RowversionedView } from "@myofficehrm/contracts";
 import type {
   ConditionOrLiteralBoolean,
   FieldAccess,
@@ -193,8 +194,9 @@ export interface StudioLifecycleDefinition {
 }
 
 /** `GET /studio/menus` summary row — the composite summary plus the
- *  visibility stamps `summaryExtra` adds for menus. */
-export interface MenuVersionSummary {
+ *  visibility stamps `summaryExtra` adds for menus. `rowversion` /
+ *  `updatedBy` are the row's own (`02` §10.1). */
+export interface MenuVersionSummary extends RowversionedView {
   id: string;
   key: string;
   name: string;
@@ -253,8 +255,11 @@ export interface StudioFormDefinition extends StudioLifecycleDefinition {
  *  artifact-level — read from the canonical row even on workspace rows.
  *  `isWorkspace` marks the ephemeral editing copy; `baseVersion` is its
  *  checkout base; `lockedBy`/`lockedAt` expose the ownership-scoped lock
- *  the workspace's existence creates. */
-export interface StudioMenuDefinition extends StudioLifecycleDefinition {
+ *  the workspace's existence creates. `rowversion`/`updatedBy` are the
+ *  ADDRESSED row's (`02` §10.1) — echo `rowversion` as
+ *  `expectedRowversion` on a direct write to that same id. */
+export interface StudioMenuDefinition
+  extends StudioLifecycleDefinition, RowversionedView {
   kind: "menu";
   name: string;
   items: MenuItemRow[];
