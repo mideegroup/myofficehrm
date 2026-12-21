@@ -2,12 +2,14 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 depends-on: 00 (§3 no arbitrary injection, D11), 03 (§7 ThemeDefinition/ThemeToken),
             04 (§7 Theme Builder — this doc refines its token list),
-            12 (white-label boundary), 16 (mobile colourMap sharing)
-last-updated: 2026-11-23
+            12 (white-label boundary), 16 (mobile colourMap sharing),
+            18 (surface-behavior authority — the interaction conventions
+            these tokens serve)
+last-updated: 2026-12-21
 -->
 
 ## 1. Goal & Scope
@@ -17,6 +19,10 @@ mobile app and the documentation site. Theming is a *token problem, not a
 CSS problem* (`04` §7) — every visual surface is driven by semantic design
 tokens so that tenant theming, dark mode and future rebrands are data
 changes, never code changes.
+
+Surface *behavior* — overlay, editing, feedback and list conventions —
+lives in `18`, the surface-behavior authority; this doc stays the token
+and theming authority and never re-rules interaction.
 
 Out of scope: the public marketing site (separate repo, separate brand
 expression). It MAY use a distinct editorial palette drawn from the same
@@ -134,6 +140,18 @@ they use steps or dedicated tokens.
   as the dark-mode init script) — a visible theme flash is a defect.
 - Precedence: base `:root` < `.dark` < tenant theme overrides. Per-user
   overrides MAY layer above tenant theme later (§9, deferred).
+- Resolution: the tenant scheme is workspace branding — it applies to
+  every user of the tenant from sign-in, not as a per-user preference
+  (per-user overrides remain the §9 deferred lane); the sign-in response
+  carries the scheme so first paint of the session is already branded.
+  Pre-auth rendering is deployment-dependent [DECIDED — 2026-12-21 owner
+  ruling]: in **SaaS** the tenant is unresolvable before authentication,
+  so auth surfaces (login, forgot/reset password) always render the
+  default MiDee scheme — the sign-in surface is the product's brand
+  constant; in **self-hosted** single-tenant installs the tenant scheme
+  is resolvable pre-auth and brands every surface including login.
+  Client-side persistence of the scheme is a flash-prevention cache only
+  — the tenant configuration record is the source of truth.
 - Preview: theme drafts MUST apply to a scoped element for admin preview
   without publishing.
 - Runtime application is a token-write operation only (`applyTheme`-style):
