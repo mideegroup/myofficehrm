@@ -7,6 +7,32 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Spec: UX surface conventions — `18` approved** (2026-12-21,
+  `feature/ui-prototype-scaffolds`; docs only): new spec
+  `18-UX-Surface-Conventions` v0.1, status normative on owner approval — the
+  platform-ownership ruling for UX: the platform owns common patterns,
+  reusable components and interactions (including rowversion-conflict
+  integration and the future RecordLock seam); core and premium modules
+  consume, never reimplement. Canonizes the prototype conventions: dialog
+  for decisions / sheet for detail; the record sheet (read-by-default,
+  edit-in-place, unsaved-changes guard); the list surface (PageIntro,
+  filter toolbar, table card, full state inventory, platform-standardized pagination options chosen per
+  business requirement over preserved cursor APIs); picked-not-typed controlled
+  vocabularies + platform Select everywhere; toasts transient / banners
+  persistent; the platform-owned navigation guard; structured editing
+  never serialized text (JSON demoted to inspection/advanced lanes); the
+  anti-pattern catalog; rollout sequencing that builds the shared
+  list/view/edit/search/pagination scaffolding first as platform
+  components, then migrates surfaces highest-divergence-first with
+  employees the first consumer — the `myofficehrm-theme`
+  `feature/portal-ui` prototype is the reference implementation (no
+  page-level replicas in Storybook, which stays the component preview).
+  `17` v0.5 records the authority split — tokens/appearance here,
+  surface behavior in `18` — plus the scheme-resolution contract:
+  tenant branding applies to every user from sign-in; pre-auth surfaces
+  render the default MiDee scheme in SaaS but are tenant-branded in
+  self-hosted installs; client-side persistence is a flash-prevention
+  cache, never the source of truth.
 - **PR-E tenant-placement routing seam** (2026-12-18,
   `feature/tenant-placement-routing`, uncommitted pending owner review):
   ADR 0010 lands behind the unchanged `TenantExecutor` interface. The
