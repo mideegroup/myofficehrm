@@ -1,7 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { appNavGroups } from "../../config/nav";
-import type { MenuItemInput, MenuVersionSummary } from "../../types/studio";
+import { ConcurrentModificationApiError } from "../../services/api";
+import type {
+  MenuItemInput,
+  MenuVersionSummary,
+  StudioMenuDefinition,
+} from "../../types/studio";
 import {
   MenuArtifactLockedError,
   artifactLock,
@@ -15,6 +20,7 @@ import {
   groupArtifacts,
   itemsToTree,
   listOverrides,
+  patchApplying,
   persistToLiveNav,
   publishedArtifact,
   renameItem,
@@ -42,6 +48,7 @@ const row = (
   createdBy: null,
   deletedAt: null,
   purgedAt: null,
+  rowversion: 1,
   ...extra,
 });
 
@@ -495,5 +502,79 @@ describe("persistToLiveNav", () => {
       return items;
     });
     expect(seen.map((i) => i.key)).toEqual(["existing"]);
+  });
+});
+
+/* ── patchApplying — 02 §10.1 token + operation replay ─────────────── */
+
+describe("patchApplying", () => {
+  const item = (key: string, label = key) => ({
+    id: `id-${key}`,
+    key,
+    label,
+    icon: null,
+    position: 1,
+    parentItemId: null,
+    routeId: null,
+    badge: null,
+    requiredPermission: null,
+    requiredModule: null,
+  });
+  const detail = (rowversion: number, items: ReturnType<typeof item>[]) =>
+    ({ id: "ws", rowversion, items }) as unknown as StudioMenuDefinition;
+  const rename = (items: MenuItemInput[]) =>
+    items.map((i) => (i.key === "a" ? { ...i, label: "Renamed" } : i));
+
+  const recordingApi = (failFirst?: StudioMenuDefinition) => {
+    const patches: { id: string; items: MenuItemInput[]; rv?: number }[] = [];
+    const api = {
+      patchMenu: async (
+        id: string,
+        items: MenuItemInput[],
+        rv?: number,
+      ): Promise<unknown> => {
+        patches.push({ id, items, ...(rv === undefined ? {} : { rv }) });
+        if (failFirst !== undefined && patches.length === 1) {
+          throw new ConcurrentModificationApiError({
+            code: "STUDIO_MENU_CONCURRENT_MODIFICATION",
+            message: "stale",
+            status: 409,
+            current: failFirst,
+          });
+        }
+        return undefined;
+      },
+    } as unknown as MenuWriteApi;
+    return { api, patches };
+  };
+
+  it("sends the read row's rowversion as expectedRowversion", async () => {
+    const { api, patches } = recordingApi();
+    await patchApplying(api, detail(4, [item("a")]), rename);
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.rv).toBe(4);
+    expect(patches[0]?.items[0]?.label).toBe("Renamed");
+  });
+
+  it("409 → re-applies the operation to `current` and retries once with its token", async () => {
+    const current = detail(6, [item("a"), item("b", "Their item")]);
+    const { api, patches } = recordingApi(current);
+    await patchApplying(api, detail(4, [item("a")]), rename);
+    expect(patches.map((p) => p.rv)).toEqual([4, 6]);
+    // The other writer's item survives; my rename lands on top of it.
+    expect(patches[1]?.items.map((i) => [i.key, i.label])).toEqual([
+      ["a", "Renamed"],
+      ["b", "Their item"],
+    ]);
+  });
+
+  it("a non-conflict failure propagates without a retry", async () => {
+    const api = {
+      patchMenu: vi.fn().mockRejectedValue(new Error("boom")),
+    } as unknown as MenuWriteApi;
+    await expect(
+      patchApplying(api, detail(1, [item("a")]), rename),
+    ).rejects.toThrow("boom");
+    expect(api.patchMenu).toHaveBeenCalledTimes(1);
   });
 });

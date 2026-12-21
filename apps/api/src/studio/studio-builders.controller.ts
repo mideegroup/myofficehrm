@@ -27,6 +27,8 @@ import {
   listDashboardsQuerySchema,
   listMenusQuerySchema,
   listThemesQuerySchema,
+  menuPurgeBodySchema,
+  menuTransitionBodySchema,
   menuVisibilityBodySchema,
   patchDashboardBodySchema,
   patchMenuBodySchema,
@@ -175,18 +177,28 @@ export class StudioMenusController {
   async unpublish(
     @CurrentUser() actor: AuthPrincipal,
     @Param("id") id: string,
+    @Body() body: unknown,
     @Req() request: RequestWithId,
   ) {
-    return envelope(request, await this.defs.unpublish(idParam(id), actor));
+    const input = parseFormInput(menuTransitionBodySchema, body ?? {});
+    return envelope(
+      request,
+      await this.defs.unpublish(idParam(id), actor, input),
+    );
   }
   @RequiresPermissions("studio:archive")
   @Post(":id/archive")
   async archive(
     @CurrentUser() actor: AuthPrincipal,
     @Param("id") id: string,
+    @Body() body: unknown,
     @Req() request: RequestWithId,
   ) {
-    return envelope(request, await this.defs.archive(idParam(id), actor));
+    const input = parseFormInput(menuTransitionBodySchema, body ?? {});
+    return envelope(
+      request,
+      await this.defs.archive(idParam(id), actor, input),
+    );
   }
   @RequiresPermissions("studio:restore")
   @Post(":id/restore")
@@ -199,7 +211,7 @@ export class StudioMenusController {
     const input = parseFormInput(menuVisibilityBodySchema, body ?? {});
     return envelope(
       request,
-      await this.defs.restore(idParam(id), actor, input.name),
+      await this.defs.restore(idParam(id), actor, input.name, input),
     );
   }
   @RequiresPermissions("studio:purge")
@@ -210,10 +222,10 @@ export class StudioMenusController {
     @Body() body: unknown,
     @Req() request: RequestWithId,
   ) {
-    const input = parseFormInput(purgeBodySchema, body);
+    const input = parseFormInput(menuPurgeBodySchema, body);
     return envelope(
       request,
-      await this.defs.purge(idParam(id), actor, input.reason),
+      await this.defs.purge(idParam(id), actor, input.reason, input),
     );
   }
   @RequiresPermissions("studio:purge")
@@ -227,7 +239,7 @@ export class StudioMenusController {
     const input = parseFormInput(menuVisibilityBodySchema, body ?? {});
     return envelope(
       request,
-      await this.defs.unpurge(idParam(id), actor, input.name),
+      await this.defs.unpurge(idParam(id), actor, input.name, input),
     );
   }
   @RequiresPermissions("studio:hard-delete")

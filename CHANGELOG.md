@@ -320,6 +320,46 @@ versioning follows SemVer once tagged releases begin.
   pass), PR-C (Accounts + exchange), PR-D (account
   recovery hardening), PR-E (placement seam); the leave stint binding is
   its own card.
+- **Studio menus — first `02` §10.1 consumer (`rowversion` wired end to
+  end)** (2026-12-10, on `feature/menu-rowversion-wiring-reapply` —
+  uncommitted pending owner review): `02` v0.11 records the landing order;
+  the menus surface adopts the optimistic-concurrency contract for every
+  DIRECT write; the config-engine lifecycle guards are
+  unchanged (the workspace row stays the pessimistic lock →
+  `STUDIO_ARTIFACT_LOCKED`; publish's `base_version` check stays
+  `STUDIO_EDIT_STALE`; publish/edit/cancel-edit take no token). The uniform
+  audit tail already provides `business.menu_definitions.updated_by` through
+  migration `0076` (a composite actor FK in the current schema); every write
+  path stamps it from the actor (inserts, content saves, rename, publish +
+  incumbent suspension, unpublish, visibility flips, import). Read DTOs
+  (detail + list summaries) extend `RowversionedView`: `rowversion` +
+  `updatedBy {id, name}` of the ADDRESSED row (workspace or canonical),
+  resolved through the same user lookup as the lock-owner payload. Direct
+  write bodies extend `ExpectedRowversion` (optional — per-surface rollout):
+  PATCH content (workspace / draft canonical — now also bumps the target
+  row's token + writer), rename, unpublish, archive/restore/purge/unpurge,
+  and import-apply (a menu bundle entry's `expectedRowversion` names the
+  landing row). Services resolve FOR UPDATE → `assertExpectedRowversion`
+  early (before any dependent write, e.g. archive's workspace destroy) →
+  the guard-form `updateMenuDefinition` → `resolvePreconditionedUpdate`
+  (missing → `STUDIO_DEF_NOT_FOUND`, stale → `409
+  STUDIO_MENU_CONCURRENT_MODIFICATION` with `current` re-read through the
+  endpoint's normal detail projection in the same transaction). A
+  canonical-record write carrying a workspace token is refused
+  (`STUDIO_DEF_STATE_INVALID` — the token names the addressed row). Web:
+  the grid's rename/unpublish/visibility verbs and the hierarchy panel's
+  content save (incl. the pre-publish save) drive the bare
+  `createConcurrentRecord` controller over menu-shaped records and render
+  the shared `ConflictModal` (menu field labels, item-summary formatting);
+  the labels-tab write router sends the token of the row it just read and,
+  its draft being an item operation, replays the operation once on the
+  409's `current`. `ConflictModal` attribution: the signed-in user's own
+  write → "You saved changes in another window."; another user → named;
+  no stamp → generic. Tests: DB-gated `studio-menu-concurrency` spec
+  (stale/fresh/absent rename with `current` = the read DTO, two-tabs
+  same-owner workspace save, draft/unpublish/archive/restore/import),
+  db-business fake-client `updated_by` SET shape, web router replay +
+  attribution; existing studio integration specs green.
 
 - **Platform optimistic-concurrency primitive — `rowversion` wire +
   client contract** (2026-12-10, on `feature/platform-rowversion-contract`

@@ -248,6 +248,12 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.moveDown": "Move down",
   "studio.menuBuilder.builtinOverride": "Builtin override",
   "studio.menuBuilder.unsaved": "Unsaved changes",
+  "studio.menuBuilder.fieldItems": "Menu items",
+  "studio.menuBuilder.fieldPurged": "Purged",
+  "studio.menuBuilder.itemsSummary": {
+    one: "{{count}} item: {{labels}}",
+    other: "{{count}} items: {{labels}}",
+  },
   "studio.menuBuilder.loading": "Loading menu…",
   "studio.menuBuilder.noSelection": "Select a menu to inspect it.",
   "studio.menuBuilder.emptyTree":
@@ -317,6 +323,7 @@ export const en: TranslationDictionary = {
   "concurrency.changedBy": "{{name}} saved changes after you opened it.",
   "concurrency.changedByUnknown":
     "Another user saved changes after you opened it.",
+  "concurrency.changedBySelf": "You saved changes in another window.",
   "concurrency.autoApplied": {
     one: "{{count}} of your changes merged cleanly with theirs.",
     other: "{{count}} of your changes merged cleanly with theirs.",

@@ -75,6 +75,21 @@ export function isDirty<T>(state: ConcurrentRecordState<T>): boolean {
   return !valuesEqual(state.baseline, state.draft);
 }
 
+/** Who the conflict modal names: the signed-in user's own other window,
+ *  another named user, or an unattributed writer (no stored stamp). */
+export type ConflictAttribution =
+  { kind: "self" } | { kind: "other"; name: string } | { kind: "unknown" };
+
+export function conflictAttribution(
+  updatedBy: RowversionedView["updatedBy"],
+  currentUserId: string | null | undefined,
+): ConflictAttribution {
+  if (updatedBy === null || updatedBy === undefined) return { kind: "unknown" };
+  if (currentUserId != null && updatedBy.id === currentUserId)
+    return { kind: "self" };
+  return { kind: "other", name: updatedBy.name };
+}
+
 export function createConcurrentRecord<T extends RowversionedView>(
   options: ConcurrentRecordOptions<T>,
 ): ConcurrentRecordController<T> {

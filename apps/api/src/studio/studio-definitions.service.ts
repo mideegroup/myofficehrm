@@ -763,6 +763,7 @@ export class StudioDefinitionsService {
           schemaVersion: number;
           name?: string | undefined;
           description?: string | null | undefined;
+          expectedRowversion?: number | undefined;
           content: unknown;
         };
       }
@@ -873,6 +874,24 @@ export class StudioDefinitionsService {
         menuName = rawObj["name"].trim();
       }
     }
+    /* `02` §10.1 — a menu entry may carry the landing row's token (the
+     * menus surface's import-apply precondition); optional per-surface
+     * rollout, so portable bundles without it import unchanged. */
+    let expectedRowversion: number | undefined;
+    if (kind === "menu" && rawObj["expectedRowversion"] !== undefined) {
+      const value = rawObj["expectedRowversion"];
+      if (!Number.isInteger(value) || (value as number) <= 0) {
+        errors.push(
+          issue(
+            `${base}.expectedRowversion`,
+            "bad-value-type",
+            "expectedRowversion must be a positive integer",
+          ),
+        );
+      } else {
+        expectedRowversion = value as number;
+      }
+    }
     const fallbackKind = kind ?? "form";
     const fallbackKey = typeof keyValue === "string" ? keyValue : "<invalid>";
     if (errors.length > 0) {
@@ -896,6 +915,7 @@ export class StudioDefinitionsService {
         schemaVersion: schemaValue as number,
         name: metadata?.name ?? menuName,
         description: metadata?.description,
+        expectedRowversion,
         content: rawObj["content"],
       },
     };
@@ -910,6 +930,7 @@ export class StudioDefinitionsService {
       schemaVersion: number;
       name?: string | undefined;
       description?: string | null | undefined;
+      expectedRowversion?: number | undefined;
       content: unknown;
     },
     base: string,
@@ -1471,7 +1492,11 @@ export class StudioDefinitionsService {
 
   private async applyMenu(
     tx: BusinessTx,
-    entry: { key: string; name?: string | undefined },
+    entry: {
+      key: string;
+      name?: string | undefined;
+      expectedRowversion?: number | undefined;
+    },
     raw: unknown,
     base: string,
     actor: AuthPrincipal,
@@ -1551,7 +1576,12 @@ export class StudioDefinitionsService {
      * never-published → the draft canonical updates directly. */
     const applied = await this.menus.applyImport(
       tx,
-      { key: entry.key, name: chainName, content },
+      {
+        key: entry.key,
+        name: chainName,
+        content,
+        expectedRowversion: entry.expectedRowversion,
+      },
       actor,
     );
     if (audit) {

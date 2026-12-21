@@ -14,7 +14,11 @@ import {
 import { GitMerge } from "lucide-react";
 import type { ReactNode } from "react";
 
-import type { ConcurrentRecordConflict } from "../../hooks/concurrent-record";
+import {
+  conflictAttribution,
+  type ConcurrentRecordConflict,
+} from "../../hooks/concurrent-record";
+import { useOptionalShell } from "../../hooks/use-shell";
 import { t } from "../../i18n";
 import type { ConflictChoice } from "../../lib/merge-draft";
 
@@ -30,9 +34,14 @@ export interface ConflictModalProps<T extends RowversionedView> {
   onTakeTheirs: () => void;
   onKeepMine: () => void;
   onDismiss: () => void;
+  /** The signed-in user — defaults to the shell session's identity; a
+   *  writer matching it is the user's own other window. */
+  currentUserId?: string | null | undefined;
 }
 
-function defaultFormat(value: unknown): ReactNode {
+/** The plain-text value rendering — exported so a surface's
+ *  `formatValue` falls back to it for fields it does not special-case. */
+export function defaultFormat(value: unknown): ReactNode {
   if (value === null || value === undefined || value === "") {
     return t("common.notApplicable");
   }
@@ -60,8 +69,13 @@ export function ConflictModal<T extends RowversionedView>({
   onTakeTheirs,
   onKeepMine,
   onDismiss,
+  currentUserId,
 }: ConflictModalProps<T>) {
-  const writer = conflict?.current.updatedBy?.name;
+  const session = useOptionalShell();
+  const attribution = conflictAttribution(
+    conflict?.current.updatedBy,
+    currentUserId ?? session?.me?.user.id,
+  );
   const autoApplied = conflict?.autoApplied.length ?? 0;
   const conflicts = conflict?.conflicts ?? [];
   return (
@@ -81,9 +95,11 @@ export function ConflictModal<T extends RowversionedView>({
               {t("concurrency.title")}
             </DialogTitle>
             <DialogDescription className="text-[13px] leading-relaxed text-muted-foreground">
-              {writer === undefined
-                ? t("concurrency.changedByUnknown")
-                : t("concurrency.changedBy", { name: writer })}
+              {attribution.kind === "self"
+                ? t("concurrency.changedBySelf")
+                : attribution.kind === "other"
+                  ? t("concurrency.changedBy", { name: attribution.name })
+                  : t("concurrency.changedByUnknown")}
               {autoApplied > 0 &&
                 ` ${t("concurrency.autoApplied", { count: autoApplied })}`}
             </DialogDescription>

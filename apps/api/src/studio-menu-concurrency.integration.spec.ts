@@ -1,0 +1,513 @@
+import "reflect-metadata";
+
+import { randomUUID } from "node:crypto";
+
+import {
+  Global,
+  HttpException,
+  Module,
+  type ArgumentsHost,
+  type INestApplicationContext,
+} from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import type { Request, Response } from "express";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
+
+import type { AuthPrincipal } from "./shared/auth/principal.js";
+import { AuthRepository } from "./shared/auth/auth.repository.js";
+import {
+  EnvKmsProvider,
+  parseKmsMasterKey,
+} from "./shared/crypto/env-kms.provider.js";
+import { TenantDekService } from "./shared/crypto/tenant-dek.service.js";
+import { InMemoryTenantKeyStore } from "./shared/crypto/tenant-key-store.js";
+import { CanonExceptionFilter } from "./shared/errors/canon-exception.filter.js";
+import { ConcurrentModificationException } from "./shared/errors/concurrent-modification.js";
+import { StudioRepository } from "./shared/studio/studio.repository.js";
+import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import {
+  seedSystemPrincipalFixture,
+  SYSTEM_PRINCIPAL_ID,
+} from "./shared/testing/principal-fixtures.js";
+import {
+  StudioMenusService,
+  type MenuDefinitionDetail,
+} from "./studio/studio-menus.service.js";
+
+/**
+ * `02` §10.1 — the Studio MENUS surface as the contract's first consumer.
+ * Direct writes (rename, content saves, status/visibility flips,
+ * import-apply) take `expectedRowversion`: stale → `409
+ * STUDIO_MENU_CONCURRENT_MODIFICATION` whose `current` is the endpoint's
+ * normal read DTO (the same `get` projection the client loaded); fresh →
+ * the write lands and the token moves; absent → unchanged behavior (the
+ * precondition is not mandatory yet — per-surface rollout). The lifecycle
+ * machine (workspace lock, publish's `STUDIO_EDIT_STALE`) is untouched:
+ * the two-tabs-same-owner case is exactly what only rowversion catches.
+ */
+
+const DB =
+  !!process.env.BUSINESS_DATABASE_URL &&
+  !!process.env.CATALOG_DATABASE_URL &&
+  !!process.env.MIGRATION_DATABASE_URL;
+if (DB && !process.env.KMS_MASTER_KEY)
+  process.env.KMS_MASTER_KEY = "ab".repeat(32);
+const envIt = DB ? it : it.skip;
+const TEST_TIMEOUT = 60_000;
+const CONFLICT = "STUDIO_MENU_CONCURRENT_MODIFICATION";
+
+let app: INestApplicationContext;
+let context: TenantContext;
+let authRepo: AuthRepository;
+let menus: StudioMenusService;
+let repo: StudioRepository;
+const cleanup: string[] = [];
+
+async function boot() {
+  const [{ SharedModule }, { StudioModule }, { HrmModule }] = await Promise.all(
+    [
+      import("./shared/shared.module.js"),
+      import("./studio/studio.module.js"),
+      import("./hrm/hrm.module.js"),
+    ],
+  );
+  @Global()
+  @Module({
+    providers: [
+      {
+        provide: TenantDekService,
+        useFactory: () =>
+          new TenantDekService(
+            new InMemoryTenantKeyStore(),
+            new EnvKmsProvider(parseKmsMasterKey(process.env.KMS_MASTER_KEY!)),
+          ),
+      },
+    ],
+    exports: [TenantDekService],
+  })
+  class SpecCryptoModule {}
+  @Module({
+    imports: [SharedModule, HrmModule, StudioModule, SpecCryptoModule],
+  })
+  class TestModule {}
+  const ctx = await NestFactory.createApplicationContext(TestModule, {
+    logger: false,
+    abortOnError: false,
+  });
+  await ctx.init();
+  return ctx;
+}
+
+function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+  return context.run(
+    {
+      tenantId: tenantId as TenantId,
+      isolationTier: "shared",
+      dbClusterKey: "default",
+      source: "job",
+    },
+    fn,
+  );
+}
+
+/** A tenant with real (fictional) principal rows, so `updatedBy` resolves
+ *  to a display name exactly as the read DTO projects it. */
+async function freshTenant(...names: string[]) {
+  const tenantId = randomUUID();
+  const users = await run(tenantId, async () => {
+    await seedSystemPrincipalFixture(authRepo);
+    const rows = [];
+    for (const name of names) {
+      const email = `menu-rv-${randomUUID()}@spec.invalid`;
+      rows.push(
+        await authRepo.createUser({
+          platformUserId: randomUUID(),
+          email,
+          normalizedEmail: email,
+          displayName: name,
+          status: "active",
+          createdBy: SYSTEM_PRINCIPAL_ID,
+        }),
+      );
+    }
+    return rows;
+  });
+  cleanup.push(tenantId);
+  const actors = users.map((user) =>
+    actor(tenantId, user.id, user.platformUserId ?? randomUUID()),
+  );
+  return { tenantId, actors, users };
+}
+
+function actor(
+  tenantId: string,
+  userId: string,
+  accountId: string,
+): AuthPrincipal {
+  return {
+    userId: userId as UserId,
+    accountId,
+    tenantSessionId: randomUUID() as SessionId,
+    platformSessionId: randomUUID(),
+    tenantId: tenantId as TenantId,
+    user: {
+      email: "menu-rv@example.invalid",
+      displayName: "Menu RV",
+      status: "active",
+      emailVerified: true,
+      mfaEnabled: false,
+      passwordChangeRequired: false,
+    },
+    permissions: new Set([
+      "studio:read",
+      "studio:write",
+      "studio:publish",
+      "studio:archive",
+      "studio:restore",
+      "studio:purge",
+    ]),
+    roles: new Set(["tenant-admin"]),
+    scope: { grants: [] },
+  };
+}
+
+function code(error: unknown): string | undefined {
+  if (!(error instanceof HttpException)) return undefined;
+  const body = error.getResponse();
+  return typeof body === "object" && body !== null
+    ? ((body as Record<string, unknown>)["code"] as string | undefined)
+    : undefined;
+}
+
+/** Awaits the expected 409 and returns the exception carrying `current`. */
+async function expectConflict(
+  promise: Promise<unknown>,
+): Promise<ConcurrentModificationException<MenuDefinitionDetail>> {
+  const err = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(ConcurrentModificationException);
+  const conflict = err as ConcurrentModificationException<MenuDefinitionDetail>;
+  expect(conflict.getStatus()).toBe(409);
+  expect(code(conflict)).toBe(CONFLICT);
+  return conflict;
+}
+
+/** The wire body the canon filter emits for an exception. */
+function wireBody(exception: unknown): Record<string, unknown> {
+  const response = {
+    setHeader: vi.fn(),
+    status: vi.fn().mockReturnThis(),
+    json: vi.fn().mockReturnThis(),
+  };
+  const request = { requestId: "req-menu-rv", get: vi.fn() };
+  new CanonExceptionFilter().catch(exception, {
+    switchToHttp: () => ({
+      getRequest: () => request as unknown as Request,
+      getResponse: () => response as unknown as Response,
+      getNext: () => undefined,
+    }),
+  } as ArgumentsHost);
+  expect(response.status).toHaveBeenCalledWith(409);
+  return response.json.mock.calls[0]?.[0] as Record<string, unknown>;
+}
+
+const item = (key: string, label: string, position: number) => ({
+  key,
+  label,
+  position,
+  routeId: "leave",
+  requiredModule: "leave",
+});
+
+beforeAll(async () => {
+  if (!DB) return;
+  process.env.AUTH_TOKEN_SECRET ??= "spec-secret-".padEnd(48, "x");
+  process.env.AUTH_TOTP_ENCRYPTION_KEY ??= "ab".repeat(32);
+  app = await boot();
+  context = app.get(TenantContext);
+  authRepo = app.get(AuthRepository);
+  menus = app.get(StudioMenusService);
+  repo = app.get(StudioRepository);
+});
+afterAll(async () => {
+  if (!DB) return;
+  try {
+    for (const tenantId of cleanup) {
+      await run(tenantId, () => repo.withTx((tx) => repo.purgeStudioData(tx)));
+    }
+  } finally {
+    await app?.close();
+  }
+});
+
+describe("02 §10.1 — studio menus optimistic concurrency", () => {
+  envIt(
+    "rename: stale token → 409 with `current` = the read DTO; fresh → lands + token moves; absent → unchanged",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors, users } = await freshTenant(
+        "Ada Writer",
+        "Bo Stale",
+      );
+      const [ada, bo] = actors as [AuthPrincipal, AuthPrincipal];
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Concurrency nav" }, ada);
+        expect(created.rowversion).toBeGreaterThan(0);
+        expect(created.updatedBy).toEqual({
+          id: ada.userId,
+          name: "Ada Writer",
+        });
+        // Both "tabs" load the same baseline.
+        const loaded = await menus.get(created.id, bo);
+        const base = loaded.rowversion;
+
+        const theirs = await menus.rename(
+          created.id,
+          { name: "Theirs", expectedRowversion: base },
+          ada,
+        );
+        expect(theirs.rowversion).toBe(base + 1);
+
+        const conflict = await expectConflict(
+          menus.rename(
+            created.id,
+            { name: "Mine", expectedRowversion: base },
+            bo,
+          ),
+        );
+        // `current` is the endpoint's NORMAL read DTO — the shape the
+        // client loaded — and carries the other write + its writer.
+        expect(conflict.current).toEqual(await menus.get(created.id, bo));
+        expect(Object.keys(conflict.current).sort()).toEqual(
+          Object.keys(loaded).sort(),
+        );
+        expect(conflict.current.name).toBe("Theirs");
+        expect(conflict.current.rowversion).toBe(base + 1);
+        expect(conflict.current.updatedBy).toEqual({
+          id: users[0]!.id,
+          name: "Ada Writer",
+        });
+        const body = wireBody(conflict);
+        expect((body["error"] as { code: string }).code).toBe(CONFLICT);
+        expect(body["current"]).toBe(conflict.current);
+
+        // Nothing landed from the stale save.
+        const after = await menus.get(created.id, bo);
+        expect(after.name).toBe("Theirs");
+        expect(after.rowversion).toBe(base + 1);
+
+        // Keep-mine retry with the fresh token lands and moves it.
+        const mine = await menus.rename(
+          created.id,
+          { name: "Mine", expectedRowversion: conflict.current.rowversion },
+          bo,
+        );
+        expect(mine.name).toBe("Mine");
+        expect(mine.rowversion).toBe(base + 2);
+        expect(mine.updatedBy).toEqual({ id: users[1]!.id, name: "Bo Stale" });
+
+        // Absent token → unchanged behavior (not mandatory yet).
+        const unguarded = await menus.rename(
+          created.id,
+          { name: "No precondition" },
+          ada,
+        );
+        expect(unguarded.name).toBe("No precondition");
+        expect(unguarded.rowversion).toBe(base + 3);
+
+        // A stale token rejects even a no-op rename.
+        await expectConflict(
+          menus.rename(
+            created.id,
+            { name: "No precondition", expectedRowversion: base },
+            ada,
+          ),
+        );
+      });
+    },
+  );
+
+  envIt(
+    "workspace content save — two tabs of the SAME lock owner: the stale save 409s, publish stays untouched",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors, users } = await freshTenant("Owner One");
+      const [owner] = actors as [AuthPrincipal];
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Workspace nav" }, owner);
+        await menus.patch(
+          created.id,
+          { items: [item("seed-page", "Seed page", 1)] },
+          owner,
+        );
+        const published = await menus.publish(created.id, owner);
+        const workspace = await menus.edit(created.id, owner);
+        expect(workspace.isWorkspace).toBe(true);
+        expect(workspace.updatedBy?.id).toBe(owner.userId);
+        const base = workspace.rowversion;
+
+        // Tab A saves first.
+        const tabA = await menus.patch(
+          workspace.id,
+          {
+            items: [item("tab-a-page", "Tab A page", 1)],
+            expectedRowversion: base,
+          },
+          owner,
+        );
+        expect(tabA.rowversion).toBe(base + 1);
+
+        // Tab B (same owner, same lock) saves from the stale baseline.
+        const conflict = await expectConflict(
+          menus.patch(
+            workspace.id,
+            {
+              items: [item("tab-b-page", "Tab B page", 1)],
+              expectedRowversion: base,
+            },
+            owner,
+          ),
+        );
+        expect(conflict.current).toEqual(await menus.get(workspace.id, owner));
+        expect(conflict.current.isWorkspace).toBe(true);
+        expect(conflict.current.rowversion).toBe(base + 1);
+        expect(
+          (conflict.current.items as { key: string }[]).map((i) => i.key),
+        ).toEqual(["tab-a-page"]);
+        // The writer is the caller themself — the "another window" case.
+        expect(conflict.current.updatedBy).toEqual({
+          id: users[0]!.id,
+          name: "Owner One",
+        });
+
+        // Tab A's content survived the rejected save.
+        const stored = await menus.get(workspace.id, owner);
+        expect((stored.items as { key: string }[]).map((i) => i.key)).toEqual([
+          "tab-a-page",
+        ]);
+
+        // Keep-mine retry with the fresh token lands.
+        const retried = await menus.patch(
+          workspace.id,
+          {
+            items: [item("tab-b-page", "Tab B page", 1)],
+            expectedRowversion: conflict.current.rowversion,
+          },
+          owner,
+        );
+        expect(retried.rowversion).toBe(base + 2);
+
+        // The lifecycle machine is untouched: publish carries no token and
+        // still overwrites in place with the traceability bump.
+        const overwritten = await menus.publish(workspace.id, owner);
+        expect(overwritten.id).toBe(created.id);
+        expect(overwritten.version).toBe(published.version + 1);
+      });
+    },
+  );
+
+  envIt(
+    "draft content, status + visibility flips, and import-apply honor the precondition; a workspace token never vouches for the canonical record",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Flip Writer");
+      const [a] = actors as [AuthPrincipal];
+      await run(tenantId, async () => {
+        // Draft canonical content save (edited in place).
+        const draft = await menus.create({ name: "Flip nav" }, a);
+        const stale = draft.rowversion;
+        await menus.patch(
+          draft.id,
+          { items: [item("first", "First", 1)], expectedRowversion: stale },
+          a,
+        );
+        await expectConflict(
+          menus.patch(
+            draft.id,
+            { items: [item("second", "Second", 1)], expectedRowversion: stale },
+            a,
+          ),
+        );
+
+        // Unpublish — stale rejects, fresh flips.
+        const published = await menus.publish(draft.id, a);
+        await expectConflict(
+          menus.unpublish(draft.id, a, { expectedRowversion: stale }),
+        );
+        expect((await menus.get(draft.id, a)).status).toBe("published");
+        const suspended = await menus.unpublish(draft.id, a, {
+          expectedRowversion: published.rowversion,
+        });
+        expect(suspended.status).toBe("suspended");
+
+        // A canonical-record write addressed through the workspace id with
+        // a precondition is refused — the token names the addressed row.
+        const workspace = await menus.edit(draft.id, a);
+        const viaWorkspace = await menus
+          .rename(
+            workspace.id,
+            { name: "Via workspace", expectedRowversion: workspace.rowversion },
+            a,
+          )
+          .catch((e: unknown) => e);
+        expect(code(viaWorkspace)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        // Archive — the stale check fails fast BEFORE the workspace is
+        // destroyed (no dependent write ran).
+        await expectConflict(
+          menus.archive(draft.id, a, { expectedRowversion: stale }),
+        );
+        expect((await menus.get(draft.id, a)).workspaceId).toBe(workspace.id);
+        const canonical = await menus.get(draft.id, a);
+        const archived = await menus.archive(draft.id, a, {
+          expectedRowversion: canonical.rowversion,
+        });
+        expect(archived.deletedAt).not.toBeNull();
+        expect(archived.workspaceId).toBeNull();
+
+        // Restore (menus' override) — stale rejects, fresh restores.
+        await expectConflict(
+          menus.restore(draft.id, a, undefined, { expectedRowversion: stale }),
+        );
+        const restored = await menus.restore(draft.id, a, undefined, {
+          expectedRowversion: archived.rowversion,
+        });
+        expect(restored.deletedAt).toBeNull();
+
+        // Import-apply names the landing row (canonical here — no
+        // workspace): stale rejects, fresh lands.
+        await expectConflict(
+          repo.withTx((tx) =>
+            menus.applyImport(
+              tx,
+              {
+                key: restored.key,
+                name: "Flip nav",
+                content: { items: [item("imported", "Imported", 1)] },
+                expectedRowversion: stale,
+              },
+              a,
+            ),
+          ),
+        );
+        const landed = await repo.withTx((tx) =>
+          menus.applyImport(
+            tx,
+            {
+              key: restored.key,
+              name: "Flip nav",
+              content: { items: [item("imported", "Imported", 1)] },
+              expectedRowversion: restored.rowversion,
+            },
+            a,
+          ),
+        );
+        expect(landed.action).toBe("import-to-workspace");
+      });
+    },
+  );
+});

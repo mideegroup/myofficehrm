@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.10
+version: 0.11
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
-last-updated: 2026-12-14
+last-updated: 2026-12-21
 -->
 
 ## 1. Architecture Principles
@@ -305,7 +305,9 @@ precondition, not a lock:
   editing effort matters — it carries NO integrity; `rowversion`
   is the always-on layer and works entirely without it. The deferred
   Locked Records screen reads both shapes.
-- **Landing order:** employees first, then the other mutable
+- **Landing order:** the Studio menus surface landed first (its
+  direct writes; the workspace lock and publish's `STUDIO_EDIT_STALE`
+  guard are unchanged), employees follow, then the other mutable
   aggregates; system writes and service-to-service updates declare
   their posture per-endpoint.
 

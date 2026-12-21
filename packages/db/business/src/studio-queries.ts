@@ -265,6 +265,8 @@ export interface InsertMenuDefinitionInput extends InsertCompositeDefinitionInpu
   name: string | null;
   isWorkspace?: boolean | undefined;
   baseVersion?: number | null | undefined;
+  /** `02` §10.1 — the writer stamp; inserts carry the minting actor. */
+  updatedBy?: string | null | undefined;
 }
 
 async function insertReturning<T>(rows: T[], table: string): Promise<T> {

@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiError, ConcurrentModificationApiError } from "../services/api";
-import { createConcurrentRecord, isDirty } from "./concurrent-record";
+import {
+  conflictAttribution,
+  createConcurrentRecord,
+  isDirty,
+} from "./concurrent-record";
 
 /**
  * The `useConcurrentRecord` engine's retry flow (`02` §10.1): save sends
@@ -193,5 +197,34 @@ describe("concurrent record — save + 409 retry flow", () => {
     expect(state.status).toBe("ready");
     expect(state.conflict).toBeUndefined();
     expect(state.error).toBe(failure);
+  });
+});
+
+describe("conflict attribution — who the modal names", () => {
+  const me = "user-me";
+
+  it("the signed-in user's own write → self (another window)", () => {
+    expect(conflictAttribution({ id: me, name: "Me" }, me)).toEqual({
+      kind: "self",
+    });
+  });
+
+  it("another user's write → their name", () => {
+    expect(conflictAttribution({ id: "user-2", name: "Ada" }, me)).toEqual({
+      kind: "other",
+      name: "Ada",
+    });
+  });
+
+  it("no stored writer → the generic line", () => {
+    expect(conflictAttribution(null, me)).toEqual({ kind: "unknown" });
+    expect(conflictAttribution(undefined, me)).toEqual({ kind: "unknown" });
+  });
+
+  it("an unknown signed-in user never reads as self", () => {
+    expect(conflictAttribution({ id: me, name: "Me" }, null)).toEqual({
+      kind: "other",
+      name: "Me",
+    });
   });
 });

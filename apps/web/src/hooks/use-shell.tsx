@@ -24,6 +24,13 @@ export function ShellSessionProvider({
   );
 }
 
+/** The shell session when rendered under `AppShell`, else `null` — for
+ *  host-rendered capabilities (the `02` §10.1 conflict modal) that must
+ *  also render outside the shell. */
+export function useOptionalShell(): ShellSession | null {
+  return useContext(ShellSessionContext);
+}
+
 /** The shell session — only valid under `AppShell`'s provider. */
 export function useShell(): ShellSession {
   const session = useContext(ShellSessionContext);

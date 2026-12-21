@@ -1,9 +1,19 @@
 import z from "zod";
 
+import type { ExpectedRowversion } from "@myofficehrm/contracts";
 import {
   menuBadgeSchema,
   permissionKeySchema,
 } from "@myofficehrm/studio-schemas";
+
+/** `02` §10.1 — the `ExpectedRowversion` mixin for the menus surface's
+ *  DIRECT writes (rename, content saves, unpublish, visibility flips).
+ *  Optional until menus make the precondition mandatory (per-surface
+ *  rollout); publish and the edit/cancel-edit lifecycle carry their own
+ *  guards (`STUDIO_EDIT_STALE`, `STUDIO_ARTIFACT_LOCKED`) and never take it. */
+const expectedRowversionShape = {
+  expectedRowversion: z.number().int().positive().optional(),
+} satisfies Record<keyof ExpectedRowversion, z.ZodType>;
 
 const keySchema = z
   .string()
@@ -39,9 +49,19 @@ export const listThemesQuerySchema = listQuerySchema;
 export const createMenuBodySchema = z.strictObject({
   name: z.string().trim().min(1).max(200),
 });
-export const renameMenuBodySchema = createMenuBodySchema;
+export const renameMenuBodySchema = createMenuBodySchema.extend(
+  expectedRowversionShape,
+);
 export const menuVisibilityBodySchema = z.strictObject({
   name: z.string().trim().min(1).max(200).optional(),
+  ...expectedRowversionShape,
+});
+/** Unpublish/archive — status/visibility flips with no other input. */
+export const menuTransitionBodySchema = z.strictObject(expectedRowversionShape);
+export const menuPurgeBodySchema = z.strictObject({
+  reason: z.string().trim().min(1).max(2000),
+  name: z.string().trim().min(1).max(200).optional(),
+  ...expectedRowversionShape,
 });
 export const createDashboardBodySchema = z.strictObject({
   key: z.literal("home"),
@@ -64,10 +84,12 @@ export const menuItemInputSchema = z.strictObject({
   requiredModule: z.string().trim().min(1).max(64).nullable().optional(),
 });
 
-export const patchMenuBodySchema = z.strictObject({
+export const validateMenuBodySchema = z.strictObject({
   items: z.array(menuItemInputSchema),
 });
-export const validateMenuBodySchema = patchMenuBodySchema;
+export const patchMenuBodySchema = validateMenuBodySchema.extend(
+  expectedRowversionShape,
+);
 
 const gridPositionSchema = z.strictObject({
   x: z.number().int(),

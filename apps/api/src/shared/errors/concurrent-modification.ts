@@ -5,6 +5,10 @@ import {
 import type { PreconditionedUpdateResult } from "@myofficehrm/db-business";
 import { HttpException, HttpStatus } from "@nestjs/common";
 
+/** Re-exported for domain buckets, which never import db-business
+ *  directly — a preconditioned repo result passes through them typed. */
+export type { PreconditionedUpdateResult };
+
 /**
  * `02` §10.1's api half — the one way a service emits
  * `409 <DOMAIN>_CONCURRENT_MODIFICATION`.
