@@ -7,6 +7,24 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Design-system documentation — root `DESIGN.md` + machine sidecar**
+  (2026-12-22, uncommitted pending owner review; docs only): captures the
+  incumbent spec-`17`/spec-`18` visual system without inventing tokens —
+  the fifteen-scheme catalog and step semantics, light/dark neutral and
+  status behavior, typography, shell layout, elevation, radius language,
+  primitive component anatomy, `ListSurface`/`RecordSheet`, shell chrome,
+  and auth composition. `.impeccable/design.json` carries the exact scheme
+  catalog, tonal ramps, shadow/motion/breakpoint extensions, self-contained
+  shadow-DOM component snippets, and verbatim narrative for live panel
+  rendering. Only the vendor-neutral `DESIGN.md` is committed —
+  `.impeccable/` and `.turbo-review/` are gitignored as local tool
+  artifacts, and `AGENTS.md` directs contributors and agents to follow
+  `DESIGN.md` for `packages/theme`, `packages/ui`, Storybook, and
+  `apps/web` changes. Verification: structural schema/token cross-checks PASS,
+  representative component anatomy cross-check PASS, snippet render smoke
+  PASS, `pnpm turbo build typecheck lint` PASS (45/45 tasks), root `pnpm test`
+  PASS (31/31 tasks; DB-gated lanes skip without env), and `pnpm format:check`
+  PASS. No runtime code, spec, API, database, or Storybook files changed.
 - **UX surface scaffolds — spec `18` first platform implementation**
   (2026-12-22, `feature/spec-18-ux-scaffolds`, uncommitted pending owner
   review): `packages/ui` gains the shared `Alert`, `RecordSheet`,

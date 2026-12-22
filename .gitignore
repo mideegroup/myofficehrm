@@ -8,6 +8,10 @@ build/
 coverage/
 storybook-static/
 
+# Agent/tool local artifacts — never committed
+.impeccable/
+.turbo-review/
+
 # Env / secrets — never commit real values
 .env
 .env.*
