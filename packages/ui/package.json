@@ -17,7 +17,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "echo \"no tests yet — runner wired in P0-T4\""
+    "test": "vitest run"
   },
   "dependencies": {
     "@radix-ui/react-checkbox": "^1.4.1",
@@ -46,10 +46,15 @@
     "@myofficehrm/theme": "workspace:*",
     "@myofficehrm/tsconfig": "workspace:*",
     "@storybook/react-vite": "^10.6.8",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.13",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
+    "jsdom": "^31.3.0",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "typescript": "catalog:"
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

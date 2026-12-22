@@ -11,7 +11,9 @@ export function Table({
   ...props
 }: TableHTMLAttributes<HTMLTableElement>) {
   return (
-    <div className="relative w-full overflow-auto">
+    /* Horizontal overflow is a keyboard-scrollable region; without a tab
+     * stop the clipped columns are pointer-only on narrow viewports. */
+    <div tabIndex={0} className="relative w-full overflow-auto">
       <table
         className={cn("w-full caption-bottom text-sm", className)}
         {...props}

@@ -7,6 +7,42 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **UX surface scaffolds — spec `18` first platform implementation**
+  (2026-12-22, `feature/spec-18-ux-scaffolds`, uncommitted pending owner
+  review): `packages/ui` gains the shared `Alert`, `RecordSheet`,
+  `ListSurface`, and `LoadMorePagination` components with component-level
+  Storybook coverage. `RecordSheet` implements controlled baseline/draft
+  editing, editable/fixed detail rows, first-class tabs, tri-state
+  `saved | conflict | error` settlement, caller-localized success/error copy,
+  save-pending lane freezing, an attempt-correlated `beginSave`/`completeSave`
+  external conflict-retry lifecycle with stale/foreign completion rejection,
+  malformed-completion fallback hardening, StrictMode-safe controller-mediated
+  unsaved-change guarding, and `beforeunload` protection; its framework-free
+  interaction machine and rendered guard/controller behavior are unit-tested.
+  The package-owned `wrapRecordSheetSave` seam correlates concurrent-record
+  keep-mine retries at the persistence boundary, while the explicit
+  `persistenceOwnerRebasesBaseline` prop lets that controller own baseline
+  adoption without a parallel writeback; a proof-only jsdom
+  composition harness in `apps/web` drives the real `useConcurrentRecord`
+  hook and conflict modal against the real `RecordSheet` through saved,
+  conflict, error, retry-freeze/settlement, advanced-baseline cancel and
+  dirty-guard lanes. `ListSurface` implements
+  the canonical PageIntro/search/filter/table composition, controlled
+  first-click-ascending sorting, count-pill semantics, complete
+  loading/empty/error/permission-denied inventory, keyboard and pointer row
+  activation isolated from row-action menus, nested cell controls/labels,
+  editable content and portalled select/menu/popover composite surfaces, and
+  built-in
+  `ConfirmDialog`/`ReasonDialog` row-action flow; its pure helpers and rendered
+  interaction branches are unit-tested. `LoadMorePagination` standardizes
+  cursor continuation while the existing numbered `Pagination` remains
+  unchanged. `SheetCloseButton` now accepts ordinary Radix close props,
+  `SortableHead` accepts the unsorted state, `StatusPill` info labels use the
+  same neutral-on-tint contrast rule as the other status tones, and
+  horizontally scrollable `Table` regions are keyboard-focusable. The UI
+  package now runs Vitest state-machine and jsdom component lanes. No live
+  surfaces, API, contracts, database, router, wizard, or reference-prototype
+  files changed.
 - **Spec: UX surface conventions — `18` approved** (2026-12-21,
   `feature/ui-prototype-scaffolds`; docs only): new spec
   `18-UX-Surface-Conventions` v0.1, status normative on owner approval — the
@@ -1087,6 +1123,42 @@ versioning follows SemVer once tagged releases begin.
   npm/package catalog dependency changed; `pnpm-lock.yaml` is unchanged.
 
 ### Fixed
+
+- **Row-action focus return — mouse-open capture completion** (2026-12-22,
+  `feature/spec-18-ux-scaffolds`, uncommitted pending owner review):
+  completes the keyboard-lane focus restoration below. Radix opens the row
+  menu on the primary `pointerdown` and suppresses trigger focus, then the
+  modal menu blocks the release/click outside it — so a mouse-opened menu
+  produced neither a focus nor a click signal on the trigger, the capture
+  stayed stale, and cancel returned focus to a previously focused row (or
+  the page body) instead of the initiating row. The trigger is now captured
+  in `onPointerDown` under the exact condition Radix uses to open the menu
+  (primary button, no ctrl). Regression coverage primes a stale first-row
+  capture, opens the second row's menu through `pointerdown` alone (no
+  click), and verifies cancel restores the second row's button — it fails
+  without the capture. Real-browser mouse-driven verification covers both
+  the confirm and reason dialog lanes. Verification: `packages/ui` tests
+  109/109; package build/typecheck/lint PASS.
+
+- **Spec 18 review UX fixes — tab-sensitive edit + row-action focus return**
+  (2026-12-22, `feature/spec-18-ux-scaffolds`, uncommitted pending owner
+  review): tabbed `RecordSheet` now renders Edit only while the selected tab
+  exposes editable detail rows, so read-only tabs no longer open empty edit
+  sessions; regression coverage moves from a read-only tab to an editable tab
+  and verifies the affordance appears only where editors exist. `ListSurface`
+  captures the initiating row overflow trigger for keyboard and pointer
+  activation and threads optional close-autofocus handlers through
+  `ConfirmDialog`/`ReasonDialog`; cancel and Escape restore focus to the
+  correct row's button even though the originating menu item has unmounted.
+  The third review finding — the save-error banner reserving space outside
+  the scrollable editor so short viewports can collapse the editor and push
+  the edit footer out of reach — is explicitly deferred as structural
+  follow-up and recorded as a known limitation in `packages/ui/README.md`
+  (banner moves inside the editor scroll region; identity block scrolls on
+  constrained heights; footer stays reachable). Verification: `packages/ui`
+  tests 108/108; package build/typecheck/lint PASS;
+  web typecheck and Storybook typecheck/lint PASS; `pnpm format:check` PASS;
+  real-browser keyboard smoke for cancel and Escape PASS.
 
 - **Compose pass-through for additional cluster URLs** (2026-12-20,
   `feature/tenant-placement-routing` — uncommitted pending owner review):
