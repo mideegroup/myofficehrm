@@ -284,6 +284,11 @@ export function ListSurface<TRow>({
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     aria-label={rowActionsLabel}
+                    onPointerDown={(event) => {
+                      if (event.button === 0 && !event.ctrlKey) {
+                        rowActionTriggerRef.current = event.currentTarget;
+                      }
+                    }}
                     onFocus={(event) => {
                       rowActionTriggerRef.current = event.currentTarget;
                     }}

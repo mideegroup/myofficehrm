@@ -1124,6 +1124,22 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Row-action focus return — mouse-open capture completion** (2026-12-22,
+  `feature/spec-18-ux-scaffolds`, uncommitted pending owner review):
+  completes the keyboard-lane focus restoration below. Radix opens the row
+  menu on the primary `pointerdown` and suppresses trigger focus, then the
+  modal menu blocks the release/click outside it — so a mouse-opened menu
+  produced neither a focus nor a click signal on the trigger, the capture
+  stayed stale, and cancel returned focus to a previously focused row (or
+  the page body) instead of the initiating row. The trigger is now captured
+  in `onPointerDown` under the exact condition Radix uses to open the menu
+  (primary button, no ctrl). Regression coverage primes a stale first-row
+  capture, opens the second row's menu through `pointerdown` alone (no
+  click), and verifies cancel restores the second row's button — it fails
+  without the capture. Real-browser mouse-driven verification covers both
+  the confirm and reason dialog lanes. Verification: `packages/ui` tests
+  109/109; package build/typecheck/lint PASS.
+
 - **Spec 18 review UX fixes — tab-sensitive edit + row-action focus return**
   (2026-12-22, `feature/spec-18-ux-scaffolds`, uncommitted pending owner
   review): tabbed `RecordSheet` now renders Edit only while the selected tab

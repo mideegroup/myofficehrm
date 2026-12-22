@@ -938,4 +938,53 @@ describe("ListSurface row activation and row actions", () => {
       expect(document.activeElement).toBe(trigger);
     });
   });
+
+  it("mouse press without trigger click captures the initiating row action button", async () => {
+    renderSurface({
+      rows: [ROW, SECOND_ROW],
+      rowActions: () => [
+        {
+          key: "archive",
+          label: "Archive",
+          destructive: true,
+          confirmation: {
+            kind: "confirm",
+            title: "Archive employee?",
+            confirmLabel: "Archive employee",
+            cancelLabel: "Keep active",
+          },
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    const triggers = screen.getAllByRole("button", { name: "Row actions" });
+    const firstTrigger = triggers[0];
+    const secondTrigger = triggers[1];
+    if (firstTrigger === undefined || secondTrigger === undefined) {
+      throw new Error("missing row action triggers");
+    }
+    // Prime a stale capture — keyboard users may have focused another row first.
+    firstTrigger.focus();
+
+    // A real mouse press opens the Radix menu on pointerdown; the modal menu
+    // then blocks the release/click outside it, so pointerdown is the only
+    // capture signal mouse users produce on the trigger.
+    fireEvent.pointerDown(secondTrigger, { button: 0, ctrlKey: false });
+
+    const item = await screen.findByRole("menuitem", { name: "Archive" });
+    await user.click(item);
+    expect(
+      await screen.findByRole("dialog", { name: "Archive employee?" }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Keep active" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Archive employee?" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(secondTrigger);
+    });
+  });
 });
