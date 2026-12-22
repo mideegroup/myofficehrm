@@ -104,7 +104,7 @@ export function FileUpload({
         onDrop={onDrop}
         className={cn(
           "flex flex-col items-center gap-2 rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
           dragging
             ? "border-accent bg-accent-10"
             : "border-border bg-muted hover:border-accent-30 hover:bg-muted-hover",
@@ -158,7 +158,7 @@ export function FileUpload({
               type="button"
               aria-label={`Remove ${f.name}`}
               onClick={() => onFilesChange(files.filter((x) => x !== f))}
-              className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
             >
               <X size={15} />
             </button>

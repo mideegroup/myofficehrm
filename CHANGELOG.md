@@ -1142,6 +1142,30 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Forced-colors keyboard focus visibility — `packages/ui` focus
+  treatments** (2026-12-22, `feature/design-audit-remediation`,
+  uncommitted pending owner review): forced-colors mode (Windows
+  contrast themes) suppresses box shadows, so the accent focus ring is
+  invisible there — and every control that also removed the browser
+  outline fallback with `focus-visible:outline-none` left keyboard
+  focus with no visible indicator at all. All ring-based focus
+  treatments across the fourteen affected components now use
+  `focus-visible:outline-hidden` — visually identical in standard mode
+  (the transparent outline never renders) while forced-colors mode
+  forces the fallback outline to a visible system color. The same
+  fallback lands on the ListSurface search field's `focus-within` ring
+  wrapper. Coverage spans Button, Checkbox, RadioGroup, Switch, Input,
+  Textarea, Select trigger, Tabs, Dialog/Sheet close buttons, calendar
+  month navigation + day cells + trigger, file-upload dropzone + row
+  removal, pagination arrows + numbered buttons, and ListSurface rows,
+  row actions, and filter chips. A source-scan regression guard bans
+  `focus-visible:outline-none` in component sources and requires the
+  `outline-hidden` fallback wherever the ring treatment appears — proven
+  red against an offender fixture before passing. Verification:
+  `packages/ui` typecheck/lint PASS, 111/111 tests PASS, package build
+  PASS; `@myofficehrm/storybook` production build PASS with the
+  generated `outline-hidden` utility confirmed present in the compiled
+  CSS. No visual change in standard rendering; no props/API changes.
 - **Design-system contract remediation — `DESIGN.md` audit findings in
   `packages/ui`** (2026-12-22, `feature/design-audit-remediation`,
   uncommitted pending owner review):

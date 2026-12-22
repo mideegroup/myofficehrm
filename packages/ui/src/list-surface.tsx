@@ -270,7 +270,7 @@ export function ListSurface<TRow>({
           }
           className={cn(
             clickable &&
-              "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              "cursor-pointer focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
           )}
         >
           {columns.map((column) => (
@@ -300,7 +300,7 @@ export function ListSurface<TRow>({
                       rowActionTriggerRef.current = event.currentTarget;
                       event.stopPropagation();
                     }}
-                    className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <MoreHorizontal size={17} aria-hidden="true" />
                   </DropdownMenuTrigger>
@@ -358,7 +358,7 @@ export function ListSurface<TRow>({
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2.5">
-            <label className="flex h-10 w-full max-w-sm items-center gap-2 rounded-lg border border-input bg-background px-3 text-muted-foreground transition-colors focus-within:ring-2 focus-within:ring-ring">
+            <label className="flex h-10 w-full max-w-sm items-center gap-2 rounded-lg border border-input bg-background px-3 text-muted-foreground transition-colors focus-within:outline-hidden focus-within:ring-2 focus-within:ring-ring">
               <Search size={17} aria-hidden="true" />
               <span className="sr-only">{search.label}</span>
               <input
@@ -420,7 +420,7 @@ export function ListSurface<TRow>({
                       key={filter.key}
                       type="button"
                       onClick={filter.onRemove}
-                      className="flex h-7 items-center gap-1.5 rounded-full border border-accent-30 bg-accent-10 px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:bg-accent-30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="flex h-7 items-center gap-1.5 rounded-full border border-accent-30 bg-accent-10 px-2.5 text-[11px] font-semibold text-foreground transition-colors hover:bg-accent-30 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {filter.label} <X size={12} aria-hidden="true" />
                     </button>

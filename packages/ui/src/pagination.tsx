@@ -51,7 +51,7 @@ export function Pagination({
   const to = Math.min(page * pageSize, total);
 
   const navButtonCx =
-    "grid size-7 place-items-center rounded-md border border-border text-muted-foreground transition-colors enabled:hover:bg-muted disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "grid size-7 place-items-center rounded-md border border-border text-muted-foreground transition-colors enabled:hover:bg-muted disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
     <div
@@ -99,7 +99,7 @@ export function Pagination({
               aria-current={page === item ? "page" : undefined}
               className={cn(
                 "grid size-7 place-items-center rounded-md border text-xs font-medium tabular-nums transition-colors",
-                "disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                 page === item
                   ? "border-accent-30 bg-accent-10 font-bold text-accent"
                   : "border-border text-muted-foreground enabled:hover:bg-muted",
