@@ -7,6 +7,42 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **UX surface scaffolds — spec `18` first platform implementation**
+  (2026-12-22, `feature/spec-18-ux-scaffolds`, uncommitted pending owner
+  review): `packages/ui` gains the shared `Alert`, `RecordSheet`,
+  `ListSurface`, and `LoadMorePagination` components with component-level
+  Storybook coverage. `RecordSheet` implements controlled baseline/draft
+  editing, editable/fixed detail rows, first-class tabs, tri-state
+  `saved | conflict | error` settlement, caller-localized success/error copy,
+  save-pending lane freezing, an attempt-correlated `beginSave`/`completeSave`
+  external conflict-retry lifecycle with stale/foreign completion rejection,
+  malformed-completion fallback hardening, StrictMode-safe controller-mediated
+  unsaved-change guarding, and `beforeunload` protection; its framework-free
+  interaction machine and rendered guard/controller behavior are unit-tested.
+  The package-owned `wrapRecordSheetSave` seam correlates concurrent-record
+  keep-mine retries at the persistence boundary, while the explicit
+  `persistenceOwnerRebasesBaseline` prop lets that controller own baseline
+  adoption without a parallel writeback; a proof-only jsdom
+  composition harness in `apps/web` drives the real `useConcurrentRecord`
+  hook and conflict modal against the real `RecordSheet` through saved,
+  conflict, error, retry-freeze/settlement, advanced-baseline cancel and
+  dirty-guard lanes. `ListSurface` implements
+  the canonical PageIntro/search/filter/table composition, controlled
+  first-click-ascending sorting, count-pill semantics, complete
+  loading/empty/error/permission-denied inventory, keyboard and pointer row
+  activation isolated from row-action menus, nested cell controls/labels,
+  editable content and portalled select/menu/popover composite surfaces, and
+  built-in
+  `ConfirmDialog`/`ReasonDialog` row-action flow; its pure helpers and rendered
+  interaction branches are unit-tested. `LoadMorePagination` standardizes
+  cursor continuation while the existing numbered `Pagination` remains
+  unchanged. `SheetCloseButton` now accepts ordinary Radix close props,
+  `SortableHead` accepts the unsorted state, `StatusPill` info labels use the
+  same neutral-on-tint contrast rule as the other status tones, and
+  horizontally scrollable `Table` regions are keyboard-focusable. The UI
+  package now runs Vitest state-machine and jsdom component lanes. No live
+  surfaces, API, contracts, database, router, wizard, or reference-prototype
+  files changed.
 - **Spec: UX surface conventions — `18` approved** (2026-12-21,
   `feature/ui-prototype-scaffolds`; docs only): new spec
   `18-UX-Surface-Conventions` v0.1, status normative on owner approval — the

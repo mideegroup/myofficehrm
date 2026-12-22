@@ -81,14 +81,24 @@ export function SheetDescription({
   );
 }
 
-/** Standard header close button — place inside SheetHeader. */
-export function SheetCloseButton() {
+/** Standard header close button — place inside SheetHeader. Ordinary Radix
+ *  close props pass through so a surface can disable the lane or localize the
+ *  label while keeping the canonical chrome. */
+export function SheetCloseButton({
+  className,
+  children,
+  ...props
+}: ComponentProps<typeof SheetPrimitive.Close>) {
   return (
     <SheetPrimitive.Close
       aria-label="Close"
-      className="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+        className,
+      )}
+      {...props}
     >
-      <X size={19} />
+      {children ?? <X size={19} aria-hidden="true" />}
     </SheetPrimitive.Close>
   );
 }

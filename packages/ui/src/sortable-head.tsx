@@ -15,13 +15,13 @@ export function SortableHead({
 }: {
   label: string;
   sortKey: string;
-  sort: { key: string; dir: SortDir };
+  sort: { key: string; dir: SortDir } | undefined;
   onSort: (key: string) => void;
   className?: string | undefined;
 }) {
-  const active = sort.key === sortKey;
+  const active = sort?.key === sortKey;
   const Icon = active
-    ? sort.dir === "asc"
+    ? sort?.dir === "asc"
       ? ArrowUp
       : ArrowDown
     : ArrowUpDown;
@@ -29,7 +29,7 @@ export function SortableHead({
     <TableHead
       className={cn("text-[10px] font-bold tracking-[0.08em]", className)}
       aria-sort={
-        active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"
+        active ? (sort?.dir === "asc" ? "ascending" : "descending") : "none"
       }
     >
       <button

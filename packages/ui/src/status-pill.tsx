@@ -8,11 +8,12 @@ import { cn } from "./lib/utils";
  *  tints) and the status colour itself is ~3:1 on a 10% tint (fails
  *  §4's AA floor for 11px text). The solid status colour survives as
  *  the DOT — the glance cue is the hue, the label is neutral text.
- *  `info`/`neutral` keep their already-vetted pairings. */
+ *  `info` follows the same neutral-label rule; `neutral` keeps its
+ *  already-vetted muted pairing. */
 const TONES: Record<StatusTone, { chip: string; dot: string }> = {
   success: { chip: "bg-success/10 text-foreground", dot: "bg-success" },
   warning: { chip: "bg-warning/10 text-foreground", dot: "bg-warning" },
-  info: { chip: "bg-accent-10 text-accent", dot: "bg-accent" },
+  info: { chip: "bg-accent-10 text-foreground", dot: "bg-accent" },
   danger: {
     chip: "bg-destructive/10 text-foreground",
     dot: "bg-destructive",
