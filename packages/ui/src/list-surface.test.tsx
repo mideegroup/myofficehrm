@@ -36,6 +36,12 @@ const ROW: Row = {
   team: "People Operations",
 };
 
+const SECOND_ROW: Row = {
+  id: "e-1088",
+  name: "Diego Silva",
+  team: "Engineering",
+};
+
 const COLUMNS: readonly ListSurfaceColumn<Row>[] = [
   {
     key: "id",
@@ -95,6 +101,22 @@ async function selectRowAction(label: string) {
   await user.click(screen.getByRole("button", { name: "Row actions" }));
   await user.click(await screen.findByRole("menuitem", { name: label }));
   return user;
+}
+
+async function selectRowActionWithKeyboard(label: string, rowIndex = 0) {
+  const user = userEvent.setup();
+  const trigger = screen.getAllByRole("button", { name: "Row actions" })[
+    rowIndex
+  ];
+  if (trigger === undefined) {
+    throw new Error(`missing row action trigger at index ${rowIndex}`);
+  }
+  trigger.focus();
+  await user.keyboard("{Enter}");
+  const item = await screen.findByRole("menuitem", { name: label });
+  item.focus();
+  await user.keyboard("{Enter}");
+  return { user, trigger };
 }
 
 describe("ListSurface rendering branches", () => {
@@ -811,6 +833,109 @@ describe("ListSurface row activation and row actions", () => {
       expect(
         screen.queryByRole("dialog", { name: "Reject Aanya Rao's request?" }),
       ).toBeNull();
+    });
+  });
+
+  async function openConfirmDialogOnSecondRow() {
+    renderSurface({
+      rows: [ROW, SECOND_ROW],
+      rowActions: () => [
+        {
+          key: "archive",
+          label: "Archive",
+          destructive: true,
+          confirmation: {
+            kind: "confirm",
+            title: "Archive employee?",
+            confirmLabel: "Archive employee",
+            cancelLabel: "Keep active",
+          },
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+    const opened = await selectRowActionWithKeyboard("Archive", 1);
+    expect(
+      await screen.findByRole("dialog", { name: "Archive employee?" }),
+    ).toBeTruthy();
+    return opened;
+  }
+
+  async function openReasonDialogOnSecondRow() {
+    renderSurface({
+      rows: [ROW, SECOND_ROW],
+      rowActions: () => [
+        {
+          key: "purge",
+          label: "Purge",
+          destructive: true,
+          confirmation: {
+            kind: "reason",
+            title: "Purge employee?",
+            reasonLabel: "Reason",
+            confirmLabel: "Purge employee",
+            cancelLabel: "Keep record",
+          },
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+    const opened = await selectRowActionWithKeyboard("Purge", 1);
+    expect(
+      await screen.findByRole("dialog", { name: "Purge employee?" }),
+    ).toBeTruthy();
+    return opened;
+  }
+
+  it("confirm cancellation restores focus to the initiating row action button", async () => {
+    const { user, trigger } = await openConfirmDialogOnSecondRow();
+
+    await user.click(screen.getByRole("button", { name: "Keep active" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Archive employee?" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it("confirm Escape restores focus to the initiating row action button", async () => {
+    const { user, trigger } = await openConfirmDialogOnSecondRow();
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Archive employee?" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it("reason cancellation restores focus to the initiating row action button", async () => {
+    const { user, trigger } = await openReasonDialogOnSecondRow();
+
+    await user.click(screen.getByRole("button", { name: "Keep record" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Purge employee?" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it("reason Escape restores focus to the initiating row action button", async () => {
+    const { user, trigger } = await openReasonDialogOnSecondRow();
+
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("dialog", { name: "Purge employee?" }),
+      ).toBeNull();
+      expect(document.activeElement).toBe(trigger);
     });
   });
 });

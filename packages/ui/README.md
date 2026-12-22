@@ -132,6 +132,20 @@ package intentionally does not invent a take-theirs edit-exit operation; the
 live-surface migration needs an explicit owner/contract decision for that
 non-save resolution path.
 
+**Known limitation — save-error layout on short viewports (deferred):** the
+`RecordSheet` save-error banner currently reserves space outside the
+scrollable editor region, between the fixed identity block and the edit
+footer. On very short viewports (a phone in landscape is the reproducing
+shape) the editor can collapse toward zero height and the save/cancel footer
+can be pushed out of reach, so the user cannot correct the draft the banner
+asks them to fix — defeating spec `18` §4's "edits are never lost to a
+failed save" posture in that configuration. The deferred fix is structural,
+not a patch: move the banner inside the same scroll region as the editor for
+both the tabbed and untabbed layouts, let the identity block participate in
+scrolling on constrained heights, and keep the edit footer reachable.
+Surfaces composing `RecordSheet` MUST NOT work around this locally — the
+correction lands in the scaffold so every consumer converges.
+
 `ListSurface` sorting and search inputs are controlled. `nextListSort` is the
 pure transition helper: the first click on a column is ascending and repeated
 clicks toggle direction. Filter controls and active-filter chips are slots;

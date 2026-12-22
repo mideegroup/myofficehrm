@@ -525,6 +525,13 @@ function RecordSheetForRecord(props: RecordSheetProps) {
   };
 
   const bodySections = sections === undefined ? undefined : sections;
+  const selectedTab = tabs?.find((tab) => tab.key === activeTab);
+  const selectedTabHasEditableFields =
+    tabs === undefined ||
+    (selectedTab?.sections?.some((section) =>
+      section.fields.some((field) => field.editor !== undefined),
+    ) ??
+      false);
 
   return (
     <>
@@ -559,20 +566,22 @@ function RecordSheetForRecord(props: RecordSheetProps) {
             <span className="mt-2.5">
               <StatusPill status={identity.status} tone={identity.statusTone} />
             </span>
-            {!state.editing && (canEdit || actions !== undefined) && (
-              <div className="mt-4 flex flex-wrap justify-center gap-2">
-                {canEdit && (
-                  <Button
-                    variant="secondary"
-                    className="h-9"
-                    onClick={() => machine.startEdit()}
-                  >
-                    <Pencil size={15} aria-hidden="true" /> {labels.edit}
-                  </Button>
-                )}
-                {actions}
-              </div>
-            )}
+            {!state.editing &&
+              ((canEdit && selectedTabHasEditableFields) ||
+                actions !== undefined) && (
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  {canEdit && selectedTabHasEditableFields && (
+                    <Button
+                      variant="secondary"
+                      className="h-9"
+                      onClick={() => machine.startEdit()}
+                    >
+                      <Pencil size={15} aria-hidden="true" /> {labels.edit}
+                    </Button>
+                  )}
+                  {actions}
+                </div>
+              )}
           </div>
 
           {tabs === undefined ? (

@@ -1,5 +1,5 @@
 import { AlertTriangle } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Button } from "./button";
 import {
   Dialog,
@@ -21,6 +21,7 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   destructive = true,
   onConfirm,
+  onCloseAutoFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -30,10 +31,12 @@ export function ConfirmDialog({
   cancelLabel?: string | undefined;
   destructive?: boolean | undefined;
   onConfirm: () => void;
+  onCloseAutoFocus?:
+    ComponentProps<typeof DialogContent>["onCloseAutoFocus"] | undefined;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
+      <DialogContent className="max-w-sm" onCloseAutoFocus={onCloseAutoFocus}>
         <div className="flex items-start gap-3.5">
           <span
             className={cn(

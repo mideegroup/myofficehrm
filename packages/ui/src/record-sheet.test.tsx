@@ -319,6 +319,22 @@ async function expectDuplicateEditableKeyRejection(useTabs: boolean) {
   }
 }
 
+describe("RecordSheet edit affordance", () => {
+  it("shows Edit only while the selected tab exposes editable fields", async () => {
+    renderWithController({ useTabs: true });
+    const user = userEvent.setup();
+
+    expect(screen.getByRole("button", { name: LABELS.edit })).toBeTruthy();
+
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    expect(screen.getByText("Activity lane content")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: LABELS.edit })).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "Details" }));
+    expect(screen.getByRole("button", { name: LABELS.edit })).toBeTruthy();
+  });
+});
+
 describe("RecordSheet controller registration lifetime", () => {
   it("routes controller-mediated leaves through the mounted sheet dirty guard", async () => {
     const view = renderWithController();

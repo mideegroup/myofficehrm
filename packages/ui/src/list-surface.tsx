@@ -1,5 +1,5 @@
 import { ChevronDown, Filter, MoreHorizontal, Search, X } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Alert } from "./alert";
 import { Button } from "./button";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -147,6 +147,7 @@ export function ListSurface<TRow>({
   const [filtersOpen, setFiltersOpen] = useState(filters?.defaultOpen ?? true);
   const [pendingAction, setPendingAction] =
     useState<PendingListSurfaceAction<TRow> | null>(null);
+  const rowActionTriggerRef = useRef<HTMLButtonElement | null>(null);
   const panelId = `${useId().replace(/[^A-Za-z0-9_-]/g, "-")}-filters`;
   const columnCount = columns.length + (rowActions === undefined ? 0 : 1);
   const permissionDenied = state.kind === "permission-denied";
@@ -157,6 +158,12 @@ export function ListSurface<TRow>({
     context: { reason?: string | undefined },
   ) => {
     void action.onSelect(row, context);
+  };
+
+  const restoreRowActionFocus = (event: Event) => {
+    event.preventDefault();
+    const trigger = rowActionTriggerRef.current;
+    if (trigger?.isConnected === true) trigger.focus();
   };
 
   const selectAction = (row: TRow, action: ListSurfaceRowAction<TRow>) => {
@@ -277,8 +284,17 @@ export function ListSurface<TRow>({
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     aria-label={rowActionsLabel}
-                    onClick={(event) => event.stopPropagation()}
-                    onKeyDown={(event) => event.stopPropagation()}
+                    onFocus={(event) => {
+                      rowActionTriggerRef.current = event.currentTarget;
+                    }}
+                    onClick={(event) => {
+                      rowActionTriggerRef.current = event.currentTarget;
+                      event.stopPropagation();
+                    }}
+                    onKeyDown={(event) => {
+                      rowActionTriggerRef.current = event.currentTarget;
+                      event.stopPropagation();
+                    }}
                     className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <MoreHorizontal size={17} aria-hidden="true" />
@@ -500,6 +516,7 @@ export function ListSurface<TRow>({
           confirmLabel={pendingAction.confirmation.confirmLabel}
           cancelLabel={pendingAction.confirmation.cancelLabel}
           destructive={pendingAction.action.destructive === true}
+          onCloseAutoFocus={restoreRowActionFocus}
           onConfirm={() =>
             executeAction(pendingAction.row, pendingAction.action, {})
           }
@@ -519,6 +536,7 @@ export function ListSurface<TRow>({
           cancelLabel={pendingAction.confirmation.cancelLabel}
           maxLength={pendingAction.confirmation.maxLength}
           destructive={pendingAction.action.destructive === true}
+          onCloseAutoFocus={restoreRowActionFocus}
           onConfirm={(reason) => {
             const completed = completeListSurfaceReasonAction(
               pendingAction,

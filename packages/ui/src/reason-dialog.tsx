@@ -1,5 +1,10 @@
 import { AlertTriangle } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Button } from "./button";
 import {
   Dialog,
@@ -29,6 +34,7 @@ export function ReasonDialog({
   destructive = true,
   maxLength = 2000,
   onConfirm,
+  onCloseAutoFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -41,6 +47,8 @@ export function ReasonDialog({
   destructive?: boolean | undefined;
   maxLength?: number | undefined;
   onConfirm: (reason: string) => void;
+  onCloseAutoFocus?:
+    ComponentProps<typeof DialogContent>["onCloseAutoFocus"] | undefined;
 }) {
   const [reason, setReason] = useState("");
   // Re-opening always starts empty — a stale reason must never leak
@@ -51,7 +59,7 @@ export function ReasonDialog({
   const trimmed = reason.trim();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-sm">
+      <DialogContent className="max-w-sm" onCloseAutoFocus={onCloseAutoFocus}>
         <div className="flex items-start gap-3.5">
           <span
             className={cn(

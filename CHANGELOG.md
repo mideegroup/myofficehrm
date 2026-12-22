@@ -1124,6 +1124,26 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Spec 18 review UX fixes — tab-sensitive edit + row-action focus return**
+  (2026-12-22, `feature/spec-18-ux-scaffolds`, uncommitted pending owner
+  review): tabbed `RecordSheet` now renders Edit only while the selected tab
+  exposes editable detail rows, so read-only tabs no longer open empty edit
+  sessions; regression coverage moves from a read-only tab to an editable tab
+  and verifies the affordance appears only where editors exist. `ListSurface`
+  captures the initiating row overflow trigger for keyboard and pointer
+  activation and threads optional close-autofocus handlers through
+  `ConfirmDialog`/`ReasonDialog`; cancel and Escape restore focus to the
+  correct row's button even though the originating menu item has unmounted.
+  The third review finding — the save-error banner reserving space outside
+  the scrollable editor so short viewports can collapse the editor and push
+  the edit footer out of reach — is explicitly deferred as structural
+  follow-up and recorded as a known limitation in `packages/ui/README.md`
+  (banner moves inside the editor scroll region; identity block scrolls on
+  constrained heights; footer stays reachable). Verification: `packages/ui`
+  tests 108/108; package build/typecheck/lint PASS;
+  web typecheck and Storybook typecheck/lint PASS; `pnpm format:check` PASS;
+  real-browser keyboard smoke for cancel and Escape PASS.
+
 - **Compose pass-through for additional cluster URLs** (2026-12-20,
   `feature/tenant-placement-routing` — uncommitted pending owner review):
   the canonical api service now list-passes `BUSINESS_DATABASE_URLS`.
