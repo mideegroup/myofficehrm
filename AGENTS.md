@@ -184,6 +184,9 @@ proves every denied edge fires and every allowed edge stays silent
 - **Bootstrap:** `pnpm install` → `pnpm turbo build typecheck lint` →
   `pnpm test` → `pnpm format:check` — the full gate every change must
   pass.
+- **Design system:** changes to `packages/theme`, `packages/ui`,
+  Storybook, or `apps/web` UI must follow `DESIGN.md` — its token,
+  typography, layout, and component-anatomy rules are review guardrails.
 - **DB-gated specs:** they skip without env vars, so root `pnpm test`
   never exercises them — when touching code-owned registry/nav data
   (`NAV_ROUTE_REGISTRY`, `BUILTIN_NAV`, widget/icon/scheme vocabularies),
