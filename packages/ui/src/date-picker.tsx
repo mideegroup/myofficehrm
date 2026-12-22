@@ -60,7 +60,7 @@ function Calendar({
             onClick={() =>
               onMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))
             }
-            className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ChevronLeft size={15} />
           </button>
@@ -70,7 +70,7 @@ function Calendar({
             onClick={() =>
               onMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))
             }
-            className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ChevronRight size={15} />
           </button>
@@ -96,7 +96,7 @@ function Calendar({
               onClick={() => onSelect(d)}
               aria-pressed={sel}
               className={cn(
-                "grid h-8 place-items-center rounded-md text-[13px] transition-colors",
+                "grid h-8 place-items-center rounded-md text-[13px] tabular-nums transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                 !inMonth && "text-muted-foreground",
                 inMonth && !sel && "text-foreground hover:bg-muted",
                 isToday && !sel && "font-bold text-accent",
@@ -138,8 +138,8 @@ export function DatePicker({
           type="button"
           disabled={disabled}
           className={cn(
-            "flex h-9 w-52 items-center gap-2 rounded-lg border border-input bg-background px-2.5 text-left text-sm shadow-sm transition-colors",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "flex h-9 w-52 items-center gap-2 rounded-lg border border-input bg-background px-2.5 text-left text-sm tabular-nums shadow-sm transition-colors",
+            "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
             "disabled:cursor-not-allowed disabled:opacity-50",
             className,
           )}

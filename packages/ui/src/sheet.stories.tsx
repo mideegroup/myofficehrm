@@ -61,3 +61,21 @@ export const Open: Story = {
     </Sheet>
   ),
 };
+
+/** Dark mode — mounted-open sheet pinned dark: edge-flush card surface,
+ *  bordered compact header and shadow-lg in dark mode. */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  render: () => (
+    <Sheet open>
+      <SheetContent>
+        <SheetHeader>
+          <SheetTitle>PANEL</SheetTitle>
+          <SheetCloseButton />
+        </SheetHeader>
+        <SheetDescription>Side panel.</SheetDescription>
+        <div className="p-5 text-sm text-muted-foreground">Content area.</div>
+      </SheetContent>
+    </Sheet>
+  ),
+};

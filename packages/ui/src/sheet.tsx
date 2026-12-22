@@ -61,7 +61,7 @@ export function SheetTitle({
   return (
     <SheetPrimitive.Title
       className={cn(
-        "text-[11px] font-bold tracking-[0.12em] text-muted-foreground",
+        "text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground",
         className,
       )}
       {...props}
@@ -93,7 +93,7 @@ export function SheetCloseButton({
     <SheetPrimitive.Close
       aria-label="Close"
       className={cn(
-        "grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+        "grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
         className,
       )}
       {...props}

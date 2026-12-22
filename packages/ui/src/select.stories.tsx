@@ -89,3 +89,37 @@ export const Disabled: Story = {
     </div>
   ),
 };
+
+/** Dark mode — valued, invalid and disabled triggers pinned via story globals. */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  render: () => (
+    <div className="grid w-80 gap-3">
+      <Select defaultValue="hr">
+        <SelectTrigger>
+          <SelectValue placeholder="Pick a department" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="eng">Engineering</SelectItem>
+          <SelectItem value="hr">Human Resources</SelectItem>
+        </SelectContent>
+      </Select>
+      <Select>
+        <SelectTrigger aria-invalid="true">
+          <SelectValue placeholder="Pick a department" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="eng">Engineering</SelectItem>
+        </SelectContent>
+      </Select>
+      <Select disabled>
+        <SelectTrigger>
+          <SelectValue placeholder="Pick a department" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="eng">Engineering</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+  ),
+};

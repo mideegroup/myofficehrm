@@ -50,3 +50,25 @@ export const WithFooterActions: Story = {
     </Card>
   ),
 };
+
+/** Dark mode — bordered card with header/footer rhythm pinned via story globals. */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  render: (args) => (
+    <Card {...args} className="w-80">
+      <CardHeader>
+        <CardTitle>Approve request?</CardTitle>
+        <CardDescription>Aanya Rao · Annual leave · 3 days</CardDescription>
+      </CardHeader>
+      <CardContent className="text-sm text-muted-foreground">
+        Starts Monday — overlaps with one other team absence.
+      </CardContent>
+      <CardFooter className="justify-end gap-2">
+        <Button variant="secondary" size="sm">
+          Decline
+        </Button>
+        <Button size="sm">Approve</Button>
+      </CardFooter>
+    </Card>
+  ),
+};

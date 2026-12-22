@@ -63,3 +63,22 @@ export const AsChild: Story = {
 export const Disabled: Story = {
   args: { disabled: true },
 };
+
+/**
+ * Dark mode — all five variants plus disabled, pinned via story globals so
+ * the dark render is reviewable without the toolbar. Every semantic role
+ * must survive both modes and all fifteen schemes (spec 17 §3).
+ */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  render: () => (
+    <div className="flex flex-wrap items-center gap-3">
+      <Button>Primary</Button>
+      <Button variant="accent">Accent</Button>
+      <Button variant="secondary">Secondary</Button>
+      <Button variant="destructive">Destructive</Button>
+      <Button variant="ghost">Ghost</Button>
+      <Button disabled>Disabled</Button>
+    </div>
+  ),
+};

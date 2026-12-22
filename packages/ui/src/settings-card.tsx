@@ -4,11 +4,14 @@ import { useState } from "react";
 import { Button } from "./button";
 import { ConfirmDialog } from "./confirm-dialog";
 import { Input } from "./input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./select";
 import { Switch } from "./switch";
-
-const SELECT_CX =
-  "h-9 w-52 rounded-lg border border-input bg-background px-2.5 text-sm text-foreground shadow-sm " +
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** One row of a settings card. `key` is the row's label + identity;
  *  `type` picks the control — `toggle` reads `"on"`/`"off"` values,
@@ -108,16 +111,21 @@ export function SettingsCard({
                 aria-label={`${option.key} ${values[option.key] === "on" ? "enabled" : "disabled"}`}
               />
             ) : option.type === "select" ? (
-              <select
-                id={`${title}-${index}`}
+              <Select
                 value={values[option.key]}
-                onChange={(e) => setValue(option.key, e.target.value)}
-                className={SELECT_CX}
+                onValueChange={(v) => setValue(option.key, v)}
               >
-                {(option.choices ?? []).map((x) => (
-                  <option key={x}>{x}</option>
-                ))}
-              </select>
+                <SelectTrigger id={`${title}-${index}`} className="w-52">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(option.choices ?? []).map((x) => (
+                    <SelectItem key={x} value={x}>
+                      {x}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             ) : (
               <Input
                 id={`${title}-${index}`}

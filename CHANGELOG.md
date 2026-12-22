@@ -1142,6 +1142,66 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Forced-colors keyboard focus visibility — `packages/ui` focus
+  treatments** (2026-12-22, `feature/design-audit-remediation`,
+  uncommitted pending owner review): forced-colors mode (Windows
+  contrast themes) suppresses box shadows, so the accent focus ring is
+  invisible there — and every control that also removed the browser
+  outline fallback with `focus-visible:outline-none` left keyboard
+  focus with no visible indicator at all. All ring-based focus
+  treatments across the fourteen affected components now use
+  `focus-visible:outline-hidden` — visually identical in standard mode
+  (the transparent outline never renders) while forced-colors mode
+  forces the fallback outline to a visible system color. The same
+  fallback lands on the ListSurface search field's `focus-within` ring
+  wrapper. Coverage spans Button, Checkbox, RadioGroup, Switch, Input,
+  Textarea, Select trigger, Tabs, Dialog/Sheet close buttons, calendar
+  month navigation + day cells + trigger, file-upload dropzone + row
+  removal, pagination arrows + numbered buttons, and ListSurface rows,
+  row actions, and filter chips. A source-scan regression guard bans
+  `focus-visible:outline-none` in component sources and requires the
+  `outline-hidden` fallback wherever the ring treatment appears — proven
+  red against an offender fixture before passing. Verification:
+  `packages/ui` typecheck/lint PASS, 111/111 tests PASS, package build
+  PASS; `@myofficehrm/storybook` production build PASS with the
+  generated `outline-hidden` utility confirmed present in the compiled
+  CSS. No visual change in standard rendering; no props/API changes.
+- **Design-system contract remediation — `DESIGN.md` audit findings in
+  `packages/ui`** (2026-12-22, `feature/design-audit-remediation`,
+  uncommitted pending owner review):
+  a read-only compliance audit of `packages/ui/src` against root
+  `DESIGN.md` (token/step-state, radius/elevation, anatomy/interactive-state,
+  and Storybook coverage rules) found zero token violations and two P2
+  contract breaks, all remediated here with public props/APIs unchanged.
+  `SettingsCard` select rows no longer bypass the shared form anatomy with
+  a hand-classed native `<select>` — they compose the canonical
+  `Select`/`SelectTrigger`/`SelectContent`/`SelectItem` primitive, gaining
+  the correct 12px padding, disabled treatment, `aria-invalid` lane, and
+  the popover content anatomy. Component polish per the audit: switch thumb
+  shadow enters the `shadow-sm` vocabulary (bare `shadow` resolved outside
+  the token system and never rethemed); eyebrow uppercase is enforced in
+  CSS on `PageIntro` and `SheetTitle` rather than by consumer convention;
+  `tabular-nums` lands on the numeric lanes the typography rule names
+  (calendar day grid + date trigger, pagination summary and page buttons,
+  `ListSurface` count pill + filter-count badge, reason character count,
+  stepper numerals); `ConfirmDialog`/`ReasonDialog` footers reuse the shared
+  `DialogFooter` responsive stacking anatomy; ad-hoc icon buttons in
+  pagination, the calendar, and file rows carry the canonical 2px accent
+  focus ring. `Pagination` gains clean ellipsis windowing — first/last and
+  current±1 always visible, single-page gaps filled rather than ellipsed,
+  at most two ellipses so the lane stays one compact row at any page count
+  — plus numbered buttons disabled while `loading`, and a `ManyPages` story
+  rendering first/middle/last positions. Storybook coverage: pinned
+  dark-mode story variants (`globals: { mode: "dark" }`) for every anatomy
+  carrier — Button, Input, Textarea, Select, Card, Table, StatusPill,
+  Alert, Dialog, Sheet, ListSurface — so light/dark parity stops being
+  manual-toolbar-only and dark regressions become reviewable artifacts.
+  Verification: `packages/ui` typecheck/lint PASS, 109/109 tests PASS,
+  package build PASS; `@myofficehrm/storybook` typecheck/lint/build PASS;
+  `@myofficehrm/web` consumer typecheck PASS; rendered-browser verification
+  of the dark-mode pinned stories (button variants, full status-pill map,
+  loaded ListSurface), the pagination window positions, and the reworked
+  SettingsCard select rows PASS at desktop and mobile viewports.
 - **Row-action focus return — mouse-open capture completion** (2026-12-22,
   `feature/spec-18-ux-scaffolds`, uncommitted pending owner review):
   completes the keyboard-lane focus restoration below. Radix opens the row

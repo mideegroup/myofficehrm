@@ -24,7 +24,7 @@ export function Stepper({
               <span
                 aria-current={active ? "step" : undefined}
                 className={cn(
-                  "grid size-7 place-items-center rounded-full border-2 text-xs font-bold transition-colors",
+                  "grid size-7 place-items-center rounded-full border-2 text-xs font-bold tabular-nums transition-colors",
                   done && "border-accent bg-accent text-accent-foreground",
                   active && "border-accent bg-accent-10 text-accent",
                   !done &&

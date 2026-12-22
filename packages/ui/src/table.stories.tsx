@@ -130,3 +130,39 @@ export const Selected: Story = {
     </Table>
   ),
 };
+
+/** Dark mode — rows, muted secondary text, status badges and the accent-10
+ *  selected-row fill pinned dark. */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  render: (args) => (
+    <Table {...args}>
+      <Header />
+      <TableBody>
+        {rows.map((r, i) => (
+          <TableRow key={r.name} data-state={i === 1 ? "selected" : undefined}>
+            <TableCell>
+              <span className="flex items-center gap-2.5">
+                <Avatar
+                  initials={r.name
+                    .split(" ")
+                    .map((w) => w[0])
+                    .join("")}
+                  size="sm"
+                />
+                <span className="font-medium">{r.name}</span>
+              </span>
+            </TableCell>
+            <TableCell className="text-muted-foreground">{r.type}</TableCell>
+            <TableCell className="text-muted-foreground">{r.days}</TableCell>
+            <TableCell>
+              <Badge variant={r.status === "success" ? "success" : "warning"}>
+                {r.status === "success" ? "Approved" : "Pending"}
+              </Badge>
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  ),
+};

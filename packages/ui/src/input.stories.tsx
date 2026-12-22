@@ -52,3 +52,15 @@ export const Types: Story = {
     </div>
   ),
 };
+
+/** Dark mode — default, invalid and disabled pinned via story globals. */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  render: () => (
+    <div className="grid w-80 gap-3">
+      <Input defaultValue="Aanya Rao" />
+      <Input aria-invalid="true" defaultValue="EMP-014" />
+      <Input disabled placeholder="Not editable" />
+    </div>
+  ),
+};

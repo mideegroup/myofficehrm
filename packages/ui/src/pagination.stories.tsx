@@ -39,3 +39,34 @@ export const Interactive: Story = {
     );
   },
 };
+
+/** Windowing — first/last and current±1 stay visible, single-page gaps are
+ *  filled rather than ellipsed, and large totals never grow the lane beyond
+ *  one compact row. Shown at the first, middle and last page. */
+export const ManyPages: Story = {
+  render: () => (
+    <div className="grid gap-4">
+      <Pagination
+        page={1}
+        total={487}
+        pageSize={10}
+        itemLabel="employees"
+        onPage={() => undefined}
+      />
+      <Pagination
+        page={25}
+        total={487}
+        pageSize={10}
+        itemLabel="employees"
+        onPage={() => undefined}
+      />
+      <Pagination
+        page={49}
+        total={487}
+        pageSize={10}
+        itemLabel="employees"
+        onPage={() => undefined}
+      />
+    </div>
+  ),
+};
