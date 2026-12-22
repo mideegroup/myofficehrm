@@ -17,7 +17,7 @@ export function PageIntro({
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div>
-        <div className="text-[11px] font-bold tracking-[0.12em] text-accent">
+        <div className="text-[11px] font-bold uppercase tracking-[0.12em] text-accent">
           {eyebrow}
         </div>
         <h1 className="mt-1.5 text-2xl font-semibold tracking-tight sm:text-3xl">

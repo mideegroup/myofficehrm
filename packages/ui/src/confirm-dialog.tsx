@@ -5,6 +5,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "./dialog";
@@ -59,7 +60,7 @@ export function ConfirmDialog({
             )}
           </DialogHeader>
         </div>
-        <div className="mt-2 flex justify-end gap-2">
+        <DialogFooter className="mt-2">
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             {cancelLabel}
           </Button>
@@ -72,7 +73,7 @@ export function ConfirmDialog({
           >
             {confirmLabel}
           </Button>
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

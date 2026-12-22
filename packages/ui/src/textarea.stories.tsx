@@ -37,3 +37,15 @@ export const Invalid: Story = {
 export const Disabled: Story = {
   args: { disabled: true, placeholder: "Read-only" },
 };
+
+/** Dark mode — default, invalid and disabled pinned via story globals. */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  render: () => (
+    <div className="grid w-80 gap-3">
+      <Textarea defaultValue="Notes for the fictional employee record." />
+      <Textarea aria-invalid="true" defaultValue="Too short" />
+      <Textarea disabled placeholder="Read-only" />
+    </div>
+  ),
+};

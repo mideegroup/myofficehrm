@@ -830,3 +830,11 @@ export const RowActionConfirm: Story = {
 export const RowActionReason: Story = {
   render: () => <RowActionDemo kind="reason" />,
 };
+
+/** Dark mode — the loaded paged surface pinned dark: search field, filter
+ *  toggle, table card, sortable headers, row hover/selection tokens and the
+ *  pagination footer in one canvas. */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  render: () => <LoadedPagedDemo />,
+};

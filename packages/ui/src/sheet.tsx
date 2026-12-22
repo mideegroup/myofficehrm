@@ -61,7 +61,7 @@ export function SheetTitle({
   return (
     <SheetPrimitive.Title
       className={cn(
-        "text-[11px] font-bold tracking-[0.12em] text-muted-foreground",
+        "text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground",
         className,
       )}
       {...props}

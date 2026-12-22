@@ -52,3 +52,10 @@ export const Default: Story = {};
 export const Open: Story = {
   args: { defaultOpen: true },
 };
+
+/** Dark mode — open dialog over the foreground/40 scrim, pinned dark:
+ *  popover surface, border, shadow-lg and 2px backdrop blur in dark mode. */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  args: { defaultOpen: true },
+};

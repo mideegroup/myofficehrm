@@ -38,3 +38,17 @@ export const ToneOverride: Story = {
     </div>
   ),
 };
+
+/** Dark mode — the full status map pinned dark: tinted chips, solid dots
+ *  and neutral labels are the densest tone surface in the system. */
+export const DarkMode: Story = {
+  globals: { mode: "dark" },
+  render: () => (
+    <div className="flex flex-wrap items-center gap-2">
+      {Object.keys(statusTints).map((status) => (
+        <StatusPill key={status} status={status} />
+      ))}
+      <StatusPill status="Unmapped status" />
+    </div>
+  ),
+};

@@ -10,6 +10,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "./dialog";
@@ -95,11 +96,11 @@ export function ReasonDialog({
             onChange={(event) => setReason(event.target.value)}
             className="min-h-24"
           />
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs tabular-nums text-muted-foreground">
             {reason.length}/{maxLength}
           </p>
         </div>
-        <div className="mt-2 flex justify-end gap-2">
+        <DialogFooter className="mt-2">
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             {cancelLabel}
           </Button>
@@ -113,7 +114,7 @@ export function ReasonDialog({
           >
             {confirmLabel}
           </Button>
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

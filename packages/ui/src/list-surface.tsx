@@ -388,7 +388,7 @@ export function ListSurface<TRow>({
                 />
                 {filters.toggleLabel}
                 {filters.activeFilters.length > 0 && (
-                  <span className="grid size-[18px] place-items-center rounded-full bg-accent text-[10px] font-bold text-accent-foreground">
+                  <span className="grid size-[18px] place-items-center rounded-full bg-accent text-[10px] font-bold tabular-nums text-accent-foreground">
                     {filters.activeFilters.length}
                   </span>
                 )}
@@ -454,7 +454,7 @@ export function ListSurface<TRow>({
                 <h2 className="text-[15px] font-semibold tracking-tight">
                   {tableTitle}
                   {typeof totalCount === "number" && (
-                    <span className="ml-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-bold text-muted-foreground">
+                    <span className="ml-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-bold tabular-nums text-muted-foreground">
                       {totalCount}
                     </span>
                   )}

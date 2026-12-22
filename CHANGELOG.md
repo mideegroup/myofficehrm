@@ -1142,6 +1142,42 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Design-system contract remediation — `DESIGN.md` audit findings in
+  `packages/ui`** (2026-12-22, `feature/design-audit-remediation`,
+  uncommitted pending owner review):
+  a read-only compliance audit of `packages/ui/src` against root
+  `DESIGN.md` (token/step-state, radius/elevation, anatomy/interactive-state,
+  and Storybook coverage rules) found zero token violations and two P2
+  contract breaks, all remediated here with public props/APIs unchanged.
+  `SettingsCard` select rows no longer bypass the shared form anatomy with
+  a hand-classed native `<select>` — they compose the canonical
+  `Select`/`SelectTrigger`/`SelectContent`/`SelectItem` primitive, gaining
+  the correct 12px padding, disabled treatment, `aria-invalid` lane, and
+  the popover content anatomy. Component polish per the audit: switch thumb
+  shadow enters the `shadow-sm` vocabulary (bare `shadow` resolved outside
+  the token system and never rethemed); eyebrow uppercase is enforced in
+  CSS on `PageIntro` and `SheetTitle` rather than by consumer convention;
+  `tabular-nums` lands on the numeric lanes the typography rule names
+  (calendar day grid + date trigger, pagination summary and page buttons,
+  `ListSurface` count pill + filter-count badge, reason character count,
+  stepper numerals); `ConfirmDialog`/`ReasonDialog` footers reuse the shared
+  `DialogFooter` responsive stacking anatomy; ad-hoc icon buttons in
+  pagination, the calendar, and file rows carry the canonical 2px accent
+  focus ring. `Pagination` gains clean ellipsis windowing — first/last and
+  current±1 always visible, single-page gaps filled rather than ellipsed,
+  at most two ellipses so the lane stays one compact row at any page count
+  — plus numbered buttons disabled while `loading`, and a `ManyPages` story
+  rendering first/middle/last positions. Storybook coverage: pinned
+  dark-mode story variants (`globals: { mode: "dark" }`) for every anatomy
+  carrier — Button, Input, Textarea, Select, Card, Table, StatusPill,
+  Alert, Dialog, Sheet, ListSurface — so light/dark parity stops being
+  manual-toolbar-only and dark regressions become reviewable artifacts.
+  Verification: `packages/ui` typecheck/lint PASS, 109/109 tests PASS,
+  package build PASS; `@myofficehrm/storybook` typecheck/lint/build PASS;
+  `@myofficehrm/web` consumer typecheck PASS; rendered-browser verification
+  of the dark-mode pinned stories (button variants, full status-pill map,
+  loaded ListSurface), the pagination window positions, and the reworked
+  SettingsCard select rows PASS at desktop and mobile viewports.
 - **Row-action focus return — mouse-open capture completion** (2026-12-22,
   `feature/spec-18-ux-scaffolds`, uncommitted pending owner review):
   completes the keyboard-lane focus restoration below. Radix opens the row
