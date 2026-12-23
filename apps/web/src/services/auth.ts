@@ -9,7 +9,6 @@ import type {
 } from "@myofficehrm/contracts";
 import {
   api,
-  applyTenantEntry,
   applyTokens,
   clearTenantEntry,
   clearTokens,
@@ -20,9 +19,12 @@ import {
  * The `/auth` surface (`13` §4, adr/0006 as amended by adr/0008) — thin
  * wrappers over the api transport in `./api.ts`, in the two-step
  * exchange: global login → platform token + memberships; then
- * `select-tenant` → the tenant token for one tenant. Credential routes
- * pass `refreshOnUnauthenticated: false`: their 401s are answers, not
- * session-expiry signals.
+ * `select-tenant` → the tenant token for one tenant. Credential/token-
+ * consuming routes and re-authenticated writes pass
+ * `refreshOnUnauthenticated: false`: their 401s are answers, not
+ * session-expiry signals. Ordinary platform-authenticated operations —
+ * including tenant selection and enrollment/step-up confirmation — use
+ * the transport's default exactly-once refresh-and-retry recovery.
  *
  * The tenant id sent to `select-tenant` is a REQUEST, never a
  * resolution source: the api re-verifies membership authoritatively and
@@ -68,14 +70,19 @@ export const authApi = {
     return data;
   },
 
-  /** Enter one tenant — stores the tenant token in memory. */
+  /**
+   * Ask to enter one tenant. The returned tenant credential is deliberately
+   * NOT applied here: entry attempts can race across automatic bootstrap and
+   * user selection, so the auth provider must first prove the answer is still
+   * the current attempt and then call `applyTenantEntry` itself. Keeping the
+   * credential write out of this boundary makes a late answer inert instead
+   * of merely hiding its context update after the token was already swapped.
+   */
   async selectTenant(tenantId: string): Promise<SelectTenantData> {
     const { data } = await api<SelectTenantData>("/auth/select-tenant", {
       method: "POST",
       body: { tenantId },
-      refreshOnUnauthenticated: false,
     });
-    applyTenantEntry(data);
     return data;
   },
 
@@ -102,7 +109,6 @@ export const authApi = {
     await api("/auth/mfa/confirm", {
       method: "POST",
       body: { code },
-      refreshOnUnauthenticated: false,
     });
   },
 
@@ -115,7 +121,6 @@ export const authApi = {
     await api("/auth/mfa/step-up", {
       method: "POST",
       body: input,
-      refreshOnUnauthenticated: false,
     });
   },
 

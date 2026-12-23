@@ -434,20 +434,26 @@ export function refreshSession(): Promise<RefreshedSession | undefined> {
 }
 
 async function reselect(): Promise<SelectTenantData | undefined> {
-  if (entered === undefined) return undefined;
+  const target = entered;
+  if (target === undefined) return undefined;
   try {
     const { data } = await attempt<SelectTenantData>(
       "POST",
       "/auth/select-tenant",
-      entered,
+      target,
       undefined,
     );
+    // The user may leave the tenant — or a fresh explicit entry may win —
+    // while refresh re-entry is in flight. That newer credential state must
+    // not be overwritten by the older re-entry response.
+    if (entered !== target) return undefined;
     applyTenantEntry(data);
     return data;
   } catch {
     // Re-entry refused (revoked principal, policy change) — the
-    // platform session survives; the shell drops to the picker.
-    clearTenantEntry();
+    // platform session survives; the shell drops to the picker. A newer
+    // entry/leave transition owns the credential state instead.
+    if (entered === target) clearTenantEntry();
     return undefined;
   }
 }
@@ -496,10 +502,14 @@ export interface ApiRequestOptions {
   /** JSON-serialized, or a `FormData` for the multipart upload mounts. */
   body?: unknown;
   /**
-   * `false` on credential routes (login, refresh, logout, mfa/verify):
-   * their 401s carry `UNAUTHENTICATED`-class codes that must surface to
-   * the caller — a refresh attempted FOR a failed credential call would
-   * loop on the rotating credential. Everything else refreshes once.
+   * `false` on credential/token-consuming routes (login, refresh,
+   * logout, mfa/verify, password-reset and public token confirmation)
+   * and on re-authenticated writes (change-password, email/recovery
+   * writes, mfa/disable): their 401s are answers that must surface to
+   * the caller — a refresh attempted FOR a failed credential or
+   * re-authentication call would loop on the rotating credential.
+   * Ordinary authenticated operations use the default exactly-once
+   * single-flight refresh-and-retry recovery.
    */
   refreshOnUnauthenticated?: boolean;
   /**
@@ -513,9 +523,10 @@ export interface ApiRequestOptions {
 
 /**
  * Canon request: unwraps `DataEnvelope<T>`, throws `ApiError` for the
- * error envelope / transport failures, and recovers once on
- * `CSRF_FAILED` (re-mint + retry) and `UNAUTHENTICATED` (single-flight
- * refresh + retry).
+ * error envelope / transport failures, and recovers at most once on
+ * `CSRF_FAILED` (re-mint + retry) and at most once on `UNAUTHENTICATED`
+ * (single-flight refresh + retry); the two bounded recoveries may compose
+ * in either order for one original request.
  */
 export async function api<T>(
   path: string,
@@ -525,28 +536,45 @@ export async function api<T>(
   const idempotencyKey = MUTATING_METHODS.has(method)
     ? (options.idempotencyKey ?? crypto.randomUUID())
     : undefined;
-  try {
-    return await attempt<T>(method, path, options.body, idempotencyKey);
-  } catch (error) {
-    if (error instanceof ApiError && error.is(AUTH_ERROR_CODES.CSRF_FAILED)) {
-      await mintCsrfToken();
+  // Recovery is a bounded state machine, not nested catch-and-return
+  // branches: one csrf re-mint and one bearer refresh may compose in either
+  // order (a rotated csrf pair can precede an expired bearer, and a refresh
+  // itself rotates the csrf pair). Neither flag is reset by the other
+  // recovery, so each original request can perform each recovery at most
+  // once and can never loop.
+  let csrfRecovered = false;
+  let bearerRefreshed = false;
+  for (;;) {
+    try {
       return await attempt<T>(method, path, options.body, idempotencyKey);
-    }
-    if (
-      error instanceof ApiError &&
-      error.is(AUTH_ERROR_CODES.UNAUTHENTICATED) &&
-      (options.refreshOnUnauthenticated ?? true)
-    ) {
-      const session = await refreshSession();
-      // A tenant call retries only when the tenant was re-entered — a
-      // platform-only session would just 401 again.
+    } catch (error) {
       if (
-        session !== undefined &&
-        (isPlatformPath(path) || session.tenant !== undefined)
+        !csrfRecovered &&
+        error instanceof ApiError &&
+        error.is(AUTH_ERROR_CODES.CSRF_FAILED)
       ) {
-        return await attempt<T>(method, path, options.body, idempotencyKey);
+        csrfRecovered = true;
+        await mintCsrfToken();
+        continue;
       }
+      if (
+        !bearerRefreshed &&
+        error instanceof ApiError &&
+        error.is(AUTH_ERROR_CODES.UNAUTHENTICATED) &&
+        (options.refreshOnUnauthenticated ?? true)
+      ) {
+        bearerRefreshed = true;
+        const session = await refreshSession();
+        // A tenant call retries only when the tenant was re-entered — a
+        // platform-only session would just 401 again.
+        if (
+          session !== undefined &&
+          (isPlatformPath(path) || session.tenant !== undefined)
+        ) {
+          continue;
+        }
+      }
+      throw error;
     }
-    throw error;
   }
 }

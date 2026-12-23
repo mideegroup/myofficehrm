@@ -1,33 +1,201 @@
-import { Button, Field, Input } from "@myofficehrm/ui";
-import { Building2, ChevronRight, ShieldCheck, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import type { MembershipView } from "@myofficehrm/contracts";
+import { AUTH_ERROR_CODES } from "@myofficehrm/contracts";
+import {
+  Alert,
+  Avatar,
+  Button,
+  Card,
+  CardContent,
+  CardFooter,
+  EmptyState,
+  Field,
+  Input,
+  Skeleton,
+  StatusPill,
+} from "@myofficehrm/ui";
+import { Building2, ChevronRight, Loader2, SearchX } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 
-import { ApiError } from "../../services/api";
+import { t } from "../../i18n";
+import { ApiError, CLIENT_ERROR_CODES } from "../../services/api";
 import { authApi } from "../../services/auth";
 import { usePinLight } from "../../theme/use-pin-light";
 import { useAuth } from "./auth-context";
+import type { AutoEntryFailure } from "./auth-context";
 
 function redirectTarget(state: unknown): string {
   const from = (state as { from?: unknown } | null)?.from;
   return typeof from === "string" && from.startsWith("/") ? from : "/";
 }
 
+type MembershipsState =
+  | { kind: "loading" }
+  | { kind: "error"; error: unknown }
+  | { kind: "ready"; memberships: MembershipView[] };
+
+function tenantInitials(name: string): string {
+  const words = name.trim().split(/\s+/u).filter(Boolean);
+  if (words.length === 0) return "?";
+  if (words.length === 1) {
+    return Array.from(words[0] ?? "")
+      .slice(0, 2)
+      .join("")
+      .toUpperCase();
+  }
+  return words
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0] ?? "")
+    .join("")
+    .toUpperCase();
+}
+
+function FailureAlert({
+  title,
+  message,
+  actionLabel,
+  disabled = false,
+  onAction,
+}: {
+  title: string;
+  message: string;
+  actionLabel: string;
+  disabled?: boolean;
+  onAction: () => void;
+}) {
+  return (
+    <Alert tone="danger" title={title}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="min-w-0 flex-1">{message}</span>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={disabled}
+          onClick={onAction}
+        >
+          {actionLabel}
+        </Button>
+      </div>
+    </Alert>
+  );
+}
+
+function MembershipRowsSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" aria-label={label} className="space-y-2">
+      {Array.from({ length: 3 }, (_, index) => (
+        <div
+          key={index}
+          aria-hidden="true"
+          className="flex items-center gap-3 rounded-lg border border-border px-3 py-3"
+        >
+          <Skeleton className="size-9 rounded-full" />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <Skeleton className="h-3.5 w-2/5" />
+            <Skeleton className="h-3 w-1/4" />
+          </div>
+          <Skeleton className="size-4 rounded-sm" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ActiveMembershipRow({
+  membership,
+  pending,
+  anyPending,
+  onChoose,
+}: {
+  membership: MembershipView;
+  pending: boolean;
+  anyPending: boolean;
+  onChoose: (tenantId: string) => void;
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        disabled={anyPending}
+        aria-busy={pending ? true : undefined}
+        onClick={() => onChoose(membership.tenantId)}
+        className="flex w-full items-center gap-3 rounded-lg border border-border px-3 py-3 text-left transition-colors hover:border-accent-30 hover:bg-muted-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 disabled:opacity-50"
+      >
+        <Avatar initials={tenantInitials(membership.name)} aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">
+            {membership.name}
+          </span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {membership.slug}
+          </span>
+        </span>
+        {pending ? (
+          <Loader2
+            size={16}
+            aria-hidden="true"
+            className="shrink-0 animate-spin text-muted-foreground"
+          />
+        ) : (
+          <ChevronRight
+            size={16}
+            aria-hidden="true"
+            className="shrink-0 text-muted-foreground"
+          />
+        )}
+      </button>
+    </li>
+  );
+}
+
+function InformationalMembershipRow({
+  membership,
+}: {
+  membership: MembershipView;
+}) {
+  const invited = membership.status === "invited";
+  return (
+    <li>
+      <div className="flex items-center gap-3 rounded-lg border border-border bg-background px-3 py-3">
+        <Avatar initials={tenantInitials(membership.name)} aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium text-foreground">
+            {membership.name}
+          </span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {membership.slug}
+          </span>
+        </span>
+        <StatusPill
+          status={
+            invited
+              ? t("tenantPicker.statusPending")
+              : t("tenantPicker.statusDisabled")
+          }
+          tone={invited ? "warning" : "neutral"}
+        />
+      </div>
+    </li>
+  );
+}
+
 /**
- * `/select-tenant` (adr/0008) — the second step of the token exchange:
- * the Account's memberships (from the derived index; the server
- * re-verifies on entry) as a picker. Also hosts the MFA step-up prompt
- * when a tenant answers `MFA_STEP_UP_REQUIRED` — the factor is verified
- * ONCE for the platform session, then entry is retried.
+ * `/select-tenant` (adr/0008) — the second step of the token exchange. The
+ * picker presentation is fetched fresh from `/auth/memberships` on every
+ * mount; `select-tenant` remains the authoritative access decision. The
+ * route also hosts the MFA step-up prompt when a tenant answers
+ * `MFA_STEP_UP_REQUIRED` — the factor is verified once for the platform
+ * session, then entry is retried.
  */
 export function TenantPickerPage() {
   usePinLight();
   const {
     status,
-    memberships,
     tenant,
     entryGate,
+    autoEntryFailure,
     enterTenant,
     clearGate,
     signOut,
@@ -35,29 +203,126 @@ export function TenantPickerPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const destination = redirectTarget(location.state);
+  const [membershipsState, setMembershipsState] = useState<MembershipsState>({
+    kind: "loading",
+  });
+  const membershipRequestRef = useRef(0);
   const [pendingId, setPendingId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [entryFailure, setEntryFailure] = useState<AutoEntryFailure | null>(
+    null,
+  );
+  const [query, setQuery] = useState("");
   const [code, setCode] = useState("");
+  const [stepUpFieldError, setStepUpFieldError] = useState<string | undefined>(
+    undefined,
+  );
+  const [stepUpError, setStepUpError] = useState<unknown>(null);
+  const [stepUpPending, setStepUpPending] = useState(false);
+
+  const stepUpChallenge =
+    entryGate?.kind === "mfa-step-up" ? entryGate.challenge : null;
+  const enrollmentGate = entryGate?.kind === "mfa-enrollment";
+
+  const loadMemberships = useCallback(() => {
+    const request = ++membershipRequestRef.current;
+    setMembershipsState({ kind: "loading" });
+    void authApi.memberships().then(
+      (memberships) => {
+        if (membershipRequestRef.current !== request) return;
+        setMembershipsState({ kind: "ready", memberships });
+      },
+      (error: unknown) => {
+        if (membershipRequestRef.current !== request) return;
+        setMembershipsState({ kind: "error", error });
+      },
+    );
+  }, []);
 
   useEffect(() => {
-    if (entryGate?.kind === "mfa-enrollment") {
-      navigate("/mfa-enroll", { replace: true, state: location.state });
+    if (status !== "authenticated" || tenant !== null || enrollmentGate) {
+      return;
     }
-  }, [entryGate, navigate, location.state]);
+    loadMemberships();
+    return () => {
+      membershipRequestRef.current += 1;
+    };
+  }, [status, tenant, enrollmentGate, loadMemberships]);
+
+  useEffect(() => {
+    setCode("");
+    setStepUpFieldError(undefined);
+    setStepUpError(null);
+    setStepUpPending(false);
+  }, [stepUpChallenge]);
 
   if (status !== "authenticated") return <Navigate to="/login" replace />;
   if (tenant !== null) return <Navigate to={destination} replace />;
+  // A tenant-entry gate is the newest authoritative answer and outranks the
+  // retryable automatic-failure lane. Return the gate route instead of
+  // painting a merged picker frame while an effect navigates away.
+  if (entryGate?.kind === "mfa-enrollment") {
+    return <Navigate to="/mfa-enroll" replace state={location.state} />;
+  }
+
+  const transportErrorText = (
+    error: unknown,
+    genericKey: string,
+    requestIdKey: string,
+  ): string => {
+    if (error instanceof ApiError) {
+      if (error.is(CLIENT_ERROR_CODES.NETWORK_ERROR)) {
+        return t("tenantPicker.errors.network");
+      }
+      if (error.requestId !== undefined) {
+        return t(requestIdKey, { requestId: error.requestId });
+      }
+    }
+    return t(genericKey);
+  };
+
+  const entryErrorText = (failure: AutoEntryFailure): string => {
+    if (failure.kind === "denied") return t("tenantPicker.errors.entryDenied");
+    return transportErrorText(
+      failure.error,
+      "tenantPicker.errors.entry",
+      "tenantPicker.errors.entryWithReference",
+    );
+  };
+
+  const loadErrorText = (error: unknown): string =>
+    transportErrorText(
+      error,
+      "tenantPicker.errors.load",
+      "tenantPicker.errors.loadWithReference",
+    );
+
+  const stepUpErrorText = (error: unknown): string => {
+    if (error instanceof ApiError) {
+      if (error.is(AUTH_ERROR_CODES.MFA_FAILED)) {
+        return t("tenantPicker.stepUp.badFactor");
+      }
+      if (error.is(AUTH_ERROR_CODES.UNAUTHENTICATED)) {
+        return t("tenantPicker.stepUp.expired");
+      }
+    }
+    return transportErrorText(
+      error,
+      "tenantPicker.stepUp.error",
+      "tenantPicker.stepUp.errorWithReference",
+    );
+  };
 
   const choose = async (tenantId: string): Promise<void> => {
+    if (pendingId !== null) return;
     setPendingId(tenantId);
-    setError(null);
+    setEntryFailure(null);
     try {
       const result = await enterTenant(tenantId);
       if (result.kind === "denied") {
-        setError("That organization is not available to your account.");
+        setEntryFailure({ tenantId, kind: "denied" });
       }
-    } catch {
-      setError("Something went wrong — try again.");
+    } catch (error) {
+      setEntryFailure({ tenantId, kind: "error", error });
     } finally {
       setPendingId(null);
     }
@@ -67,7 +332,13 @@ export function TenantPickerPage() {
     event.preventDefault();
     if (entryGate?.kind !== "mfa-step-up") return;
     const value = code.trim();
-    setError(null);
+    if (value === "") {
+      setStepUpFieldError(t("tenantPicker.stepUp.required"));
+      return;
+    }
+    setStepUpFieldError(undefined);
+    setStepUpError(null);
+    setStepUpPending(true);
     try {
       await authApi.stepUpMfa({
         challenge: entryGate.challenge,
@@ -77,108 +348,227 @@ export function TenantPickerPage() {
       const target = entryGate.tenantId;
       clearGate();
       await choose(target);
-    } catch (err) {
-      setError(
-        err instanceof ApiError && err.status === 401
-          ? "That code didn't work — try again."
-          : "Something went wrong — try again.",
-      );
+    } catch (error) {
+      setStepUpError(error);
+    } finally {
+      setStepUpPending(false);
     }
   };
 
+  const memberships =
+    membershipsState.kind === "ready" ? membershipsState.memberships : [];
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const filteredMemberships =
+    normalizedQuery === ""
+      ? memberships
+      : memberships.filter(
+          (membership) =>
+            membership.name.toLocaleLowerCase().includes(normalizedQuery) ||
+            membership.slug.toLocaleLowerCase().includes(normalizedQuery),
+        );
+  const showSearch = memberships.length >= 6;
+
   return (
-    <main className="grid min-h-screen place-items-center bg-background px-6">
+    <main className="flex min-h-screen items-center justify-center bg-background px-6 py-10">
       <div className="w-full max-w-[440px]">
-        <h1 className="text-[28px] font-semibold leading-tight tracking-tight">
-          Choose an organization
-        </h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Your account belongs to more than one organization.
-        </p>
+        <header>
+          <h1 className="text-[30px] font-semibold leading-[1.2] tracking-tight text-foreground">
+            {t("tenantPicker.title")}
+          </h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {t("tenantPicker.subtitle")}
+          </p>
+        </header>
 
-        {entryGate?.kind === "mfa-step-up" ? (
-          <form
-            onSubmit={stepUp}
-            className="mt-6 flex flex-col gap-4"
-            noValidate
-          >
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <ShieldCheck size={16} aria-hidden="true" />
-              This organization requires two-factor verification.
-            </div>
-            <Field label="Authentication code" htmlFor="step-up-code" required>
-              <Input
-                id="step-up-code"
-                autoFocus
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                value={code}
-                onChange={(event) => setCode(event.target.value)}
-                className="h-12"
+        <Card className="mt-8 overflow-hidden">
+          <CardContent className="space-y-4 p-5 pt-5">
+            {autoEntryFailure !== null && (
+              <FailureAlert
+                title={
+                  autoEntryFailure.kind === "denied"
+                    ? t("tenantPicker.errors.entryDeniedTitle")
+                    : t("tenantPicker.errors.entryErrorTitle")
+                }
+                message={entryErrorText(autoEntryFailure)}
+                actionLabel={t("tenantPicker.retry")}
+                disabled={pendingId !== null}
+                onAction={() => void choose(autoEntryFailure.tenantId)}
               />
-            </Field>
-            <Button type="submit" className="h-12 w-full font-bold">
-              Verify and continue
-            </Button>
-            <Button type="button" variant="ghost" onClick={clearGate}>
-              Back to organizations
-            </Button>
-          </form>
-        ) : (
-          <ul className="mt-6 flex flex-col gap-2" aria-label="Organizations">
-            {memberships.length === 0 && (
-              <li className="text-sm text-muted-foreground">
-                Your account is not a member of any organization yet — accept an
-                invitation to get started.
-              </li>
             )}
-            {memberships.map((m) => (
-              <li key={m.tenantId}>
-                <button
-                  type="button"
-                  disabled={pendingId !== null}
-                  onClick={() => void choose(m.tenantId)}
-                  aria-busy={pendingId === m.tenantId}
-                  className="flex w-full items-center gap-3 rounded-xl border border-border px-4 py-3 text-left transition-colors hover:bg-muted disabled:opacity-60"
-                >
-                  <Building2 size={18} aria-hidden="true" />
-                  <span className="flex-1">
-                    <span className="block font-medium">{m.name}</span>
-                    <span className="block text-xs text-muted-foreground">
-                      {m.slug}
-                    </span>
-                  </span>
-                  <ChevronRight size={16} aria-hidden="true" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+            {entryFailure !== null && (
+              <FailureAlert
+                title={
+                  entryFailure.kind === "denied"
+                    ? t("tenantPicker.errors.entryDeniedTitle")
+                    : t("tenantPicker.errors.entryErrorTitle")
+                }
+                message={entryErrorText(entryFailure)}
+                actionLabel={t("tenantPicker.retry")}
+                disabled={pendingId !== null}
+                onAction={() => void choose(entryFailure.tenantId)}
+              />
+            )}
 
-        {error !== null && (
-          <div
-            role="alert"
-            className="mt-4 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-sm text-destructive"
-          >
-            <X size={15} className="shrink-0" aria-hidden="true" />
-            {error}
-          </div>
-        )}
+            {entryGate?.kind === "mfa-step-up" ? (
+              <div className="space-y-4">
+                <Alert tone="info" title={t("tenantPicker.stepUp.title")}>
+                  {t("tenantPicker.stepUp.description")}
+                </Alert>
+                <form onSubmit={stepUp} className="space-y-4" noValidate>
+                  <Field
+                    label={t("tenantPicker.stepUp.label")}
+                    htmlFor="step-up-code"
+                    description={t("tenantPicker.stepUp.inputDescription")}
+                    error={stepUpFieldError}
+                    required
+                  >
+                    <Input
+                      id="step-up-code"
+                      autoFocus
+                      inputMode="text"
+                      autoComplete="one-time-code"
+                      required
+                      disabled={stepUpPending}
+                      value={code}
+                      onChange={(event) => setCode(event.target.value)}
+                      className="h-12"
+                      aria-invalid={stepUpFieldError !== undefined}
+                      aria-describedby={
+                        stepUpFieldError === undefined
+                          ? "step-up-code-desc"
+                          : "step-up-code-err"
+                      }
+                    />
+                  </Field>
+                  {stepUpError !== null && (
+                    <Alert tone="danger">{stepUpErrorText(stepUpError)}</Alert>
+                  )}
+                  <Button
+                    type="submit"
+                    disabled={stepUpPending}
+                    className="h-12 w-full font-bold"
+                  >
+                    {stepUpPending
+                      ? t("tenantPicker.stepUp.submitting")
+                      : t("tenantPicker.stepUp.submit")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="w-full"
+                    disabled={stepUpPending}
+                    onClick={() => {
+                      setCode("");
+                      setStepUpFieldError(undefined);
+                      setStepUpError(null);
+                      clearGate();
+                    }}
+                  >
+                    {t("tenantPicker.stepUp.back")}
+                  </Button>
+                </form>
+              </div>
+            ) : (
+              <>
+                {showSearch && (
+                  <Input
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    aria-label={t("tenantPicker.searchLabel")}
+                    placeholder={t("tenantPicker.searchPlaceholder")}
+                    className="h-10"
+                  />
+                )}
 
-        <div className="mt-6 flex items-center gap-4">
-          <Button type="button" variant="ghost" onClick={() => void signOut()}>
-            Sign out
-          </Button>
-          {/* Global credentials live outside any workspace — the only
-              path here for a user with no usable membership. */}
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => navigate("/account/security")}
-          >
-            Account security
-          </Button>
-        </div>
+                {membershipsState.kind === "loading" && (
+                  <MembershipRowsSkeleton label={t("tenantPicker.loading")} />
+                )}
+
+                {membershipsState.kind === "error" && (
+                  <FailureAlert
+                    title={t("tenantPicker.errors.loadErrorTitle")}
+                    message={loadErrorText(membershipsState.error)}
+                    actionLabel={t("tenantPicker.retry")}
+                    onAction={loadMemberships}
+                  />
+                )}
+
+                {membershipsState.kind === "ready" &&
+                  memberships.length === 0 && (
+                    <EmptyState
+                      icon={Building2}
+                      title={t("tenantPicker.emptyTitle")}
+                      description={t("tenantPicker.emptyDescription")}
+                    />
+                  )}
+
+                {membershipsState.kind === "ready" &&
+                  memberships.length > 0 &&
+                  filteredMemberships.length === 0 && (
+                    <EmptyState
+                      icon={SearchX}
+                      title={t("tenantPicker.filterEmptyTitle")}
+                      description={t("tenantPicker.filterEmptyDescription")}
+                      action={
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setQuery("")}
+                        >
+                          {t("tenantPicker.clearSearch")}
+                        </Button>
+                      }
+                    />
+                  )}
+
+                {membershipsState.kind === "ready" &&
+                  filteredMemberships.length > 0 && (
+                    <ul
+                      className="space-y-2"
+                      aria-label={t("tenantPicker.listLabel")}
+                    >
+                      {filteredMemberships.map((membership) =>
+                        membership.status === "active" ? (
+                          <ActiveMembershipRow
+                            key={membership.tenantId}
+                            membership={membership}
+                            pending={pendingId === membership.tenantId}
+                            anyPending={pendingId !== null}
+                            onChoose={(tenantId) => void choose(tenantId)}
+                          />
+                        ) : (
+                          <InformationalMembershipRow
+                            key={membership.tenantId}
+                            membership={membership}
+                          />
+                        ),
+                      )}
+                    </ul>
+                  )}
+              </>
+            )}
+          </CardContent>
+          <CardFooter className="items-center justify-between gap-2 border-t border-border p-4 px-5">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => void signOut()}
+            >
+              {t("tenantPicker.signOut")}
+            </Button>
+            {/* Global credentials live outside any workspace — the only
+                path here for a user with no usable membership. */}
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => navigate("/account/security")}
+            >
+              {t("tenantPicker.accountSecurity")}
+            </Button>
+          </CardFooter>
+        </Card>
       </div>
     </main>
   );

@@ -1142,6 +1142,52 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Tenant selection flow — session recovery, fresh memberships, and picker
+  polish** (2026-12-23, `bugfix/select-tenant-flow`, uncommitted pending
+  owner review): `selectTenant`, `confirmMfa`, and `stepUpMfa` now use the
+  web transport's single-flight, exactly-once refresh-and-retry recovery for
+  an expired platform bearer, while credential/token-consuming and
+  re-authenticated writes keep their opt-out; negative transport pins prove
+  exact `UNAUTHENTICATED` answers on login/change-password plus tenant-access
+  and MFA answers never trigger refresh. Transport recovery is
+  a bounded state machine: one CSRF re-mint and one bearer refresh compose in
+  either order per original request without resetting each other or looping.
+  The auth provider no longer swallows automatic tenant-entry failure: denial
+  and transport errors are recorded until a fresh attempt/session transition,
+  MFA gates stay gates, successful entry clears the lane, and an
+  unauthenticated transition wins over late failures. Entry attempts are
+  generation-guarded before credential application — a late automatic success
+  or MFA gate cannot overwrite a newer manual selection, fresh session
+  adoption, tenant switch, or sign-out, and refresh-time tenant re-entry
+  can neither overwrite nor clear a newer explicit entry. `/select-tenant`
+  now fetches `/auth/memberships` on every ordinary picker mount — but not
+  when an MFA enrollment gate supersedes the body — and renders a
+  loading/error/ready state machine rather than the
+  stale login snapshot — shape-mirrored skeleton rows, persistent retryable
+  `Alert` lanes with network/request-id-aware copy, canonical zero/filter-empty
+  states, selectable active rows, informational Pending/Disabled rows, and
+  six-or-more name/slug search. The route is recomposed as the documented
+  centered 440px workspace card with a bordered footer (Sign out / Account
+  security), fully localized `tenantPicker.*` copy, and the gate-first MFA
+  enrollment redirect plus in-card step-up flow. Role display is explicitly
+  deferred future backend/product work: `MembershipView` carries no role
+  data, so this branch neither extends the contract nor invents a badge. No
+  backend, API-contract, database, or spec-normative text changed.
+  Verification: `@myofficehrm/web` 14/14 files and 190/190 tests PASS;
+  `pnpm turbo build typecheck lint` 45/45 tasks PASS; root `pnpm test`
+  31/31 tasks PASS; role-canonical DB-gated
+  `src/auth-flows.integration.spec.ts` 1/1 file and 58/58 tests PASS;
+  `pnpm format:check` PASS; impeccable detector `--json --changed` returned
+  `[]`. Manual acceptance: canonical provisioning restored the fixed demo
+  tenant without manual SQL; `admin@demo.local` automatic entry reached the
+  shell and self-healed the membership index to one active row; sign-in
+  network/resource timing used same-origin `/api/*` (`login` 201,
+  `select-tenant` 201, `/auth/me` 200, no CORS failure); the auto-entry
+  failure alert's retry entered the tenant; Account security opened from
+  the picker footer without entering a tenant; the post-race-guard smoke
+  sign-out/sign-in path again auto-entered Demo Tenant. MFA step-up and
+  invited/disabled rows had no pre-existing live fixtures and are covered
+  by jsdom tests instead.
 - **Forced-colors keyboard focus visibility — `packages/ui` focus
   treatments** (2026-12-22, `feature/design-audit-remediation`,
   uncommitted pending owner review): forced-colors mode (Windows
