@@ -318,6 +318,57 @@ export const en: TranslationDictionary = {
     other: "{{count}}",
   },
 
+  // ── Tenant picker (`adr/0008`) ────────────────────────────────────
+  "tenantPicker.title": "Choose an organization",
+  "tenantPicker.subtitle": "Select the organization you want to open.",
+  "tenantPicker.searchLabel": "Search organizations",
+  "tenantPicker.searchPlaceholder": "Search organizations",
+  "tenantPicker.loading": "Loading organizations…",
+  "tenantPicker.listLabel": "Organizations",
+  "tenantPicker.emptyTitle": "No organizations yet",
+  "tenantPicker.emptyDescription": "Accept an invitation to get started.",
+  "tenantPicker.filterEmptyTitle": "No matching organizations",
+  "tenantPicker.filterEmptyDescription": "Try a different name or slug.",
+  "tenantPicker.clearSearch": "Clear search",
+  "tenantPicker.statusPending": "Pending",
+  "tenantPicker.statusDisabled": "Disabled",
+  "tenantPicker.retry": "Try again",
+  "tenantPicker.signOut": "Sign out",
+  "tenantPicker.accountSecurity": "Account security",
+  "tenantPicker.errors.network":
+    "Can't reach the server — check your connection.",
+  "tenantPicker.errors.entryDeniedTitle": "Organization unavailable",
+  "tenantPicker.errors.entryDenied":
+    "That organization is not available to your account.",
+  "tenantPicker.errors.entryErrorTitle": "Couldn't open organization",
+  "tenantPicker.errors.entry":
+    "Something went wrong while opening that organization — try again.",
+  "tenantPicker.errors.entryWithReference":
+    "Something went wrong while opening that organization — try again. Reference: {{requestId}}",
+  "tenantPicker.errors.loadErrorTitle": "Couldn't load organizations",
+  "tenantPicker.errors.load":
+    "Something went wrong while loading your organizations — try again.",
+  "tenantPicker.errors.loadWithReference":
+    "Something went wrong while loading your organizations — try again. Reference: {{requestId}}",
+  "tenantPicker.stepUp.title": "Two-factor verification required",
+  "tenantPicker.stepUp.description":
+    "This organization requires two-factor verification before you can open it.",
+  "tenantPicker.stepUp.label": "Verification code",
+  "tenantPicker.stepUp.inputDescription":
+    "Enter the 6-digit code from your authenticator app, or a recovery code.",
+  "tenantPicker.stepUp.required": "Enter a verification code.",
+  "tenantPicker.stepUp.submit": "Verify and continue",
+  "tenantPicker.stepUp.submitting": "Verifying…",
+  "tenantPicker.stepUp.back": "Back to organizations",
+  "tenantPicker.stepUp.badFactor":
+    "That code didn't work — check it and try again.",
+  "tenantPicker.stepUp.expired":
+    "This verification challenge has expired — go back and choose the organization again.",
+  "tenantPicker.stepUp.error":
+    "Something went wrong while verifying — try again.",
+  "tenantPicker.stepUp.errorWithReference":
+    "Something went wrong while verifying — try again. Reference: {{requestId}}",
+
   // ── Concurrent-edit conflict modal (`02` §10.1) ───────────────────
   "concurrency.title": "This record changed while you were editing",
   "concurrency.changedBy": "{{name}} saved changes after you opened it.",

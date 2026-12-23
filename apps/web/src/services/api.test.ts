@@ -14,6 +14,7 @@ import {
   onTenantEntryChanged,
   type ConcurrentModificationApiError,
 } from "./api";
+import { authApi } from "./auth";
 
 /**
  * Transport-canon tests for the api client (P1-T9, `08` §7 "tests
@@ -84,18 +85,29 @@ function errorEnvelope(code: string, message = "nope"): unknown {
   return { error: { code, message, requestId: "req-err" } };
 }
 
-/** Last fetch call's RequestInfo + headers, typed loosely for asserts. */
-function lastCall(fetchMock: ReturnType<typeof vi.fn>): {
+/** One fetch call's RequestInfo + headers, typed loosely for asserts. */
+function callAt(
+  fetchMock: ReturnType<typeof vi.fn>,
+  index: number,
+): {
   url: string;
   headers: Headers;
   method: string;
+  body: string | undefined;
 } {
-  const [input, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];
+  const [input, init] = fetchMock.mock.calls[index] as [string, RequestInit];
   return {
     url: input,
     headers: new Headers(init?.headers),
     method: init?.method ?? "GET",
+    body: typeof init?.body === "string" ? init.body : undefined,
   };
+}
+
+function lastCall(
+  fetchMock: ReturnType<typeof vi.fn>,
+): ReturnType<typeof callAt> {
+  return callAt(fetchMock, fetchMock.mock.calls.length - 1);
 }
 
 beforeEach(() => {
@@ -341,6 +353,144 @@ describe("single-flight refresh", () => {
     );
   });
 
+  it("a refresh-time re-entry that loses to a newer explicit entry stays inert", async () => {
+    applyTokens(TOKENS);
+    applyTenantEntry(entry("expired"));
+    let finishReselect!: (response: Response) => void;
+    const reselectAnswer = new Promise<Response>((resolve) => {
+      finishReselect = resolve;
+    });
+    const fetchMock = vi.fn((input: string) => {
+      if (input === "/api/x") {
+        return Promise.resolve(
+          jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+        );
+      }
+      if (input === "/api/auth/refresh") {
+        return Promise.resolve(
+          jsonResponse(
+            200,
+            dataEnvelope({ ...TOKENS, accessToken: "access-2" }),
+          ),
+        );
+      }
+      if (input === "/api/auth/select-tenant") {
+        return reselectAnswer;
+      }
+      return Promise.resolve(jsonResponse(200, dataEnvelope({ ok: true })));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const request = api("/x");
+    // Let the original 401 → refresh → re-select chain reach its pending
+    // re-select before a newer user entry wins the credential slot.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      fetchMock.mock.calls.some(
+        ([input]) => input === "/api/auth/select-tenant",
+      ),
+    ).toBe(true);
+
+    const newerEntry = {
+      ...entry("tenant-explicit"),
+      tenantId: "t2",
+      tenantSlug: "beta",
+      tenantName: "Beta",
+      tenantSessionId: "ts-explicit",
+    };
+    const changed = vi.fn();
+    const offTenant = onTenantEntryChanged(changed);
+    try {
+      applyTenantEntry(newerEntry);
+      finishReselect(jsonResponse(200, dataEnvelope(entry("tenant-reselect"))));
+
+      await expect(request).rejects.toMatchObject({
+        status: 401,
+        code: AUTH_ERROR_CODES.UNAUTHENTICATED,
+      });
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(changed).toHaveBeenCalledWith(newerEntry);
+      expect(changed).not.toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId: "t1" }),
+      );
+      // Because the re-entry was stale, refresh is platform-only for this
+      // caller; the OLD tenant request must not retry under the NEW tenant.
+      expect(
+        fetchMock.mock.calls.filter(([input]) => input === "/api/x"),
+      ).toHaveLength(1);
+    } finally {
+      offTenant();
+    }
+  });
+
+  it("a rejected refresh-time re-entry that lost to a newer explicit entry does not clear the newer credential", async () => {
+    applyTokens(TOKENS);
+    applyTenantEntry(entry("expired"));
+    let finishReselect!: (response: Response) => void;
+    const reselectAnswer = new Promise<Response>((resolve) => {
+      finishReselect = resolve;
+    });
+    const fetchMock = vi.fn((input: string) => {
+      if (input === "/api/x") {
+        return Promise.resolve(
+          jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+        );
+      }
+      if (input === "/api/auth/refresh") {
+        return Promise.resolve(
+          jsonResponse(
+            200,
+            dataEnvelope({ ...TOKENS, accessToken: "access-2" }),
+          ),
+        );
+      }
+      if (input === "/api/auth/select-tenant") {
+        return reselectAnswer;
+      }
+      return Promise.resolve(jsonResponse(200, dataEnvelope({ ok: true })));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const request = api("/x");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      fetchMock.mock.calls.some(
+        ([input]) => input === "/api/auth/select-tenant",
+      ),
+    ).toBe(true);
+
+    const newerEntry = {
+      ...entry("tenant-explicit"),
+      tenantId: "t2",
+      tenantSlug: "beta",
+      tenantName: "Beta",
+      tenantSessionId: "ts-explicit",
+    };
+    const changed = vi.fn();
+    const offTenant = onTenantEntryChanged(changed);
+    try {
+      applyTenantEntry(newerEntry);
+      finishReselect(
+        jsonResponse(403, errorEnvelope(AUTH_ERROR_CODES.TENANT_ACCESS_DENIED)),
+      );
+
+      await expect(request).rejects.toMatchObject({
+        status: 401,
+        code: AUTH_ERROR_CODES.UNAUTHENTICATED,
+      });
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(changed).toHaveBeenCalledWith(newerEntry);
+      expect(changed).not.toHaveBeenCalledWith(null);
+
+      await api("/later");
+      expect(lastCall(fetchMock).headers.get("Authorization")).toBe(
+        "Bearer tenant-explicit",
+      );
+    } finally {
+      offTenant();
+    }
+  });
+
   it("parallel 401s converge on ONE refresh — never race the rotation", async () => {
     applyTokens(TOKENS);
     applyTenantEntry(entry("expired"));
@@ -424,6 +574,46 @@ describe("single-flight refresh", () => {
     expect(urls).toEqual(["/api/auth/login"]);
   });
 
+  it("login opts exact UNAUTHENTICATED out of bearer refresh", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const err = (await authApi.login({ email: "a@b.test", password: "x" }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )) as ApiError;
+
+    expect(err.is(AUTH_ERROR_CODES.UNAUTHENTICATED)).toBe(true);
+    expect(fetchMock.mock.calls.map(([input]) => input as string)).toEqual([
+      "/api/auth/login",
+    ]);
+  });
+
+  it("change-password opts exact UNAUTHENTICATED out of bearer refresh", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const err = (await authApi
+      .changePassword({ currentPassword: "old", newPassword: "new" })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )) as ApiError;
+
+    expect(err.is(AUTH_ERROR_CODES.UNAUTHENTICATED)).toBe(true);
+    expect(fetchMock.mock.calls.map(([input]) => input as string)).toEqual([
+      "/api/auth/change-password",
+    ]);
+  });
+
   it("a cold bootstrap mints csrf first, then refreshes over the cookie", async () => {
     // Fresh page load: cookie-held refresh credential, empty memory.
     const fetchMock = vi
@@ -443,6 +633,362 @@ describe("single-flight refresh", () => {
     expect(urls).toEqual(["/api/auth/csrf", "/api/auth/refresh"]);
     expect(lastCall(fetchMock).headers.get("X-CSRF-Token")).toBe("csrf-new");
   });
+});
+
+describe("platform-session entry operations refresh recovery", () => {
+  it("selectTenant leaves tenant credential application to the generation-checked entry orchestrator", async () => {
+    applyTokens(TOKENS);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(200, dataEnvelope(entry("tenant-1"))),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const changed = vi.fn();
+    const stop = onTenantEntryChanged(changed);
+    try {
+      const selected = await authApi.selectTenant("t1");
+
+      expect(selected.tenantId).toBe("t1");
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
+
+  it("selectTenant answers 401/UNAUTHENTICATED with one refresh and one retry (new bearer, same idempotency key)", async () => {
+    applyTokens(TOKENS);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          200,
+          dataEnvelope({
+            ...TOKENS,
+            accessToken: "platform-2",
+            csrfToken: "csrf-2",
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, dataEnvelope(entry("tenant-2"))),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const selected = await authApi.selectTenant("t1");
+
+    expect(selected.tenantId).toBe("t1");
+    const urls = fetchMock.mock.calls.map(([input]) => input as string);
+    expect(urls).toEqual([
+      "/api/auth/select-tenant",
+      "/api/auth/refresh",
+      "/api/auth/select-tenant",
+    ]);
+    const first = callAt(fetchMock, 0);
+    const retry = callAt(fetchMock, 2);
+    expect(first.headers.get("Authorization")).toBe("Bearer access-1");
+    expect(retry.headers.get("Authorization")).toBe("Bearer platform-2");
+    expect(JSON.parse(first.body ?? "{}")).toEqual({ tenantId: "t1" });
+    expect(JSON.parse(retry.body ?? "{}")).toEqual({ tenantId: "t1" });
+    const firstKey = first.headers.get("Idempotency-Key");
+    expect(firstKey).toBeTruthy();
+    expect(retry.headers.get("Idempotency-Key")).toBe(firstKey);
+  });
+
+  it("composes one CSRF re-mint with one bearer refresh when CSRF fails first", async () => {
+    applyTokens(TOKENS);
+    const fetchMock = vi
+      .fn()
+      // Original select: the cookie pair rotated under this tab.
+      .mockResolvedValueOnce(
+        jsonResponse(403, errorEnvelope(AUTH_ERROR_CODES.CSRF_FAILED)),
+      )
+      // Bounded CSRF recovery.
+      .mockResolvedValueOnce(
+        jsonResponse(200, dataEnvelope({ csrfToken: "csrf-2" })),
+      )
+      // The retried request passes CSRF but proves the bearer is expired.
+      .mockResolvedValueOnce(
+        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+      )
+      // Exactly one bearer refresh; refresh rotates both bearer and csrf.
+      .mockResolvedValueOnce(
+        jsonResponse(
+          200,
+          dataEnvelope({
+            ...TOKENS,
+            accessToken: "platform-2",
+            csrfToken: "csrf-3",
+          }),
+        ),
+      )
+      // Final retry carries both refreshed credentials.
+      .mockResolvedValueOnce(
+        jsonResponse(200, dataEnvelope(entry("tenant-2"))),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const selected = await authApi.selectTenant("t1");
+
+    expect(selected.tenantId).toBe("t1");
+    const urls = fetchMock.mock.calls.map(([input]) => input as string);
+    expect(urls).toEqual([
+      "/api/auth/select-tenant",
+      "/api/auth/csrf",
+      "/api/auth/select-tenant",
+      "/api/auth/refresh",
+      "/api/auth/select-tenant",
+    ]);
+    const first = callAt(fetchMock, 0);
+    const csrfRetry = callAt(fetchMock, 2);
+    const finalRetry = callAt(fetchMock, 4);
+    const key = first.headers.get("Idempotency-Key");
+    expect(key).toBeTruthy();
+    expect(csrfRetry.headers.get("Idempotency-Key")).toBe(key);
+    expect(finalRetry.headers.get("Idempotency-Key")).toBe(key);
+    expect(csrfRetry.headers.get("Authorization")).toBe("Bearer access-1");
+    expect(csrfRetry.headers.get("X-CSRF-Token")).toBe("csrf-2");
+    expect(finalRetry.headers.get("Authorization")).toBe("Bearer platform-2");
+    expect(finalRetry.headers.get("X-CSRF-Token")).toBe("csrf-3");
+    expect(JSON.parse(finalRetry.body ?? "{}")).toEqual({ tenantId: "t1" });
+  });
+
+  it("composes one bearer refresh with one CSRF re-mint when the rotated pair fails after refresh", async () => {
+    applyTokens(TOKENS);
+    const fetchMock = vi
+      .fn()
+      // Original select: expired bearer.
+      .mockResolvedValueOnce(
+        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+      )
+      // Exactly one bearer refresh; it rotates the csrf pair too.
+      .mockResolvedValueOnce(
+        jsonResponse(
+          200,
+          dataEnvelope({
+            ...TOKENS,
+            accessToken: "platform-2",
+            csrfToken: "csrf-2",
+          }),
+        ),
+      )
+      // Another tab rotated the cookie pair before this retry reached the api.
+      .mockResolvedValueOnce(
+        jsonResponse(403, errorEnvelope(AUTH_ERROR_CODES.CSRF_FAILED)),
+      )
+      // Exactly one CSRF recovery — it must not reset the bearer budget.
+      .mockResolvedValueOnce(
+        jsonResponse(200, dataEnvelope({ csrfToken: "csrf-3" })),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, dataEnvelope(entry("tenant-2"))),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const selected = await authApi.selectTenant("t1");
+
+    expect(selected.tenantId).toBe("t1");
+    const urls = fetchMock.mock.calls.map(([input]) => input as string);
+    expect(urls).toEqual([
+      "/api/auth/select-tenant",
+      "/api/auth/refresh",
+      "/api/auth/select-tenant",
+      "/api/auth/csrf",
+      "/api/auth/select-tenant",
+    ]);
+    const first = callAt(fetchMock, 0);
+    const finalRetry = callAt(fetchMock, 4);
+    expect(finalRetry.headers.get("Idempotency-Key")).toBe(
+      first.headers.get("Idempotency-Key"),
+    );
+    expect(finalRetry.headers.get("Authorization")).toBe("Bearer platform-2");
+    expect(finalRetry.headers.get("X-CSRF-Token")).toBe("csrf-3");
+  });
+
+  it("preserves a stepUpMfa recovery-code payload through refresh and retry", async () => {
+    applyTokens(TOKENS);
+    const payload = {
+      challenge: "challenge-1",
+      recoveryCode: "rk-9f4a-27bc",
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          200,
+          dataEnvelope({
+            ...TOKENS,
+            accessToken: "platform-2",
+            csrfToken: "csrf-2",
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse(200, dataEnvelope(null)));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await authApi.stepUpMfa(payload);
+
+    const urls = fetchMock.mock.calls.map(([input]) => input as string);
+    expect(urls).toEqual([
+      "/api/auth/mfa/step-up",
+      "/api/auth/refresh",
+      "/api/auth/mfa/step-up",
+    ]);
+    const first = callAt(fetchMock, 0);
+    const retry = callAt(fetchMock, 2);
+    expect(JSON.parse(first.body ?? "{}")).toEqual(payload);
+    expect(JSON.parse(retry.body ?? "{}")).toEqual(payload);
+    expect(JSON.parse(retry.body ?? "{}")).not.toHaveProperty("code");
+    expect(retry.headers.get("Authorization")).toBe("Bearer platform-2");
+    expect(retry.headers.get("Idempotency-Key")).toBe(
+      first.headers.get("Idempotency-Key"),
+    );
+  });
+
+  const platformEntryCalls = [
+    {
+      label: "confirmMfa",
+      url: "/api/auth/mfa/confirm",
+      body: { code: "123456" },
+      invoke: () => authApi.confirmMfa("123456"),
+    },
+    {
+      label: "stepUpMfa",
+      url: "/api/auth/mfa/step-up",
+      body: { challenge: "challenge-1", code: "123456" },
+      invoke: () =>
+        authApi.stepUpMfa({ challenge: "challenge-1", code: "123456" }),
+    },
+  ];
+
+  for (const entryCall of platformEntryCalls) {
+    it(`${entryCall.label} answers 401/UNAUTHENTICATED with one refresh and one retry`, async () => {
+      applyTokens(TOKENS);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse(
+            200,
+            dataEnvelope({
+              ...TOKENS,
+              accessToken: "platform-2",
+              csrfToken: "csrf-2",
+            }),
+          ),
+        )
+        .mockResolvedValueOnce(jsonResponse(200, dataEnvelope(null)));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await entryCall.invoke();
+
+      const urls = fetchMock.mock.calls.map(([input]) => input as string);
+      expect(urls).toEqual([entryCall.url, "/api/auth/refresh", entryCall.url]);
+      const first = callAt(fetchMock, 0);
+      const retry = callAt(fetchMock, 2);
+      expect(first.headers.get("Authorization")).toBe("Bearer access-1");
+      expect(retry.headers.get("Authorization")).toBe("Bearer platform-2");
+      expect(JSON.parse(first.body ?? "{}")).toEqual(entryCall.body);
+      expect(JSON.parse(retry.body ?? "{}")).toEqual(entryCall.body);
+      const firstKey = first.headers.get("Idempotency-Key");
+      expect(firstKey).toBeTruthy();
+      expect(retry.headers.get("Idempotency-Key")).toBe(firstKey);
+    });
+  }
+
+  it("the retry itself is final — a second 401 does not start another refresh", async () => {
+    applyTokens(TOKENS);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          200,
+          dataEnvelope({
+            ...TOKENS,
+            accessToken: "platform-2",
+            csrfToken: "csrf-2",
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED)),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const error = await authApi.selectTenant("t1").then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).is(AUTH_ERROR_CODES.UNAUTHENTICATED)).toBe(true);
+    const urls = fetchMock.mock.calls.map(([input]) => input as string);
+    expect(urls).toEqual([
+      "/api/auth/select-tenant",
+      "/api/auth/refresh",
+      "/api/auth/select-tenant",
+    ]);
+  });
+
+  const nonExpiryFailures = [
+    {
+      label: "selectTenant/TENANT_ACCESS_DENIED",
+      code: AUTH_ERROR_CODES.TENANT_ACCESS_DENIED,
+      invoke: () => authApi.selectTenant("t1"),
+    },
+    {
+      label: "selectTenant/MFA_ENROLLMENT_REQUIRED",
+      code: AUTH_ERROR_CODES.MFA_ENROLLMENT_REQUIRED,
+      invoke: () => authApi.selectTenant("t1"),
+    },
+    {
+      label: "selectTenant/MFA_STEP_UP_REQUIRED",
+      code: AUTH_ERROR_CODES.MFA_STEP_UP_REQUIRED,
+      invoke: () => authApi.selectTenant("t1"),
+    },
+    {
+      label: "confirmMfa/MFA_FAILED",
+      code: AUTH_ERROR_CODES.MFA_FAILED,
+      invoke: () => authApi.confirmMfa("000000"),
+    },
+    {
+      label: "stepUpMfa/MFA_FAILED",
+      code: AUTH_ERROR_CODES.MFA_FAILED,
+      invoke: () =>
+        authApi.stepUpMfa({ challenge: "challenge-1", code: "000000" }),
+    },
+  ];
+
+  for (const failure of nonExpiryFailures) {
+    it(`${failure.label} is an answer — even on 401 it never triggers refresh`, async () => {
+      applyTokens(TOKENS);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(jsonResponse(401, errorEnvelope(failure.code)));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const error = await failure.invoke().then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).is(failure.code)).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(callAt(fetchMock, 0).url).not.toBe("/api/auth/refresh");
+    });
+  }
 });
 
 describe("CSRF recovery", () => {
@@ -467,6 +1013,35 @@ describe("CSRF recovery", () => {
     const urls = fetchMock.mock.calls.map(([input]) => input as string);
     expect(urls).toEqual(["/api/x", "/api/auth/csrf", "/api/x"]);
     expect(lastCall(fetchMock).headers.get("X-CSRF-Token")).toBe("csrf-2");
+  });
+
+  it("the CSRF retry itself is final — a second CSRF answer does not re-mint again", async () => {
+    applyTokens(TOKENS);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(403, errorEnvelope(AUTH_ERROR_CODES.CSRF_FAILED)),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, dataEnvelope({ csrfToken: "csrf-2" })),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(403, errorEnvelope(AUTH_ERROR_CODES.CSRF_FAILED)),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const error = await api("/x", { method: "POST", body: {} }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).is(AUTH_ERROR_CODES.CSRF_FAILED)).toBe(true);
+    expect(fetchMock.mock.calls.map(([input]) => input as string)).toEqual([
+      "/api/x",
+      "/api/auth/csrf",
+      "/api/x",
+    ]);
   });
 });
 
