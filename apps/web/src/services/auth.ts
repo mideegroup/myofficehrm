@@ -6,6 +6,7 @@ import type {
   MfaEnrollData,
   PlatformTokensData,
   SelectTenantData,
+  SetDefaultTenantData,
 } from "@myofficehrm/contracts";
 import {
   api,
@@ -86,6 +87,19 @@ export const authApi = {
 
   async memberships(): Promise<MembershipView[]> {
     const { data } = await api<MembershipView[]>("/auth/memberships");
+    return data;
+  },
+
+  /**
+   * Pin the Account's default organization — a pure preference write.
+   * Entry callers invoke it independently: its failure must never block
+   * or delay `selectTenant`.
+   */
+  async setDefaultTenant(tenantId: string): Promise<SetDefaultTenantData> {
+    const { data } = await api<SetDefaultTenantData>("/auth/default-tenant", {
+      method: "PUT",
+      body: { tenantId },
+    });
     return data;
   },
 

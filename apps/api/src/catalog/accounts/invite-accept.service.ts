@@ -8,6 +8,7 @@ import {
   insertAccount,
   insertAccountEmail,
   isUniqueViolation,
+  setAccountDefaultTenantIfNull,
   type PlatformExecutor,
 } from "@myofficehrm/db-catalog";
 import type { TenantId } from "@myofficehrm/types";
@@ -145,13 +146,25 @@ export class InviteAcceptService {
     // ── 3. catalog: the accepted Account becomes sign-in capable ─────
     await this.activateAcceptedAccount(accountId, meta);
 
-    // ── 4. index ──────────────────────────────────────────────────────
+    // ── 4. index (+ first-membership default initialization) ─────────
+    // Read BEFORE this acceptance's upsert: only an Account with no active
+    // membership at all gets the first one as its implicit preference. The
+    // write itself is a compare-and-set on NULL, so a concurrent explicit
+    // pin or first acceptance always wins over this initialization.
+    const hadActiveMembership = (
+      await this.memberships.listForAccount(accountId)
+    ).some((m) => m.status === "active");
     await this.memberships.upsert({
       accountId,
       tenantId: tenant.id,
       businessUserId: linked.userId,
       status: "active",
     });
+    if (!hadActiveMembership) {
+      await this.platform.run((db) =>
+        setAccountDefaultTenantIfNull(db, accountId, tenant.id),
+      );
+    }
     await this.auth.event(
       { eventType: "invite-accept", success: true, platformUserId: accountId },
       meta,

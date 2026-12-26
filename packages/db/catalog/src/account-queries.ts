@@ -274,6 +274,55 @@ export async function updateAccountLoginState(
 }
 
 /**
+ * Explicitly pin the Account's default-tenant preference — an unconditional
+ * replace among ACTIVE Accounts (the last explicit write wins). The lifecycle
+ * predicate is part of the UPDATE, not a separate read: when this statement
+ * queues behind Account erasure's row lock, READ COMMITTED re-evaluates it
+ * against the post-erasure tombstone before writing. Returns whether the row
+ * was written so the endpoint can fail rather than report a phantom success.
+ * This is UX state only: every use is re-verified by the authoritative
+ * tenant-entry flow.
+ */
+export async function setAccountDefaultTenant(
+  db: Db,
+  id: string,
+  tenantId: string,
+): Promise<boolean> {
+  const rows = await db
+    .update(platformUsers)
+    .set({ defaultTenantId: tenantId, updatedAt: new Date() })
+    .where(and(eq(platformUsers.id, id), eq(platformUsers.status, "active")))
+    .returning({ id: platformUsers.id });
+  return rows.length > 0;
+}
+
+/**
+ * Race-safe first-membership initialization: one atomic UPDATE wins the
+ * NULL slot; every concurrent or later initializer leaves the existing
+ * preference untouched. The ACTIVE predicate serves the same erasure race
+ * as the explicit write — a blocked initializer must not repopulate the
+ * column on a tombstoned Account. Returns whether this call wrote the pin.
+ */
+export async function setAccountDefaultTenantIfNull(
+  db: Db,
+  id: string,
+  tenantId: string,
+): Promise<boolean> {
+  const rows = await db
+    .update(platformUsers)
+    .set({ defaultTenantId: tenantId, updatedAt: new Date() })
+    .where(
+      and(
+        eq(platformUsers.id, id),
+        eq(platformUsers.status, "active"),
+        isNull(platformUsers.defaultTenantId),
+      ),
+    )
+    .returning({ id: platformUsers.id });
+  return rows.length > 0;
+}
+
+/**
  * A credential set: the new hash + the non-secret profile + the change
  * stamp; the account-wide soft lock clears (a fresh credential is a
  * fresh start).

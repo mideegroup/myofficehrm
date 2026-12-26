@@ -157,9 +157,16 @@ export interface PlatformTokensData {
   account: AccountView;
   memberships: MembershipView[];
   /**
-   * Set when exactly one membership exists or the deployment is pinned
-   * to one tenant (`TENANT_FIXED_ID`) — the client goes straight to
-   * `select-tenant` for this tenant (adr/0008 auto-select).
+   * The Account's pinned default-tenant preference, or null. This is a
+   * selection hint only — it grants nothing, and tenant entry re-verifies
+   * every use authoritatively.
+   */
+  defaultTenantId: string | null;
+  /**
+   * Set when exactly one active membership exists, the deployment is pinned
+   * to one tenant (`TENANT_FIXED_ID`), or the Account's default tenant is
+   * currently eligible — the client goes straight to `select-tenant` for
+   * this tenant (adr/0008 auto-select).
    */
   autoSelectTenantId: string | null;
 }
@@ -179,6 +186,23 @@ export interface MfaRequiredData {
 }
 
 export type LoginResultData = LoginSuccessData | MfaRequiredData;
+
+/** `PUT /auth/default-tenant` body. */
+export interface SetDefaultTenantRequest {
+  tenantId: string;
+}
+
+/**
+ * `PUT /auth/default-tenant` success. The write is a pure Account
+ * preference: it grants nothing, is validated only against the membership
+ * index, and every use of the preference is re-verified at tenant-entry
+ * time. A failed preference write never gates tenant entry. The nullable
+ * field mirrors the specified preference wire shape even though the
+ * explicit-pin success path echoes a non-null tenant id.
+ */
+export interface SetDefaultTenantData {
+  defaultTenantId: string | null;
+}
 
 /** `POST /auth/select-tenant` body. */
 export interface SelectTenantRequest {
@@ -229,6 +253,9 @@ export interface MeData {
 export interface AccountMeData {
   account: AccountView;
   memberships: MembershipView[];
+  /** The Account's pinned default-tenant preference (a selection hint
+   *  only — never tenant authorization), or null. */
+  defaultTenantId: string | null;
   mfaVerified: boolean;
 }
 

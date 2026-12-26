@@ -86,6 +86,95 @@ only; `select-tenant` always re-verifies the authoritative
 `TENANT_DIRECTORY` pattern) after the business commit; a reconcile job
 repairs drift.
 
+### Amendment 2026-12-25 — persisted default-tenant preference
+
+`catalog.platform_users.default_tenant_id` is a nullable Account UX
+preference, not a new identity or tenancy authority. It may influence which
+membership a client attempts first; it is never a tenant-resolution source,
+never satisfies host/token agreement, and never authorizes entry. The
+explicit `PUT /auth/default-tenant` write is account self-service independent
+of tenant entry: entry never waits on the write, write failure never blocks
+entry, and entry policy is neither evaluated nor bypassed by pinning. Its
+validation is Account-global membership-index validation only — active
+membership in an active tenant. Host binding constrains picker visibility,
+auto-selection, and entry, but never the preference write itself.
+
+Auto-select precedence is fixed deployment → valid pinned default → sole
+active membership. Validity is evaluated against the already server-filtered
+membership list (tenant liveness, host binding, active membership status).
+Invalid pins are ignored where read and are never silently repaired or
+deleted; only an explicit repin or Account erasure changes the value. Both
+preference writes are lifecycle-aware row writes, so a write queued behind
+Account erasure cannot repopulate the scrubbed tombstone. First successful
+invitation acceptance initializes the preference atomically only when no
+active membership existed beforehand, and implicit initialization never
+overwrites an existing pin.
+
+### Amendment 2026-12-26 — web tenant restoration
+
+**Scope.** This amendment governs the web SPA only. BFF clients own their
+restoration UX; the server contract above is unchanged.
+
+**Restoration precedence.** When the SPA bootstraps over a live platform
+session (F5, a new tab, a browser restart), it enters the first tenant
+this chain yields:
+
+1. a valid `sessionStorage` hint (`mohr.tabTenantId`);
+2. a valid `localStorage` hint (`mohr.lastTenantId`);
+3. the server's auto-select ordering — fixed deployment → valid pin →
+   sole active membership;
+4. the picker.
+
+A hint is valid only while it names an active membership in the
+server-filtered list. Restoration is not a sign-in and never alters other
+tabs' active context. A fresh credential sign-in (password, then MFA when
+enrolled) uses position 3 → 4 only and ignores both hints.
+
+**Layer ownership.**
+
+| Layer | Owns |
+|---|---|
+| Server pin | the fresh credential sign-in, never browser restoration |
+| `sessionStorage` `mohr.tabTenantId` | this tab's tenant; wins on reload |
+| `localStorage` `mohr.lastTenantId` | the tenant most recently entered or restored anywhere in this browser; seeds tabs without a valid hint of their own |
+| Module memory | both access tokens — unchanged |
+
+Both hints are UX state only: never credentials, never tenant-resolution
+sources, and re-verified by the server on every entry.
+
+**Write rule.** Both hints are written on every successful entry in the
+current tab — manual entry, sign-in auto-entry, bootstrap restoration, and
+the re-entry after a mid-session refresh. A gated or refused entry writes
+neither. Signing out and opening the picker (even when it is then
+abandoned) clear neither. Invalid hints are ignored, never repaired or
+deleted. Concurrent reloads in several tabs may therefore flip
+`mohr.lastTenantId` between their tenants; this is harmless, because it is
+only a validated fallback. A duplicated tab may inherit its parent's
+`sessionStorage`; the copies diverge from then on.
+
+**Pin scope.** Once any tenant has been entered in a browser profile,
+restoration chain positions 3–4 are practically unreachable (they
+resurface only on membership loss, manual storage clearing, or fresh
+profiles). **The pin's entire effective surface is the fresh-sign-in
+moment.** The owner accepted this consequence deliberately.
+
+**Ordering guarantee.** Automatic re-entry never overrides a newer
+user-initiated entry: when the user enters another tenant, leaves for the
+picker, or signs out while a re-entry is in flight, its result — success or
+refusal — is discarded whole. Likewise, the client's automatic retry after a
+session or CSRF failure never replays a tenant request under a different
+tenant than the one it was sent for; the original error surfaces instead.
+
+**Expected behavior, not defects.** With the pin on Beta:
+
+- Sign in → Beta. Switch to Demo. F5 → Demo. Browser restart → Demo. Sign
+  out and sign in → Beta.
+- Tab A is on Demo and tab B on Beta. Signing out in tab B ends both tabs'
+  sessions; signing back in through tab B enters Beta. Tab A still holds
+  its Demo hint, so there are two correct outcomes in tab A: **reloading**
+  it restores over the new session → Demo, while **typing credentials**
+  into it is a fresh sign-in → Beta.
+
 ### Two-step token exchange
 
 1. **Global login** (`POST /auth/login`, platform scope): primary email
@@ -176,8 +265,8 @@ a cookie. The tenant token's `tid` is a resolution source: persisting it
 in XSS-readable storage would expose a tenant-context credential, and a
 cookie would make tenant context ambient (cross-site attachment; one
 tenant per browser instead of per tab). After a reload the client
-re-enters via `/auth/refresh` → `select-tenant`; a remembered
-last-tenant id is a UX hint the server re-verifies.
+re-enters via `/auth/refresh` → `select-tenant`; the remembered tenant
+ids (amendment 2026-12-26) are UX hints the server re-verifies.
 
 ### Tenant sessions (slim) and revocation
 

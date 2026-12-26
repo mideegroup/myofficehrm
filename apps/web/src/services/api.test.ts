@@ -1,17 +1,28 @@
 import { AUTH_ERROR_CODES } from "@myofficehrm/contracts";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import {
   ApiError,
   api,
   applyTenantEntry,
   applyTokens,
+  clearTenantEntry,
   clearTokens,
   CLIENT_ERROR_CODES,
   isConcurrentModificationApiError,
   isPlatformPath,
+  lastTenantHint,
   onSessionCleared,
   onTenantEntryChanged,
+  tabTenantHint,
   type ConcurrentModificationApiError,
 } from "./api";
 
@@ -43,18 +54,19 @@ const TOKENS = {
     mfaEnabled: false,
   },
   memberships: [],
+  defaultTenantId: null,
   autoSelectTenantId: null,
 };
 
 /** A select-tenant answer — the TENANT token for one tenant. */
-function entry(accessToken: string) {
+function entry(accessToken: string, tenantId = "t1") {
   return {
     accessToken,
     accessTokenExpiresIn: 900,
-    tenantId: "t1",
+    tenantId,
     tenantSlug: "acme",
     tenantName: "Acme",
-    tenantSessionId: "ts1",
+    tenantSessionId: tenantId.replace("t", "ts"),
     principal: {
       id: "u1",
       email: "a@b.test",
@@ -97,6 +109,25 @@ function lastCall(fetchMock: ReturnType<typeof vi.fn>): {
     method: init?.method ?? "GET",
   };
 }
+
+/** Map-backed web storage — enough surface for the tenant hints. */
+function memoryStorage() {
+  const items = new Map<string, string>();
+  return {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => void items.set(key, value),
+  };
+}
+
+/** Storage that exists but refuses every operation (privacy modes). */
+const DISABLED_STORAGE = {
+  getItem: () => {
+    throw new Error("storage disabled");
+  },
+  setItem: () => {
+    throw new Error("storage disabled");
+  },
+};
 
 beforeEach(() => {
   clearTokens();
@@ -240,6 +271,7 @@ describe("credential posture (D7)", () => {
     await api("/employees");
     expect(lastCall(fetchMock).headers.get("Authorization")).toBeNull();
     expect(isPlatformPath("/auth/select-tenant")).toBe(true);
+    expect(isPlatformPath("/auth/default-tenant")).toBe(true);
     expect(isPlatformPath("/auth/mfa/step-up")).toBe(true);
     // PR-D — every Account Security endpoint is platform-audience: a
     // tenant token there would be an audience-misuse rejection (adr/0008).
@@ -443,6 +475,234 @@ describe("single-flight refresh", () => {
     expect(urls).toEqual(["/api/auth/csrf", "/api/auth/refresh"]);
     expect(lastCall(fetchMock).headers.get("X-CSRF-Token")).toBe("csrf-new");
   });
+});
+
+describe("tenant hints", () => {
+  it("every successful entry writes both layers; leaving the tenant or the session clears neither", () => {
+    const local = memoryStorage();
+    const session = memoryStorage();
+    vi.stubGlobal("localStorage", local);
+    vi.stubGlobal("sessionStorage", session);
+
+    applyTokens(TOKENS);
+    applyTenantEntry(entry("tenant-1", "t1"));
+    expect(session.getItem("mohr.tabTenantId")).toBe("t1");
+    expect(local.getItem("mohr.lastTenantId")).toBe("t1");
+
+    applyTenantEntry(entry("tenant-2", "t2"));
+    expect(tabTenantHint()).toBe("t2");
+    expect(lastTenantHint()).toBe("t2");
+
+    clearTenantEntry();
+    expect(tabTenantHint()).toBe("t2");
+    expect(lastTenantHint()).toBe("t2");
+
+    clearTokens();
+    expect(tabTenantHint()).toBe("t2");
+    expect(lastTenantHint()).toBe("t2");
+  });
+
+  it("one unavailable layer never blocks entry or the other layer", () => {
+    const local = memoryStorage();
+    vi.stubGlobal("localStorage", local);
+    vi.stubGlobal("sessionStorage", DISABLED_STORAGE);
+    applyTenantEntry(entry("tenant-1", "t1"));
+    expect(tabTenantHint()).toBeUndefined();
+    expect(lastTenantHint()).toBe("t1");
+
+    const session = memoryStorage();
+    vi.stubGlobal("localStorage", DISABLED_STORAGE);
+    vi.stubGlobal("sessionStorage", session);
+    applyTenantEntry(entry("tenant-2", "t2"));
+    expect(tabTenantHint()).toBe("t2");
+    expect(lastTenantHint()).toBeUndefined();
+  });
+});
+
+describe("reselect ordering", () => {
+  /**
+   * Drives a tenant call into its 401 → refresh → reselect path and
+   * parks it with the select-tenant answer for `t1` outstanding.
+   */
+  async function parkReselect() {
+    vi.stubGlobal("localStorage", memoryStorage());
+    vi.stubGlobal("sessionStorage", memoryStorage());
+    applyTokens(TOKENS);
+    applyTenantEntry(entry("expired", "t1"));
+    let answer!: (response: Response) => void;
+    const reselectResponse = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    let tenantCalls = 0;
+    const fetchMock = vi.fn((input: string) => {
+      if (input === "/api/auth/refresh") {
+        return Promise.resolve(jsonResponse(200, dataEnvelope(TOKENS)));
+      }
+      if (input === "/api/auth/select-tenant") return reselectResponse;
+      tenantCalls += 1;
+      return Promise.resolve(
+        tenantCalls === 1
+          ? jsonResponse(401, errorEnvelope(AUTH_ERROR_CODES.UNAUTHENTICATED))
+          : jsonResponse(200, dataEnvelope({ ok: true })),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const settled = api<{ ok: boolean }>("/x").then(
+      ({ data }) => data,
+      (error: unknown) => error,
+    );
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        "/api/auth/select-tenant",
+        expect.anything(),
+      );
+    });
+    const changed = vi.fn();
+    onTestFinished(onTenantEntryChanged(changed));
+    return { answer, changed, fetchMock, settled };
+  }
+
+  /** The bearer the next tenant call carries — the live tenant context. */
+  async function liveBearer(fetchMock: ReturnType<typeof vi.fn>) {
+    await api("/probe");
+    return lastCall(fetchMock).headers.get("Authorization");
+  }
+
+  const reentered = () =>
+    jsonResponse(200, dataEnvelope(entry("tenant-1b", "t1")));
+  const refused = () =>
+    jsonResponse(403, errorEnvelope(AUTH_ERROR_CODES.TENANT_ACCESS_DENIED));
+
+  it("applies an uncontested reselect, rewrites both hints, and retries", async () => {
+    const { answer, changed, fetchMock, settled } = await parkReselect();
+    // Another tab entered t2 meanwhile — the re-entry is this browser's
+    // most recent one again.
+    localStorage.setItem("mohr.lastTenantId", "t2");
+
+    answer(reentered());
+
+    expect(await settled).toEqual({ ok: true });
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(tabTenantHint()).toBe("t1");
+    expect(lastTenantHint()).toBe("t1");
+    expect(await liveBearer(fetchMock)).toBe("Bearer tenant-1b");
+  });
+
+  it.each([
+    ["success", reentered],
+    ["refusal", refused],
+  ])(
+    "a stale reselect %s never clobbers a newer entry",
+    async (_label, response) => {
+      const { answer, changed, fetchMock, settled } = await parkReselect();
+      applyTenantEntry(entry("tenant-2", "t2"));
+      changed.mockClear();
+
+      answer(response());
+
+      // The superseded request fails with its own 401 — it is never
+      // replayed under the newer tenant.
+      expect(await settled).toMatchObject({ status: 401 });
+      expect(
+        fetchMock.mock.calls.filter(([url]) => url === "/api/x"),
+      ).toHaveLength(1);
+      expect(changed).not.toHaveBeenCalled();
+      expect(tabTenantHint()).toBe("t2");
+      expect(lastTenantHint()).toBe("t2");
+      expect(await liveBearer(fetchMock)).toBe("Bearer tenant-2");
+    },
+  );
+
+  it.each([
+    ["leaving to the picker", clearTenantEntry],
+    ["sign-out", clearTokens],
+  ])("a stale reselect never re-enters after %s", async (_label, leave) => {
+    const { answer, changed, fetchMock, settled } = await parkReselect();
+    leave();
+    changed.mockClear();
+
+    answer(reentered());
+
+    expect(await settled).toMatchObject({ status: 401 });
+    expect(changed).not.toHaveBeenCalled();
+    expect(await liveBearer(fetchMock)).toBeNull();
+  });
+});
+
+describe("recovery never replays a request under another tenant", () => {
+  /** Sends a write under `t1`, then holds its first answer. */
+  function sendHeldWrite() {
+    applyTokens(TOKENS);
+    applyTenantEntry(entry("tenant-1", "t1"));
+    let answer!: (response: Response) => void;
+    const firstAnswer = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const bearers: (string | null)[] = [];
+    const fetchMock = vi.fn((input: string, init: RequestInit) => {
+      switch (input) {
+        case "/api/auth/refresh":
+          return Promise.resolve(jsonResponse(200, dataEnvelope(TOKENS)));
+        case "/api/auth/csrf":
+          return Promise.resolve(
+            jsonResponse(200, dataEnvelope({ csrfToken: "csrf-2" })),
+          );
+        case "/api/auth/select-tenant": {
+          const { tenantId } = JSON.parse(String(init.body)) as {
+            tenantId: string;
+          };
+          return Promise.resolve(
+            jsonResponse(200, dataEnvelope(entry(`re-${tenantId}`, tenantId))),
+          );
+        }
+        default:
+          bearers.push(new Headers(init.headers).get("Authorization"));
+          return bearers.length === 1
+            ? firstAnswer
+            : Promise.resolve(jsonResponse(200, dataEnvelope({ ok: true })));
+      }
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const settled = api<{ ok: boolean }>("/employees", {
+      method: "POST",
+      body: { name: "A" },
+    }).then(
+      ({ data }) => data,
+      (error: unknown) => error,
+    );
+    return { answer, bearers, settled };
+  }
+
+  const failures: [string, number][] = [
+    [AUTH_ERROR_CODES.UNAUTHENTICATED, 401],
+    [AUTH_ERROR_CODES.CSRF_FAILED, 403],
+  ];
+
+  it.each(failures)(
+    "a late %s after a tenant switch surfaces instead of retrying",
+    async (code, status) => {
+      const { answer, bearers, settled } = sendHeldWrite();
+      applyTenantEntry(entry("tenant-2", "t2"));
+
+      answer(jsonResponse(status, errorEnvelope(code)));
+
+      expect(await settled).toMatchObject({ code, status });
+      expect(bearers).toEqual(["Bearer tenant-1"]);
+    },
+  );
+
+  it.each(failures)(
+    "a late %s still retries when the same tenant was re-entered",
+    async (code, status) => {
+      const { answer, bearers, settled } = sendHeldWrite();
+      applyTenantEntry(entry("tenant-1b", "t1"));
+
+      answer(jsonResponse(status, errorEnvelope(code)));
+
+      expect(await settled).toEqual({ ok: true });
+      expect(bearers).toHaveLength(2);
+    },
+  );
 });
 
 describe("CSRF recovery", () => {

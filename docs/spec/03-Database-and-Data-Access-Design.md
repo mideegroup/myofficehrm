@@ -2,13 +2,13 @@
 
 <!--
 status: normative
-version: 1.24
+version: 1.25
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D26), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity), adr/0010 (placement routing),
             adr/0011 (employment scoping)
-last-updated: 2026-12-18
+last-updated: 2026-12-25
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -154,7 +154,14 @@ Account (platform_users):
   mfaEnabled
   totpSecret              -- `pdek1.` envelope under the platform DEK
   lastLoginAt
+  defaultTenantId?        -- NULLABLE FK → catalog Tenant
+                          -- ON DELETE SET NULL; UX selection preference
+                          -- only — never tenant authorization and never a
+                          -- tenant-resolution source
   createdAt, updatedAt
+
+  INDEX (defaultTenantId) WHERE defaultTenantId IS NOT NULL
+                          -- partial: unpinned Accounts never need it
 
 PlatformSession:
   id
@@ -181,6 +188,15 @@ Emails live in `AccountEmail`, not on the Account row. The
 `passwordProfile*` pair lets `select-tenant` evaluate a tenant's
 password entry policy without the plaintext (it discloses length on a DB
 breach — accepted, `adr/0008`).
+
+`defaultTenantId` is catalog-local UX state: the foreign key points to
+`catalog.tenants` inside the same platform-global domain, so it does not
+violate the catalog/business value-reference rule. Runtime tenant lifecycle
+uses tombstones rather than row deletion, making `ON DELETE SET NULL`
+primarily a fixture/operator-teardown consequence; it is not a cleanup
+mechanism for authorization state because the column carries none. Invalid
+or stale values are ignored by selection flow and retained until the user
+repins or Account erasure scrubs them.
 
 ### AccountEmail
 ```text
@@ -1824,7 +1840,8 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   allowed only when the Account has no non-revoked memberships (or after
   each tenant is anonymised). The Account is retained as a tombstone:
   set status to `deleted`, scrub display name, null password hash, TOTP
-  secret and password-profile fields, and disable MFA. Explicitly delete
+  secret, password-profile fields and the default-tenant preference, and
+  disable MFA. Explicitly delete
   its emails, tokens, password history, recovery codes, identities,
   platform sessions, operator grants and memberships in FK-safe order;
   all Account-owned catalog FKs use `ON DELETE RESTRICT`. Scrub

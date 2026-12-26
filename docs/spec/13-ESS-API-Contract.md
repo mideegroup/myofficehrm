@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.14
+version: 0.15
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
 depends-on: 00 (F5, F7, F8, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes),
             adr/0008 (Accounts + token exchange)
-last-updated: 2026-12-17
+last-updated: 2026-12-25
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -131,8 +131,13 @@ Rules:
   platform routes.
 - **Tenant discovery**: the login response lists the Account's usable
   memberships (`memberships[]`, from the derived membership index); the
-  client picks one and calls `select-tenant`. One membership — or a
-  self-hosted fixed-tenant deployment — auto-selects. On a host-resolved
+  client picks one and calls `select-tenant`. Auto-select precedence is:
+  (1) a self-hosted fixed-tenant deployment (`TENANT_FIXED_ID`), (2) the
+  Account's valid pinned default tenant, then (3) exactly one active
+  membership. A pinned default is valid only when, after the server's
+  tenant-liveness and host-binding filters, it names a `memberships[]`
+  row whose membership status is active; otherwise it is ignored in place
+  and never repaired or deleted as a side effect. On a host-resolved
   tenant origin (fixed tenant, vanity host, or subdomain), the list and
   `select-tenant` are bound to that host tenant — a server MUST NOT mint a
   tenant token the host/token resolution check will reject. On the neutral
@@ -140,6 +145,31 @@ Rules:
   tenants = another `select-tenant` call with the same platform session;
   MFA verified at login is never re-prompted on entry (no double 2FA).
   Self-hosted: base URL *is* the tenant.
+- **Default-tenant preference** (pure selection state, never tenant
+  authorization): session-issuing responses and refresh carry
+  `defaultTenantId` beside `memberships[]` and `autoSelectTenantId`, and
+  `GET /auth/account` carries the same top-level value. A client pins it
+  with `PUT /auth/default-tenant` and body `{ "tenantId": "<uuid>" }`;
+  success is `200` with data `{ "defaultTenantId": "<uuid>" }`. UUID
+  spelling is canonicalized case-insensitively at validation. The write is
+  idempotent for the same tenant and last-write-wins across different
+  tenants. Validation stops at the membership-index level — an active
+  membership in an active tenant, independent of the host the write arrives
+  on. Unknown, non-member, disabled-membership, and suspended-tenant targets
+  all return the identical `403 TENANT_ACCESS_DENIED` shape; a failed write
+  leaves the existing preference unchanged. Host binding still constrains
+  picker visibility, auto-selection, and every entry attempt: a valid
+  cross-host pin may be stored but is ignored in the host-filtered list and
+  never authorizes cross-host entry. If the Account itself is no longer
+  active when the row write lands (an erasure/disablement race), the request
+  fails unauthenticated and no preference is written. Tenant-entry
+  policy (MFA, password age, privileged-role rules) is deliberately NOT
+  evaluated by this route: pinning a tenant whose entry would be gated is
+  lawful, every actual entry still goes through `select-tenant`, and a
+  preference-write failure must never block or delay tenant entry. The
+  first successful invitation acceptance initializes the preference only
+  when the Account had no active membership beforehand; implicit
+  initialization never overwrites an existing value.
 - **Entry outcomes** (canon error envelope, `§5`):
   `TENANT_ACCESS_DENIED` (unknown tenant and non-member are
   indistinguishable), `MFA_ENROLLMENT_REQUIRED` (enroll on the Account,

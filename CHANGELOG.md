@@ -7,6 +7,64 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Per-tab tenant restoration + reselect ordering** (2026-12-26,
+  `feature/default-tenant-persistence`, uncommitted pending owner review;
+  web + docs only — ADR 0008 amendment 2026-12-26, spec `07` v0.12). The
+  shared `mohr.lastTenantId` hint let any tab's entry decide what every
+  other tab restored on F5. Each tab now remembers its own tenant in
+  `sessionStorage` (`mohr.tabTenantId`), and bootstrap restores valid tab
+  hint → valid `mohr.lastTenantId` → server auto-select → picker,
+  superseding the bootstrap order in the 2026-12-25 entry below. Both hints
+  are written on every successful entry and cleared by neither sign-out nor
+  the picker; invalid hints are ignored in place. Fresh credential sign-in
+  still follows the server's auto-select alone, which makes it the only
+  moment the default-tenant pin governs in a browser that has entered a
+  tenant before. Separately, a mid-session refresh's automatic re-entry can
+  no longer override a newer decision: if the user enters another tenant,
+  opens the picker, or signs out while it is in flight, its success or
+  refusal is discarded, and the request that triggered it fails instead of
+  replaying under the new tenant. The same rule now covers every automatic
+  retry: a tenant request whose `UNAUTHENTICATED` or `CSRF_FAILED` answer
+  arrives after a tenant switch surfaces that error rather than resending
+  its payload with the new tenant's token. Tests cover the precedence
+  matrix, storage write rules, tab independence, the reselect race,
+  cross-tenant retry refusal, and the picker's mount-time MFA gates. Verification: `pnpm turbo build typecheck lint` PASS
+  (45/45 tasks), root `pnpm test` PASS (31/31 tasks; web 193/193; DB-gated
+  lanes skip without env), `pnpm format:check` PASS, and a two-tab Chromium
+  run against the Docker api PASS.
+- **Per-Account default-tenant persistence** (2026-12-25,
+  `feature/default-tenant-persistence`, uncommitted pending owner review):
+  the pre-release-consolidated `0002_catalog_platform_users.sql` authors a
+  nullable `default_tenant_id` preference (`ON DELETE SET NULL`, partial
+  index) while the migration sequence remains 0001–0092. Login, MFA-verify,
+  refresh, and `GET /auth/account` expose the pin; server auto-select is
+  fixed deployment → valid pinned default → sole active membership, with
+  validity judged only after tenant-liveness and host-binding filters.
+  `PUT /auth/default-tenant` is platform-audience account self-service:
+  idempotent, last-write-wins, UUID-case canonicalizing, validated only
+  against the Account-global membership index (active membership in an
+  active tenant — never host-dependent), constant-shape on
+  unknown/non-member/disabled/suspended targets, and deliberately
+  independent of tenant-entry policy or MFA. Host binding still constrains
+  picker visibility, auto-selection, and entry use of the pin. Both
+  preference writers are lifecycle-aware row writes: a pin or first
+  initializer queued behind Account erasure cannot resurrect the scrubbed
+  tombstone, and the explicit endpoint fails rather than reporting a
+  phantom write. First invitation acceptance initializes the preference
+  race-safely only when no active membership existed beforehand; explicit
+  repins win, invalid pins are retained but ignored, and Account erasure
+  scrubs the preference with the credential material. Web fresh sign-in
+  follows server auto-select, while bootstrap/F5 restores a validated
+  `mohr.lastTenantId` hint first; mid-session refresh still re-selects the
+  in-memory tenant. Adoption is serialized so the picker cannot appear
+  while automatic entry is in flight, preventing a picker-initiated manual
+  entry from racing it. Primary-row picker entry is unchanged; the star
+  action pins and independently enters, failure is toast-only, and the
+  stored default is marked. Verification:
+  `pnpm turbo build typecheck lint` PASS (45/45 tasks), scratch
+  role-canonical bootstrap/apply/drift PASS over 0001–0092, role-canonical
+  `auth-flows` + erasure integration 73/73 PASS (`auth-flows` 64/64),
+  web unit tests 134/134 PASS, root `pnpm test` PASS (31/31 tasks).
 - **Design-system documentation — root `DESIGN.md` + machine sidecar**
   (2026-12-22, uncommitted pending owner review; docs only): captures the
   incumbent spec-`17`/spec-`18` visual system without inventing tokens —
@@ -1142,6 +1200,18 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **MFA enrollment gate no longer traps sign-in** (2026-12-26,
+  `feature/default-tenant-persistence`; web only): when the auto-selected
+  default organization answered `MFA_ENROLLMENT_REQUIRED`, `/mfa-enroll`
+  offered only completing enrollment, and signing in again selected the
+  same default — a user without an authenticator to hand could not reach
+  any other organization. The gate now offers **Back to organizations**,
+  which clears that organization's gate and returns to the picker with the
+  original destination kept. It works even when enrollment cannot start and
+  is disabled while a code is being confirmed. Entering the gated
+  organization still requires enrollment; voluntary enrollment from Account
+  security is unchanged. The new route-flow tests drive the real login,
+  guard, gate, and picker.
 - **Forced-colors keyboard focus visibility — `packages/ui` focus
   treatments** (2026-12-22, `feature/design-audit-remediation`,
   uncommitted pending owner review): forced-colors mode (Windows

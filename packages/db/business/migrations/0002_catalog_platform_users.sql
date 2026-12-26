@@ -20,7 +20,10 @@
 -- credential state (CWE-613). totp_secret is the `pdek1.` envelope under
 -- the platform DEK (catalog.platform_deks, purpose 'account-mfa').
 -- Catalog convention: created_at/updated_at only — no rowversion, no actor
--- FKs, no RLS (platform-global, adr/0007).
+-- FKs, no RLS (platform-global, adr/0007). default_tenant_id is a UX
+-- selection preference only — never tenant authorization, never a resolution
+-- source. ON DELETE SET NULL effectively only fires in fixture teardown:
+-- runtime tenants are tombstoned, never row-deleted.
 CREATE TABLE catalog.platform_users (
   id                       uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
   display_name             text        NOT NULL,
@@ -38,9 +41,17 @@ CREATE TABLE catalog.platform_users (
   mfa_enabled              boolean     NOT NULL DEFAULT false,
   totp_secret              text,                 -- `pdek1.` envelope (platform DEK)
   last_login_at            timestamptz,
+  default_tenant_id        uuid        NULL
+                           REFERENCES catalog.tenants(id) ON DELETE SET NULL,
+                           -- UX selection preference only — see header
   created_at               timestamptz NOT NULL DEFAULT now(),
   updated_at               timestamptz NOT NULL DEFAULT now()
 );
+
+-- Partial: rows without a preference never participate in preference scans.
+CREATE INDEX platform_users_default_tenant_id_idx
+  ON catalog.platform_users (default_tenant_id)
+  WHERE default_tenant_id IS NOT NULL;
 
 -- Accounts are erased by tombstone (status='deleted' + credential scrub),
 -- so app_runtime keeps the uniform catalog DML set; owner-tier erasure

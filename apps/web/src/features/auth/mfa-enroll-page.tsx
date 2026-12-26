@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 
+import { t } from "../../i18n";
 import { authApi } from "../../services/auth";
 import { usePinLight } from "../../theme/use-pin-light";
 import { useAuth } from "./auth-context";
@@ -14,6 +15,9 @@ import { useAuth } from "./auth-context";
  * `MFA_ENROLLMENT_REQUIRED`. MFA is an ACCOUNT property — enrolling here
  * enables it for every tenant. Confirming marks this platform session
  * MFA-verified, so the retried entry passes without a second prompt.
+ * The gate belongs to the attempted tenant, not the session: clearing it
+ * returns to the picker (the redirect below), so a pinned default that
+ * requires MFA never blocks entering another organization.
  *
  * PR-D adds the voluntary path: the account-security surface links here
  * with `{ voluntary: true, returnTo }` location state — no tenant gate
@@ -153,6 +157,17 @@ export function MfaEnrollPage() {
           >
             Enable and continue
           </Button>
+          {!voluntary && (
+            <Button
+              type="button"
+              variant="ghost"
+              className="w-full"
+              disabled={pending}
+              onClick={clearGate}
+            >
+              {t("tenantPicker.stepUp.back")}
+            </Button>
+          )}
         </form>
       </div>
     </main>

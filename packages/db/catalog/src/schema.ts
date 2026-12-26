@@ -98,6 +98,11 @@ export const platformUsers = catalog.table(
     mfaEnabled: boolean("mfa_enabled").notNull().default(false),
     totpSecret: text("totp_secret"),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    /** UX selection preference only — never tenant authorization or a
+     *  tenant-resolution source; invalid pins are ignored at entry time. */
+    defaultTenantId: uuid("default_tenant_id").references(() => tenants.id, {
+      onDelete: "set null",
+    }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -110,6 +115,9 @@ export const platformUsers = catalog.table(
       "platform_users_status_check",
       sql`${t.status} IN ('invited', 'active', 'disabled', 'deleted')`,
     ),
+    index("platform_users_default_tenant_id_idx")
+      .on(t.defaultTenantId)
+      .where(sql`${t.defaultTenantId} IS NOT NULL`),
   ],
 );
 

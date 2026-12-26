@@ -310,6 +310,7 @@ export async function eraseAccountRows(
                     password_profile_length = NULL,
                     password_profile_classes = NULL,
                     totp_secret = NULL,
+                    default_tenant_id = NULL,
                     mfa_enabled = false,
                     failed_login_attempts = 0,
                     locked_until = NULL,

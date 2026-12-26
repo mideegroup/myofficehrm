@@ -26,6 +26,7 @@ import {
   revokePlatformSession,
   revokePlatformSessionsForAccount,
   rotatePlatformSessionToken,
+  setAccountDefaultTenant,
   setAccountPassword,
   updateAccountLoginState,
   type AccountRow,
@@ -50,6 +51,7 @@ import { CredentialsService } from "../../shared/auth/credentials.service.js";
 import {
   invalidCredentials,
   passwordPolicyViolation,
+  tenantAccessDenied,
   unauthenticated,
 } from "../../shared/auth/errors.js";
 import {
@@ -350,7 +352,11 @@ export class AccountAuthService {
         csrfToken: csrf.csrfToken,
         account: await this.accountView(account),
         memberships,
-        autoSelectTenantId: this.autoSelect(memberships),
+        defaultTenantId: account.defaultTenantId,
+        autoSelectTenantId: this.autoSelect(
+          memberships,
+          account.defaultTenantId,
+        ),
       },
       refreshToken,
       csrfCookieValue: csrf.cookieValue,
@@ -383,15 +389,62 @@ export class AccountAuthService {
 
   /**
    * adr/0008 auto-select: a fixed-tenant deployment always names its
-   * tenant; otherwise exactly one ACTIVE membership does.
+   * tenant; otherwise a currently eligible default-tenant preference wins;
+   * otherwise exactly one ACTIVE membership does. `memberships` is already
+   * the server-filtered picker list (live tenants + host binding), so an
+   * invalid pin is ignored here, never repaired or deleted.
    */
-  autoSelect(memberships: MembershipView[]): string | null {
+  autoSelect(
+    memberships: MembershipView[],
+    defaultTenantId: string | null,
+  ): string | null {
     const fixed = this.config.get("TENANT_FIXED_ID", { infer: true });
     // Env validation already canonicalizes the UUID; lowercase here too so
     // the wire value stays PostgreSQL-canonical even for injected/test config.
     if (fixed !== undefined && fixed !== "") return fixed.toLowerCase();
+    if (
+      defaultTenantId !== null &&
+      memberships.some(
+        (m) => m.tenantId === defaultTenantId && m.status === "active",
+      )
+    ) {
+      return defaultTenantId;
+    }
     const active = memberships.filter((m) => m.status === "active");
     return active.length === 1 ? active[0]!.tenantId : null;
+  }
+
+  /**
+   * Pin the Account's default-tenant preference. This is account
+   * self-service in the same category as a password change: a pure
+   * preference write, independent of tenant entry. Validation deliberately
+   * uses the picker's own source and stops at membership-index level —
+   * entry policy/MFA remain entry's business, and every later use is
+   * re-verified authoritatively by select-tenant.
+   */
+  async pinDefaultTenant(accountId: string, tenantId: string): Promise<string> {
+    const targetTenantId = tenantId.toLowerCase();
+    const rows = await this.memberships.listForAccount(accountId);
+    // Host binding constrains picker visibility, auto-selection, and tenant
+    // entry — never this global Account preference write. A valid cross-host
+    // membership may be pinned here; on the incompatible host the pin simply
+    // is not visible or auto-selected.
+    const eligible = rows.some(
+      (m) =>
+        m.tenantId === targetTenantId &&
+        m.status === "active" &&
+        m.tenantStatus === "active",
+    );
+    if (!eligible) throw tenantAccessDenied();
+    const written = await this.platform.run((db) =>
+      setAccountDefaultTenant(db, accountId, targetTenantId),
+    );
+    // A stateless access token can outlive the session rows by seconds. If
+    // erasure/disablement won the row-lock race after membership validation,
+    // the lifecycle-aware UPDATE writes zero rows — the request must fail
+    // rather than report a preference it did not store.
+    if (!written) throw unauthenticated("Session expired or revoked");
+    return targetTenantId;
   }
 
   async accountView(account: AccountRow): Promise<AccountView> {

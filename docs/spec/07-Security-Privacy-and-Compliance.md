@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.10
+version: 0.12
 owner: product owner
 depends-on: 00 (non-negotiables, F6–F8, D7, D23), 03 (§9 field groups,
             entities), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity)
-last-updated: 2026-12-16
+last-updated: 2026-12-26
 -->
 
 HR systems hold the most sensitive data a company owns — salaries, bank
@@ -76,6 +76,16 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
   are both resettable; resetting an invited Account preserves `invited`
   status, so recovery never becomes sign-in capability before a valid
   invitation links and activates it
+- **Default tenant preference** (`Account.defaultTenantId`) is account
+  UX state in the same self-service category as a password or recovery
+  address change — never a credential, authorization input, or tenant
+  resolution source. The explicit pin write is independent account
+  self-service: it validates only the membership index (active membership
+  in an active tenant visible from the host), never evaluates or bypasses
+  tenant-entry policy, and tenant entry never waits on it. The first
+  successful invitation acceptance initializes it atomically only when
+  the Account had no active membership beforehand; implicit
+  initialization never overwrites an existing preference
 - Global login telemetry → `AccountAuthEvent`; constant-shape failures
   (unknown account / wrong password / locked / non-active are
   indistinguishable in response and timing)
@@ -86,6 +96,15 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
   `active`, interactive type) is verified inside `withTenant()` — the
   membership index only populates the picker. Unknown tenant and
   non-member return the identical `TENANT_ACCESS_DENIED`
+- Auto-selection is presentation flow, not authorization: precedence is
+  fixed deployment → valid default preference → sole active membership.
+  Validity is evaluated against the server-filtered picker list (tenant
+  liveness + host binding) and requires active membership status. A stale,
+  disabled, suspended, non-member, or host-invisible pin is ignored exactly
+  where it is read and is never silently repaired or deleted — preference
+  state may be wrong, but it cannot widen access. Every selected tenant,
+  including an auto-selected one, still enters only through the
+  authoritative `select-tenant` flow
 - **Tenant `SecurityPolicy`** (`03` §3, tenant-admin tunable):
   - `requireMfa`, ORed with the SaaS privileged-role mandate: when
     `DEPLOYMENT_TOPOLOGY=saas`, a principal holding either seeded privileged
@@ -131,9 +150,10 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
   persisted where XSS can harvest it, and it must not be ambient (a
   cookie would attach tenant context to cross-site requests and
   cannot hold different tenants per tab). After a reload the client
-  re-enters via `/auth/refresh` → `select-tenant`; a remembered
-  last-tenant id is a UX hint the server re-verifies, never a
-  credential. **Mobile/BFF**: OIDC-shaped token flow (`13` §4) — the
+  re-enters via `/auth/refresh` → `select-tenant`; the remembered
+  tenant ids — per tab in `sessionStorage`, most recent in
+  `localStorage` (`adr/0008`, amendment 2026-12-26) — are UX hints the
+  server re-verifies, never credentials. **Mobile/BFF**: OIDC-shaped token flow (`13` §4) — the
   identity layer stays OIDC-shaped so premium SSO builds on it, not
   around it
 - SSO/SAML/SCIM is a premium pack (`12`): corporate identities attach to
@@ -181,7 +201,10 @@ mandatory. Resolution sources are host config and the signed tenant
 token's `tid` (`adr/0008`); added mandatory cases: cross-tenant token
 replay, host/token disagreement, platform/tenant audience misuse, and
 placement routing to an unknown cluster key (fails closed, `adr/0010`).
-Field/department scoping inside a tenant is §2's job.
+Field/department scoping inside a tenant is §2's job. The Account's
+default-tenant preference is deliberately absent from that source list:
+it may choose which picker row a client attempts, but it MUST NOT resolve
+tenant context, satisfy host/token agreement, or authorize entry.
 
 ## 4. Sensitive Data & Encryption
 
@@ -263,7 +286,8 @@ restricted fields.
   `platformUserId = NULL`, PII scrubbed) and the A employee PII, and
   removes the A membership — the person stays active in tenant B. Account
   erasure is a separate catalog path, allowed only once no non-revoked
-  memberships remain.
+  memberships remain; the tombstone scrub includes the default-tenant
+  preference together with credential material.
 - The software MUST NOT claim automatic legal compliance; organisations
   configure and operate per applicable law. Docs say this plainly.
 - SaaS adds: DPA, subprocessor list, data-residency option (dedicated tier),

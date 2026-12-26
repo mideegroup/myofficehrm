@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 class: normative
 owner: product owner
 depends-on: 00 (F4, F5, F7, F8, D5, D8), 13 (the ONLY contract this app speaks),
             adr/0008 (Accounts + token exchange)
-last-updated: 2026-12-12
+last-updated: 2026-12-25
 -->
 
 One shared, closed-source mobile app (Expo / React Native) connecting to any
@@ -31,11 +31,13 @@ Flow:
 3. Global login (`13` §4, `adr/0008`): OIDC-shaped flow in a system
    browser authenticates the person's **Account** once (password, then
    TOTP when enrolled) — the app never sees the password.
-4. Tenant pick: the login result lists the Account's memberships; the
-   app calls `select-tenant` for the chosen one (auto-selects with one
-   membership or on self-hosted, where the base URL *is* the tenant).
-   Switching tenants in-app = another `select-tenant` on the same
-   platform session — no re-entered TOTP.
+4. Tenant pick: the login result lists the Account's memberships and
+   surfaces `defaultTenantId` as the persisted selection preference. The
+   app calls `select-tenant` for the chosen one. Auto-select precedence is
+   self-hosted/fixed deployment → valid pinned default → one membership;
+   invalid pins are ignored, never treated as authority. Switching tenants
+   in-app = another `select-tenant` on the same platform session — no
+   re-entered TOTP.
 5. Tokens stored in **secure enclave** (Keychain/Keystore): the platform
    refresh credential keyed by `baseUrl`, tenant access tokens keyed by
    `baseUrl + tenantId`; biometric unlock gates the app, not the token.
