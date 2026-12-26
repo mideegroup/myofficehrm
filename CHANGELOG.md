@@ -7,6 +7,33 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Studio Layout Builder polish** (2026-12-26,
+  `feature/polish-studio-layout`, uncommitted pending owner review; web +
+  docs only): `/studio/layout` now follows the Quiet Operations Ledger
+  surface canon without changing the route, gate, navigation, layout keys,
+  or `GET`/`PUT /studio/layout` contracts. The ad hoc shell and native
+  select are replaced by canonical `PageIntro`, `Card`, `Field`, and
+  `Select` primitives; human-readable labels render for the exact registry
+  values; loading uses a card-shaped skeleton; empty registries use the
+  canonical empty state; load/save failures use the canonical danger
+  `Alert` while preserving path/code/message validation rows; and the
+  footer stages clean/dirty/saving state with a duplicate-submit guard,
+  mobile full-width action, polite status updates, and success toast. The
+  shared Studio error-details renderer now composes `Alert` instead of
+  custom error chrome. Focused tests cover successful rendering, empty
+  registry, load failure, invalid-save detail preservation, and dirty-state
+  behavior. Verification: `pnpm -F @myofficehrm/web test` PASS (16/16
+  files, 203/203 tests), `pnpm -F @myofficehrm/web typecheck` PASS,
+  `pnpm -F @myofficehrm/web lint` PASS, `pnpm format:check` PASS,
+  impeccable detector `[]` plus audit 20/20 with zero findings, and
+  headless Chromium against the Vite dev server + Docker api PASS at
+  1440×900 light/dark and 390×844 light/dark with no horizontal overflow.
+  The browser run covered pointer and arrow-key selection, Tab/Shift+Tab
+  entry/exit with visible focus, dirty→clean transitions, exact PUT bodies
+  `{"layout":"top-nav"}` and failure `{"layout":"hybrid"}`, reload
+  persistence with no load/reload PUT, preserved selection + canonical
+  validation details on a route-intercepted 400, and restoration of the
+  tenant's original `left-sidebar` layout.
 - **Per-tab tenant restoration + reselect ordering** (2026-12-26,
   `feature/default-tenant-persistence`, uncommitted pending owner review;
   web + docs only — ADR 0008 amendment 2026-12-26, spec `07` v0.12). The

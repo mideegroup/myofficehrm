@@ -1,3 +1,5 @@
+import { Alert } from "@myofficehrm/ui";
+
 import { t } from "../../i18n";
 import { ApiError } from "../../services/api";
 
@@ -35,27 +37,23 @@ export function StudioErrorDetails({ error }: { error: unknown }) {
         ? error.message
         : t("errors.NETWORK_ERROR");
   return (
-    <div
-      role="alert"
-      className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm"
-    >
-      <p className="font-medium text-destructive">{headline}</p>
+    <Alert tone="danger" title={headline}>
       {rows.length === 0 ? null : (
-        <ul className="space-y-1">
+        <ul className="space-y-1.5">
           {rows.map((row, index) => (
             <li
               key={`${row.path}-${row.code}-${index}`}
-              className="grid gap-1 rounded-md bg-card/70 px-2 py-1 font-mono text-xs md:grid-cols-[minmax(0,1fr)_auto]"
+              className="grid gap-x-3 gap-y-0.5 font-mono text-xs md:grid-cols-[minmax(0,1fr)_auto]"
             >
               <span className="truncate text-foreground">{row.path}</span>
               <span className="text-destructive">{row.code}</span>
-              <span className="text-muted-foreground md:col-span-2">
+              <span className="text-foreground md:col-span-2">
                 {row.message}
               </span>
             </li>
           ))}
         </ul>
       )}
-    </div>
+    </Alert>
   );
 }

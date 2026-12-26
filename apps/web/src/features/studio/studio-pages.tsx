@@ -1,19 +1,41 @@
 import {
   Button,
   Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
   ConfirmDialog,
+  EmptyState,
+  Field,
+  PageIntro,
   ReasonDialog,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Skeleton,
   Textarea,
+  toast,
 } from "@myofficehrm/ui";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { LayoutGrid } from "lucide-react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 
 import { useShell } from "../../hooks/use-shell";
 import { t } from "../../i18n";
 import { studioApi } from "../../services/studio";
 import type { StudioRegistry } from "../../types/studio";
 import { MenuBuilderPage } from "./menu-builder-page";
-import { StudioErrorDetails } from "./studio-error-details";
+import { StudioErrorDetails, validationRows } from "./studio-error-details";
 
 const input = "h-9 rounded-lg border border-input bg-background px-2 text-sm";
 type Row = Record<string, unknown> & {
@@ -671,37 +693,220 @@ function RegistryHint({ registry }: { registry: StudioRegistry | null }) {
   );
 }
 
-export function StudioLayoutPage() {
-  const registry = useRegistry();
-  const [layout, setLayout] = useState("left-sidebar");
-  const [error, setError] = useState<unknown>(null);
-  useEffect(() => {
-    studioApi.getLayout().then((row) => setLayout(row.layout), setError);
-  }, []);
+const LAYOUT_LABEL_KEYS: Record<string, string> = {
+  "left-sidebar": "studio.layout.option.leftSidebar",
+  "compact-sidebar": "studio.layout.option.compactSidebar",
+  "top-nav": "studio.layout.option.topNav",
+  hybrid: "studio.layout.option.hybrid",
+};
+
+function layoutLabel(layout: string): string {
+  const key = LAYOUT_LABEL_KEYS[layout];
+  if (key !== undefined) return t(key);
+  const words = layout.split("-").filter((word) => word.length > 0);
+  if (words.length === 0) return layout;
+  return words
+    .map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`)
+    .join(" ");
+}
+
+function StudioLayoutSkeleton() {
   return (
-    <Shell title={t("studio.layoutTitle")}>
-      <ErrorLine error={error} />
-      <Card className="flex max-w-xl gap-3 p-4">
-        <select
-          className={input}
-          value={layout}
-          onChange={(e) => setLayout(e.target.value)}
-        >
-          {(registry?.layouts ?? []).map((row) => (
-            <option key={row} value={row}>
-              {row}
-            </option>
-          ))}
-        </select>
-        <Button
-          onClick={() =>
-            studioApi.putLayout(layout).then(() => setError(null), setError)
-          }
-        >
-          {t("common.save")}
-        </Button>
-      </Card>
-    </Shell>
+    <Card className="max-w-3xl" aria-busy="true">
+      <span className="sr-only">{t("common.loading")}</span>
+      <div aria-hidden="true">
+        <CardHeader>
+          <Skeleton className="h-5 w-40" />
+          <Skeleton className="h-4 w-full max-w-md" />
+        </CardHeader>
+        <CardContent className="space-y-2">
+          <Skeleton className="h-4 w-16" />
+          <Skeleton className="h-9 w-full sm:max-w-sm" />
+          <Skeleton className="h-4 w-full max-w-sm" />
+        </CardContent>
+        <CardFooter className="flex-col items-start gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-9 w-full sm:w-24" />
+        </CardFooter>
+      </div>
+    </Card>
+  );
+}
+
+export function StudioLayoutPage() {
+  const [registry, setRegistry] = useState<StudioRegistry | null>(null);
+  const [savedLayout, setSavedLayout] = useState<string | null>(null);
+  const [layout, setLayout] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [saveError, setSaveError] = useState<unknown>(null);
+  const [saving, setSaving] = useState(false);
+  const [reload, setReload] = useState(0);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setLoadError(null);
+    Promise.all([studioApi.registry(), studioApi.getLayout()]).then(
+      ([nextRegistry, row]) => {
+        if (!active) return;
+        setRegistry(nextRegistry);
+        setSavedLayout(row.layout);
+        setLayout(row.layout);
+        setSaveError(null);
+        setLoading(false);
+      },
+      (error) => {
+        if (!active) return;
+        setRegistry(null);
+        setLoadError(error);
+        setLoading(false);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [reload]);
+
+  const registryLayouts = useMemo(() => registry?.layouts ?? [], [registry]);
+  const selectLayouts = useMemo(() => {
+    if (layout !== "" && !registryLayouts.includes(layout)) {
+      return [layout, ...registryLayouts];
+    }
+    return registryLayouts;
+  }, [layout, registryLayouts]);
+  const dirty = savedLayout !== null && layout !== savedLayout;
+  const layoutValidationError = useMemo(
+    () =>
+      validationRows(saveError).find((row) => row.path === "layout")?.message,
+    [saveError],
+  );
+  const canSave =
+    dirty && registryLayouts.includes(layout) && !loading && !saving;
+  const retry = () => setReload((n) => n + 1);
+
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canSave || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError(null);
+    studioApi
+      .putLayout(layout)
+      .then(
+        (row) => {
+          setSavedLayout(row.layout);
+          setLayout(row.layout);
+          toast.success(t("studio.layout.saved"));
+        },
+        (error) => setSaveError(error),
+      )
+      .finally(() => {
+        savingRef.current = false;
+        setSaving(false);
+      });
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageIntro
+        eyebrow={t("studio.layout.eyebrow")}
+        title={t("studio.layoutTitle")}
+        description={t("studio.layout.description")}
+      />
+
+      {loading ? (
+        <StudioLayoutSkeleton />
+      ) : loadError !== null ? (
+        <div className="max-w-3xl space-y-3">
+          <StudioErrorDetails error={loadError} />
+          <Button type="button" variant="secondary" size="sm" onClick={retry}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      ) : registryLayouts.length === 0 ? (
+        <Card className="max-w-3xl">
+          <EmptyState
+            icon={LayoutGrid}
+            title={t("studio.layout.emptyTitle")}
+            description={t("studio.layout.emptyDescription")}
+            action={
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={retry}
+              >
+                {t("common.retry")}
+              </Button>
+            }
+            className="px-5"
+          />
+        </Card>
+      ) : (
+        <Card className="max-w-3xl">
+          <form onSubmit={save} aria-busy={saving}>
+            <CardHeader>
+              <CardTitle>{t("studio.layout.cardTitle")}</CardTitle>
+              <CardDescription>
+                {t("studio.layout.cardDescription")}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              {saveError === null ? null : (
+                <StudioErrorDetails error={saveError} />
+              )}
+              <Field
+                label={t("studio.layout.fieldLabel")}
+                htmlFor="studio-layout"
+                description={t("studio.layout.fieldHelp")}
+                error={layoutValidationError}
+              >
+                <Select
+                  value={layout}
+                  onValueChange={setLayout}
+                  disabled={saving}
+                >
+                  <SelectTrigger
+                    id="studio-layout"
+                    aria-invalid={layoutValidationError !== undefined}
+                    aria-describedby={
+                      layoutValidationError === undefined
+                        ? "studio-layout-desc"
+                        : "studio-layout-err"
+                    }
+                    className="w-full sm:max-w-sm"
+                  >
+                    <SelectValue placeholder={t("studio.layout.placeholder")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {selectLayouts.map((row) => (
+                      <SelectItem key={row} value={row}>
+                        {layoutLabel(row)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </CardContent>
+            <CardFooter className="flex-col items-start gap-3 border-t border-border pt-5 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-xs text-muted-foreground" aria-live="polite">
+                {dirty ? t("studio.layout.unsaved") : t("studio.layout.clean")}
+              </p>
+              <Button
+                type="submit"
+                variant="accent"
+                disabled={!canSave}
+                className="w-full sm:w-auto"
+              >
+                {saving ? t("common.saving") : t("studio.layout.save")}
+              </Button>
+            </CardFooter>
+          </form>
+        </Card>
+      )}
+    </div>
   );
 }
 
