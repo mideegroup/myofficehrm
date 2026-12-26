@@ -132,24 +132,46 @@ let entered: { tenantId: string; tenantSessionId: string } | undefined;
  *  tell "session ended" from "never had one" for listener fan-out. */
 let sessionHeld = false;
 
-/** A remembered last-tenant id — a UX HINT for the picker only (never a
- *  credential, never a resolution source: select-tenant re-verifies). */
+/**
+ * Remembered tenant ids — UX HINTS for bootstrap restoration only (never
+ * a credential, never a resolution source: select-tenant re-verifies).
+ * `sessionStorage` names THIS tab's tenant; `localStorage` names the one
+ * most recently entered or restored anywhere in this browser, so it only
+ * seeds tabs that hold no hint of their own. Both are written on every
+ * successful entry and never cleared — not on sign-out, not on leaving a
+ * tenant for the picker.
+ */
+const TAB_TENANT_KEY = "mohr.tabTenantId";
 const LAST_TENANT_KEY = "mohr.lastTenantId";
+type HintStorage = "sessionStorage" | "localStorage";
 
-export function lastTenantHint(): string | undefined {
+function readHint(storage: HintStorage, key: string): string | undefined {
   try {
-    return globalThis.localStorage?.getItem(LAST_TENANT_KEY) ?? undefined;
+    return globalThis[storage]?.getItem(key) ?? undefined;
   } catch {
     return undefined;
   }
 }
 
-function rememberTenant(tenantId: string): void {
+function writeHint(storage: HintStorage, key: string, value: string): void {
   try {
-    globalThis.localStorage?.setItem(LAST_TENANT_KEY, tenantId);
+    globalThis[storage]?.setItem(key, value);
   } catch {
     // Storage disabled — the hint is optional.
   }
+}
+
+export function tabTenantHint(): string | undefined {
+  return readHint("sessionStorage", TAB_TENANT_KEY);
+}
+
+export function lastTenantHint(): string | undefined {
+  return readHint("localStorage", LAST_TENANT_KEY);
+}
+
+function rememberTenant(tenantId: string): void {
+  writeHint("sessionStorage", TAB_TENANT_KEY, tenantId);
+  writeHint("localStorage", LAST_TENANT_KEY, tenantId);
 }
 
 const PLATFORM_AUTH_ROUTES = new Set([
@@ -407,7 +429,8 @@ function mintCsrfToken(): Promise<string> {
 // ── Single-flight refresh (adr/0006 rotation) ────────────────────────
 
 /** A refreshed session: the platform token set + the re-entered tenant
- *  (absent when no tenant was entered, or re-entry was refused). */
+ *  (absent when no tenant was entered, or re-entry was refused or
+ *  superseded by a newer entry). */
 export interface RefreshedSession {
   platform: PlatformTokensData;
   tenant?: SelectTenantData;
@@ -434,21 +457,31 @@ export function refreshSession(): Promise<RefreshedSession | undefined> {
   return refreshFlight;
 }
 
+/**
+ * Automatic re-entry never overrides a newer entry decision: `entered`
+ * is a fresh object per entry and undefined after leaving or sign-out,
+ * so reference identity proves nothing happened since the target was
+ * captured. A superseded answer — success or refusal — is discarded
+ * whole, and resolving `undefined` keeps the caller from replaying a
+ * request issued under the old tenant into the new one.
+ */
 async function reselect(): Promise<SelectTenantData | undefined> {
-  if (entered === undefined) return undefined;
+  const target = entered;
+  if (target === undefined) return undefined;
   try {
     const { data } = await attempt<SelectTenantData>(
       "POST",
       "/auth/select-tenant",
-      entered,
+      target,
       undefined,
     );
+    if (entered !== target) return undefined;
     applyTenantEntry(data);
     return data;
   } catch {
     // Re-entry refused (revoked principal, policy change) — the
     // platform session survives; the shell drops to the picker.
-    clearTenantEntry();
+    if (entered === target) clearTenantEntry();
     return undefined;
   }
 }
@@ -516,7 +549,9 @@ export interface ApiRequestOptions {
  * Canon request: unwraps `DataEnvelope<T>`, throws `ApiError` for the
  * error envelope / transport failures, and recovers once on
  * `CSRF_FAILED` (re-mint + retry) and `UNAUTHENTICATED` (single-flight
- * refresh + retry).
+ * refresh + retry). A tenant call is only ever retried under the tenant
+ * it was sent for: if the user switched meanwhile, the original error
+ * surfaces — a replay would carry one tenant's payload into another.
  */
 export async function api<T>(
   path: string,
@@ -526,11 +561,15 @@ export async function api<T>(
   const idempotencyKey = MUTATING_METHODS.has(method)
     ? (options.idempotencyKey ?? crypto.randomUUID())
     : undefined;
+  const sentTenantId = entered?.tenantId;
+  const sameTenant = () =>
+    isPlatformPath(path) || entered?.tenantId === sentTenantId;
   try {
     return await attempt<T>(method, path, options.body, idempotencyKey);
   } catch (error) {
     if (error instanceof ApiError && error.is(AUTH_ERROR_CODES.CSRF_FAILED)) {
       await mintCsrfToken();
+      if (!sameTenant()) throw error;
       return await attempt<T>(method, path, options.body, idempotencyKey);
     }
     if (
@@ -543,7 +582,8 @@ export async function api<T>(
       // platform-only session would just 401 again.
       if (
         session !== undefined &&
-        (isPlatformPath(path) || session.tenant !== undefined)
+        (isPlatformPath(path) || session.tenant !== undefined) &&
+        sameTenant()
       ) {
         return await attempt<T>(method, path, options.body, idempotencyKey);
       }

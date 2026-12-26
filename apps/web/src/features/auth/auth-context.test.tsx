@@ -11,7 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError } from "../../services/api";
+import { ApiError, clearTokens } from "../../services/api";
 import { authApi } from "../../services/auth";
 import { AuthProvider, useAuth } from "./auth-context";
 
@@ -125,6 +125,16 @@ function Harness() {
           <div>tenant picker</div>
           <button type="button" onClick={() => void auth.enterTenant(TENANT_A)}>
             Choose Acme
+          </button>
+        </>
+      ) : null}
+      {auth.status === "authenticated" ? (
+        <>
+          <button type="button" onClick={() => auth.switchTenant()}>
+            Open picker
+          </button>
+          <button type="button" onClick={() => void auth.signOut()}>
+            Sign out
           </button>
         </>
       ) : null}
@@ -265,5 +275,220 @@ describe("AuthProvider adoption serialization", () => {
     });
     expect(screen.queryByText("tenant picker")).toBeNull();
     expect(authApi.selectTenant).toHaveBeenCalledTimes(2);
+  });
+});
+
+/**
+ * Restoration over the REAL auth service + transport with `fetch` as the
+ * seam, so storage writes happen where they really happen
+ * (`applyTenantEntry`), not in a mock. The Account's pin is Delta.
+ */
+describe("AuthProvider tenant restoration", () => {
+  const TAB_KEY = "mohr.tabTenantId";
+  const LAST_KEY = "mohr.lastTenantId";
+
+  function memoryStorage(initial: Record<string, string> = {}) {
+    const items = new Map(Object.entries(initial));
+    return {
+      getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => void items.set(key, value),
+    };
+  }
+  type MemoryStorage = ReturnType<typeof memoryStorage>;
+
+  /** The shared-origin api: one refresh cookie for every tab. */
+  let server: {
+    sessionLive: boolean;
+    /** Error code select-tenant answers with; null = entry succeeds. */
+    refuseEntry: string | null;
+    entries: string[];
+  };
+  let local: MemoryStorage;
+
+  function route(path: string, init: RequestInit): Response {
+    const ok = (data: unknown) =>
+      new Response(JSON.stringify({ data, requestId: "req" }));
+    const fail = (status: number, code: string) =>
+      new Response(
+        JSON.stringify({ error: { code, message: code, requestId: "req" } }),
+        { status },
+      );
+    switch (path) {
+      case "/api/auth/csrf":
+        return ok({ csrfToken: "csrf" });
+      case "/api/auth/login":
+        server.sessionLive = true;
+        return ok(loginResult());
+      case "/api/auth/logout":
+        server.sessionLive = false;
+        return ok({ ok: true });
+      case "/api/auth/refresh":
+        return server.sessionLive
+          ? ok(loginResult())
+          : fail(401, AUTH_ERROR_CODES.UNAUTHENTICATED);
+      case "/api/auth/select-tenant": {
+        const { tenantId } = JSON.parse(String(init.body)) as {
+          tenantId: string;
+        };
+        server.entries.push(tenantId);
+        return server.refuseEntry === null
+          ? ok(tenantEntry(tenantId))
+          : fail(403, server.refuseEntry);
+      }
+      default:
+        throw new Error(`unexpected request ${path}`);
+    }
+  }
+
+  /** A fresh document in `tab`: module memory and React state are gone;
+   *  the tab's sessionStorage and the shared localStorage survive. */
+  async function loadPage(tab: MemoryStorage) {
+    cleanup();
+    clearTokens();
+    vi.stubGlobal("sessionStorage", tab);
+    renderProvider();
+    await screen.findByTestId("status");
+  }
+
+  async function click(name: string) {
+    await userEvent.setup().click(await screen.findByRole("button", { name }));
+  }
+
+  async function expectTenant(tenantId: string) {
+    await waitFor(() => {
+      expect(screen.getByTestId("status").textContent).toBe("authenticated");
+      expect(screen.getByTestId("tenant").textContent).toBe(tenantId);
+    });
+  }
+
+  beforeEach(async () => {
+    const { authApi: real } = await vi.importActual<{
+      authApi: typeof authApi;
+    }>("../../services/auth");
+    vi.mocked(authApi.login).mockImplementation(real.login);
+    vi.mocked(authApi.logout).mockImplementation(real.logout);
+    vi.mocked(authApi.selectTenant).mockImplementation(real.selectTenant);
+    vi.mocked(authApi.leaveTenant).mockImplementation(real.leaveTenant);
+    vi.mocked(authApi.refreshSession).mockImplementation(real.refreshSession);
+    server = { sessionLive: false, refuseEntry: null, entries: [] };
+    local = memoryStorage();
+    vi.stubGlobal("localStorage", local);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init: RequestInit) =>
+        Promise.resolve(route(path, init)),
+      ),
+    );
+  });
+
+  afterEach(() => {
+    cleanup();
+    clearTokens();
+    vi.unstubAllGlobals();
+  });
+
+  it("bootstrap enters the tab's own tenant over a different local hint and the pin", async () => {
+    server.sessionLive = true;
+    local.setItem(LAST_KEY, TENANT_D);
+    await loadPage(memoryStorage({ [TAB_KEY]: TENANT_A }));
+
+    await expectTenant(TENANT_A);
+    expect(server.entries).toEqual([TENANT_A]);
+    // An automatic restoration is an entry: it writes both layers.
+    expect(local.getItem(LAST_KEY)).toBe(TENANT_A);
+  });
+
+  it("a new tab restores the most recent tenant and claims it as its own", async () => {
+    server.sessionLive = true;
+    local.setItem(LAST_KEY, TENANT_A);
+    const tab = memoryStorage();
+    await loadPage(tab);
+
+    await expectTenant(TENANT_A);
+    expect(server.entries).toEqual([TENANT_A]);
+    expect(tab.getItem(TAB_KEY)).toBe(TENANT_A);
+  });
+
+  it("fresh sign-in enters the pinned tenant despite both hints naming another", async () => {
+    local.setItem(LAST_KEY, TENANT_A);
+    const tab = memoryStorage({ [TAB_KEY]: TENANT_A });
+    await loadPage(tab);
+    await click("Sign in");
+
+    await expectTenant(TENANT_D);
+    expect(server.entries).toEqual([TENANT_D]);
+    expect(tab.getItem(TAB_KEY)).toBe(TENANT_D);
+    expect(local.getItem(LAST_KEY)).toBe(TENANT_D);
+  });
+
+  it.each([
+    AUTH_ERROR_CODES.MFA_ENROLLMENT_REQUIRED,
+    AUTH_ERROR_CODES.MFA_STEP_UP_REQUIRED,
+    AUTH_ERROR_CODES.TENANT_ACCESS_DENIED,
+  ])("an entry answered %s writes neither layer", async (code) => {
+    server.refuseEntry = code;
+    const tab = memoryStorage();
+    await loadPage(tab);
+    await click("Sign in");
+
+    await waitFor(() => {
+      expect(screen.getByTestId("status").textContent).toBe("authenticated");
+    });
+    expect(server.entries).toEqual([TENANT_D]);
+    expect(tab.getItem(TAB_KEY)).toBeNull();
+    expect(local.getItem(LAST_KEY)).toBeNull();
+  });
+
+  it("switch → F5 → browser restart keep the switched tenant; signing in again returns to the pin", async () => {
+    const tab = memoryStorage();
+    await loadPage(tab);
+    await click("Sign in");
+    await expectTenant(TENANT_D);
+
+    // Opening the picker mutates neither layer.
+    await click("Open picker");
+    expect(tab.getItem(TAB_KEY)).toBe(TENANT_D);
+    expect(local.getItem(LAST_KEY)).toBe(TENANT_D);
+
+    await click("Choose Acme");
+    await expectTenant(TENANT_A);
+    await loadPage(tab);
+    await expectTenant(TENANT_A);
+
+    const restarted = memoryStorage();
+    await loadPage(restarted);
+    await expectTenant(TENANT_A);
+
+    // Sign-out clears neither layer, yet fresh credentials ignore both.
+    await click("Sign out");
+    await screen.findByRole("button", { name: "Sign in" });
+    expect(restarted.getItem(TAB_KEY)).toBe(TENANT_A);
+    expect(local.getItem(LAST_KEY)).toBe(TENANT_A);
+    await click("Sign in");
+    await expectTenant(TENANT_D);
+  });
+
+  it("two tabs restore independently, including across a sign-out in one of them", async () => {
+    const tab1 = memoryStorage();
+    const tab2 = memoryStorage();
+    await loadPage(tab1);
+    await click("Sign in");
+    await click("Open picker");
+    await click("Choose Acme");
+    await expectTenant(TENANT_A);
+
+    await loadPage(tab2);
+    await expectTenant(TENANT_A);
+    await click("Sign out");
+    await click("Sign in");
+    await expectTenant(TENANT_D);
+
+    // Tab 2's sign-in left tab 1's hint alone: a reload there rides the
+    // new session back to Acme, and tab 2 still reloads into Delta.
+    expect(tab1.getItem(TAB_KEY)).toBe(TENANT_A);
+    await loadPage(tab1);
+    await expectTenant(TENANT_A);
+    await loadPage(tab2);
+    await expectTenant(TENANT_D);
   });
 });

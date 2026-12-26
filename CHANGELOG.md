@@ -7,6 +7,31 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Per-tab tenant restoration + reselect ordering** (2026-12-26,
+  `feature/default-tenant-persistence`, uncommitted pending owner review;
+  web + docs only — ADR 0008 amendment 2026-12-26, spec `07` v0.12). The
+  shared `mohr.lastTenantId` hint let any tab's entry decide what every
+  other tab restored on F5. Each tab now remembers its own tenant in
+  `sessionStorage` (`mohr.tabTenantId`), and bootstrap restores valid tab
+  hint → valid `mohr.lastTenantId` → server auto-select → picker,
+  superseding the bootstrap order in the 2026-12-25 entry below. Both hints
+  are written on every successful entry and cleared by neither sign-out nor
+  the picker; invalid hints are ignored in place. Fresh credential sign-in
+  still follows the server's auto-select alone, which makes it the only
+  moment the default-tenant pin governs in a browser that has entered a
+  tenant before. Separately, a mid-session refresh's automatic re-entry can
+  no longer override a newer decision: if the user enters another tenant,
+  opens the picker, or signs out while it is in flight, its success or
+  refusal is discarded, and the request that triggered it fails instead of
+  replaying under the new tenant. The same rule now covers every automatic
+  retry: a tenant request whose `UNAUTHENTICATED` or `CSRF_FAILED` answer
+  arrives after a tenant switch surfaces that error rather than resending
+  its payload with the new tenant's token. Tests cover the precedence
+  matrix, storage write rules, tab independence, the reselect race,
+  cross-tenant retry refusal, and the picker's mount-time MFA gates. Verification: `pnpm turbo build typecheck lint` PASS
+  (45/45 tasks), root `pnpm test` PASS (31/31 tasks; web 193/193; DB-gated
+  lanes skip without env), `pnpm format:check` PASS, and a two-tab Chromium
+  run against the Docker api PASS.
 - **Per-Account default-tenant persistence** (2026-12-25,
   `feature/default-tenant-persistence`, uncommitted pending owner review):
   the pre-release-consolidated `0002_catalog_platform_users.sql` authors a

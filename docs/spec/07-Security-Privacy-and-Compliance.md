@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.11
+version: 0.12
 owner: product owner
 depends-on: 00 (non-negotiables, F6–F8, D7, D23), 03 (§9 field groups,
             entities), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity)
-last-updated: 2026-12-25
+last-updated: 2026-12-26
 -->
 
 HR systems hold the most sensitive data a company owns — salaries, bank
@@ -150,9 +150,10 @@ tenant-owned (`User` principals, tenant sessions, RBAC, audit under RLS).
   persisted where XSS can harvest it, and it must not be ambient (a
   cookie would attach tenant context to cross-site requests and
   cannot hold different tenants per tab). After a reload the client
-  re-enters via `/auth/refresh` → `select-tenant`; a remembered
-  last-tenant id is a UX hint the server re-verifies, never a
-  credential. **Mobile/BFF**: OIDC-shaped token flow (`13` §4) — the
+  re-enters via `/auth/refresh` → `select-tenant`; the remembered
+  tenant ids — per tab in `sessionStorage`, most recent in
+  `localStorage` (`adr/0008`, amendment 2026-12-26) — are UX hints the
+  server re-verifies, never credentials. **Mobile/BFF**: OIDC-shaped token flow (`13` §4) — the
   identity layer stays OIDC-shaped so premium SSO builds on it, not
   around it
 - SSO/SAML/SCIM is a premium pack (`12`): corporate identities attach to

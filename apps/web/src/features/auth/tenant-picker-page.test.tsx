@@ -644,6 +644,54 @@ describe("TenantPickerPage", () => {
     expect(await screen.findByText("MFA enrollment destination")).toBeTruthy();
   });
 
+  it("an enrollment gate already set at mount redirects without fetching memberships", async () => {
+    vi.mocked(authApi.selectTenant).mockRejectedValue(
+      apiError(AUTH_ERROR_CODES.MFA_ENROLLMENT_REQUIRED),
+    );
+
+    // Bootstrap auto-entry meets the gate before the picker exists.
+    renderPicker({ platform: platformTokens("tenant-1") });
+
+    expect(await screen.findByText("MFA enrollment destination")).toBeTruthy();
+    expect(vi.mocked(authApi.selectTenant)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(authApi.memberships)).not.toHaveBeenCalled();
+  });
+
+  it("a step-up gate already set at mount renders the form immediately and completes entry", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<MembershipView[]>();
+    vi.mocked(authApi.memberships).mockReturnValue(pending.promise);
+    vi.mocked(authApi.selectTenant)
+      .mockRejectedValueOnce(
+        apiError(AUTH_ERROR_CODES.MFA_STEP_UP_REQUIRED, {
+          details: { mfaChallenge: "challenge-boot" },
+        }),
+      )
+      .mockResolvedValueOnce(tenantEntry("tenant-1"));
+
+    renderPicker({ platform: platformTokens("tenant-1") });
+    await waitForPicker();
+
+    // The form never waits on the still-pending membership list.
+    const input = screen.getByLabelText(/Verification code/);
+    expect(
+      screen.queryByRole("status", { name: "Loading organizations…" }),
+    ).toBeNull();
+
+    await user.type(input, "123456");
+    await user.click(
+      screen.getByRole("button", { name: "Verify and continue" }),
+    );
+    expect(await screen.findByText("Shell destination")).toBeTruthy();
+    expect(vi.mocked(authApi.stepUpMfa)).toHaveBeenCalledWith({
+      challenge: "challenge-boot",
+      code: "123456",
+    });
+    expect(vi.mocked(authApi.selectTenant)).toHaveBeenLastCalledWith(
+      "tenant-1",
+    );
+  });
+
   it("submits the MFA step-up factor, shows bad-factor copy, then retries tenant entry after success", async () => {
     const user = userEvent.setup();
     vi.mocked(authApi.memberships).mockResolvedValue([
