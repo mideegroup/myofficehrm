@@ -1200,6 +1200,18 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **MFA enrollment gate no longer traps sign-in** (2026-12-26,
+  `feature/default-tenant-persistence`; web only): when the auto-selected
+  default organization answered `MFA_ENROLLMENT_REQUIRED`, `/mfa-enroll`
+  offered only completing enrollment, and signing in again selected the
+  same default — a user without an authenticator to hand could not reach
+  any other organization. The gate now offers **Back to organizations**,
+  which clears that organization's gate and returns to the picker with the
+  original destination kept. It works even when enrollment cannot start and
+  is disabled while a code is being confirmed. Entering the gated
+  organization still requires enrollment; voluntary enrollment from Account
+  security is unchanged. The new route-flow tests drive the real login,
+  guard, gate, and picker.
 - **Forced-colors keyboard focus visibility — `packages/ui` focus
   treatments** (2026-12-22, `feature/design-audit-remediation`,
   uncommitted pending owner review): forced-colors mode (Windows
