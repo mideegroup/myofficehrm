@@ -5,6 +5,7 @@ import type {
   MfaStepUpDetails,
   PlatformTokensData,
   SelectTenantData,
+  SetDefaultTenantData,
 } from "@myofficehrm/contracts";
 import { AUTH_ERROR_CODES } from "@myofficehrm/contracts";
 import {
@@ -19,12 +20,12 @@ import type { ReactNode } from "react";
 
 import {
   ApiError,
-  lastTenantHint,
   onSessionCleared,
   onTenantEntryChanged,
 } from "../../services/api";
 import { authApi } from "../../services/auth";
 import { BootScreen } from "./boot-screen";
+import { preferredTenant } from "./preferred-tenant";
 
 /**
  * Session state machine (P1-T9, adr/0008): `booting` until the bootstrap
@@ -52,11 +53,14 @@ export interface AuthContextValue {
   status: AuthStatus;
   account: AccountView | null;
   memberships: MembershipView[];
+  /** The pinned default-tenant preference from the latest platform token
+   *  set — a UX hint only, never tenant authorization. */
+  defaultTenantId: string | null;
   /** The entered tenant — null until select-tenant succeeds. */
   tenant: SelectTenantData | null;
   entryGate: EntryGate | null;
   /** Password step — `mfaRequired: true` returns the challenge for
-   *  `verifyMfa`; success auto-enters a single/fixed tenant. */
+   *  `verifyMfa`; success follows server auto-select (fixed/default/sole). */
   signIn(email: string, password: string): Promise<LoginResultData>;
   verifyMfa(input: {
     challenge: string;
@@ -65,6 +69,12 @@ export interface AuthContextValue {
   }): Promise<PlatformTokensData>;
   /** select-tenant — maps the entry error codes onto gates. */
   enterTenant(tenantId: string): Promise<EntryResult>;
+  /**
+   * Write the default-tenant preference and update local state on success.
+   * Rejection is deliberately left to the caller — a preference failure
+   * never gates tenant entry.
+   */
+  pinDefaultTenant(tenantId: string): Promise<SetDefaultTenantData>;
   /** Leave the entered tenant → back to the picker (platform stays). */
   switchTenant(): void;
   /** Clear a satisfied/abandoned gate. */
@@ -78,6 +88,7 @@ interface State {
   status: AuthStatus;
   account: AccountView | null;
   memberships: MembershipView[];
+  defaultTenantId: string | null;
   tenant: SelectTenantData | null;
   entryGate: EntryGate | null;
 }
@@ -86,27 +97,10 @@ const SIGNED_OUT: State = {
   status: "unauthenticated",
   account: null,
   memberships: [],
+  defaultTenantId: null,
   tenant: null,
   entryGate: null,
 };
-
-/**
- * Which tenant to enter without asking: the server's auto-select (one
- * membership / fixed deployment), else the remembered last tenant when
- * it is still a membership (a UX hint — the server re-verifies).
- */
-function preferredTenant(
-  tokens: PlatformTokensData,
-  restoreSelection: boolean,
-): string | null {
-  if (tokens.autoSelectTenantId !== null) return tokens.autoSelectTenantId;
-  if (!restoreSelection) return null;
-  const hint = lastTenantHint();
-  return hint !== undefined &&
-    tokens.memberships.some((m) => m.tenantId === hint && m.status === "active")
-    ? hint
-    : null;
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State>({
@@ -147,25 +141,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  /** A fresh platform session — store it, then auto-enter if obvious. */
+  /** A fresh platform session — auto-enter if obvious, then expose it.
+   *
+   *  The authenticated picker must not appear while automatic entry is in
+   *  flight: a manual click would start a second select-tenant request and
+   *  network response order, rather than the user's later intent, would choose
+   *  the workspace. `enterTenant` itself stays deliberately untouched; the
+   *  serialization boundary is adoption. During sign-in the route remains
+   *  unauthenticated until this settles; during F5/bootstrap the provider is
+   *  already behind BootScreen. */
   const adoptPlatform = useCallback(
     async (
       tokens: PlatformTokensData,
       tenant?: SelectTenantData,
       restoreSelection = false,
     ) => {
+      let outcome: EntryResult | undefined;
+      if (tenant === undefined) {
+        const target = preferredTenant(tokens, restoreSelection);
+        if (target !== null) {
+          outcome = await enterTenant(target).catch(() => undefined);
+        }
+      }
       setState({
         status: "authenticated",
         account: tokens.account,
         memberships: tokens.memberships,
-        tenant: tenant ?? null,
-        entryGate: null,
+        defaultTenantId: tokens.defaultTenantId,
+        tenant: tenant ?? (outcome?.kind === "entered" ? outcome.tenant : null),
+        entryGate: outcome?.kind === "gated" ? outcome.gate : null,
       });
-      if (tenant !== undefined) return;
-      const target = preferredTenant(tokens, restoreSelection);
-      if (target !== null) {
-        await enterTenant(target).catch(() => undefined);
-      }
     },
     [enterTenant],
   );
@@ -220,6 +225,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [adoptPlatform],
   );
 
+  const pinDefaultTenant = useCallback(
+    async (tenantId: string): Promise<SetDefaultTenantData> => {
+      const pinned = await authApi.setDefaultTenant(tenantId);
+      setState((s) => ({ ...s, defaultTenantId: pinned.defaultTenantId }));
+      return pinned;
+    },
+    [],
+  );
+
   const switchTenant = useCallback(() => {
     authApi.leaveTenant();
     setState((s) => ({ ...s, tenant: null, entryGate: null }));
@@ -243,11 +257,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signIn,
       verifyMfa,
       enterTenant,
+      pinDefaultTenant,
       switchTenant,
       clearGate,
       signOut,
     }),
-    [state, signIn, verifyMfa, enterTenant, switchTenant, clearGate, signOut],
+    [
+      state,
+      signIn,
+      verifyMfa,
+      enterTenant,
+      pinDefaultTenant,
+      switchTenant,
+      clearGate,
+      signOut,
+    ],
   );
 
   // Gate the whole tree on bootstrap — no route renders (including

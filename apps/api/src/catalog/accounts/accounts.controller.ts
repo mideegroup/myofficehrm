@@ -8,6 +8,7 @@ import type {
   MfaEnrollData,
   PlatformTokensData,
   SelectTenantData,
+  SetDefaultTenantData,
 } from "@myofficehrm/contracts";
 import {
   Body,
@@ -15,6 +16,7 @@ import {
   Get,
   Inject,
   Post,
+  Put,
   Req,
   Res,
   UseGuards,
@@ -41,6 +43,7 @@ import {
   recoveryEmailRemoveBody,
   refreshBody,
   selectTenantBody,
+  setDefaultTenantBody,
 } from "../../shared/auth/auth.dto.js";
 import {
   AuthTokenService,
@@ -90,9 +93,9 @@ import { PLATFORM_EXECUTOR } from "../platform-executor.js";
  * The credential routes ride `AuthRateLimitGuard` (the in-process
  * front-line throttle; progressive lockout is the persistent layer).
  *
- * Platform-authenticated: account, memberships, select-tenant,
- * change-password, email/request-verify, mfa/enroll|confirm|disable|
- * step-up.
+ * Platform-authenticated: account, memberships, default-tenant,
+ * select-tenant, change-password, email/request-verify,
+ * mfa/enroll|confirm|disable|step-up.
  *
  * Web clients: login/refresh/mfa-verify set the `mohr_refresh` httpOnly
  * cookie + `mohr_csrf` and return the derived `csrfToken`; the body never
@@ -357,6 +360,7 @@ export class AccountsController {
       data: {
         account: await this.auth.accountView(account),
         memberships: await this.auth.membershipViews(account.id),
+        defaultTenantId: account.defaultTenantId,
         mfaVerified: principal.mfaVerifiedAt !== null,
       },
       requestId: requestIdOf(request),
@@ -372,6 +376,22 @@ export class AccountsController {
       data: await this.auth.membershipViews(principal.accountId),
       requestId: requestIdOf(request),
     };
+  }
+
+  /** Pin the default-tenant preference — index-validated account
+   *  self-service, never tenant authorization or an entry bypass. */
+  @Put("default-tenant")
+  async setDefaultTenant(
+    @CurrentAccount() principal: PlatformPrincipal,
+    @Body() body: unknown,
+    @Req() request: RequestWithId,
+  ): Promise<DataEnvelope<SetDefaultTenantData>> {
+    const input = parseBody(setDefaultTenantBody, body);
+    const defaultTenantId = await this.auth.pinDefaultTenant(
+      principal.accountId,
+      input.tenantId,
+    );
+    return { data: { defaultTenantId }, requestId: requestIdOf(request) };
   }
 
   @UseGuards(AuthRateLimitGuard)

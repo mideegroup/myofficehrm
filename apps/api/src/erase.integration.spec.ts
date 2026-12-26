@@ -1424,11 +1424,18 @@ describe("cond-12 erasure arc (P2-T14)", () => {
          VALUES ($1, 'support')`,
         [a],
       );
+      // The UX preference is account state too: prove the tombstone scrub
+      // clears a non-null value rather than relying on the column default.
+      await q(
+        `UPDATE catalog.platform_users SET default_tenant_id = $2 WHERE id = $1`,
+        [a, seed.tenant.id],
+      );
 
       const result = await eraseAccountRows(client, a);
       const account = await client.query<Record<string, unknown>>(
         `SELECT status, display_name, password_hash, password_profile_length,
-                password_profile_classes, totp_secret, mfa_enabled
+                password_profile_classes, totp_secret, default_tenant_id,
+                mfa_enabled
            FROM catalog.platform_users WHERE id = $1`,
         [a],
       );
@@ -1441,6 +1448,7 @@ describe("cond-12 erasure arc (P2-T14)", () => {
         password_profile_length: null,
         password_profile_classes: null,
         totp_secret: null,
+        default_tenant_id: null,
         mfa_enabled: false,
       });
       expect(result.retained["catalog.platform_users"]).toBe(1);

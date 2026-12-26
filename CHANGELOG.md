@@ -7,6 +7,39 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Per-Account default-tenant persistence** (2026-12-25,
+  `feature/default-tenant-persistence`, uncommitted pending owner review):
+  the pre-release-consolidated `0002_catalog_platform_users.sql` authors a
+  nullable `default_tenant_id` preference (`ON DELETE SET NULL`, partial
+  index) while the migration sequence remains 0001–0092. Login, MFA-verify,
+  refresh, and `GET /auth/account` expose the pin; server auto-select is
+  fixed deployment → valid pinned default → sole active membership, with
+  validity judged only after tenant-liveness and host-binding filters.
+  `PUT /auth/default-tenant` is platform-audience account self-service:
+  idempotent, last-write-wins, UUID-case canonicalizing, validated only
+  against the Account-global membership index (active membership in an
+  active tenant — never host-dependent), constant-shape on
+  unknown/non-member/disabled/suspended targets, and deliberately
+  independent of tenant-entry policy or MFA. Host binding still constrains
+  picker visibility, auto-selection, and entry use of the pin. Both
+  preference writers are lifecycle-aware row writes: a pin or first
+  initializer queued behind Account erasure cannot resurrect the scrubbed
+  tombstone, and the explicit endpoint fails rather than reporting a
+  phantom write. First invitation acceptance initializes the preference
+  race-safely only when no active membership existed beforehand; explicit
+  repins win, invalid pins are retained but ignored, and Account erasure
+  scrubs the preference with the credential material. Web fresh sign-in
+  follows server auto-select, while bootstrap/F5 restores a validated
+  `mohr.lastTenantId` hint first; mid-session refresh still re-selects the
+  in-memory tenant. Adoption is serialized so the picker cannot appear
+  while automatic entry is in flight, preventing a picker-initiated manual
+  entry from racing it. Primary-row picker entry is unchanged; the star
+  action pins and independently enters, failure is toast-only, and the
+  stored default is marked. Verification:
+  `pnpm turbo build typecheck lint` PASS (45/45 tasks), scratch
+  role-canonical bootstrap/apply/drift PASS over 0001–0092, role-canonical
+  `auth-flows` + erasure integration 73/73 PASS (`auth-flows` 64/64),
+  web unit tests 134/134 PASS, root `pnpm test` PASS (31/31 tasks).
 - **Design-system documentation — root `DESIGN.md` + machine sidecar**
   (2026-12-22, uncommitted pending owner review; docs only): captures the
   incumbent spec-`17`/spec-`18` visual system without inventing tokens —

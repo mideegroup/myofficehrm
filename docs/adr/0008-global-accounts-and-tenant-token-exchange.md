@@ -86,6 +86,30 @@ only; `select-tenant` always re-verifies the authoritative
 `TENANT_DIRECTORY` pattern) after the business commit; a reconcile job
 repairs drift.
 
+### Amendment 2026-12-25 — persisted default-tenant preference
+
+`catalog.platform_users.default_tenant_id` is a nullable Account UX
+preference, not a new identity or tenancy authority. It may influence which
+membership a client attempts first; it is never a tenant-resolution source,
+never satisfies host/token agreement, and never authorizes entry. The
+explicit `PUT /auth/default-tenant` write is account self-service independent
+of tenant entry: entry never waits on the write, write failure never blocks
+entry, and entry policy is neither evaluated nor bypassed by pinning. Its
+validation is Account-global membership-index validation only — active
+membership in an active tenant. Host binding constrains picker visibility,
+auto-selection, and entry, but never the preference write itself.
+
+Auto-select precedence is fixed deployment → valid pinned default → sole
+active membership. Validity is evaluated against the already server-filtered
+membership list (tenant liveness, host binding, active membership status).
+Invalid pins are ignored where read and are never silently repaired or
+deleted; only an explicit repin or Account erasure changes the value. Both
+preference writes are lifecycle-aware row writes, so a write queued behind
+Account erasure cannot repopulate the scrubbed tombstone. First successful
+invitation acceptance initializes the preference atomically only when no
+active membership existed beforehand, and implicit initialization never
+overwrites an existing pin.
+
 ### Two-step token exchange
 
 1. **Global login** (`POST /auth/login`, platform scope): primary email

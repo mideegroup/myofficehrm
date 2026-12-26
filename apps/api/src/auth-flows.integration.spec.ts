@@ -24,6 +24,7 @@ import {
   findAccountEmailByNormalized,
   findAccountTokenByHash,
   findPlatformSessionById,
+  insertAccount,
   insertAccountEmail,
   insertAccountToken,
   insertTenant,
@@ -33,6 +34,8 @@ import {
   listMembershipsForTenant,
   listUnusedMfaRecoveryCodes,
   markAccountEmailVerified,
+  setAccountDefaultTenant,
+  setAccountDefaultTenantIfNull,
   setAccountStatus,
   updateAccountLoginState,
   upsertTenantMembership,
@@ -43,6 +46,7 @@ import { AccountAuthService } from "./catalog/accounts/account-auth.service.js";
 import { AccountEmailService } from "./catalog/accounts/account-email.service.js";
 import { AccountMfaService } from "./catalog/accounts/account-mfa.service.js";
 import { AccountTokenService } from "./catalog/accounts/account-token.service.js";
+import { AccountsController } from "./catalog/accounts/accounts.controller.js";
 import { InviteAcceptService } from "./catalog/accounts/invite-accept.service.js";
 import { MembershipReconcileService } from "./catalog/accounts/membership-reconcile.service.js";
 import { TenantEntryService } from "./catalog/accounts/tenant-entry.service.js";
@@ -77,6 +81,7 @@ import {
 } from "./shared/db/tenant-executor.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
 import { TenantResolutionMiddleware } from "./shared/tenancy/tenant-resolution.middleware.js";
+import type { RequestWithId } from "./shared/request-id/request-id.interceptor.js";
 import {
   deleteAccountFixtureRows,
   deleteTenantFixtureRows,
@@ -121,6 +126,11 @@ const tenants = {
   mfa: { id: randomUUID(), slug: `af-mfa-${run8}` },
   pol: { id: randomUUID(), slug: `af-pol-${run8}` },
   saasMfa: { id: randomUUID(), slug: `af-saasmfa-${run8}` },
+  suspended: {
+    id: randomUUID(),
+    slug: `af-suspended-${run8}`,
+    status: "suspended",
+  },
 };
 
 let app: INestApplicationContext;
@@ -180,6 +190,56 @@ async function expectHttpError(
   expect((err as HttpException).getStatus()).toBe(status);
   if (code !== undefined) expect(errorCode(err)).toBe(code);
   return err as HttpException;
+}
+
+/**
+ * Lock-wait checkpoint for the platform_users row-lock race proof. The
+ * first waiter on the holder appears as an ungranted `transactionid` lock
+ * on the holder's xid; later writers queue as ungranted tuple
+ * ExclusiveLocks on `catalog.platform_users`. Counting both shapes by
+ * distinct backend proves the queued work really reached the contested row
+ * before the holder commits — an unsettled promise alone cannot distinguish
+ * "blocked on the row" from "has not reached the database yet".
+ */
+async function waitForLockWaiters(
+  client: Awaited<ReturnType<typeof connectErasure>>,
+  expected: number,
+  timeoutMs = 4000,
+): Promise<void> {
+  const xidRows = await client.query<{ xid: string }>(
+    "SELECT txid_current() AS xid",
+  );
+  const xid = xidRows.rows[0]?.xid;
+  if (xid === undefined) throw new Error("lock owner has no transaction id");
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const waiting = await client.query<{ n: number }>(
+      `SELECT count(DISTINCT pid)::int AS n FROM pg_locks
+        WHERE granted = false AND pid <> pg_backend_pid()
+          AND (
+            (locktype = 'transactionid' AND transactionid = $1)
+            OR (locktype = 'tuple'
+                AND relation = to_regclass('catalog.platform_users'))
+          )`,
+      [xid],
+    );
+    if ((waiting.rows[0]?.n ?? 0) >= expected) return;
+    if (Date.now() > deadline) {
+      const locks = await client.query(
+        `SELECT locktype, transactionid, mode, granted, pid,
+                relation::regclass::text AS relation
+           FROM pg_locks
+          WHERE granted = false
+          ORDER BY pid, locktype`,
+      );
+      throw new Error(
+        `expected ${expected} lock waiter(s) on xid ${xid}, saw ${
+          waiting.rows[0]?.n ?? 0
+        }; ungranted locks: ${JSON.stringify(locks.rows)}`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
 }
 
 const platformHandler = () => {};
@@ -271,6 +331,101 @@ async function onboard(
   return { accountId, userId: invite.userId, token: invite.token };
 }
 
+/** One reusable fixture hash — the credential itself is constant, and the
+ *  suite's assertions are about identity topology, not per-account salts. */
+let fixturePasswordHash: string | undefined;
+async function fixtureHash(): Promise<string> {
+  fixturePasswordHash ??= await app
+    .get(CredentialsService)
+    .hashPassword(PASSWORD);
+  return fixturePasswordHash;
+}
+
+/**
+ * A catalog Account without invite-acceptance side effects. The pin-specific
+ * scenarios need exact pre-existing membership/default combinations, so
+ * they construct catalog and principal rows through the same direct query
+ * helpers instead of inferring them from the flow under test.
+ */
+async function insertAccountFixture(address: string): Promise<string> {
+  const passwordHash = await fixtureHash();
+  const account = await platform.run(async (db) => {
+    const row = await insertAccount(db, {
+      displayName: "Flow User",
+      passwordHash,
+      status: "active",
+      lastPasswordChangeAt: new Date(),
+    });
+    await insertAccountEmail(db, {
+      platformUserId: row.id,
+      email: address,
+      normalizedEmail: address.toLowerCase(),
+      kind: "primary",
+      verifiedAt: new Date(),
+    });
+    return row;
+  });
+  accountIds.push(account.id);
+  return account.id;
+}
+
+/** A linked tenant principal + authoritative membership-index row. */
+async function linkMembershipFixture(
+  tenantId: string,
+  address: string,
+  accountId: string,
+  status: "active" | "disabled" = "active",
+): Promise<string> {
+  const user = await run(tenantId, () =>
+    repo.createUser({
+      platformUserId: accountId,
+      email: address,
+      normalizedEmail: address.toLowerCase(),
+      displayName: "Flow User",
+      status,
+      createdBy: SYSTEM_PRINCIPAL_ID,
+    }),
+  );
+  await platform.run((db) =>
+    upsertTenantMembership(db, {
+      platformUserId: accountId,
+      tenantId,
+      businessUserId: user.id,
+      status,
+    }),
+  );
+  return user.id;
+}
+
+function controllerRequest(): RequestWithId {
+  return { requestId: `spec-pin-${randomUUID()}` } as RequestWithId;
+}
+
+function accountsController(): AccountsController {
+  return new AccountsController(
+    accountAuth,
+    mfa,
+    accountTokens,
+    accountEmails,
+    entry,
+    invites,
+    tokens,
+    platform,
+    app.get(ConfigService),
+  );
+}
+
+async function pinThroughController(
+  issued: IssuedPlatformTokens,
+  tenantId: string,
+) {
+  return accountsController().setDefaultTenant(
+    await principalOf(issued),
+    { tenantId },
+    controllerRequest(),
+  );
+}
+
 async function login(
   address: string,
   meta: typeof META = META,
@@ -338,13 +493,13 @@ async function tenantAdminPrincipal(
   return tenantRoute(tenantId, entered.accessToken);
 }
 
-async function seedTenant(t: { id: string; slug: string }) {
+async function seedTenant(t: { id: string; slug: string; status?: string }) {
   await platform.run((db) =>
     insertTenant(db, {
       id: t.id,
       slug: t.slug,
       name: t.slug,
-      status: "active",
+      status: t.status ?? "active",
     }),
   );
   await run(t.id, async () => {
@@ -488,6 +643,7 @@ describe("global login (07 §1, adr/0008)", () => {
       expect(issued.tokens.memberships.map((m) => m.tenantId)).toEqual([
         tenants.a.id,
       ]);
+      expect(issued.tokens.defaultTenantId).toBe(tenants.a.id);
       expect(issued.tokens.autoSelectTenantId).toBe(tenants.a.id);
       expect(issued.tokens.account.email).toBe(address);
       const principal = await principalOf(issued);
@@ -505,7 +661,14 @@ describe("global login (07 §1, adr/0008)", () => {
     "uppercase TENANT_FIXED_ID canonicalizes fixed-deployment login auto-entry",
     async () => {
       const address = email("fixed-auto");
-      await onboard(tenants.a.id, address);
+      const first = await onboard(tenants.a.id, address);
+      const initial = await login(address);
+      await onboard(tenants.d.id, address, await principalOf(initial));
+      // A valid pin must never outrank deployment pinning: fixed topology is
+      // the strongest auto-select precedence level.
+      await platform.run((db) =>
+        setAccountDefaultTenant(db, first.accountId, tenants.d.id),
+      );
       const previousFixed = process.env.TENANT_FIXED_ID;
       process.env.TENANT_FIXED_ID = tenants.a.id.toUpperCase();
       try {
@@ -522,6 +685,7 @@ describe("global login (07 §1, adr/0008)", () => {
         );
         if (outcome.mfaRequired) throw new Error("login required MFA");
         const autoTenantId = outcome.issued.tokens.autoSelectTenantId;
+        expect(outcome.issued.tokens.defaultTenantId).toBe(tenants.d.id);
         expect(autoTenantId).toBe(tenants.a.id);
 
         const fixedPrincipal = await platformRoute(
@@ -900,6 +1064,227 @@ describe("platform refresh (13 §4)", () => {
         "UNAUTHENTICATED",
       );
       expect(await sessions.isLive(psid)).toBeUndefined();
+    },
+    T,
+  );
+});
+
+// ── Default-tenant preference ─────────────────────────────────────────
+
+describe("default-tenant preference (adr/0008)", () => {
+  envIt(
+    "PUT /auth/default-tenant is idempotent, last-write-wins, canonicalizes UUID case, and refuses unknown/non-member/disabled/suspended targets with identical shape",
+    async () => {
+      const address = email("pin-endpoint");
+      const accountId = await insertAccountFixture(address);
+      await linkMembershipFixture(tenants.a.id, address, accountId);
+      await linkMembershipFixture(tenants.d.id, address, accountId);
+      await linkMembershipFixture(tenants.pol.id, address, accountId);
+      await linkMembershipFixture(tenants.suspended.id, address, accountId);
+      await linkMembershipFixture(
+        tenants.mfa.id,
+        address,
+        accountId,
+        "disabled",
+      );
+      const issued = await login(address);
+
+      const first = await pinThroughController(issued, tenants.a.id);
+      expect(first.data).toEqual({ defaultTenantId: tenants.a.id });
+      expect(
+        (await platform.run((db) => findAccountById(db, accountId)))!
+          .defaultTenantId,
+      ).toBe(tenants.a.id);
+
+      // Re-pinning the same tenant is a successful no-op at the endpoint —
+      // explicit preference writes are intentionally idempotent.
+      const repeat = await pinThroughController(issued, tenants.a.id);
+      expect(repeat.data).toEqual({ defaultTenantId: tenants.a.id });
+
+      const replacement = await pinThroughController(issued, tenants.d.id);
+      expect(replacement.data).toEqual({ defaultTenantId: tenants.d.id });
+      expect(
+        (await platform.run((db) => findAccountById(db, accountId)))!
+          .defaultTenantId,
+      ).toBe(tenants.d.id);
+
+      // Membership validation happens in JavaScript, so the zod boundary
+      // canonicalizes UUID spelling before comparison.
+      const upper = await pinThroughController(
+        issued,
+        tenants.pol.id.toUpperCase(),
+      );
+      expect(upper.data).toEqual({ defaultTenantId: tenants.pol.id });
+      expect(
+        (await platform.run((db) => findAccountById(db, accountId)))!
+          .defaultTenantId,
+      ).toBe(tenants.pol.id);
+
+      const unknown = await expectHttpError(
+        pinThroughController(issued, randomUUID()),
+        403,
+        "TENANT_ACCESS_DENIED",
+      );
+      const nonMember = await expectHttpError(
+        pinThroughController(issued, tenants.saasMfa.id),
+        403,
+        "TENANT_ACCESS_DENIED",
+      );
+      const disabled = await expectHttpError(
+        pinThroughController(issued, tenants.mfa.id),
+        403,
+        "TENANT_ACCESS_DENIED",
+      );
+      const suspendedTenant = await expectHttpError(
+        pinThroughController(issued, tenants.suspended.id),
+        403,
+        "TENANT_ACCESS_DENIED",
+      );
+      expect(unknown.getResponse()).toEqual(nonMember.getResponse());
+      expect(unknown.getResponse()).toEqual(disabled.getResponse());
+      expect(unknown.getResponse()).toEqual(suspendedTenant.getResponse());
+
+      // Refusals happen before the write: the last successful preference is
+      // retained byte-for-byte and the account surface exposes it unchanged.
+      expect(
+        (await platform.run((db) => findAccountById(db, accountId)))!
+          .defaultTenantId,
+      ).toBe(tenants.pol.id);
+      const me = await accountsController().account(
+        await principalOf(issued),
+        controllerRequest(),
+      );
+      expect(me.data.defaultTenantId).toBe(tenants.pol.id);
+    },
+    T,
+  );
+
+  envIt(
+    "an eligible pinned default is auto-selected at login after the fixed-deployment rule",
+    async () => {
+      const address = email("pin-valid-auto");
+      const accountId = await insertAccountFixture(address);
+      await linkMembershipFixture(tenants.a.id, address, accountId);
+      await linkMembershipFixture(tenants.d.id, address, accountId);
+
+      const unpinned = await login(address);
+      expect(unpinned.tokens.defaultTenantId).toBeNull();
+      expect(unpinned.tokens.autoSelectTenantId).toBeNull();
+
+      await pinThroughController(unpinned, tenants.d.id);
+      const pinned = await login(address);
+      expect(pinned.tokens.defaultTenantId).toBe(tenants.d.id);
+      expect(pinned.tokens.autoSelectTenantId).toBe(tenants.d.id);
+    },
+    T,
+  );
+
+  envIt(
+    "disabled, suspended, and non-member default targets are retained but never auto-selected",
+    async () => {
+      const disabledAddress = email("pin-disabled");
+      const disabledAccount = await insertAccountFixture(disabledAddress);
+      await linkMembershipFixture(
+        tenants.a.id,
+        disabledAddress,
+        disabledAccount,
+        "disabled",
+      );
+      await linkMembershipFixture(
+        tenants.d.id,
+        disabledAddress,
+        disabledAccount,
+      );
+      await linkMembershipFixture(
+        tenants.pol.id,
+        disabledAddress,
+        disabledAccount,
+      );
+      await platform.run((db) =>
+        setAccountDefaultTenant(db, disabledAccount, tenants.a.id),
+      );
+      const disabledLogin = await login(disabledAddress);
+      expect(disabledLogin.tokens.defaultTenantId).toBe(tenants.a.id);
+      expect(disabledLogin.tokens.autoSelectTenantId).toBeNull();
+
+      const suspendedAddress = email("pin-suspended");
+      const suspendedAccount = await insertAccountFixture(suspendedAddress);
+      await linkMembershipFixture(
+        tenants.suspended.id,
+        suspendedAddress,
+        suspendedAccount,
+      );
+      await linkMembershipFixture(
+        tenants.a.id,
+        suspendedAddress,
+        suspendedAccount,
+      );
+      await linkMembershipFixture(
+        tenants.d.id,
+        suspendedAddress,
+        suspendedAccount,
+      );
+      await platform.run((db) =>
+        setAccountDefaultTenant(db, suspendedAccount, tenants.suspended.id),
+      );
+      const suspendedLogin = await login(suspendedAddress);
+      expect(suspendedLogin.tokens.defaultTenantId).toBe(tenants.suspended.id);
+      expect(suspendedLogin.tokens.autoSelectTenantId).toBeNull();
+
+      const nonMemberAddress = email("pin-nonmember");
+      const nonMemberAccount = await insertAccountFixture(nonMemberAddress);
+      await linkMembershipFixture(
+        tenants.a.id,
+        nonMemberAddress,
+        nonMemberAccount,
+      );
+      await linkMembershipFixture(
+        tenants.d.id,
+        nonMemberAddress,
+        nonMemberAccount,
+      );
+      await platform.run((db) =>
+        setAccountDefaultTenant(db, nonMemberAccount, tenants.pol.id),
+      );
+      const nonMemberLogin = await login(nonMemberAddress);
+      expect(nonMemberLogin.tokens.defaultTenantId).toBe(tenants.pol.id);
+      expect(nonMemberLogin.tokens.autoSelectTenantId).toBeNull();
+    },
+    T,
+  );
+
+  envIt(
+    "a valid pin persists even when tenant entry is MFA-gated — the pin neither bypasses nor is blocked by entry policy",
+    async () => {
+      await setPolicy(tenants.mfa.id, { requireMfa: true });
+      const address = email("pin-mfa-gated");
+      const accountId = await insertAccountFixture(address);
+      await linkMembershipFixture(tenants.a.id, address, accountId);
+      await linkMembershipFixture(tenants.mfa.id, address, accountId);
+      const issued = await login(address);
+
+      await expectHttpError(
+        select(issued, tenants.mfa.id),
+        403,
+        "MFA_ENROLLMENT_REQUIRED",
+      );
+      const pinned = await pinThroughController(issued, tenants.mfa.id);
+      expect(pinned.data).toEqual({ defaultTenantId: tenants.mfa.id });
+      expect(
+        (await platform.run((db) => findAccountById(db, accountId)))!
+          .defaultTenantId,
+      ).toBe(tenants.mfa.id);
+      // The preference write changes no entry semantics: the same platform
+      // session is still gated by the tenant's MFA policy.
+      await expectHttpError(
+        select(issued, tenants.mfa.id),
+        403,
+        "MFA_ENROLLMENT_REQUIRED",
+      );
+
+      const next = await login(address);
+      expect(next.tokens.defaultTenantId).toBe(tenants.mfa.id);
+      expect(next.tokens.autoSelectTenantId).toBe(tenants.mfa.id);
     },
     T,
   );
@@ -1334,7 +1719,47 @@ describe("token audiences + tenant resolution (adr/0008)", () => {
       expect(
         hostLogin.issued.tokens.memberships.map((m) => m.tenantId),
       ).toEqual([tenants.d.id]);
+      // The implicit pin stayed on tenant a, but host binding removes a from
+      // the usable workspace before preference ordering is evaluated — the
+      // hint is ignored, never repaired, and never grants cross-host entry.
+      expect(hostLogin.issued.tokens.defaultTenantId).toBe(tenants.a.id);
       expect(hostLogin.issued.tokens.autoSelectTenantId).toBe(tenants.d.id);
+      // The preference write is global Account self-service: host binding
+      // constrains visibility/use, never validation of a real active
+      // membership. Move the pin to this host first so the cross-host write
+      // back to tenant a is an observable change rather than a no-op.
+      const sameHostPin = await context.run(hostD, () =>
+        pinThroughController(hostLogin.issued, tenants.d.id),
+      );
+      expect(sameHostPin.data).toEqual({ defaultTenantId: tenants.d.id });
+      const crossHostPin = await context.run(hostD, () =>
+        pinThroughController(hostLogin.issued, tenants.a.id),
+      );
+      expect(crossHostPin.data).toEqual({ defaultTenantId: tenants.a.id });
+      expect(
+        (await platform.run((db) =>
+          findAccountById(db, hostLogin.issued.tokens.account.id),
+        ))!.defaultTenantId,
+      ).toBe(tenants.a.id);
+
+      // The successful cross-host pin remains invisible to auto-select on
+      // this host: host filtering still wins before preference ordering, so
+      // the only usable workspace here is tenant d.
+      const repinnedHostLogin = await context.run(hostD, () =>
+        accountAuth.login({ email: address, password: PASSWORD }, META),
+      );
+      if (repinnedHostLogin.mfaRequired) {
+        throw new Error("login required MFA");
+      }
+      expect(
+        repinnedHostLogin.issued.tokens.memberships.map((m) => m.tenantId),
+      ).toEqual([tenants.d.id]);
+      expect(repinnedHostLogin.issued.tokens.defaultTenantId).toBe(
+        tenants.a.id,
+      );
+      expect(repinnedHostLogin.issued.tokens.autoSelectTenantId).toBe(
+        tenants.d.id,
+      );
 
       await expectHttpError(
         context.run(hostD, () => select(hostLogin.issued, tenants.a.id)),
@@ -1851,6 +2276,50 @@ describe("invite accept / reset / reconcile / Account erasure", () => {
   );
 
   envIt(
+    "invite acceptance initializes the first default exactly once, never overwrites it, and leaves accounts that already had active membership unpinned",
+    async () => {
+      const firstAddress = email("pin-first");
+      const first = await onboard(tenants.a.id, firstAddress);
+      expect(
+        (await platform.run((db) => findAccountById(db, first.accountId)))!
+          .defaultTenantId,
+      ).toBe(tenants.a.id);
+
+      const firstSession = await login(firstAddress);
+      const second = await onboard(
+        tenants.d.id,
+        firstAddress,
+        await principalOf(firstSession),
+      );
+      expect(second.accountId).toBe(first.accountId);
+      expect(
+        (await platform.run((db) => findAccountById(db, first.accountId)))!
+          .defaultTenantId,
+      ).toBe(tenants.a.id);
+
+      // A legacy account can have an active principal/membership predating
+      // the preference column. Accepting a later invitation is not a data
+      // migration: because active membership already existed, no implicit
+      // pin is written and NULL remains the honest "no preference" state.
+      const legacyAddress = email("pin-legacy");
+      const legacyAccount = await insertAccountFixture(legacyAddress);
+      await linkMembershipFixture(tenants.a.id, legacyAddress, legacyAccount);
+      const legacySession = await login(legacyAddress);
+      const later = await onboard(
+        tenants.d.id,
+        legacyAddress,
+        await principalOf(legacySession),
+      );
+      expect(later.accountId).toBe(legacyAccount);
+      expect(
+        (await platform.run((db) => findAccountById(db, legacyAccount)))!
+          .defaultTenantId,
+      ).toBeNull();
+    },
+    T,
+  );
+
+  envIt(
     "password reset resolves the VERIFIED PRIMARY only — a recovery address, verified or not, is never a reset target; consuming revokes sessions",
     async () => {
       const address = email("reset");
@@ -2042,6 +2511,7 @@ describe("invite accept / reset / reconcile / Account erasure", () => {
         status: "deleted",
         passwordHash: null,
         totpSecret: null,
+        defaultTenantId: null,
         mfaEnabled: false,
         passwordProfileLength: null,
       });
@@ -2058,6 +2528,82 @@ describe("invite accept / reset / reconcile / Account erasure", () => {
         401,
         "INVALID_CREDENTIALS",
       );
+    },
+    T,
+  );
+
+  envIt(
+    "an in-flight pin/init write queued behind Account erasure cannot resurrect the scrubbed preference",
+    async () => {
+      const address = email("erase-pin-race");
+      const accountId = await insertAccountFixture(address);
+      await linkMembershipFixture(tenants.a.id, address, accountId);
+      const blocker = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+      const eraser = await connectErasure(process.env.MIGRATION_DATABASE_URL!);
+      const pending: Promise<unknown>[] = [];
+      let blockerInTransaction = false;
+      let failure: unknown;
+      let hasFailure = false;
+      try {
+        // Serialize the race deterministically: the blocker owns the Account
+        // row first; erasure queues for that row; only then do both preference
+        // writes queue behind it. Releasing the blocker lets the REAL erasure
+        // finish first, so the waiting UPDATEs re-evaluate against the
+        // tombstone under READ COMMITTED rather than their stale pre-erasure
+        // view.
+        await blocker.query("BEGIN");
+        blockerInTransaction = true;
+        await blocker.query(
+          "SELECT id FROM catalog.platform_users WHERE id = $1 FOR UPDATE",
+          [accountId],
+        );
+        const erasePromise = eraseAccountRows(eraser, accountId, {
+          anonymizeTenants: true,
+        });
+        pending.push(erasePromise);
+        await waitForLockWaiters(blocker, 1);
+
+        const pinErrorPromise = accountAuth
+          .pinDefaultTenant(accountId, tenants.a.id)
+          .catch((error: unknown) => error);
+        const initPromise = platform.run((db) =>
+          setAccountDefaultTenantIfNull(db, accountId, tenants.a.id),
+        );
+        pending.push(pinErrorPromise, initPromise);
+        await waitForLockWaiters(blocker, 3);
+
+        await blocker.query("COMMIT");
+        blockerInTransaction = false;
+        await erasePromise;
+        const pinError = await pinErrorPromise;
+        expect(pinError).toBeInstanceOf(HttpException);
+        expect((pinError as HttpException).getStatus()).toBe(401);
+        expect(errorCode(pinError)).toBe("UNAUTHENTICATED");
+        await expect(initPromise).resolves.toBe(false);
+
+        const account = await platform.run((db) =>
+          findAccountById(db, accountId),
+        );
+        expect(account).toMatchObject({
+          status: "deleted",
+          defaultTenantId: null,
+        });
+      } catch (error) {
+        hasFailure = true;
+        failure = error;
+      } finally {
+        // Even a checkpoint failure must release the holder and let every
+        // queued writer settle before either client closes; closing a blocked
+        // erasure client would otherwise surface as a noisy secondary
+        // rejection rather than the race proof's real failure.
+        if (blockerInTransaction) {
+          await blocker.query("ROLLBACK").catch(() => {});
+        }
+        await Promise.allSettled(pending);
+        await blocker.end().catch(() => {});
+        await eraser.end().catch(() => {});
+      }
+      if (hasFailure) throw failure;
     },
     T,
   );

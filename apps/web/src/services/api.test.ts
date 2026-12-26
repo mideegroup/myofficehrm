@@ -43,6 +43,7 @@ const TOKENS = {
     mfaEnabled: false,
   },
   memberships: [],
+  defaultTenantId: null,
   autoSelectTenantId: null,
 };
 
@@ -240,6 +241,7 @@ describe("credential posture (D7)", () => {
     await api("/employees");
     expect(lastCall(fetchMock).headers.get("Authorization")).toBeNull();
     expect(isPlatformPath("/auth/select-tenant")).toBe(true);
+    expect(isPlatformPath("/auth/default-tenant")).toBe(true);
     expect(isPlatformPath("/auth/mfa/step-up")).toBe(true);
     // PR-D — every Account Security endpoint is platform-audience: a
     // tenant token there would be an audience-misuse rejection (adr/0008).

@@ -76,6 +76,18 @@ export const selectTenantBody = z.object({
   tenantSessionId: z.string().uuid().optional(),
 });
 
+/**
+ * Default-tenant pin — compared against membership rows in JavaScript, so
+ * the UUID spelling is canonicalized before service validation (unlike
+ * select-tenant's SQL value comparison, mixed case would falsely fail).
+ */
+export const setDefaultTenantBody = z.object({
+  tenantId: z
+    .string()
+    .uuid()
+    .transform((v) => v.toLowerCase()),
+});
+
 export const mfaStepUpBody = z
   .object({
     challenge: z.string().min(1).max(4096),
@@ -198,6 +210,7 @@ export type RecoveryEmailRemoveBody = z.infer<typeof recoveryEmailRemoveBody>;
 export type MfaVerifyBody = z.infer<typeof mfaVerifyBody>;
 export type MfaConfirmBody = z.infer<typeof mfaConfirmBody>;
 export type SelectTenantBody = z.infer<typeof selectTenantBody>;
+export type SetDefaultTenantBody = z.infer<typeof setDefaultTenantBody>;
 export type MfaStepUpBody = z.infer<typeof mfaStepUpBody>;
 
 /** Body validation → canon `VALIDATION_FAILED` (spec 13 §5). */

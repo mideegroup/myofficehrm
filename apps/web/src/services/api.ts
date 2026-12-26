@@ -159,6 +159,7 @@ const PLATFORM_AUTH_ROUTES = new Set([
   "csrf",
   "account",
   "memberships",
+  "default-tenant",
   "select-tenant",
   "change-password",
   "invite/accept",
