@@ -424,9 +424,16 @@ test.beforeAll(async () => {
     const existing = byNumber.get(employeeNumber);
     if (existing !== undefined) {
       if (existing.userId === null) {
+        const current = await authed(
+          admin,
+          "GET",
+          `/api/employees/${existing.id}`,
+        );
         await authed(admin, "PATCH", `/api/employees/${existing.id}`, {
           userId: input.userId,
           workScheduleId,
+          expectedRowversion: (current.body as { data: { rowversion: number } })
+            .data.rowversion,
         });
       }
       return existing.id;

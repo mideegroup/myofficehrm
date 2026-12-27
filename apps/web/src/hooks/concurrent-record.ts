@@ -7,6 +7,7 @@ import {
   type ConflictChoice,
   type ConflictResolutions,
   type FieldConflict,
+  type LinkedFields,
 } from "../lib/merge-draft";
 import { isConcurrentModificationApiError } from "../services/api";
 
@@ -29,6 +30,8 @@ export interface ConcurrentRecordOptions<T extends RowversionedView> {
   /** Persist `draft` with `expectedRowversion` in the request body;
    *  resolves with the saved record's read DTO. */
   save: (draft: T, expectedRowversion: number) => Promise<T>;
+  /** Fields that must resolve together — see `merge-draft`. */
+  linkedFields?: LinkedFields<T> | undefined;
 }
 
 export interface ConcurrentRecordConflict<T> {
@@ -37,6 +40,16 @@ export interface ConcurrentRecordConflict<T> {
   autoApplied: (keyof T)[];
   conflicts: FieldConflict<T>[];
   resolutions: ConflictResolutions<T>;
+  /** The declared groups — one choice settles every field of a group. */
+  linkedFields?: LinkedFields<T> | undefined;
+}
+
+/** An action refused because the record had changed. There is nothing to
+ *  merge: the user reviews `current` and decides whether to repeat it. */
+export interface StaleAction<T> {
+  /** The record the user was looking at. */
+  previous: T;
+  current: T;
 }
 
 export type ConcurrentRecordStatus =
@@ -49,11 +62,20 @@ export interface ConcurrentRecordState<T> {
   conflict: ConcurrentRecordConflict<T> | undefined;
   /** The last load/save failure that was NOT a concurrency conflict. */
   error: unknown;
+  staleAction?: StaleAction<T> | undefined;
 }
 
 export type SaveOutcome<T> =
   | { status: "saved"; record: T }
   | { status: "conflict" }
+  | { status: "error"; error: unknown };
+
+export type ActionOutcome<T> =
+  | { status: "done"; record: T }
+  /** The record changed first — nothing happened, and nothing retries. */
+  | { status: "stale" }
+  /** Unsaved edits are open; save or revert them before acting. */
+  | { status: "unsaved" }
   | { status: "error"; error: unknown };
 
 export interface ConcurrentRecordController<T extends RowversionedView> {
@@ -74,6 +96,16 @@ export interface ConcurrentRecordController<T extends RowversionedView> {
    *  never the originally loaded one — so reverting can never resurrect
    *  overwritten state as a dirty draft. */
   revertDraft: () => void;
+  /** Run a no-merge action (approve, lock) against the loaded version.
+   *  A conflict adopts `current` and sets `staleAction`; the user has to
+   *  repeat the action, because they decided on a record that no longer
+   *  exists. */
+  act: (
+    perform: (expectedRowversion: number) => Promise<T>,
+  ) => Promise<ActionOutcome<T>>;
+  dismissStaleAction: () => void;
+  /** Drops the last failure — the user gave up on what caused it. */
+  dismissError: () => void;
 }
 
 export function isDirty<T>(state: ConcurrentRecordState<T>): boolean {
@@ -119,6 +151,17 @@ export function createConcurrentRecord<T extends RowversionedView>(
       : applyResolutions(draft, conflict.conflicts, conflict.resolutions);
   };
 
+  /** The 409's fresh record, or `undefined` when `error` is anything else.
+   *  A conflict without `current` has no fresh record — the server embeds
+   *  the projection only for read-authorized callers. Interactive editors
+   *  always hold the read key (the edit started from a read), so this is
+   *  the permission-revoked-mid-session edge: it surfaces as a plain
+   *  failure rather than crashing the merge. */
+  const freshRecord = (error: unknown): T | undefined =>
+    isConcurrentModificationApiError(error)
+      ? (error.current as T | undefined)
+      : undefined;
+
   const save = async (): Promise<SaveOutcome<T>> => {
     const { baseline, draft } = state;
     if (baseline === undefined || draft === undefined) {
@@ -137,21 +180,12 @@ export function createConcurrentRecord<T extends RowversionedView>(
       });
       return { status: "saved", record };
     } catch (error) {
-      /* A conflict without `current` cannot merge — the server embeds
-       * the projection only for read-authorized callers, and the merge
-       * needs the fresh record. Interactive editors always hold the
-       * read key (the edit started from a read), so this is the
-       * permission-revoked-mid-session edge: surface it as a plain
-       * save failure rather than crashing the merge. */
-      if (
-        !isConcurrentModificationApiError(error) ||
-        error.current === undefined
-      ) {
+      const current = freshRecord(error);
+      if (current === undefined) {
         set({ status: "ready", error });
         return { status: "error", error };
       }
-      const current = error.current as T;
-      const merge = mergeDraft(baseline, draft, current);
+      const merge = mergeDraft(baseline, draft, current, options.linkedFields);
       set({
         status: "conflict",
         baseline: current,
@@ -161,6 +195,7 @@ export function createConcurrentRecord<T extends RowversionedView>(
           autoApplied: merge.autoApplied,
           conflicts: merge.conflicts,
           resolutions: {},
+          linkedFields: options.linkedFields,
         },
       });
       return { status: "conflict" };
@@ -201,12 +236,12 @@ export function createConcurrentRecord<T extends RowversionedView>(
     resolveField: (field, choice) => {
       const { conflict } = state;
       if (conflict === undefined) return;
-      set({
-        conflict: {
-          ...conflict,
-          resolutions: { ...conflict.resolutions, [field]: choice },
-        },
-      });
+      const group = conflict.linkedFields?.find((fields) =>
+        fields.includes(field),
+      ) ?? [field];
+      const resolutions = { ...conflict.resolutions };
+      for (const member of group) resolutions[member] = choice;
+      set({ conflict: { ...conflict, resolutions } });
     },
     takeTheirs: () => {
       const { conflict } = state;
@@ -231,5 +266,35 @@ export function createConcurrentRecord<T extends RowversionedView>(
       if (baseline === undefined) return;
       set({ status: "ready", draft: baseline, conflict: undefined });
     },
+    act: async (perform) => {
+      const { baseline, draft } = state;
+      if (baseline === undefined) {
+        const error = new Error("useConcurrentRecord: act() before load()");
+        set({ error });
+        return { status: "error", error };
+      }
+      if (!valuesEqual(baseline, draft)) return { status: "unsaved" };
+      set({ status: "saving", error: undefined, staleAction: undefined });
+      try {
+        const record = await perform(baseline.rowversion);
+        set({ status: "ready", baseline: record, draft: record });
+        return { status: "done", record };
+      } catch (error) {
+        const current = freshRecord(error);
+        if (current === undefined) {
+          set({ status: "ready", error });
+          return { status: "error", error };
+        }
+        set({
+          status: "ready",
+          baseline: current,
+          draft: current,
+          staleAction: { previous: baseline, current },
+        });
+        return { status: "stale" };
+      }
+    },
+    dismissStaleAction: () => set({ staleAction: undefined }),
+    dismissError: () => set({ error: undefined }),
   };
 }

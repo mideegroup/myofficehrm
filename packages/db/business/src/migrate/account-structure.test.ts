@@ -40,13 +40,13 @@ const ACCOUNT_CHILDREN = [
 ] as const;
 
 describe("migration structural gates", () => {
-  it("keeps one contiguous 0001–0092 sequence across both targets", () => {
+  it("keeps one contiguous 0001–0093 sequence across both targets", () => {
     const scanned = scanMigrations(MIGRATIONS_DIR);
     expect(scanned.map((m) => m.version)).toEqual(
-      Array.from({ length: 92 }, (_, i) => i + 1),
+      Array.from({ length: 93 }, (_, i) => i + 1),
     );
     expect(scanned[0]?.file).toBe("0001_catalog_tenants.sql");
-    expect(scanned.at(-1)?.file).toBe("0092_business_webhook_deliveries.sql");
+    expect(scanned.at(-1)?.file).toBe("0093_business_record_locks.sql");
   });
 
   it("authors adr/0010 tenant placement in the base tenants CREATE script", () => {

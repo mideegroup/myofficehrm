@@ -356,6 +356,7 @@ async function attempt<T>(
   path: string,
   body: unknown,
   idempotencyKey: string | undefined,
+  keepalive = false,
 ): Promise<{ data: T; requestId: string | undefined }> {
   const isMultipart =
     typeof FormData !== "undefined" && body instanceof FormData;
@@ -388,6 +389,7 @@ async function attempt<T>(
       // The httpOnly refresh + csrf credentials — D7. `include` also
       // covers a browser-direct VITE_API_URL deployment.
       credentials: "include",
+      ...(keepalive ? { keepalive } : {}),
     });
   } catch {
     throw new ApiError({
@@ -543,6 +545,8 @@ export interface ApiRequestOptions {
    * of double-minting; absent = a fresh key per call (the default).
    */
   idempotencyKey?: string;
+  /** Let the request outlive the page — for a write sent while leaving. */
+  keepalive?: boolean;
 }
 
 /**
@@ -565,7 +569,13 @@ export async function api<T>(
   const sameTenant = () =>
     isPlatformPath(path) || entered?.tenantId === sentTenantId;
   try {
-    return await attempt<T>(method, path, options.body, idempotencyKey);
+    return await attempt<T>(
+      method,
+      path,
+      options.body,
+      idempotencyKey,
+      options.keepalive,
+    );
   } catch (error) {
     if (error instanceof ApiError && error.is(AUTH_ERROR_CODES.CSRF_FAILED)) {
       await mintCsrfToken();

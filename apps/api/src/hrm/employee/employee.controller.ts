@@ -19,12 +19,14 @@ import {
   RequiresPermissions,
 } from "../../shared/auth/decorators.js";
 import type { AuthPrincipal } from "../../shared/auth/principal.js";
+import { SkipsRowversionCheck } from "../../shared/concurrency/skips-rowversion-check.decorator.js";
 import {
   resolveRequestId,
   type RequestWithId,
 } from "../../shared/request-id/request-id.interceptor.js";
 import {
-  addressBody,
+  addressDeleteBody,
+  addressPutBody,
   addressTypeParam,
   bulkRestoreBody,
   employeePatchBody,
@@ -36,6 +38,7 @@ import {
   purgeBody,
   uuidParam,
 } from "./employee.dto.js";
+import { EMPLOYEE_RECORD_TYPE } from "./employee.record-type.js";
 import {
   EmployeeService,
   type EmployeeRequestMeta,
@@ -54,9 +57,13 @@ import {
  *     record — object-level gates a flat key can't express.
  *   `GET    /employees/:id`                    — field-filtered read
  *     (§8.2: no `identity:read` → identity-group columns omitted;
- *     §8.3: a self read returns the self column).
+ *     §8.3: a self read returns the self column), plus `rowversion`,
+ *     `updatedBy` and the home/mailing addresses (`identity:read`).
  *   `PATCH  /employees/:id`                    — person fields + the
- *     user link + employee-level assignment fields. `status` and the
+ *     user link + employee-level assignment fields + the home/mailing
+ *     addresses, saved together. `expectedRowversion` is required
+ *     (`02` §10.1); so it is on the address PUT and DELETE below, which
+ *     move the employee's version too. `status` and the
  *     employment mirrors are NEVER writable here — they move only
  *     through lifecycle events.
  *   `GET    /employees/:id/employments`        — the employment
@@ -232,6 +239,10 @@ export class EmployeeController {
     );
   }
 
+  @SkipsRowversionCheck({
+    recordType: EMPLOYEE_RECORD_TYPE,
+    reason: "a dated lifecycle event applies on top of the current state",
+  })
   @RequiresPermissions("employee:write")
   @Post("employees/:id/lifecycle-events")
   async recordEvent(
@@ -282,7 +293,7 @@ export class EmployeeController {
     @Body() body: unknown,
     @Req() request: Request & RequestWithId,
   ) {
-    const input = parseBody(addressBody, body);
+    const input = parseBody(addressPutBody, body);
     return this.envelope(
       request,
       await this.service.upsertAddress(
@@ -301,13 +312,16 @@ export class EmployeeController {
     @CurrentUser() principal: AuthPrincipal,
     @Param("id") id: string,
     @Param("type") type: string,
+    @Body() body: unknown,
     @Req() request: Request & RequestWithId,
   ) {
+    const input = parseBody(addressDeleteBody, body ?? {});
     return this.envelope(
       request,
       await this.service.deleteAddress(
         parseBody(uuidParam, id),
         parseBody(addressTypeParam, type),
+        input,
         principal,
         meta(request),
       ),
@@ -316,6 +330,10 @@ export class EmployeeController {
 
   // ── §10 visibility transitions (audit events, NOT domain events) ──
 
+  @SkipsRowversionCheck({
+    recordType: EMPLOYEE_RECORD_TYPE,
+    reason: "an administrative transition, not an edit of the record",
+  })
   @RequiresPermissions("employee:archive")
   @Post("employees/:id/archive")
   async archive(
@@ -333,6 +351,10 @@ export class EmployeeController {
     );
   }
 
+  @SkipsRowversionCheck({
+    recordType: EMPLOYEE_RECORD_TYPE,
+    reason: "an administrative transition, not an edit of the record",
+  })
   @RequiresPermissions("employee:restore")
   @Post("employees/restore")
   async restoreBulk(
@@ -347,6 +369,10 @@ export class EmployeeController {
     );
   }
 
+  @SkipsRowversionCheck({
+    recordType: EMPLOYEE_RECORD_TYPE,
+    reason: "an administrative transition, not an edit of the record",
+  })
   @RequiresPermissions("employee:restore")
   @Post("employees/:id/restore")
   async restore(
@@ -364,6 +390,10 @@ export class EmployeeController {
     );
   }
 
+  @SkipsRowversionCheck({
+    recordType: EMPLOYEE_RECORD_TYPE,
+    reason: "an administrative transition, not an edit of the record",
+  })
   @RequiresPermissions("employee:purge")
   @Post("employees/:id/purge")
   async purge(
@@ -386,6 +416,10 @@ export class EmployeeController {
 
   // No @RequiresPermissions — §10 binds the system-administrator ROLE,
   // which the permission set cannot express; the service enforces it.
+  @SkipsRowversionCheck({
+    recordType: EMPLOYEE_RECORD_TYPE,
+    reason: "an administrative transition, not an edit of the record",
+  })
   @Post("employees/:id/unpurge")
   async unpurge(
     @CurrentUser() principal: AuthPrincipal,
@@ -405,6 +439,10 @@ export class EmployeeController {
   // No @RequiresPermissions — §10's OR-gate (creator | employee:hard-
   // delete | sysadmin role) lives at the service; a cross-tenant id
   // stays a 404 before the gate evaluates.
+  @SkipsRowversionCheck({
+    recordType: EMPLOYEE_RECORD_TYPE,
+    reason: "an administrative transition, not an edit of the record",
+  })
   @Delete("employees/:id")
   async hardDelete(
     @CurrentUser() principal: AuthPrincipal,

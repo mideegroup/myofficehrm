@@ -53,8 +53,9 @@ const specPorts = specAccountPortsModule();
  *    surface the verbatim issue codes inside the 422 envelope;
  *  • GET /employees/:id reads are axis+group filtered and non-owner
  *    grouped exposure lands `employee.customfield.read`;
- *  • two concurrent different-key PATCHes both land — the merged-blob
- *    non-clobber proof;
+ *  • of two concurrent different-key PATCHes one lands and the other
+ *    gets the `02` §10.1 conflict; its retry keeps both values — the
+ *    merged-blob non-clobber proof;
  *  • `/studio/fields` deny matrix on every verb through the real guard +
  *    controller metadata.
  *
@@ -418,6 +419,14 @@ afterAll(async () => {
   }
 });
 
+/** `02` §10.1 — the token the employee PATCH requires. */
+async function versionOf(tenantId: string, id: string): Promise<number> {
+  const row = await run(tenantId, () =>
+    employeeRepo.withTx((tx) => employeeRepo.findEmployeeById(tx, id)),
+  );
+  return row!.rowversion;
+}
+
 describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", () => {
   async function seedAcceptanceForm(tenantId: string) {
     await seedPublishedForm(tenantId, [
@@ -446,9 +455,17 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
       await seedAcceptanceForm(tenantId);
       const employee = await seedEmployee(tenantId);
       const writer = adminActor(tenantId);
-      const patch = (body: unknown, principal = writer) =>
-        run(tenantId, () =>
-          employeeController.update(principal, employee.id, body, request()),
+      const patch = (body: object, principal = writer) =>
+        run(tenantId, async () =>
+          employeeController.update(
+            principal,
+            employee.id,
+            {
+              ...body,
+              expectedRowversion: await versionOf(tenantId, employee.id),
+            },
+            request(),
+          ),
         );
 
       for (const [values, code] of [
@@ -543,9 +560,17 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
         },
       ]);
       const employee = await seedEmployee(tenantId);
-      const patch = (body: unknown, principal: AuthPrincipal) =>
-        run(tenantId, () =>
-          employeeController.update(principal, employee.id, body, request()),
+      const patch = (body: object, principal: AuthPrincipal) =>
+        run(tenantId, async () =>
+          employeeController.update(
+            principal,
+            employee.id,
+            {
+              ...body,
+              expectedRowversion: await versionOf(tenantId, employee.id),
+            },
+            request(),
+          ),
         );
 
       // Server-side the visibility rule is SATISFIED — without the pruning
@@ -622,11 +647,14 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
         ],
       });
       const err = await expectHttpError(
-        run(tenantId, () =>
+        run(tenantId, async () =>
           employeeController.update(
             editor,
             employee.id,
-            { customFields: { amount: "10", note: "Reviewed" } },
+            {
+              customFields: { amount: "10", note: "Reviewed" },
+              expectedRowversion: await versionOf(tenantId, employee.id),
+            },
             request(),
           ),
         ),
@@ -665,11 +693,12 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
       await seedAcceptanceForm(tenantId);
       const employee = await seedEmployee(tenantId);
       const writer = adminActor(tenantId);
-      const patched = await run(tenantId, () =>
+      const patched = await run(tenantId, async () =>
         employeeController.update(
           writer,
           employee.id,
           {
+            expectedRowversion: await versionOf(tenantId, employee.id),
             customFields: {
               free_text: "alpha",
               grouped_secret: "classified",
@@ -738,31 +767,41 @@ describe("P4-T4 employee customFields — real PATCH/GET handler end-to-end", ()
   );
 
   envIt(
-    "two concurrent PATCHes on different keys both land — neither merge clobbers the other",
+    "of two concurrent PATCHes on different keys one lands and one conflicts — its retry clobbers nothing",
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = await freshTenant();
       await seedAcceptanceForm(tenantId);
       const employee = await seedEmployee(tenantId);
       const writer = adminActor(tenantId);
-      await Promise.all([
+      const loaded = await versionOf(tenantId, employee.id);
+      const save = (
+        customFields: Record<string, string>,
+        expectedRowversion: number,
+      ) =>
         run(tenantId, () =>
           employeeController.update(
             writer,
             employee.id,
-            { customFields: { free_text: "first" } },
+            { customFields, expectedRowversion },
             request(),
           ),
-        ),
-        run(tenantId, () =>
-          employeeController.update(
-            writer,
-            employee.id,
-            { customFields: { second_text: "second" } },
-            request(),
-          ),
-        ),
+        );
+      const edits = [{ free_text: "first" }, { second_text: "second" }];
+      const settled = await Promise.allSettled(
+        edits.map((edit) => save(edit, loaded)),
+      );
+      const loser = settled.findIndex(({ status }) => status === "rejected");
+      expect(settled.map(({ status }) => status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
       ]);
+      await expectHttpError(
+        Promise.reject((settled[loser] as PromiseRejectedResult).reason),
+        409,
+        "EMPLOYEE_CONCURRENT_MODIFICATION",
+      );
+      await save(edits[loser]!, await versionOf(tenantId, employee.id));
       const row = await run(tenantId, () =>
         employeeRepo.withTx((tx) =>
           employeeRepo.findEmployeeById(tx, employee.id),

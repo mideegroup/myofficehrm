@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.9.5
+version: 0.9.7
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
             D18, D19, D20, D23, D26), adr/0008, adr/0009, adr/0011,
@@ -15,7 +15,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14
             security, §8 privacy), 08 (§4 security tests, §7 DoD), 09 (§4
             phase scope), 13 (§1 ESS surface, §5 conventions), 14 (§4
             metering, §5 portability), adr/0007 (conditions 10–12)
-last-updated: 2026-12-18
+last-updated: 2026-12-28
 -->
 
 Phase-2 build spec per `09` §4. Entity shapes live in `03` §§4–5 — they are
@@ -894,13 +894,47 @@ Recorded rulings:
   Compensation reads expose `employmentId`; writes accept it as the
   explicit-stint discriminator whenever D26 resolution requires one and
   always verify that the supplied stint belongs to the path employee.
+- **Employee editing is one guarded record** (`02` §10.1) —
+  [DECIDED — 2026-12-28]. One `rowversion`, the employee's, covers the
+  employee row and its addresses:
+  - `GET employees/{id}` adds `rowversion`, `updatedBy {id, name}` and,
+    with `identity:read`, `addresses { home, mailing }` (each an address
+    or `null`). That address read is audited exactly as
+    `GET employees/{id}/addresses` is. The PATCH response and a 409's
+    `current` are the same projection. Lists, audit payloads and the ESS
+    profile do not carry these fields.
+  - `PATCH employees/{id}` requires `expectedRowversion` and accepts
+    `addresses { home?, mailing? }` — sparse upserts needing
+    `identity:write` — saved with the employee fields in one
+    transaction. An invalid address rejects the whole save, with paths
+    such as `addresses.home.city`.
+  - `PUT` and `DELETE employees/{id}/addresses/{type}` require the
+    employee's `expectedRowversion` in the body, bump it, and return the
+    new `rowversion` beside `item`.
+  - A stale save answers `409 EMPLOYEE_CONCURRENT_MODIFICATION`.
+  - A caller holding `employee:write` without a read path gets
+    `{ id, rowversion }` from the PATCH, never the record.
+  - Custom-field group and rule checks (config-engine §4.2) are part of
+    validation, so they run after the version check.
+  - Lifecycle events, visibility transitions and self-service saves do
+    not check the version (declared on their endpoints, `02` §10.1); nor
+    do imports, which run as a job. All of them still bump it.
+- **The employee page locks the record while it is edited**
+  (config-engine §7.5) — [DECIDED — 2026-12-28]. `/employees/:id` opens
+  read-only. Edit, offered with `employee:write`, takes the lock on record
+  type `hrm.employee` and loads the latest version; Save, Cancel or
+  leaving the page releases it. The lock covers the employee and its
+  addresses, like the `rowversion`. Archive, purge and hard delete remove
+  it in the same transaction, and erasure removes it with the subject. No
+  employee write requires it.
 - ESS (`13` §1 — canon contract, embedded deploy per D13 default):
   Phase-2 subset = `GET /bff/v1/me` (+linked employee) ·
   `GET/PATCH /me/profile` — Phase-2 PATCH covers non-grouped own fields
   (`preferredName`, `phone`) + own contacts/dependants rows; `identity`/
   `financial` self-writes route through `13` §1's approval-gated PATCH,
   which lands with the Phase-3 approval core (`06` §1) — until then
-  they are admin-side writes · `GET /documents` +
+  they are admin-side writes. The profile PATCH takes no
+  `expectedRowversion` yet and still bumps the employee's · `GET /documents` +
   `GET …/{id}/content` + `POST /documents` (employeeSubmittable only) ·
   `GET /directory` (org-scoped subset — base profile fields only, never
   grouped data) · `GET /team` (manager subtree via `team:read`).

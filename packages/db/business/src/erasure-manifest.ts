@@ -342,6 +342,24 @@ export const ERASURE_MANIFEST = {
       tenant: "delete",
       note: "operator endpoint configuration — no subject key; secret material is a tenant-DEK envelope whose key dies via tenant_deks shred",
     },
+    {
+      table: "record_locks",
+      tenant: "delete",
+      subject: [
+        {
+          scope: "employee",
+          mode: "delete",
+          via: { kind: "column", column: "record_id" },
+          note: "a lock ON the subject's record — record_id is a value ref to a uuid key, so it matches without naming the record type",
+        },
+        {
+          scope: "user",
+          mode: "delete",
+          via: { kind: "column", column: "holder_id" },
+          note: "locks the subject HOLDS on others' records: locks never expire, so one held by an anonymised principal would stay until an admin unlocked it",
+        },
+      ],
+    },
     { table: "report_executions", tenant: "delete" },
     // Report definitions are tenant configuration (workflow-reporting §19).
     { table: "report_definitions", tenant: "delete" },

@@ -11,6 +11,7 @@ export * from "./schema.js";
 export * from "./executor.js";
 export * from "./precondition.js";
 export * from "./queries.js";
+export * from "./record-lock-queries.js";
 export * from "./org-queries.js";
 export * from "./employee-queries.js";
 export * from "./employee-rowset-queries.js";

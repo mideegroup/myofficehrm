@@ -360,6 +360,41 @@ export const en: TranslationDictionary = {
   "concurrency.theirs": "Take theirs",
   "concurrency.takeTheirs": "Discard my changes",
   "concurrency.keepMine": "Keep mine and save",
+  "concurrency.staleTitle": "This record changed before your action",
+  "concurrency.staleIntro":
+    "Your action was not carried out. Review the latest version, then repeat it if it is still right.",
+  "concurrency.staleReview": "Review latest version",
+
+  // ── Record locks (config-engine §7.5) ──────────────────────────────
+  "recordLocks.lockedTitle": "Someone else is editing this record",
+  "recordLocks.lockedBy":
+    "{{name}} started editing it on {{time}}. You can view it, and edit it once they finish.",
+  "recordLocks.unlock": "Unlock",
+  "recordLocks.unlockTitle": "Unlock this record?",
+  "recordLocks.unlockConsequence":
+    "{{name}} is not told that the record was unlocked. If they save later, they are asked to merge their changes with anything saved in the meantime.",
+  "recordLocks.eyebrow": "MAINTENANCE",
+  "recordLocks.title": "Locked records",
+  "recordLocks.description":
+    "Records being edited right now. A lock stays until the person finishes or an administrator unlocks it.",
+  "recordLocks.search": "Search locked records",
+  "recordLocks.searchPlaceholder": "Person, record type or record ID",
+  "recordLocks.tableTitle": "Locks",
+  "recordLocks.tableSubtitle": "Oldest first",
+  "recordLocks.colType": "Record type",
+  "recordLocks.colRecord": "Record",
+  "recordLocks.colHolder": "Locked by",
+  "recordLocks.colLockedAt": "Since",
+  "recordLocks.rowActions": "Lock actions",
+  "recordLocks.unlocked": "Record unlocked",
+  "recordLocks.unlockedDescription": "{{name}} no longer holds the lock.",
+  "recordLocks.unlockFailed": "The record could not be unlocked",
+  "recordLocks.loadFailed": "Locked records could not be loaded",
+  "recordLocks.empty": "No locked records",
+  "recordLocks.emptyDescription": "Nobody is editing a lockable record.",
+  "recordLocks.noMatch": "No locks match your search",
+  "recordLocks.clearSearch": "Clear search",
+  "recordTypes.hrm.employee": "Employee",
 
   // ── Named server codes → friendly lines (leave.md §10.2's error
   //    vocabulary + the auth/transport set). The raw code still shows

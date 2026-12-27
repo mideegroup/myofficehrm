@@ -181,6 +181,11 @@ export const NAV_ROUTE_REGISTRY = [
     permission: "leave:read",
     module: "leave",
   },
+  {
+    routeId: "admin-record-locks",
+    path: "/admin/record-locks",
+    permission: "record-locks:read",
+  },
 ] as const satisfies readonly NavRoute[];
 export type NavRouteId = (typeof NAV_ROUTE_REGISTRY)[number]["routeId"];
 

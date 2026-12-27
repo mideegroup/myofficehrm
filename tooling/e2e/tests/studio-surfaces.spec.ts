@@ -57,6 +57,18 @@ async function pageAs(
     },
   };
 }
+/** `02` §10.1 — the version the employee PATCH requires. */
+async function employeeVersion(id: string): Promise<number> {
+  const employee = await authed(admin, "GET", `/api/employees/${id}`);
+  return data<{ rowversion: number }>(employee.body).rowversion;
+}
+
+/** The employee page opens read-only; Edit takes the record lock. */
+async function startEditing(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Save" })).toBeVisible();
+}
+
 async function ensureField(input: {
   key: string;
   type: string;
@@ -276,6 +288,7 @@ test.beforeAll(async () => {
         await authed(admin, "PATCH", `/api/employees/${existing.id}`, {
           userId,
           workScheduleId: schedule!.id,
+          expectedRowversion: await employeeVersion(existing.id),
         });
       }
       return existing.id;
@@ -482,6 +495,7 @@ test("admin employee form renders the published descriptor, writes customFields,
     await expect(adminNote).toBeVisible({ timeout: 20_000 });
     await expect(page.getByLabel("E2E Self Note")).toHaveCount(0);
     await expect(page.getByLabel("E2E Dependent")).toHaveCount(0);
+    await startEditing(page);
     await expect(page.getByLabel("E2E Locked")).toBeDisabled();
 
     const stamp = `admin-${Date.now().toString(36)}`;
@@ -513,6 +527,7 @@ test("admin employee form renders the published descriptor, writes customFields,
     await expect(page.getByLabel("E2E Admin Note")).toHaveValue(stamp);
 
     // Hidden writes are denied server-side and carry the field-mapped code.
+    await startEditing(page);
     await page.getByLabel("E2E Toggle").uncheck();
     await expect(page.getByLabel("E2E Dependent")).toHaveCount(0);
     // Persist the false toggle first — the server evaluates the hidden-write
@@ -523,7 +538,10 @@ test("admin employee form renders the published descriptor, writes customFields,
       admin,
       "PATCH",
       `/api/employees/${adminEmployeeId}`,
-      { customFields: { e2e_dependent: "client lie" } },
+      {
+        customFields: { e2e_dependent: "client lie" },
+        expectedRowversion: await employeeVersion(adminEmployeeId),
+      },
     );
     expect(hiddenWrite.status).toBe(422);
     expect(JSON.stringify(hiddenWrite.body)).toContain("hidden-field");
@@ -1035,6 +1053,7 @@ test("hidden-field edits are not submitted — no server 422 on hidden-write", a
   try {
     const adminNote = page.getByLabel("E2E Admin Note");
     await expect(adminNote).toBeVisible({ timeout: 20_000 });
+    await startEditing(page);
     const toggle = page.getByLabel("E2E Toggle");
     await toggle.check();
     const dependent = page.getByLabel("E2E Dependent");

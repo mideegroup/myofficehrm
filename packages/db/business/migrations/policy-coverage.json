@@ -40,6 +40,10 @@
       "privileges": ["SELECT", "INSERT", "UPDATE"],
       "reason": "async CSV execution lifecycle only (P5-T7, workflow-reporting §14.1/§14.3): INSERT mints the queued row and UPDATE moves queued→running→terminal or clears retired artifact linkage; DELETE never — execution metadata is retained and owner-tier erasure walks the manifest"
     },
+    "business.record_locks": {
+      "privileges": ["SELECT", "INSERT", "DELETE"],
+      "reason": "a lock is taken by INSERT and released or force-unlocked by DELETE (config-engine §7.5); nothing updates one, so runtime cannot reassign a lock to another holder in place"
+    },
     "business.audit_logs": {
       "privileges": ["SELECT", "INSERT"],
       "reason": "append-only audit chain (P1-T7) — UPDATE is the tamper vector the hash chain exists to detect; a tail DELETE is the one tamper it cannot prove, so the runtime role holds neither"

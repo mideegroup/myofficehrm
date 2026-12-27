@@ -14,7 +14,16 @@
  * id list) compares structurally as one unit. A true conflict keeps the
  * draft's value in `merged` provisionally — an edit is never dropped
  * until the user picks take-theirs for that field.
+ *
+ * LINKED fields only make sense together (an amount and its currency), so
+ * a declared group merges as one unit: when one side alone changed it,
+ * that side's whole group lands; when both did — even in different
+ * fields — every field of the group is a conflict and one choice settles
+ * them all.
  */
+
+/** Groups of fields that resolve together. A field belongs to at most one. */
+export type LinkedFields<T> = readonly (readonly (keyof T)[])[];
 
 export type FieldConflict<T> = {
   [K in keyof T]-?: { field: K; baseline: T[K]; server: T[K]; draft: T[K] };
@@ -61,6 +70,7 @@ export function mergeDraft<T extends object>(
   baseline: T,
   draft: T,
   fresh: T,
+  linked: LinkedFields<T> = [],
 ): MergeDraftResult<T> {
   const merged = { ...fresh };
   const autoApplied: (keyof T)[] = [];
@@ -70,6 +80,36 @@ export function mergeDraft<T extends object>(
     ...Object.keys(draft),
     ...Object.keys(fresh),
   ]) as Set<keyof T>;
+
+  const grouped = new Set<keyof T>();
+  for (const group of linked) {
+    const moved = (side: T) =>
+      group.some((field) => !valuesEqual(side[field], baseline[field]));
+    const agreed = group.every((field) =>
+      valuesEqual(draft[field], fresh[field]),
+    );
+    const mine = moved(draft) && !agreed;
+    const theirs = moved(fresh);
+    for (const field of group) {
+      if (grouped.has(field)) {
+        throw new Error(`'${String(field)}' is in more than one linked group`);
+      }
+      grouped.add(field);
+      keys.delete(field);
+      if (!mine) continue;
+      merged[field] = draft[field];
+      if (theirs) {
+        conflicts.push({
+          field,
+          baseline: baseline[field],
+          server: fresh[field],
+          draft: draft[field],
+        } as FieldConflict<T>);
+      } else if (!valuesEqual(draft[field], baseline[field])) {
+        autoApplied.push(field);
+      }
+    }
+  }
 
   for (const field of keys) {
     const base = baseline[field];

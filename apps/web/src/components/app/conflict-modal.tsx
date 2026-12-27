@@ -1,4 +1,9 @@
-import type { RowversionedView } from "@myofficehrm/contracts";
+import {
+  isMoneyDto,
+  parseMoney,
+  type RowversionedView,
+} from "@myofficehrm/contracts";
+import { formatCurrency, isLocalDate } from "@myofficehrm/types";
 import {
   Button,
   Dialog,
@@ -19,15 +24,15 @@ import {
   type ConcurrentRecordConflict,
 } from "../../hooks/concurrent-record";
 import { useOptionalShell } from "../../hooks/use-shell";
-import { t } from "../../i18n";
-import type { ConflictChoice } from "../../lib/merge-draft";
+import { formatBizDate, formatInstant, locale, t } from "../../i18n";
+import type { ConflictChoice, FieldConflict } from "../../lib/merge-draft";
 
 export interface ConflictModalProps<T extends RowversionedView> {
   open: boolean;
   conflict: ConcurrentRecordConflict<T> | undefined;
   /** Field key → display label; defaults to the key itself. */
   fieldLabel?: ((field: keyof T & string) => string) | undefined;
-  /** Field value → display; defaults to a plain-text rendering. */
+  /** Field value → display; defaults to {@link formatRecordValue}. */
   formatValue?:
     ((field: keyof T & string, value: unknown) => ReactNode) | undefined;
   onResolveField: (field: keyof T, choice: ConflictChoice) => void;
@@ -50,21 +55,50 @@ export function defaultFormat(value: unknown): ReactNode {
   return String(value as string | number | bigint);
 }
 
+const INSTANT = /^\d{4}-\d{2}-\d{2}T[\d:.]+(Z|[+-]\d{2}:\d{2})$/;
+
+/** The dialogs' default rendering: money, calendar dates and instants read
+ *  as such; everything else falls back to {@link defaultFormat}. */
+export function formatRecordValue(value: unknown): ReactNode {
+  if (isMoneyDto(value)) return formatCurrency(parseMoney(value), locale);
+  if (typeof value === "string") {
+    if (isLocalDate(value)) return formatBizDate(value);
+    if (INSTANT.test(value) && !Number.isNaN(Date.parse(value)))
+      return formatInstant(value);
+  }
+  return defaultFormat(value);
+}
+
+/** The choices the user makes: one per conflicting field, or one for all
+ *  the fields of a linked group. */
+function choicesOf<T>(
+  conflict: ConcurrentRecordConflict<T> | undefined,
+): FieldConflict<T>[][] {
+  const choices = new Map<unknown, FieldConflict<T>[]>();
+  for (const entry of conflict?.conflicts ?? []) {
+    const key =
+      conflict?.linkedFields?.find((group) => group.includes(entry.field)) ??
+      entry.field;
+    choices.set(key, [...(choices.get(key) ?? []), entry]);
+  }
+  return [...choices.values()];
+}
+
 /**
  * The host-rendered `02` §10.1 conflict dialog — `useConcurrentRecord`
  * renders it; surfaces never build their own. Names the last writer,
  * reports the clean auto-merge, and lists every both-sides-changed
  * field with a per-field keep-mine/take-theirs choice (default: mine —
- * an edit is never silently dropped). Record-level actions: discard my
- * changes (adopt `current`) or keep mine and save (retries with the
- * fresh rowversion). Esc/overlay closes without saving and keeps the
- * merged draft in the form.
+ * an edit is never silently dropped); linked fields share one choice.
+ * Record-level actions: discard my changes (adopt `current`) or keep mine
+ * and save (retries with the fresh rowversion). Esc/overlay closes without
+ * saving and keeps the merged draft in the form.
  */
 export function ConflictModal<T extends RowversionedView>({
   open,
   conflict,
   fieldLabel = (field) => field,
-  formatValue = (_field, value) => defaultFormat(value),
+  formatValue = (_field, value) => formatRecordValue(value),
   onResolveField,
   onTakeTheirs,
   onKeepMine,
@@ -77,7 +111,7 @@ export function ConflictModal<T extends RowversionedView>({
     currentUserId ?? session?.me?.user.id,
   );
   const autoApplied = conflict?.autoApplied.length ?? 0;
-  const conflicts = conflict?.conflicts ?? [];
+  const choices = choicesOf(conflict);
   return (
     <Dialog
       open={open && conflict !== undefined}
@@ -106,34 +140,51 @@ export function ConflictModal<T extends RowversionedView>({
           </DialogHeader>
         </div>
 
-        {conflicts.length === 0 ? (
+        {choices.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             {t("concurrency.noConflicts")}
           </p>
         ) : (
           <div className="grid gap-3">
             <p className="text-sm">
-              {t("concurrency.conflictsIntro", { count: conflicts.length })}
+              {t("concurrency.conflictsIntro", { count: choices.length })}
             </p>
             <ul className="grid max-h-80 gap-3 overflow-y-auto">
-              {conflicts.map((entry) => {
+              {choices.map((entries) => {
+                const [entry] = entries as [FieldConflict<T>];
                 const field = String(entry.field) as keyof T & string;
                 const choice = conflict?.resolutions[entry.field] ?? "mine";
                 const id = `conflict-${field}`;
+                const label = entries
+                  .map(({ field }) => fieldLabel(field as keyof T & string))
+                  .join(", ");
+                const side = (key: "draft" | "server") =>
+                  entries.length === 1 ? (
+                    <span className="break-words text-sm">
+                      {formatValue(field, entry[key])}
+                    </span>
+                  ) : (
+                    entries.map((linked) => {
+                      const name = linked.field as keyof T & string;
+                      return (
+                        <span key={name} className="break-words text-sm">
+                          {fieldLabel(name)}: {formatValue(name, linked[key])}
+                        </span>
+                      );
+                    })
+                  );
                 return (
                   <li
                     key={field}
                     className="grid gap-2 rounded-lg border border-border p-3"
                   >
-                    <span className="text-sm font-medium">
-                      {fieldLabel(field)}
-                    </span>
+                    <span className="text-sm font-medium">{label}</span>
                     <RadioGroup
                       value={choice}
                       onValueChange={(value) =>
                         onResolveField(entry.field, value as ConflictChoice)
                       }
-                      aria-label={fieldLabel(field)}
+                      aria-label={label}
                     >
                       <div className="flex items-start gap-2">
                         <RadioGroupItem value="mine" id={`${id}-mine`} />
@@ -144,9 +195,7 @@ export function ConflictModal<T extends RowversionedView>({
                           <span className="text-xs text-muted-foreground">
                             {t("concurrency.mine")}
                           </span>
-                          <span className="break-words text-sm">
-                            {formatValue(field, entry.draft)}
-                          </span>
+                          {side("draft")}
                         </Label>
                       </div>
                       <div className="flex items-start gap-2">
@@ -158,9 +207,7 @@ export function ConflictModal<T extends RowversionedView>({
                           <span className="text-xs text-muted-foreground">
                             {t("concurrency.theirs")}
                           </span>
-                          <span className="break-words text-sm">
-                            {formatValue(field, entry.server)}
-                          </span>
+                          {side("server")}
                         </Label>
                       </div>
                     </RadioGroup>

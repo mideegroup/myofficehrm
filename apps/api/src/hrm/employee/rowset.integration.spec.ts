@@ -165,6 +165,13 @@ function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
   );
 }
 
+async function versionOf(tenantId: string, id: string): Promise<number> {
+  const row = await run(tenantId, () =>
+    repo.withTx((tx) => repo.findEmployeeById(tx, id)),
+  );
+  return row!.rowversion;
+}
+
 const META: RowsetRequestMeta & EmployeeRequestMeta & OrgRequestMeta = {
   ip: "203.0.113.11",
   userAgent: "rowset-spec/1.0",
@@ -515,8 +522,16 @@ describe("§8.3 grant matrix — the seeded `manager` role is the matrix", () =>
       );
       // The manager's writes deny — read:subtree is read-only.
       await expectHttpError(
-        run(tenantA, () =>
-          employees.update(a.id, { firstName: "Nope" }, manager, META),
+        run(tenantA, async () =>
+          employees.update(
+            a.id,
+            {
+              expectedRowversion: await versionOf(tenantA, a.id),
+              firstName: "Nope",
+            },
+            manager,
+            META,
+          ),
         ),
         404,
       );
@@ -619,10 +634,13 @@ describe("§8.3 grant matrix — the seeded `manager` role is the matrix", () =>
       // §8.2 deny-on-write — a group-field write is PERMISSION_DENIED,
       // never a silent drop.
       await expectHttpError(
-        run(tenantA, () =>
+        run(tenantA, async () =>
           employees.update(
             employee.id,
-            { personalEmail: "x@spec.invalid" },
+            {
+              expectedRowversion: await versionOf(tenantA, employee.id),
+              personalEmail: "x@spec.invalid",
+            },
             denied,
             META,
           ),

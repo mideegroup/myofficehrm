@@ -141,3 +141,68 @@ describe("valuesEqual", () => {
     ).toBe(true);
   });
 });
+
+describe("mergeDraft — linked fields", () => {
+  interface Pay {
+    amount: number;
+    currency: string;
+    frequency: string;
+    name: string;
+  }
+  const PAY: Pay = {
+    amount: 100,
+    currency: "LKR",
+    frequency: "monthly",
+    name: "Base",
+  };
+  const linked = [["amount", "currency", "frequency"]] as const;
+
+  it("both sides changed different fields of the group → the whole group conflicts", () => {
+    const draft = { ...PAY, amount: 200 };
+    const fresh = { ...PAY, currency: "USD" };
+
+    const result = mergeDraft(PAY, draft, fresh, linked);
+
+    expect(result.conflicts.map((conflict) => conflict.field)).toEqual([
+      "amount",
+      "currency",
+      "frequency",
+    ]);
+    /* Provisionally one whole side — never a mix of the two. */
+    expect(result.merged).toEqual(draft);
+  });
+
+  it("only one side changed the group → that side's whole group lands", () => {
+    const mine = { ...PAY, amount: 200, frequency: "weekly" };
+    const theirs = { ...PAY, currency: "USD" };
+
+    expect(
+      mergeDraft(PAY, mine, { ...PAY, name: "Theirs" }, linked),
+    ).toMatchObject({
+      merged: { ...mine, name: "Theirs" },
+      autoApplied: ["amount", "frequency"],
+      conflicts: [],
+    });
+    expect(
+      mergeDraft(PAY, { ...PAY, name: "Mine" }, theirs, linked),
+    ).toMatchObject({
+      merged: { ...theirs, name: "Mine" },
+      autoApplied: ["name"],
+      conflicts: [],
+    });
+  });
+
+  it("both sides made the same change → no conflict", () => {
+    const same = { ...PAY, amount: 200, currency: "USD" };
+    expect(mergeDraft(PAY, same, { ...same }, linked).conflicts).toEqual([]);
+  });
+
+  it("refuses a field declared in two groups", () => {
+    expect(() =>
+      mergeDraft(PAY, PAY, PAY, [
+        ["amount", "currency"],
+        ["currency", "frequency"],
+      ]),
+    ).toThrow(/more than one linked group/);
+  });
+});

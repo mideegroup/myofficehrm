@@ -50,6 +50,7 @@ import {
   listSubtreeEmployeeIds,
   purgeEmployeeData,
   updateEmployee,
+  updateEmployeeRecord,
   updateEmployeeOnLeaveEdge,
   updateEmployment,
   upsertAddress,
@@ -72,6 +73,7 @@ import {
   type IsoSubdivisionRow,
   type LifecycleEventRow,
   type LifecycleEventType,
+  type RowversionPrecondition,
   type TerminationRow,
   type UpdateEmployeePatch,
   type UpdateEmploymentPatch,
@@ -163,6 +165,16 @@ export class EmployeeRepository {
   }
   updateEmployee(tx: BusinessTx, id: string, patch: UpdateEmployeePatch) {
     return updateEmployee(tx, id, patch);
+  }
+  /** The editable record's guarded save — an empty `patch` still bumps
+   *  `rowversion` (an address changed under it). */
+  updateEmployeeRecord(
+    tx: BusinessTx,
+    id: string,
+    patch: Omit<UpdateEmployeePatch, "updatedBy">,
+    write: RowversionPrecondition & { actorId: string },
+  ) {
+    return updateEmployeeRecord(tx, id, patch, write);
   }
   /** leave.md §8.4's narrow dedicated seam — `active ↔ onLeave` ONLY;
    *  the `from` is asserted in the WHERE so a `suspended`/`separated`
