@@ -244,6 +244,20 @@ export function detailItemsToInput(items: MenuItemRow[]): MenuItemInput[] {
   }));
 }
 
+const isBuiltinNode = (node: MenuTreeNode): boolean =>
+  builtinNavIndex().has(node.key);
+
+/** Sibling display order. Tenant rows and key-matched builtin rows never
+ *  compete for position in the resolved nav — the merge applies a
+ *  builtin row in place inside its code group and appends tenant roots to
+ *  the CONFIGURED group — so an interleaving of the two cannot be stored.
+ *  The tree lists them as two runs: tenant rows, then builtin rows, each
+ *  by `(position, key)`. */
+const compareSiblings = (a: MenuTreeNode, b: MenuTreeNode): number =>
+  Number(isBuiltinNode(a)) - Number(isBuiltinNode(b)) ||
+  a.position - b.position ||
+  (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+
 export function itemsToTree(items: MenuItemInput[]): MenuTreeNode[] {
   const nodes = new Map<string, MenuTreeNode>();
   const parentKeyOf = new Map<string, string | null>();
@@ -275,15 +289,78 @@ export function itemsToTree(items: MenuItemInput[]): MenuTreeNode[] {
     }
   }
   const sortLevel = (level: MenuTreeNode[]): void => {
-    level.sort((a, b) => a.position - b.position);
+    level.sort(compareSiblings);
     for (const node of level) sortLevel(node.children);
   };
   sortLevel(roots);
   return roots;
 }
 
-/** Tree → PATCH `items[]`. Position is recomputed as the 1-based sibling
- *  index per group for tenant rows. Builtin-keyed rows are different:
+/** Appends a node to a level, keeping tenant rows ahead of builtin rows. */
+function insertSibling(
+  siblings: MenuTreeNode[],
+  node: MenuTreeNode,
+): MenuTreeNode[] {
+  const tenant = siblings.filter((sibling) => !isBuiltinNode(sibling));
+  const builtin = siblings.filter(isBuiltinNode);
+  return isBuiltinNode(node)
+    ? [...tenant, ...[...builtin, node].sort(compareSiblings)]
+    : [...tenant, node, ...builtin];
+}
+
+export function insertNode(
+  tree: MenuTreeNode[],
+  node: MenuTreeNode,
+  parentKey: string | null,
+): MenuTreeNode[] {
+  if (parentKey === null) return insertSibling(tree, node);
+  return tree.map((root) =>
+    root.key === parentKey
+      ? { ...root, children: insertSibling(root.children, node) }
+      : { ...root, children: insertNode(root.children, node, parentKey) },
+  );
+}
+
+/** Whether a move changes anything the merge can represent: only tenant
+ *  rows reorder, and only against a neighbouring tenant row. */
+export function canMoveNode(
+  siblings: MenuTreeNode[],
+  index: number,
+  direction: -1 | 1,
+): boolean {
+  const node = siblings[index];
+  const neighbour = siblings[index + direction];
+  return (
+    node !== undefined &&
+    neighbour !== undefined &&
+    !isBuiltinNode(node) &&
+    !isBuiltinNode(neighbour)
+  );
+}
+
+export function moveNode(
+  tree: MenuTreeNode[],
+  key: string,
+  direction: -1 | 1,
+): MenuTreeNode[] {
+  const index = tree.findIndex((node) => node.key === key);
+  if (index !== -1) {
+    const next = [...tree];
+    if (!canMoveNode(tree, index, direction)) return next;
+    const [node] = next.splice(index, 1);
+    next.splice(index + direction, 0, node!);
+    return next;
+  }
+  return tree.map((node) => ({
+    ...node,
+    children: moveNode(node.children, key, direction),
+  }));
+}
+
+/** Tree → PATCH `items[]`. Position is recomputed per level for tenant
+ *  rows as the dense 1-based index among TENANT siblings only — counting
+ *  builtin rows would let a move past one save as a no-op, or collide
+ *  with its stored position. Builtin-keyed rows are different:
  *  their `position` is the in-group index the merge sorts by
  *  (`existing.position = item.position` in the engine), so the stored
  *  group index round-trips untouched — emitting the flat index would
@@ -295,7 +372,8 @@ export function itemsToTree(items: MenuItemInput[]): MenuTreeNode[] {
 export function treeToItems(tree: MenuTreeNode[]): MenuItemInput[] {
   const out: MenuItemInput[] = [];
   const walk = (nodes: MenuTreeNode[], parentKey: string | null): void => {
-    nodes.forEach((node, index) => {
+    let tenantPosition = 0;
+    for (const node of nodes) {
       const builtin = builtinNavIndex().get(node.key);
       const routeId =
         node.routeId ?? (builtin === undefined ? null : undefined);
@@ -305,7 +383,7 @@ export function treeToItems(tree: MenuTreeNode[]): MenuItemInput[] {
         ...(node.icon === undefined || node.icon === null
           ? {}
           : { icon: node.icon }),
-        position: builtin === undefined ? index + 1 : node.position,
+        position: builtin === undefined ? ++tenantPosition : node.position,
         parentKey: builtin === undefined ? parentKey : null,
         ...(routeId === undefined ? {} : { routeId }),
         ...(node.badge === undefined || node.badge === null
@@ -323,25 +401,38 @@ export function treeToItems(tree: MenuTreeNode[]): MenuItemInput[] {
           : { requiredModule: node.requiredModule }),
       });
       walk(node.children, node.key);
-    });
+    }
   };
   walk(tree, null);
   return out;
 }
 
-/** Kebab-case key from a label — `[a-z][a-z0-9-]{0,63}`-shaped, suffixed
- *  on collision (the caller's `used` set should include builtin keys). */
+/** Reserved namespace for tenant-authored menu keys. The code-owned nav
+ *  never uses it, so a generated key cannot land on a builtin item OR
+ *  group key (`hr`, `reports`, … — the server rejects those). Builtin
+ *  override rows are the exception: they key-match, so they carry the
+ *  builtin key verbatim and never pass through `slugifyKey`. */
+export const TENANT_KEY_PREFIX = "custom-menu-";
+
+/** A key acceptable for a NEW tenant item. Stored items predating the
+ *  prefix keep their keys — a key is identity and is never rewritten. */
+export const isTenantMenuKey = (key: string): boolean =>
+  key.length <= 64 && /^custom-menu-[a-z0-9][a-z0-9-]*$/.test(key);
+
+/** Prefixed kebab-case key from a label, suffixed `-1`, `-2`, … on
+ *  collision (the caller's `used` set should include builtin keys). The
+ *  base is capped at 60 chars to leave the suffix room under the
+ *  64-char key limit. */
 export function slugifyKey(label: string, used: ReadonlySet<string>): string {
-  let base = label
-    .trim()
+  const slug = label
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  if (!/^[a-z]/.test(base)) base = base === "" ? "item" : `item-${base}`;
-  base = base.slice(0, 60).replace(/-+$/g, "");
-  if (base === "") base = "item";
+  const base = `${TENANT_KEY_PREFIX}${slug || "item"}`
+    .slice(0, 60)
+    .replace(/-+$/, "");
   if (!used.has(base)) return base;
-  let suffix = 2;
+  let suffix = 1;
   while (used.has(`${base}-${suffix}`)) suffix += 1;
   return `${base}-${suffix}`;
 }

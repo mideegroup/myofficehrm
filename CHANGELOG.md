@@ -1227,6 +1227,25 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Menu Builder key collisions + reorder persistence** (2026-12-27,
+  `bugfix/studio-menu-keys-and-reorder`, uncommitted pending owner review;
+  web + docs only — no api, schema, or stored-data change). *Keys:* a new
+  item labelled "HR" generated the key `hr`, a code-owned nav group key the
+  api rejects. Generated keys now carry the reserved prefix `custom-menu-`
+  (`custom-menu-hr`, then `-1`, `-2`, …; `custom-menu-item` when the label
+  has no ASCII slug), and a hand-typed key for a new item must use it too.
+  Existing tenant keys and builtin override rows keep their keys verbatim.
+  *Reorder:* moving a tenant item past a builtin override row saved the
+  same positions that were already stored, so the move reverted on reload.
+  Override rows keep their own in-group position and render in their code
+  group, so an order between the two kinds cannot be stored. The tree now
+  lists tenant items first and builtin overrides after them, numbers tenant
+  items among tenant siblings only, places new items accordingly, and
+  disables a move that would cross the boundary. Verification: `pnpm turbo
+  build typecheck lint` PASS (45/45 tasks), root `pnpm test` PASS (31/31
+  tasks; web 220/220; DB-gated lanes skip without env), `pnpm format:check`
+  PASS, and a before/after Chromium run of both reported scenarios against
+  the api on a scratch copy of the demo database PASS.
 - **MFA enrollment gate no longer traps sign-in** (2026-12-26,
   `feature/default-tenant-persistence`; web only): when the auto-selected
   default organization answered `MFA_ENROLLMENT_REQUIRED`, `/mfa-enroll`
