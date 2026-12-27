@@ -28,6 +28,7 @@ import { specTenantDirectory } from "../../shared/jobs/spec-tenant-directory.js"
 import { OrgRepository } from "../../shared/org/org.repository.js";
 import type { RequestWithId } from "../../shared/request-id/request-id.interceptor.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { contendForAuditChain } from "../../shared/testing/concurrency/audit-chain-contention.js";
 import { seedOrphanLock } from "../../shared/testing/concurrency/orphan-lock.fixture.js";
 import type { PayComponentService } from "../../shared/testing/concurrency/pay-component.fixture.js";
 import {
@@ -220,6 +221,15 @@ describe("a lockable record type — shared checks", () => {
     release,
     lockOf,
     saveAsOtherEditor: (id) => rename(id, "Changed", "otherEditor"),
+    forceUnlock: (lockId) => forceUnlock(lockId),
+    contend: (steps) =>
+      run(() =>
+        contendForAuditChain(
+          app.get<TenantExecutor>(TENANT_EXECUTOR),
+          tenantA,
+          steps,
+        ),
+      ),
     removals: [
       { name: "deleted", remove: (id) => run(() => service.remove(id)) },
     ],

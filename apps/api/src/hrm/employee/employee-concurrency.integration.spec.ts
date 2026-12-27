@@ -29,9 +29,14 @@ import { TenantDekService } from "../../shared/crypto/tenant-dek.service.js";
 import { InMemoryTenantKeyStore } from "../../shared/crypto/tenant-key-store.js";
 import { EmployeeRepository } from "../../shared/employee/employee.repository.js";
 import { ConcurrentModificationException } from "../../shared/errors/concurrent-modification.js";
+import {
+  TENANT_EXECUTOR,
+  type TenantExecutor,
+} from "../../shared/db/tenant-executor.js";
 import { specTenantDirectory } from "../../shared/jobs/spec-tenant-directory.js";
 import { OrgRepository } from "../../shared/org/org.repository.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
+import { contendForAuditChain } from "../../shared/testing/concurrency/audit-chain-contention.js";
 import {
   recordLockChecks,
   type LockUser,
@@ -344,6 +349,16 @@ describe("the employee edit lock — shared checks", () => {
     lockOf: async (id) =>
       (await run(() => locks().list({ limit: 1, q: id }))).items[0],
     saveAsOtherEditor: async (id) => rename(id, await versionOf(id), otherHr),
+    forceUnlock: (lockId) =>
+      run(() => locks().forceUnlock(lockId, otherHr, META)),
+    contend: (steps) =>
+      run(() =>
+        contendForAuditChain(
+          app.get<TenantExecutor>(TENANT_EXECUTOR),
+          tenantId,
+          steps,
+        ),
+      ),
     removals: [
       {
         name: "archived",
@@ -351,11 +366,8 @@ describe("the employee edit lock — shared checks", () => {
       },
       {
         name: "purged",
-        remove: async (id) => {
-          await run(() => employees.archive(id, hr, META));
-          await take(id, "editor");
-          await run(() => employees.purge(id, "spec", hr, META));
-        },
+        prepare: (id) => run(() => employees.archive(id, hr, META)),
+        remove: (id) => run(() => employees.purge(id, "spec", hr, META)),
       },
       {
         name: "deleted",

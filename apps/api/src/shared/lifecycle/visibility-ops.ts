@@ -121,9 +121,18 @@ export interface VisibilityDescriptor<Row extends VisibilityRow, Dto> {
     purgeReasonRequired: (entity: string) => HttpException;
     referenced: (entity: string, refs: ReferenceCount[]) => HttpException;
   };
+  /**
+   * Same-tx removal of what must not outlive a live row (an edit lock) —
+   * runs on archive, purge and hard delete, BEFORE the audit row. The
+   * audit append takes the tenant's chain lock and keeps it until commit,
+   * so every row lock the transaction needs has to be held by then; one
+   * taken afterwards can deadlock with any other audited write.
+   */
+  releaseOnRemoval?: (tx: BusinessTx, id: string) => Promise<void>;
   /** Same-tx post-transition hook — e.g. the `employee.deleted` outbox
    *  event a domain entity emits on hard delete. Runs inside the
-   *  transition's transaction, after the audit row. */
+   *  transition's transaction, after the audit row — so it must not lock
+   *  existing rows (see {@link releaseOnRemoval}). */
   afterTransition?: (
     tx: BusinessTx,
     row: Row,
@@ -202,6 +211,7 @@ export async function visibilityArchive<Row extends VisibilityRow, Dto>(
         };
     const row = await ops.write(tx, id, patch);
     if (row === undefined) throw ops.errors.notFound(ops.entity);
+    await ops.releaseOnRemoval?.(tx, id);
     const changedFields = ops.domainOwnedStatus
       ? ["deletedAt"]
       : ["active", "deletedAt"];
@@ -250,6 +260,7 @@ export async function visibilityPurge<Row extends VisibilityRow, Dto>(
       updatedBy: actor.userId,
     });
     if (row === undefined) throw ops.errors.notFound(ops.entity);
+    await ops.releaseOnRemoval?.(tx, id);
     await env.audit.append(
       tx,
       env.tenantId,
@@ -450,6 +461,7 @@ export async function visibilityHardDelete<Row extends VisibilityRow, Dto>(
     const refs = await ops.references(tx, id);
     if (refs.length > 0) throw ops.errors.referenced(ops.entity, refs);
     await ops.hardDelete(tx, id);
+    await ops.releaseOnRemoval?.(tx, id);
     await env.audit.append(
       tx,
       env.tenantId,

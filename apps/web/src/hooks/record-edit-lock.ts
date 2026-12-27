@@ -35,8 +35,12 @@ export interface EditLock {
    *  force-unlocked. */
   stop: () => void;
   dismissBlocked: () => void;
-  /** The page went away (`true`) or came back (`false`). */
-  setLeft: (left: boolean) => void;
+  /** The user is leaving: ends the session, and a start still under way
+   *  ends without one. Resolves — never rejects — once no lock of this
+   *  page is left, or its release has failed. */
+  leave: () => Promise<void>;
+  /** The page came back. */
+  arrive: () => void;
 }
 
 export function createEditLock(options: EditLockOptions): EditLock {
@@ -51,7 +55,42 @@ export function createEditLock(options: EditLockOptions): EditLock {
     state = { ...state, ...patch };
     for (const listener of listeners) listener();
   };
-  const release = () => void options.release().catch(() => undefined);
+  /** The last start or release — what `leave` has to wait for. */
+  let work: Promise<void> = Promise.resolve();
+  const release = () =>
+    (work = options.release().then(
+      () => undefined,
+      () => undefined,
+    ));
+
+  const begin = async (): Promise<void> => {
+    set({ status: "starting", blockedBy: undefined, error: undefined });
+    try {
+      await options.take();
+    } catch (error) {
+      const blockedBy = lockedBy(error);
+      set({
+        status: "viewing",
+        blockedBy,
+        error: blockedBy === undefined ? error : undefined,
+      });
+      return;
+    }
+    const loaded = left || (await options.reload());
+    /* The user may have left while the lock was being taken. */
+    if (left || !loaded) {
+      const released = release();
+      set({ status: "viewing" });
+      await released;
+      return;
+    }
+    set({ status: "editing" });
+  };
+  const stop = () => {
+    if (state.status !== "editing") return;
+    set({ status: "viewing" });
+    void release();
+  };
 
   return {
     getState: () => state,
@@ -62,40 +101,18 @@ export function createEditLock(options: EditLockOptions): EditLock {
       };
     },
     start: async () => {
-      if (state.status !== "viewing") return;
-      set({ status: "starting", blockedBy: undefined, error: undefined });
-      try {
-        await options.take();
-      } catch (error) {
-        const blockedBy = lockedBy(error);
-        set({
-          status: "viewing",
-          blockedBy,
-          error: blockedBy === undefined ? error : undefined,
-        });
-        return;
-      }
-      const loaded = await options.reload();
-      /* The user may have left while the lock was being taken. */
-      if (left || !loaded) {
-        release();
-        set({ status: "viewing" });
-        return;
-      }
-      set({ status: "editing" });
+      if (left || state.status !== "viewing") return;
+      await (work = begin());
     },
-    stop: () => {
-      if (state.status !== "editing") return;
-      set({ status: "viewing" });
-      release();
-    },
+    stop,
     dismissBlocked: () => set({ blockedBy: undefined }),
-    setLeft: (next) => {
-      left = next;
-      if (next && state.status === "editing") {
-        set({ status: "viewing" });
-        release();
-      }
+    leave: () => {
+      left = true;
+      stop();
+      return work;
+    },
+    arrive: () => {
+      left = false;
     },
   };
 }

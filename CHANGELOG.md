@@ -7,6 +7,18 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Record lock fixes** (2026-12-28, `feature/platform-record-concurrency`).
+  Signing out or switching organization with an edit open now releases the
+  lock before the credentials are dropped; until now the release was refused
+  and coworkers stayed blocked. An exit waits at most three seconds for it.
+  Archiving, purging or deleting an employee while an administrator
+  force-unlocks it no longer deadlocks: every path now deletes the lock row
+  before it writes the audit row. The shared record-lock checks cover both
+  orders of that overlap for every record type.
+  Verification: each problem reproduced by a failing test first;
+  `pnpm turbo build typecheck lint` 45/45, root `pnpm test` 31/31 (web
+  269/269), format check and the DB-gated api suites as `app_runtime`
+  (1036/1036) PASS. Not run in a real browser.
 - **Employee editing uses the record lock — platform record concurrency, C1
   Stage 2** (2026-12-28, `feature/platform-record-concurrency`, uncommitted
   pending owner review; spec `employee-core` v0.9.7). `/employees/:id` now

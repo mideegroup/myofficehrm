@@ -3516,15 +3516,15 @@ export class EmployeeService implements OnModuleInit {
         purgeReasonRequired: employeePurgeReasonRequired,
         referenced: employeeReferenced,
       },
+      // `02` §10.1 — an edit lock goes with its record.
+      releaseOnRemoval: (tx, id) =>
+        withRecordTransaction(tx, (transaction) =>
+          this.locks.removeLock(transaction, EMPLOYEE_RECORD_TYPE, id),
+        ),
       // §3.4 — the entity-level `employee.deleted` rides the same
       // outbox (hard delete is the only visibility transition that is
       // also a domain event).
       afterTransition: async (tx, row, verb, a) => {
-        // `02` §10.1 — an edit lock goes with its record.
-        if (verb === "archived" || verb === "purged" || verb === "hardDeleted")
-          await withRecordTransaction(tx, (transaction) =>
-            this.locks.removeLock(transaction, EMPLOYEE_RECORD_TYPE, row.id),
-          );
         if (verb === "hardDeleted") {
           await this.outbox.append(tx, tenantId, {
             type: "employee.deleted",

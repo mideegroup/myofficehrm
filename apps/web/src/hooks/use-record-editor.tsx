@@ -16,6 +16,7 @@ import {
 } from "../components/app/conflict-modal";
 import { RecordLockDialog } from "../components/app/record-lock-dialog";
 import { StaleActionDialog } from "../components/app/stale-action-dialog";
+import { onBeforeSessionExit } from "../lib/session-exit";
 import { recordLocksApi } from "../services/record-locks";
 import {
   isDirty,
@@ -146,23 +147,26 @@ export function useRecordEditor<
     void controller.load();
   }, [controller]);
 
-  /* Leaving is an unmount, or the browser tearing the page down — which
-   * runs no unmount. */
+  /* Leaving is an unmount, the browser tearing the page down — which runs
+   * no unmount — or an exit from the tenant, whose unmount comes after the
+   * credentials the release needs are gone. */
   useEffect(() => {
-    const leave = () => {
+    const leave = (): Promise<void> => {
       /* The browser may bring this page back: it returns read-only, so it
        * must not show edits that nobody can save any more. */
       if (editLock.getState().status === "editing") editor.revert();
-      editLock.setLeft(true);
+      return editLock.leave();
     };
-    const arrive = () => editLock.setLeft(false);
-    arrive();
-    window.addEventListener("pagehide", leave);
-    window.addEventListener("pageshow", arrive);
+    const pageHidden = () => void leave();
+    editLock.arrive();
+    const offSessionExit = onBeforeSessionExit(leave);
+    window.addEventListener("pagehide", pageHidden);
+    window.addEventListener("pageshow", editLock.arrive);
     return () => {
-      window.removeEventListener("pagehide", leave);
-      window.removeEventListener("pageshow", arrive);
-      leave();
+      window.removeEventListener("pagehide", pageHidden);
+      window.removeEventListener("pageshow", editLock.arrive);
+      /* An exit right after still has to wait for this release. */
+      void leave().finally(offSessionExit);
     };
   }, [editLock, editor]);
 

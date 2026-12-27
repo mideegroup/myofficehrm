@@ -62,14 +62,14 @@ export function AccountSecurityPage() {
   const reenterTenant = useCallback((): void => {
     if (tenant === null) return;
     const tenantId = tenant.tenantId;
-    switchTenant();
     const toPicker = (): void => {
       navigate("/select-tenant", {
         replace: true,
         state: { from: "/account/security" },
       });
     };
-    void enterTenant(tenantId)
+    void switchTenant()
+      .then(() => enterTenant(tenantId))
       .then((result) => {
         if (result.kind !== "entered") toPicker();
       })

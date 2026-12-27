@@ -22,9 +22,17 @@ export interface RecordLockHarness {
   /** A valid save, by a user who does not hold the lock, from the current
    *  version. */
   saveAsOtherEditor(id: string): Promise<unknown>;
+  /** An administrator's unlock. */
+  forceUnlock(lockId: string): Promise<unknown>;
+  /** `contendForAuditChain` in the record's tenant. */
+  contend(
+    steps: readonly (() => Promise<unknown>)[],
+  ): Promise<PromiseSettledResult<unknown>[]>;
   /** Every way the module makes a record go away. */
   removals: readonly {
     name: string;
+    /** Brings a fresh record into the state `remove` starts from. */
+    prepare?: (id: string) => Promise<unknown>;
     remove: (id: string) => Promise<unknown>;
   }[];
 }
@@ -121,14 +129,46 @@ export function recordLockChecks(
         assert.deepEqual(await harness.lockOf(id), lock);
       },
     },
-    ...harness.removals.map(({ name, remove }) => ({
-      name: `the lock goes with the record: ${name}`,
-      run: async () => {
+    ...harness.removals.flatMap(({ name, prepare, remove }) => {
+      const lockedRecord = async () => {
         const id = await harness.create();
-        await harness.take(id, "editor");
-        await remove(id);
-        assert.equal(await harness.lockOf(id), undefined);
-      },
-    })),
+        await prepare?.(id);
+        return { id, lock: await harness.take(id, "editor") };
+      };
+      return [
+        {
+          name: `the lock goes with the record: ${name}`,
+          run: async () => {
+            const { id } = await lockedRecord();
+            await remove(id);
+            assert.equal(await harness.lockOf(id), undefined);
+          },
+        },
+        ...(["removal", "force-unlock"] as const).map((first) => ({
+          name: `a record being ${name} and a force-unlock never deadlock (${first} first)`,
+          run: async () => {
+            const { id, lock } = await lockedRecord();
+            const steps = [
+              () => remove(id),
+              () => harness.forceUnlock(lock.id),
+            ];
+            const settled = await harness.contend(
+              first === "removal" ? steps : steps.reverse(),
+            );
+            const [removed, unlocked] =
+              first === "removal" ? settled : settled.reverse();
+            assert.equal(removed!.status, "fulfilled");
+            /* Whoever deletes the lock second finds none: a 404 is fine. */
+            if (unlocked!.status === "rejected") {
+              const error = await refusal(
+                Promise.reject(unlocked!.reason as Error),
+              );
+              assert.equal(error.getStatus(), 404);
+            }
+            assert.equal(await harness.lockOf(id), undefined);
+          },
+        })),
+      ];
+    }),
   ];
 }

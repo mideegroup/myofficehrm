@@ -114,7 +114,8 @@ export class RecordLockService implements RecordLockRemover {
   }
 
   /** An administrator's unlock — audited, and independent of the record
-   *  type, so a lock left by an uninstalled module can still be removed. */
+   *  type, so a lock left by an uninstalled module can still be removed.
+   *  Lock row first, audit chain last: the order every removal keeps. */
   forceUnlock(
     id: string,
     principal: AuthPrincipal,

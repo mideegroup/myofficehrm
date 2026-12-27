@@ -168,6 +168,11 @@ by `rowversion` with or without it.
    );
    ```
 
+   Do this **before** the transaction writes its audit row. An audit write
+   holds the tenant's audit chain until commit, and a force-unlock takes the
+   lock row first, so the other way round can deadlock. Entities on the shared
+   visibility engine use its `releaseOnRemoval` hook.
+
    `this.locks` is `RecordLockService`. Erasure of an employee already
    removes the locks on and held by that person.
 3. Pass `lock` to the hook and render Edit, Save and Cancel:
@@ -184,7 +189,8 @@ by `rowversion` with or without it.
    // editor.save          — releases the lock once the save has landed
    ```
 
-   Leaving the page releases the lock too. If someone else holds it,
+   Leaving the page releases the lock too, as do signing out and switching
+   organization. If someone else holds it,
    `editor.dialogs` shows who and since when.
    A form without a read-only mode of its own goes inside
    `<fieldset disabled={!editor.editing}>`. The employee page does this.
@@ -211,8 +217,9 @@ payroll-shaped record type beside it as a working example.
 - **History tables.** Do not use `updateGuarded` on append-only tables with
   narrow column grants (compensation records, leave policies, lifecycle
   events). The database refuses it at run time.
-- **Locks do not expire.** A crashed browser leaves one behind. Its holder
-  resumes it, or an administrator unlocks it.
+- **Locks do not expire.** A crashed browser leaves one behind, and so does
+  a session that ends elsewhere: it expired, or the user signed out in another
+  tab. The holder resumes the lock, or an administrator unlocks it.
 - **Two tabs share one lock.** When one tab finishes, the lock is gone while
   the other may still be editing. Its save is checked by `rowversion`.
 - **The Back/Forward cache.** Returning to a page the browser had put aside
