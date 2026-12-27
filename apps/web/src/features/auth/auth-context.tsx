@@ -18,6 +18,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 
+import { beforeSessionExit } from "../../lib/session-exit";
 import {
   ApiError,
   onSessionCleared,
@@ -75,8 +76,10 @@ export interface AuthContextValue {
    * never gates tenant entry.
    */
   pinDefaultTenant(tenantId: string): Promise<SetDefaultTenantData>;
-  /** Leave the entered tenant → back to the picker (platform stays). */
-  switchTenant(): void;
+  /** Leave the entered tenant → back to the picker (platform stays).
+   *  Resolves once it is left; navigate to the picker after that — while a
+   *  tenant is entered the picker sends the user straight back. */
+  switchTenant(): Promise<void>;
   /** Clear a satisfied/abandoned gate. */
   clearGate(): void;
   signOut(): Promise<void>;
@@ -234,7 +237,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const switchTenant = useCallback(() => {
+  const switchTenant = useCallback(async (): Promise<void> => {
+    await beforeSessionExit();
     authApi.leaveTenant();
     setState((s) => ({ ...s, tenant: null, entryGate: null }));
   }, []);
@@ -244,6 +248,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(async (): Promise<void> => {
+    await beforeSessionExit();
     try {
       await authApi.logout();
     } finally {

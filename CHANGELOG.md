@@ -7,6 +7,72 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Record lock fixes** (2026-12-28, `feature/platform-record-concurrency`).
+  Signing out or switching organization with an edit open now releases the
+  lock before the credentials are dropped; until now the release was refused
+  and coworkers stayed blocked. An exit waits at most three seconds for it.
+  Archiving, purging or deleting an employee while an administrator
+  force-unlocks it no longer deadlocks: every path now deletes the lock row
+  before it writes the audit row. The shared record-lock checks cover both
+  orders of that overlap for every record type.
+  Verification: each problem reproduced by a failing test first;
+  `pnpm turbo build typecheck lint` 45/45, root `pnpm test` 31/31 (web
+  269/269), format check and the DB-gated api suites as `app_runtime`
+  (1036/1036) PASS. Not run in a real browser.
+- **Employee editing uses the record lock — platform record concurrency, C1
+  Stage 2** (2026-12-28, `feature/platform-record-concurrency`, uncommitted
+  pending owner review; spec `employee-core` v0.9.7). `/employees/:id` now
+  opens read-only. Edit (with `employee:write`) takes the lock and loads the
+  latest version; Save, Cancel or leaving the page releases it. If someone
+  else is editing, a dialog says who and since when. Archiving, purging or
+  deleting an employee removes the lock. `useRecordEditor`'s revert and
+  Cancel now also reset a form that keeps its own draft, and clear the errors
+  of a failed save. Two Studio browser tests that edit an employee now press
+  Edit first.
+  Verification: `pnpm turbo build typecheck lint` 45/45, root `pnpm test`
+  31/31 (web 262/262), format check, the DB-gated suites as `app_runtime`
+  (api 1028/1028, db-business 236/236), the `leave`, `nav-chrome` and
+  `studio-surfaces` browser suites, and a two-user lock run in Chromium all
+  PASS.
+- **Record locks — platform record concurrency, Part B** (2026-12-28,
+  `feature/platform-record-concurrency`, uncommitted pending owner review;
+  specs `config-engine` v0.12, `18` v0.2, `03` v1.26). A record type can
+  opt in to an edit lock: Edit takes it, and save, cancel or leaving releases
+  it. If someone else holds it, a dialog names them and the start time. Locks
+  never expire and never block a save. New: `business.record_locks`
+  (migration `0093`), `/record-locks` endpoints, the `lock` option of
+  `useRecordEditor`, and an Administration → Maintenance → Locked records
+  page with an audited unlock. New permissions `record-locks:read` and
+  `record-locks:unlock` for both administrator roles — existing tenants need
+  `seed refresh`. No module uses locks yet; employee editing follows.
+  Verification: `pnpm turbo build typecheck lint` 45/45, root `pnpm test`
+  31/31 (web 257/257), format check, migration coverage/isolation/compat/
+  drift, the DB-gated suites as `app_runtime` (api 1019/1019, db-business
+  236/236), the `nav-chrome` and `studio-surfaces` browser suites, and the
+  new page against the live stack all PASS.
+- **Platform record concurrency, Part A + employee editing** (2026-12-28,
+  `feature/platform-record-concurrency`, uncommitted pending owner review;
+  specs `02` v0.16, `employee-core` v0.9.6). Any module can now register a
+  record type and get the stale-save check, the 409 with `current`, and the
+  browser merge without changing platform code
+  (`docs/architecture/record-concurrency.md`). New: record-type registry and
+  guarded save in `apps/api/src/shared/concurrency`, with a
+  framework-independent `contract/` folder; the generic `updateGuarded` in
+  `packages/db/business`; `useRecordEditor` with linked fields and no-merge
+  actions; money and dates formatted in the conflict dialog.
+  **Changed API:** `PATCH /employees/:id` requires `expectedRowversion` and
+  saves `addresses { home?, mailing? }` in the same transaction;
+  `PUT`/`DELETE /employees/:id/addresses/:type` require it too and move the
+  employee's version; `GET /employees/:id` returns `rowversion`,
+  `updatedBy` and, with `identity:read`, both addresses; a caller who can
+  write but not read an employee gets only `id` and `rowversion` back.
+  The employee page saves everything in one request, so a save can no longer
+  half-succeed, and its PATCH response is typed as the API sends it. Studio
+  is unchanged; its tests that PATCH an employee now send the version.
+  Verification: `pnpm turbo build typecheck lint` 45/45, root `pnpm test`
+  31/31 (web 240/240), format check, the DB-gated suites as `app_runtime`
+  (api 1006/1006, db-business 233/233), the `leave` and `studio-surfaces`
+  browser suites, and a two-tab merge in Chromium all PASS.
 - **Studio Layout Builder polish** (2026-12-26,
   `feature/polish-studio-layout`, uncommitted pending owner review; web +
   docs only): `/studio/layout` now follows the Quiet Operations Ledger

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-import { Inject, Injectable } from "@nestjs/common";
+import type { RowversionedView } from "@myofficehrm/contracts";
+import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 
 import type { AuditEntryInput } from "../../shared/audit/audit-writer.js";
 import { AuditWriter } from "../../shared/audit/audit-writer.js";
@@ -23,11 +24,25 @@ import {
   scopeVisibleIds,
   type EmployeeScope,
 } from "../../shared/auth/scope-resolver.js";
+import type {
+  RecordContext,
+  RecordTypeDefinition,
+} from "../../shared/concurrency/contract/index.js";
+import {
+  businessTxOf,
+  principalOf,
+  toRecordActor,
+  withRecordTransaction,
+} from "../../shared/concurrency/in-repo.js";
+import { RecordLockService } from "../../shared/concurrency/record-lock.service.js";
+import { RecordSaveService } from "../../shared/concurrency/record-save.service.js";
+import { RecordTypeRegistry } from "../../shared/concurrency/record-type.registry.js";
 import type { BusinessTx } from "../../shared/db/tenant-executor.js";
 import type { EssDirectoryEntry } from "@myofficehrm/contracts";
 import {
   EmployeeRepository,
   type AddressBody,
+  type AddressRow,
   type AddressType,
   SYSTEM_PRINCIPAL_ID,
   type DirectoryEntryRow,
@@ -59,6 +74,8 @@ import { SensitiveService } from "./sensitive.service.js";
 import { TenantContext } from "../../shared/tenancy/tenant-context.js";
 import type {
   AddressBodyInput,
+  AddressDeleteBody,
+  AddressPutBody,
   EmployeePatchBody,
   HistoricalEmploymentBody,
   HireBody,
@@ -66,6 +83,7 @@ import type {
   ListQuery,
   SelfProfilePatchBody,
 } from "./employee.dto.js";
+import { EMPLOYEE_RECORD_TYPE } from "./employee.record-type.js";
 import {
   employeeAssignmentConflict,
   employeeCycle,
@@ -196,6 +214,29 @@ export interface AddressDto {
   country: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * `GET /employees/:id` — the editable record: the projection a 409's
+ * `current` and the PATCH response share. One `rowversion` covers the
+ * employee and its addresses; `addresses` is present exactly when the
+ * caller reads the `identity` group. Kept apart from {@link EmployeeDto},
+ * which also feeds lists, audit payloads and the ESS profile.
+ */
+export interface EmployeeDetail extends EmployeeDto, RowversionedView {
+  addresses?: { home: AddressDto | null; mailing: AddressDto | null };
+}
+
+/** A save's answer. A caller who may write the row but not read it gets
+ *  `id` + `rowversion` only — a write is never a way to read. */
+export type SavedEmployee = Pick<EmployeeDetail, "id" | "rowversion"> &
+  Partial<EmployeeDetail>;
+
+/** An address upsert that passed validation — `body` is what to store. */
+interface PreparedAddress {
+  type: AddressType;
+  input: AddressBodyInput;
+  body: AddressBody;
 }
 
 export interface EmployeeRequestMeta {
@@ -395,7 +436,7 @@ function fieldsTouched(event: LifecycleEventRow): string[] {
 }
 
 @Injectable()
-export class EmployeeService {
+export class EmployeeService implements OnModuleInit {
   constructor(
     @Inject(EmployeeRepository) private readonly repo: EmployeeRepository,
     @Inject(OrgRepository) private readonly orgRepo: OrgRepository,
@@ -407,7 +448,78 @@ export class EmployeeService {
     @Inject(AuthTokenService) private readonly tokens: AuthTokenService,
     @Inject(SensitiveService) private readonly sensitive: SensitiveService,
     @Inject(StudioEngineService) private readonly studio: StudioEngineService,
+    @Inject(RecordTypeRegistry)
+    private readonly recordTypes: RecordTypeRegistry,
+    @Inject(RecordSaveService) private readonly records: RecordSaveService,
+    @Inject(RecordLockService) private readonly locks: RecordLockService,
   ) {}
+
+  onModuleInit(): void {
+    this.recordTypes.register(this.record);
+  }
+
+  // ── `02` §10.1 — the employee as a concurrency-guarded record ──────
+
+  private readonly record: RecordTypeDefinition<EmployeeRow, EmployeeDetail> = {
+    recordType: EMPLOYEE_RECORD_TYPE,
+    errorPrefix: "EMPLOYEE",
+    lockable: true,
+    findForUpdate: ({ transaction }, id) =>
+      this.repo.findEmployeeById(businessTxOf(transaction), id, true),
+    notFound: () => employeeNotFound("Employee"),
+    authorizeEdit: async (context, row) => {
+      if (!scopeCovers(await this.scopeOf(context), row.id, "employee:write")) {
+        throw employeeNotFound("Employee");
+      }
+    },
+    canRead: async (context, row) =>
+      this.rowReadable(await this.scopeOf(context), row.id),
+    read: async (context, row) =>
+      this.readDetail(
+        businessTxOf(context.transaction),
+        row,
+        await this.scopeOf(context),
+        principalOf(context.actor),
+        context.request,
+      ),
+  };
+
+  /** One save consults the scope in several callbacks — resolve it once. */
+  private readonly scopes = new WeakMap<
+    RecordContext,
+    Promise<EmployeeScope>
+  >();
+
+  private scopeOf(context: RecordContext): Promise<EmployeeScope> {
+    let scope = this.scopes.get(context);
+    if (scope === undefined) {
+      scope = this.scope.resolve(
+        businessTxOf(context.transaction),
+        principalOf(context.actor),
+      );
+      this.scopes.set(context, scope);
+    }
+    return scope;
+  }
+
+  /** The edit gate for the `identity` group's data — the PII fields, the
+   *  account link and the addresses. The group key must cover THIS row (a
+   *  bounded grant's identity-write doesn't reach past its bound). */
+  private async authorizeIdentityEdit(
+    context: RecordContext,
+    row: EmployeeRow,
+  ): Promise<void> {
+    await this.record.authorizeEdit(context, row);
+    if (!scopeGroupWrite(await this.scopeOf(context), "identity", row.id)) {
+      throw permissionDenied(["identity:write"]);
+    }
+  }
+
+  private assertNotPurged(row: EmployeeRow): void {
+    if (row.purgedAt !== null) {
+      throw employeeInvalidTransition("Employee", "update", "purged");
+    }
+  }
 
   private tenantId(): string {
     return this.context.require().tenantId;
@@ -483,12 +595,16 @@ export class EmployeeService {
   /** Row-readable check (404 posture). `self` counts for the base
    *  profile — the §8.3 self column. */
   private assertRowReadable(scope: EmployeeScope, employeeId: string): void {
-    if (
-      !scopeCoversAny(scope, employeeId, EmployeeService.READ_KEYS) &&
-      employeeId !== scope.ownEmployeeId
-    ) {
+    if (!this.rowReadable(scope, employeeId)) {
       throw employeeNotFound("Employee");
     }
+  }
+
+  private rowReadable(scope: EmployeeScope, employeeId: string): boolean {
+    return (
+      scopeCoversAny(scope, employeeId, EmployeeService.READ_KEYS) ||
+      employeeId === scope.ownEmployeeId
+    );
   }
 
   /** The actor holds NO employee-read path at all — a list surface
@@ -675,47 +791,106 @@ export class EmployeeService {
     };
   }
 
-  async get(id: string, actor: AuthPrincipal, meta: EmployeeRequestMeta) {
-    const tenantId = this.tenantId();
+  async get(
+    id: string,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ): Promise<EmployeeDetail> {
     return this.repo.withTx(async (tx) => {
       const row = await this.repo.findEmployeeById(tx, id);
       if (row === undefined) throw employeeNotFound("Employee");
       const scope = await this.scope.resolve(tx, actor);
       this.assertRowReadable(scope, id);
-      if (id !== scope.ownEmployeeId && scopeGroupRead(scope, "identity", id)) {
-        await this.audit.append(
-          tx,
-          tenantId,
-          this.auditEntry(
-            "employee.identity.read",
-            "employee",
-            id,
-            actor,
-            meta,
-            { newValues: { fields: ["personalEmail", "dateOfBirth"] } },
-          ),
-        );
-      }
-      const custom = await this.customFieldsForRead(tx, row, actor);
-      // §13 — a non-owner read that exposes grouped custom values is
-      // audited once per row read; the own-record exemption is the
-      // same one the identity-group read carries.
-      if (id !== scope.ownEmployeeId && custom.groupedKeys.length > 0) {
-        await this.audit.append(
-          tx,
-          tenantId,
-          this.auditEntry(
-            "employee.customfield.read",
-            "employee",
-            id,
-            actor,
-            meta,
-            { newValues: { fields: custom.groupedKeys.sort() } },
-          ),
-        );
-      }
-      return this.employeeDto(row, scope, custom.values);
+      return this.readDetail(tx, row, scope, actor, meta);
     });
+  }
+
+  /** The {@link EmployeeDetail} projection with its `07` §4 read audits.
+   *  An owner reading their own record is routine — no audit. */
+  private async readDetail(
+    tx: BusinessTx,
+    row: EmployeeRow,
+    scope: EmployeeScope,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ): Promise<EmployeeDetail> {
+    const { id } = row;
+    const identity = scopeGroupRead(scope, "identity", id);
+    const auditRead = async (action: string, fields: string[]) => {
+      if (id === scope.ownEmployeeId) return;
+      await this.audit.append(
+        tx,
+        this.tenantId(),
+        this.auditEntry(action, "employee", id, actor, meta, {
+          newValues: { fields },
+        }),
+      );
+    };
+    if (identity) {
+      await auditRead("employee.identity.read", [
+        "personalEmail",
+        "dateOfBirth",
+      ]);
+    }
+    const custom = await this.customFieldsForRead(tx, row, actor);
+    // §13 — a read that exposes grouped custom values is audited once per
+    // row read.
+    if (custom.groupedKeys.length > 0) {
+      await auditRead("employee.customfield.read", custom.groupedKeys.sort());
+    }
+    const detail: EmployeeDetail = {
+      ...this.employeeDto(row, scope, custom.values),
+      rowversion: row.rowversion,
+      updatedBy: await this.writerOf(tx, row),
+    };
+    if (!identity) return detail;
+    const rows = (await this.repo.listAddressesByEmployee(tx, id)).filter(
+      ({ type }) => type === "home" || type === "mailing",
+    );
+    await this.auditAddressRead(tx, id, rows, scope, actor, meta);
+    const addressOf = (type: AddressType) => {
+      const address = rows.find((candidate) => candidate.type === type);
+      return address === undefined ? null : toAddressDto(address);
+    };
+    detail.addresses = {
+      home: addressOf("home"),
+      mailing: addressOf("mailing"),
+    };
+    return detail;
+  }
+
+  private async writerOf(
+    tx: BusinessTx,
+    row: EmployeeRow,
+  ): Promise<EmployeeDetail["updatedBy"]> {
+    if (row.updatedBy === null) return null;
+    const user = await this.repo.findUserById(tx, row.updatedBy);
+    return user === undefined ? null : { id: user.id, name: user.displayName };
+  }
+
+  /** `07` §4 — restricted-group reads are audited: who saw the protected
+   *  addresses, which rows, from where (never an owner's own). */
+  private async auditAddressRead(
+    tx: BusinessTx,
+    employeeId: string,
+    rows: readonly { id: string }[],
+    scope: EmployeeScope,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ): Promise<void> {
+    if (employeeId === scope.ownEmployeeId) return;
+    await this.audit.append(
+      tx,
+      this.tenantId(),
+      this.auditEntry(
+        "employee.addresses.read",
+        "address",
+        employeeId,
+        actor,
+        meta,
+        { newValues: { ids: rows.map((r) => r.id), count: rows.length } },
+      ),
+    );
   }
 
   async listEmployments(employeeId: string, actor: AuthPrincipal) {
@@ -858,7 +1033,6 @@ export class EmployeeService {
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
   ) {
-    const tenantId = this.tenantId();
     return this.repo.withTx(async (tx) => {
       const employee = await this.repo.findEmployeeById(tx, employeeId);
       if (employee === undefined) throw employeeNotFound("Employee");
@@ -871,167 +1045,222 @@ export class EmployeeService {
         throw permissionDenied(["identity:read"]);
       }
       const rows = await this.repo.listAddressesByEmployee(tx, employeeId);
-      // `07` §4 — restricted-group reads are audited: who saw the
-      // protected sub-resource, which rows, from where. An owner
-      // reading their own record is routine — no audit (the
-      // documents non-owner precedent).
-      if (employeeId !== scope.ownEmployeeId) {
-        await this.audit.append(
-          tx,
-          tenantId,
-          this.auditEntry(
-            "employee.addresses.read",
-            "address",
-            employeeId,
-            actor,
-            meta,
-            { newValues: { ids: rows.map((r) => r.id), count: rows.length } },
-          ),
-        );
-      }
+      await this.auditAddressRead(tx, employeeId, rows, scope, actor, meta);
       return { items: rows.map(toAddressDto) };
     });
   }
 
+  /** Guarded like the employee PATCH: the token is the EMPLOYEE's, and the
+   *  write moves it — an address edit makes an older employee save stale. */
   async upsertAddress(
     employeeId: string,
     type: AddressType,
-    body: AddressBodyInput,
+    { expectedRowversion, ...input }: AddressPutBody,
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
   ) {
-    const tenantId = this.tenantId();
-    return this.repo.withTx(async (tx) => {
-      const employee = await this.repo.findEmployeeById(tx, employeeId, true);
-      if (employee === undefined) throw employeeNotFound("Employee");
-      const scope = await this.scope.resolve(tx, actor);
-      if (!scopeCovers(scope, employeeId, "employee:write")) {
-        throw employeeNotFound("Employee");
-      }
-      if (!scopeGroupWrite(scope, "identity", employeeId)) {
-        throw permissionDenied(["identity:write"]);
-      }
-      if (employee.purgedAt !== null) {
-        throw employeeInvalidTransition("Employee", "update", "purged");
-      }
-      const existing = (
-        await this.repo.listAddressesByEmployee(tx, employeeId)
-      ).find((row) => row.type === type);
-      if (body.line1 === undefined && existing === undefined) {
-        // A sparse update may omit line1 only when the row already
-        // exists — an insert without it has no valid address at all.
-        throw validationFailed([
-          { path: "line1", message: "line1 is required" },
-        ]);
-      }
-      // P4-T11: the write contract applies to the EFFECTIVE row, so a
-      // legitimate sparse update of an already-complete row does not
-      // have to repeat untouched fields — while an explicit null/absent
-      // value that would leave a required field empty rejects here.
-      const effective = {
-        line1: body.line1 ?? existing?.line1 ?? "",
-        line2:
-          body.line2 === undefined ? (existing?.line2 ?? null) : body.line2,
-        city: body.city === undefined ? (existing?.city ?? null) : body.city,
-        state:
-          body.state === undefined ? (existing?.state ?? null) : body.state,
-        postalCode:
-          body.postalCode === undefined
-            ? (existing?.postalCode ?? null)
-            : body.postalCode,
-        country:
-          body.country === undefined
-            ? (existing?.country ?? null)
-            : body.country,
-      };
-      await validateAddressWriteShape(this.repo, tx, effective);
-      // Validate the effective row, but persist only keys the caller
-      // actually supplied on an update. Writing the merged snapshot would
-      // reintroduce lost-update behavior the sparse wire contract exists
-      // to avoid; an insert of course needs the complete effective row.
-      const writeBody: AddressBody =
-        existing === undefined
-          ? effective
-          : (Object.fromEntries(
-              (
-                [
-                  "line1",
-                  "line2",
-                  "city",
-                  "state",
-                  "postalCode",
-                  "country",
-                ] as const
-              )
-                .filter((key) => body[key] !== undefined)
-                .map((key) => [key, effective[key]]),
-            ) as AddressBody);
-      const row = await this.repo.upsertAddress(
-        tx,
-        employeeId,
-        type,
-        writeBody,
-        actor.userId,
-      );
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.address.upserted",
-          "address",
-          row.id,
+    return this.records.save(this.record, {
+      recordId: employeeId,
+      expectedRowversion,
+      actor: toRecordActor(actor),
+      request: meta,
+      authorize: (context, row) => this.authorizeIdentityEdit(context, row),
+      validate: ({ transaction }, row) => {
+        this.assertNotPurged(row);
+        return this.prepareAddress(
+          businessTxOf(transaction),
+          employeeId,
+          type,
+          input,
+        );
+      },
+      write: async (context, _row, prepared) => {
+        const tx = businessTxOf(context.transaction);
+        const row = await this.writeAddress(
+          tx,
+          employeeId,
+          prepared,
           actor,
           meta,
-          { newValues: { employeeId, type, ...body } },
-        ),
-      );
-      // §8.2's omit rule applies to WRITE responses too — a caller
-      // with `identity:write` but not `identity:read` must not learn
-      // the stored row's prior contents through the upsert echo.
-      return {
-        item: scopeGroupRead(scope, "identity", employeeId)
-          ? toAddressDto(row)
-          : { id: row.id, employeeId: row.employeeId, type: row.type },
-      };
+        );
+        // §8.2's omit rule applies to WRITE responses too — a caller
+        // with `identity:write` but not `identity:read` must not learn
+        // the stored row's prior contents through the upsert echo.
+        return {
+          item: scopeGroupRead(
+            await this.scopeOf(context),
+            "identity",
+            employeeId,
+          )
+            ? toAddressDto(row)
+            : { id: row.id, employeeId: row.employeeId, type: row.type },
+          rowversion: await this.bumpEmployee(
+            tx,
+            employeeId,
+            actor,
+            expectedRowversion,
+          ),
+        };
+      },
     });
   }
 
+  /** Same guard and same bump as {@link upsertAddress}. */
   async deleteAddress(
     employeeId: string,
     type: AddressType,
+    { expectedRowversion }: AddressDeleteBody,
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
   ) {
-    const tenantId = this.tenantId();
-    return this.repo.withTx(async (tx) => {
-      const employee = await this.repo.findEmployeeById(tx, employeeId, true);
-      if (employee === undefined) throw employeeNotFound("Employee");
-      const scope = await this.scope.resolve(tx, actor);
-      if (!scopeCovers(scope, employeeId, "employee:write")) {
-        throw employeeNotFound("Employee");
-      }
-      if (!scopeGroupWrite(scope, "identity", employeeId)) {
-        throw permissionDenied(["identity:write"]);
-      }
-      if (employee.purgedAt !== null) {
-        throw employeeInvalidTransition("Employee", "update", "purged");
-      }
-      const deleted = await this.repo.deleteAddress(tx, employeeId, type);
-      if (!deleted) throw employeeNotFound("Address");
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.address.deleted",
-          "address",
-          employeeId,
-          actor,
-          meta,
-          { previousValues: { employeeId, type } },
-        ),
-      );
-      return { item: { deleted: true } };
+    return this.records.save(this.record, {
+      recordId: employeeId,
+      expectedRowversion,
+      actor: toRecordActor(actor),
+      request: meta,
+      authorize: (context, row) => this.authorizeIdentityEdit(context, row),
+      validate: (_context, row) => this.assertNotPurged(row),
+      write: async ({ transaction }) => {
+        const tx = businessTxOf(transaction);
+        const deleted = await this.repo.deleteAddress(tx, employeeId, type);
+        if (!deleted) throw employeeNotFound("Address");
+        await this.audit.append(
+          tx,
+          this.tenantId(),
+          this.auditEntry(
+            "employee.address.deleted",
+            "address",
+            employeeId,
+            actor,
+            meta,
+            { previousValues: { employeeId, type } },
+          ),
+        );
+        return {
+          item: { deleted: true },
+          rowversion: await this.bumpEmployee(
+            tx,
+            employeeId,
+            actor,
+            expectedRowversion,
+          ),
+        };
+      },
     });
+  }
+
+  /** Validates a sparse address upsert. `prefix` is where the address sits
+   *  in the request body, so a rejection names the submitted field. */
+  private async prepareAddress(
+    tx: BusinessTx,
+    employeeId: string,
+    type: AddressType,
+    input: AddressBodyInput,
+    prefix?: string,
+  ): Promise<PreparedAddress> {
+    const existing = (
+      await this.repo.listAddressesByEmployee(tx, employeeId)
+    ).find((row) => row.type === type);
+    if (input.line1 === undefined && existing === undefined) {
+      // A sparse update may omit line1 only when the row already
+      // exists — an insert without it has no valid address at all.
+      throw validationFailed([
+        {
+          path: prefix === undefined ? "line1" : `${prefix}.line1`,
+          message: "line1 is required",
+        },
+      ]);
+    }
+    // P4-T11: the write contract applies to the EFFECTIVE row, so a
+    // legitimate sparse update of an already-complete row does not
+    // have to repeat untouched fields — while an explicit null/absent
+    // value that would leave a required field empty rejects here.
+    const effective = {
+      line1: input.line1 ?? existing?.line1 ?? "",
+      line2:
+        input.line2 === undefined ? (existing?.line2 ?? null) : input.line2,
+      city: input.city === undefined ? (existing?.city ?? null) : input.city,
+      state:
+        input.state === undefined ? (existing?.state ?? null) : input.state,
+      postalCode:
+        input.postalCode === undefined
+          ? (existing?.postalCode ?? null)
+          : input.postalCode,
+      country:
+        input.country === undefined
+          ? (existing?.country ?? null)
+          : input.country,
+    };
+    await validateAddressWriteShape(this.repo, tx, effective, prefix);
+    // Validate the effective row, but persist only keys the caller
+    // actually supplied on an update. An insert of course needs the
+    // complete effective row.
+    const body: AddressBody =
+      existing === undefined
+        ? effective
+        : (Object.fromEntries(
+            (
+              [
+                "line1",
+                "line2",
+                "city",
+                "state",
+                "postalCode",
+                "country",
+              ] as const
+            )
+              .filter((key) => input[key] !== undefined)
+              .map((key) => [key, effective[key]]),
+          ) as AddressBody);
+    return { type, input, body };
+  }
+
+  /** Writes one prepared address and its audit row. The caller moves the
+   *  employee's `rowversion` in the same transaction. */
+  private async writeAddress(
+    tx: BusinessTx,
+    employeeId: string,
+    { type, input, body }: PreparedAddress,
+    actor: AuthPrincipal,
+    meta: EmployeeRequestMeta,
+  ): Promise<AddressRow> {
+    const row = await this.repo.upsertAddress(
+      tx,
+      employeeId,
+      type,
+      body,
+      actor.userId,
+    );
+    await this.audit.append(
+      tx,
+      this.tenantId(),
+      this.auditEntry(
+        "employee.address.upserted",
+        "address",
+        row.id,
+        actor,
+        meta,
+        { newValues: { employeeId, type, ...input } },
+      ),
+    );
+    return row;
+  }
+
+  /** A child-only write still moves the employee's version. */
+  private async bumpEmployee(
+    tx: BusinessTx,
+    id: string,
+    actor: AuthPrincipal,
+    expectedRowversion: number | undefined,
+  ): Promise<number> {
+    const saved = await this.repo.updateEmployeeRecord(
+      tx,
+      id,
+      {},
+      { actorId: actor.userId, expectedRowversion },
+    );
+    if (saved.outcome !== "updated") throw employeeNotFound("Employee");
+    return saved.row.rowversion;
   }
 
   // ── §2.1 / §4.3 / §4.4 invariant checks ──────────────────────────
@@ -1623,75 +1852,101 @@ export class EmployeeService {
 
   async update(
     id: string,
-    patch: EmployeePatchBody,
+    { expectedRowversion, addresses, ...patch }: EmployeePatchBody,
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
-  ) {
-    const tenantId = this.tenantId();
-    const result = await this.repo.withTx(async (tx) => {
-      const existing = await this.repo.findEmployeeById(tx, id, true);
-      if (existing === undefined) throw employeeNotFound("Employee");
-      const scope = await this.scope.resolve(tx, actor);
-      if (!scopeCovers(scope, id, "employee:write")) {
-        throw employeeNotFound("Employee");
-      }
-      // `identity:write` gates the PII fields AND the account link —
-      // link/unlink/relink is an identity operation, not a plain
-      // `employee:write` field edit. The group key must cover THIS row
-      // (a bounded grant's identity-write doesn't reach past its bound).
-      const touchesIdentity =
-        patch.personalEmail !== undefined ||
-        patch.dateOfBirth !== undefined ||
-        patch.userId !== undefined;
-      if (touchesIdentity && !scopeGroupWrite(scope, "identity", id)) {
-        throw permissionDenied(["identity:write"]);
-      }
-      if (existing.purgedAt !== null) {
-        throw employeeInvalidTransition("Employee", "update", "purged");
-      }
-      if (patch.userId !== undefined && patch.userId !== null) {
-        await this.assertLinkable(tx, patch.userId, id);
-      }
-      await this.assertOrgRefs(tx, {
-        workScheduleId: patch.workScheduleId,
-        holidayCalendarId: patch.holidayCalendarId,
-      });
-      return this.writeEmployeeFields(
-        tx,
-        id,
-        existing,
-        scope,
-        patch,
-        EmployeeService.EMPLOYEE_PATCH_FIELDS,
-        actor,
-        meta,
-        "admin",
-      );
+  ): Promise<{ item: SavedEmployee }> {
+    // `identity:write` gates the PII fields, the addresses AND the
+    // account link — link/unlink/relink is an identity operation, not a
+    // plain `employee:write` field edit.
+    const touchesIdentity =
+      patch.personalEmail !== undefined ||
+      patch.dateOfBirth !== undefined ||
+      patch.userId !== undefined ||
+      addresses?.home !== undefined ||
+      addresses?.mailing !== undefined;
+    const result = await this.records.save(this.record, {
+      recordId: id,
+      expectedRowversion,
+      actor: toRecordActor(actor),
+      request: meta,
+      authorize: (context, row) =>
+        touchesIdentity
+          ? this.authorizeIdentityEdit(context, row)
+          : this.record.authorizeEdit(context, row),
+      validate: async ({ transaction }, existing) => {
+        const tx = businessTxOf(transaction);
+        this.assertNotPurged(existing);
+        if (patch.userId !== undefined && patch.userId !== null) {
+          await this.assertLinkable(tx, patch.userId, id);
+        }
+        await this.assertOrgRefs(tx, {
+          workScheduleId: patch.workScheduleId,
+          holidayCalendarId: patch.holidayCalendarId,
+        });
+        const prepared: PreparedAddress[] = [];
+        for (const type of ["home", "mailing"] as const) {
+          const input = addresses?.[type];
+          if (input === undefined) continue;
+          prepared.push(
+            await this.prepareAddress(tx, id, type, input, `addresses.${type}`),
+          );
+        }
+        return prepared;
+      },
+      write: async (context, existing, prepared) => {
+        const tx = businessTxOf(context.transaction);
+        // Addresses land first: the custom-field rules read the stored
+        // home address, and must see the one this save submits.
+        for (const address of prepared) {
+          await this.writeAddress(tx, id, address, actor, meta);
+        }
+        const row = await this.writeEmployeeFields(
+          tx,
+          existing,
+          patch,
+          EmployeeService.EMPLOYEE_PATCH_FIELDS,
+          actor,
+          meta,
+          "admin",
+          { expectedRowversion, childRowsChanged: prepared.length > 0 },
+        );
+        return {
+          item: (await this.record.canRead(context, row))
+            ? await this.record.read(context, row)
+            : { id: row.id, rowversion: row.rowversion },
+        };
+      },
     });
-    await this.outbox.drainPending(tenantId).catch(() => {});
+    await this.outbox.drainPending(this.tenantId()).catch(() => {});
     return result;
   }
 
   /** The shared person-field write tail — diff the allowlisted
    *  `fields` against the stored row, write, land the
    *  `employee.updated` outbox + audit pair in the same tx, return the
-   *  caller-scoped dto. `update` (admin-side `employee:write`) and
+   *  stored row. `update` (admin-side `employee:write`) and
    *  `updateSelfProfile` (§10's self axis) ride it with different
    *  field allowlists — the gate differs, the write never does. */
   private async writeEmployeeFields(
     tx: BusinessTx,
-    id: string,
     existing: EmployeeRow,
-    scope: EmployeeScope,
     patch: Record<string, unknown>,
     fields: readonly string[],
     actor: AuthPrincipal,
     meta: EmployeeRequestMeta,
-    customSurfaceAxis?: "admin" | "self",
-  ): Promise<{ item: EmployeeDto }> {
+    customSurfaceAxis: "admin" | "self",
+    save: {
+      expectedRowversion?: number;
+      /** The same save wrote address rows — the version moves even when
+       *  no employee column does. */
+      childRowsChanged?: boolean;
+    } = {},
+  ): Promise<EmployeeRow> {
+    const { id } = existing;
     const tenantId = this.tenantId();
     const changed: Record<string, { from: unknown; to: unknown }> = {};
-    const write: UpdateEmployeePatch = {};
+    const write: Omit<UpdateEmployeePatch, "updatedBy"> = {};
     const existingRow = existing as unknown as Record<string, unknown>;
 
     // config-engine §4.2 — custom values validate through the studio
@@ -1707,7 +1962,7 @@ export class EmployeeService {
       const values = customInput as Record<string, unknown>;
       const validated = await this.studio.validateValues(tx, {
         target: "employee",
-        surfaceAxis: customSurfaceAxis ?? "admin",
+        surfaceAxis: customSurfaceAxis,
         employeeId: id,
         caller: { principal: actor, subjectEmployeeId: id },
         values,
@@ -1743,43 +1998,20 @@ export class EmployeeService {
       (write as Record<string, unknown>)[f] = to;
       changed[f] = { from, to };
     }
-    if (Object.keys(write).length === 0) {
-      if (customSurfaceAxis === undefined) {
-        return { item: this.employeeDto(existing, scope) };
-      }
-      const custom = await this.customFieldsForRead(
-        tx,
-        existing,
-        actor,
-        customSurfaceAxis,
-      );
-      if (id !== scope.ownEmployeeId && custom.groupedKeys.length > 0) {
-        await this.audit.append(
-          tx,
-          tenantId,
-          this.auditEntry(
-            "employee.customfield.read",
-            "employee",
-            id,
-            actor,
-            meta,
-            { newValues: { fields: custom.groupedKeys.sort() } },
-          ),
-        );
-      }
-      return { item: this.employeeDto(existing, scope, custom.values) };
-    }
-    let row;
+    const columnsChanged = Object.keys(write).length > 0;
+    if (!columnsChanged && save.childRowsChanged !== true) return existing;
+    let saved;
     try {
-      row = await this.repo.updateEmployee(tx, id, {
-        ...write,
-        updatedBy: actor.userId,
+      saved = await this.repo.updateEmployeeRecord(tx, id, write, {
+        actorId: actor.userId,
+        expectedRowversion: save.expectedRowversion,
       });
     } catch (error) {
       if (isUniqueViolation(error)) throw employeeUserLinked();
       throw error;
     }
-    if (row === undefined) throw employeeNotFound("Employee");
+    if (saved.outcome !== "updated") throw employeeNotFound("Employee");
+    if (!columnsChanged) return saved.row;
     await this.outbox.append(tx, tenantId, {
       type: "employee.updated",
       payload: {
@@ -1802,30 +2034,7 @@ export class EmployeeService {
         ),
       }),
     );
-    if (customSurfaceAxis === undefined) {
-      return { item: this.employeeDto(row, scope) };
-    }
-    const custom = await this.customFieldsForRead(
-      tx,
-      row,
-      actor,
-      customSurfaceAxis,
-    );
-    if (id !== scope.ownEmployeeId && custom.groupedKeys.length > 0) {
-      await this.audit.append(
-        tx,
-        tenantId,
-        this.auditEntry(
-          "employee.customfield.read",
-          "employee",
-          id,
-          actor,
-          meta,
-          { newValues: { fields: custom.groupedKeys.sort() } },
-        ),
-      );
-    }
-    return { item: this.employeeDto(row, scope, custom.values) };
+    return saved.row;
   }
 
   // ── §10's ESS surface (P2-T11 — `/bff/v1/` delegates here) ───────
@@ -1877,7 +2086,9 @@ export class EmployeeService {
   /** `PATCH /bff/v1/me/profile` — the actor's own row + the
    *  SELF_WRITE_FIELDS allowlist. The field gate is upstream (the
    *  BFF's per-field 422); whatever reaches here writes through the
-   *  SAME machinery as an admin PATCH (diff → row + outbox + audit). */
+   *  SAME machinery as an admin PATCH (diff → row + outbox + audit).
+   *  It checks no `expectedRowversion` — declared on the endpoint — but
+   *  bumps it like every other write. */
   async updateSelfProfile(
     patch: SelfProfilePatchBody,
     actor: AuthPrincipal,
@@ -1899,17 +2110,17 @@ export class EmployeeService {
       if (existing.purgedAt !== null) {
         throw employeeInvalidTransition("Employee", "update", "purged");
       }
-      return this.writeEmployeeFields(
+      const row = await this.writeEmployeeFields(
         tx,
-        id,
         existing,
-        scope,
         patch,
         EmployeeService.SELF_WRITE_FIELDS,
         actor,
         meta,
         "self",
       );
+      const custom = await this.customFieldsForRead(tx, row, actor, "self");
+      return { item: this.employeeDto(row, scope, custom.values) };
     });
     await this.outbox.drainPending(tenantId).catch(() => {});
     return result;
@@ -3305,6 +3516,11 @@ export class EmployeeService {
         purgeReasonRequired: employeePurgeReasonRequired,
         referenced: employeeReferenced,
       },
+      // `02` §10.1 — an edit lock goes with its record.
+      releaseOnRemoval: (tx, id) =>
+        withRecordTransaction(tx, (transaction) =>
+          this.locks.removeLock(transaction, EMPLOYEE_RECORD_TYPE, id),
+        ),
       // §3.4 — the entity-level `employee.deleted` rides the same
       // outbox (hard delete is the only visibility transition that is
       // also a domain event).
@@ -4142,6 +4358,13 @@ export class EmployeeService {
             merged,
             actor.userId,
           );
+          // The employee's rowversion covers its addresses: an import that
+          // moved only the address must still make open edits stale.
+          if (Object.keys(write).length === 0) {
+            await this.repo.updateEmployee(tx, employeeId, {
+              updatedBy: actor.userId,
+            });
+          }
           changed["address"] = {
             from:
               home === undefined

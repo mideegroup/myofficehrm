@@ -72,6 +72,7 @@ const LAUNCHER_KEY_ICONS: Record<string, LucideIcon> = {
   "security-sso": ShieldCheck,
   "admin-workflows": Workflow,
   "admin-leave": CalendarDays,
+  "admin-record-locks": LockKeyhole,
 };
 
 function launcherIcon(

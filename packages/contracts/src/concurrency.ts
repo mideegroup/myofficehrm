@@ -23,8 +23,8 @@ import type { ApiError, ErrorEnvelope } from "./index.js";
  *
  * Rollout is per-surface: an endpoint that has not adopted the
  * precondition keeps accepting bodies without `expectedRowversion`
- * until its aggregate lands; once it has, a precondition-less
- * interactive write is a review defect. A lane that intentionally
+ * until its aggregate lands. A registered record type requires the token
+ * unless it says otherwise. A lane that intentionally
  * bypasses the precondition (a system write ruled always-wins) declares
  * that posture per-endpoint, never silently.
  */

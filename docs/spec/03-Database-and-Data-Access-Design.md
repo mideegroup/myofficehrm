@@ -2,13 +2,13 @@
 
 <!--
 status: normative
-version: 1.25
+version: 1.26
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D26), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity), adr/0010 (placement routing),
             adr/0011 (employment scoping)
-last-updated: 2026-12-25
+last-updated: 2026-12-28
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -1435,6 +1435,26 @@ Unique per `(tenant_id, key, channel, locale)`. Placed here (a runtime
 table) rather than `studio/` definitions — templates are tenant-edited data
 with per-channel rendering, not declarative UI config. Flag for Phase-4
 review if studio wants to own it.
+
+### RecordLock  (optional edit lock — config-engine §7.5)
+One row per locked record; the row's existence is the lock. It tells other
+users that someone is editing, so they do not waste effort. It carries no
+integrity: saves are guarded by `rowversion` (`02` §10.1).
+
+```text
+id
+tenant_id
+recordType              -- a module's registered record type
+recordId                -- value ref to a table only that module knows
+holderId                -- composite FK → users
+lockedAt
+```
+
+Unique per `(tenant_id, recordType, recordId)`. Standard audit columns, RLS +
+`FORCE`. Locks have no expiry. Taking one inserts and releasing deletes, so
+`app_runtime` holds no UPDATE (`policy-coverage.json` `grantExceptions`). The
+module removes the lock with its record; subject erasure removes locks on the
+subject's record and locks the subject holds.
 
 ### ScheduledJob
 ```text

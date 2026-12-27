@@ -11,6 +11,7 @@ import { EmployeeDetailPage } from "../features/employees/employee-detail-page";
 import { EmployeesPage } from "../features/employees/employees-page";
 import { AccountSecurityStandalone } from "../features/account/account-security-standalone";
 import { RequirePlatformSession } from "../features/auth/require-platform-session";
+import { LockedRecordsPage } from "../features/record-locks/locked-records-page";
 import { ProfilePage } from "../features/profile/profile-page";
 import {
   StudioDashboardsPage,
@@ -209,6 +210,14 @@ export const router = createBrowserRouter([
                 element: (
                   <RequireGate permission="workflow:read">
                     <WorkflowAdminPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "admin/record-locks",
+                element: (
+                  <RequireGate permission="record-locks:read">
+                    <LockedRecordsPage />
                   </RequireGate>
                 ),
               },

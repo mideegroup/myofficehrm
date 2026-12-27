@@ -251,6 +251,12 @@ export const appNavGroups: AppNavGroup[] = [
             permission: "leave:read",
             module: "leave",
           },
+          {
+            key: "admin-record-locks",
+            label: "Locked records",
+            to: "/admin/record-locks",
+            permission: "record-locks:read",
+          },
         ],
       },
     ],

@@ -16,6 +16,7 @@ import type { Request } from "express";
 import { CurrentUser } from "../shared/auth/decorators.js";
 import { validationFailed } from "../shared/auth/errors.js";
 import type { AuthPrincipal } from "../shared/auth/principal.js";
+import { SkipsRowversionCheck } from "../shared/concurrency/skips-rowversion-check.decorator.js";
 import {
   resolveRequestId,
   type RequestWithId,
@@ -26,6 +27,7 @@ import {
   type SelfProfilePatchBody,
 } from "../hrm/employee/employee.dto.js";
 import { employeeNotLinked } from "../hrm/employee/employee.errors.js";
+import { EMPLOYEE_RECORD_TYPE } from "../hrm/employee/employee.record-type.js";
 import { EmployeeService } from "../hrm/employee/employee.service.js";
 import {
   contactBody,
@@ -135,6 +137,10 @@ export class EssMeController {
     });
   }
 
+  @SkipsRowversionCheck({
+    recordType: EMPLOYEE_RECORD_TYPE,
+    reason: "self-service clients do not send a version yet",
+  })
   @Patch("profile")
   async updateProfile(
     @CurrentUser() principal: AuthPrincipal,

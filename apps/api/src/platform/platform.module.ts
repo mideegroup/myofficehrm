@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common";
 
 import { AccessModule } from "./access/access.module.js";
 import { AuthModule } from "./auth/auth.module.js";
+import { RecordLocksModule } from "./record-locks/record-locks.module.js";
 import { ReportsModule } from "./reports/reports.module.js";
 import { WebhooksModule } from "./webhooks/webhooks.module.js";
 import { WorkflowsModule } from "./workflows/workflows.module.js";
@@ -21,6 +22,7 @@ import { WorkflowsModule } from "./workflows/workflows.module.js";
     WorkflowsModule,
     ReportsModule,
     WebhooksModule,
+    RecordLocksModule,
   ],
 })
 export class PlatformModule {}

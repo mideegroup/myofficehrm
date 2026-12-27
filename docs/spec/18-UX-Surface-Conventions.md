@@ -2,16 +2,15 @@
 
 <!--
 status: normative
-version: 0.1
+version: 0.2
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §9 change control), 02 (§10.1 optimistic
             concurrency — the rowversion contract), 04 (§11 design
             principle), 08 (§7 DoD — the AA product target), 13 (§1 ESS
             surface), 17 (§2 token taxonomy, §4 state derivation + contrast,
             §5 shape/elevation/typography — the visual foundation this doc
-            never restates), config-engine (§7.5 record locking — the future
-            edit-lock integration), adr/0009
-last-updated: 2026-12-21
+            never restates), config-engine (§7.5 record locks), adr/0009
+last-updated: 2026-12-28
 -->
 
 ## 1. Goal & Scope
@@ -27,7 +26,7 @@ restates the other.
 **The platform-ownership ruling [DECIDED — 2026-12-21 owner ruling]:** the
 platform owns common UX patterns, reusable components, and interactions —
 including integration with the `02` §10.1 rowversion conflict machinery and
-the future RecordLock capability. Core and premium modules MUST consume
+the record lock (§10.2). Core and premium modules MUST consume
 these shared capabilities, never reimplement them. Where the platform lacks
 a capability a surface needs, the gap is raised and the capability lands in
 the platform layer — a local fork is a review blocker, not a solution.
@@ -263,7 +262,7 @@ resolved.**
   goes in its description.
 - **Persistent conditions** are banners (`Alert`): validation summaries
   (danger, `items` list), warnings that affect the current task, context
-  the user must keep seeing (locked-by-other, read-only, demo
+  the user must keep seeing (Studio's locked-by-other, read-only, demo
   environment), and load/save failures that block the surface. A banner
   stays until its condition resolves.
 - **Validation failure** aggregates: a danger banner listing every problem
@@ -325,7 +324,7 @@ MUST NOT be conflated:
 
 ### 10.1 Current — optimistic concurrency (rowversion)
 
-This tier exists, is mandatory where adopted, and is the only concurrency
+This tier is mandatory where adopted, and is the only concurrency
 integration this spec's rollout depends on:
 
 - Editing surfaces writing `rowversion`-preconditioned rows (`02` §10.1)
@@ -339,22 +338,28 @@ integration this spec's rollout depends on:
   in another window."), named-user, and generic fallback — never raw
   actor ids.
 
-### 10.2 Future — pessimistic locking (RecordLock)
+### 10.2 Current — optional record lock
 
-This tier is **deferred platform capability** (config-engine §7.5's
-two-tier model) and **MUST NOT become a prerequisite for any current
-implementation** [DECIDED — 2026-12-21 owner ruling] — not for this spec's
-adoption, not for any module's editing surface, not for the rollout in
-§12. When it lands per-surface, lock acquisition, heartbeat, release, and
-the locked-by-other presentation are platform interactions integrated at
-the record sheet's edit-start seam; no surface designs its own locking UX.
-Naming the integration point now makes future adoption mechanical — it
-obligates nothing in the present.
+Available to any lockable record type (config-engine §7.5) [DECIDED —
+2026-12-28]. It is optional: it MUST NOT become a prerequisite for a
+surface, and tier one applies with or without it. Every part of it is a
+platform interaction (`useRecordEditor`'s `lock` option); no surface
+designs its own locking UX.
 
-- The workspace lock pattern in studio (config-engine §7.5) is the
-  existing exemplar of lock presentation where a lock already exists: the
-  locked-by-other banner is persistent feedback (§7), and lock-state
-  affordances hide rather than tease.
+- The record opens read-only with an **Edit** button. Edit takes the lock
+  and reloads the record, so editing starts from the latest version. Save,
+  Cancel or leaving the page releases it.
+- When someone else holds the lock, Edit opens `RecordLockDialog`: their
+  name and the start time. The record stays read-only. There is no
+  persistent banner and no heartbeat — a lock has no expiry.
+- The dialog offers **Unlock** to users with `record-locks:unlock`, behind
+  a confirmation that says what it means for the holder (§3).
+- The **Locked records** administration page lists every record lock with
+  the same confirmed Unlock. It never shows record contents.
+
+- Studio's workspace lock (config-engine §7.5) is a different mechanism
+  and keeps its own presentation: the locked-by-other banner is persistent
+  feedback (§7), and lock-state affordances hide rather than tease.
 
 ## 11. Accessibility & Interaction States
 

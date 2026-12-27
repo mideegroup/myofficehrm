@@ -252,6 +252,11 @@ export const SEED_PERMISSIONS: readonly string[] = [
   "webhook:restore",
   "webhook:purge",
   "webhook:hard-delete",
+  // Locked Records administration (config-engine §7.5): both administrator
+  // roles hold the pair; manager holds none. Taking and releasing one's own
+  // lock needs no key here — it follows the record's edit permission.
+  "record-locks:read",
+  "record-locks:unlock",
 ];
 
 /**

@@ -2,11 +2,11 @@
 
 <!--
 status: approved
-version: 0.15
+version: 0.16
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
-last-updated: 2026-12-21
+last-updated: 2026-12-28
 -->
 
 ## 1. Architecture Principles
@@ -288,15 +288,31 @@ precondition, not a lock:
   stale). Interactive editors with valid read authorization receive
   `current`, allowing conflict resolution without an additional
   fetch.
-- **Optional wire posture during the rollout [DECIDED]:**
-  `expectedRowversion` is OPTIONAL on mutating endpoints while the
-  per-surface rollout proceeds — the precondition applies exactly
-  when the caller sends it, and a precondition-less write keeps
-  legacy behavior (and legacy lost-update risk) so surfaces and
-  their clients land incrementally. Tightening a surface to
-  mandatory is ruled per-surface once its consumers implement the
-  merge loop — a surface that never tightens still gains the full
-  protection for every client that sends the token.
+- **Record-type registry [DECIDED — 2026-12-28]:** the platform owns
+  the guarded write; a module owns its record. At startup a module
+  registers a record type — `<module>.<record>` name, error prefix,
+  row-locking read, edit and read authorization, and the endpoint's
+  normal read projection — and saves through the platform, which runs
+  one transaction in one order: lock and read → authorize → compare
+  the version → validate → write. A duplicate name fails startup.
+  Platform code never names a module, its tables or its rules, and
+  adopting it changes no platform file (an automated check enforces
+  both). How-to: `docs/architecture/record-concurrency.md`.
+- **`current` is read before the commit and thrown after it
+  [DECIDED — 2026-12-28]:** serializing `current` may write a
+  sensitive-read audit (`07` §4). The conflict leaves the transaction
+  as a value, so that audit commits although the save was refused.
+- **`expectedRowversion` is required by default [DECIDED —
+  2026-12-28, supersedes the optional rollout posture]:** a save of a
+  registered record without the token is a `422` validation error. A
+  record type may register it as optional while its clients catch up;
+  new record types do not. The Studio menus surface predates the
+  registry and keeps its optional token.
+- **One version may cover child rows [DECIDED — 2026-12-28]:** where a
+  record and its child rows are edited as one thing, only the parent's
+  `rowversion` is on the wire, every child write bumps it, and both
+  save in one transaction. An employee and its addresses are the first
+  case (employee-core §10).
 - **Hard rejection, no server merge [DECIDED]:** any version move
   rejects the whole save — no per-field server-side merging (the
   config-engine §7.2 posture: simplicity beats merge logic for a
@@ -346,17 +362,32 @@ precondition, not a lock:
   shared `useConcurrentRecord` primitive (§11) implements the
   loop once for every surface — a host-provided capability modules
   invoke (§14), never reimplement.
+- **Linked fields [DECIDED — 2026-12-28]:** a record type may declare
+  fields that only make sense together — an amount, its currency and
+  its pay frequency. When both users changed anything in the group,
+  even different fields, the user picks one whole side; when one user
+  did, that user's whole group is kept. A merge never lands a mix.
+- **No-merge actions [DECIDED — 2026-12-28]:** an action such as
+  approve or lock is a decision about the record as the user saw it.
+  On a conflict the client shows the latest record and the user
+  repeats the action; it is never merged and never retried
+  automatically.
 - **Lock is optional, not load-bearing [DECIDED]:** a pessimistic
-  edit-lock (config-engine §7.5's platform capability, first
-  consumer the Studio workspace) may layer on surfaces where wasted
+  edit-lock (config-engine §7.5) may layer on surfaces where wasted
   editing effort matters — it carries NO integrity; `rowversion`
-  is the always-on layer and works entirely without it. The deferred
-  Locked Records screen reads both shapes.
+  is the always-on layer and works entirely without it. A record type
+  opts in at registration; no save is ever rejected for lacking a
+  lock, and imports, jobs and system writes ignore it. Studio keeps
+  its own workspace lock.
 - **Landing order:** the Studio menus surface landed first (its
   direct writes; the workspace lock and publish's `STUDIO_EDIT_STALE`
-  guard are unchanged), employees follow, then the other mutable
-  aggregates; system writes and service-to-service updates declare
-  their posture per-endpoint.
+  guard are unchanged). Employees adopted it on 2026-12-28 through the
+  record-type registry, token required; the other mutable aggregates
+  follow. Endpoints that write a registered record without the check
+  declare it in code (`@SkipsRowversionCheck`). Jobs, imports and
+  writes that reach a record as a side effect of another domain — a
+  leave decision moving an employee to `onLeave` — carry no token and
+  still bump it.
 
 ## 11. Frontend Structure
 
@@ -375,7 +406,10 @@ single-flight session refresh. The transport calls the api same-origin at
 `/api` — the serving tier proxies it (`14` §1, `00` §6 D19). Shared
 write-path primitives live in `hooks/`: `useConcurrentRecord` owns
 §10.1's baseline/draft/fresh merge + conflict modal so every form gets
-identical never-lose-edits behavior for a load/save pair. Module
+identical never-lose-edits behavior for a load/save pair;
+`useRecordEditor` is the form-level hook over the same engine — merge
+by form field, linked fields, no-merge actions — and what new surfaces
+use. Module
 surfaces invoke the same host-provided capability (§14) rather than
 bundling a copy.
 
@@ -434,6 +468,16 @@ services.
   (D21's named prerequisite). The platform enforces the version
   contract at install/enable; a module built against a newer
   contract than the host runs is refused, never silently degraded.
+- **Record-concurrency contract [DECIDED — 2026-12-28]:** what a
+  module registers for §10.1 is a framework-independent interface,
+  separate from its implementation
+  (`apps/api/src/shared/concurrency/contract/`). It imports only
+  `contracts` and `types`; the transaction is an opaque handle and the
+  caller is a minimal actor (user id + permission check). It moves to
+  the `sdk` with its first external consumer (D21), as a file move.
+  Until then an external module has no public way to run queries in the
+  platform's transaction; any future one keeps RLS and the platform's
+  permission checks in force.
 - **Module tables [DECIDED]:** module-owned business tables carry a
   module-scoped name prefix and obey every business-table
   invariant — `tenant_id` + RLS + FORCE, `rowversion`, the

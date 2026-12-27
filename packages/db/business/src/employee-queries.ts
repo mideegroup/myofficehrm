@@ -18,6 +18,11 @@ import {
 
 import type { BusinessTx } from "./executor.js";
 import type { OrgView } from "./org-queries.js";
+import {
+  updateGuarded,
+  type PreconditionedUpdateResult,
+  type RowversionPrecondition,
+} from "./precondition.js";
 import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import {
   addresses,
@@ -404,6 +409,17 @@ export async function updateEmployee(
     .where(eq(employees.id, id))
     .returning();
   return rows[0];
+}
+
+/** The editable record's save (`02` §10.1). An empty `patch` still bumps
+ *  `rowversion`: the employee's version also covers its address rows. */
+export function updateEmployeeRecord(
+  tx: BusinessTx,
+  id: string,
+  patch: Omit<UpdateEmployeePatch, "updatedBy">,
+  write: RowversionPrecondition & { actorId: string },
+): Promise<PreconditionedUpdateResult<EmployeeRow>> {
+  return updateGuarded(tx, employees, id, patch, write);
 }
 
 /**

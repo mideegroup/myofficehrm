@@ -722,6 +722,15 @@ async function seedScratchTenant(seedSlug = slug): Promise<Seed> {
        VALUES ($1, 'leave.requested', 'inapp', 'en', 'spec body')`,
       [tenantId],
     );
+    // Three edit locks: on the subject's record, held BY the subject on
+    // someone else's, and one that is neither.
+    await q(
+      `INSERT INTO business.record_locks
+         (tenant_id, record_type, record_id, holder_id)
+       VALUES ($1, 'spec.record', $2, $5), ($1, 'spec.record', $3, $4),
+              ($1, 'spec.other', $3, $5)`,
+      [tenantId, e1, e2, u1, u2],
+    );
     // workflow-reporting §14.1 [DECIDED] — report artifacts are multi-
     // subject derived data, not row-addressable: subject erasure purges
     // ALL of the tenant's artifact files while the execution metadata
@@ -1087,6 +1096,14 @@ describe("cond-12 erasure arc (P2-T14)", () => {
           seed.userId1,
         ]),
       ).toBe(0);
+      // The locks on and by the subject die; the unrelated one survives.
+      expect(
+        await sel(
+          t,
+          `SELECT record_type FROM business.record_locks WHERE tenant_id=$1`,
+          [t],
+        ),
+      ).toEqual([{ record_type: "spec.other" }]);
       // Outbox rows naming the subject die; the other event survives.
       expect(
         await count(

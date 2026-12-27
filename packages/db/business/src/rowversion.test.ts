@@ -11,6 +11,7 @@ import { updateLeavePolicyEffectiveTo } from "./leave-queries.js";
 import { config } from "./migrate/config.js";
 import { connect } from "./migrate/db.js";
 import { dropTenantFixtures, seedTenantFixture } from "./migrate/fixtures.js";
+import { updateGuarded } from "./precondition.js";
 import { upsertTenantSetting } from "./queries.js";
 import {
   compensationRecords,
@@ -21,6 +22,7 @@ import {
   leaveTypes,
   tenantSettings,
 } from "./schema.js";
+import { SYSTEM_PRINCIPAL_ID } from "./seed.js";
 import { closeCompensationWindow } from "./sensitive-queries.js";
 
 /**
@@ -136,6 +138,84 @@ describe("rowversion write-path contract", () => {
           expect(closed?.effectiveTo).toBe("2026-02-01");
           expect(closed?.rowversion).toBe(2);
         });
+      });
+    },
+  );
+
+  envIt(
+    "updateGuarded bumps, stamps and settles on a standard table, and cannot rewrite a history table",
+    async () => {
+      await withRuntimeFixture("guarded", async (executor, tenantId) => {
+        const id = await executor.withTenant(tenantId, async (tx) => {
+          const [row] = await tx
+            .insert(employees)
+            .values({ tenantId, firstName: "Guarded", lastName: "Probe" })
+            .returning();
+          const write = { actorId: SYSTEM_PRINCIPAL_ID, expectedRowversion: 1 };
+
+          const saved = await updateGuarded(
+            tx,
+            employees,
+            row!.id,
+            { firstName: "Saved", lastName: undefined },
+            write,
+          );
+          expect(saved).toMatchObject({
+            outcome: "updated",
+            row: {
+              firstName: "Saved",
+              lastName: "Probe",
+              rowversion: 2,
+              updatedBy: SYSTEM_PRINCIPAL_ID,
+            },
+          });
+
+          expect(
+            await updateGuarded(tx, employees, row!.id, {}, write),
+          ).toMatchObject({
+            outcome: "conflict",
+            current: { firstName: "Saved", rowversion: 2 },
+          });
+          expect(
+            await updateGuarded(tx, employees, randomUUID(), {}, write),
+          ).toEqual({ outcome: "notFound" });
+
+          /* No values, no expectation — still a bump (a child row moved). */
+          expect(
+            await updateGuarded(
+              tx,
+              employees,
+              row!.id,
+              {},
+              { actorId: SYSTEM_PRINCIPAL_ID },
+            ),
+          ).toMatchObject({ outcome: "updated", row: { rowversion: 3 } });
+          return row!.id;
+        });
+
+        await expect(
+          executor.withTenant(tenantId, async (tx) => {
+            const [record] = await tx
+              .insert(compensationRecords)
+              .values({
+                tenantId,
+                employeeId: id,
+                effectiveFrom: "2026-01-01",
+                amountMinor: 1000n,
+                currencyCode: "LKR",
+                payFrequency: "monthly",
+                reason: "hire",
+              })
+              .returning();
+            await updateGuarded(
+              tx,
+              compensationRecords,
+              record!.id,
+              { amountMinor: 2000n },
+              { actorId: SYSTEM_PRINCIPAL_ID },
+            );
+          }),
+        ).rejects.toMatchObject({ cause: { code: "42501" } });
       });
     },
   );

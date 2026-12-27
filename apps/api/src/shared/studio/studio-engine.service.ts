@@ -466,6 +466,12 @@ export const BUILTIN_NAV: readonly {
             permission: "leave:read",
             module: "leave",
           },
+          {
+            key: "admin-record-locks",
+            label: "Locked records",
+            routeId: "admin-record-locks",
+            permission: "record-locks:read",
+          },
         ],
       },
     ],

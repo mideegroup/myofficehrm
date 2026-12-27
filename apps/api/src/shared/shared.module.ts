@@ -13,6 +13,9 @@ import { AuthRateLimitService } from "./auth/rate-limit.service.js";
 import { ScopeResolver } from "./auth/scope-resolver.js";
 import { TenantAccessRepository } from "./auth/tenant-access.repository.js";
 import { CsrfGuard } from "./auth/csrf.guard.js";
+import { RecordLockService } from "./concurrency/record-lock.service.js";
+import { RecordSaveService } from "./concurrency/record-save.service.js";
+import { RecordTypeRegistry } from "./concurrency/record-type.registry.js";
 import { validateEnv } from "./config/env.schema.js";
 import { RuntimePoolLifecycle } from "./db/runtime-pool-lifecycle.js";
 import { tenantExecutorProvider } from "./db/tenant-executor.js";
@@ -114,6 +117,9 @@ import { StudioRepository } from "./studio/studio.repository.js";
     AuthRateLimitGuard,
     { provide: AUTH_MAILER, useClass: NoopAuthMailer },
     AuditWriter,
+    RecordTypeRegistry,
+    RecordSaveService,
+    RecordLockService,
     OrgRepository,
     EmployeeRepository,
     {
@@ -168,6 +174,9 @@ import { StudioRepository } from "./studio/studio.repository.js";
     AuthRateLimitGuard,
     AUTH_MAILER,
     AuditWriter,
+    RecordTypeRegistry,
+    RecordSaveService,
+    RecordLockService,
     OrgRepository,
     EmployeeRepository,
     ADDRESS_LOOKUP_PROVIDER_REGISTRY,

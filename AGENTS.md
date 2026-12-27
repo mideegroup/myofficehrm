@@ -187,6 +187,12 @@ proves every denied edge fires and every allowed edge stays silent
 - **Design system:** changes to `packages/theme`, `packages/ui`,
   Storybook, or `apps/web` UI must follow `DESIGN.md` — its token,
   typography, layout, and component-anatomy rules are review guardrails.
+- **Record concurrency (`02` §10.1):** an editable record registers a
+  record type and saves through `RecordSaveService`; the web half is
+  `useRecordEditor`. How-to with a full example:
+  `docs/architecture/record-concurrency.md`. `shared/concurrency/` never
+  names or imports a module, and its `contract/` folder imports only
+  `contracts` and `types` *(test: `boundaries.spec.ts`)*.
 - **DB-gated specs:** they skip without env vars, so root `pnpm test`
   never exercises them — when touching code-owned registry/nav data
   (`NAV_ROUTE_REGISTRY`, `BUILTIN_NAV`, widget/icon/scheme vocabularies),

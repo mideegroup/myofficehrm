@@ -201,6 +201,15 @@ function run<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
   );
 }
 
+/** The employee's current token — for tests whose subject is not the
+ *  version check itself. */
+async function versionOf(tenantId: string, id: string): Promise<number> {
+  const row = await run(tenantId, () =>
+    repo.withTx((tx) => repo.findEmployeeById(tx, id)),
+  );
+  return row!.rowversion;
+}
+
 const META: EmployeeRequestMeta = {
   ip: "203.0.113.10",
   userAgent: "employee-spec/1.0",
@@ -658,8 +667,16 @@ describe("hire — POST /employees lands the four writes (§3.2, §2.1)", () => 
       // Teardown courtesy — the employees table is anchored by its
       // append-only event log (purgeEmployeeData can't remove it), so
       // the userId link must release before user teardown runs.
-      await run(tenantA, () =>
-        employees.update(first.id, { userId: null }, actor(tenantA), META),
+      await run(tenantA, async () =>
+        employees.update(
+          first.id,
+          {
+            expectedRowversion: await versionOf(tenantA, first.id),
+            userId: null,
+          },
+          actor(tenantA),
+          META,
+        ),
       );
     },
   );
@@ -1246,10 +1263,13 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
 
       // Write gating — identity fields without identity:write → 403.
       await expectHttpError(
-        run(tenantA, () =>
+        run(tenantA, async () =>
           employees.update(
             employee.id,
-            { personalEmail: "other@example.invalid" },
+            {
+              expectedRowversion: await versionOf(tenantA, employee.id),
+              personalEmail: "other@example.invalid",
+            },
             noIdentity,
             META,
           ),
@@ -1258,10 +1278,13 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
         "PERMISSION_DENIED",
       );
       // Non-identity fields pass on the same actor.
-      const patched = await run(tenantA, () =>
+      const patched = await run(tenantA, async () =>
         employees.update(
           employee.id,
-          { preferredName: "Spec" },
+          {
+            expectedRowversion: await versionOf(tenantA, employee.id),
+            preferredName: "Spec",
+          },
           noIdentity,
           META,
         ),
@@ -1288,11 +1311,14 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
         "PERMISSION_DENIED",
       );
       await expectHttpError(
-        run(tenantA, () =>
+        run(tenantA, async () =>
           employees.upsertAddress(
             employee.id,
             "home",
-            { line1: "1 Spec Way" },
+            {
+              expectedRowversion: await versionOf(tenantA, employee.id),
+              line1: "1 Spec Way",
+            },
             noIdentity,
             META,
           ),
@@ -1302,11 +1328,16 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
       );
 
       await expectHttpError(
-        run(tenantA, () =>
+        run(tenantA, async () =>
           employees.upsertAddress(
             employee.id,
             "home",
-            { line1: "1 Spec Way", city: "Colombo", country: "LK" },
+            {
+              expectedRowversion: await versionOf(tenantA, employee.id),
+              line1: "1 Spec Way",
+              city: "Colombo",
+              country: "LK",
+            },
             full,
             META,
           ),
@@ -1315,11 +1346,12 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
         "VALIDATION_FAILED",
       );
       await expectHttpError(
-        run(tenantA, () =>
+        run(tenantA, async () =>
           employees.upsertAddress(
             employee.id,
             "home",
             {
+              expectedRowversion: await versionOf(tenantA, employee.id),
               line1: "1 Spec Way",
               city: "Colombo",
               state: "LK-11",
@@ -1334,11 +1366,12 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
         "VALIDATION_FAILED",
       );
       await expectHttpError(
-        run(tenantA, () =>
+        run(tenantA, async () =>
           employees.upsertAddress(
             employee.id,
             "home",
             {
+              expectedRowversion: await versionOf(tenantA, employee.id),
               line1: "1 Spec Way",
               city: "Colombo",
               state: "US-CA",
@@ -1353,11 +1386,12 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
         "VALIDATION_FAILED",
       );
 
-      const subdivisionless = await run(tenantA, () =>
+      const subdivisionless = await run(tenantA, async () =>
         employees.upsertAddress(
           employee.id,
           "work",
           {
+            expectedRowversion: await versionOf(tenantA, employee.id),
             line1: "1 Vatican Road",
             city: "Vatican City",
             state: "Vatican City",
@@ -1371,11 +1405,12 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
       expect(subdivisionless.item.type).toBe("work");
       expect(subdivisionless.item).toMatchObject({ state: "Vatican City" });
 
-      const saved = await run(tenantA, () =>
+      const saved = await run(tenantA, async () =>
         employees.upsertAddress(
           employee.id,
           "home",
           {
+            expectedRowversion: await versionOf(tenantA, employee.id),
             line1: "1 Spec Way",
             city: "Colombo",
             state: "LK-11",
@@ -1392,11 +1427,14 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
       );
       expect(listed.items.some((x) => x.type === "home")).toBe(true);
       // Upsert semantics — same type overwrites, no duplicate.
-      await run(tenantA, () =>
+      await run(tenantA, async () =>
         employees.upsertAddress(
           employee.id,
           "home",
-          { line1: "2 Spec Way" },
+          {
+            expectedRowversion: await versionOf(tenantA, employee.id),
+            line1: "2 Spec Way",
+          },
           full,
           META,
         ),
@@ -1411,11 +1449,23 @@ describe("identity group — §8.2 field filtering (omitted, never 403-on-read)"
       expect(overwritten?.state).toBe("LK-11");
       expect(overwritten?.postalCode).toBe("00100");
       expect(overwritten?.country).toBe("LK");
-      await run(tenantA, () =>
-        employees.deleteAddress(employee.id, "work", full, META),
+      await run(tenantA, async () =>
+        employees.deleteAddress(
+          employee.id,
+          "work",
+          { expectedRowversion: await versionOf(tenantA, employee.id) },
+          full,
+          META,
+        ),
       );
-      await run(tenantA, () =>
-        employees.deleteAddress(employee.id, "home", full, META),
+      await run(tenantA, async () =>
+        employees.deleteAddress(
+          employee.id,
+          "home",
+          { expectedRowversion: await versionOf(tenantA, employee.id) },
+          full,
+          META,
+        ),
       );
       const empty = await run(tenantA, () =>
         employees.listAddresses(employee.id, full, META),
@@ -3009,11 +3059,12 @@ describe("review regressions — boundary + validation", () => {
       const writeOnly = actor(tenantA, {
         permissions: ["employee:read", "employee:write", "identity:write"],
       });
-      const res = await run(tenantA, () =>
+      const res = await run(tenantA, async () =>
         employees.upsertAddress(
           employee.id,
           "home",
           {
+            expectedRowversion: await versionOf(tenantA, employee.id),
             line1: "1 Secret Way",
             city: "Hidden",
             state: "LK-11",
@@ -3062,16 +3113,32 @@ describe("review regressions — boundary + validation", () => {
       );
       const { item: employee } = await hire(tenantA);
       await expectHttpError(
-        run(tenantA, () =>
-          employees.update(employee.id, { userId: user.id }, noIdentity, META),
+        run(tenantA, async () =>
+          employees.update(
+            employee.id,
+            {
+              expectedRowversion: await versionOf(tenantA, employee.id),
+              userId: user.id,
+            },
+            noIdentity,
+            META,
+          ),
         ),
         403,
         "PERMISSION_DENIED",
       );
       // Unlink is a link mutation — same gate.
       await expectHttpError(
-        run(tenantA, () =>
-          employees.update(employee.id, { userId: null }, noIdentity, META),
+        run(tenantA, async () =>
+          employees.update(
+            employee.id,
+            {
+              expectedRowversion: await versionOf(tenantA, employee.id),
+              userId: null,
+            },
+            noIdentity,
+            META,
+          ),
         ),
         403,
         "PERMISSION_DENIED",
@@ -3089,11 +3156,12 @@ describe("review regressions — boundary + validation", () => {
         dateOfBirth: "1990-01-15",
       });
       await run(tenantA, () => employees.get(employee.id, a, META));
-      await run(tenantA, () =>
+      await run(tenantA, async () =>
         employees.upsertAddress(
           employee.id,
           "home",
           {
+            expectedRowversion: await versionOf(tenantA, employee.id),
             line1: "2 Audit Lane",
             city: "Colombo",
             state: "LK-11",

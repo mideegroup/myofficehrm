@@ -1,3 +1,8 @@
+import type {
+  ExpectedRowversion,
+  RowversionedView,
+} from "@myofficehrm/contracts";
+
 import { api } from "./api";
 
 async function apiData<T>(
@@ -12,6 +17,9 @@ export interface ListPage<T> {
   nextCursor: string | null;
   total?: number;
 }
+
+/** The employee's registered record type (`02` §10.1). */
+export const EMPLOYEE_RECORD_TYPE = "hrm.employee";
 
 export interface EmployeeDto {
   id: string;
@@ -66,6 +74,35 @@ export interface AddressDto {
   country: string | null;
 }
 
+/** `GET /employees/:id` — the editable record: one `rowversion` covers the
+ *  employee and both addresses. `addresses` is absent without
+ *  `identity:read`. */
+export interface EmployeeDetail extends EmployeeDto, RowversionedView {
+  addresses?: { home: AddressDto | null; mailing: AddressDto | null };
+}
+
+type AddressPatch = Partial<Omit<AddressDto, "id" | "type">>;
+
+export interface EmployeePatch extends Partial<
+  Pick<
+    EmployeeDto,
+    | "firstName"
+    | "middleName"
+    | "lastName"
+    | "preferredName"
+    | "workEmail"
+    | "phone"
+    | "personalEmail"
+    | "dateOfBirth"
+    | "userId"
+    | "workScheduleId"
+    | "holidayCalendarId"
+    | "customFields"
+  >
+> {
+  addresses?: { home?: AddressPatch; mailing?: AddressPatch };
+}
+
 export const employeesApi = {
   list(params?: { q?: string; limit?: number; cursor?: string }) {
     const search = new URLSearchParams();
@@ -76,29 +113,17 @@ export const employeesApi = {
     return apiData<ListPage<EmployeeDto>>(`/employees${suffix}`);
   },
   get(id: string) {
-    return apiData<EmployeeDto>(`/employees/${id}`);
+    return apiData<EmployeeDetail>(`/employees/${id}`);
   },
-  patch(id: string, body: Record<string, unknown>, idempotencyKey?: string) {
-    return apiData<EmployeeDto>(`/employees/${id}`, {
-      method: "PATCH",
-      body,
-      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-    });
+  async patch(id: string, body: EmployeePatch & ExpectedRowversion) {
+    return (
+      await apiData<{ item: EmployeeDetail }>(`/employees/${id}`, {
+        method: "PATCH",
+        body,
+      })
+    ).item;
   },
   listEmployments(id: string) {
     return apiData<{ items: EmploymentDto[] }>(`/employees/${id}/employments`);
-  },
-  listAddresses(id: string) {
-    return apiData<{ items: AddressDto[] }>(`/employees/${id}/addresses`);
-  },
-  upsertAddress(
-    id: string,
-    type: "home" | "mailing",
-    body: Record<string, unknown>,
-  ) {
-    return apiData<AddressDto>(`/employees/${id}/addresses/${type}`, {
-      method: "PUT",
-      body,
-    });
   },
 };

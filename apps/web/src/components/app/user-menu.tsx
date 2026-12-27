@@ -16,10 +16,12 @@ import {
   ShieldCheck,
   UserRound,
 } from "lucide-react";
+import { useNavigate } from "react-router";
 
 import { useAuth } from "../../features/auth/auth-context";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { t } from "../../i18n";
+import { guardedLeave } from "../../lib/navigation-guard";
 
 /** "Alpha Admin" → "AA" — avatar initials from the session name. */
 function initialsOf(displayName: string): string {
@@ -54,6 +56,7 @@ export function UserMenu({
   // Guarded (P2-T3): a dirty screen's unsaved-changes dialog intercepts
   // the leave instead of the menu silently discarding in-progress edits.
   const guardedNav = useGuardedNavigate();
+  const navigate = useNavigate();
   const name = me.user.displayName;
   // adr/0008 — leaving the tenant keeps the platform session; the
   // picker re-enters through select-tenant (the server re-verifies).
@@ -99,7 +102,12 @@ export function UserMenu({
         </DropdownMenuItem>
         {canSwitch && (
           <DropdownMenuItem
-            onSelect={() => guardedNav("/select-tenant", switchTenant)}
+            onSelect={() =>
+              guardedLeave(
+                () =>
+                  void switchTenant().then(() => navigate("/select-tenant")),
+              )
+            }
           >
             <ArrowLeftRight size={14} aria-hidden="true" />
             Switch organization

@@ -41,3 +41,4 @@ export * from "./auth.js";
 export * from "./concurrency.js";
 export * from "./ess.js";
 export * from "./money.js";
+export * from "./record-locks.js";

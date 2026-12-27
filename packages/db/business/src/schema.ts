@@ -5606,3 +5606,62 @@ export const webhookDeliveries = business.table(
     }).onDelete("restrict"),
   ],
 );
+
+/** spec 03 §8 RecordLock — config-engine §7.5's optional edit lock. The
+ *  row's existence IS the lock: taking inserts, releasing deletes, nothing
+ *  updates (`app_runtime` holds no UPDATE). `recordType`/`recordId` are
+ *  value references to a table only the owning module knows. */
+export const recordLocks = business.table(
+  "record_locks",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    recordType: text("record_type").notNull(),
+    recordId: uuid("record_id").notNull(),
+    holderId: uuid("holder_id").notNull(),
+    lockedAt: timestamp("locked_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("record_locks_tenant_record_key").on(
+      t.tenantId,
+      t.recordType,
+      t.recordId,
+    ),
+    index("record_locks_tenant_locked_at_idx").on(t.tenantId, t.lockedAt, t.id),
+    check("record_locks_record_type_check", sql`btrim(${t.recordType}) <> ''`),
+    foreignKey({
+      name: "record_locks_holder_fkey",
+      columns: [t.tenantId, t.holderId],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "record_locks_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "record_locks_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "record_locks_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+  ],
+);

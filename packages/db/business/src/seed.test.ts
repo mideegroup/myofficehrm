@@ -45,6 +45,12 @@ const WEBHOOK_PERMISSIONS = [
   "webhook:hard-delete",
 ] as const;
 
+/** config-engine §7.5 — the Locked Records key pair. */
+const RECORD_LOCK_PERMISSIONS = [
+  "record-locks:read",
+  "record-locks:unlock",
+] as const;
+
 describe("workflow permission seeds", () => {
   it("seeds the verbatim workflow:* key set on both administrator roles and not manager", () => {
     for (const key of WORKFLOW_PERMISSIONS) {
@@ -70,6 +76,16 @@ describe("workflow permission seeds", () => {
   it("seeds the verbatim webhook:* key set on both administrator roles and not manager", () => {
     for (const key of WEBHOOK_PERMISSIONS) {
       expect(SEED_PERMISSIONS).toContain(key);
+      expect(SEED_ROLE_PERMISSIONS[SEED_ADMIN_ROLE_KEY]).toContain(key);
+      expect(SEED_ROLE_PERMISSIONS[SEED_SYSADMIN_ROLE_KEY]).toContain(key);
+      expect(SEED_MANAGER_ROLE_PERMISSIONS).not.toContain(key);
+    }
+  });
+});
+
+describe("record-lock permission seeds", () => {
+  it("seeds both keys on both administrator roles and not manager", () => {
+    for (const key of RECORD_LOCK_PERMISSIONS) {
       expect(SEED_ROLE_PERMISSIONS[SEED_ADMIN_ROLE_KEY]).toContain(key);
       expect(SEED_ROLE_PERMISSIONS[SEED_SYSADMIN_ROLE_KEY]).toContain(key);
       expect(SEED_MANAGER_ROLE_PERMISSIONS).not.toContain(key);

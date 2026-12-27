@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.11
+version: 0.12
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -33,7 +33,7 @@ depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             modules/leave (§6.4 assertion lane, §13 sweep posture),
             roadmap/development-roadmap (§3 authoring rule — the named
             resolutions), adr/0007
-last-updated: 2026-12-09
+last-updated: 2026-12-28
 -->
 
 Phase-4 build spec per `09` §6. `04` is the canon source — §1–§11 stand;
@@ -952,23 +952,41 @@ by definition.
   Content changes always route through the workspace.
 - **Never-published artifacts have no workspace concept** — the
   canonical record is simply `draft`, edited directly.
-- **Record locking is a platform capability** — reusable by all
-  builders and non-builder records; the editing copy is its first
-  consumer. The platform concurrency model is two-tier [`02` §10.1,
-  DECIDED — 2026-12-09]: the optimistic `rowversion` precondition is
-  the ALWAYS-ON integrity layer on every mutable row; the pessimistic
-  edit-lock is an OPTIONAL per-surface UX layer that prevents wasted
-  editing effort and carries no integrity — composites' workspace is
-  its first consumer, and domain-record locks land per-surface with
-  a TTL (abandoned sessions expire — unlike workspaces, which
-  persist until publish/cancel/lifecycle
-  removal). **Deferred
-  [DECIDED]:** a **Locked Records** administration screen — view
-  current locks (record, owner, locked-at) across BOTH shapes and
-  force-unlock (composites: destroys the workspace; domain records:
-  clears the lock) + `edit-force-unlocked` audit row — the verb is
-  reserved in §7.6; the surface lands with the platform locking
-  card.
+- **Record locks are a separate platform capability [DECIDED —
+  2026-12-28].** The platform concurrency model is two-tier [`02`
+  §10.1]: the optimistic `rowversion` precondition is the ALWAYS-ON
+  integrity layer on every mutable row; the pessimistic edit-lock is
+  an OPTIONAL layer that prevents wasted editing effort and carries no
+  integrity. It exists in two unrelated forms: Studio's workspace lock
+  (this section — unchanged) and record locks for module records
+  (`03` §8 RecordLock).
+- **Record-lock rules [DECIDED — 2026-12-28, supersedes the TTL
+  ruling]:**
+  - A record type opts in at registration; its own edit rule decides
+    who may take a lock.
+  - Edit takes the lock and reloads the record; save, cancel or
+    leaving the page releases it. The holder resumes their own lock
+    from another tab or after a crash.
+  - **Locks do not expire.** A timeout would hand a record to someone
+    else while its editor is still working. An administrator with
+    `record-locks:unlock` force-unlocks instead, audited as
+    `record.edit-force-unlocked`.
+  - Saves are never rejected for lacking a lock. After a force-unlock
+    the first user's save is still checked by `rowversion`.
+  - The module removes the lock when its record is archived, purged,
+    deleted or erased.
+  - API: `POST /record-locks` (`409 RECORD_LOCKED` with holder and
+    time) · `DELETE /record-locks/{recordType}/{recordId}` ·
+    `GET /record-locks` (`record-locks:read`) ·
+    `POST /record-locks/{id}/force-unlock` (`record-locks:unlock`).
+    Both administrator roles hold both keys; existing tenants receive
+    them through `seed refresh`.
+- **The Locked Records page covers record locks only [DECIDED —
+  2026-12-28]:** record type, record id, holder, time and Unlock —
+  never record contents — including locks whose module is no longer
+  installed. Studio workspace locks are not listed and cannot be
+  unlocked there; an admin surface for them stays deferred
+  (`studio.def.edit-force-unlocked`, §7.6).
 
 ### 7.6 Audit — the event catalog [DECIDED — 2026-12-09]
 
@@ -978,8 +996,9 @@ events only, one row per event, same-tx as the state write:
 `created` · `edit-started` · `edit-cancelled` · `metadata-updated` ·
 `renamed` (name-bearing kinds — `{key, from, to}`) · `published` ·
 `unpublished` · `suspended` · `archived` · `restored` · `purged` ·
-`unpurged` · `hard-deleted` · `edit-force-unlocked` (reserved — §7.5's
-deferred admin surface).
+`unpurged` · `hard-deleted` · `edit-force-unlocked` (reserved for
+workspace locks — §7.5; record locks audit
+`record.edit-force-unlocked`).
 
 - `published` carries `{key, fromVersion, toVersion, actor, at}` —
   plus a **JSON snapshot of the replaced content** when the publish
@@ -1439,7 +1458,7 @@ leave §6.4/P3-T6 posture).
   splits (§9.1).
 - Generic page-builder architecture, unrestricted low-code, arbitrary
   CSS/JS/SQL/HTML — permanent (`00` §5), restated as the spec's floor.
-- The **Locked Records** administration screen (§7.5) · per-kind
+- An administration screen for workspace locks (§7.5) · per-kind
   lifecycle migrations (§7.7 — forms await submission-time snapshots).
 - `03`/`04`/`00`/`09`/`13` canon EDITS — findings live in §19 and the
   phase-4 backlog's deferred section, never edits here.
