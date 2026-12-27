@@ -25,6 +25,7 @@ import type { StudioMenuDefinition, StudioRegistry } from "../../types/studio";
 import {
   builtinNavIndex,
   displayStatus,
+  isTenantMenuKey,
   slugifyKey,
   type MenuTreeNode,
 } from "./menu-write-path";
@@ -187,7 +188,7 @@ export function MenuItemSheet({
   }, [open]);
 
   const suggestedKey = useMemo(
-    () => slugifyKey(label || "item", usedKeys),
+    () => slugifyKey(label, usedKeys),
     [label, usedKeys],
   );
   const effectiveKey = keyTouched ? key : suggestedKey;
@@ -231,7 +232,9 @@ export function MenuItemSheet({
     else onClose();
   };
 
-  const keyValid = /^[a-z][a-z0-9-]{0,63}$/.test(effectiveKey);
+  const keyValid = isNew
+    ? isTenantMenuKey(effectiveKey)
+    : /^[a-z][a-z0-9-]{0,63}$/.test(effectiveKey);
   const keyFree = !usedKeys.has(effectiveKey);
   /* The destination is required for a CHILD item only — a child is a
    * leaf with nowhere else to go, while a top-level item may be a

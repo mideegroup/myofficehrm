@@ -297,9 +297,9 @@ export const en: TranslationDictionary = {
   "studio.menuItem.advanced": "Advanced",
   "studio.menuItem.key": "Key",
   "studio.menuItem.keyHint":
-    "Auto-generated from the label — kebab-case, unique across the menu.",
+    "Auto-generated from the label — starts with custom-menu-, unique across the menu.",
   "studio.menuItem.keyInvalid":
-    "Keys must be unique and match [a-z][a-z0-9-] (max 64 chars).",
+    "Keys must be unique, start with custom-menu-, and use only a-z, 0-9, and hyphens (max 64 chars).",
   "studio.menuItem.badge": "Badge",
   "studio.menuItem.badgeUnread": "Unread notifications count",
   "studio.menuItem.saveChanges": "Save Changes",

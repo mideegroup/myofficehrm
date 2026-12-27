@@ -9,17 +9,22 @@ import type {
 } from "../../types/studio";
 import {
   MenuArtifactLockedError,
+  TENANT_KEY_PREFIX,
   artifactLock,
   artifactOf,
   bucketArtifacts,
   builtinNavIndex,
   builtinPosition,
+  canMoveNode,
   detailItemsToInput,
   displayStatus,
   effectiveLabel,
   groupArtifacts,
+  insertNode,
+  isTenantMenuKey,
   itemsToTree,
   listOverrides,
+  moveNode,
   patchApplying,
   persistToLiveNav,
   publishedArtifact,
@@ -28,6 +33,7 @@ import {
   resetItem,
   slugifyKey,
   treeToItems,
+  type MenuTreeNode,
   type MenuWriteApi,
 } from "./menu-write-path";
 
@@ -246,13 +252,67 @@ describe("renameItem / renameTenantItem / resetItem", () => {
 });
 
 describe("slugifyKey", () => {
-  it("kebab-cases, forces a leading letter, suffixes collisions", () => {
-    const used = new Set(["my-page", "my-page-2", "item"]);
-    expect(slugifyKey("My Page!", new Set())).toBe("my-page");
-    expect(slugifyKey("My Page!", used)).toBe("my-page-3");
-    expect(slugifyKey("123 numbers", new Set())).toBe("item-123-numbers");
-    expect(slugifyKey("!!!", new Set())).toBe("item");
-    expect(slugifyKey("!!!", used)).toBe("item-2");
+  it("prefixes every generated key, so a label naming a builtin group is safe", () => {
+    const used = new Set(builtinNavIndex().keys());
+    expect(slugifyKey("HR", used)).toBe("custom-menu-hr");
+    expect(slugifyKey("Payroll", used)).toBe("custom-menu-payroll");
+    expect(slugifyKey("My Page!", used)).toBe("custom-menu-my-page");
+    expect(slugifyKey("123 numbers", used)).toBe("custom-menu-123-numbers");
+  });
+
+  it("suffixes collisions from -1 upwards", () => {
+    const used = new Set<string>();
+    const keys = Array.from({ length: 4 }, () => {
+      const key = slugifyKey("HR", used);
+      used.add(key);
+      return key;
+    });
+    expect(keys).toEqual([
+      "custom-menu-hr",
+      "custom-menu-hr-1",
+      "custom-menu-hr-2",
+      "custom-menu-hr-3",
+    ]);
+  });
+
+  it("falls back to custom-menu-item for labels with no ASCII slug", () => {
+    for (const label of ["", "   ", "!!!", "වැටුප්"])
+      expect(slugifyKey(label, new Set())).toBe("custom-menu-item");
+    expect(slugifyKey("!!!", new Set(["custom-menu-item"]))).toBe(
+      "custom-menu-item-1",
+    );
+  });
+
+  it("keeps long labels inside the 64-char key limit, suffix included", () => {
+    const base = slugifyKey("x".repeat(200), new Set());
+    const next = slugifyKey("x".repeat(200), new Set([base]));
+    expect(next).toBe(`${base}-1`);
+    expect(isTenantMenuKey(base) && isTenantMenuKey(next)).toBe(true);
+  });
+
+  it("no code-owned group or item key uses the reserved prefix", () => {
+    const codeKeys = [
+      ...appNavGroups.map((group) => group.key ?? ""),
+      ...builtinNavIndex().keys(),
+    ];
+    expect(codeKeys.filter((key) => key.startsWith(TENANT_KEY_PREFIX))).toEqual(
+      [],
+    );
+  });
+});
+
+describe("isTenantMenuKey", () => {
+  it("accepts prefixed kebab-case keys only", () => {
+    expect(isTenantMenuKey("custom-menu-hr-1")).toBe(true);
+    for (const key of [
+      "hr",
+      "my-page",
+      "custom-menu-",
+      "custom-menu--x",
+      "custom-menu-HR",
+      `custom-menu-${"x".repeat(53)}`,
+    ])
+      expect(isTenantMenuKey(key)).toBe(false);
   });
 });
 
@@ -308,12 +368,147 @@ describe("itemsToTree / treeToItems", () => {
     ]);
     const back = treeToItems(tree);
     const byKey = new Map(back.map((i) => [i.key, i]));
-    // Tenant roots recompute against the flat root list…
+    // Tenant roots recompute among tenant roots only…
     expect(byKey.get("page-a")?.position).toBe(1);
-    expect(byKey.get("page-b")?.position).toBe(3);
+    expect(byKey.get("page-b")?.position).toBe(2);
     // …but builtin rows keep their in-group index — emitting the flat
     // index would silently reorder them in the resolved nav.
     expect(byKey.get("employee")?.position).toBe(1);
+  });
+
+  it("numbers tenant rows densely even when builtin rows sit between them", () => {
+    const node = (key: string, position: number): MenuTreeNode => ({
+      key,
+      label: key,
+      position,
+      children: [],
+    });
+    const back = treeToItems([
+      node("people", 4),
+      node("page-a", 9),
+      node("dashboard", 1),
+      node("page-b", 9),
+    ]);
+    expect(back.map((i) => [i.key, i.position])).toEqual([
+      ["people", 4],
+      ["page-a", 1],
+      ["dashboard", 1],
+      ["page-b", 2],
+    ]);
+  });
+
+  it("orders each level tenant rows first, then builtin rows, by position with ties in incoming order", () => {
+    const tree = itemsToTree([
+      item({ key: "last", position: 3 }),
+      item({ key: "people", position: 1 }),
+      item({ key: "dashboard", position: 1 }),
+      item({ key: "zeta", position: 2 }),
+      item({ key: "beta", position: 2 }),
+    ]);
+    expect(tree.map((n) => n.key)).toEqual([
+      "zeta",
+      "beta",
+      "last",
+      "people",
+      "dashboard",
+    ]);
+  });
+
+  it("an unrelated edit never swaps tied siblings out of the server's order", () => {
+    /* `en_US.utf8` sorts `abc-a` before `ab-z`; JavaScript string order is
+     * the reverse. Live nav shows the server's order. */
+    const served = [
+      item({ key: "abc-a", position: 1 }),
+      item({ key: "ab-z", position: 1 }),
+      item({ key: "other", label: "Other", position: 2 }),
+      item({ key: "kid-abc-a", parentKey: "other", position: 1 }),
+      item({ key: "kid-ab-z", parentKey: "other", position: 1 }),
+    ];
+    const saved = treeToItems(
+      itemsToTree(renameTenantItem(served, "other", "Renamed")),
+    );
+    expect(saved.map((i) => [i.key, i.position])).toEqual([
+      ["abc-a", 1],
+      ["ab-z", 2],
+      ["other", 3],
+      ["kid-abc-a", 1],
+      ["kid-ab-z", 2],
+    ]);
+  });
+});
+
+describe("reordering survives a save + reload", () => {
+  /* The stored rows of the reported menu: `people` is an override row
+   * pinned to its in-group position, tied with the first tenant root. */
+  const stored = [
+    item({ key: "hr-menu", label: "HR-Menu", position: 1 }),
+    item({ key: "people", label: "People", position: 1 }),
+    item({ key: "payroll-custom", label: "Payroll-Custom-2", position: 2 }),
+    item({ key: "kid-a", parentKey: "people", position: 1 }),
+    item({ key: "kid-b", parentKey: "people", position: 2 }),
+  ];
+  const keys = (tree: MenuTreeNode[]) => tree.map((n) => n.key);
+  /** The server hands rows back ordered by (position, key). */
+  const reload = (tree: MenuTreeNode[]) =>
+    itemsToTree(
+      treeToItems(tree).sort(
+        (a, b) => a.position - b.position || a.key.localeCompare(b.key),
+      ),
+    );
+
+  it("never shows a tenant row behind a builtin override it cannot pass", () => {
+    expect(keys(itemsToTree(stored))).toEqual([
+      "hr-menu",
+      "payroll-custom",
+      "people",
+    ]);
+  });
+
+  it("every enabled move changes the payload and reloads as arranged", () => {
+    const tree = itemsToTree(stored);
+    const moved = moveNode(tree, "payroll-custom", -1);
+    expect(keys(moved)).toEqual(["payroll-custom", "hr-menu", "people"]);
+    expect(keys(reload(moved))).toEqual(keys(moved));
+    const position = (t: MenuTreeNode[], key: string) =>
+      treeToItems(t).find((row) => row.key === key)?.position;
+    expect(position(moved, "payroll-custom")).toBe(1);
+    expect(position(moved, "hr-menu")).toBe(2);
+    expect(position(moved, "people")).toBe(1);
+  });
+
+  it("children of a builtin override reorder and reload as arranged", () => {
+    const moved = moveNode(itemsToTree(stored), "kid-b", -1);
+    expect(keys(reload(moved)[2]!.children)).toEqual(["kid-b", "kid-a"]);
+  });
+
+  it("refuses moves across the tenant/builtin boundary and off the ends", () => {
+    const tree = itemsToTree(stored);
+    expect(canMoveNode(tree, 0, -1)).toBe(false);
+    expect(canMoveNode(tree, 0, 1)).toBe(true);
+    expect(canMoveNode(tree, 1, 1)).toBe(false);
+    expect(canMoveNode(tree, 2, -1)).toBe(false);
+    expect(keys(moveNode(tree, "payroll-custom", 1))).toEqual(keys(tree));
+  });
+
+  it("a new item lands where the reload puts it — ahead of builtin rows", () => {
+    const node = { label: "New", position: 0, children: [] };
+    const tree = insertNode(
+      insertNode(
+        itemsToTree(stored),
+        { ...node, key: "custom-menu-new" },
+        null,
+      ),
+      { ...node, key: "recruitment", position: 2 },
+      null,
+    );
+    expect(keys(tree)).toEqual([
+      "hr-menu",
+      "payroll-custom",
+      "custom-menu-new",
+      "people",
+      "recruitment",
+    ]);
+    expect(keys(reload(tree))).toEqual(keys(tree));
   });
 });
 

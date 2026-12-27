@@ -40,10 +40,13 @@ import {
 import {
   artifactOf,
   builtinNavIndex,
+  canMoveNode,
   detailItemsToInput,
   groupArtifacts,
+  insertNode,
   isLive,
   itemsToTree,
+  moveNode,
   treeToItems,
   type MenuTreeNode,
 } from "./menu-write-path";
@@ -92,19 +95,6 @@ function removeNode(
   return { tree: filter(tree), node: removed };
 }
 
-function insertNode(
-  tree: MenuTreeNode[],
-  node: MenuTreeNode,
-  parentKey: string | null,
-): MenuTreeNode[] {
-  if (parentKey === null) return [...tree, node];
-  return tree.map((root) =>
-    root.key === parentKey
-      ? { ...root, children: [...root.children, node] }
-      : { ...root, children: insertNode(root.children, node, parentKey) },
-  );
-}
-
 function updateNode(
   tree: MenuTreeNode[],
   key: string,
@@ -124,26 +114,6 @@ function updateNode(
     }
     return { ...node, children: updateNode(node.children, key, patch) };
   });
-}
-
-function moveNode(
-  tree: MenuTreeNode[],
-  key: string,
-  direction: -1 | 1,
-): MenuTreeNode[] {
-  const index = tree.findIndex((node) => node.key === key);
-  if (index !== -1) {
-    const next = [...tree];
-    const swap = index + direction;
-    if (swap < 0 || swap >= next.length) return next;
-    const [node] = next.splice(index, 1);
-    next.splice(swap, 0, node!);
-    return next;
-  }
-  return tree.map((node) => ({
-    ...node,
-    children: moveNode(node.children, key, direction),
-  }));
 }
 
 export function MenuHierarchyPanel({
@@ -660,7 +630,7 @@ export function MenuHierarchyPanel({
                 size="icon"
                 variant="ghost"
                 className="size-6"
-                disabled={index === 0}
+                disabled={!canMoveNode(siblings, index, -1)}
                 aria-label={t("studio.menuBuilder.moveUp")}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -673,7 +643,7 @@ export function MenuHierarchyPanel({
                 size="icon"
                 variant="ghost"
                 className="size-6"
-                disabled={index === siblings.length - 1}
+                disabled={!canMoveNode(siblings, index, 1)}
                 aria-label={t("studio.menuBuilder.moveDown")}
                 onClick={(event) => {
                   event.stopPropagation();
