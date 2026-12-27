@@ -1241,11 +1241,12 @@ versioning follows SemVer once tagged releases begin.
   group, so an order between the two kinds cannot be stored. The tree now
   lists tenant items first and builtin overrides after them, numbers tenant
   items among tenant siblings only, places new items accordingly, and
-  disables a move that would cross the boundary. Verification: `pnpm turbo
-  build typecheck lint` PASS (45/45 tasks), root `pnpm test` PASS (31/31
-  tasks; web 220/220; DB-gated lanes skip without env), `pnpm format:check`
-  PASS, and a before/after Chromium run of both reported scenarios against
-  the api on a scratch copy of the demo database PASS.
+  disables a move that would cross the boundary. Siblings stored with the
+  same position keep the server's order, so an unrelated save cannot swap
+  them. Verification: `pnpm turbo build typecheck lint` PASS (45/45 tasks),
+  root `pnpm test` PASS (31/31 tasks; web 221/221; DB-gated lanes skip
+  without env), `pnpm format:check` PASS, and a Chromium run of the reported
+  scenarios against the api on a scratch copy of the demo database PASS.
 - **MFA enrollment gate no longer traps sign-in** (2026-12-26,
   `feature/default-tenant-persistence`; web only): when the auto-selected
   default organization answered `MFA_ENROLLMENT_REQUIRED`, `/mfa-enroll`

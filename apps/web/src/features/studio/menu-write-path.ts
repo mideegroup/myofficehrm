@@ -252,11 +252,13 @@ const isBuiltinNode = (node: MenuTreeNode): boolean =>
  *  builtin row in place inside its code group and appends tenant roots to
  *  the CONFIGURED group — so an interleaving of the two cannot be stored.
  *  The tree lists them as two runs: tenant rows, then builtin rows, each
- *  by `(position, key)`. */
+ *  by position. Ties deliberately compare equal: the sort is stable, so
+ *  they keep the server's order, which live nav also renders. Breaking
+ *  them by key here would follow JavaScript string order, not the
+ *  database collation, and the next save would persist the swap. */
 const compareSiblings = (a: MenuTreeNode, b: MenuTreeNode): number =>
   Number(isBuiltinNode(a)) - Number(isBuiltinNode(b)) ||
-  a.position - b.position ||
-  (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  a.position - b.position;
 
 export function itemsToTree(items: MenuItemInput[]): MenuTreeNode[] {
   const nodes = new Map<string, MenuTreeNode>();

@@ -397,20 +397,42 @@ describe("itemsToTree / treeToItems", () => {
     ]);
   });
 
-  it("orders each level tenant rows first, then builtin rows, by (position, key)", () => {
+  it("orders each level tenant rows first, then builtin rows, by position with ties in incoming order", () => {
     const tree = itemsToTree([
+      item({ key: "last", position: 3 }),
       item({ key: "people", position: 1 }),
       item({ key: "dashboard", position: 1 }),
       item({ key: "zeta", position: 2 }),
       item({ key: "beta", position: 2 }),
-      item({ key: "last", position: 3 }),
     ]);
     expect(tree.map((n) => n.key)).toEqual([
-      "beta",
       "zeta",
+      "beta",
       "last",
-      "dashboard",
       "people",
+      "dashboard",
+    ]);
+  });
+
+  it("an unrelated edit never swaps tied siblings out of the server's order", () => {
+    /* `en_US.utf8` sorts `abc-a` before `ab-z`; JavaScript string order is
+     * the reverse. Live nav shows the server's order. */
+    const served = [
+      item({ key: "abc-a", position: 1 }),
+      item({ key: "ab-z", position: 1 }),
+      item({ key: "other", label: "Other", position: 2 }),
+      item({ key: "kid-abc-a", parentKey: "other", position: 1 }),
+      item({ key: "kid-ab-z", parentKey: "other", position: 1 }),
+    ];
+    const saved = treeToItems(
+      itemsToTree(renameTenantItem(served, "other", "Renamed")),
+    );
+    expect(saved.map((i) => [i.key, i.position])).toEqual([
+      ["abc-a", 1],
+      ["ab-z", 2],
+      ["other", 3],
+      ["kid-abc-a", 1],
+      ["kid-ab-z", 2],
     ]);
   });
 });
@@ -476,15 +498,15 @@ describe("reordering survives a save + reload", () => {
         { ...node, key: "custom-menu-new" },
         null,
       ),
-      { ...node, key: "dashboard", position: 1 },
+      { ...node, key: "recruitment", position: 2 },
       null,
     );
     expect(keys(tree)).toEqual([
       "hr-menu",
       "payroll-custom",
       "custom-menu-new",
-      "dashboard",
       "people",
+      "recruitment",
     ]);
     expect(keys(reload(tree))).toEqual(keys(tree));
   });
