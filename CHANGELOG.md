@@ -7,6 +7,35 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **ESS leave page UI refactor + responsive polish** (2026-12-29,
+  `feature/leave-ui-refactor`, uncommitted pending owner review; web + docs
+  only, no spec change): `/leave` now shows balance tiles in a two-column
+  mobile/tablet and four-column desktop grid, prioritizing entitled balances
+  when more than eight types exist and tucking the remainder behind a
+  responsive "+N more balances" toggle. Each tile keeps Available prominent,
+  wraps long type names instead of forcing overflow, summarizes
+  Entitled/Used/Pending, and exposes the full breakdown — Code, Entitled,
+  Adjusted, Used, Pending, Available — through an accessible details popover
+  with a non-zero-adjustment indicator. My Requests gains left-aligned period
+  and leave-type filters over already loaded records — the current calendar
+  year, the previous two years, or all periods — while the existing status
+  pills remain right-aligned on wide layouts and wrap cleanly on small
+  screens. The table keeps its full column set on wide desktop, stacks
+  multi-day ranges and carries the amount with the type on mobile, and hides
+  the low-priority Reason column below the `xl` breakpoint in favor of
+  row-detail navigation, keeping the table fully visible even when the shell
+  sidebars narrow the content column; the shared keyboard-scrollable table
+  overflow remains the fallback for unusual data. A filtered record counter
+  sits in the pagination footer. Balances and requests have shape-preserving
+  skeletons, contextual empty states, and retryable error states. Existing
+  BFF calls, server-side status filtering, validation, and 25-row cursor
+  pagination are unchanged; no API or contract changes. Verification:
+  `pnpm turbo build typecheck lint` 45/45, root `pnpm test` 31/31 (web
+  286/286), format check PASS, plus live Chromium probes at 1440×900
+  light/dark, 1280×800, 1196×860, 768×1024, and 390×844 — zero document
+  horizontal overflow, no console/page/request errors or small touch targets,
+  and passing overflow, details-popover, filter, load-more, keyboard, and
+  row-navigation interactions.
 - **Record lock fixes** (2026-12-28, `feature/platform-record-concurrency`).
   Signing out or switching organization with an edit open now releases the
   lock before the credentials are dropped; until now the release was refused

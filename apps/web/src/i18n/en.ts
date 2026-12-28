@@ -461,26 +461,55 @@ export const en: TranslationDictionary = {
   "leave.balances.empty.description":
     "No leave types are configured for you yet — ask HR to check your eligibility rules.",
   "leave.balances.entitled": "Entitled",
+  "leave.balances.code": "Code",
   "leave.balances.adjusted": "Adjusted",
   "leave.balances.taken": "Taken",
+  "leave.balances.used": "Used",
   "leave.balances.pending": "Pending",
   "leave.balances.available": "Available",
+  "leave.balances.details": "Balance details",
+  "leave.balances.detailsAria": "View {{type}} balance details",
+  "leave.balances.more": {
+    one: "+ {{count}} more balance",
+    other: "+ {{count}} more balances",
+  },
+  "leave.balances.showLess": "Show less",
+  "leave.balances.error.title": "Couldn't load balances",
   "leave.units.day": { one: "day", other: "days" },
   "leave.units.hour": { one: "hour", other: "hours" },
 
   "leave.requests.title": "My requests",
   "leave.requests.filter.all": "All",
+  "leave.requests.filter.period": "Period",
+  "leave.requests.filter.period.all": "All periods",
+  "leave.requests.filter.type": "Leave type",
+  "leave.requests.filter.type.all": "All types",
+  "leave.requests.error.title": "Couldn't load requests",
   "leave.requests.empty.title": "No requests yet",
   "leave.requests.empty.description":
     "When you request time off it shows up here, with its decision status.",
   "leave.requests.emptyFiltered.title": "No {{status}} requests",
   "leave.requests.emptyFiltered.description":
     "Nothing in this state right now — try another filter.",
+  "leave.requests.emptyLoaded.title": "No matching requests loaded",
+  "leave.requests.emptyLoaded.description":
+    "These filters only scan requests already loaded. Try another period or leave type.",
+  "leave.requests.emptyLoaded.descriptionLoadMore":
+    "These filters only scan requests already loaded. Try another filter, or use Load more.",
+  "leave.requests.showing": {
+    one: "Showing {{count}} request",
+    other: "Showing {{count}} requests",
+  },
+  "leave.requests.showingFiltered": {
+    one: "Showing {{count}} request ({{total}} loaded)",
+    other: "Showing {{count}} requests ({{total}} loaded)",
+  },
   "leave.requests.col.type": "Type",
   "leave.requests.col.dates": "Dates",
   "leave.requests.col.amount": "Amount",
   "leave.requests.col.status": "Status",
   "leave.requests.col.reason": "Reason",
+  "leave.requests.dateRangeTo": "to",
 
   "leave.status.draft": "Draft",
   "leave.status.submitted": "Submitted",
