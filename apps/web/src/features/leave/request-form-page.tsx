@@ -33,13 +33,13 @@ import type {
 import { AttachmentStatusBadge } from "./components";
 
 /** One staged attachment — the FileObject descriptor the form binds. */
-interface StagedAttachment {
+export interface StagedAttachment {
   fileObjectId: string;
   originalName: string;
   status: string;
 }
 
-interface FormState {
+export interface FormState {
   leaveTypeId: string;
   startDate: string;
   endDate: string;
@@ -65,7 +65,7 @@ const EMPTY: FormState = {
 };
 
 /** A request's stored fields → the form's edit state. */
-function stateFromRequest(r: LeaveRequestDto): FormState {
+export function stateFromRequest(r: LeaveRequestDto): FormState {
   return {
     leaveTypeId: r.leaveTypeId,
     startDate: r.startDate,
@@ -127,6 +127,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
   );
   const [uploading, setUploading] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
+  const uploadGeneration = useRef(0);
   /** One key per logical create — retries replay, never double-mint
    *  (F-LEAVE-3); regenerated after each successful mutation. */
   const idempotencyKey = useRef(crypto.randomUUID());
@@ -196,6 +197,39 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
     setErrors((e) => {
       const next = { ...e };
       delete next[key];
+      return next;
+    });
+  };
+
+  const changeLeaveType = (leaveTypeId: string) => {
+    const nextType = descriptors?.get(leaveTypeId);
+    setForm((f) => {
+      const next = { ...f, leaveTypeId };
+      if (nextType?.unit === "hour" && type?.unit !== "hour") {
+        return {
+          ...next,
+          date: f.startDate,
+          startHalf: false,
+          endHalf: false,
+        };
+      }
+      if (nextType?.unit !== "hour" && type?.unit === "hour") {
+        return {
+          ...next,
+          startDate: f.date,
+          endDate: f.date,
+          startHalf: false,
+          endHalf: false,
+        };
+      }
+      return next;
+    });
+    setErrors((e) => {
+      const next = { ...e };
+      delete next.leaveTypeId;
+      delete next.date;
+      delete next.startDate;
+      delete next.endDate;
       return next;
     });
   };
@@ -301,7 +335,9 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
         navigate(`/leave/requests/${created.id}`);
       }
     } catch (e) {
-      const fields = fieldErrors(e);
+      const fields = fieldErrors(e, {
+        attachmentFileObjectId: "attachment",
+      });
       if (Object.keys(fields).length > 0) {
         setErrors((prev) => ({ ...prev, ...fields }));
       } else {
@@ -314,8 +350,10 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
   };
 
   const onFilesChange = async (incoming: File[]) => {
+    const generation = ++uploadGeneration.current;
     setFiles(incoming);
     if (incoming.length === 0) {
+      setUploading(false);
       set("attachment", null);
       return;
     }
@@ -327,12 +365,14 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
     });
     try {
       const fo = await essLeaveApi.uploadAttachment(incoming[0]!);
+      if (generation !== uploadGeneration.current) return;
       set("attachment", {
         fileObjectId: fo.id,
         originalName: fo.originalName,
         status: fo.status,
       });
     } catch (e) {
+      if (generation !== uploadGeneration.current) return;
       setFiles([]);
       const { message, code } = friendlyErrorWithCode(e);
       setErrors((prev) => ({
@@ -340,7 +380,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
         attachment: code ? `${message} (${code})` : message,
       }));
     } finally {
-      setUploading(false);
+      if (generation === uploadGeneration.current) setUploading(false);
     }
   };
 
@@ -405,10 +445,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
               required
               error={errors["leaveTypeId"]}
             >
-              <Select
-                value={form.leaveTypeId}
-                onValueChange={(v) => set("leaveTypeId", v)}
-              >
+              <Select value={form.leaveTypeId} onValueChange={changeLeaveType}>
                 <SelectTrigger
                   id="leave-type"
                   aria-invalid={errors["leaveTypeId"] !== undefined}
@@ -588,8 +625,10 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                         variant="secondary"
                         size="sm"
                         onClick={() => {
+                          uploadGeneration.current += 1;
                           set("attachment", null);
                           setFiles([]);
+                          setUploading(false);
                         }}
                       >
                         {t("leave.form.attachment.change")}

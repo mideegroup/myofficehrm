@@ -121,7 +121,11 @@ export function FileUpload({
           <UploadCloud size={20} aria-hidden="true" />
         </span>
         <b className="text-sm font-semibold">
-          {dragging ? "Drop to upload" : "Drag files here, or browse"}
+          {dragging
+            ? "Drop to upload"
+            : multiple
+              ? "Drag files here, or browse"
+              : "Drag a file here, or browse"}
         </b>
         <span className="text-xs text-muted-foreground">
           {hint ??

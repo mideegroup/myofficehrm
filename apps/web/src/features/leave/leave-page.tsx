@@ -44,6 +44,7 @@ import type {
 } from "../../types/leave";
 import { LEAVE_REQUEST_STATUSES } from "../../types/leave";
 import { amountLabel, LeaveTypeChip, RequestStatusPill } from "./components";
+import { RequestDetailSheet } from "./request-detail-sheet";
 import {
   BALANCE_DESKTOP_CAP,
   BALANCE_MOBILE_CAP,
@@ -326,6 +327,7 @@ export function LeavePage() {
   );
   const [leaveTypeFilter, setLeaveTypeFilter] = useState(ALL_FILTER);
   const [showAllBalances, setShowAllBalances] = useState(false);
+  const [detailRequestId, setDetailRequestId] = useState<string | null>(null);
   const balancesGridId = useId();
 
   const loadBalances = useCallback(() => {
@@ -367,6 +369,25 @@ export function LeavePage() {
     setRequests(null);
     loadRequests();
   }, [loadRequests]);
+
+  const applyRequestUpdate = useCallback(
+    (updated: LeaveRequestDto) => {
+      setRequests((prev) => {
+        if (prev === null) return prev;
+        return {
+          ...prev,
+          items: prev.items.flatMap((item) => {
+            if (item.id !== updated.id) return [item];
+            return status !== undefined && updated.status !== status
+              ? []
+              : [updated];
+          }),
+        };
+      });
+      loadBalances();
+    },
+    [loadBalances, status],
+  );
 
   const notLinked =
     balancesError instanceof ApiError &&
@@ -669,38 +690,26 @@ export function LeavePage() {
                   <TableRow
                     key={r.id}
                     className="cursor-pointer"
-                    onClick={() => guardedNav(`/leave/requests/${r.id}`)}
+                    onClick={() => setDetailRequestId(r.id)}
                   >
                     <TableCell className={REQUEST_TABLE_PADDING_CX}>
-                      {/* A real link, not just the row's click handler —
-                          keyboard users reach the detail via Tab+Enter and
-                          the click still routes through the dirty-form
-                          guard (P2-T3). `stopPropagation` keeps the row's
-                          own onClick from double-navigating. */}
-                      <a
-                        href={`/leave/requests/${r.id}`}
-                        className="inline-flex min-h-7 flex-col justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      {/* A real button, not just the row's click handler —
+                          keyboard users open the detail sheet via Tab+Enter.
+                          `stopPropagation` keeps the row's own onClick from
+                          opening it twice. */}
+                      <button
+                        type="button"
+                        className="inline-flex min-h-7 flex-col justify-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (
-                            e.defaultPrevented ||
-                            e.button !== 0 ||
-                            e.metaKey ||
-                            e.ctrlKey ||
-                            e.shiftKey ||
-                            e.altKey
-                          ) {
-                            return;
-                          }
-                          e.preventDefault();
-                          guardedNav(`/leave/requests/${r.id}`);
+                          setDetailRequestId(r.id);
                         }}
                       >
                         <TypeName request={r} balances={balances} />
                         <span className="mt-0.5 pl-5 text-xs font-medium tabular-nums text-muted-foreground md:hidden">
                           {requestAmountLabel(r)}
                         </span>
-                      </a>
+                      </button>
                     </TableCell>
                     <TableCell
                       className={cn(
@@ -772,6 +781,13 @@ export function LeavePage() {
           )}
         </div>
       </section>
+
+      <RequestDetailSheet
+        requestId={detailRequestId}
+        balances={balances}
+        onClose={() => setDetailRequestId(null)}
+        onRequestChanged={applyRequestUpdate}
+      />
     </div>
   );
 }

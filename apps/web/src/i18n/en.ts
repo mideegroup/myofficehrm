@@ -323,6 +323,7 @@ export const en: TranslationDictionary = {
   "common.cancel": "Cancel",
   "common.save": "Save",
   "common.close": "Close",
+  "common.openFullPage": "Open full page",
   "common.back": "Back",
   "common.confirm": "Confirm",
   "common.all": "All",
@@ -559,6 +560,7 @@ export const en: TranslationDictionary = {
 
   "leave.detail.back": "All requests",
   "leave.detail.section": "Request details",
+  "leave.detail.sheetTitle": "Leave request",
   "leave.detail.edit": "Edit",
   "leave.detail.submit": "Submit",
   "leave.detail.submitting": "Submitting…",

@@ -46,6 +46,27 @@ function SheetDemo({ side }: { side: "right" | "left" }) {
 export const Right: Story = { render: () => <SheetDemo side="right" /> };
 export const Left: Story = { render: () => <SheetDemo side="left" /> };
 
+/** A record sheet whose standalone page can be opened from the header. */
+export const Expandable: Story = {
+  render: () => (
+    <Sheet open>
+      <SheetContent
+        expandHref="/leave/requests/request-1"
+        expandLabel="Open full page"
+      >
+        <SheetHeader>
+          <SheetTitle>REQUEST</SheetTitle>
+          <SheetCloseButton />
+        </SheetHeader>
+        <SheetDescription>Record details.</SheetDescription>
+        <div className="p-5 text-sm text-muted-foreground">
+          The Maximize2 control sits immediately before close.
+        </div>
+      </SheetContent>
+    </Sheet>
+  ),
+};
+
 /** Mounted open — the state docs panel uses to inspect the chrome. */
 export const Open: Story = {
   render: () => (

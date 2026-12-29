@@ -8,8 +8,7 @@ versioning follows SemVer once tagged releases begin.
 
 ### Features
 - **ESS leave page UI refactor + responsive polish** (2026-12-29,
-  `feature/leave-ui-refactor`, uncommitted pending owner review; web + docs
-  only, no spec change): `/leave` now shows balance tiles in a two-column
+  `feature/leave-ui-refactor`; web + docs only, no spec change): `/leave` now shows balance tiles in a two-column
   mobile/tablet and four-column desktop grid, prioritizing entitled balances
   when more than eight types exist and tucking the remainder behind a
   responsive "+N more balances" toggle. Each tile keeps Available prominent,
@@ -36,6 +35,40 @@ versioning follows SemVer once tagged releases begin.
   horizontal overflow, no console/page/request errors or small touch targets,
   and passing overflow, details-popover, filter, load-more, keyboard, and
   row-navigation interactions.
+- **ESS leave request detail sheet + shared Sheet expansion** (2026-12-29,
+  `feature/leave-ui-refactor`; web, shared UI, and docs only, no spec/API
+  change): `SheetContent`/`SheetHeader` accept opt-in
+  `expandHref`/`onExpand`/`expandLabel`; `SheetCloseButton` then renders an
+  accessible `Maximize2` control immediately left of Close with tooltip support,
+  leaving existing sheets unchanged. `/leave` rows now open a right slide-over
+  `RequestDetailSheet` that follows the `/studio/menus` record-sheet pattern —
+  read by default, Edit in the centered summary, fields flipping to controls in
+  place, sticky Cancel/Save only while editing, and the shared unsaved-changes
+  dialog guarding close, expansion, app-level navigation, and browser unload.
+  Mutations always land back on the canonical detail GET so mutation
+  responses cannot detach attachments or hide workflow tasks, and stale
+  completions update the list without replacing a different open request.
+  Day/hour type changes synchronize the inactive date representation,
+  attachment uploads ignore stale completions, and editable rows expose real
+  label/control/error associations.
+  Detail-experience polish keeps the sheet at record width, separates
+  day-range and hour/date facts, hides read-only requirement noise and
+  irrelevant half-day rows, explains draft amounts as computed on submit,
+  gives long reasons a full-width readable measure in read and edit modes,
+  aligns edit controls, form-error placement, scroll focus, and save
+  emphasis with the record-sheet pattern, and normalizes shared date-picker
+  labels plus single-file upload copy/state.
+  Request submit/cancel and attachment handling reuse the existing
+  detail/update/upload/download calls; changes update the loaded row and
+  balances without clearing active Period, Type, or Status filters. The expand icon is the only sheet path to
+  `/leave/requests/:id`; direct detail-page navigation keeps the existing
+  standalone read page and full-page edit route. Verification: `pnpm turbo
+  build typecheck lint` 45/45, root `pnpm test` 31/31 (web 299/299, shared UI
+  118/118), format check PASS, Impeccable detector clean, focused sheet/list
+  interaction tests PASS, and live Chromium probes at desktop, laptop,
+  tablet, and mobile widths covering row → sheet → expand navigation,
+  inline edit, dirty-close/dirty-expand, filter preservation, zero
+  horizontal overflow, and clean consoles.
 - **Record lock fixes** (2026-12-28, `feature/platform-record-concurrency`).
   Signing out or switching organization with an edit open now releases the
   lock before the credentials are dropped; until now the release was refused
