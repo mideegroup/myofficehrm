@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 
-import { act, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../testing/dom-polyfills";
 import { essLeaveApi } from "../../services/ess-leave";
 import type { LeaveRequestDto } from "../../types/leave";
-import { requestAmount, useRequestDetail } from "./request-detail-page";
+import {
+  RequestDetailExtras,
+  requestAmount,
+  useRequestDetail,
+} from "./request-detail-page";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -147,5 +151,38 @@ describe("useRequestDetail", () => {
     await waitFor(() =>
       expect(onRequestChanged).toHaveBeenCalledWith(submittedA),
     );
+  });
+});
+
+describe("RequestDetailExtras", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const extrasProps = {
+    actionError: undefined,
+    onDownloadAttachment: () => undefined,
+  };
+
+  it("shows the routing lane while the approval task is pending", () => {
+    const pending = {
+      ...request("request-submitted", "pending decision", "submitted"),
+      task: { id: "task-1", status: "pending", assigneeEmployeeId: null },
+    };
+    render(<RequestDetailExtras request={pending} {...extrasProps} />);
+
+    expect(
+      screen.getByText("Awaiting decision — unassigned pool."),
+    ).toBeTruthy();
+  });
+
+  it("hides the routing lane once the task is decided", () => {
+    const decided = {
+      ...request("request-approved", "decided", "approved"),
+      task: { id: "task-1", status: "approved", assigneeEmployeeId: null },
+    };
+    render(<RequestDetailExtras request={decided} {...extrasProps} />);
+
+    expect(screen.queryByText(/Awaiting decision/)).toBeNull();
   });
 });

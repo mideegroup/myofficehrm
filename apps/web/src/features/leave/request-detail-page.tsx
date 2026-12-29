@@ -307,7 +307,7 @@ export function RequestDetailExtras({
   const spacing = compact ? "mt-3" : "mt-5";
   return (
     <>
-      {request.task !== undefined && (
+      {request.task !== undefined && request.task.status === "pending" && (
         <div
           className={cn(
             spacing,

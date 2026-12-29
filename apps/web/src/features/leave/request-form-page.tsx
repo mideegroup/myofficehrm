@@ -1,4 +1,5 @@
 import {
+  Alert,
   Button,
   Card,
   CardContent,
@@ -18,7 +19,7 @@ import {
 } from "@myofficehrm/ui";
 import { Paperclip } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
@@ -86,6 +87,49 @@ export function stateFromRequest(r: LeaveRequestDto): FormState {
   };
 }
 
+/** The `/leave` sheet's expansion handoff — the whole edit session
+ *  (unsaved fields, the clean baseline `initial` dirty detection
+ *  compares against, and the visible validation errors) travelling in
+ *  router location state so expanding mid-edit continues the session
+ *  on the full-page form instead of discarding it. */
+export interface LeaveRequestEditHandoff {
+  kind: "leave-request-edit-handoff";
+  requestId: string;
+  form: FormState;
+  initial: FormState;
+  errors: Record<string, string>;
+}
+
+/** Shape-checks are deliberately shallow — the producer is the in-app
+ *  sheet — but a missing/mismatched payload must fall back to the
+ *  canonical draft state, never crash or clone nonsense. */
+export function leaveEditHandoffFromState(
+  state: unknown,
+  requestId: string | undefined,
+): LeaveRequestEditHandoff | null {
+  if (typeof state !== "object" || state === null) return null;
+  const candidate = state as Partial<LeaveRequestEditHandoff>;
+  if (candidate.kind !== "leave-request-edit-handoff") return null;
+  if (typeof candidate.requestId !== "string") return null;
+  if (candidate.requestId !== requestId) return null;
+  if (typeof candidate.form !== "object" || candidate.form === null) {
+    return null;
+  }
+  if (typeof candidate.initial !== "object" || candidate.initial === null) {
+    return null;
+  }
+  return {
+    kind: "leave-request-edit-handoff",
+    requestId: candidate.requestId,
+    form: candidate.form,
+    initial: candidate.initial,
+    errors:
+      typeof candidate.errors === "object" && candidate.errors !== null
+        ? candidate.errors
+        : {},
+  };
+}
+
 /**
  * `/leave/new` + `/leave/requests/:id/edit` — the descriptor-driven
  * request form (P3-T9; leave.md §8.1's draft/submit pair). EVERY
@@ -104,7 +148,17 @@ export function stateFromRequest(r: LeaveRequestDto): FormState {
 export function RequestFormPage({ edit = false }: { edit?: boolean }) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const guardedNav = useGuardedNavigate();
+  /** The sheet's expansion handoff is a mount-time input: captured once
+   *  so the consume-and-clear navigation below can't re-read it, and so
+   *  a re-render never re-applies it over the user's newer edits. */
+  const handoffRef = useRef<LeaveRequestEditHandoff | null>(null);
+  const handoffCaptured = useRef(false);
+  if (!handoffCaptured.current) {
+    handoffCaptured.current = true;
+    handoffRef.current = leaveEditHandoffFromState(location.state, id);
+  }
 
   const [descriptors, setDescriptors] = useState<Map<
     string,
@@ -171,14 +225,29 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
             });
           }
           if (r.status !== "draft") {
-            // A non-draft is immutable — bounce to the detail view.
+            // A non-draft is immutable — bounce to the detail view. A
+            // handoff dies here too: the record is no longer editable,
+            // so its unsaved state is correctly abandoned.
             guardedNav(`/leave/requests/${r.id}`);
             return;
           }
           setRequest(r);
-          const s = stateFromRequest(r);
-          setForm(s);
-          setInitial(s);
+          const handoff = handoffRef.current;
+          if (handoff !== null) {
+            handoffRef.current = null;
+            setForm(handoff.form);
+            setInitial(handoff.initial);
+            setErrors(handoff.errors);
+            // Consume-and-clear: the payload must not survive in the
+            // history entry — a later reload or Back re-entry would
+            // otherwise re-apply state the user may have saved or
+            // discarded since.
+            navigate(".", { replace: true, state: null });
+          } else {
+            const s = stateFromRequest(r);
+            setForm(s);
+            setInitial(s);
+          }
         }
         setDescriptors(map);
       })
@@ -486,12 +555,17 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
               <div className="grid gap-5 sm:grid-cols-2">
                 <Field
                   label={t("leave.form.field.date")}
+                  htmlFor="date"
                   required
                   error={errors["date"] ?? errors["startDate"]}
                 >
                   <DatePicker
+                    id="date"
                     value={form.date ? pickerDateFromBiz(form.date) : undefined}
                     onChange={(d) => set("date", d ? bizDateFromPicker(d) : "")}
+                    aria-invalid={
+                      (errors["date"] ?? errors["startDate"]) !== undefined
+                    }
                   />
                 </Field>
                 <Field
@@ -518,10 +592,12 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                 <div className="grid gap-5 sm:grid-cols-2">
                   <Field
                     label={t("leave.form.field.startDate")}
+                    htmlFor="startDate"
                     required
                     error={errors["startDate"]}
                   >
                     <DatePicker
+                      id="startDate"
                       value={
                         form.startDate
                           ? pickerDateFromBiz(form.startDate)
@@ -530,14 +606,17 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                       onChange={(d) =>
                         set("startDate", d ? bizDateFromPicker(d) : "")
                       }
+                      aria-invalid={errors["startDate"] !== undefined}
                     />
                   </Field>
                   <Field
                     label={t("leave.form.field.endDate")}
+                    htmlFor="endDate"
                     required
                     error={errors["endDate"]}
                   >
                     <DatePicker
+                      id="endDate"
                       value={
                         form.endDate
                           ? pickerDateFromBiz(form.endDate)
@@ -546,6 +625,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                       onChange={(d) =>
                         set("endDate", d ? bizDateFromPicker(d) : "")
                       }
+                      aria-invalid={errors["endDate"] !== undefined}
                     />
                   </Field>
                 </div>
@@ -644,14 +724,14 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
             )}
 
             {topError && (
-              <p role="alert" className="text-xs font-medium text-destructive">
+              <Alert tone="danger">
                 {topError.message}
                 {topError.code && (
                   <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
                     {topError.code}
                   </span>
                 )}
-              </p>
+              </Alert>
             )}
 
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-5">

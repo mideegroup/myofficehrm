@@ -151,6 +151,7 @@ export function DatePicker({
           aria-describedby={ariaDescribedBy}
           className={cn(
             "flex h-9 w-52 items-center gap-2 rounded-lg border border-input bg-background px-2.5 text-left text-sm tabular-nums shadow-sm transition-colors",
+            "aria-invalid:border-destructive aria-invalid:ring-destructive/30",
             "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
             "disabled:cursor-not-allowed disabled:opacity-50",
             className,

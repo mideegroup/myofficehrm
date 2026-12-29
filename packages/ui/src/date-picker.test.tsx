@@ -11,4 +11,14 @@ describe("DatePicker", () => {
 
     expect(screen.getByText("Dec 29, 2026")).toBeTruthy();
   });
+
+  it("exposes invalid state on the trigger", () => {
+    render(<DatePicker aria-invalid onChange={() => undefined} />);
+
+    const trigger = screen.getByRole("button");
+    expect(trigger.getAttribute("aria-invalid")).toBe("true");
+    // The destructive treatment hooks the attribute like Input/Textarea/
+    // Select — the regression this guards is the styling never rendering.
+    expect(trigger.className).toContain("aria-invalid:border-destructive");
+  });
 });

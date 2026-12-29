@@ -7,6 +7,50 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Leave form/detail polish — truthful approval lane, invalid picker
+  treatment, label association** (2026-12-30, `feature/leave-ui-refactor`;
+  web, shared UI, and docs only, no spec/API change): the detail surfaces no
+  longer contradict themselves on decided requests — the routing lane in the
+  shared `RequestDetailExtras` now renders only while the bound approval
+  task is genuinely `pending`, since a decided or cancelled task kept
+  showing "Awaiting decision" copy next to the outcome rows; live pending
+  decisions keep the lane unchanged on both the standalone page and the
+  sheet. The shared `DatePicker` trigger now carries the same
+  `aria-invalid` destructive border/ring treatment as `Input`,
+  `Textarea`, and `Select` — previously invalid marking never rendered on
+  any picker even where consumers passed the attribute. The full-page leave
+  form wires its three date fields end-to-end (`Field htmlFor` + trigger
+  `id` + `aria-invalid`), so the labels are programmatically associated
+  with their picker buttons and failed validation visibly marks exactly the
+  offending pickers, and its form-level server error now uses the shared
+  danger `Alert` banner anatomy in place of a bare destructive line,
+  matching the detail page and sheet. No routes, validation logic, mutation
+  behavior, or API contracts changed. Verification: focused regression tests
+  (label association, per-field invalid marking, danger-banner surfacing,
+  pending/decided lane), rendered Chromium probes at 1280×900 and 390×844 in
+  light and dark confirming the lane absence/presence and the destructive
+  picker treatment, plus the standard gates.
+- **Sheet expansion continues unsaved leave draft edits full-page** (2026-12-30,
+  `feature/leave-ui-refactor`; web + docs only, no spec/API change): expanding
+  the `/leave` row sheet while editing a draft no longer interrupts the session
+  with the discard confirmation. The expand click now carries the whole edit
+  session — unsaved fields, the clean baseline dirty detection compares
+  against, and the visible validation errors — in React Router location state
+  to `/leave/requests/:id/edit`, bypassing the unsaved-changes guard only when
+  that payload exists; read-mode and not-ready expansions keep the previous
+  guarded path to `/leave/requests/:id`. The full-page form still runs its
+  canonical detail GET first: a valid handoff addressed to the loaded draft
+  initializes the form (re-arming the dirty guard exactly as it stood in the
+  sheet) and is then cleared from the history entry so a later reload or
+  Back re-entry cannot re-apply it, while missing, malformed, mismatched, or
+  non-draft handoffs fall back to the existing canonical initialization and
+  non-draft bounce. Scope is same-tab SPA expansion only — no rowversion,
+  locking, multi-tab, beforeunload, API, or shared-package changes; the
+  shared Sheet primitive already owned the generic expand contract and is
+  untouched. Verification: `pnpm turbo build typecheck lint` 45/45, root
+  `pnpm test` 31/31 (web 306/306 incl. focused sheet-transfer and
+  form-handoff regression tests, shared UI 118/118), format check PASS,
+  `git diff --check` PASS.
 - **ESS leave page UI refactor + responsive polish** (2026-12-29,
   `feature/leave-ui-refactor`; web + docs only, no spec change): `/leave` now shows balance tiles in a two-column
   mobile/tablet and four-column desktop grid, prioritizing entitled balances

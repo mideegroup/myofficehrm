@@ -30,6 +30,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useNavigate } from "react-router";
 
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
@@ -59,7 +60,11 @@ import {
   requestEditable,
   useRequestDetail,
 } from "./request-detail-page";
-import { stateFromRequest, type FormState } from "./request-form-page";
+import {
+  stateFromRequest,
+  type FormState,
+  type LeaveRequestEditHandoff,
+} from "./request-form-page";
 
 /** Prototype field pattern (menu-item-sheet.tsx): a bordered row —
  *  muted label left, bold value in read mode or the input in edit
@@ -200,6 +205,7 @@ export function RequestDetailSheet({
   onClose: () => void;
   onRequestChanged: (request: LeaveRequestDto) => void;
 }) {
+  const navigate = useNavigate();
   const guardedNav = useGuardedNavigate();
   const expandHref =
     requestId === null ? undefined : `/leave/requests/${requestId}`;
@@ -365,6 +371,27 @@ export function RequestDetailSheet({
 
   const openFullPage = () => {
     if (expandHref === undefined || mutationBusy) return;
+    if (
+      editingReady &&
+      form !== null &&
+      initial !== null &&
+      requestId !== null
+    ) {
+      // The full-page form continues this exact edit session — nothing
+      // is discarded, so the unsaved-changes guard is bypassed ONLY
+      // when the handoff payload exists. Every other expand keeps the
+      // guarded path (read mode carries no state at all).
+      const handoff: LeaveRequestEditHandoff = {
+        kind: "leave-request-edit-handoff",
+        requestId,
+        form,
+        initial,
+        errors,
+      };
+      onClose();
+      navigate(`/leave/requests/${requestId}/edit`, { state: handoff });
+      return;
+    }
     guardedNav(expandHref, onClose);
   };
 

@@ -27,6 +27,16 @@ vi.mock("../../hooks/use-guarded-navigate", () => ({
   useGuardedNavigate: vi.fn(),
 }));
 
+/** The sheet's edit-session expansion handoff calls the router
+ *  directly (a state-carrying transfer is not a guarded leave); every
+ *  other navigation in the tree still routes through the mocked
+ *  `useGuardedNavigate` above. */
+const navigateMock = vi.hoisted(() => vi.fn());
+vi.mock("react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-router")>()),
+  useNavigate: () => navigateMock,
+}));
+
 vi.mock("../../services/ess-leave", () => ({
   essLeaveApi: {
     balances: vi.fn(),
@@ -134,6 +144,7 @@ function defaultRequests(): LeaveRequestDto[] {
 describe("LeavePage", () => {
   beforeEach(() => {
     guardedNavigateMock.mockReset();
+    navigateMock.mockReset();
     useGuardedNavigateMock
       .mockReset()
       .mockReturnValue((to: string, extras?: () => void) => {
@@ -298,6 +309,7 @@ describe("LeavePage", () => {
     expect(guardedNavigateMock).toHaveBeenCalledWith(
       "/leave/requests/request-current",
     );
+    expect(navigateMock).not.toHaveBeenCalled();
   });
 
   it("shows accurate start and end facts in the read sheet", async () => {
@@ -371,7 +383,7 @@ describe("LeavePage", () => {
     expect(within(sheet).queryByText("Half days")).toBeNull();
   });
 
-  it("edits a draft in the sheet and guards expansion while unsaved", async () => {
+  it("edits a draft in the sheet and guards close while unsaved", async () => {
     const year = new Date().getFullYear();
     const draft = request(
       "request-draft",
@@ -402,17 +414,6 @@ describe("LeavePage", () => {
     await user.clear(reason);
     await user.type(reason, "updated reason");
 
-    await user.click(
-      within(sheet).getByRole("link", { name: "Open full page" }),
-    );
-    const unsaved = await screen.findByRole("dialog", {
-      name: "You have unsaved changes",
-    });
-    expect(guardedNavigateMock).not.toHaveBeenCalled();
-
-    await user.click(
-      within(unsaved).getByRole("button", { name: "Keep editing" }),
-    );
     await user.click(within(sheet).getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
@@ -453,6 +454,99 @@ describe("LeavePage", () => {
       ).toBeNull(),
     );
     expect(guardedNavigateMock).not.toHaveBeenCalled();
+  });
+
+  it("transfers an unsaved sheet edit to the full-page edit route on expand", async () => {
+    const year = new Date().getFullYear();
+    const draft = request(
+      "request-draft",
+      "annual",
+      `${year}-11-01`,
+      `${year}-11-02`,
+      "draft reason",
+      "draft",
+    );
+    listRequestsMock.mockResolvedValue({ items: [draft], nextCursor: null });
+    getRequestMock.mockResolvedValue(draft);
+    const user = userEvent.setup();
+    render(<LeavePage />);
+
+    await user.click(await screen.findByText("draft reason"));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Leave request",
+    });
+    await user.click(
+      await within(sheet).findByRole("button", { name: "Edit" }),
+    );
+    const reason = within(sheet).getByPlaceholderText(
+      "A short note for your approver…",
+    );
+    await user.clear(reason);
+    await user.type(reason, "updated reason");
+
+    await user.click(
+      within(sheet).getByRole("link", { name: "Open full page" }),
+    );
+
+    // No discard confirmation — the edit session travels with the
+    // navigation instead of being abandoned.
+    expect(
+      screen.queryByRole("dialog", { name: "You have unsaved changes" }),
+    ).toBeNull();
+    expect(guardedNavigateMock).not.toHaveBeenCalled();
+    expect(navigateMock).toHaveBeenCalledWith(
+      "/leave/requests/request-draft/edit",
+      expect.objectContaining({
+        state: expect.objectContaining({
+          kind: "leave-request-edit-handoff",
+          requestId: "request-draft",
+          errors: {},
+          form: expect.objectContaining({
+            leaveTypeId: "annual",
+            startDate: `${year}-11-01`,
+            endDate: `${year}-11-02`,
+            reason: "updated reason",
+          }),
+          initial: expect.objectContaining({ reason: "draft reason" }),
+        }),
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Leave request" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("keeps the guarded expansion when the sheet edit state is not ready", async () => {
+    const year = new Date().getFullYear();
+    const draft = request(
+      "request-draft",
+      "annual",
+      `${year}-11-01`,
+      `${year}-11-02`,
+      "readable draft",
+      "draft",
+    );
+    listRequestsMock.mockResolvedValue({ items: [draft], nextCursor: null });
+    getRequestMock.mockResolvedValue(draft);
+    const user = userEvent.setup();
+    render(<LeavePage />);
+
+    await user.click(await screen.findByText("readable draft"));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Leave request",
+    });
+
+    // Read mode carries no edit session: expansion stays on the
+    // canonical detail route through the guarded-navigate path.
+    await user.click(
+      within(sheet).getByRole("link", { name: "Open full page" }),
+    );
+    expect(navigateMock).not.toHaveBeenCalled();
+    expect(guardedNavigateMock).toHaveBeenCalledWith(
+      "/leave/requests/request-draft",
+    );
   });
 
   it("preserves the canonical attachment across repeated draft saves", async () => {
