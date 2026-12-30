@@ -66,8 +66,16 @@ export function SecuritySheetShell({
    *  topmost dirty entry, so only the actually-dirty sheet ever
    *  prompts, and exactly one data-router blocker exists across all
    *  of them. Rendered at the shell root so the dialog node exists
-   *  even while this sheet is closed or clean. */
-  const guard = useUnsavedChangesGuard(dirty);
+   *  even while this sheet is closed or clean.
+   *
+   *  The dirty flag is masked by `open`: the sheets stay mounted after
+   *  closing and their fields reset only when reopened, so a discarded
+   *  close would otherwise leave the registration dirty forever —
+   *  every later navigation prompting for an editor nobody can see.
+   *  A closed sheet holds no protectable state by construction: the
+   *  close either ran through the Discard confirmation (edits
+   *  abandoned deliberately) or through submit/cancel. */
+  const guard = useUnsavedChangesGuard(open && dirty);
 
   return (
     <>

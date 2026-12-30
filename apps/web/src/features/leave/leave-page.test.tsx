@@ -3,6 +3,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -45,6 +46,7 @@ vi.mock("../../services/ess-leave", () => ({
     updateDraft: vi.fn(),
     submitRequest: vi.fn(),
     cancelRequest: vi.fn(),
+    uploadAttachment: vi.fn(),
   },
 }));
 
@@ -56,6 +58,13 @@ const getRequestMock = vi.mocked(essLeaveApi.getRequest);
 const updateDraftMock = vi.mocked(essLeaveApi.updateDraft);
 const submitRequestMock = vi.mocked(essLeaveApi.submitRequest);
 const cancelRequestMock = vi.mocked(essLeaveApi.cancelRequest);
+const uploadAttachmentMock = vi.mocked(essLeaveApi.uploadAttachment);
+
+function fileInput(): HTMLInputElement {
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+  if (input === null) throw new Error("file input missing");
+  return input;
+}
 
 function balance(
   id: string,
@@ -809,6 +818,7 @@ describe("sheet attachment replace flow", () => {
     updateDraftMock.mockReset();
     submitRequestMock.mockReset();
     cancelRequestMock.mockReset();
+    uploadAttachmentMock.mockReset();
   });
 
   afterEach(() => {
@@ -929,6 +939,60 @@ describe("sheet attachment replace flow", () => {
         expect.objectContaining({ attachmentFileObjectId: null }),
       ),
     );
+  });
+
+  it("uploads the replacement object when it matches the previous file's name and size", async () => {
+    // Regression: a successful upload used to leave the previous File
+    // in the controlled picker list. FileUpload dedups by name+size
+    // against that list, so re-picking a corrected file of the same
+    // name and byte length skipped the NEW object and re-uploaded the
+    // PREVIOUS one — the draft then saved the stale bytes.
+    const year = new Date().getFullYear();
+    const { draft, detail } = attachedDraft(year);
+    listRequestsMock.mockResolvedValue({ items: [draft], nextCursor: null });
+    getRequestMock.mockResolvedValue(detail);
+    const fileObject = (id: string) => ({
+      id,
+      originalName: "certificate.pdf",
+      mimeDetected: "application/pdf",
+      sizeBytes: 128,
+      status: "clean",
+      createdAt: "2026-11-01T00:00:00.000Z",
+    });
+    uploadAttachmentMock
+      .mockResolvedValueOnce(fileObject("file-2"))
+      .mockResolvedValueOnce(fileObject("file-3"));
+    const user = userEvent.setup();
+    render(<LeavePage />);
+
+    await user.click(await screen.findByText("attached draft"));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Leave request",
+    });
+    await user.click(
+      await within(sheet).findByRole("button", { name: "Edit" }),
+    );
+    await user.click(
+      within(sheet).getByRole("button", { name: "Replace file" }),
+    );
+
+    // First replacement — 128 bytes either way, same name.
+    const first = new File(["x".repeat(128)], "certificate.pdf");
+    fireEvent.change(fileInput(), { target: { files: [first] } });
+    await waitFor(() => expect(uploadAttachmentMock).toHaveBeenCalledTimes(1));
+    expect(uploadAttachmentMock.mock.calls[0]?.[0]).toBe(first);
+    expect(await within(sheet).findByText("certificate.pdf")).toBeTruthy();
+
+    // Second replacement — same name, same byte length, distinct object.
+    await user.click(
+      within(sheet).getByRole("button", { name: "Replace file" }),
+    );
+    const second = new File(["y".repeat(128)], "certificate.pdf");
+    fireEvent.change(fileInput(), { target: { files: [second] } });
+
+    await waitFor(() => expect(uploadAttachmentMock).toHaveBeenCalledTimes(2));
+    // Strict identity — deep equality cannot tell the two files apart.
+    expect(uploadAttachmentMock.mock.calls[1]?.[0]).toBe(second);
   });
 });
 

@@ -2,6 +2,7 @@
 
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import {
   createMemoryRouter,
   RouterProvider,
@@ -32,6 +33,27 @@ function ShellHost({
       open
       dirty={dirty}
       onClose={onClose}
+      title="Change password"
+      summary={<p>summary</p>}
+      footer={<button type="button">Save</button>}
+    >
+      <p>body</p>
+    </SecuritySheetShell>
+  );
+}
+
+/** Stateful host mirroring the real pages: the shell stays mounted
+ *  after closing (the parent flips only `open`), and the dirty flag
+ *  is whatever the sheet's field state last computed — closing
+ *  through Discard does NOT reset it, because the reset runs on the
+ *  next open. */
+function StatefulHost({ dirty }: { dirty: boolean }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <SecuritySheetShell
+      open={open}
+      dirty={dirty}
+      onClose={() => setOpen(false)}
       title="Change password"
       summary={<p>summary</p>}
       footer={<button type="button">Save</button>}
@@ -160,6 +182,33 @@ describe("SecuritySheetShell unsaved-changes protection", () => {
     await back(router);
 
     expect(await screen.findByTestId("home")).toBeTruthy();
+    expect(dialog()).toBeNull();
+  });
+
+  it("a discarded close does not prompt again on the next navigation", async () => {
+    // Regression: the shell stays mounted after closing and its dirty
+    // flag survives (fields reset only on the next open) — without the
+    // `open &&` mask the registration stayed dirty forever, so the
+    // navigation right AFTER a confirmed discard prompted a second
+    // time for an editor nobody could see.
+    const user = userEvent.setup();
+    render(<StatefulHost dirty />);
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(
+      await screen.findByRole("dialog", { name: "You have unsaved changes" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+
+    // The sheet is closed; the discard already accounted for the
+    // edits. The next leave must run without asking again.
+    let ran = false;
+    await act(async () =>
+      guardedLeave(() => {
+        ran = true;
+      }),
+    );
+    expect(ran).toBe(true);
     expect(dialog()).toBeNull();
   });
 });

@@ -495,6 +495,12 @@ export function RequestDetailSheet({
         originalName: uploaded.originalName,
         status: uploaded.status,
       });
+      // The selection is spent once the descriptor holds the truth —
+      // leaving it in the controlled list makes the picker's
+      // name+size dedup keep the OLD File object when a replacement
+      // selection matches it, so a corrected same-name same-size file
+      // would silently re-upload the previous bytes.
+      setFiles([]);
       setReplacingAttachment(false);
     } catch (e) {
       if (generation !== uploadGeneration.current) return;

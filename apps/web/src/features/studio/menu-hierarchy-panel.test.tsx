@@ -311,6 +311,37 @@ describe("MenuHierarchyPanel unsaved-changes guard composition", () => {
     );
   });
 
+  it("a discarded sheet close does not prompt again on the next navigation", async () => {
+    // Regression: the item sheet stays mounted after closing and its
+    // field state resets only on the next open — without the `open &&`
+    // mask, the discard that already closed the sheet left the guard
+    // registration dirty, so the very next navigation prompted again
+    // for an editor nobody could see.
+    const user = userEvent.setup();
+    await renderPanel([]);
+    await dirtySheetViaNewItem();
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(
+      await screen.findByRole("dialog", { name: "You have unsaved changes" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() =>
+      expect(document.querySelector("#menu-item-label")).toBeNull(),
+    );
+
+    let ran = false;
+    await act(async () =>
+      guardedLeave(() => {
+        ran = true;
+      }),
+    );
+    expect(ran).toBe(true);
+    expect(
+      screen.queryByRole("dialog", { name: "You have unsaved changes" }),
+    ).toBeNull();
+  });
+
   it("a clean sheet closes freely even while the tree underneath is dirty", async () => {
     // close ≠ leave: the sheet holds no edits of its own, and closing
     // it discards nothing — the dirty tree state survives the close,

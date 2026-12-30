@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,6 +48,13 @@ const useGuardedNavigateMock = vi.mocked(useGuardedNavigate);
 const balancesMock = vi.mocked(essLeaveApi.balances);
 const getRequestMock = vi.mocked(essLeaveApi.getRequest);
 const updateDraftMock = vi.mocked(essLeaveApi.updateDraft);
+const uploadAttachmentMock = vi.mocked(essLeaveApi.uploadAttachment);
+
+function fileInput(): HTMLInputElement {
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+  if (input === null) throw new Error("file input missing");
+  return input;
+}
 
 function balance(id: string, name: string): EssLeaveBalanceEntry {
   return {
@@ -496,6 +510,48 @@ describe("RequestFormPage attachment replace flow", () => {
         expect.objectContaining({ attachmentFileObjectId: null }),
       ),
     );
+  });
+
+  it("uploads the replacement object when it matches the previous file's name and size", async () => {
+    // Regression: a successful upload used to leave the previous File
+    // in the controlled picker list. FileUpload dedups by name+size
+    // against that list, so re-picking a corrected file of the same
+    // name and byte length skipped the NEW object and re-uploaded the
+    // PREVIOUS one — the draft then saved the stale bytes.
+    const user = userEvent.setup();
+    const fileObject = (id: string) => ({
+      id,
+      originalName: "certificate.pdf",
+      mimeDetected: "application/pdf",
+      sizeBytes: 128,
+      status: "clean",
+      createdAt: "2026-11-01T00:00:00.000Z",
+    });
+    uploadAttachmentMock
+      .mockReset()
+      .mockResolvedValueOnce(fileObject("file-2"))
+      .mockResolvedValueOnce(fileObject("file-3"));
+    renderEdit(null);
+
+    await screen.findByDisplayValue("stored reason");
+    await user.click(screen.getByRole("button", { name: "Replace file" }));
+
+    // First replacement — 128 bytes either way, same name.
+    const first = new File(["x".repeat(128)], "certificate.pdf");
+    fireEvent.change(fileInput(), { target: { files: [first] } });
+    await waitFor(() => expect(uploadAttachmentMock).toHaveBeenCalledTimes(1));
+    expect(uploadAttachmentMock.mock.calls[0]?.[0]).toBe(first);
+    // The descriptor now reflects the first upload.
+    expect(await screen.findByText("certificate.pdf")).toBeTruthy();
+
+    // Second replacement — same name, same byte length, distinct object.
+    await user.click(screen.getByRole("button", { name: "Replace file" }));
+    const second = new File(["y".repeat(128)], "certificate.pdf");
+    fireEvent.change(fileInput(), { target: { files: [second] } });
+
+    await waitFor(() => expect(uploadAttachmentMock).toHaveBeenCalledTimes(2));
+    // Strict identity — deep equality cannot tell the two files apart.
+    expect(uploadAttachmentMock.mock.calls[1]?.[0]).toBe(second);
   });
 });
 

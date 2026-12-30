@@ -1399,6 +1399,35 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Closed sheets no longer keep blocking navigation + same-name/same-size
+  attachment replacement uploads the new file** (2026-12-30,
+  `feature/leave-ui-refactor`, uncommitted pending owner review; web +
+  docs only, no spec/API change). Two review findings on the surfaces
+  touched by the guard migration and the leave replace-mode round:
+  *(closed sheets)* the account-security shells and the studio menu-item
+  sheet stay mounted after closing — the parent flips only `open` — and
+  their field state resets on the next OPEN, so the dirty flag that fed
+  `useUnsavedChangesGuard` survived a confirmed discard close; the very
+  next sidebar or browser navigation then re-prompted for an editor
+  nobody could see. Both shells now register `open && dirty` — a closed
+  instance counts as clean — while rendering the shared guard
+  unconditionally as before, so a closed instance can still own the
+  single router blocker on behalf of other editors. *(attachment
+  replacement)* a successful upload in either leave editor left the
+  previous `File` object in the controlled picker list, and
+  `FileUpload`'s name+size dedup skips an incoming selection that
+  matches a listed file — re-picking a corrected file with the same
+  name and byte length therefore re-uploaded the PREVIOUS object's
+  bytes and the draft saved the stale version. Both editors now clear
+  the controlled selection when the upload succeeds (the staged
+  attachment descriptor is untouched — it is still replaced only by a
+  successful replacement or the explicit Remove). Verification: focused
+  regression tests — navigate-after-discard passes clean in both the
+  security-shell harness and the menu-builder composition, and both
+  leave editors receive a distinct same-name/same-size second `File`
+  object at the upload service, each proven failing against the
+  pre-fix code by mutation toggle.
+
 - **Platform navigation guard extended to studio menu items and account
   security sheets** (2026-12-30, `feature/leave-ui-refactor`, uncommitted
   pending owner review; web + docs only, no spec/API change). The studio
