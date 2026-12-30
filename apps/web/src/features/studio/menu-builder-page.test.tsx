@@ -491,6 +491,34 @@ describe("publishing and discarding", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the menu selected until a confirmed publish has settled", async () => {
+    const { user } = await open();
+    await press(user, "Edit");
+    await button("Add top-level item");
+    reorder();
+    let lockTaken = (_: RecordLock) => {};
+    take.mockImplementationOnce(
+      () => new Promise((resolve) => (lockTaken = resolve)),
+    );
+    await press(user, "Save & publish");
+    await confirm(user, "Publish this draft?", "Publish");
+
+    /* `inert` stops these clicks in a browser; jsdom does not. */
+    await rowAction(user, "Other menu", "Edit");
+    await user.click(screen.getByText("Other menu"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Other menu").closest("[inert]")).not.toBeNull();
+
+    lockTaken(THEIR_LOCK);
+    await waitFor(() => expect(publish).toHaveBeenCalledWith("copy", 2));
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(patch.mock.calls[0]![0]).toBe("copy");
+    expect(take).not.toHaveBeenCalledWith({ ...LOCK, recordId: "other" });
+    await waitFor(() =>
+      expect(screen.getByText("Other menu").closest("[inert]")).toBeNull(),
+    );
+  });
+
   it("a copy that changed since it was loaded is shown, not published", async () => {
     openCopy(3);
     const { user } = await open();
@@ -597,9 +625,51 @@ describe("publishing and discarding", () => {
     );
     await press(user, "Discard editing copy");
     await confirm(user, "Discard this editing copy?", "Discard editing copy");
-    await waitFor(() => expect(discard).toHaveBeenCalledWith("copy", 3));
+    await waitFor(() =>
+      expect(discard).toHaveBeenCalledWith("copy", 3, "archived"),
+    );
     /* The server refuses to lock an archived menu. */
     expect(take).not.toHaveBeenCalled();
+  });
+
+  it("an archived menu restored meanwhile is reviewed again, then discarded under its lock", async () => {
+    openCopy(3, "live", {
+      status: "suspended",
+      deletedAt: "2026-02-01T00:00:00Z",
+    });
+    const { user } = await open(ALL, "Other menu");
+    await user.click(screen.getByRole("combobox", { name: "View" }));
+    await user.click(await screen.findByRole("option", { name: "Archived" }));
+    await rowAction(
+      user,
+      await screen
+        .findByText("Editing copy — Live menu")
+        .then((node) => node.textContent!),
+      "Review and discard",
+    );
+    await press(user, "Discard editing copy");
+
+    /* Dana restores the menu and edits the copy: same version, new lock. */
+    openCopy(3, "live", { status: "suspended", deletedAt: null });
+    discard.mockRejectedValueOnce(
+      new ApiError({
+        code: "STUDIO_DEF_STATE_INVALID",
+        message: "Studio definition cannot cancel editing as archived",
+        status: 409,
+      }),
+    );
+    await confirm(user, "Discard this editing copy?", "Discard editing copy");
+    await screen.findByText(/This menu was restored while/);
+    expect(menus.has("copy")).toBe(true);
+
+    /* The live menu is on screen now, so discarding it asks for the lock. */
+    take.mockRejectedValueOnce(locked());
+    await press(user, "Discard editing copy");
+    await confirm(user, "Discard this editing copy?", "Discard editing copy");
+    await screen.findByRole("dialog", {
+      name: "Someone else is editing this record",
+    });
+    expect(discard).toHaveBeenCalledTimes(1);
   });
 
   it("Discard sends the version on screen and returns to the live menu", async () => {

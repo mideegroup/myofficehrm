@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
 import { t } from "../../i18n";
 import { valuesEqual } from "../../lib/merge-draft";
+import { ApiError } from "../../services/api";
 import { studioApi } from "../../services/studio";
 import type {
   MenuItemInput,
@@ -126,6 +127,8 @@ export function MenuHierarchyPanel({
   permissionOptions,
   editing,
   startingEdit,
+  saving,
+  onSavingChange,
   onStartEditing,
   onStopEditing,
   withLock,
@@ -141,6 +144,10 @@ export function MenuHierarchyPanel({
   /** This user holds the record lock and `record` is the row to write. */
   editing: boolean;
   startingEdit: boolean;
+  /** A save, publish or discard is on its way. The page keeps the
+   *  selection and the tree as they are until it has settled. */
+  saving: boolean;
+  onSavingChange: (saving: boolean) => void;
   onStartEditing: (canonicalId: string) => void;
   /** Ends the edit session; the editing copy stays. */
   onStopEditing: () => void;
@@ -158,7 +165,6 @@ export function MenuHierarchyPanel({
   >(null);
   const [sheet, setSheet] = useState<SheetState>({ kind: "closed" });
   const [pending, setPending] = useState<PendingConfirm | null>(null);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   const status = String(record?.status ?? record?.state ?? "");
@@ -262,17 +268,18 @@ export function MenuHierarchyPanel({
     setBaseline(JSON.stringify(treeToItems(itemsToTree(saved))));
   };
 
-  /** Saves the working tree through the controller — `false` when a 409
-   *  handed over to the conflict modal. */
-  const saveItems = async (): Promise<boolean> => {
+  /** Saves the working tree through the controller. Resolves with the
+   *  version it wrote, or `undefined` when a 409 handed over to the
+   *  conflict modal. */
+  const saveItems = async (): Promise<number | undefined> => {
     content.controller.setDraft((draft) => ({ ...draft, items }));
     const outcome = await content.controller.save();
     if (outcome.status === "error") throw outcome.error;
-    if (outcome.status !== "saved") return false;
+    if (outcome.status !== "saved") return undefined;
     /* The written tree is the new saved baseline — set it before the
      * refetch lands so a normalized round-trip can't read as unsaved. */
     setBaseline(JSON.stringify(items));
-    return true;
+    return outcome.record.rowversion;
   };
 
   /** Reconcile the JSON buffer against the displayed record. The buffer
@@ -294,7 +301,7 @@ export function MenuHierarchyPanel({
   }, [items, view, record, jsonBuffer]);
 
   const persistItems = async (patch: () => Promise<boolean>) => {
-    setSaving(true);
+    onSavingChange(true);
     try {
       if (!(await patch())) return;
       setError(null);
@@ -303,7 +310,7 @@ export function MenuHierarchyPanel({
     } catch (err) {
       setError(err);
     } finally {
-      setSaving(false);
+      onSavingChange(false);
     }
   };
 
@@ -328,6 +335,25 @@ export function MenuHierarchyPanel({
     return true;
   };
 
+  /** Discards an archived menu's copy. Nobody can lock, or be editing, an
+   *  archived menu, so there is no lock to take; the server refuses if the
+   *  menu has been restored since. Then the live menu is shown, and
+   *  discarding it is a new decision that takes the lock. */
+  const discardArchived = async (
+    id: string,
+    version: number,
+  ): Promise<boolean> => {
+    try {
+      return await act(() => studioApi.cancelMenuEdit(id, version, "archived"));
+    } catch (err) {
+      if (!(err instanceof ApiError && err.code === "STUDIO_DEF_STATE_INVALID"))
+        throw err;
+      onLoaded(await studioApi.getMenu(id));
+      onChanged();
+      throw new Error(t("studio.menuBuilder.restoredMeanwhile"));
+    }
+  };
+
   const runPending = async () => {
     if (pending === null || record === null) return;
     const kind = pending.kind;
@@ -341,36 +367,36 @@ export function MenuHierarchyPanel({
       setSheet({ kind: "closed" });
       return;
     }
-    /* publish — PATCH the pending tree first when dirty, then publish.
-     * A stale CONTENT save (§10.1) stops before publish: the conflict
-     * modal resolves it and the user publishes again. */
-    const shownVersion = () =>
+    /* Everything below is what the user confirmed: this menu, this tree
+     * (`items`, through `saveItems`), and this version. Taking the lock
+     * takes time, and nothing that happens meanwhile may redirect the
+     * write or swap in content they have not seen. */
+    const confirmed =
       content.controller.getState().baseline?.rowversion ?? record.rowversion;
-    /* The version the user confirmed. A refetch landing while the lock is
-     * being taken must not swap in one they have not seen. */
-    const confirmed = shownVersion();
+    /* publish — PATCH the pending tree first when dirty, then publish
+     * exactly the version that wrote. A stale CONTENT save (§10.1) stops
+     * before publish: the conflict modal resolves it and the user
+     * publishes again. */
     const run = async (): Promise<boolean> => {
+      if (liveState.current.recordId !== record.id) return false;
       if (kind === "discard-copy")
         return act(() => studioApi.cancelMenuEdit(record.id, confirmed));
-      const save = liveState.current.dirty;
-      if (save && !(await saveItems())) return false;
-      const version = save ? shownVersion() : confirmed;
+      const version = dirty ? await saveItems() : confirmed;
+      if (version === undefined) return false;
       return act(() => studioApi.publishMenu(record.id, version));
     };
     void persistItems(async () => {
+      if (!live) return discardArchived(record.id, confirmed);
       let done = false;
-      const action = async () => {
+      await withLock(record.canonicalId, async () => {
         done = await run();
-      };
-      /* Nobody can lock, or be editing, an archived menu. An import can
-       * still leave it a copy, which has to be discardable. */
-      if (live) await withLock(record.canonicalId, action);
-      else await action();
+      });
       return done;
     });
   };
 
-  const saveContent = () => void persistItems(saveItems);
+  const saveContent = () =>
+    void persistItems(async () => (await saveItems()) !== undefined);
 
   /* Conflict-modal resolutions — the controller transitions first, then
    * the working tree follows the controller's resolved state. */
@@ -381,7 +407,7 @@ export function MenuHierarchyPanel({
     onChanged();
   };
   const conflictKeepMine = async () => {
-    setSaving(true);
+    onSavingChange(true);
     try {
       const outcome = await content.controller.keepMine();
       if (outcome.status === "saved") {
@@ -393,7 +419,7 @@ export function MenuHierarchyPanel({
         setError(outcome.error);
       }
     } finally {
-      setSaving(false);
+      onSavingChange(false);
     }
   };
   const conflictDismiss = () => {

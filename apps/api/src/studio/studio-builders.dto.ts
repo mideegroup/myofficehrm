@@ -54,9 +54,15 @@ export const menuVisibilityBodySchema = z.strictObject({
   name: z.string().trim().min(1).max(200).optional(),
   ...expectedRowversionShape,
 });
-/** Publish/unpublish/archive/cancel-edit — transitions with no other
- *  input. */
+/** Publish/unpublish/archive — transitions with no other input. */
 export const menuTransitionBodySchema = z.strictObject(expectedRowversionShape);
+/** Cancel-edit. `expectedVisibility` — sent by a caller who discards
+ *  without the record lock because the menu is archived (config-engine
+ *  §7.5): refused once the menu has been restored. */
+export const menuCancelEditBodySchema = z.strictObject({
+  ...expectedRowversionShape,
+  expectedVisibility: z.literal("archived").optional(),
+});
 export const menuPurgeBodySchema = z.strictObject({
   reason: z.string().trim().min(1).max(2000),
   name: z.string().trim().min(1).max(200).optional(),

@@ -947,7 +947,10 @@ by definition.
   versions grid shows identity and status only, so its actions bring the
   content into view and the decision is made there.
 - **An archived menu cannot be locked or edited.** An import may still
-  leave it an editing copy, which can be discarded without a lock.
+  leave it an editing copy, which can be discarded without a lock. That
+  discard says so (`expectedVisibility: "archived"`), and is refused with
+  `STUDIO_DEF_STATE_INVALID` once the menu has been restored: a restore
+  leaves the copy's `rowversion` alone, so the version cannot tell.
 - **Canonical content writes are workspace-scoped:** while a
   workspace exists, direct canonical content writes are blocked for
   everyone, because the workspace is then the artifact's only content

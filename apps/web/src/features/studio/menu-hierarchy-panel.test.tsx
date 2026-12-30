@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -42,7 +43,11 @@ vi.mock("../../services/studio", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../services/studio")>();
   return {
     ...actual,
-    studioApi: { ...actual.studioApi, patchMenu: vi.fn() },
+    studioApi: {
+      ...actual.studioApi,
+      patchMenu: vi.fn(),
+      publishMenu: vi.fn(),
+    },
   };
 });
 
@@ -112,7 +117,10 @@ const registry = {
 } as unknown as StudioRegistry;
 
 /** The panel mid-edit: the page holds the record lock for it. */
-const panel = (items: MenuItemRow[]) => (
+const panel = (
+  items: MenuItemRow[],
+  over: Partial<ComponentProps<typeof MenuHierarchyPanel>> = {},
+) => (
   <ShellSessionProvider session={session}>
     <MenuHierarchyPanel
       record={draft(items)}
@@ -123,11 +131,14 @@ const panel = (items: MenuItemRow[]) => (
       permissionOptions={[]}
       editing
       startingEdit={false}
+      saving={false}
+      onSavingChange={() => undefined}
       onStartEditing={() => undefined}
       onStopEditing={() => undefined}
       withLock={(_, action) => action().then(() => true)}
       onLoaded={() => undefined}
       onChanged={() => undefined}
+      {...over}
     />
   </ShellSessionProvider>
 );
@@ -239,6 +250,47 @@ describe("MenuHierarchyPanel", () => {
       ["hr-menu", 2],
       ["people", 1],
     ]);
+  });
+});
+
+describe("MenuHierarchyPanel while a publish waits for the lock", () => {
+  it("never writes a menu that took the confirmed one's place", async () => {
+    const user = userEvent.setup();
+    let lockTaken = () => {};
+    const withLock: ComponentProps<typeof MenuHierarchyPanel>["withLock"] = (
+      _,
+      action,
+    ) =>
+      new Promise((resolve) => {
+        lockTaken = () => void action().then(() => resolve(true));
+      });
+    const items = [itemRow("alpha", "Alpha", 1), itemRow("beta", "Beta", 2)];
+    const view = render(panel(items, { withLock }), {
+      wrapper: GuardedRouter,
+    });
+    await act(async () => undefined);
+    fireEvent.click(moveButton("Beta", "Move up"));
+    await user.click(screen.getByRole("button", { name: "Save & publish" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Publish",
+      }),
+    );
+
+    const other = {
+      ...draft([itemRow("pay", "Pay", 1), itemRow("tax", "Tax", 2)]),
+      id: "menu-2",
+      canonicalId: "menu-2",
+      rowversion: 9,
+    };
+    view.rerender(panel([], { withLock, record: other }));
+    await act(async () => undefined);
+    fireEvent.click(moveButton("Tax", "Move up"));
+    await act(async () => lockTaken());
+
+    expect(patchMenu).not.toHaveBeenCalled();
+    expect(vi.mocked(studioApi.publishMenu)).not.toHaveBeenCalled();
+    expect(row("Tax")).toBeTruthy();
   });
 });
 

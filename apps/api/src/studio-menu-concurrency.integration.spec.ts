@@ -905,10 +905,44 @@ describe("imports meeting an editor", () => {
         const copy = await menus.get(landed.definitionId, ada);
         const left = await menus.cancelEdit(copy.id, ada, {
           expectedRowversion: copy.rowversion,
+          expectedVisibility: "archived",
         });
         expect(left.id).toBe(created.id);
         expect(left.workspaceId).toBeNull();
         expect(left.deletedAt).not.toBeNull();
+      });
+    },
+  );
+
+  envIt(
+    "a discard reviewed while the menu was archived is refused once someone restored and locked it, though the copy never changed",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Ada", "Bo");
+      const [ada, bo] = actors as [AuthPrincipal, AuthPrincipal];
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Restored nav" }, ada);
+        await menus.publish(created.id, ada);
+        await menus.unpublish(created.id, ada);
+        await menus.archive(created.id, ada);
+        const landed = await importInto(created.key, "Restored nav", ada);
+        const reviewed = await menus.get(landed.definitionId, ada);
+
+        await menus.restore(created.id, bo);
+        await app
+          .get(RecordLockService)
+          .take({ recordType: MENU_RECORD_TYPE, recordId: created.id }, bo, {});
+        const editing = await menus.get(landed.definitionId, bo);
+        expect(editing.rowversion).toBe(reviewed.rowversion);
+
+        const refused = await menus
+          .cancelEdit(reviewed.id, ada, {
+            expectedRowversion: reviewed.rowversion,
+            expectedVisibility: "archived",
+          })
+          .catch((e: unknown) => e);
+        expect(code(refused)).toBe("STUDIO_DEF_STATE_INVALID");
+        expect(await menus.get(reviewed.id, bo)).toEqual(editing);
       });
     },
   );

@@ -63,6 +63,9 @@ export function MenuBuilderPage() {
   const [record, setRecord] = useState<StudioMenuDefinition | null>(null);
   const [recordLoading, setRecordLoading] = useState(false);
   const [reload, setReload] = useState(0);
+  /** The panel is saving, publishing or discarding. Until that settles the
+   *  selection stays put: the panel writes the record it is showing. */
+  const [saving, setSaving] = useState(false);
   /** Someone else is editing the menu a publish, discard or quick rename
    *  was meant for. */
   const [blockedBy, setBlockedBy] = useState<RecordLock | undefined>();
@@ -110,7 +113,7 @@ export function MenuBuilderPage() {
     // A post-action load can land outside the current view (e.g. a
     // restore from the Archived view) — follow it so the grid keeps
     // showing the loaded row selected.
-    if (detail.id !== record?.id && view !== "all") {
+    if (view !== "all") {
       const dest = viewOf(detail);
       if (dest !== view) setView(dest);
     }
@@ -137,6 +140,7 @@ export function MenuBuilderPage() {
 
   const startEditing = (canonicalId: string) => {
     if (
+      saving ||
       edit.status === "starting" ||
       (editing && target.current === canonicalId)
     )
@@ -194,6 +198,7 @@ export function MenuBuilderPage() {
 
   /** Loading another row discards the panel's unsaved edits — ask first. */
   const loadRow = (row: MenuVersionSummary, show = false) => {
+    if (saving) return;
     if (row.id === record?.id) fetchRow(row, show);
     else guardedLeave(() => fetchRow(row, show));
   };
@@ -206,6 +211,7 @@ export function MenuBuilderPage() {
     panel.current?.focus({ preventScroll: true });
   }, [reveal]);
   const changeView = (next: MenuView) => {
+    if (saving) return;
     if (record === null || next === "all" || viewOf(record) === next)
       setView(next);
     else guardedLeave(() => setView(next));
@@ -285,6 +291,8 @@ export function MenuBuilderPage() {
           value="builder"
           forceMount
           hidden={tab !== "builder"}
+          inert={saving}
+          aria-busy={saving}
           className="mt-4 space-y-4"
         >
           <MenuVersionsGrid
@@ -315,6 +323,8 @@ export function MenuBuilderPage() {
               permissionOptions={permissionOptions}
               editing={editing && editable}
               startingEdit={edit.status === "starting"}
+              saving={saving}
+              onSavingChange={setSaving}
               onStartEditing={startEditing}
               onStopEditing={edit.stop}
               withLock={withLock}

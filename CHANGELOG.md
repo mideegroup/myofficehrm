@@ -22,7 +22,9 @@ versioning follows SemVer once tagged releases begin.
   have not seen. **API changes:** `STUDIO_ARTIFACT_LOCKED` and the
   `lockedBy`/`lockedAt` fields on menus are gone; `POST
   /studio/menus/:id/publish` and `/cancel-edit` take an optional
-  `expectedRowversion`. No migration. In the Menu Builder, "Cancel editing"
+  `expectedRowversion`, and `/cancel-edit` an optional
+  `expectedVisibility: "archived"`. No migration. In the Menu Builder,
+  "Cancel editing"
   is now two actions: **Cancel** (keeps the copy) and **Discard editing
   copy**. The versions grid's publish and discard actions now open the
   content for review first. Renaming items on the Custom Menu Name tab

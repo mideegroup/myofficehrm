@@ -167,10 +167,19 @@ export const studioApi = {
       body: {},
       idempotencyKey: idem(),
     }),
-  cancelMenuEdit: (id: string, expectedRowversion?: number) =>
+  /** `expectedVisibility` — for a discard without the record lock: refused
+   *  (`STUDIO_DEF_STATE_INVALID`) once the menu is no longer archived. */
+  cancelMenuEdit: (
+    id: string,
+    expectedRowversion?: number,
+    expectedVisibility?: "archived",
+  ) =>
     apiData<StudioMenuDefinition>(`/studio/menus/${id}/cancel-edit`, {
       method: "POST",
-      body: precondition(expectedRowversion),
+      body: {
+        ...precondition(expectedRowversion),
+        ...(expectedVisibility === undefined ? {} : { expectedVisibility }),
+      },
     }),
   publishMenu: (id: string, expectedRowversion?: number) =>
     apiData<StudioMenuDefinition>(`/studio/menus/${id}/publish`, {

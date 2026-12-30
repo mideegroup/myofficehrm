@@ -27,6 +27,7 @@ import {
   listDashboardsQuerySchema,
   listMenusQuerySchema,
   listThemesQuerySchema,
+  menuCancelEditBodySchema,
   menuPurgeBodySchema,
   menuTransitionBodySchema,
   menuVisibilityBodySchema,
@@ -162,7 +163,7 @@ export class StudioMenusController {
     @Body() body: unknown,
     @Req() request: RequestWithId,
   ) {
-    const input = parseFormInput(menuTransitionBodySchema, body ?? {});
+    const input = parseFormInput(menuCancelEditBodySchema, body ?? {});
     return envelope(
       request,
       await this.defs.cancelEdit(idParam(id), actor, input),

@@ -813,11 +813,19 @@ export abstract class StudioCanonicalDefinitionService<
   }
 
   /** Discards the editing copy. Not how an edit session ends: leaving,
-   *  saving and cancelling release the record lock and keep the copy. */
+   *  saving and cancelling release the record lock and keep the copy.
+   *
+   *  `expectedVisibility: "archived"` is for a caller who holds no record
+   *  lock because an archived artifact has none to take. A restore leaves
+   *  the copy and its version alone, so the version cannot tell them that
+   *  the artifact is live again and someone may be editing the copy. The
+   *  row locks taken here order this against the restore. */
   async cancelEdit(
     id: string,
     actor: Actor,
-    precondition: RowversionPrecondition = {},
+    precondition: RowversionPrecondition & {
+      expectedVisibility?: "archived" | undefined;
+    } = {},
   ): Promise<Detail> {
     let key = "";
     const canonicalId = await this.repo.withTx(async (tx) => {
@@ -833,6 +841,12 @@ export abstract class StudioCanonicalDefinitionService<
         precondition,
         actor,
       );
+      const visibility = this.visibilityState(canonical);
+      if (
+        precondition.expectedVisibility !== undefined &&
+        visibility !== precondition.expectedVisibility
+      )
+        throw studioDefStateInvalid("cancel editing as archived", visibility);
       await this.deleteDefinition(tx, workspace.id);
       await this.writeAudit(tx, actor, {
         entityType: this.entityType,

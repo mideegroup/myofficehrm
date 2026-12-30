@@ -203,6 +203,8 @@ export const en: TranslationDictionary = {
     "Every change saved in the editing copy is lost, including changes other people made. The live menu is not affected.",
   "studio.menuBuilder.discardCopyDirtyBody":
     "Your unsaved changes and every change saved in the editing copy are lost, including changes other people made. The live menu is not affected.",
+  "studio.menuBuilder.restoredMeanwhile":
+    "This menu was restored while you were looking at it, and its editing copy was not discarded. Review it again before you discard it.",
   "studio.menuBuilder.editingCopyOf": "Editing copy — {{name}}",
   "studio.menuBuilder.copyOpenBanner":
     "This menu has an editing copy with unpublished changes. Publish or discard the copy before changing the live menu.",
