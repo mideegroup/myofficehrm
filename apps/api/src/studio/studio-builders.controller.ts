@@ -27,6 +27,7 @@ import {
   listDashboardsQuerySchema,
   listMenusQuerySchema,
   listThemesQuerySchema,
+  menuCancelEditBodySchema,
   menuPurgeBodySchema,
   menuTransitionBodySchema,
   menuVisibilityBodySchema,
@@ -159,18 +160,28 @@ export class StudioMenusController {
   async cancelEdit(
     @CurrentUser() actor: AuthPrincipal,
     @Param("id") id: string,
+    @Body() body: unknown,
     @Req() request: RequestWithId,
   ) {
-    return envelope(request, await this.defs.cancelEdit(idParam(id), actor));
+    const input = parseFormInput(menuCancelEditBodySchema, body ?? {});
+    return envelope(
+      request,
+      await this.defs.cancelEdit(idParam(id), actor, input),
+    );
   }
   @RequiresPermissions("studio:publish")
   @Post(":id/publish")
   async publish(
     @CurrentUser() actor: AuthPrincipal,
     @Param("id") id: string,
+    @Body() body: unknown,
     @Req() request: RequestWithId,
   ) {
-    return envelope(request, await this.defs.publish(idParam(id), actor));
+    const input = parseFormInput(menuTransitionBodySchema, body ?? {});
+    return envelope(
+      request,
+      await this.defs.publish(idParam(id), actor, input),
+    );
   }
   @RequiresPermissions("studio:publish")
   @Post(":id/unpublish")

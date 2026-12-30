@@ -13,34 +13,12 @@ import {
   MINI_SIDEBAR_ITEM_KEYS,
 } from "../../layouts/module-nav-layout";
 import { navItemLandingTo, navItemMatchesPath } from "../../config/nav";
-import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
+import { useGuardedClick } from "../../hooks/use-guarded-navigate";
 import { LogoMini, LogoWordmark } from "../logo";
 import { AppLauncher } from "./app-launcher";
 
 const ITEM_CX =
   "flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] font-medium text-muted-foreground transition-colors";
-
-function useGuardedClick(to: string, onNavigate: () => void) {
-  const guardedNav = useGuardedNavigate();
-  return (e: React.MouseEvent) => {
-    // Leave-guard (P2-T3): the dirty screen's dialog consults via
-    // guardedLeave. Only a plain primary click is ours to consult —
-    // modifier clicks (new tab/window), non-primary buttons and
-    // already-handled events keep native behaviour.
-    if (
-      e.defaultPrevented ||
-      e.button !== 0 ||
-      e.metaKey ||
-      e.ctrlKey ||
-      e.shiftKey ||
-      e.altKey
-    ) {
-      return;
-    }
-    e.preventDefault();
-    guardedNav(to, onNavigate);
-  };
-}
 
 function NavEntry({
   item,

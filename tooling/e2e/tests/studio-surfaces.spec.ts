@@ -875,6 +875,13 @@ test("menu/dashboard create buttons create empty drafts; detail round-trip saves
       // JSON editor sits behind the "View JSON" toggle in the new
       // builder (tree view is the default).
       await page.locator("tr", { hasText: "draft" }).first().click();
+      // Menus open read-only — Edit takes the record lock.
+      await page
+        .getByRole("button", { name: "Edit", exact: true })
+        .click({ timeout: 20_000 });
+      await expect(
+        page.getByRole("button", { name: "Add top-level item" }),
+      ).toBeVisible({ timeout: 20_000 });
       await page
         .getByRole("button", { name: "View JSON" })
         .click({ timeout: 20_000 });

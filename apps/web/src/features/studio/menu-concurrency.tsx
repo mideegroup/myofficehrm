@@ -6,6 +6,7 @@ import {
   ConflictModal,
   defaultFormat,
 } from "../../components/app/conflict-modal";
+import { StaleActionDialog } from "../../components/app/stale-action-dialog";
 import {
   createConcurrentRecord,
   type ConcurrentRecordController,
@@ -13,6 +14,7 @@ import {
   type ConcurrentRecordState,
 } from "../../hooks/concurrent-record";
 import { formatInstant, t } from "../../i18n";
+import { valuesEqual } from "../../lib/merge-draft";
 import {
   ConcurrentModificationApiError,
   isConcurrentModificationApiError,
@@ -39,8 +41,9 @@ import {
  * (and a 409's `current`) through {@link viewWrite}, and renders the
  * shared `ConflictModal` with its own resolution callbacks.
  *
- * Publish and the edit/cancel-edit lifecycle never route through here —
- * they carry their own guards (`STUDIO_EDIT_STALE`, the workspace lock).
+ * Publish and discard are decisions about the content the user saw, so
+ * they run through the controller's `act`: never merged, never retried,
+ * and {@link MenuStaleActionDialog} asks for a fresh look.
  */
 
 /** The controller bound to React — the surface owns the modal callbacks
@@ -180,6 +183,57 @@ export function formatMenuValue(field: string, value: unknown): ReactNode {
   )
     return formatInstant(value);
   return defaultFormat(value);
+}
+
+/** Runs publish or discard; `perform` sends the version the user
+ *  confirmed. Resolves with the resulting menu, or `undefined` when the
+ *  record had changed first and nothing happened. */
+export async function actOnMenu<T extends RowversionedView>(
+  controller: ConcurrentRecordController<T>,
+  view: (dto: StudioMenuDefinition) => T,
+  perform: () => Promise<StudioMenuDefinition>,
+): Promise<StudioMenuDefinition | undefined> {
+  let result: StudioMenuDefinition | undefined;
+  controller.revertDraft();
+  const outcome = await controller.act(() =>
+    viewWrite(
+      perform().then((dto) => (result = dto)),
+      view,
+    ),
+  );
+  if (outcome.status === "error") throw outcome.error;
+  return result;
+}
+
+const RECORD_FACTS: readonly string[] = ["id", "rowversion", "updatedBy"];
+
+export function MenuStaleActionDialog<T extends RowversionedView>({
+  controller,
+  state: { staleAction },
+}: {
+  controller: ConcurrentRecordController<T>;
+  state: ConcurrentRecordState<T>;
+}) {
+  const changed =
+    staleAction === undefined
+      ? []
+      : (Object.keys(staleAction.current) as (keyof T & string)[]).filter(
+          (field) =>
+            !RECORD_FACTS.includes(field) &&
+            !valuesEqual(
+              staleAction.previous[field],
+              staleAction.current[field],
+            ),
+        );
+  return (
+    <StaleActionDialog<T>
+      stale={staleAction}
+      changedFields={changed}
+      fieldLabel={menuFieldLabel}
+      formatValue={formatMenuValue}
+      onReview={controller.dismissStaleAction}
+    />
+  );
 }
 
 /** The shared modal over a menu controller; the host supplies the

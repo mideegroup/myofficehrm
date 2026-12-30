@@ -7,6 +7,41 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Studio menus use the platform record lock** (2026-12-30,
+  `feature/navigation-guard-and-studio-record-locks`; api, web, docs): a
+  menu's editing copy no longer locks out everyone but its creator. It is a
+  persistent draft that any Studio editor can continue, publish or discard,
+  so a copy left behind by someone who has gone no longer blocks the menu.
+  Who is editing is now `business.record_locks` (record type
+  `studio.menu`, on the menu itself): menus open read-only, Edit takes the
+  lock and loads the latest version, and Save, Cancel, leaving the page or
+  signing out releases it. Administrators with `record-locks:unlock` can
+  unlock a menu from the lock dialog or the Locked records page; the copy is
+  not touched. Publish and discard now accept `expectedRowversion` and the
+  web client always sends it, so nobody publishes or discards changes they
+  have not seen. **API changes:** `STUDIO_ARTIFACT_LOCKED` and the
+  `lockedBy`/`lockedAt` fields on menus are gone; `POST
+  /studio/menus/:id/publish` and `/cancel-edit` take an optional
+  `expectedRowversion`, and `/cancel-edit` an optional
+  `expectedVisibility: "archived"`. No migration. In the Menu Builder,
+  "Cancel editing"
+  is now two actions: **Cancel** (keeps the copy) and **Discard editing
+  copy**. The versions grid's publish and discard actions now open the
+  content for review first. Renaming items on the Custom Menu Name tab
+  takes the lock as well. Specs: `config-engine` v0.13 §7.5, `02` v0.17
+  §10.1, `18` v0.3 §10.2.
+- **One platform navigation guard** (2026-12-30,
+  `feature/navigation-guard-and-studio-record-locks`; web, docs): a single
+  `NavigationGuardHost` at the root of the route table owns the
+  unsaved-changes dialog for navigation, the router blocker, the pending exit
+  and the tab-close warning, on every screen including `/account/security`.
+  Screens call `useUnsavedChangesGuard(dirty)` and render nothing; the
+  per-screen dialogs, the blocker-ownership election and the registry stack
+  are gone. Every guarded editor now warns before the tab closes, where only
+  the leave sheet did. Three exits that dropped edits silently now ask:
+  signing out, the back link on `/account/security`, and opening another
+  menu, or another list view, in the Menu Builder. Sheet close confirmations
+  and unguarded redirects are unchanged. Spec: `18` v0.3 §8.
 - **Leave form/detail polish — truthful approval lane, invalid picker
   treatment, label association** (2026-12-30, `feature/leave-ui-refactor`;
   web, shared UI, and docs only, no spec/API change): the detail surfaces no

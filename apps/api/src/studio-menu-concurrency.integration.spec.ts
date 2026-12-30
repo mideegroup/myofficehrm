@@ -17,6 +17,7 @@ import type { SessionId, TenantId, UserId } from "@myofficehrm/types";
 
 import type { AuthPrincipal } from "./shared/auth/principal.js";
 import { AuthRepository } from "./shared/auth/auth.repository.js";
+import { RecordLockService } from "./shared/concurrency/record-lock.service.js";
 import {
   EnvKmsProvider,
   parseKmsMasterKey,
@@ -26,12 +27,22 @@ import { InMemoryTenantKeyStore } from "./shared/crypto/tenant-key-store.js";
 import { CanonExceptionFilter } from "./shared/errors/canon-exception.filter.js";
 import { ConcurrentModificationException } from "./shared/errors/concurrent-modification.js";
 import { StudioRepository } from "./shared/studio/studio.repository.js";
+import {
+  TENANT_EXECUTOR,
+  type TenantExecutor,
+} from "./shared/db/tenant-executor.js";
 import { TenantContext } from "./shared/tenancy/tenant-context.js";
+import { contendForAuditChain } from "./shared/testing/concurrency/audit-chain-contention.js";
+import {
+  recordLockChecks,
+  type LockUser,
+} from "./shared/testing/concurrency/record-lock-checks.js";
 import {
   seedSystemPrincipalFixture,
   SYSTEM_PRINCIPAL_ID,
 } from "./shared/testing/principal-fixtures.js";
 import {
+  MENU_RECORD_TYPE,
   StudioMenusService,
   type MenuDefinitionDetail,
 } from "./studio/studio-menus.service.js";
@@ -43,9 +54,10 @@ import {
  * STUDIO_MENU_CONCURRENT_MODIFICATION` whose `current` is the endpoint's
  * normal read DTO (the same `get` projection the client loaded); fresh →
  * the write lands and the token moves; absent → unchanged behavior (the
- * precondition is not mandatory yet — per-surface rollout). The lifecycle
- * machine (workspace lock, publish's `STUDIO_EDIT_STALE`) is untouched:
- * the two-tabs-same-owner case is exactly what only rowversion catches.
+ * precondition is not mandatory yet — per-surface rollout). The editing
+ * copy is shared by every Studio editor, so its saves, publish and discard
+ * all rest on this check; the record lock (`studio.menu`, last describe)
+ * only coordinates people.
  * Import-apply is the declared unguarded lane — no precondition — but its
  * writes still bump the landing row's token, so a concurrent editing
  * session's next save meets the 409 instead of silently overwriting the
@@ -342,7 +354,7 @@ describe("02 §10.1 — studio menus optimistic concurrency", () => {
   );
 
   envIt(
-    "workspace content save — two tabs of the SAME lock owner: the stale save 409s, publish stays untouched",
+    "workspace content save — two tabs of the SAME user: the stale save 409s, a tokenless publish stays untouched",
     { timeout: TEST_TIMEOUT },
     async () => {
       const { tenantId, actors, users } = await freshTenant("Owner One");
@@ -371,7 +383,7 @@ describe("02 §10.1 — studio menus optimistic concurrency", () => {
         );
         expect(tabA.rowversion).toBe(base + 1);
 
-        // Tab B (same owner, same lock) saves from the stale baseline.
+        // Tab B (same user, same lock) saves from the stale baseline.
         const conflict = await expectConflict(
           menus.patch(
             workspace.id,
@@ -411,8 +423,8 @@ describe("02 §10.1 — studio menus optimistic concurrency", () => {
         );
         expect(retried.rowversion).toBe(base + 2);
 
-        // The lifecycle machine is untouched: publish carries no token and
-        // still overwrites in place with the traceability bump.
+        // Publish without a token still overwrites in place with the
+        // traceability bump.
         const overwritten = await menus.publish(workspace.id, owner);
         expect(overwritten.id).toBe(created.id);
         expect(overwritten.version).toBe(published.version + 1);
@@ -735,6 +747,349 @@ describe("02 §10.1 — studio menus optimistic concurrency", () => {
         );
         expect(archivedFull.current.deletedAt).not.toBeNull();
       });
+    },
+  );
+});
+
+describe("the editing copy is guarded by rowversion, whoever writes it", () => {
+  /** A published menu with an open editing copy, and two Studio editors. */
+  const openCopy = async (a: AuthPrincipal) => {
+    const created = await menus.create({ name: "Shared nav" }, a);
+    await menus.patch(created.id, { items: [item("live", "Live", 1)] }, a);
+    await menus.publish(created.id, a);
+    return { id: created.id, copy: await menus.edit(created.id, a) };
+  };
+  const keys = (detail: MenuDefinitionDetail) =>
+    (detail.items as { key: string }[]).map((i) => i.key);
+
+  envIt(
+    "a second user's stale save, publish and discard are refused, and the copy stays as the first user left it",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Ada", "Bo");
+      const [ada, bo] = actors as [AuthPrincipal, AuthPrincipal];
+      await run(tenantId, async () => {
+        const { id, copy } = await openCopy(ada);
+        const stale = { expectedRowversion: copy.rowversion };
+        const saved = await menus.patch(
+          copy.id,
+          { items: [item("ada", "Ada", 1)], ...stale },
+          ada,
+        );
+
+        const refused = [
+          await expectConflict(
+            menus.patch(
+              copy.id,
+              { items: [item("bo", "Bo", 1)], ...stale },
+              bo,
+            ),
+          ),
+          await expectConflict(menus.publish(copy.id, bo, stale)),
+          await expectConflict(menus.cancelEdit(copy.id, bo, stale)),
+        ];
+        for (const { current } of refused) {
+          expect(current.id).toBe(copy.id);
+          expect(keys(current)).toEqual(["ada"]);
+          expect(current.updatedBy?.name).toBe("Ada");
+        }
+        expect(await menus.get(copy.id, bo)).toEqual(saved);
+        expect(keys(await menus.get(id, bo))).toEqual(["live"]);
+
+        const published = await menus.publish(copy.id, bo, {
+          expectedRowversion: saved.rowversion,
+        });
+        expect(keys(published)).toEqual(["ada"]);
+      });
+    },
+  );
+
+  envIt(
+    "the canonical record's token never publishes or discards an editing copy the caller has not seen",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Ada");
+      const [ada] = actors as [AuthPrincipal];
+      await run(tenantId, async () => {
+        const { id, copy } = await openCopy(ada);
+        const { rowversion } = await menus.get(id, ada);
+        for (const act of [
+          menus.publish(id, ada, { expectedRowversion: rowversion }),
+          menus.cancelEdit(id, ada, { expectedRowversion: rowversion }),
+        ]) {
+          expect(code(await act.catch((e: unknown) => e))).toBe(
+            "STUDIO_DEF_STATE_INVALID",
+          );
+        }
+        expect(await menus.get(copy.id, ada)).toEqual(copy);
+      });
+    },
+  );
+});
+
+describe("imports meeting an editor", () => {
+  const importInto = (key: string, name: string, actor: AuthPrincipal) =>
+    repo.withTx((tx) =>
+      menus.applyImport(
+        tx,
+        { key, name, content: { items: [item("imported", "Imported", 1)] } },
+        actor,
+      ),
+    );
+
+  envIt(
+    "a save answers with exactly what it wrote, so publishing it cannot take along an import that landed right after",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Ada", "Bo");
+      const [ada, bo] = actors as [AuthPrincipal, AuthPrincipal];
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Race nav" }, ada);
+        await menus.publish(created.id, ada);
+        const copy = await menus.edit(created.id, ada);
+
+        /* The import commits between the save's commit and its answer. */
+        const withTx = repo.withTx.bind(repo);
+        const spy = vi.spyOn(repo, "withTx").mockImplementationOnce((async (
+          work: Parameters<typeof withTx>[0],
+        ) => {
+          const result = await withTx(work);
+          await importInto(created.key, "Race nav", bo);
+          return result;
+        }) as typeof repo.withTx);
+        const saved = await menus
+          .patch(
+            copy.id,
+            {
+              items: [item("ada", "Ada", 1)],
+              expectedRowversion: copy.rowversion,
+            },
+            ada,
+          )
+          .finally(() => spy.mockRestore());
+
+        expect(saved.rowversion).toBe(copy.rowversion + 1);
+        expect((saved.items as { key: string }[]).map((i) => i.key)).toEqual([
+          "ada",
+        ]);
+        const { current } = await expectConflict(
+          menus.publish(copy.id, ada, { expectedRowversion: saved.rowversion }),
+        );
+        expect((current.items as { key: string }[]).map((i) => i.key)).toEqual([
+          "imported",
+        ]);
+      });
+    },
+  );
+
+  envIt(
+    "a copy imported into an archived menu is discardable by version, though the menu cannot be locked",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Ada");
+      const [ada] = actors as [AuthPrincipal];
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Archived nav" }, ada);
+        await menus.publish(created.id, ada);
+        await menus.unpublish(created.id, ada);
+        await menus.archive(created.id, ada);
+        const landed = await importInto(created.key, "Archived nav", ada);
+        expect(landed.action).toBe("import-to-workspace");
+
+        const refused = await app
+          .get(RecordLockService)
+          .take({ recordType: MENU_RECORD_TYPE, recordId: created.id }, ada, {})
+          .catch((e: unknown) => e);
+        expect(code(refused)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        const copy = await menus.get(landed.definitionId, ada);
+        const left = await menus.cancelEdit(copy.id, ada, {
+          expectedRowversion: copy.rowversion,
+          expectedVisibility: "archived",
+        });
+        expect(left.id).toBe(created.id);
+        expect(left.workspaceId).toBeNull();
+        expect(left.deletedAt).not.toBeNull();
+      });
+    },
+  );
+
+  envIt(
+    "a discard reviewed while the menu was archived is refused once someone restored and locked it, though the copy never changed",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Ada", "Bo");
+      const [ada, bo] = actors as [AuthPrincipal, AuthPrincipal];
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Restored nav" }, ada);
+        await menus.publish(created.id, ada);
+        await menus.unpublish(created.id, ada);
+        await menus.archive(created.id, ada);
+        const landed = await importInto(created.key, "Restored nav", ada);
+        const reviewed = await menus.get(landed.definitionId, ada);
+
+        await menus.restore(created.id, bo);
+        await app
+          .get(RecordLockService)
+          .take({ recordType: MENU_RECORD_TYPE, recordId: created.id }, bo, {});
+        const editing = await menus.get(landed.definitionId, bo);
+        expect(editing.rowversion).toBe(reviewed.rowversion);
+
+        const refused = await menus
+          .cancelEdit(reviewed.id, ada, {
+            expectedRowversion: reviewed.rowversion,
+            expectedVisibility: "archived",
+          })
+          .catch((e: unknown) => e);
+        expect(code(refused)).toBe("STUDIO_DEF_STATE_INVALID");
+        expect(await menus.get(reviewed.id, bo)).toEqual(editing);
+      });
+    },
+  );
+});
+
+describe("the menu's record lock", () => {
+  let tenantId: string;
+  let users: Record<LockUser, AuthPrincipal>;
+  beforeAll(async () => {
+    if (!DB) return;
+    const fresh = await freshTenant("Ada", "Bo");
+    tenantId = fresh.tenantId;
+    const [editor, otherEditor] = fresh.actors as [
+      AuthPrincipal,
+      AuthPrincipal,
+    ];
+    users = {
+      editor,
+      otherEditor,
+      nonEditor: { ...otherEditor, permissions: new Set(["studio:read"]) },
+    };
+  });
+
+  const locks = () => app.get(RecordLockService);
+  const key = (recordId: string) => ({
+    recordType: MENU_RECORD_TYPE,
+    recordId,
+  });
+  const inTenant = <T>(fn: () => Promise<T>) => run(tenantId, fn);
+  const create = () =>
+    inTenant(() => menus.create({ name: `Nav ${randomUUID()}` }, users.editor));
+  const take = (id: string, user: LockUser) =>
+    inTenant(() => locks().take(key(id), users[user], {}));
+  const lockOf = async (id: string) =>
+    (await inTenant(() => locks().list({ limit: 1, q: id }))).items[0];
+  const forceUnlock = (lockId: string) =>
+    inTenant(() => locks().forceUnlock(lockId, users.otherEditor, {}));
+
+  for (const check of recordLockChecks({
+    create: async () => (await create()).id,
+    take,
+    release: (id, user) =>
+      inTenant(() => locks().release(key(id), users[user])),
+    lockOf,
+    saveAsOtherEditor: (id) =>
+      inTenant(async () =>
+        menus.patch(
+          id,
+          {
+            items: [item("other", "Other", 1)],
+            expectedRowversion: (await menus.get(id, users.otherEditor))
+              .rowversion,
+          },
+          users.otherEditor,
+        ),
+      ),
+    forceUnlock,
+    contend: (steps) =>
+      inTenant(() =>
+        contendForAuditChain(
+          app.get<TenantExecutor>(TENANT_EXECUTOR),
+          tenantId,
+          steps,
+        ),
+      ),
+    /* Purging starts from an archived menu, which nobody can lock. */
+    removals: [
+      {
+        name: "archived",
+        remove: (id) => inTenant(() => menus.archive(id, users.editor)),
+      },
+      {
+        name: "deleted",
+        remove: (id) => inTenant(() => menus.hardDelete(id, users.editor)),
+      },
+    ],
+  })) {
+    envIt(check.name, { timeout: TEST_TIMEOUT }, check.run);
+  }
+
+  envIt(
+    "force-unlocking leaves the editing copy exactly as it was, and the next editor continues it",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { id } = await create();
+      await inTenant(() => menus.publish(id, users.editor));
+      const lock = await take(id, "editor");
+      const copy = await inTenant(async () => {
+        const opened = await menus.edit(id, users.editor);
+        return menus.patch(
+          opened.id,
+          { items: [item("draft", "Draft", 1)] },
+          users.editor,
+        );
+      });
+
+      await forceUnlock(lock.id);
+      expect(await lockOf(id)).toBeUndefined();
+      expect(
+        await inTenant(() => menus.get(copy.id, users.otherEditor)),
+      ).toEqual(copy);
+
+      await take(id, "otherEditor");
+      const theirs = await inTenant(() =>
+        menus.patch(
+          copy.id,
+          {
+            items: [item("theirs", "Theirs", 1)],
+            expectedRowversion: copy.rowversion,
+          },
+          users.otherEditor,
+        ),
+      );
+      /* The first user's page still believes it is editing. */
+      const conflict = await inTenant(() =>
+        expectConflict(
+          menus.patch(
+            copy.id,
+            {
+              items: [item("late", "Late", 1)],
+              expectedRowversion: copy.rowversion,
+            },
+            users.editor,
+          ),
+        ),
+      );
+      expect(conflict.current).toEqual(theirs);
+    },
+  );
+
+  envIt(
+    "releasing the lock keeps the editing copy; the lock is on the menu, never on the copy",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { id } = await create();
+      await inTenant(() => menus.publish(id, users.editor));
+      await take(id, "editor");
+      const copy = await inTenant(() => menus.edit(id, users.editor));
+      const refused = await take(copy.id, "otherEditor").catch(
+        (e: unknown) => e,
+      );
+      expect(code(refused)).toBe("STUDIO_DEF_NOT_FOUND");
+
+      await inTenant(() => locks().release(key(id), users.editor));
+      expect(await inTenant(() => menus.get(copy.id, users.editor))).toEqual(
+        copy,
+      );
     },
   );
 });

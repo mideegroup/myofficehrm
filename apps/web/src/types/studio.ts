@@ -206,8 +206,6 @@ export interface MenuVersionSummary extends RowversionedView {
   isWorkspace?: boolean | undefined;
   baseVersion?: number | null | undefined;
   workspaceId?: string | null | undefined;
-  lockedBy?: string | null | undefined;
-  lockedAt?: string | null | undefined;
   schemaVersion?: number | undefined;
   publishedAt: string | null;
   publishedBy: string | null;
@@ -253,9 +251,9 @@ export interface StudioFormDefinition extends StudioLifecycleDefinition {
 /** config-engine §7 canonical+workspace projection. Identity/lifecycle
  *  fields (name, status, version, publishedAt/By, deletedAt, purgedAt) are
  *  artifact-level — read from the canonical row even on workspace rows.
- *  `isWorkspace` marks the ephemeral editing copy; `baseVersion` is its
- *  checkout base; `lockedBy`/`lockedAt` expose the ownership-scoped lock
- *  the workspace's existence creates. `rowversion`/`updatedBy` are the
+ *  `isWorkspace` marks the editing copy; `baseVersion` is its checkout
+ *  base. Who is editing is the record lock's business, not the menu's.
+ *  `rowversion`/`updatedBy` are the
  *  ADDRESSED row's (`02` §10.1) — echo `rowversion` as
  *  `expectedRowversion` on a direct write to that same id. */
 export interface StudioMenuDefinition
@@ -267,8 +265,6 @@ export interface StudioMenuDefinition
   isWorkspace: boolean;
   baseVersion: number | null;
   workspaceId: string | null;
-  lockedBy: string | null;
-  lockedAt: string | null;
 }
 
 export interface StudioDashboardDefinition extends StudioLifecycleDefinition {

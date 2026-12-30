@@ -4,12 +4,13 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as renderBare,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../testing/dom-polyfills";
@@ -17,8 +18,11 @@ import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { formatBizDate } from "../../i18n";
 import { guardedLeave } from "../../lib/navigation-guard";
 import { essLeaveApi } from "../../services/ess-leave";
+import { GuardedRouter } from "../../testing/guarded-router";
 import type { EssLeaveBalanceEntry, LeaveRequestDto } from "../../types/leave";
 import { LeavePage } from "./leave-page";
+
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: GuardedRouter });
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }

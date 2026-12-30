@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -19,10 +20,12 @@ import {
   type DataRouter,
 } from "react-router";
 
+import { NavigationGuardHost } from "../../components/app/navigation-guard-host";
 import { ShellSessionProvider } from "../../hooks/use-shell";
 import { guardedLeave } from "../../lib/navigation-guard";
 import type { ShellSession } from "../../hooks/use-shell-session";
 import { studioApi } from "../../services/studio";
+import { GuardedRouter } from "../../testing/guarded-router";
 import type {
   MenuItemInput,
   MenuItemRow,
@@ -40,7 +43,11 @@ vi.mock("../../services/studio", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../services/studio")>();
   return {
     ...actual,
-    studioApi: { ...actual.studioApi, patchMenu: vi.fn() },
+    studioApi: {
+      ...actual.studioApi,
+      patchMenu: vi.fn(),
+      publishMenu: vi.fn(),
+    },
   };
 });
 
@@ -96,8 +103,6 @@ const draft = (items: MenuItemRow[]) =>
     isWorkspace: false,
     baseVersion: null,
     workspaceId: null,
-    lockedBy: null,
-    lockedAt: null,
     items,
   }) as StudioMenuDefinition;
 
@@ -111,21 +116,35 @@ const registry = {
   iconSet: [],
 } as unknown as StudioRegistry;
 
+/** The panel mid-edit: the page holds the record lock for it. */
+const panel = (
+  items: MenuItemRow[],
+  over: Partial<ComponentProps<typeof MenuHierarchyPanel>> = {},
+) => (
+  <ShellSessionProvider session={session}>
+    <MenuHierarchyPanel
+      record={draft(items)}
+      loading={false}
+      rows={[]}
+      can={() => true}
+      registry={registry}
+      permissionOptions={[]}
+      editing
+      startingEdit={false}
+      saving={false}
+      onSavingChange={() => undefined}
+      onStartEditing={() => undefined}
+      onStopEditing={() => undefined}
+      withLock={(_, action) => action().then(() => true)}
+      onLoaded={() => undefined}
+      onChanged={() => undefined}
+      {...over}
+    />
+  </ShellSessionProvider>
+);
+
 async function renderPanel(items: MenuItemRow[]) {
-  render(
-    <ShellSessionProvider session={session}>
-      <MenuHierarchyPanel
-        record={draft(items)}
-        loading={false}
-        rows={[]}
-        can={() => true}
-        registry={registry}
-        permissionOptions={[]}
-        onLoaded={() => undefined}
-        onChanged={() => undefined}
-      />
-    </ShellSessionProvider>,
-  );
+  render(panel(items), { wrapper: GuardedRouter });
   // The concurrency controller seeds its baseline asynchronously.
   await act(async () => undefined);
 }
@@ -234,6 +253,47 @@ describe("MenuHierarchyPanel", () => {
   });
 });
 
+describe("MenuHierarchyPanel while a publish waits for the lock", () => {
+  it("never writes a menu that took the confirmed one's place", async () => {
+    const user = userEvent.setup();
+    let lockTaken = () => {};
+    const withLock: ComponentProps<typeof MenuHierarchyPanel>["withLock"] = (
+      _,
+      action,
+    ) =>
+      new Promise((resolve) => {
+        lockTaken = () => void action().then(() => resolve(true));
+      });
+    const items = [itemRow("alpha", "Alpha", 1), itemRow("beta", "Beta", 2)];
+    const view = render(panel(items, { withLock }), {
+      wrapper: GuardedRouter,
+    });
+    await act(async () => undefined);
+    fireEvent.click(moveButton("Beta", "Move up"));
+    await user.click(screen.getByRole("button", { name: "Save & publish" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Publish",
+      }),
+    );
+
+    const other = {
+      ...draft([itemRow("pay", "Pay", 1), itemRow("tax", "Tax", 2)]),
+      id: "menu-2",
+      canonicalId: "menu-2",
+      rowversion: 9,
+    };
+    view.rerender(panel([], { withLock, record: other }));
+    await act(async () => undefined);
+    fireEvent.click(moveButton("Tax", "Move up"));
+    await act(async () => lockTaken());
+
+    expect(patchMenu).not.toHaveBeenCalled();
+    expect(vi.mocked(studioApi.publishMenu)).not.toHaveBeenCalled();
+    expect(row("Tax")).toBeTruthy();
+  });
+});
+
 describe("MenuHierarchyPanel unsaved-changes guard composition", () => {
   const dirtySheetViaNewItem = async () => {
     fireEvent.click(screen.getByRole("button", { name: "Add top-level item" }));
@@ -265,10 +325,8 @@ describe("MenuHierarchyPanel unsaved-changes guard composition", () => {
   });
 
   it("still consults the dirty tree when the never-dirtied sheet registration sits on top", async () => {
-    // The item sheet is ALWAYS mounted beneath the panel (open or not)
-    // — its clean registration must never shadow the dirty hierarchy
-    // tree underneath it. Before the dirty-aware stack this is exactly
-    // what a naive migration would have broken.
+    // The item sheet is ALWAYS mounted beneath the panel (open or not):
+    // its clean state must never hide the dirty hierarchy tree.
     await renderPanel([
       itemRow("alpha", "Alpha", 1),
       itemRow("beta", "Beta", 2),
@@ -370,35 +428,26 @@ describe("MenuHierarchyPanel unsaved-changes guard composition", () => {
   });
 
   it("intercepts a dirty browser Back in a data router", async () => {
-    const panel = (
-      <ShellSessionProvider session={session}>
-        <MenuHierarchyPanel
-          record={draft([])}
-          loading={false}
-          rows={[]}
-          can={() => true}
-          registry={registry}
-          permissionOptions={[]}
-          onLoaded={() => undefined}
-          onChanged={() => undefined}
-        />
-      </ShellSessionProvider>
-    );
     const Probe = () => {
       const location = useLocation();
       return <output data-testid="path">{location.pathname}</output>;
     };
     const router: DataRouter = createMemoryRouter(
       [
-        { path: "/", element: <output data-testid="home">home</output> },
         {
-          path: "/studio/menus",
-          element: (
-            <>
-              {panel}
-              <Probe />
-            </>
-          ),
+          element: <NavigationGuardHost />,
+          children: [
+            { path: "/", element: <output data-testid="home">home</output> },
+            {
+              path: "/studio/menus",
+              element: (
+                <>
+                  {panel([])}
+                  <Probe />
+                </>
+              ),
+            },
+          ],
         },
       ],
       { initialEntries: ["/", "/studio/menus"], initialIndex: 1 },
@@ -414,7 +463,7 @@ describe("MenuHierarchyPanel unsaved-changes guard composition", () => {
 
     // The POP is blocked: still on the menus route, and exactly one
     // canonical dialog stands even though both the panel and the
-    // item sheet carry guard instances in this composition.
+    // item sheet report to the guard.
     expect(screen.getByTestId("path").textContent).toBe("/studio/menus");
     expect(
       await screen.findAllByRole("dialog", {

@@ -47,16 +47,18 @@ import { studioApi } from "../../services/studio";
 import type { MenuItemInput, MenuVersionSummary } from "../../types/studio";
 import { StudioErrorDetails } from "./studio-error-details";
 import {
-  MenuArtifactLockedError,
+  MenuEditingCopyOpenError,
   builtinNavIndex,
   detailItemsToInput,
   groupArtifacts,
   listOverrides,
   publishedArtifact,
+  quickWriteTarget,
   renameItem,
   renameTenantItem,
   resetItem,
   savePublishedMenuItems,
+  type WithMenuLock,
 } from "./menu-write-path";
 
 const tileCx =
@@ -235,10 +237,15 @@ function TileView({
 export function MenuLabelsTab({
   rows,
   can,
+  editingId,
+  withLock,
   onChanged,
 }: {
   rows: MenuVersionSummary[] | null;
   can: (permission: string) => boolean;
+  /** The menu this user is editing in the builder tab, if any. */
+  editingId: string | null;
+  withLock: WithMenuLock;
   onChanged: () => void;
 }) {
   const session = useShell();
@@ -255,19 +262,23 @@ export function MenuLabelsTab({
         : publishedArtifact(groupArtifacts(rows))?.canonical,
     [rows],
   );
-  /** The published artifact's open editing session, if any — §7.5
-   *  blocks the labels-tab write path for EVERYONE while a workspace
-   *  exists (the workspace is then the artifact's only content write
-   *  path), and the surface names the lock owner. */
-  const editingSession = useMemo(() => {
-    if (rows === null) return undefined;
-    const artifact = publishedArtifact(groupArtifacts(rows));
-    return artifact?.workspace;
-  }, [rows]);
-  const sessionIsMine =
-    editingSession !== undefined &&
-    editingSession.lockedBy != null &&
-    editingSession.lockedBy === session.me?.user.id;
+  /** §7.5 blocks the labels-tab write path for everyone while the
+   *  published artifact has an editing copy: the copy is then its only
+   *  content write path. */
+  const copyOpen = useMemo(
+    () =>
+      rows !== null &&
+      publishedArtifact(groupArtifacts(rows))?.workspace !== undefined,
+    [rows],
+  );
+  /** Writing here would publish the draft this user is still editing in
+   *  the builder tab, and end that edit with its unsaved changes. */
+  const editingTarget = useMemo(
+    () =>
+      editingId !== null &&
+      quickWriteTarget(groupArtifacts(rows ?? []))?.canonical.id === editingId,
+    [rows, editingId],
+  );
 
   // Read the published canonical — the override layer every rename
   // lands on. Nothing published yet → an empty override layer; the
@@ -288,13 +299,9 @@ export function MenuLabelsTab({
   );
   const overrides = useMemo(() => listOverrides(items ?? []), [items]);
   /* The quick-write path always ends in a publish — checkout → patch
-   *  the editing copy → publish — so it needs both keys. While the
-   *  artifact has an open editing session the write path is blocked
-   *  for everyone including the owner: the session owns the content. */
+   *  the editing copy → publish — so it needs both keys. */
   const editable =
-    can("studio:write") &&
-    can("studio:publish") &&
-    editingSession === undefined;
+    can("studio:write") && can("studio:publish") && !copyOpen && !editingTarget;
 
   /** The merged tile model — builtin nav plus the tenant override layer,
    *  matching how `resolveMenu` merges (display-only: the canonical
@@ -446,7 +453,7 @@ export function MenuLabelsTab({
   ) => {
     setSaving(true);
     try {
-      await savePublishedMenuItems(apply);
+      if (!(await savePublishedMenuItems(apply, withLock))) return;
       session.refreshMenu();
       onChanged();
       const fresh = await studioApi.listMenus({
@@ -463,20 +470,13 @@ export function MenuLabelsTab({
       setError(null);
       toast.success(t("studio.menuLabels.saved"));
     } catch (err) {
-      /* An editing session opened between render and write — the
-       * router refuses loudly. Surface the lock message; the next
-       * rows refresh disables the tab properly. */
-      if (err instanceof MenuArtifactLockedError) {
-        setError(
-          new Error(
-            sessionIsMine
-              ? t("studio.menuBuilder.openSessionBanner")
-              : t("studio.menuBuilder.lockedByOtherBanner"),
-          ),
-        );
-      } else {
-        setError(err);
-      }
+      /* An editing copy opened between render and write — the router
+       * refuses loudly. The next rows refresh disables the tab. */
+      setError(
+        err instanceof MenuEditingCopyOpenError
+          ? new Error(t("studio.menuBuilder.copyOpenBanner"))
+          : err,
+      );
     } finally {
       setSaving(false);
     }
@@ -514,11 +514,11 @@ export function MenuLabelsTab({
   return (
     <div className="space-y-4">
       <StudioErrorDetails error={error} />
-      {editingSession !== undefined ? (
+      {copyOpen || editingTarget ? (
         <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-          {sessionIsMine
-            ? t("studio.menuBuilder.openSessionBanner")
-            : t("studio.menuBuilder.lockedByOtherBanner")}
+          {copyOpen
+            ? t("studio.menuBuilder.copyOpenBanner")
+            : t("studio.menuLabels.editingInBuilder")}
         </div>
       ) : null}
       <Card>

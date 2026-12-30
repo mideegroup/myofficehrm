@@ -18,6 +18,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../testing/dom-polyfills";
+import { NavigationGuardHost } from "../../components/app/navigation-guard-host";
 import { essLeaveApi } from "../../services/ess-leave";
 import type { EssLeaveBalanceEntry, LeaveRequestDto } from "../../types/leave";
 import { LeavePage } from "./leave-page";
@@ -90,8 +91,13 @@ function draft(): LeaveRequestDto {
 function dataRouter() {
   return createMemoryRouter(
     [
-      { path: "/", element: <output data-testid="home">home</output> },
-      { path: "/leave", element: <LeavePage /> },
+      {
+        element: <NavigationGuardHost />,
+        children: [
+          { path: "/", element: <output data-testid="home">home</output> },
+          { path: "/leave", element: <LeavePage /> },
+        ],
+      },
     ],
     { initialEntries: ["/", "/leave"], initialIndex: 1 },
   );

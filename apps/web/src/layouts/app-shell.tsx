@@ -8,6 +8,7 @@ import { AppSidebar } from "../components/app/app-sidebar";
 import { CommandPalette } from "../components/app/command-palette";
 import { ENV_BANNER_LABEL } from "../config/env";
 import { visibleNavGroups } from "../config/nav";
+import { guardedLeave } from "../lib/navigation-guard";
 import {
   applyThemeDescriptor,
   layoutOrDefault,
@@ -75,8 +76,10 @@ export function AppShell() {
   }, []);
 
   const onSignOut = useCallback(() => {
-    setSigningOut(true);
-    void signOut().catch(() => setSigningOut(false));
+    guardedLeave(() => {
+      setSigningOut(true);
+      void signOut().catch(() => setSigningOut(false));
+    });
   }, [signOut]);
 
   useEffect(() => {

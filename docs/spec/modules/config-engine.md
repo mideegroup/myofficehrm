@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.12
+version: 0.13
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
@@ -33,7 +33,7 @@ depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             modules/leave (§6.4 assertion lane, §13 sweep posture),
             roadmap/development-roadmap (§3 authoring rule — the named
             resolutions), adr/0007
-last-updated: 2026-12-28
+last-updated: 2026-12-30
 -->
 
 Phase-4 build spec per `09` §6. `04` is the canon source — §1–§11 stand;
@@ -823,8 +823,8 @@ lifecycle removal destroys it (no expiry; same discipline as drafts).
 - **Menus are named-target-bound [DECIDED — 2026-12-08 owner ruling,
   refined 2026-12-09]:** a tenant may hold multiple named menu
   artifacts — `name` is the tenant's label, `key` a slug minted from
-  it at create and thereafter internal-only (artifact identity, lock
-  scope, audit keys — renames never rewrite it).
+  it at create and thereafter internal-only (artifact identity, audit
+  keys — renames never rewrite it).
   - `name` lives on the canonical record only — a single current
     value, like an employee's name; the `studio.menu.renamed {key,
     from, to}` audit event is the history. Workspace rows carry no
@@ -915,51 +915,65 @@ labels, ref display names), `unresolved` marks per §6.3. Tenant-scoped
 config cache with invalidation-on-write (`02` §9) — defs are hot reads
 by definition.
 
-### 7.5 The editing copy — workspace + record lock [DECIDED]
+### 7.5 The editing copy + record lock [DECIDED]
 
-- The workspace's existence **IS the artifact's edit lock** — no
-  separate lock table: the owner is the copy's `created_by`, the
-  locked-at is its `created_at`; projections expose `lockedBy`/
-  `lockedAt` so surfaces can name the holder.
-- **The lock is ownership-scoped [DECIDED — 2026-12-09 owner
-  ruling]:** the workspace's creator retains every write path
-  (workspace edits, metadata, publish, cancel); every OTHER user's
-  modifications to that artifact — start-editing, workspace writes,
-  rename, import — reject `409 STUDIO_ARTIFACT_LOCKED` with the lock
-  owner in the payload.
-- **Lifecycle transitions are exempt from the lock** — a status flip
-  is not an edit: a sibling artifact's publish may suspend a locked
-  artifact (the singleton invariant applies to everyone), and §10
-  visibility transitions still apply. The lock gates direct writes to
-  the artifact, not platform-invariant status effects.
+- **The editing copy is a persistent draft, not a lock [DECIDED —
+  2026-12-30 owner ruling, supersedes the 2026-12-09 ownership-scoped
+  workspace lock]:** it belongs to the artifact, not to whoever opened
+  it. Any user with `studio:write` may continue or discard it, and any
+  user with `studio:publish` may publish it. It ends only by publish,
+  discard (`cancel-edit`) or removal of the artifact — never because an
+  edit session ended.
+- **Who is editing is the record lock's business.** Menus register the
+  lockable record type `studio.menu` and follow the record-lock rules
+  below like every other module. The lock is always on the canonical
+  record's id, so it outlives the copies underneath it. Force-unlocking
+  never touches the editing copy.
+- **`rowversion` is the safety check (`02` §10.1).** Saves, publish and
+  discard of an editing copy take the copy's own `expectedRowversion`; a
+  stale one is refused with `current`. The canonical record's token is
+  refused for publish and discard while a copy exists: it cannot vouch
+  for content it does not hold.
+  A save answers with the row exactly as it wrote it, read before its
+  row lock is released, so "Save & publish" can never carry along a write
+  that landed in between.
+- **In the browser, publish, discard and the labels-tab quick write hold
+  the lock while they run**, so they do not take the content away from
+  someone who is editing it. They take it even inside the user's own edit
+  session, which an administrator may have unlocked since. A user who may
+  publish but not edit cannot take the lock and publishes without it. As
+  with saves, the API itself never requires the lock.
+- **Publish and discard are decided on the content they affect.** The
+  versions grid shows identity and status only, so its actions bring the
+  content into view and the decision is made there.
+- **An archived menu cannot be locked or edited.** An import may still
+  leave it an editing copy, which can be discarded without a lock. That
+  discard says so (`expectedVisibility: "archived"`), and is refused with
+  `STUDIO_DEF_STATE_INVALID` once the menu has been restored: a restore
+  leaves the copy's `rowversion` alone, so the version cannot tell.
 - **Canonical content writes are workspace-scoped:** while a
   workspace exists, direct canonical content writes are blocked for
-  EVERYONE — including the owner — because the workspace is then the
-  artifact's only content write path (a canonical write the later
-  publish overwrites would be silently lost). The labels-tab in-place
-  label edits on a published menu fall under this rule — blocked
-  while a workspace exists, and the surface names the lock owner
-  ("currently being edited by User A" — "you have an open editing
-  session" to the owner).
+  everyone, because the workspace is then the artifact's only content
+  write path (a canonical write the later publish overwrites would be
+  silently lost). The labels-tab in-place label edits on a published
+  menu fall under this rule: publish or discard the copy first.
 - **Metadata vs content [DECIDED]:** metadata (`name`, description,
   labels) applies DIRECTLY to the canonical record — even while
   published — landing an audit event but NEVER incrementing
   `version` (name is identity metadata; the event is the
-  traceability). The lock owner keeps metadata writes mid-edit — they
-  are live config, not session content, so a rename takes effect
-  immediately and survives a later cancel; because it cannot move
-  `version`, it can never stale the owner's own workspace.
+  traceability). Metadata is live config, not the copy's content, so a
+  rename takes effect immediately and survives a later discard; because
+  it cannot move `version`, it can never stale an open copy.
   Content changes always route through the workspace.
 - **Never-published artifacts have no workspace concept** — the
-  canonical record is simply `draft`, edited directly.
-- **Record locks are a separate platform capability [DECIDED —
+  canonical record is simply `draft`, edited directly under the same
+  record lock.
+- **Record locks are a platform capability [DECIDED —
   2026-12-28].** The platform concurrency model is two-tier [`02`
   §10.1]: the optimistic `rowversion` precondition is the ALWAYS-ON
   integrity layer on every mutable row; the pessimistic edit-lock is
   an OPTIONAL layer that prevents wasted editing effort and carries no
-  integrity. It exists in two unrelated forms: Studio's workspace lock
-  (this section — unchanged) and record locks for module records
-  (`03` §8 RecordLock).
+  integrity (`03` §8 RecordLock).
 - **Record-lock rules [DECIDED — 2026-12-28, supersedes the TTL
   ruling]:**
   - A record type opts in at registration; its own edit rule decides
@@ -981,12 +995,9 @@ by definition.
     `POST /record-locks/{id}/force-unlock` (`record-locks:unlock`).
     Both administrator roles hold both keys; existing tenants receive
     them through `seed refresh`.
-- **The Locked Records page covers record locks only [DECIDED —
-  2026-12-28]:** record type, record id, holder, time and Unlock —
-  never record contents — including locks whose module is no longer
-  installed. Studio workspace locks are not listed and cannot be
-  unlocked there; an admin surface for them stays deferred
-  (`studio.def.edit-force-unlocked`, §7.6).
+- **The Locked Records page [DECIDED — 2026-12-28]** shows record type,
+  record id, holder, time and Unlock — never record contents —
+  including Studio menus and locks whose module is no longer installed.
 
 ### 7.6 Audit — the event catalog [DECIDED — 2026-12-09]
 
@@ -996,17 +1007,17 @@ events only, one row per event, same-tx as the state write:
 `created` · `edit-started` · `edit-cancelled` · `metadata-updated` ·
 `renamed` (name-bearing kinds — `{key, from, to}`) · `published` ·
 `unpublished` · `suspended` · `archived` · `restored` · `purged` ·
-`unpurged` · `hard-deleted` · `edit-force-unlocked` (reserved for
-workspace locks — §7.5; record locks audit
-`record.edit-force-unlocked`).
+`unpurged` · `hard-deleted`. A force-unlock audits as
+`record.edit-force-unlocked` on `studio.menu` (§7.5).
 
 - `published` carries `{key, fromVersion, toVersion, actor, at}` —
   plus a **JSON snapshot of the replaced content** when the publish
   overwrote live content. First publish replaces nothing →
   lightweight event. Snapshots answer destruction: suspend/unpublish
   retain the artifact intact and stay lightweight.
-- `edit-cancelled` is lightweight (copy discarded, lock released) —
-  no content snapshot, by the same logic.
+- `edit-started` and `edit-cancelled` mark the editing copy being opened
+  and discarded, not edit sessions. `edit-cancelled` is lightweight — no
+  content snapshot, by the same logic.
 - **NO audit rows for individual workspace edits** — intermediate
   states never affected the business; per-edit audit would recreate
   version history through the audit system, which this model
@@ -1104,8 +1115,9 @@ versioned step functions (expand-contract inside the payload — the `14`
   `renamed`, permanent (it survives a later cancel: it was never
   session content), and never increments `version` — so the name
   write must land BEFORE a fresh workspace is minted and can never
-  stale an existing one. Import honors the §7.5 lock — a non-owner's
-  import of a locked artifact rejects `STUDIO_ARTIFACT_LOCKED`. Import never live-flips a tenant's config
+  stale an existing one. Imports ignore the §7.5 record lock, like every
+  import; the bumped `rowversion` makes an editor's next save conflict.
+  Import never live-flips a tenant's config
   (publish stays a tenant act); legacy-model kinds keep their
   draft-landing semantics until migrated.
 - The bundle carries `formatVersion` (the envelope's own version — the
@@ -1256,9 +1268,9 @@ workspace) ·
 `STUDIO_PUBLISH_CONFLICT` (409 — the partial-unique race) ·
 `STUDIO_EDIT_STALE` (409 — canonical `version` moved past the
 workspace's `base_version`, §7.2; unreachable under the
-publish-counter rule, retained as the backstop) · `STUDIO_ARTIFACT_LOCKED` (409 —
-another user holds the artifact's edit lock, §7.5; payload names the
-owner) · `STUDIO_MENU_NAME_IN_USE` (409 — §7.1's name domain) ·
+publish-counter rule, retained as the backstop) ·
+`STUDIO_MENU_CONCURRENT_MODIFICATION` (409 — `02` §10.1) ·
+`STUDIO_MENU_NAME_IN_USE` (409 — §7.1's name domain) ·
 `STUDIO_FIELD_KEY_IN_USE` (409 — across all visibility states, §10) ·
 `STUDIO_FIELD_FROZEN` (422 — §3.2 frozen axes) · `STUDIO_FIELD_REFERENCED`
 (409 — the hard-delete gate) · `SCHEMA_VERSION_UNSUPPORTED` (422 — §8.1)
@@ -1332,8 +1344,7 @@ with the consumer card per the leave.md `13`-v0.6/v0.7 precedent;
   unpublished,suspended,archived,restored,purged,unpurged,hard-deleted,
   schema-upgraded}` (per-kind `entityType` — §7.6's catalog governs the
   canonical model; `updated`/revise-era semantics remain for legacy
-  kinds until §7.7 migration) · `studio.def.edit-force-unlocked`
-  reserved — §7.5's deferred admin surface ·
+  kinds until §7.7 migration) ·
   `studio.layout.changed` · `studio.theme.applied` ·
   `studio.definitions.{exported,imported}` · `employee.customfield.read`
   (non-owner grouped reads — §4.4) · value writes ride the host's own
@@ -1429,9 +1440,8 @@ leave §6.4/P3-T6 posture).
   collection.
 - **Cache**: tenant-scoped config cache + invalidation-on-write (`02`
   §9); cache keys tenant-prefixed.
-- **Record locking**: §7.5 — the workspace row IS the lock record
-  (owner + locked-at); ownership-scoped, platform-reusable; the Locked
-  Records admin surface is a deferred consumer.
+- **Record locking**: §7.5 — menus use the platform record lock
+  (`studio.menu`); the editing copy carries no lock of its own.
 - **Consumer snapshots**: §7.7's rule — a composite kind migrates only
   after its consumers snapshot consumed content at consumption time.
 - **Metering**: none — `14` §4's metric set unchanged.
@@ -1458,8 +1468,8 @@ leave §6.4/P3-T6 posture).
   splits (§9.1).
 - Generic page-builder architecture, unrestricted low-code, arbitrary
   CSS/JS/SQL/HTML — permanent (`00` §5), restated as the spec's floor.
-- An administration screen for workspace locks (§7.5) · per-kind
-  lifecycle migrations (§7.7 — forms await submission-time snapshots).
+- Per-kind lifecycle migrations (§7.7 — forms await submission-time
+  snapshots).
 - `03`/`04`/`00`/`09`/`13` canon EDITS — findings live in §19 and the
   phase-4 backlog's deferred section, never edits here.
 

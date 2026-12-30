@@ -279,7 +279,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
   const idempotencyKey = useRef(crypto.randomUUID());
 
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
-  const guardDialog = useUnsavedChangesGuard(dirty);
+  useUnsavedChangesGuard(dirty);
 
   const type = form.leaveTypeId
     ? descriptors?.get(form.leaveTypeId)
@@ -880,8 +880,6 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
           </div>
         </Card>
       )}
-
-      {guardDialog}
     </div>
   );
 }

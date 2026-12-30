@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render as renderBare,
+  screen,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import {
   createMemoryRouter,
   RouterProvider,
@@ -12,8 +17,12 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import "../../testing/dom-polyfills";
+import { NavigationGuardHost } from "../../components/app/navigation-guard-host";
 import { guardedLeave } from "../../lib/navigation-guard";
+import { GuardedRouter } from "../../testing/guarded-router";
 import { SecuritySheetShell } from "./security-sheet";
+
+const render = (ui: ReactElement) => renderBare(ui, { wrapper: GuardedRouter });
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -71,15 +80,20 @@ function LocationProbe() {
 function dataRouter(dirty: boolean, onClose: () => void) {
   return createMemoryRouter(
     [
-      { path: "/", element: <output data-testid="home">home</output> },
       {
-        path: "/account",
-        element: (
-          <>
-            <ShellHost dirty={dirty} onClose={onClose} />
-            <LocationProbe />
-          </>
-        ),
+        element: <NavigationGuardHost />,
+        children: [
+          { path: "/", element: <output data-testid="home">home</output> },
+          {
+            path: "/account",
+            element: (
+              <>
+                <ShellHost dirty={dirty} onClose={onClose} />
+                <LocationProbe />
+              </>
+            ),
+          },
+        ],
       },
     ],
     { initialEntries: ["/", "/account"], initialIndex: 1 },
@@ -159,7 +173,7 @@ describe("SecuritySheetShell unsaved-changes protection", () => {
 
   it("intercepts a dirty browser Back in a data router", async () => {
     const router = dataRouter(true, () => undefined);
-    render(<RouterProvider router={router} />);
+    renderBare(<RouterProvider router={router} />);
 
     await back(router);
 
@@ -177,7 +191,7 @@ describe("SecuritySheetShell unsaved-changes protection", () => {
 
   it("lets a clean sheet leave by Back without a prompt", async () => {
     const router = dataRouter(false, () => undefined);
-    render(<RouterProvider router={router} />);
+    renderBare(<RouterProvider router={router} />);
 
     await back(router);
 

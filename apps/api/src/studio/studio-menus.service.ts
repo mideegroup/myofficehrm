@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 
 import type { RowversionActor, RowversionedView } from "@myofficehrm/contracts";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
+import type { RecordTypeDefinition } from "../shared/concurrency/contract/index.js";
+import {
+  businessTxOf,
+  withRecordTransaction,
+} from "../shared/concurrency/in-repo.js";
+import { RecordLockService } from "../shared/concurrency/record-lock.service.js";
+import { RecordTypeRegistry } from "../shared/concurrency/record-type.registry.js";
 import type { BusinessTx } from "../shared/db/tenant-executor.js";
 
 type MenuDefinitionRow = NonNullable<
@@ -55,12 +62,17 @@ import {
   type RowversionPrecondition,
 } from "./studio-canonical-definition.service.js";
 import {
+  studioDefNotFound,
   studioDefStateInvalid,
   studioIdempotencyConflict,
   studioMenuNameInUse,
 } from "./studio.errors.js";
 
 type PreparedMenu = { items: MenuItem[] };
+
+/** The record lock covers the ARTIFACT, so it is always taken on the
+ *  canonical record's id: editing copies come and go underneath it. */
+export const MENU_RECORD_TYPE = "studio.menu";
 
 const MENU_KEY_MAX_LENGTH = 64;
 
@@ -141,8 +153,6 @@ export interface MenuDefinitionDetail extends RowversionedView {
   isWorkspace: boolean;
   baseVersion: number | null;
   workspaceId: string | null;
-  lockedBy: string | null;
-  lockedAt: Date | null;
   name: string;
   version: number;
   status: string;
@@ -160,14 +170,17 @@ export interface MenuDefinitionDetail extends RowversionedView {
 }
 
 @Injectable()
-export class StudioMenusService extends StudioCanonicalDefinitionService<
-  MenuDefinitionRow,
-  CreateMenuBody,
-  PatchMenuBody,
-  PreparedMenu,
-  MenuItemRow[],
-  MenuDefinitionDetail
-> {
+export class StudioMenusService
+  extends StudioCanonicalDefinitionService<
+    MenuDefinitionRow,
+    CreateMenuBody,
+    PatchMenuBody,
+    PreparedMenu,
+    MenuItemRow[],
+    MenuDefinitionDetail
+  >
+  implements OnModuleInit
+{
   protected readonly kind = "menu" as const;
   protected readonly entityType = "menuDefinition";
 
@@ -176,8 +189,45 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
     @Inject(StudioEngineService) engine: StudioEngineService,
     @Inject(AuditWriter) auditWriter: AuditWriter,
     @Inject(TenantContext) context: TenantContext,
+    @Inject(RecordTypeRegistry)
+    private readonly recordTypes: RecordTypeRegistry,
+    @Inject(RecordLockService) private readonly locks: RecordLockService,
   ) {
     super(repo, engine, auditWriter, context);
+  }
+
+  onModuleInit(): void {
+    this.recordTypes.register(this.record);
+  }
+
+  /** Registered for the record lock (config-engine §7.5). Menu writes keep
+   *  their own guarded path: one write can address either of two rows. */
+  private readonly record: RecordTypeDefinition<
+    MenuDefinitionRow,
+    MenuDefinitionDetail
+  > = {
+    recordType: MENU_RECORD_TYPE,
+    errorPrefix: "STUDIO_MENU",
+    expectedRowversion: "optional",
+    lockable: true,
+    findForUpdate: async ({ transaction }, id) => {
+      const row = await this.findById(businessTxOf(transaction), id, true);
+      return row?.isWorkspace === true ? undefined : row;
+    },
+    notFound: studioDefNotFound,
+    authorizeEdit: ({ actor }, row) => {
+      if (!actor.hasPermission("studio:write")) throw studioDefNotFound();
+      this.assertLive(row, "start editing");
+    },
+    canRead: ({ actor }) => actor.hasPermission("studio:read"),
+    read: ({ transaction }, row) =>
+      this.readDetail(businessTxOf(transaction), row.id),
+  };
+
+  protected removeEditLock(tx: BusinessTx, canonicalId: string) {
+    return withRecordTransaction(tx, (transaction) =>
+      this.locks.removeLock(transaction, MENU_RECORD_TYPE, canonicalId),
+    );
   }
 
   protected lockCreate(tx: BusinessTx, key: string, idempotencyKey?: string) {
@@ -368,9 +418,8 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
   /* §7.1 — rename writes ONLY the canonical record + one audit event,
    * correct in every visibility state by construction. v0.10: name is
    * identity metadata — the rename is live immediately, survives a later
-   * cancel (it was never session content), and NEVER increments version,
-   * so the lock owner's mid-edit rename can never stale their own
-   * workspace. */
+   * discard of the editing copy (it was never the copy's content), and
+   * NEVER increments version, so it can never stale the copy. */
   async rename(
     id: string,
     input: RenameMenuBody,
@@ -378,10 +427,7 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
   ): Promise<MenuDefinitionDetail> {
     await this.repo.withTx(async (tx) => {
       const pair = await this.resolveArtifact(tx, id, true);
-      const { canonical, workspace } = pair;
-      /* Ownership before information: a non-owner of a locked artifact
-       * never learns how the precondition settles. */
-      await this.assertWriteNotLocked(tx, workspace, actor);
+      const { canonical } = pair;
       /* `02` §10.1 — a stale token rejects even a no-op rename: the
        * caller's view of the record is out of date either way. The check
        * precedes lifecycle-state validation, so a record that moved
@@ -533,10 +579,10 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
     return this.get(id, actor);
   }
 
-  /* ── import routing (§8.3) — the artifact's lifecycle, lock-honoring ── */
+  /* ── import routing (§8.3) — the artifact's lifecycle ───────────── */
 
   /** Apply imported content to the artifact identified by `key`, following
-   *  §8.3: an existing workspace takes the content (owner only); no
+   *  §8.3: an existing workspace takes the content; no
    *  workspace → one is checked out from the canonical record; a
    *  never-published artifact's draft canonical updates directly. The
    *  imported name applies to the canonical record — the caller owns
@@ -592,8 +638,6 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
 
     if (canonical.purgedAt !== null)
       throw studioDefStateInvalid("import", "purged");
-    if (workspace !== undefined)
-      await this.assertWriteNotLocked(tx, workspace, actor);
 
     /* §8.3 — the imported name lands on the canonical record IMMEDIATELY,
      * audited via `renamed`: it is live identity metadata, permanent (it
@@ -921,8 +965,6 @@ export class StudioMenusService extends StudioCanonicalDefinitionService<
       isWorkspace: projection.isWorkspace,
       baseVersion: projection.baseVersion,
       workspaceId: projection.workspaceId,
-      lockedBy: projection.lockedBy,
-      lockedAt: projection.lockedAt,
       name: canonical.name ?? "",
       /* Artifact-centric projection: identity/lifecycle read from the
        * canonical row even when the workspace's content is being shown. */

@@ -74,8 +74,7 @@ const COLUMNS: readonly ListSurfaceColumn<RecordLock>[] = [
 /**
  * Administration → Maintenance → Locked records (config-engine §7.5):
  * every record lock in the tenant, whichever module it belongs to —
- * including one that is no longer installed. Studio workspace locks are
- * a different mechanism and are not listed.
+ * including one that is no longer installed.
  */
 export function LockedRecordsPage() {
   const canUnlock = useShell().nav.permissions.has(RECORD_UNLOCK_PERMISSION);

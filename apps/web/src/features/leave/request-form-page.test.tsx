@@ -9,13 +9,14 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import "../../testing/dom-polyfills";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { guardedLeave } from "../../lib/navigation-guard";
 import { essLeaveApi } from "../../services/ess-leave";
+import { GuardedRouter } from "../../testing/guarded-router";
 import type { EssLeaveBalanceEntry, LeaveRequestDto } from "../../types/leave";
 import {
   leaveTypeUnitSwitch,
@@ -147,7 +148,7 @@ function LocationProbe() {
 function renderEdit(routeState: unknown, id = "request-draft") {
   probeState = "unset";
   return render(
-    <MemoryRouter
+    <GuardedRouter
       initialEntries={[
         { pathname: `/leave/requests/${id}/edit`, state: routeState },
       ]}
@@ -159,7 +160,7 @@ function renderEdit(routeState: unknown, id = "request-draft") {
         />
       </Routes>
       <LocationProbe />
-    </MemoryRouter>,
+    </GuardedRouter>,
   );
 }
 

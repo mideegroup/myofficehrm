@@ -13,16 +13,15 @@ import {
   ArrowUp,
   CirclePlus,
   ListTree,
-  Lock,
   Plus,
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
-import { useShell } from "../../hooks/use-shell";
 import { t } from "../../i18n";
 import { valuesEqual } from "../../lib/merge-draft";
+import { ApiError } from "../../services/api";
 import { studioApi } from "../../services/studio";
 import type {
   MenuItemInput,
@@ -49,9 +48,12 @@ import {
   moveNode,
   treeToItems,
   type MenuTreeNode,
+  type WithMenuLock,
 } from "./menu-write-path";
 import {
   MenuConflictDialog,
+  MenuStaleActionDialog,
+  actOnMenu,
   menuContentRecord,
   useConcurrentController,
   viewWrite,
@@ -67,7 +69,7 @@ type SheetState =
 type PendingConfirm =
   | { kind: "delete-subtree"; node: MenuTreeNode }
   | { kind: "publish" }
-  | { kind: "cancel-edit" };
+  | { kind: "discard-copy" };
 
 const humanizeRoute = (routeId: string): string =>
   routeId
@@ -123,6 +125,13 @@ export function MenuHierarchyPanel({
   can,
   registry,
   permissionOptions,
+  editing,
+  startingEdit,
+  saving,
+  onSavingChange,
+  onStartEditing,
+  onStopEditing,
+  withLock,
   onLoaded,
   onChanged,
 }: {
@@ -132,11 +141,21 @@ export function MenuHierarchyPanel({
   can: (permission: string) => boolean;
   registry: StudioRegistry | null;
   permissionOptions: string[];
+  /** This user holds the record lock and `record` is the row to write. */
+  editing: boolean;
+  startingEdit: boolean;
+  /** A save, publish or discard is on its way. The page keeps the
+   *  selection and the tree as they are until it has settled. */
+  saving: boolean;
+  onSavingChange: (saving: boolean) => void;
+  onStartEditing: (canonicalId: string) => void;
+  /** Ends the edit session; the editing copy stays. */
+  onStopEditing: () => void;
+  /** Runs a publish or discard under the menu's record lock. */
+  withLock: WithMenuLock;
   onLoaded: (detail: StudioMenuDefinition) => void;
   onChanged: () => void;
 }) {
-  const session = useShell();
-  const myUserId = session.me?.user.id ?? null;
   const [tree, setTree] = useState<MenuTreeNode[]>([]);
   const [baseline, setBaseline] = useState("[]");
   const [view, setView] = useState<"tree" | "json">("tree");
@@ -146,7 +165,6 @@ export function MenuHierarchyPanel({
   >(null);
   const [sheet, setSheet] = useState<SheetState>({ kind: "closed" });
   const [pending, setPending] = useState<PendingConfirm | null>(null);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
   const status = String(record?.status ?? record?.state ?? "");
@@ -154,14 +172,9 @@ export function MenuHierarchyPanel({
   const purged = record?.purgedAt != null;
   const live = record !== null && !archived && !purged;
 
-  /* ── canonical+workspace editing states ──────────────────────────
-   * workspace row    → the editing copy: owner writes, publish/cancel
-   * canonical draft  → never-published: edited in place
-   * canonical pub/susp → frozen content: inspect + start editing
-   * archived/purged  → inspect only */
+  /* Every row opens read-only. Edit takes the record lock and loads the
+   * row to write: the editing copy, or a never-published draft itself. */
   const isWorkspace = record?.isWorkspace === true;
-  const isLockOwner =
-    record !== null && record.lockedBy != null && record.lockedBy === myUserId;
   const artifact = useMemo(
     () =>
       record === null
@@ -169,25 +182,22 @@ export function MenuHierarchyPanel({
         : artifactOf(groupArtifacts(rows ?? []), record.id),
     [rows, record],
   );
-  const editMode = Boolean(
-    live &&
-    can("studio:write") &&
-    ((isWorkspace && isLockOwner) ||
-      (!isWorkspace &&
-        status === "draft" &&
-        artifact?.workspace === undefined)),
-  );
+  const editMode = editing && live;
   const inspectOnly = record !== null && !editMode;
 
   const items: MenuItemInput[] = useMemo(() => treeToItems(tree), [tree]);
   const dirty = editMode && JSON.stringify(items) !== baseline;
-  const guard = useUnsavedChangesGuard(dirty);
+  /** JSON typed but not yet applied to the tree — Save would drop it. */
+  const jsonPending =
+    editMode && view === "json" && jsonBuffer.text !== jsonBuffer.seed;
+  useUnsavedChangesGuard(dirty || jsonPending);
 
   /** Latest committed state for guards that resolve asynchronously. */
   const liveState = useRef({
     recordId: null as string | null,
     itemsJson: "[]",
     dirty: false,
+    unsaved: false,
     jsonText: "",
   });
   useEffect(() => {
@@ -195,6 +205,7 @@ export function MenuHierarchyPanel({
       recordId: record?.id ?? null,
       itemsJson: JSON.stringify(items),
       dirty,
+      unsaved: dirty || jsonPending,
       jsonText: jsonBuffer.text,
     };
   });
@@ -203,9 +214,9 @@ export function MenuHierarchyPanel({
    * loaded row (the workspace, or a never-published draft canonical).
    * The controller's baseline is the row the working tree was seeded
    * from: its rowversion rides every save as `expectedRowversion`, so a
-   * stale save (the lock owner's other tab — the lock cannot tell the
-   * two apart) is rejected with 409 and opens the shared modal instead
-   * of silently overwriting. */
+   * stale save (another tab of the same user, or anyone after a
+   * force-unlock) is rejected with 409 and opens the shared modal
+   * instead of silently overwriting. */
   const seededRecord = useRef<MenuContentRecord | null>(null);
   const content = useConcurrentController<MenuContentRecord>({
     load: async () => seededRecord.current!,
@@ -224,15 +235,16 @@ export function MenuHierarchyPanel({
   };
 
   /** Reseed the working tree when a different record loads, or when the
-   *  same record refetches and nothing local is unsaved. A dirty tree
-   *  keeps its seed token (a save then meets the 409 + merge) — unless
+   *  same record refetches and nothing local is unsaved. A dirty tree —
+   *  and JSON not applied yet, which was typed against that seed — keeps
+   *  its seed token (a save then meets the 409 + merge) — unless
    *  the refetch moved only the token, never the content (e.g. a rename
    *  of the draft canonical), which rebases the token silently: the
    *  three-way merge of an unmoved field is the draft. */
   const seededRecordId = useRef<string | null>(null);
   useEffect(() => {
     const sameRecord = record !== null && record.id === seededRecordId.current;
-    if (sameRecord && liveState.current.dirty) {
+    if (sameRecord && liveState.current.unsaved) {
       const fresh = menuContentRecord(record);
       if (valuesEqual(fresh.items, seededRecord.current?.items))
         seedController(fresh);
@@ -256,13 +268,18 @@ export function MenuHierarchyPanel({
     setBaseline(JSON.stringify(treeToItems(itemsToTree(saved))));
   };
 
-  /** Saves the working tree through the controller — `false` when a 409
-   *  handed over to the conflict modal. */
-  const saveItems = async (): Promise<boolean> => {
+  /** Saves the working tree through the controller. Resolves with the
+   *  version it wrote, or `undefined` when a 409 handed over to the
+   *  conflict modal. */
+  const saveItems = async (): Promise<number | undefined> => {
     content.controller.setDraft((draft) => ({ ...draft, items }));
     const outcome = await content.controller.save();
     if (outcome.status === "error") throw outcome.error;
-    return outcome.status === "saved";
+    if (outcome.status !== "saved") return undefined;
+    /* The written tree is the new saved baseline — set it before the
+     * refetch lands so a normalized round-trip can't read as unsaved. */
+    setBaseline(JSON.stringify(items));
+    return outcome.record.rowversion;
   };
 
   /** Reconcile the JSON buffer against the displayed record. The buffer
@@ -284,33 +301,56 @@ export function MenuHierarchyPanel({
   }, [items, view, record, jsonBuffer]);
 
   const persistItems = async (patch: () => Promise<boolean>) => {
-    setSaving(true);
+    onSavingChange(true);
     try {
       if (!(await patch())) return;
-      /* The written tree is the new saved baseline — set it before the
-       * refetch lands so a normalized round-trip can't read as unsaved. */
-      setBaseline(JSON.stringify(items));
       setError(null);
+      onStopEditing();
       onChanged();
     } catch (err) {
       setError(err);
     } finally {
-      setSaving(false);
+      onSavingChange(false);
     }
   };
 
-  const startEditing = async () => {
-    if (record === null) return;
-    setSaving(true);
+  /** Publishes or discards the version on screen. When it had changed
+   *  first, the tree shows the latest one and nothing happened. */
+  const act = async (
+    perform: () => Promise<StudioMenuDefinition>,
+  ): Promise<boolean> => {
+    const detail = await actOnMenu(
+      content.controller,
+      menuContentRecord,
+      perform,
+    );
+    if (detail === undefined) {
+      const { baseline: current } = content.controller.getState();
+      if (current !== undefined) installItems(current.items, current.items);
+      /* JSON typed against the old version must not outlive it either. */
+      setJsonBuffer(EMPTY_JSON_BUFFER);
+      return false;
+    }
+    onLoaded(detail);
+    return true;
+  };
+
+  /** Discards an archived menu's copy. Nobody can lock, or be editing, an
+   *  archived menu, so there is no lock to take; the server refuses if the
+   *  menu has been restored since. Then the live menu is shown, and
+   *  discarding it is a new decision that takes the lock. */
+  const discardArchived = async (
+    id: string,
+    version: number,
+  ): Promise<boolean> => {
     try {
-      const workspace = await studioApi.editMenu(record.id);
-      setError(null);
-      onChanged();
-      onLoaded(workspace);
+      return await act(() => studioApi.cancelMenuEdit(id, version, "archived"));
     } catch (err) {
-      setError(err);
-    } finally {
-      setSaving(false);
+      if (!(err instanceof ApiError && err.code === "STUDIO_DEF_STATE_INVALID"))
+        throw err;
+      onLoaded(await studioApi.getMenu(id));
+      onChanged();
+      throw new Error(t("studio.menuBuilder.restoredMeanwhile"));
     }
   };
 
@@ -327,35 +367,36 @@ export function MenuHierarchyPanel({
       setSheet({ kind: "closed" });
       return;
     }
-    if (kind === "cancel-edit") {
-      setSaving(true);
-      try {
-        const canonical = await studioApi.cancelMenuEdit(record.id);
-        setError(null);
-        onChanged();
-        onLoaded(canonical);
-      } catch (err) {
-        setError(err);
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
-    /* publish — PATCH the pending tree first when dirty, then publish.
-     * A stale rejection (the canonical moved — e.g. the owner's own
-     * rename) surfaces as 409 STUDIO_EDIT_STALE with cancel/re-checkout
-     * guidance; the workspace content is already saved, nothing lost.
-     * A stale CONTENT save (§10.1) stops before publish: the conflict
-     * modal resolves it and the owner publishes again. */
+    /* Everything below is what the user confirmed: this menu, this tree
+     * (`items`, through `saveItems`), and this version. Taking the lock
+     * takes time, and nothing that happens meanwhile may redirect the
+     * write or swap in content they have not seen. */
+    const confirmed =
+      content.controller.getState().baseline?.rowversion ?? record.rowversion;
+    /* publish — PATCH the pending tree first when dirty, then publish
+     * exactly the version that wrote. A stale CONTENT save (§10.1) stops
+     * before publish: the conflict modal resolves it and the user
+     * publishes again. */
+    const run = async (): Promise<boolean> => {
+      if (liveState.current.recordId !== record.id) return false;
+      if (kind === "discard-copy")
+        return act(() => studioApi.cancelMenuEdit(record.id, confirmed));
+      const version = dirty ? await saveItems() : confirmed;
+      if (version === undefined) return false;
+      return act(() => studioApi.publishMenu(record.id, version));
+    };
     void persistItems(async () => {
-      if (liveState.current.dirty && !(await saveItems())) return false;
-      const detail = await studioApi.publishMenu(record.id);
-      onLoaded(detail);
-      return true;
+      if (!live) return discardArchived(record.id, confirmed);
+      let done = false;
+      await withLock(record.canonicalId, async () => {
+        done = await run();
+      });
+      return done;
     });
   };
 
-  const saveContent = () => void persistItems(saveItems);
+  const saveContent = () =>
+    void persistItems(async () => (await saveItems()) !== undefined);
 
   /* Conflict-modal resolutions — the controller transitions first, then
    * the working tree follows the controller's resolved state. */
@@ -366,18 +407,19 @@ export function MenuHierarchyPanel({
     onChanged();
   };
   const conflictKeepMine = async () => {
-    setSaving(true);
+    onSavingChange(true);
     try {
       const outcome = await content.controller.keepMine();
       if (outcome.status === "saved") {
         installItems(outcome.record.items, outcome.record.items);
         setError(null);
+        onStopEditing();
         onChanged();
       } else if (outcome.status === "error") {
         setError(outcome.error);
       }
     } finally {
-      setSaving(false);
+      onSavingChange(false);
     }
   };
   const conflictDismiss = () => {
@@ -387,21 +429,26 @@ export function MenuHierarchyPanel({
       installItems(draft.items, current.items);
   };
 
-  /* Cancel restores the controller's CURRENT baseline — after a
+  /* However the edit session ended — save, Cancel, leaving the page — the
+   * read-only panel shows the controller's CURRENT baseline. After a
    * dismissed conflict that is the server's record, not the detail the
-   * panel originally loaded. Restoring the prop instead would resurrect
-   * overwritten content as a dirty draft whose save (the controller
-   * holds the newer token) silently replaces the other window's work. */
-  const cancelContentEdits = () => {
-    if (record === null) return;
+   * panel originally loaded: restoring the prop instead would resurrect
+   * overwritten content as a dirty draft whose save (the controller holds
+   * the newer token) silently replaces the other user's work. The JSON
+   * buffer goes too, or the next session would start from this one's. */
+  const wasEditing = useRef(editMode);
+  useEffect(() => {
+    const ended = wasEditing.current && !editMode;
+    wasEditing.current = editMode;
+    if (!ended) return;
+    setJsonBuffer(EMPTY_JSON_BUFFER);
+    setJsonStatus(null);
+    setSheet({ kind: "closed" });
+    if (record === null || record.id !== seededRecordId.current) return;
     content.controller.revertDraft();
     const { baseline: base } = content.controller.getState();
-    if (base === undefined) {
-      setTree(itemsToTree(detailItemsToInput(record.items)));
-      return;
-    }
-    installItems(base.items, base.items);
-  };
+    if (base !== undefined) installItems(base.items, base.items);
+  }, [editMode]);
 
   const publish = () => {
     /* Cross-artifact singleton: publishing suspends the incumbent live
@@ -469,8 +516,8 @@ export function MenuHierarchyPanel({
      * dangling parentKeys, and duplicate keys would otherwise drop rows
      * inside itemsToTree (only reachable nodes serialize back out), so a
      * silent loss would land as deletions on save. There is no merge
-     * step: the lock guarantees the editing copy cannot move underneath
-     * the session, so the validated buffer installs wholesale. */
+     * step: the validated buffer installs wholesale, and the save's
+     * rowversion check catches a copy that moved underneath it. */
     const seq = ++jsonSeq.current;
     const recordId = record?.id ?? null;
     const text = jsonBuffer.text;
@@ -751,7 +798,11 @@ export function MenuHierarchyPanel({
           ? t("studio.menuBuilder.publishOverwriteBody", {
               name: record?.name ?? "",
             })
-          : t("studio.menuBuilder.publishFresh");
+          : status === "suspended"
+            ? t("studio.menuBuilder.republishBody", {
+                name: record?.name ?? "",
+              })
+            : t("studio.menuBuilder.publishFresh");
         return {
           title: t("studio.menuBuilder.publishTitle"),
           description:
@@ -764,13 +815,14 @@ export function MenuHierarchyPanel({
           destructive: false,
         };
       }
-      case "cancel-edit":
+      case "discard-copy":
         return {
-          title: t("studio.menuBuilder.cancelEditTitle"),
-          description: dirty
-            ? t("studio.menuBuilder.cancelEditDirtyBody")
-            : t("studio.menuBuilder.cancelEditBody"),
-          confirmLabel: t("studio.menuBuilder.cancelEdit"),
+          title: t("studio.menuBuilder.discardCopyTitle"),
+          description:
+            dirty || jsonPending
+              ? t("studio.menuBuilder.discardCopyDirtyBody")
+              : t("studio.menuBuilder.discardCopyBody"),
+          confirmLabel: t("studio.menuBuilder.discardCopy"),
           destructive: true,
         };
     }
@@ -788,19 +840,6 @@ export function MenuHierarchyPanel({
           : status === "suspended"
             ? "Suspended"
             : "Draft";
-
-  /* Inspect-state lock messaging: a workspace exists on this artifact
-   * and the viewer is not the owner (canonical inspect), or the viewer
-   * is the owner looking at the canonical while their copy is open. */
-  const lockedBanner = useMemo(() => {
-    if (record === null || artifact?.workspace === undefined) return null;
-    if (isWorkspace) {
-      if (!isLockOwner) return t("studio.menuBuilder.lockedByOtherBanner");
-      return null;
-    }
-    if (isLockOwner) return t("studio.menuBuilder.openSessionBanner");
-    return t("studio.menuBuilder.lockedByOtherBanner");
-  }, [record, artifact, isWorkspace, isLockOwner]);
 
   return (
     <Card>
@@ -839,78 +878,48 @@ export function MenuHierarchyPanel({
                     ? t("studio.menuBuilder.viewJson")
                     : t("studio.menuBuilder.visualHierarchy")}
                 </Button>
-                {live &&
-                !isWorkspace &&
-                (status === "published" || status === "suspended") &&
-                artifact?.workspace === undefined &&
-                can("studio:write") ? (
+                {live && !editMode && can("studio:write") ? (
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={saving}
-                    onClick={() => void startEditing()}
+                    disabled={saving || startingEdit}
+                    onClick={() => onStartEditing(record.canonicalId)}
                   >
-                    {t("studio.menuBuilder.startEditing")}
+                    {t("studio.menuBuilder.edit")}
                   </Button>
                 ) : null}
-                {live &&
-                !isWorkspace &&
-                artifact?.workspace !== undefined &&
-                isLockOwner &&
-                can("studio:write") ? (
+                {isWorkspace && can("studio:write") ? (
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={saving}
-                    onClick={() => {
-                      const workspace = artifact.workspace;
-                      if (workspace !== undefined) {
-                        setSaving(true);
-                        studioApi.getMenu(workspace.id).then(
-                          (detail) => {
-                            setSaving(false);
-                            onLoaded(detail);
-                          },
-                          () => setSaving(false),
-                        );
-                      }
-                    }}
+                    disabled={saving || startingEdit}
+                    onClick={() => setPending({ kind: "discard-copy" })}
                   >
-                    {t("studio.menuBuilder.openEditingCopy")}
+                    {t("studio.menuBuilder.discardCopy")}
                   </Button>
                 ) : null}
-                {live && isWorkspace && isLockOwner ? (
-                  <>
-                    {can("studio:publish") ? (
-                      <Button size="sm" disabled={saving} onClick={publish}>
-                        {t("studio.menuBuilder.publish")}
-                      </Button>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={saving}
-                      onClick={() => setPending({ kind: "cancel-edit" })}
-                    >
-                      {t("studio.menuBuilder.cancelEdit")}
-                    </Button>
-                  </>
-                ) : null}
                 {live &&
-                !isWorkspace &&
-                status === "draft" &&
+                (isWorkspace ||
+                  status === "draft" ||
+                  (status === "suspended" &&
+                    artifact?.workspace === undefined)) &&
                 can("studio:publish") ? (
-                  <Button size="sm" disabled={saving} onClick={publish}>
-                    {t("studio.menuBuilder.publish")}
+                  <Button
+                    size="sm"
+                    disabled={saving || startingEdit || jsonPending}
+                    onClick={publish}
+                  >
+                    {status === "suspended" && !isWorkspace
+                      ? t("studio.menuBuilder.republish")
+                      : t("studio.menuBuilder.publish")}
                   </Button>
                 ) : null}
               </div>
             </div>
 
-            {lockedBanner !== null ? (
-              <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-                <Lock size={14} aria-hidden="true" />
-                {lockedBanner}
+            {!isWorkspace && artifact?.workspace !== undefined ? (
+              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+                {t("studio.menuBuilder.copyOpenBanner")}
               </div>
             ) : null}
 
@@ -987,36 +996,44 @@ export function MenuHierarchyPanel({
                   <Plus size={14} className="mr-1" aria-hidden="true" />
                   {t("studio.menuBuilder.addTopLevel")}
                 </Button>
-                {dirty ? (
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2">
+                  {dirty || jsonPending ? (
                     <span className="text-xs text-muted-foreground">
                       {t("studio.menuBuilder.unsaved")}
                     </span>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={saving}
-                      onClick={cancelContentEdits}
-                    >
-                      {t("studio.menuBuilder.cancel")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={saving}
-                      onClick={saveContent}
-                    >
-                      {isWorkspace
-                        ? t("studio.menuBuilder.saveEditingCopy")
-                        : t("studio.menuBuilder.saveDraft")}
-                    </Button>
-                    {can("studio:publish") ? (
-                      <Button size="sm" disabled={saving} onClick={publish}>
-                        {t("studio.menuBuilder.saveAndPublish")}
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={saving}
+                    onClick={onStopEditing}
+                  >
+                    {t("studio.menuBuilder.cancel")}
+                  </Button>
+                  {dirty ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={saving || jsonPending}
+                        onClick={saveContent}
+                      >
+                        {isWorkspace
+                          ? t("studio.menuBuilder.saveEditingCopy")
+                          : t("studio.menuBuilder.saveDraft")}
                       </Button>
-                    ) : null}
-                  </div>
-                ) : null}
+                      {can("studio:publish") ? (
+                        <Button
+                          size="sm"
+                          disabled={saving || jsonPending}
+                          onClick={publish}
+                        >
+                          {t("studio.menuBuilder.saveAndPublish")}
+                        </Button>
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
               </div>
             ) : null}
           </div>
@@ -1039,7 +1056,6 @@ export function MenuHierarchyPanel({
         }}
         onClose={() => setSheet({ kind: "closed" })}
       />
-      {guard}
       {copy !== null ? (
         <ConfirmDialog
           open
@@ -1057,6 +1073,10 @@ export function MenuHierarchyPanel({
         onTakeTheirs={conflictTakeTheirs}
         onKeepMine={() => void conflictKeepMine()}
         onDismiss={conflictDismiss}
+      />
+      <MenuStaleActionDialog
+        controller={content.controller}
+        state={content.state}
       />
     </Card>
   );

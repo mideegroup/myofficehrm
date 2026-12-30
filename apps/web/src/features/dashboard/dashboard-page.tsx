@@ -70,8 +70,8 @@ interface NavRow {
  *   (dark mode — the same `localStorage["mode"]` mechanism the header
  *   `ModeToggle` rides); its Reset exercises `ConfirmDialog`;
  * - the leave-guard check makes the dashboard a real dirty surface:
- *   type in the field and `useUnsavedChangesGuard` registers the
- *   consult point every in-shell navigation now honours.
+ *   type in the field and `useUnsavedChangesGuard` reports it to the
+ *   platform guard every navigation honours.
  */
 function BuiltinDashboardPage() {
   const session = useShell();
@@ -148,7 +148,7 @@ function BuiltinDashboardPage() {
   const [files, setFiles] = useState<File[]>([]);
   const [date, setDate] = useState<Date | undefined>();
   const [draft, setDraft] = useState("");
-  const guardDialog = useUnsavedChangesGuard(draft.trim() !== "");
+  useUnsavedChangesGuard(draft.trim() !== "");
 
   const [prefs, setPrefs] = useState<Record<string, string>>({
     "Dark mode": isDark ? "on" : "off",
@@ -436,8 +436,6 @@ function BuiltinDashboardPage() {
           </div>
         </SheetContent>
       </Sheet>
-
-      {guardDialog}
     </div>
   );
 }

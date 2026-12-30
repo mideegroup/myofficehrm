@@ -8,9 +8,8 @@ import type {
   StudioMenuDefinition,
 } from "../../types/studio";
 import {
-  MenuArtifactLockedError,
+  MenuEditingCopyOpenError,
   TENANT_KEY_PREFIX,
-  artifactLock,
   artifactOf,
   bucketArtifacts,
   builtinNavIndex,
@@ -25,6 +24,7 @@ import {
   itemsToTree,
   listOverrides,
   moveNode,
+  openForEditing,
   patchApplying,
   persistToLiveNav,
   publishedArtifact,
@@ -35,6 +35,7 @@ import {
   treeToItems,
   type MenuTreeNode,
   type MenuWriteApi,
+  type WithMenuLock,
 } from "./menu-write-path";
 
 const row = (
@@ -73,8 +74,6 @@ describe("groupArtifacts / bucketArtifacts / displayStatus", () => {
     isWorkspace: true,
     canonicalId: "c1",
     baseVersion: 3,
-    lockedBy: "user-1",
-    lockedAt: "2025-01-02T00:00:00Z",
   });
 
   it("pairs a workspace row with its canonical artifact", () => {
@@ -119,13 +118,39 @@ describe("groupArtifacts / bucketArtifacts / displayStatus", () => {
     expect(artifactOf(artifacts, "w1")?.canonical.id).toBe("c1");
     expect(artifactOf(artifacts, "nope")).toBeUndefined();
   });
+});
 
-  it("exposes the lock straight from the projection", () => {
-    expect(artifactLock(workspace)).toEqual({
-      lockedBy: "user-1",
-      lockedAt: "2025-01-02T00:00:00Z",
-    });
-    expect(artifactLock(canonical)).toBeNull();
+describe("openForEditing", () => {
+  const api = (canonical: { status: string; workspaceId: string | null }) => ({
+    getMenu: vi.fn(async (id: string) =>
+      id === "menu"
+        ? ({ id, ...canonical } as unknown as StudioMenuDefinition)
+        : ({ id } as unknown as StudioMenuDefinition),
+    ),
+    editMenu: vi.fn(
+      async () => ({ id: "minted" }) as unknown as StudioMenuDefinition,
+    ),
+  });
+
+  it("continues the existing editing copy instead of opening another", async () => {
+    const calls = api({ status: "published", workspaceId: "copy" });
+    expect((await openForEditing(calls, "menu")).id).toBe("copy");
+    expect(calls.editMenu).not.toHaveBeenCalled();
+  });
+
+  it.each(["published", "suspended"])(
+    "opens a copy of a %s menu that has none",
+    async (status) => {
+      const calls = api({ status, workspaceId: null });
+      expect((await openForEditing(calls, "menu")).id).toBe("minted");
+      expect(calls.editMenu).toHaveBeenCalledWith("menu");
+    },
+  );
+
+  it("edits a never-published menu in place", async () => {
+    const calls = api({ status: "draft", workspaceId: null });
+    expect((await openForEditing(calls, "menu")).id).toBe("menu");
+    expect(calls.editMenu).not.toHaveBeenCalled();
   });
 });
 
@@ -579,17 +604,14 @@ describe("persistToLiveNav", () => {
       },
       patchMenu: async (id) => {
         calls.push(`patch:${id}`);
+        return { id, rowversion: 7 } as never;
       },
       editMenu: async (id) => {
         calls.push(`edit:${id}`);
         return { id: `${id}-workspace`, items: itemsById[id] ?? [] } as never;
       },
-      cancelMenuEdit: async (id) => {
-        calls.push(`cancel:${id}`);
-        return { id } as never;
-      },
-      publishMenu: async (id) => {
-        calls.push(`publish:${id}`);
+      publishMenu: async (id, expectedRowversion) => {
+        calls.push(`publish:${id}@${expectedRowversion}`);
         return { id } as never;
       },
     };
@@ -597,76 +619,98 @@ describe("persistToLiveNav", () => {
   };
 
   const applyNoop = (items: MenuItemInput[]) => items;
+  const lockFree: WithMenuLock = async (_, action) => {
+    await action();
+    return true;
+  };
+  const persist = (
+    api: MenuWriteApi,
+    rows: MenuVersionSummary[],
+    apply: (items: MenuItemInput[]) => MenuItemInput[],
+    withLock = lockFree,
+  ) => persistToLiveNav(api, rows, apply, withLock);
 
-  it("published without a workspace → checkout → patch copy → publish copy", async () => {
-    const { api, calls } = stub({ pub: [detailRow("existing")] });
-    await persistToLiveNav(api, [row("pub", "published")], applyNoop);
-    expect(calls).toEqual([
-      "edit:pub",
-      "patch:pub-workspace",
-      "publish:pub-workspace",
-    ]);
-  });
-
-  it("published WITH a workspace → MenuArtifactLockedError, no writes", async () => {
-    const { api, calls } = stub({});
-    await expect(
-      persistToLiveNav(
+  it.each([
+    ["published", ["edit:m", "patch:m-workspace", "publish:m-workspace@7"]],
+    ["draft", ["get:m", "patch:m", "publish:m@7"]],
+    ["suspended", ["edit:m", "patch:m-workspace", "publish:m-workspace@7"]],
+  ])(
+    "holds the menu's lock from reading a %s menu until it is live",
+    async (status, writes) => {
+      const { api, calls } = stub({ m: [detailRow("x")] });
+      const saved = await persist(
         api,
-        [
-          row("pub", "published"),
-          row("ws", "published", {
-            isWorkspace: true,
-            canonicalId: "pub",
-            lockedBy: "user-2",
-            lockedAt: "2025-01-02T00:00:00Z",
-          }),
-        ],
+        [row("m", status)],
         applyNoop,
-      ),
-    ).rejects.toBeInstanceOf(MenuArtifactLockedError);
+        async (id, action) => {
+          calls.push(`lock:${id}`);
+          await action();
+          calls.push(`release:${id}`);
+          return true;
+        },
+      );
+      expect(saved).toBe(true);
+      expect(calls).toEqual(["lock:m", ...writes, "release:m"]);
+    },
+  );
+
+  it("touches nothing while someone else holds the lock", async () => {
+    const { api, calls } = stub({ m: [detailRow("x")] });
+    const saved = await persist(
+      api,
+      [row("m", "draft")],
+      applyNoop,
+      async () => false,
+    );
+    expect(saved).toBe(false);
     expect(calls).toEqual([]);
   });
 
-  it("the lock error carries the owner for the surface message", async () => {
-    const { api } = stub({});
-    const failure = await persistToLiveNav(
-      api,
-      [
-        row("pub", "published"),
-        row("ws", "published", {
-          isWorkspace: true,
-          canonicalId: "pub",
-          lockedBy: "user-9",
-          lockedAt: "2025-01-02T00:00:00Z",
-        }),
-      ],
-      applyNoop,
-    ).catch((err: unknown) => err);
-    expect(failure).toBeInstanceOf(MenuArtifactLockedError);
-    expect((failure as MenuArtifactLockedError).lockedBy).toBe("user-9");
+  it("published without a workspace → checkout → patch copy → publish exactly that", async () => {
+    const { api, calls } = stub({ pub: [detailRow("existing")] });
+    await persist(api, [row("pub", "published")], applyNoop);
+    expect(calls).toEqual([
+      "edit:pub",
+      "patch:pub-workspace",
+      "publish:pub-workspace@7",
+    ]);
+  });
+
+  it("published WITH a workspace → MenuEditingCopyOpenError, no writes", async () => {
+    const { api, calls } = stub({});
+    await expect(
+      persist(
+        api,
+        [
+          row("pub", "published"),
+          row("ws", "published", { isWorkspace: true, canonicalId: "pub" }),
+        ],
+        applyNoop,
+      ),
+    ).rejects.toBeInstanceOf(MenuEditingCopyOpenError);
+    expect(calls).toEqual([]);
   });
 
   it("nothing published + one live draft → patch canonical in place, then publish", async () => {
     const { api, calls } = stub({ draft: [detailRow("x")] });
-    await persistToLiveNav(api, [row("draft", "draft")], applyNoop);
-    expect(calls).toEqual(["get:draft", "patch:draft", "publish:draft"]);
+    await persist(api, [row("draft", "draft")], applyNoop);
+    expect(calls).toEqual(["get:draft", "patch:draft", "publish:draft@7"]);
   });
 
   it("nothing published + one live suspended → checkout → patch → publish", async () => {
     const { api, calls } = stub({ susp: [detailRow("x")] });
-    await persistToLiveNav(api, [row("susp", "suspended")], applyNoop);
+    await persist(api, [row("susp", "suspended")], applyNoop);
     expect(calls).toEqual([
       "edit:susp",
       "patch:susp-workspace",
-      "publish:susp-workspace",
+      "publish:susp-workspace@7",
     ]);
   });
 
   it("multiple live artifacts and none published → loud ambiguity, no writes", async () => {
     const { api, calls } = stub({});
     await expect(
-      persistToLiveNav(
+      persist(
         api,
         [
           row("d1", "draft", { key: "alpha" }),
@@ -680,19 +724,19 @@ describe("persistToLiveNav", () => {
 
   it("no artifacts at all → create → patch → publish bootstrap", async () => {
     const { api, calls } = stub({});
-    await persistToLiveNav(api, [], applyNoop);
+    await persist(api, [], applyNoop);
     expect(calls).toEqual([
       "create",
       "get:created",
       "patch:created",
-      "publish:created",
+      "publish:created@7",
     ]);
   });
 
   it("the apply callback receives the TARGET's own items", async () => {
     const { api } = stub({ pub: [detailRow("existing")] });
     let seen: MenuItemInput[] = [];
-    await persistToLiveNav(api, [row("pub", "published")], (items) => {
+    await persist(api, [row("pub", "published")], (items) => {
       seen = items;
       return items;
     });

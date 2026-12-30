@@ -1,3 +1,5 @@
+import type { TakeRecordLockBody } from "@myofficehrm/contracts";
+
 import { appNavGroups } from "../../config/nav";
 import { ApiError, isConcurrentModificationApiError } from "../../services/api";
 import { precondition, studioApi } from "../../services/studio";
@@ -13,8 +15,8 @@ import type {
  * canonical+workspace lifecycle.
  *
  * Every menu artifact is ONE canonical row (identity, name, lifecycle)
- * plus at most ONE ephemeral workspace row (the editing copy). Content
- * writes land in exactly two places:
+ * plus at most ONE workspace row (the editing copy). Content writes land
+ * in exactly two places:
  *
  * - a never-published draft canonical — edited in place;
  * - the workspace — the ONLY content write path for ever-published
@@ -22,11 +24,36 @@ import type {
  *   overwrites the canonical content in place and destroys it,
  *   cancel-edit destroys it unpublished.
  *
- * The workspace's existence IS the artifact lock: only its creator
- * (the lock owner) may write while it exists. There is no merge or
- * rebase — a moved canonical fails the owner's publish loud with
- * STUDIO_EDIT_STALE, and non-owner writes reject STUDIO_ARTIFACT_LOCKED.
+ * The editing copy is a persistent draft any Studio editor may continue.
+ * Who is editing right now is a separate matter: the platform record lock
+ * on the artifact ({@link menuLock}), which coordinates people and is
+ * never the safety check — every write is guarded by `rowversion`.
  */
+
+/** The artifact's record lock (config-engine §7.5) — always on the
+ *  canonical record, whichever row is on screen. */
+export const menuLock = (canonicalId: string): TakeRecordLockBody => ({
+  recordType: "studio.menu",
+  recordId: canonicalId,
+});
+
+/** Runs `action` while holding the menu's record lock. `false` when someone
+ *  else holds it: the page shows who, and nothing ran. */
+export type WithMenuLock = (
+  canonicalId: string,
+  action: () => Promise<void>,
+) => Promise<boolean>;
+
+/** The row an edit of the artifact writes to: its editing copy — opened now
+ *  if there is none — or the record itself while never published. */
+export async function openForEditing(
+  api: Pick<MenuWriteApi, "getMenu" | "editMenu">,
+  canonicalId: string,
+): Promise<StudioMenuDefinition> {
+  const canonical = await api.getMenu(canonicalId);
+  if (canonical.workspaceId !== null) return api.getMenu(canonical.workspaceId);
+  return canonical.status === "draft" ? canonical : api.editMenu(canonicalId);
+}
 
 // ── Lifecycle stamps ───────────────────────────────────────────────
 
@@ -46,8 +73,8 @@ export type MenuView = "active" | "archived" | "all";
 
 // ── Artifact-centric grouping ──────────────────────────────────────
 
-/** One menu artifact: the canonical row plus its editing copy when an
- *  editing session is open. Rows arrive flat from `view=all`; grouping
+/** One menu artifact: the canonical row plus its editing copy when there
+ *  is one. Rows arrive flat from `view=all`; grouping
  *  keys off `canonicalId` (the canonical row's own id on itself). */
 export interface MenuArtifact {
   canonical: MenuVersionSummary;
@@ -121,17 +148,6 @@ export function displayStatus(
 }
 
 export const WORKSPACE_STATUS_LABEL = "Editing copy";
-
-/** The artifact's lock state, straight from the projection — the
- *  workspace's existence IS the lock, so any row of a locked artifact
- *  carries the same `lockedBy`/`lockedAt`. */
-export function artifactLock(
-  row: Pick<MenuVersionSummary, "lockedBy" | "lockedAt">,
-): { lockedBy: string; lockedAt: string | null } | null {
-  return row.lockedBy != null && row.lockedBy !== null
-    ? { lockedBy: row.lockedBy, lockedAt: row.lockedAt ?? null }
-    : null;
-}
 
 // ── Builtin nav index (client mirror of the api's code-owned nav) ───
 
@@ -536,10 +552,12 @@ export interface MenuWriteApi {
     id: string,
     items: MenuItemInput[],
     expectedRowversion?: number,
-  ): Promise<unknown>;
+  ): Promise<StudioMenuDefinition>;
   editMenu(id: string): Promise<StudioMenuDefinition>;
-  cancelMenuEdit(id: string): Promise<StudioMenuDefinition>;
-  publishMenu(id: string): Promise<StudioMenuDefinition>;
+  publishMenu(
+    id: string,
+    expectedRowversion?: number,
+  ): Promise<StudioMenuDefinition>;
 }
 
 export const studioMenuApi: MenuWriteApi = {
@@ -565,21 +583,17 @@ export const studioMenuApi: MenuWriteApi = {
   patchMenu: (id, items, expectedRowversion) =>
     studioApi.patchMenu(id, { items, ...precondition(expectedRowversion) }),
   editMenu: (id) => studioApi.editMenu(id),
-  cancelMenuEdit: (id) => studioApi.cancelMenuEdit(id),
-  publishMenu: (id) => studioApi.publishMenu(id),
+  publishMenu: (id, expectedRowversion) =>
+    studioApi.publishMenu(id, expectedRowversion),
 };
 
-/** The labels-tab write is BLOCKED while the artifact has an open
- *  editing session — even for the lock owner — because the workspace is
- *  then the artifact's only content write path. This error carries the
- *  lock owner so surfaces can name them without a second lookup. */
-export class MenuArtifactLockedError extends Error {
-  constructor(
-    public readonly lockedBy: string | null,
-    public readonly lockedAt: string | null,
-  ) {
-    super("menu artifact has an open editing session");
-    this.name = "MenuArtifactLockedError";
+/** The labels-tab write is BLOCKED for everyone while the artifact has an
+ *  editing copy: the copy is then its only content write path, and
+ *  publishing it from here would put someone's draft live. */
+export class MenuEditingCopyOpenError extends Error {
+  constructor() {
+    super("menu artifact has an editing copy");
+    this.name = "MenuEditingCopyOpenError";
   }
 }
 
@@ -588,14 +602,14 @@ export class MenuArtifactLockedError extends Error {
  *  on a 409 the operation re-applies to the conflict's `current` (the row
  *  as it now stands) and retries ONCE with that token — the
  *  operation-level merge, which keeps the other writer's content. A
- *  second 409 surfaces to the caller. */
+ *  second 409 surfaces to the caller. Resolves with the saved row. */
 export async function patchApplying(
   api: MenuWriteApi,
   target: StudioMenuDefinition,
   apply: (items: MenuItemInput[]) => MenuItemInput[],
-): Promise<void> {
+): Promise<StudioMenuDefinition> {
   try {
-    await api.patchMenu(
+    return await api.patchMenu(
       target.id,
       apply(detailItemsToInput(target.items)),
       target.rowversion,
@@ -608,12 +622,23 @@ export async function patchApplying(
     if (!isConcurrentModificationApiError(err) || err.current === undefined)
       throw err;
     const current = err.current as StudioMenuDefinition;
-    await api.patchMenu(
+    return api.patchMenu(
       current.id,
       apply(detailItemsToInput(current.items)),
       current.rowversion,
     );
   }
+}
+
+/** The menu a quick write lands on: the published one, else the tenant's
+ *  only live menu. `undefined` when there is none — or no single choice. */
+export function quickWriteTarget(
+  artifacts: MenuArtifact[],
+): MenuArtifact | undefined {
+  const published = publishedArtifact(artifacts);
+  if (published !== undefined) return published;
+  const live = artifacts.filter((a) => isLive(a.canonical));
+  return live.length === 1 ? live[0] : undefined;
 }
 
 /** Write items into the live navigation — the labels-tab/quick-write
@@ -622,75 +647,55 @@ export async function patchApplying(
  * - the published artifact exists and has NO workspace → checkout →
  *   patch the editing copy → publish (the only content write path for
  *   ever-published artifacts);
- * - the published artifact HAS a workspace → MenuArtifactLockedError,
- *   whoever owns it (the owner included — they finish or cancel their
- *   editing session in the builder);
+ * - the published artifact HAS a workspace → MenuEditingCopyOpenError:
+ *   publish or discard it in the builder first;
  * - nothing published → exactly one live draft/suspended canonical is
  *   patched (drafts in place, suspended via checkout) and published;
  *   genuine ambiguity or absence → create → patch → publish.
  *
  * `apply` receives the TARGET's own items so existing content survives
- * the write. */
+ * the write. The menu's record lock is held from reading that content
+ * until it is live: a never-published draft has no editing copy to show
+ * that someone is working on it, and this would publish their draft.
+ * `false` when someone else holds the lock. */
 export async function persistToLiveNav(
   api: MenuWriteApi,
   rows: MenuVersionSummary[],
   apply: (items: MenuItemInput[]) => MenuItemInput[],
-): Promise<void> {
+  withLock: WithMenuLock,
+): Promise<boolean> {
   const artifacts = groupArtifacts(rows);
-  const published = publishedArtifact(artifacts);
 
-  const writeWorkspaceThenPublish = async (canonicalId: string) => {
-    const workspace = await api.editMenu(canonicalId);
-    await patchApplying(api, workspace, apply);
-    await api.publishMenu(workspace.id);
-  };
+  /** Publishes exactly what it wrote: an edit that got in between makes
+   *  the publish stale instead of going live unseen. */
+  const write = (
+    canonicalId: string,
+    open: (id: string) => Promise<StudioMenuDefinition>,
+  ) =>
+    withLock(canonicalId, async () => {
+      const target = await open(canonicalId);
+      const { rowversion } = await patchApplying(api, target, apply);
+      await api.publishMenu(target.id, rowversion);
+    });
 
-  if (published !== undefined) {
-    if (published.workspace !== undefined) {
-      throw new MenuArtifactLockedError(
-        published.workspace.lockedBy ?? null,
-        published.workspace.lockedAt ?? null,
-      );
-    }
-    await writeWorkspaceThenPublish(published.canonical.id);
-    return;
+  const target = quickWriteTarget(artifacts);
+  if (target !== undefined) {
+    if (target.workspace !== undefined) throw new MenuEditingCopyOpenError();
+    /* Never-published — edited in place, then first publish. Otherwise the
+     * content is frozen, so checkout → patch → publish. */
+    return write(
+      target.canonical.id,
+      target.canonical.status === "draft" ? api.getMenu : api.editMenu,
+    );
   }
-
-  /* Nothing published: pick the tenant's single live canonical when the
-   * choice is unambiguous — picking across artifacts could publish an
-   * unrelated artifact's work-in-progress as the live navigation. */
-  const liveCanonicals = artifacts
-    .filter((a) => isLive(a.canonical))
-    .map((a) => a);
-  if (liveCanonicals.length > 1) {
+  /* Picking across artifacts could publish an unrelated artifact's
+   * work-in-progress as the live navigation. */
+  if (artifacts.some((a) => isLive(a.canonical))) {
     throw new Error(
       "multiple live menu artifacts exist and none is published — publish or edit one explicitly in the menu builder",
     );
   }
-  const only = liveCanonicals[0];
-  if (only !== undefined) {
-    if (only.workspace !== undefined) {
-      throw new MenuArtifactLockedError(
-        only.workspace.lockedBy ?? null,
-        only.workspace.lockedAt ?? null,
-      );
-    }
-    if (only.canonical.status === "draft") {
-      /* Never-published — edited in place, then first publish. */
-      const detail = await api.getMenu(only.canonical.id);
-      await patchApplying(api, detail, apply);
-      await api.publishMenu(only.canonical.id);
-      return;
-    }
-    /* Suspended — content frozen, so checkout → patch → publish. */
-    await writeWorkspaceThenPublish(only.canonical.id);
-    return;
-  }
-
-  const created = await api.createMenu();
-  const detail = await api.getMenu(created.id);
-  await patchApplying(api, detail, apply);
-  await api.publishMenu(created.id);
+  return write((await api.createMenu()).id, api.getMenu);
 }
 
 /** Cursor-walk `GET /studio/menus?view=all` once — artifacts are few
@@ -714,7 +719,8 @@ export async function fetchAllMenuVersions(): Promise<MenuVersionSummary[]> {
  *  `persistToLiveNav`. Callers run `session.refreshMenu()` after. */
 export async function savePublishedMenuItems(
   apply: (items: MenuItemInput[]) => MenuItemInput[],
-): Promise<void> {
+  withLock: WithMenuLock,
+): Promise<boolean> {
   const rows = await fetchAllMenuVersions();
-  await persistToLiveNav(studioMenuApi, rows, apply);
+  return persistToLiveNav(studioMenuApi, rows, apply, withLock);
 }
