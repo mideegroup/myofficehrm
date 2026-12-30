@@ -1399,6 +1399,34 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **e2e leave spine de-flaked — synchronization barriers the green runs
+  were accidentally winning** (2026-12-30, `bugfix/e2e-leave-spec-flakes`;
+  e2e specs only, no product change). Two leave-spine legs flaked on a
+  cold local lane (36/38 with both green on warm re-runs); both were
+  test-harness races latent since P3-T9, not product defects, and CI's
+  `retries: 1` had been absorbing their first-attempt failures — local
+  runs use `retries: 0`, which is why they surfaced there. *(notification
+  read leg)* the click-to-read "wait" was vacuous: playwright's string
+  matching is case-insensitive substring, so `getByText("Read")` already
+  matched the attached "Un**read**" badge before the click, letting
+  `close()` race the in-flight `POST /{id}/read` and the server unread
+  count measure mid-write. The feed is newest-first, so the row locator
+  is now state-independent (the badge-filtered one died the instant the
+  flip landed), the badge assertions use exact matching, and the leg
+  synchronizes on the read POST's response — the mutation is committed
+  once it answers, making the count measurement race-free. *(spine
+  request id)* leg 1 scraped the id off the address bar while the
+  post-submit navigation was still settling — a malformed capture
+  (empty/suffixed segment) silently poisoned leg 4's deep link onto the
+  route catch-all, the 404 flake. The id now comes from the server's own
+  create response body (the listener registered before the submit click,
+  as the sibling legs already do), the URL wait pins that exact id, and
+  leg 4 asserts the deep-link URL itself so any recurrence distinguishes
+  capture corruption from a genuine routing defect instead of rendering
+  an ambiguous catch-all. Verification: `leave.spec.ts` repeated
+  consecutive runs against the live compose lane all green (incl. the
+  two previously flaking legs), typecheck + lint PASS.
+
 - **e2e lane catches up with the leave UI refactor — three stale
   expectations** (2026-12-30, `feature/leave-ui-refactor`; e2e specs only,
   no product change). Three CI failures on the branch, each a test
