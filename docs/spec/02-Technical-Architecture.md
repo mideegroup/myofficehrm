@@ -2,11 +2,11 @@
 
 <!--
 status: approved
-version: 0.16
+version: 0.17
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
-last-updated: 2026-12-28
+last-updated: 2026-12-30
 -->
 
 ## 1. Architecture Principles
@@ -307,7 +307,8 @@ precondition, not a lock:
   registered record without the token is a `422` validation error. A
   record type may register it as optional while its clients catch up;
   new record types do not. The Studio menus surface predates the
-  registry and keeps its optional token.
+  registry and keeps its optional token; the web client always sends it,
+  including for publish and discard of the shared editing copy.
 - **One version may cover child rows [DECIDED — 2026-12-28]:** where a
   record and its child rows are edited as one thing, only the parent's
   `rowversion` is on the wire, every child write bumps it, and both
@@ -377,11 +378,12 @@ precondition, not a lock:
   editing effort matters — it carries NO integrity; `rowversion`
   is the always-on layer and works entirely without it. A record type
   opts in at registration; no save is ever rejected for lacking a
-  lock, and imports, jobs and system writes ignore it. Studio keeps
-  its own workspace lock.
+  lock, and imports, jobs and system writes ignore it. Studio menus use
+  it too [DECIDED — 2026-12-30]: the editing copy is a shared draft, not
+  a lock (config-engine §7.5).
 - **Landing order:** the Studio menus surface landed first (its
-  direct writes; the workspace lock and publish's `STUDIO_EDIT_STALE`
-  guard are unchanged). Employees adopted it on 2026-12-28 through the
+  direct writes; publish keeps its `STUDIO_EDIT_STALE` guard as well).
+  Employees adopted it on 2026-12-28 through the
   record-type registry, token required; the other mutable aggregates
   follow. Endpoints that write a registered record without the check
   declare it in code (`@SkipsRowversionCheck`). Jobs, imports and

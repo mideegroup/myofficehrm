@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §9 change control), 02 (§10.1 optimistic
             concurrency — the rowversion contract), 04 (§11 design
@@ -10,7 +10,7 @@ depends-on: 00 (§3 non-negotiables, §9 change control), 02 (§10.1 optimistic
             surface), 17 (§2 token taxonomy, §4 state derivation + contrast,
             §5 shape/elevation/typography — the visual foundation this doc
             never restates), config-engine (§7.5 record locks), adr/0009
-last-updated: 2026-12-28
+last-updated: 2026-12-30
 -->
 
 ## 1. Goal & Scope
@@ -69,7 +69,7 @@ The platform UX layer is two things together:
    surface scaffolds (§4, §5). Visual behavior follows `17`; this spec owns
    their *interaction* contracts.
 2. **The shell's UX infrastructure** — the web shell's shared machinery:
-   the navigation guard registry (§8), the concurrency conflict machinery
+   the navigation guard host (§8), the concurrency conflict machinery
    (§10), the toast channel, the error-envelope decoding surfaces consume.
 
 Consumption rules:
@@ -282,17 +282,27 @@ resolved.**
 ruling]:** individual screens report unsaved changes; the platform handles
 navigation protection.
 
-- The shell owns a guard registry. A surface with dirty state registers
-  its guard; route transitions, menu navigations, and command-palette jumps
-  defer to it — the same `UnsavedChangesDialog` copy everywhere, never a
-  per-screen reinvention.
+- **One host.** `NavigationGuardHost` is the root of the route table, so
+  it covers every screen, including those outside the app shell
+  (`/account/security`). It owns the navigation-scope
+  `UnsavedChangesDialog`, the pending exit, the router's only blocker and
+  the browser's tab-close warning.
+- **A screen reports, nothing more:** `useUnsavedChangesGuard(dirty)`. It
+  MUST NOT render a navigation dialog, block the router or listen for
+  `beforeunload` itself.
+- **App-initiated navigation asks, the router blocks only Back/Forward.**
+  Links, menus, the command palette and signing out go through
+  `guardedLeave` / `useGuardedNavigate` / `useGuardedClick`. Redirects are
+  never held back: a user whose session has ended must reach sign-in.
+- **Replacing the record on screen is leaving it** (§4's record-switching
+  rule) and goes through `guardedLeave` too.
 - The record sheet's internal guard (§4 — close/overlay/Esc/tab-switch) is
-  the same convention at component scope; the shell registry is the same
-  convention at navigation scope. One dialog, one copy, two lanes.
-- Browser tab/window closing with dirty state SHOULD trigger the native
-  beforeunload warning as a last-resort lane.
-- A guard that outlives its dirtiness is a defect — surfaces MUST clear
-  registration on save, discard, and unmount.
+  the same convention at component scope. A sheet that can close over
+  another dirty editor asks about its own edits itself. One dialog, one
+  copy, two lanes.
+- A guard that outlives its dirtiness is a defect. The hook clears on
+  save, discard and unmount; a sheet that stays mounted while closed
+  reports `open && dirty`.
 
 ## 9. Structured Editing — Never Serialized Text
 
@@ -356,10 +366,10 @@ designs its own locking UX.
   a confirmation that says what it means for the holder (§3).
 - The **Locked records** administration page lists every record lock with
   the same confirmed Unlock. It never shows record contents.
-
-- Studio's workspace lock (config-engine §7.5) is a different mechanism
-  and keeps its own presentation: the locked-by-other banner is persistent
-  feedback (§7), and lock-state affordances hide rather than tease.
+- **Studio menus follow the same rules.** Cancel and Save end the edit
+  session and keep the editing copy; **Discard editing copy** is a
+  separate, confirmed action. An editor whose draft is not flat form
+  values uses `useRecordEditLock`, the same lifecycle without the form.
 
 ## 11. Accessibility & Interaction States
 

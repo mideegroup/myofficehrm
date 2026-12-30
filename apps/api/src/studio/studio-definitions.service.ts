@@ -1562,10 +1562,9 @@ export class StudioDefinitionsService {
       })),
     };
     /* §8.3 + §7.5 — import routes through the artifact's lifecycle: an
-     * existing workspace takes the content (owner only — a non-owner's
-     * import of a locked artifact rejects the REQUEST with
-     * STUDIO_ARTIFACT_LOCKED); no workspace → checked out from canonical;
-     * never-published → the draft canonical updates directly. */
+     * existing workspace takes the content; no workspace → checked out
+     * from canonical; never-published → the draft canonical updates
+     * directly. A record lock never holds an import back. */
     const applied = await this.menus.applyImport(
       tx,
       {

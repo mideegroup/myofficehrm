@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, type MouseEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 
 import { guardedLeave } from "../lib/navigation-guard";
@@ -37,4 +37,26 @@ export function useGuardedNavigate() {
     },
     [navigate, pathname],
   );
+}
+
+/** `useGuardedNavigate` as a link's click handler. Only a plain primary
+ *  click is ours to consult — modifier clicks (new tab/window),
+ *  non-primary buttons and already-handled events keep native
+ *  behaviour. */
+export function useGuardedClick(to: string, extras?: () => void) {
+  const guardedNav = useGuardedNavigate();
+  return (e: MouseEvent) => {
+    if (
+      e.defaultPrevented ||
+      e.button !== 0 ||
+      e.metaKey ||
+      e.ctrlKey ||
+      e.shiftKey ||
+      e.altKey
+    ) {
+      return;
+    }
+    e.preventDefault();
+    guardedNav(to, extras);
+  };
 }

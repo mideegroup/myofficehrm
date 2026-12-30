@@ -47,8 +47,6 @@ import {
  *   `GET    /record-locks`                        — `record-locks:read`.
  *   `POST   /record-locks/:id/force-unlock`       — `record-locks:unlock`,
  *     audited.
- *
- * Studio workspace locks are a different mechanism and never appear here.
  */
 @Controller("record-locks")
 export class RecordLocksController {

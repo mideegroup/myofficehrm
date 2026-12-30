@@ -176,13 +176,13 @@ export const en: TranslationDictionary = {
     "Name the navigation menu. The server assigns its internal key.",
   "studio.menuBuilder.renameTitle": "Rename this menu?",
   "studio.menuBuilder.renameBody":
-    "The new name applies to the menu artifact. In-progress editing sessions are unaffected, but the owner's next publish must re-checkout.",
+    "The new name applies immediately. An open editing copy is not affected.",
   "studio.menuBuilder.restoreNameTitle": "Choose a replacement name",
   "studio.menuBuilder.restoreNameBody":
     "Another menu already uses this chain's saved name. Supply a replacement name to restore it.",
   "studio.menuBuilder.allMenus": "All menus",
   "studio.menuBuilder.allMenusSubtitle":
-    "Navigation menus — one canonical record each, plus the open editing copy when a session is in progress.",
+    "Navigation menus, each with its editing copy when it has unpublished changes.",
   "studio.menuBuilder.colName": "Name",
   "studio.menuBuilder.colStatus": "Status",
   "studio.menuBuilder.colUpdated": "Last updated",
@@ -191,22 +191,15 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.edit": "Edit",
   "studio.menuBuilder.publish": "Publish",
   "studio.menuBuilder.republish": "Republish",
-  "studio.menuBuilder.startEditing": "Start editing",
-  "studio.menuBuilder.openEditingCopy": "Open editing copy",
-  "studio.menuBuilder.cancelEdit": "Cancel editing",
-  "studio.menuBuilder.cancelEditTitle": "Cancel this editing session?",
-  "studio.menuBuilder.cancelEditBody":
-    "The editing copy is discarded. The live menu is untouched.",
-  "studio.menuBuilder.cancelEditDirtyBody":
-    "The editing copy and its unsaved changes are discarded — the live menu stays untouched.",
+  "studio.menuBuilder.discardCopy": "Discard editing copy",
+  "studio.menuBuilder.discardCopyTitle": "Discard this editing copy?",
+  "studio.menuBuilder.discardCopyBody":
+    "Every change saved in the editing copy is lost, including changes other people made. The live menu is not affected.",
+  "studio.menuBuilder.discardCopyDirtyBody":
+    "Your unsaved changes and every change saved in the editing copy are lost, including changes other people made. The live menu is not affected.",
   "studio.menuBuilder.editingCopyOf": "Editing copy — {{name}}",
-  "studio.menuBuilder.editingInProgress": "Editing session in progress",
-  "studio.menuBuilder.editingByYou": "editing: you",
-  "studio.menuBuilder.editingByOther": "editing",
-  "studio.menuBuilder.lockedByOtherBanner":
-    "This menu is currently being edited by another user — it becomes writable when their editing session is published or cancelled.",
-  "studio.menuBuilder.openSessionBanner":
-    "You have an open editing session for this menu — publish or cancel it before writing here.",
+  "studio.menuBuilder.copyOpenBanner":
+    "This menu has an editing copy with unpublished changes. Publish or discard the copy before changing the live menu.",
   "studio.menuBuilder.publishOverwriteBody":
     "Publishing replaces the live content of '{{name}}' in place — the editing copy is discarded.",
   "studio.menuBuilder.republishBody":
@@ -396,6 +389,7 @@ export const en: TranslationDictionary = {
   "recordLocks.noMatch": "No locks match your search",
   "recordLocks.clearSearch": "Clear search",
   "recordTypes.hrm.employee": "Employee",
+  "recordTypes.studio.menu": "Menu",
 
   // ── Named server codes → friendly lines (leave.md §10.2's error
   //    vocabulary + the auth/transport set). The raw code still shows

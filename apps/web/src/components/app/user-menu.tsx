@@ -113,7 +113,7 @@ export function UserMenu({
             Switch organization
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem onSelect={() => void signOut()}>
+        <DropdownMenuItem onSelect={() => guardedLeave(() => void signOut())}>
           <LogOut size={14} aria-hidden="true" />
           Sign out
         </DropdownMenuItem>

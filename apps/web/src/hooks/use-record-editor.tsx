@@ -14,17 +14,13 @@ import {
   ConflictModal,
   formatRecordValue,
 } from "../components/app/conflict-modal";
-import { RecordLockDialog } from "../components/app/record-lock-dialog";
 import { StaleActionDialog } from "../components/app/stale-action-dialog";
-import { onBeforeSessionExit } from "../lib/session-exit";
-import { recordLocksApi } from "../services/record-locks";
 import {
   isDirty,
   type ActionOutcome,
   type ConcurrentRecordStatus,
   type SaveOutcome,
 } from "./concurrent-record";
-import { createEditLock } from "./record-edit-lock";
 import {
   changedFields,
   changesOf,
@@ -34,6 +30,7 @@ import {
   type EditorRecord,
   type RecordEditorOptions,
 } from "./record-editor";
+import { useRecordEditLock } from "./use-record-edit-lock";
 
 export interface UseRecordEditorOptions<
   Dto extends RowversionedView,
@@ -122,53 +119,22 @@ export function useRecordEditor<
     controller.getState,
   );
 
-  const [editLock] = useState(() => {
-    const lock = (): TakeRecordLockBody => {
+  const editLock = useRecordEditLock({
+    lock: () => {
       if (optionsRef.current.lock === undefined)
         throw new Error("useRecordEditor: startEditing() needs `lock`");
       return optionsRef.current.lock;
-    };
-    return createEditLock({
-      take: async () => recordLocksApi.take(lock()),
-      release: async () => recordLocksApi.release(lock()),
-      reload: async () => {
-        await controller.load();
-        return controller.getState().error === undefined;
-      },
-    });
+    },
+    reload: async () => {
+      await controller.load();
+      return controller.getState().error === undefined;
+    },
+    revert: editor.revert,
   });
-  const session = useSyncExternalStore(
-    editLock.subscribe,
-    editLock.getState,
-    editLock.getState,
-  );
 
   useEffect(() => {
     void controller.load();
   }, [controller]);
-
-  /* Leaving is an unmount, the browser tearing the page down — which runs
-   * no unmount — or an exit from the tenant, whose unmount comes after the
-   * credentials the release needs are gone. */
-  useEffect(() => {
-    const leave = (): Promise<void> => {
-      /* The browser may bring this page back: it returns read-only, so it
-       * must not show edits that nobody can save any more. */
-      if (editLock.getState().status === "editing") editor.revert();
-      return editLock.leave();
-    };
-    const pageHidden = () => void leave();
-    editLock.arrive();
-    const offSessionExit = onBeforeSessionExit(leave);
-    window.addEventListener("pagehide", pageHidden);
-    window.addEventListener("pageshow", editLock.arrive);
-    return () => {
-      window.removeEventListener("pagehide", pageHidden);
-      window.removeEventListener("pageshow", editLock.arrive);
-      /* An exit right after still has to wait for this release. */
-      void leave().finally(offSessionExit);
-    };
-  }, [editLock, editor]);
 
   const notifySaved = async (
     saving: Promise<SaveOutcome<EditorRecord<Dto>>>,
@@ -192,7 +158,7 @@ export function useRecordEditor<
 
   return {
     status: state.status,
-    error: session.error ?? state.error,
+    error: editLock.error ?? state.error,
     record: baseline?.source,
     savedValues: baseline === undefined ? undefined : valuesOf(baseline),
     values: draft === undefined ? undefined : valuesOf(draft),
@@ -206,8 +172,8 @@ export function useRecordEditor<
     save: (changes) => notifySaved(editor.save(changes)),
     revert: editor.revert,
     reload: controller.load,
-    editing: options.lock === undefined || session.status === "editing",
-    startingEdit: session.status === "starting",
+    editing: options.lock === undefined || editLock.status === "editing",
+    startingEdit: editLock.status === "starting",
     startEditing: editLock.start,
     cancelEditing: () => {
       editor.revert();
@@ -237,11 +203,7 @@ export function useRecordEditor<
           formatValue={formatValue}
           onReview={controller.dismissStaleAction}
         />
-        <RecordLockDialog
-          lock={session.blockedBy}
-          onClose={editLock.dismissBlocked}
-          onUnlocked={() => void editLock.start()}
-        />
+        {editLock.dialog}
       </>
     ),
   };

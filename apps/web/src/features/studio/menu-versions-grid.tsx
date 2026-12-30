@@ -35,12 +35,12 @@ import {
   TableSkeleton,
   cn,
 } from "@myofficehrm/ui";
-import { ListTree, Lock, MoreHorizontal, Plus } from "lucide-react";
+import { ListTree, MoreHorizontal, Plus } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatInstant } from "../../i18n";
 import { t } from "../../i18n";
-import { useShell } from "../../hooks/use-shell";
+import { guardedLeave } from "../../lib/navigation-guard";
 import { ApiError } from "../../services/api";
 import { precondition, studioApi } from "../../services/studio";
 import type {
@@ -61,6 +61,8 @@ import {
 } from "./menu-write-path";
 import {
   MenuConflictDialog,
+  MenuStaleActionDialog,
+  actOnMenu,
   menuIdentityRecord,
   useConcurrentController,
   viewWrite,
@@ -75,9 +77,9 @@ type DirectWrite = (
 ) => Promise<StudioMenuDefinition>;
 
 type PendingAction =
-  | { kind: "publish"; artifact: MenuArtifact; viaWorkspace: boolean }
+  | { kind: "publish"; artifact: MenuArtifact; row: MenuVersionSummary }
   | { kind: "unpublish"; row: MenuVersionSummary }
-  | { kind: "cancel-edit"; artifact: MenuArtifact }
+  | { kind: "discard-copy"; artifact: MenuArtifact; row: MenuVersionSummary }
   | { kind: "archive"; row: MenuVersionSummary }
   | { kind: "restore"; row: MenuVersionSummary }
   | { kind: "purge"; row: MenuVersionSummary }
@@ -187,6 +189,8 @@ export function MenuVersionsGrid({
   onLoad,
   onLoaded,
   onChanged,
+  onEdit,
+  withLock,
 }: {
   rows: MenuVersionSummary[] | null;
   error: unknown;
@@ -197,9 +201,11 @@ export function MenuVersionsGrid({
   onLoad: (row: MenuVersionSummary) => void;
   onLoaded: (detail: StudioMenuDefinition) => void;
   onChanged: () => void;
+  /** Opens a menu for editing in the panel. */
+  onEdit: (canonicalId: string) => void;
+  /** Runs a publish or discard under the menu's record lock. */
+  withLock: (canonicalId: string, action: () => Promise<void>) => Promise<void>;
 }) {
-  const session = useShell();
-  const myUserId = session.me?.user.id ?? null;
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
   const [nameError, setNameError] = useState<unknown>(null);
@@ -223,7 +229,7 @@ export function MenuVersionsGrid({
    * writes of the canonical row: each sends the token the grid loaded,
    * and a 409 opens the shared conflict modal for that row (the merge is
    * against the record the grid holds; keep-mine retries with the fresh
-   * token). Publish/edit/cancel-edit keep their own guards. */
+   * token). Publish and discard are never merged or retried. */
   const directTarget = useRef<{
     row: MenuVersionSummary;
     write: DirectWrite;
@@ -267,26 +273,30 @@ export function MenuVersionsGrid({
     try {
       if (pending.kind === "hardDelete") {
         await studioApi.deleteMenu(pending.row.id);
-      } else if (pending.kind === "cancel-edit") {
-        const workspace = pending.artifact.workspace;
-        if (workspace !== undefined) {
-          const canonical = await studioApi.cancelMenuEdit(workspace.id);
-          setPending(null);
+      } else if (
+        pending.kind === "discard-copy" ||
+        pending.kind === "publish"
+      ) {
+        const { kind, artifact, row } = pending;
+        setPending(null);
+        await withLock(artifact.canonical.id, async () => {
+          directTarget.current = {
+            row,
+            write: () => studioApi.getMenu(row.id),
+          };
+          await direct.controller.load();
+          const detail = await actOnMenu(
+            direct.controller,
+            menuIdentityRecord,
+            (version) =>
+              kind === "publish"
+                ? studioApi.publishMenu(row.id, version)
+                : studioApi.cancelMenuEdit(row.id, version),
+          );
           setActionError(null);
           onChanged();
-          onLoaded(canonical);
-          return;
-        }
-      } else if (pending.kind === "publish") {
-        const target =
-          pending.viaWorkspace && pending.artifact.workspace !== undefined
-            ? pending.artifact.workspace
-            : pending.artifact.canonical;
-        const detail = await studioApi.publishMenu(target.id);
-        setPending(null);
-        setActionError(null);
-        onChanged();
-        onLoaded(detail);
+          if (detail !== undefined) onLoaded(detail);
+        });
         return;
       } else {
         const { row, kind } = pending;
@@ -324,23 +334,6 @@ export function MenuVersionsGrid({
     }
   };
 
-  /** Start editing — checkout the canonical record. No confirm: nothing
-   *  is destroyed, and the workspace it mints loads straight into the
-   *  panel. Lock conflicts surface as action errors. */
-  const startEditing = async (artifact: MenuArtifact) => {
-    setBusy(true);
-    try {
-      const workspace = await studioApi.editMenu(artifact.canonical.id);
-      setActionError(null);
-      onChanged();
-      onLoaded(workspace);
-    } catch (err) {
-      setActionError(err);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const submitName = async (name: string) => {
     if (nameDialog === null) return;
     setBusy(true);
@@ -351,7 +344,7 @@ export function MenuVersionsGrid({
         setNameError(null);
         setActionError(null);
         onChanged();
-        onLoaded(detail);
+        onEdit(detail.id);
         return;
       }
       const { row, mode } = nameDialog;
@@ -384,12 +377,13 @@ export function MenuVersionsGrid({
     }
   };
 
-  const isOwner = (artifact: MenuArtifact) =>
-    artifact.workspace?.lockedBy != null &&
-    artifact.workspace.lockedBy === myUserId;
+  /** Publish and discard end with another record in the panel, so its
+   *  unsaved edits are asked about before the confirmation, not after. */
+  const confirmLeaving = (action: PendingAction) =>
+    guardedLeave(() => setPending(action));
 
   /** The per-state row-action matrix — permission-gated; the server
-   *  owns the lifecycle + lock guards. */
+   *  owns the lifecycle guards. */
   const actionsFor = (
     artifact: MenuArtifact,
     workspaceRow: boolean,
@@ -412,28 +406,29 @@ export function MenuVersionsGrid({
     const { canonical, workspace } = artifact;
     const row = workspaceRow && workspace !== undefined ? workspace : canonical;
     const status = canonical.status;
-    const owner = isOwner(artifact);
+    const editItem = () =>
+      item("edit", t("studio.menuBuilder.edit"), () => onEdit(canonical.id));
 
     items.push(
       item("view", t("studio.menuBuilder.viewLoad"), () => onLoad(row)),
     );
 
-    /* The editing copy's own action set: publish/cancel are owner-only
-     * write paths — non-owners inspect. */
+    /* The editing copy belongs to the menu, not to whoever opened it. */
     if (workspaceRow) {
-      if (owner && can("studio:publish")) {
+      if (can("studio:write")) items.push(editItem());
+      if (can("studio:publish")) {
         items.push(
           item("publish", t("studio.menuBuilder.publish"), () =>
-            setPending({ kind: "publish", artifact, viaWorkspace: true }),
+            confirmLeaving({ kind: "publish", artifact, row }),
           ),
         );
       }
-      if (owner && can("studio:write")) {
+      if (can("studio:write")) {
         items.push(
           item(
-            "cancel-edit",
-            t("studio.menuBuilder.cancelEdit"),
-            () => setPending({ kind: "cancel-edit", artifact }),
+            "discard-copy",
+            t("studio.menuBuilder.discardCopy"),
+            () => confirmLeaving({ kind: "discard-copy", artifact, row }),
             true,
           ),
         );
@@ -498,32 +493,13 @@ export function MenuVersionsGrid({
     }
     if (!isLive(canonical)) return items;
 
-    /* Live canonical rows. Checkout requires published/suspended — a
-     * never-published draft is edited in place and has no workspace
-     * concept. Hidden while a workspace exists: the owner opens the
-     * copy, everyone else is locked out. */
-    if (
-      can("studio:write") &&
-      workspace === undefined &&
-      (status === "published" || status === "suspended")
-    ) {
-      items.push(
-        item("edit", t("studio.menuBuilder.startEditing"), () => {
-          void startEditing(artifact);
-        }),
-      );
-    }
-    if (workspace !== undefined && owner) {
-      items.push(
-        item("open-copy", t("studio.menuBuilder.openEditingCopy"), () =>
-          onLoad(workspace),
-        ),
-      );
-    }
+    /* Live canonical rows. Edit opens the menu's editing copy, or the
+     * draft itself while it was never published. */
+    if (can("studio:write")) items.push(editItem());
     if (status === "draft" && can("studio:publish")) {
       items.push(
         item("publish", t("studio.menuBuilder.publish"), () =>
-          setPending({ kind: "publish", artifact, viaWorkspace: false }),
+          confirmLeaving({ kind: "publish", artifact, row }),
         ),
       );
     }
@@ -536,7 +512,7 @@ export function MenuVersionsGrid({
     ) {
       items.push(
         item("republish", t("studio.menuBuilder.republish"), () =>
-          setPending({ kind: "publish", artifact, viaWorkspace: false }),
+          confirmLeaving({ kind: "publish", artifact, row }),
         ),
       );
     }
@@ -579,13 +555,13 @@ export function MenuVersionsGrid({
     if (pending === null) return null;
     switch (pending.kind) {
       case "publish": {
-        const { artifact, viaWorkspace } = pending;
+        const { artifact, row } = pending;
         const suspends =
           incumbent !== undefined &&
           incumbent.canonical.id !== artifact.canonical.id
             ? incumbent
             : undefined;
-        const base = viaWorkspace
+        const base = row.isWorkspace
           ? t("studio.menuBuilder.publishOverwriteBody", {
               name: artifact.canonical.name,
             })
@@ -613,11 +589,11 @@ export function MenuVersionsGrid({
           confirmLabel: t("studio.menuBuilder.unpublish"),
           destructive: false,
         };
-      case "cancel-edit":
+      case "discard-copy":
         return {
-          title: t("studio.menuBuilder.cancelEditTitle"),
-          description: t("studio.menuBuilder.cancelEditBody"),
-          confirmLabel: t("studio.menuBuilder.cancelEdit"),
+          title: t("studio.menuBuilder.discardCopyTitle"),
+          description: t("studio.menuBuilder.discardCopyBody"),
+          confirmLabel: t("studio.menuBuilder.discardCopy"),
           destructive: true,
         };
       case "archive":
@@ -761,8 +737,6 @@ export function MenuVersionsGrid({
             ) : (
               bucketed.map((artifact) => {
                 const { canonical, workspace } = artifact;
-                const locked = workspace !== undefined;
-                const owner = isOwner(artifact);
                 return (
                   <Fragment key={canonical.id}>
                     <TableRow
@@ -777,17 +751,6 @@ export function MenuVersionsGrid({
                         <span className="ml-2 text-xs font-normal text-muted-foreground">
                           v{canonical.version}
                         </span>
-                        {locked ? (
-                          <span
-                            className="ml-2 inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"
-                            title={t("studio.menuBuilder.editingInProgress")}
-                          >
-                            <Lock size={11} aria-hidden="true" />
-                            {owner
-                              ? t("studio.menuBuilder.editingByYou")
-                              : t("studio.menuBuilder.editingByOther")}
-                          </span>
-                        ) : null}
                       </TableCell>
                       <TableCell>
                         <StatusPill status={displayStatus(canonical)} />
@@ -828,11 +791,6 @@ export function MenuVersionsGrid({
                               name: canonical.name,
                             })}
                           </span>
-                          {workspace.lockedAt != null ? (
-                            <span className="ml-2 text-xs font-normal text-muted-foreground">
-                              {formatInstant(workspace.lockedAt)}
-                            </span>
-                          ) : null}
                         </TableCell>
                         <TableCell>
                           <StatusPill status={WORKSPACE_STATUS_LABEL} />
@@ -916,6 +874,10 @@ export function MenuVersionsGrid({
           direct.controller.dismissConflict();
           onChanged();
         }}
+      />
+      <MenuStaleActionDialog
+        controller={direct.controller}
+        state={direct.state}
       />
     </Card>
   );

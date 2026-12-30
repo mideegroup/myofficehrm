@@ -1,4 +1,4 @@
-import { createBrowserRouter } from "react-router";
+import { createBrowserRouter, type RouteObject } from "react-router";
 import { LoginPage } from "../features/auth/login-page";
 import { ForgotPasswordPage } from "../features/auth/forgot-password-page";
 import { ResetPasswordPage } from "../features/auth/reset-password-page";
@@ -22,6 +22,7 @@ import {
   StudioMenusPage,
   StudioThemesPage,
 } from "../features/studio/studio-pages";
+import { NavigationGuardHost } from "../components/app/navigation-guard-host";
 import { RequireGate } from "../components/app/require-gate";
 import { AdminLeavePage } from "../features/leave/admin-leave-page";
 import { WorkflowAdminPage } from "../features/workflows/workflow-admin-page";
@@ -50,7 +51,7 @@ import { RouteError } from "./route-error";
  * permission-denied target future guards navigate to; `*` is the
  * route catch-all.
  */
-export const router = createBrowserRouter([
+const routes: RouteObject[] = [
   {
     path: "/login",
     element: <LoginPage />,
@@ -298,4 +299,10 @@ export const router = createBrowserRouter([
       },
     ],
   },
+];
+
+/** The guard host is the root of every route, so it also covers the
+ *  screens that stand outside `AppShell` (`/account/security`). */
+export const router = createBrowserRouter([
+  { element: <NavigationGuardHost />, children: routes },
 ]);

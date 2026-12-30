@@ -7,10 +7,8 @@ import {
 } from "@myofficehrm/studio-schemas";
 
 /** `02` §10.1 — the `ExpectedRowversion` mixin for the menus surface's
- *  DIRECT writes (rename, content saves, unpublish, visibility flips).
- *  Optional until menus make the precondition mandatory (per-surface
- *  rollout); publish and the edit/cancel-edit lifecycle carry their own
- *  guards (`STUDIO_EDIT_STALE`, `STUDIO_ARTIFACT_LOCKED`) and never take it. */
+ *  writes. Optional until menus make the precondition mandatory
+ *  (per-surface rollout). */
 const expectedRowversionShape = {
   expectedRowversion: z.number().int().positive().optional(),
 } satisfies Record<keyof ExpectedRowversion, z.ZodType>;
@@ -56,7 +54,8 @@ export const menuVisibilityBodySchema = z.strictObject({
   name: z.string().trim().min(1).max(200).optional(),
   ...expectedRowversionShape,
 });
-/** Unpublish/archive — status/visibility flips with no other input. */
+/** Publish/unpublish/archive/cancel-edit — transitions with no other
+ *  input. */
 export const menuTransitionBodySchema = z.strictObject(expectedRowversionShape);
 export const menuPurgeBodySchema = z.strictObject({
   reason: z.string().trim().min(1).max(2000),

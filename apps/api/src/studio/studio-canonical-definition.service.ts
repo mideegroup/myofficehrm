@@ -24,7 +24,6 @@ import { StudioRepository } from "../shared/studio/studio.repository.js";
 
 import { studioSchemaVersionUnsupported } from "../shared/studio/studio.errors.js";
 import {
-  studioArtifactLocked,
   studioDefNotFound,
   studioDefStateInvalid,
   studioEditStale,
@@ -103,8 +102,6 @@ export interface CanonicalProjection extends RowversionedView {
   isWorkspace: boolean;
   baseVersion: number | null;
   workspaceId: string | null;
-  lockedBy: string | null;
-  lockedAt: Date | null;
   /** `02` §10.1 — the ADDRESSED row's token: a direct write echoes it as
    *  `expectedRowversion` against that same row (the workspace's on an
    *  editing copy, the canonical record's otherwise). */
@@ -141,8 +138,8 @@ interface ArtifactPair<Row> {
 
 /**
  * config-engine §7's canonical+workspace lifecycle machine. The lifecycle,
- * editing-copy checkout/publish transaction, ownership-scoped lock,
- * idempotency, audit writes, and visibility transitions are deliberately
+ * editing-copy checkout/publish transaction, idempotency, audit writes,
+ * and visibility transitions are deliberately
  * kind-independent so forms/dashboards/themes can migrate onto this service
  * as their consumers satisfy §7.7's snapshot rule; concrete services supply
  * content validation/persistence and the kind's publish-cardinality branch.
@@ -261,6 +258,12 @@ export abstract class StudioCanonicalDefinitionService<
     canonical: Row,
   ): Record<string, unknown>;
   protected abstract currentSchemaVersion(): number;
+  /** Removes the artifact's record lock (config-engine §7.5). Called
+   *  before the transaction's audit row — see `RecordLockRemover`. */
+  protected abstract removeEditLock(
+    tx: BusinessTx,
+    canonicalId: string,
+  ): Promise<void>;
 
   /** Adapter hook: the key used for cache invalidation — menus invalidate
    *  the resolve-target constant rather than the artifact key. */
@@ -268,7 +271,7 @@ export abstract class StudioCanonicalDefinitionService<
     return key;
   }
 
-  /* ── artifact resolution + the workspace-as-lock primitives ─────── */
+  /* ── artifact resolution ────────────────────────────────────────── */
 
   /** Resolve the artifact a row id belongs to: the canonical row plus its
    *  workspace (if any), row-locked when `forUpdate`. Callers may address
@@ -288,8 +291,7 @@ export abstract class StudioCanonicalDefinitionService<
   }
 
   /** A per-read memo resolving writer ids to the `{id, name}` actor ref —
-   *  the same user lookup the lock-owner payload uses. A vanished user
-   *  projects as an absent writer. */
+   *  a vanished user projects as an absent writer. */
   protected actorRefs(tx: BusinessTx): ActorRefResolver {
     const cache = new Map<string, RowversionActor | null>();
     return async (userId) => {
@@ -315,8 +317,6 @@ export abstract class StudioCanonicalDefinitionService<
       isWorkspace: requested.isWorkspace,
       baseVersion: requested.isWorkspace ? requested.baseVersion : null,
       workspaceId: workspace?.id ?? null,
-      lockedBy: workspace?.createdBy ?? null,
-      lockedAt: workspace?.createdAt ?? null,
       rowversion: requested.rowversion,
       updatedBy: await actorRef(requested.updatedBy),
     };
@@ -373,6 +373,31 @@ export abstract class StudioCanonicalDefinitionService<
     );
   }
 
+  /** Early check for publish and discard, which act on the editing copy
+   *  while one exists. Any Studio user may have changed it since the
+   *  caller looked, so the token must be the copy's own: the canonical
+   *  record's can never vouch for content it does not hold. */
+  private async assertContentPrecondition(
+    tx: BusinessTx,
+    pair: ArtifactPair<Row>,
+    attempted: string,
+    { expectedRowversion }: RowversionPrecondition,
+    actor: Actor,
+  ): Promise<void> {
+    if (expectedRowversion === undefined) return;
+    const target = pair.workspace ?? pair.canonical;
+    if (pair.requested.id !== target.id)
+      throw studioDefStateInvalid(
+        `${attempted} from the canonical record`,
+        "workspace-open",
+      );
+    await assertExpectedRowversion(
+      target,
+      expectedRowversion,
+      this.concurrency(tx, target.id, actor),
+    );
+  }
+
   /** Every direct definition-row write: stamps the writer and, when the
    *  request carried a precondition, runs the conditional UPDATE and
    *  settles it (missing → 404, stale → 409 with `current`). Without one
@@ -396,29 +421,6 @@ export abstract class StudioCanonicalDefinitionService<
       }),
       this.concurrency(tx, addressedId, actor),
     );
-  }
-
-  /** §7.5 — the workspace's existence IS the artifact lock, ownership-scoped.
-   *  Non-owners reject with the lock owner in the payload; the owner retains
-   *  every write path. Lifecycle transitions never call this. */
-  protected async assertWriteNotLocked(
-    tx: BusinessTx,
-    workspace: Row | undefined,
-    actor: Actor,
-  ): Promise<void> {
-    if (workspace === undefined) return;
-    if (workspace.createdBy === actor.userId) return;
-    const owner =
-      workspace.createdBy === null
-        ? undefined
-        : await this.repo.findUserById(tx, workspace.createdBy);
-    throw studioArtifactLocked({
-      lockedBy: workspace.createdBy,
-      lockedAt: workspace.createdAt,
-      ...(owner?.displayName === undefined
-        ? {}
-        : { lockedByName: owner.displayName }),
-    });
   }
 
   protected visibilityState(row: Row): "live" | "archived" | "purged" {
@@ -647,15 +649,13 @@ export abstract class StudioCanonicalDefinitionService<
     await this.repo.withTx(async (tx) => {
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical, workspace, requested } = pair;
-      /* Resolution and ownership first: workspace writes are a
-       * modification of the artifact — only the lock owner (the
-       * workspace's creator by construction) may even learn how the
-       * precondition settles. The target is always the addressed row. */
+      /* The target is always the addressed row. The editing copy belongs
+       * to the artifact, not to whoever opened it (§7.5): any Studio
+       * editor may write it. */
       let target: Row;
       if (requested.isWorkspace) {
         if (workspace === undefined || workspace.id !== requested.id)
           throw studioDefNotFound();
-        await this.assertWriteNotLocked(tx, workspace, actor);
         target = workspace;
       } else {
         target = canonical;
@@ -667,9 +667,7 @@ export abstract class StudioCanonicalDefinitionService<
        * (a first publish, a visibility flip, an opened workspace) also
        * made the edit itself ineligible. A fresh or absent token falls
        * through to the state machine unchanged: receiving `current`
-       * must never make an invalid retry writable. The lock cannot
-       * catch the same-owner case — two tabs of the owner hold the
-       * same workspace lock. */
+       * must never make an invalid retry writable. */
       const { expectedRowversion } = input;
       await assertExpectedRowversion(
         target,
@@ -681,8 +679,8 @@ export abstract class StudioCanonicalDefinitionService<
       if (!requested.isWorkspace) {
         if (workspace !== undefined) {
           /* §7.5 — while a workspace exists, direct canonical content
-           * writes are blocked for EVERYONE including the owner: the
-           * workspace is then the artifact's only content write path. */
+           * writes are blocked for everyone: the workspace is then the
+           * artifact's only content write path. */
           throw studioDefStateInvalid("edit content", "workspace-open");
         }
         if (canonical.status !== "draft") {
@@ -750,10 +748,6 @@ export abstract class StudioCanonicalDefinitionService<
         const fingerprint = stableFingerprint({ artifactId: canonical.id });
         this.assertLive(canonical, "start editing");
         if (workspace !== undefined) {
-          /* A non-owner's start-editing is a modification of a locked
-           * artifact — the lock gate runs BEFORE replay: idempotency
-           * never launders one user's retry into another's session. */
-          await this.assertWriteNotLocked(tx, workspace, actor);
           if (
             idempotencyKey !== undefined &&
             workspace.idempotencyKey === idempotencyKey
@@ -762,7 +756,7 @@ export abstract class StudioCanonicalDefinitionService<
               throw studioIdempotencyConflict();
             return workspace.id;
           }
-          /* The owner's keyless re-checkout is a lifecycle misuse. */
+          /* There is one copy per artifact: open it, don't mint another. */
           throw studioDefStateInvalid("start editing", "workspace-open");
         }
         if (canonical.status === "draft") {
@@ -813,7 +807,13 @@ export abstract class StudioCanonicalDefinitionService<
     return this.get(workspaceId, actor);
   }
 
-  async cancelEdit(id: string, actor: Actor): Promise<Detail> {
+  /** Discards the editing copy. Not how an edit session ends: leaving,
+   *  saving and cancelling release the record lock and keep the copy. */
+  async cancelEdit(
+    id: string,
+    actor: Actor,
+    precondition: RowversionPrecondition = {},
+  ): Promise<Detail> {
     let key = "";
     const canonicalId = await this.repo.withTx(async (tx) => {
       const pair = await this.resolveArtifact(tx, id, true);
@@ -821,7 +821,13 @@ export abstract class StudioCanonicalDefinitionService<
       key = canonical.key;
       if (workspace === undefined)
         throw studioDefStateInvalid("cancel editing", "no-workspace");
-      await this.assertWriteNotLocked(tx, workspace, actor);
+      await this.assertContentPrecondition(
+        tx,
+        pair,
+        "cancel editing",
+        precondition,
+        actor,
+      );
       await this.deleteDefinition(tx, workspace.id);
       await this.writeAudit(tx, actor, {
         entityType: this.entityType,
@@ -894,7 +900,11 @@ export abstract class StudioCanonicalDefinitionService<
     });
   }
 
-  async publish(id: string, actor: Actor): Promise<Detail> {
+  async publish(
+    id: string,
+    actor: Actor,
+    precondition: RowversionPrecondition = {},
+  ): Promise<Detail> {
     let key = "";
     let canonicalId: string;
     try {
@@ -902,6 +912,13 @@ export abstract class StudioCanonicalDefinitionService<
         const pair = await this.resolveArtifact(tx, id, true);
         const { canonical, workspace } = pair;
         key = canonical.key;
+        await this.assertContentPrecondition(
+          tx,
+          pair,
+          "publish",
+          precondition,
+          actor,
+        );
         this.assertLive(canonical, "publish");
         await this.lockPublish(tx);
         const publishedAt = new Date();
@@ -996,7 +1013,6 @@ export abstract class StudioCanonicalDefinitionService<
 
         if (workspace === undefined)
           throw studioDefStateInvalid("publish", "no-workspace");
-        await this.assertWriteNotLocked(tx, workspace, actor);
         if (workspace.baseVersion !== canonical.version) {
           throw studioEditStale(workspace.baseVersion ?? 0, canonical.version);
         }
@@ -1084,8 +1100,7 @@ export abstract class StudioCanonicalDefinitionService<
       if (canonical.status !== "published")
         throw studioDefStateInvalid("unpublish", canonical.status);
       /* Status flip ONLY — content, version, and the published stamps
-       * stay untouched, so republishing is the lightweight rollback.
-       * Lifecycle transitions are exempt from the workspace lock. */
+       * stay untouched, so republishing is the lightweight rollback. */
       const updated = await this.writeDefinition(
         tx,
         canonical,
@@ -1113,7 +1128,7 @@ export abstract class StudioCanonicalDefinitionService<
     return this.get(canonicalId, actor);
   }
 
-  /* ── §10 visibility transitions — lock-exempt; they destroy the workspace */
+  /* ── §10 visibility transitions — removal destroys the workspace ─── */
 
   protected async destroyWorkspace(
     tx: BusinessTx,
@@ -1173,10 +1188,11 @@ export abstract class StudioCanonicalDefinitionService<
         purge: { purgedAt: new Date() },
         unpurge: { purgedAt: null },
       }[transition];
-      const workspaceDiscarded =
-        transition === "archive" || transition === "purge"
-          ? await this.destroyWorkspace(tx, workspace)
-          : false;
+      const removal = transition === "archive" || transition === "purge";
+      if (removal) await this.removeEditLock(tx, canonical.id);
+      const workspaceDiscarded = removal
+        ? await this.destroyWorkspace(tx, workspace)
+        : false;
       await this.writeDefinition(tx, canonical, patch, actor, {
         addressedId: id,
         expectedRowversion: precondition.expectedRowversion,
@@ -1258,6 +1274,7 @@ export abstract class StudioCanonicalDefinitionService<
         ),
         canonical,
       );
+      await this.removeEditLock(tx, canonical.id);
       await this.writeAudit(tx, actor, {
         entityType: this.entityType,
         entityId: canonical.id,

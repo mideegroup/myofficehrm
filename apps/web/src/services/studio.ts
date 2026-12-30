@@ -130,9 +130,9 @@ export const studioApi = {
       body,
       idempotencyKey: idem(),
     }),
-  /* `02` §10.1 — the menus surface's DIRECT writes carry the addressed
-   * row's `expectedRowversion` (optional until the precondition becomes
-   * mandatory); publish/edit/cancel-edit never do. */
+  /* `02` §10.1 — menu writes carry the addressed row's
+   * `expectedRowversion` (optional until the precondition becomes
+   * mandatory). Checkout takes none: it changes nothing. */
   patchMenu: (
     id: string,
     body: { items: unknown[] } & Partial<ExpectedRowversion>,
@@ -167,15 +167,15 @@ export const studioApi = {
       body: {},
       idempotencyKey: idem(),
     }),
-  cancelMenuEdit: (id: string) =>
+  cancelMenuEdit: (id: string, expectedRowversion?: number) =>
     apiData<StudioMenuDefinition>(`/studio/menus/${id}/cancel-edit`, {
       method: "POST",
-      body: {},
+      body: precondition(expectedRowversion),
     }),
-  publishMenu: (id: string) =>
+  publishMenu: (id: string, expectedRowversion?: number) =>
     apiData<StudioMenuDefinition>(`/studio/menus/${id}/publish`, {
       method: "POST",
-      body: {},
+      body: precondition(expectedRowversion),
     }),
   unpublishMenu: (id: string, expectedRowversion?: number) =>
     apiData<StudioMenuDefinition>(`/studio/menus/${id}/unpublish`, {

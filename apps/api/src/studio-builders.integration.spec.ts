@@ -741,24 +741,24 @@ describe("P4-T8 studio builders", () => {
         expect(code(suspendedPatch)).toBe("STUDIO_DEF_STATE_INVALID");
 
         /* While a workspace exists, the direct canonical write rejects
-         * for EVERYONE including the lock owner — the workspace is then
-         * the artifact's only content write path (§7.5). */
+         * for everyone — the workspace is then the artifact's only
+         * content write path (§7.5). */
         const editing = await menus.edit(created.id, a);
-        const ownerDirect = await menus
+        const direct = await menus
           .patch(
             created.id,
             { items: [{ key: "dashboard", label: "Three", position: 1 }] },
             a,
           )
           .catch((e: unknown) => e);
-        expect(code(ownerDirect)).toBe("STUDIO_DEF_STATE_INVALID");
-        const ownerWorkspace = await menus.patch(
+        expect(code(direct)).toBe("STUDIO_DEF_STATE_INVALID");
+        const saved = await menus.patch(
           editing.id,
           { items: [{ key: "dashboard", label: "Three", position: 1 }] },
           a,
         );
         expect(
-          (ownerWorkspace.items as { key: string; label: string }[]).find(
+          (saved.items as { key: string; label: string }[]).find(
             (item) => item.key === "dashboard",
           )?.label,
         ).toBe("Three");
@@ -784,7 +784,7 @@ describe("P4-T8 studio builders", () => {
   );
 
   envIt(
-    "the workspace lock rejects second-user edits, owner metadata lands live mid-edit, and cancel discards",
+    "any Studio editor continues the editing copy, metadata lands live mid-edit, and cancel discards the copy",
     { timeout: TEST_TIMEOUT },
     async () => {
       const tenantId = await freshTenant();
@@ -799,70 +799,57 @@ describe("P4-T8 studio builders", () => {
         );
         await menus.publish(created.id, a);
 
-        /* Checkout — the artifact is now locked to the owner. Projections
-         * expose lockedBy/lockedAt on both rows. */
+        /* The copy is the artifact's, not its creator's (§7.5): someone
+         * else continues it, publishes it, and renames the menu. */
         const editing = await menus.edit(created.id, a);
-        expect(editing.lockedBy).toBe(a.userId);
-        expect(editing.lockedAt).not.toBeNull();
-        const canonicalView = await menus.get(created.id, a);
-        expect(canonicalView.lockedBy).toBe(a.userId);
-
-        /* Every modification by a NON-owner rejects 409 with the lock
-         * owner in the payload; the owner proceeds. */
-        const foreignEdit = await menus
-          .edit(created.id, other)
-          .catch((e: unknown) => e);
-        expect(code(foreignEdit)).toBe("STUDIO_ARTIFACT_LOCKED");
-        expect((foreignEdit as HttpException).getStatus()).toBe(409);
-        const foreignWrite = await menus
-          .patch(
-            editing.id,
-            { items: [{ key: "dashboard", label: "X", position: 1 }] },
-            other,
-          )
-          .catch((e: unknown) => e);
-        expect(code(foreignWrite)).toBe("STUDIO_ARTIFACT_LOCKED");
-        await menus.patch(
+        const continued = await menus.patch(
           editing.id,
-          { items: [{ key: "dashboard", label: "Owner edit", position: 1 }] },
-          a,
+          {
+            items: [{ key: "dashboard", label: "Second user", position: 1 }],
+            expectedRowversion: editing.rowversion,
+          },
+          other,
         );
+        expect(continued.id).toBe(editing.id);
+        expect(continued.createdBy).toBe(a.userId);
 
-        /* A second checkout by the OWNER is a lifecycle misuse, not a
-         * lock conflict — the workspace already exists. */
-        const ownerReEdit = await menus
-          .edit(created.id, a)
-          .catch((e: unknown) => e);
-        expect(code(ownerReEdit)).toBe("STUDIO_DEF_STATE_INVALID");
+        /* One copy per artifact: a second checkout is a lifecycle misuse,
+         * whoever asks. */
+        for (const user of [a, other]) {
+          const reEdit = await menus
+            .edit(created.id, user)
+            .catch((e: unknown) => e);
+          expect(code(reEdit)).toBe("STUDIO_DEF_STATE_INVALID");
+        }
 
-        /* v0.10 — metadata writes are live identity, never session
-         * content: the owner's mid-edit rename lands IMMEDIATELY on the
-         * canonical record, never increments version, and survives the
-         * cancel — it can never stale the owner's own workspace. */
+        /* v0.10 — metadata writes are live identity, never the copy's
+         * content: a mid-edit rename lands IMMEDIATELY on the canonical
+         * record, never increments version, and survives the cancel — it
+         * can never stale the copy. */
         const versionBefore = (await menus.get(created.id, a)).version;
-        await menus.rename(created.id, { name: "Renamed nav" }, a);
+        await menus.rename(created.id, { name: "Renamed nav" }, other);
         const afterRename = await menus.get(created.id, a);
         expect(afterRename.name).toBe("Renamed nav");
         expect(afterRename.version).toBe(versionBefore);
 
-        /* The owner's publish then SUCCEEDS — the overwrite increments
-         * the publish-only counter exactly once. */
-        const published = await menus.publish(editing.id, a);
+        /* The publish then SUCCEEDS — the overwrite increments the
+         * publish-only counter exactly once. */
+        const published = await menus.publish(editing.id, other);
         expect(published.version).toBe(versionBefore + 1);
         expect(published.name).toBe("Renamed nav");
         expect(
           (published.items as { key: string; label: string }[]).find(
             (item) => item.key === "dashboard",
           )?.label,
-        ).toBe("Owner edit");
+        ).toBe("Second user");
 
-        /* A fresh edit session: cancel destroys the workspace and
-         * discards its content edits — but the rename was never session
-         * content, so "Renamed nav" survives the cancel. */
+        /* A fresh copy: cancel destroys it and its content edits — but
+         * the rename was never the copy's content, so "Renamed nav"
+         * survives the cancel. */
         const secondEdit = await menus.edit(created.id, a);
-        const cancelled = await menus.cancelEdit(secondEdit.id, a);
+        const cancelled = await menus.cancelEdit(secondEdit.id, other);
         expect(cancelled.id).toBe(created.id);
-        expect((await menus.get(created.id, a)).lockedBy).toBeNull();
+        expect((await menus.get(created.id, a)).workspaceId).toBeNull();
         expect((await menus.get(created.id, a)).name).toBe("Renamed nav");
         const rows = await repo.withTx((tx) =>
           repo.listMenuDefinitionsByKey(tx, created.key, false),
@@ -947,17 +934,6 @@ describe("P4-T8 studio builders", () => {
           .edit(created.id, a, randomUUID())
           .catch((e: unknown) => e);
         expect(code(otherKey)).toBe("STUDIO_DEF_STATE_INVALID");
-        /* The lock gate runs before replay — a non-owner can never
-         * launder a retry into the owner's session. */
-        const foreign = await menus
-          .edit(
-            created.id,
-            actor(tenantId, false, TEST_STRANGER_PRINCIPAL_ID),
-            idem,
-          )
-          .catch((e: unknown) => e);
-        expect(code(foreign)).toBe("STUDIO_ARTIFACT_LOCKED");
-
         const audit = await executor.withTenant(tenantId as TenantId, (tx) =>
           listAuditLogs(tx),
         );

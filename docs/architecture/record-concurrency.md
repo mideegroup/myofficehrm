@@ -194,6 +194,9 @@ by `rowversion` with or without it.
    `editor.dialogs` shows who and since when.
    A form without a read-only mode of its own goes inside
    `<fieldset disabled={!editor.editing}>`. The employee page does this.
+   An editor whose draft is not flat form values uses `useRecordEditLock`
+   directly: `start`, `stop` and the dialog, with the same releases. The
+   Menu Builder does this; its lock is on the menu, not on the editing copy.
 4. Add `"recordTypes.payroll.pay-component": "Pay component"` to the web
    dictionary for the Locked records page. Without it the page shows the
    record type's name.

@@ -358,20 +358,10 @@ export function RequestDetailSheet({
     editingReady &&
     (JSON.stringify(form) !== JSON.stringify(initial) || uploading);
   const mutationBusy = saving || uploading || acting !== null;
-  const guardDialog = useUnsavedChangesGuard(sheetDirty);
+  useUnsavedChangesGuard(sheetDirty);
 
-  useEffect(() => {
-    if (!sheetDirty) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = true;
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [sheetDirty]);
-
-  /** Closing and app-level navigation share the registered unsaved
-   *  guard. Mutation lanes freeze every close/expand path. */
+  /** Closing asks through the platform guard: this sheet is the page's
+   *  only editor. Mutation lanes freeze every close/expand path. */
   const requestClose = () => {
     if (!mutationBusy) guardedLeave(onClose);
   };
@@ -1021,7 +1011,6 @@ export function RequestDetailSheet({
           </SheetContent>
         )}
       </Sheet>
-      {guardDialog}
     </>
   );
 }

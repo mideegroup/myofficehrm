@@ -5,10 +5,15 @@ import {
   TabsList,
   TabsTrigger,
 } from "@myofficehrm/ui";
-import { useEffect, useMemo, useState } from "react";
+import type { RecordLock } from "@myofficehrm/contracts";
+import { useEffect, useMemo, useRef, useState } from "react";
 
+import { RecordLockDialog } from "../../components/app/record-lock-dialog";
+import { useRecordEditLock } from "../../hooks/use-record-edit-lock";
 import { useShell } from "../../hooks/use-shell";
 import { t } from "../../i18n";
+import { guardedLeave } from "../../lib/navigation-guard";
+import { lockedBy, recordLocksApi } from "../../services/record-locks";
 import { studioApi } from "../../services/studio";
 import type {
   MenuVersionSummary,
@@ -22,8 +27,12 @@ import {
   fetchAllMenuVersions,
   groupArtifacts,
   isArchived,
+  isLive,
   isPurged,
+  menuLock,
+  openForEditing,
   publishedArtifact,
+  studioMenuApi,
   type MenuView,
 } from "./menu-write-path";
 
@@ -38,8 +47,9 @@ function useRegistry() {
 /** `/studio/menus` — the two-tab Menu Builder. Tab 1 manages the
  *  menu artifacts (grid + hierarchy panel); Tab 2 renames the merged
  *  menu labels. Shared state lives here so a grid action can load any
- *  row — canonical or workspace — into the panel, which derives
- *  editability from the record's lifecycle position + the lock. */
+ *  row — canonical or workspace — into the panel, and so the grid and the
+ *  panel share one edit session: menus are read-only until Edit takes the
+ *  artifact's record lock (config-engine §7.5). */
 export function MenuBuilderPage() {
   const session = useShell();
   const registry = useRegistry();
@@ -52,6 +62,8 @@ export function MenuBuilderPage() {
   const [record, setRecord] = useState<StudioMenuDefinition | null>(null);
   const [recordLoading, setRecordLoading] = useState(false);
   const [reload, setReload] = useState(0);
+  /** Someone else is editing the menu a publish or discard was meant for. */
+  const [blockedBy, setBlockedBy] = useState<RecordLock | undefined>();
 
   useEffect(() => {
     fetchAllMenuVersions().then(
@@ -68,7 +80,7 @@ export function MenuBuilderPage() {
     );
   }, [reload]);
 
-  const loadRow = (row: MenuVersionSummary) => {
+  const fetchRow = (row: MenuVersionSummary) => {
     setRecordLoading(true);
     studioApi.getMenu(row.id).then(
       (detail) => {
@@ -99,17 +111,99 @@ export function MenuBuilderPage() {
     }
   };
 
-  // First paint lands on the live published artifact — else the first
-  // live canonical (a never-published draft), else nothing.
+  /** The canonical id of the menu being edited, or about to be. */
+  const target = useRef("");
+  const [openError, setOpenError] = useState<unknown>(null);
+  const edit = useRecordEditLock({
+    lock: () => menuLock(target.current),
+    reload: async () => {
+      try {
+        loadDetail(await openForEditing(studioMenuApi, target.current));
+        setReload((n) => n + 1);
+        return true;
+      } catch (err) {
+        setOpenError(err);
+        return false;
+      }
+    },
+  });
+  const editing =
+    edit.status === "editing" && record?.canonicalId === target.current;
+
+  const startEditing = (canonicalId: string) => {
+    if (
+      edit.status === "starting" ||
+      (editing && target.current === canonicalId)
+    )
+      return;
+    guardedLeave(() => {
+      edit.stop();
+      setOpenError(null);
+      target.current = canonicalId;
+      void edit.start();
+    });
+  };
+
+  /** The edit session follows the record: once the panel shows anything but
+   *  the row being edited — another menu, or the live record after a
+   *  publish or discard — the lock is given back. */
+  const editable =
+    record !== null &&
+    isLive(record) &&
+    (record.isWorkspace ||
+      (record.status === "draft" && record.workspaceId === null));
   useEffect(() => {
-    if (rows === null || record !== null) return;
+    if (edit.status === "editing" && !(editing && editable)) edit.stop();
+  }, [edit.status, editing, editable]);
+
+  /** Publishing or discarding takes the content away from whoever is editing
+   *  it, so both hold the lock while they run. Someone who may publish but
+   *  not edit cannot take it; `rowversion` still guards what they do. */
+  const withLock = async (
+    canonicalId: string,
+    action: () => Promise<void>,
+  ): Promise<void> => {
+    if ((editing && target.current === canonicalId) || !can("studio:write"))
+      return action();
+    const lock = menuLock(canonicalId);
+    try {
+      await recordLocksApi.take(lock);
+    } catch (err) {
+      const holder = lockedBy(err);
+      if (holder === undefined) throw err;
+      setBlockedBy(holder);
+      return;
+    }
+    try {
+      await action();
+    } finally {
+      void recordLocksApi.release(lock).catch(() => undefined);
+    }
+  };
+
+  /** Loading another row discards the panel's unsaved edits — ask first. */
+  const loadRow = (row: MenuVersionSummary) => {
+    if (row.id === record?.id) fetchRow(row);
+    else guardedLeave(() => fetchRow(row));
+  };
+  const changeView = (next: MenuView) => {
+    if (record === null || next === "all" || viewOf(record) === next)
+      setView(next);
+    else guardedLeave(() => setView(next));
+  };
+
+  // First paint lands on the live published artifact — else the first
+  // live canonical (a never-published draft), else nothing. An edit on its
+  // way loads its own row.
+  useEffect(() => {
+    if (rows === null || record !== null || edit.status !== "viewing") return;
     const artifacts = groupArtifacts(rows);
     const preferred =
       publishedArtifact(artifacts)?.canonical ??
       artifacts.find((a) => !isArchived(a.canonical) && !isPurged(a.canonical))
         ?.canonical ??
       null;
-    if (preferred !== null) loadRow(preferred);
+    if (preferred !== null) fetchRow(preferred);
   }, [rows]);
 
   /** The panel mirrors the grid's selection — when the loaded record
@@ -176,14 +270,16 @@ export function MenuBuilderPage() {
         >
           <MenuVersionsGrid
             rows={rows}
-            error={error}
+            error={error ?? edit.error ?? openError}
             selectedId={record?.id ?? null}
             can={can}
             view={view}
-            onViewChange={setView}
+            onViewChange={changeView}
             onLoad={loadRow}
             onLoaded={loadDetail}
             onChanged={changed}
+            onEdit={startEditing}
+            withLock={withLock}
           />
           <MenuHierarchyPanel
             record={record}
@@ -192,6 +288,11 @@ export function MenuBuilderPage() {
             can={can}
             registry={registry}
             permissionOptions={permissionOptions}
+            editing={editing && editable}
+            startingEdit={edit.status === "starting"}
+            onStartEditing={startEditing}
+            onStopEditing={edit.stop}
+            withLock={withLock}
             onLoaded={loadDetail}
             onChanged={changed}
           />
@@ -200,6 +301,12 @@ export function MenuBuilderPage() {
           <MenuLabelsTab rows={rows} can={can} onChanged={changed} />
         </TabsContent>
       </Tabs>
+      {edit.dialog}
+      <RecordLockDialog
+        lock={blockedBy}
+        onClose={() => setBlockedBy(undefined)}
+        onUnlocked={() => undefined}
+      />
     </div>
   );
 }
