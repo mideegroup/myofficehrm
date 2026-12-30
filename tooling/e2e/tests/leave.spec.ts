@@ -662,11 +662,30 @@ test("employee: balances cards → day-unit submit lands `submitted` in my reque
   await pickDate(page, "From", spans.spine.start);
   await pickDate(page, "To", spans.spine.end);
   await page.locator("#reason").fill(`${runTag} spine`);
+  // The id comes from the server's own create body, never scraped off
+  // the address bar: `page.url()` is read while the post-submit
+  // navigation is still settling, and a malformed capture (empty or
+  // suffixed segment) silently poisons every later deep link — leg 4
+  // boots `/leave/requests/<garbage>` straight onto the route
+  // catch-all, which surfaced as the 404 flake. The listener must
+  // register before the click so the response can't race past it.
+  const createdResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/bff/v1/leave/requests",
+  );
   await page.getByRole("button", { name: "Submit request" }).click();
 
-  // Detail — persisted + the server's frozen amount renders.
-  await page.waitForURL("**/leave/requests/*");
-  spineRequestId = page.url().split("/").pop()!;
+  // Detail — persisted + the server's frozen amount renders. The URL
+  // wait pins the captured id, so a navigation anywhere else fails
+  // here instead of corrupting the legs below.
+  const created = await createdResponse;
+  expect(created.status()).toBe(201);
+  spineRequestId =
+    ((await created.json()) as { data?: { item?: { id?: string } } }).data?.item
+      ?.id ?? "";
+  expect(spineRequestId).not.toBe("");
+  await page.waitForURL(`**/leave/requests/${spineRequestId}`);
   await expect(
     page.getByText("Submitted", { exact: true }).first(),
   ).toBeVisible();
@@ -748,16 +767,34 @@ test("employee: `leave.approved` notification unread → read clears the unread 
   const nav = page.getByRole("navigation", { name: "Application navigation" });
   await expect(nav.getByText("Notifications")).toBeVisible();
 
+  // The feed is newest-first (`createdAt DESC` on the keyset page),
+  // so the just-derived approval is always the top approved row — a
+  // STATE-INDEPENDENT locator names it across the read-flip. Filtering
+  // by the "Unread" badge would kill the locator the instant the flip
+  // lands, and `getByText("Read")` cannot wait for the flip either:
+  // playwright's string matching is case-insensitive substring, so
+  // "Read" already matches the attached "Unread" badge pre-click —
+  // the vacuous wait let `close()` race the in-flight POST, which is
+  // the flake this leg took (the count measured before the write).
   const row = page
     .getByRole("button")
     .filter({ hasText: "Leave request approved" })
-    .filter({ hasText: "Unread" })
     .first();
   await expect(row).toBeVisible();
   await expect(row.getByText(/was approved\./)).toBeVisible();
-  await expect(row.getByText("Unread")).toBeAttached();
+  await expect(row.getByText("Unread", { exact: true })).toBeAttached();
+  const readResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/api\/bff\/v1\/notifications\/[^/]+\/read$/.test(
+        new URL(response.url()).pathname,
+      ),
+  );
   await row.click();
-  await expect(row.getByText("Read")).toBeAttached();
+  // The response IS the read barrier — the mutation is committed once
+  // it answers, so the count below can no longer measure mid-flight.
+  expect((await readResponse).ok()).toBe(true);
+  await expect(row.getByText("Read", { exact: true })).toBeAttached();
   await close();
 
   const unreadAfter = items(
@@ -795,6 +832,14 @@ test("employee: approved self-cancel → `cancelled`; the assignee is notified",
     browser,
     EMP,
     `/leave/requests/${spineRequestId}`,
+  );
+  // Pin the deep link before asserting content: this leg once flaked
+  // onto the shell's 404 catch-all, a render that cannot distinguish
+  // a corrupted id from a routing defect — the URL can. With the id
+  // now read off the create response (leg 1), a mismatch here would
+  // prove a genuine navigation fault rather than a scrape artifact.
+  await expect(page).toHaveURL(
+    `${alpha.origin}/leave/requests/${spineRequestId}`,
   );
   await expect(
     page.getByText("Approved", { exact: true }).first(),
