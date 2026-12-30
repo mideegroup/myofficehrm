@@ -1399,6 +1399,31 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **e2e lane catches up with the leave UI refactor — three stale
+  expectations** (2026-12-30, `feature/leave-ui-refactor`; e2e specs only,
+  no product change). Three CI failures on the branch, each a test
+  expectation left behind by a deliberate product behavior, no product
+  defect found: *(year filter)* the `/leave` list default-filters to the
+  current calendar year, and the spec seeds its requests ten weekdays
+  ahead — a run in the last days of December lands most fixtures in
+  January of the next year, where the default filter can never show them
+  (the period dropdown carries only the current and two past years), so
+  the manager-reject leg's requester-side row lookup starved; the shared
+  `rowVisible` helper now widens the period filter to "All periods"
+  before paging, correct for every lookup in the spec since each targets
+  a just-created request. *(draft amount copy)* the detail surfaces render
+  a draft's amount as "Computed on submit" — the truthful state, since
+  the server freezes the figure at the submit transition — where the spec
+  still asserted the previous "—". *(picker locale)* the shared
+  `DatePicker` now renders in the platform locale `en` ("Jan 15, 2026")
+  consistently with every other date in the app, aligned from the stray
+  `en-AU` ("15 Jan 2026") in the in-place-details commit; the screen-
+  patterns spec's trigger-name regex still expected the day-first shape.
+  Verification: full `leave.spec.ts` + `screen-patterns.spec.ts` run
+  against the locally brought-up compose lane under the exact year-
+  boundary conditions (run date 2026-12-30, seeds in 2027-01) — 14/14
+  PASS, including all three previously failing tests.
+
 - **Closed sheets no longer keep blocking navigation + same-name/same-size
   attachment replacement uploads the new file** (2026-12-30,
   `feature/leave-ui-refactor`, uncommitted pending owner review; web +

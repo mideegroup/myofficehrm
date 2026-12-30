@@ -112,10 +112,11 @@ test("the ported screen patterns mount in place on the real shell", async ({
   await table.getByLabel("Filter nav rows").fill("");
 
   // ── DatePicker — pick a day; the trigger's label becomes the date.
-  //    The accessible name changes on select ("Pick a date" →
-  //    "15 Mar 2026"), so the locator is a name regex covering both. ──
+  //    The accessible name changes on select ("Pick a date" → the
+  //    platform-locale rendering "Mar 15, 2026"), so the locator is a
+  //    name regex covering both. ──────────────────────────────────
   const dateField = page.getByRole("button", {
-    name: /Pick a date|\d{1,2} \w+ \d{4}/,
+    name: /Pick a date|\w+ \d{1,2}, \d{4}/,
   });
   await dateField.click();
   await page.getByRole("button", { name: "15", exact: true }).first().click();
