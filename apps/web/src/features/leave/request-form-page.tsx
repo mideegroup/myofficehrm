@@ -87,6 +87,73 @@ export function stateFromRequest(r: LeaveRequestDto): FormState {
   };
 }
 
+/** The day-range state parked while an hourly type is active. Without
+ *  it the round trip day → hour → day collapses a multi-day range onto
+ *  the seeded single date even when the employee never touched the
+ *  hourly date — silently shortening the leave on save. */
+export interface LeaveDayRangeStash {
+  startDate: string;
+  endDate: string;
+  startHalf: boolean;
+  endHalf: boolean;
+  /** The hourly date the to-hour transition seeded — the range is only
+   *  restored while this survives unedited; an edited hourly date is a
+   *  deliberate re-anchoring and wins instead. */
+  seededDate: string;
+}
+
+/** Unit-switch date/half-day transition shared by both editors (the
+ *  full-page form and the detail sheet must not drift). Pure: the
+ *  component owns the stash in a ref across renders and clears it
+ *  whenever the form reseeds from the server. */
+export function leaveTypeUnitSwitch(
+  current: FormState,
+  direction: "to-hour" | "to-day",
+  stash: LeaveDayRangeStash | null,
+): { form: FormState; stash: LeaveDayRangeStash | null } {
+  if (direction === "to-hour") {
+    return {
+      form: {
+        ...current,
+        date: current.startDate,
+        startHalf: false,
+        endHalf: false,
+      },
+      stash: {
+        startDate: current.startDate,
+        endDate: current.endDate,
+        startHalf: current.startHalf,
+        endHalf: current.endHalf,
+        seededDate: current.startDate,
+      },
+    };
+  }
+  if (stash !== null && current.date === stash.seededDate) {
+    return {
+      form: {
+        ...current,
+        startDate: stash.startDate,
+        endDate: stash.endDate,
+        startHalf: stash.startHalf,
+        endHalf: stash.endHalf,
+      },
+      stash: null,
+    };
+  }
+  // No stash (a genuinely hourly record switching to days) or an edited
+  // hourly date — the single date is all the employee ever expressed.
+  return {
+    form: {
+      ...current,
+      startDate: current.date,
+      endDate: current.date,
+      startHalf: false,
+      endHalf: false,
+    },
+    stash: null,
+  };
+}
+
 /** The `/leave` sheet's expansion handoff — the whole edit session
  *  (unsaved fields, the clean baseline `initial` dirty detection
  *  compares against, and the visible validation errors) travelling in
@@ -98,6 +165,10 @@ export interface LeaveRequestEditHandoff {
   form: FormState;
   initial: FormState;
   errors: Record<string, string>;
+  /** The parked day range when the sheet is mid unit-switch — the
+   *  session continues on the full page, so the round-trip restoration
+   *  must survive the expansion too. */
+  dayRangeStash?: LeaveDayRangeStash | null;
 }
 
 /** Shape-checks are deliberately shallow — the producer is the in-app
@@ -118,6 +189,17 @@ export function leaveEditHandoffFromState(
   if (typeof candidate.initial !== "object" || candidate.initial === null) {
     return null;
   }
+  // A malformed stash never poisons the handoff — worst case the round
+  // trip falls back to collapsing, exactly like a session without one.
+  const stash = candidate.dayRangeStash;
+  const validStash =
+    typeof stash === "object" &&
+    stash !== null &&
+    typeof stash.startDate === "string" &&
+    typeof stash.endDate === "string" &&
+    typeof stash.seededDate === "string"
+      ? stash
+      : null;
   return {
     kind: "leave-request-edit-handoff",
     requestId: candidate.requestId,
@@ -127,6 +209,7 @@ export function leaveEditHandoffFromState(
       typeof candidate.errors === "object" && candidate.errors !== null
         ? candidate.errors
         : {},
+    dayRangeStash: validStash,
   };
 }
 
@@ -181,7 +264,16 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
   );
   const [uploading, setUploading] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
+  /** Replace-in-progress keeps the saved attachment in form state —
+   *  cancelling the picker must never detach it on save; only the
+   *  explicit Remove action or a successful upload changes the value. */
+  const [replacingAttachment, setReplacingAttachment] = useState(false);
   const uploadGeneration = useRef(0);
+  /** The parked day range while an hourly type is active — see
+   *  `leaveTypeUnitSwitch`. The ref starts null per editing session
+   *  (or carries the sheet's stash in through the expansion handoff);
+   *  saves/creates navigate away, so no mounted reseed can go stale. */
+  const dayRangeStash = useRef<LeaveDayRangeStash | null>(null);
   /** One key per logical create — retries replay, never double-mint
    *  (F-LEAVE-3); regenerated after each successful mutation. */
   const idempotencyKey = useRef(crypto.randomUUID());
@@ -238,6 +330,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
             setForm(handoff.form);
             setInitial(handoff.initial);
             setErrors(handoff.errors);
+            dayRangeStash.current = handoff.dayRangeStash ?? null;
             // Consume-and-clear: the payload must not survive in the
             // history entry — a later reload or Back re-entry would
             // otherwise re-apply state the user may have saved or
@@ -272,27 +365,20 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
 
   const changeLeaveType = (leaveTypeId: string) => {
     const nextType = descriptors?.get(leaveTypeId);
-    setForm((f) => {
-      const next = { ...f, leaveTypeId };
-      if (nextType?.unit === "hour" && type?.unit !== "hour") {
-        return {
-          ...next,
-          date: f.startDate,
-          startHalf: false,
-          endHalf: false,
-        };
-      }
-      if (nextType?.unit !== "hour" && type?.unit === "hour") {
-        return {
-          ...next,
-          startDate: f.date,
-          endDate: f.date,
-          startHalf: false,
-          endHalf: false,
-        };
-      }
-      return next;
-    });
+    const toHour = nextType?.unit === "hour" && type?.unit !== "hour";
+    const toDay = nextType?.unit !== "hour" && type?.unit === "hour";
+    const next = { ...form, leaveTypeId };
+    if (toHour || toDay) {
+      const switched = leaveTypeUnitSwitch(
+        next,
+        toHour ? "to-hour" : "to-day",
+        dayRangeStash.current,
+      );
+      dayRangeStash.current = switched.stash;
+      setForm(switched.form);
+    } else {
+      setForm(next);
+    }
     setErrors((e) => {
       const next = { ...e };
       delete next.leaveTypeId;
@@ -422,8 +508,10 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
     const generation = ++uploadGeneration.current;
     setFiles(incoming);
     if (incoming.length === 0) {
+      // An empty selection is the picker closing without a choice (or a
+      // transient chip clearing) — never a detach. Detaching is the
+      // explicit Remove action only.
       setUploading(false);
-      set("attachment", null);
       return;
     }
     setUploading(true);
@@ -440,6 +528,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
         originalName: fo.originalName,
         status: fo.status,
       });
+      setReplacingAttachment(false);
     } catch (e) {
       if (generation !== uploadGeneration.current) return;
       setFiles([]);
@@ -679,17 +768,34 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                   }
                   error={errors["attachment"]}
                 >
-                  {form.attachment === null ? (
-                    <FileUpload
-                      files={files}
-                      onFilesChange={onFilesChange}
-                      multiple={false}
-                      hint={
-                        uploading
-                          ? t("leave.form.attachment.uploading")
-                          : undefined
-                      }
-                    />
+                  {form.attachment === null || replacingAttachment ? (
+                    <div className="grid gap-2">
+                      <FileUpload
+                        files={files}
+                        onFilesChange={onFilesChange}
+                        multiple={false}
+                        hint={
+                          uploading
+                            ? t("leave.form.attachment.uploading")
+                            : undefined
+                        }
+                      />
+                      {replacingAttachment && form.attachment !== null ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="justify-self-start"
+                          onClick={() => {
+                            uploadGeneration.current += 1;
+                            setReplacingAttachment(false);
+                            setFiles([]);
+                            setUploading(false);
+                          }}
+                        >
+                          {t("leave.form.attachment.keepCurrent")}
+                        </Button>
+                      ) : null}
+                    </div>
                   ) : (
                     <div className="flex items-center gap-3 rounded-lg border border-border px-3.5 py-2.5">
                       <Paperclip
@@ -704,6 +810,13 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                       <Button
                         variant="secondary"
                         size="sm"
+                        onClick={() => setReplacingAttachment(true)}
+                      >
+                        {t("leave.form.attachment.change")}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
                         onClick={() => {
                           uploadGeneration.current += 1;
                           set("attachment", null);
@@ -711,7 +824,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                           setUploading(false);
                         }}
                       >
-                        {t("leave.form.attachment.change")}
+                        {t("leave.form.attachment.remove")}
                       </Button>
                     </div>
                   )}

@@ -788,3 +788,312 @@ describe("LeavePage", () => {
     expect(listRequestsMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("sheet attachment replace flow", () => {
+  beforeEach(() => {
+    guardedNavigateMock.mockReset();
+    navigateMock.mockReset();
+    useGuardedNavigateMock
+      .mockReset()
+      .mockReturnValue((to: string, extras?: () => void) => {
+        guardedLeave(() => {
+          extras?.();
+          guardedNavigateMock(to);
+        });
+      });
+    balancesMock.mockReset().mockResolvedValue({
+      items: [balance("annual", "Annual leave"), balance("sick", "Sick leave")],
+    });
+    listRequestsMock.mockReset();
+    getRequestMock.mockReset();
+    updateDraftMock.mockReset();
+    submitRequestMock.mockReset();
+    cancelRequestMock.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  function attachedDraft(year: number) {
+    const draft = {
+      ...request(
+        "request-draft",
+        "annual",
+        `${year}-11-01`,
+        `${year}-11-02`,
+        "attached draft",
+        "draft",
+      ),
+      attachmentFileObjectId: "file-1",
+    };
+    const detail = {
+      ...draft,
+      attachment: {
+        fileObjectId: "file-1",
+        status: "clean",
+        originalName: "note.pdf",
+      },
+    };
+    return { draft, detail };
+  }
+
+  it("keeps the saved attachment when Replace is abandoned", async () => {
+    const year = new Date().getFullYear();
+    const { draft, detail } = attachedDraft(year);
+    const updated = { ...draft, reason: "attached draft updated" };
+    listRequestsMock.mockResolvedValue({ items: [draft], nextCursor: null });
+    getRequestMock.mockResolvedValue(detail);
+    updateDraftMock.mockResolvedValue(updated);
+    const user = userEvent.setup();
+    render(<LeavePage />);
+
+    await user.click(await screen.findByText("attached draft"));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Leave request",
+    });
+    await user.click(
+      await within(sheet).findByRole("button", { name: "Edit" }),
+    );
+    await user.type(
+      within(sheet).getByPlaceholderText("A short note for your approver…"),
+      " updated",
+    );
+
+    // Replace → the picker opens, the employee walks away without
+    // choosing anything. The saved file must survive the save.
+    await user.click(
+      within(sheet).getByRole("button", { name: "Replace file" }),
+    );
+    await user.click(within(sheet).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(updateDraftMock).toHaveBeenCalledWith(
+        "request-draft",
+        expect.objectContaining({ attachmentFileObjectId: "file-1" }),
+      ),
+    );
+  });
+
+  it("returns to the file row unchanged from Keep current file", async () => {
+    const year = new Date().getFullYear();
+    const { draft, detail } = attachedDraft(year);
+    listRequestsMock.mockResolvedValue({ items: [draft], nextCursor: null });
+    getRequestMock.mockResolvedValue(detail);
+    const user = userEvent.setup();
+    render(<LeavePage />);
+
+    await user.click(await screen.findByText("attached draft"));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Leave request",
+    });
+    await user.click(
+      await within(sheet).findByRole("button", { name: "Edit" }),
+    );
+    await user.click(
+      within(sheet).getByRole("button", { name: "Replace file" }),
+    );
+    await user.click(
+      within(sheet).getByRole("button", { name: "Keep current file" }),
+    );
+
+    expect(await within(sheet).findByText("note.pdf")).toBeTruthy();
+    expect(
+      within(sheet).getByRole("button", { name: "Replace file" }),
+    ).toBeTruthy();
+  });
+
+  it("detaches only through the explicit Remove action", async () => {
+    const year = new Date().getFullYear();
+    const { draft, detail } = attachedDraft(year);
+    const updated = { ...draft, attachmentFileObjectId: null };
+    listRequestsMock.mockResolvedValue({ items: [draft], nextCursor: null });
+    getRequestMock.mockResolvedValue(detail);
+    updateDraftMock.mockResolvedValue(updated);
+    const user = userEvent.setup();
+    render(<LeavePage />);
+
+    await user.click(await screen.findByText("attached draft"));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Leave request",
+    });
+    await user.click(
+      await within(sheet).findByRole("button", { name: "Edit" }),
+    );
+    await user.click(within(sheet).getByRole("button", { name: "Remove" }));
+    await user.click(within(sheet).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(updateDraftMock).toHaveBeenCalledWith(
+        "request-draft",
+        expect.objectContaining({ attachmentFileObjectId: null }),
+      ),
+    );
+  });
+});
+
+describe("sheet leave-type round trip", () => {
+  function hourly(id: string, name: string): EssLeaveBalanceEntry {
+    const base = balance(id, name);
+    return { ...base, type: { ...base.type, unit: "hour" } };
+  }
+
+  beforeEach(() => {
+    guardedNavigateMock.mockReset();
+    navigateMock.mockReset();
+    useGuardedNavigateMock
+      .mockReset()
+      .mockReturnValue((to: string, extras?: () => void) => {
+        guardedLeave(() => {
+          extras?.();
+          guardedNavigateMock(to);
+        });
+      });
+    balancesMock.mockReset().mockResolvedValue({
+      items: [
+        balance("annual", "Annual leave"),
+        balance("sick", "Sick leave"),
+        hourly("compoff", "Comp off"),
+      ],
+    });
+    listRequestsMock.mockReset();
+    getRequestMock.mockReset();
+    updateDraftMock.mockReset();
+    submitRequestMock.mockReset();
+    cancelRequestMock.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("saves the original range after switching to hourly and back", async () => {
+    const year = new Date().getFullYear();
+    const draft = request(
+      "request-draft",
+      "annual",
+      `${year}-11-02`,
+      `${year}-11-04`,
+      "round trip draft",
+      "draft",
+    );
+    listRequestsMock.mockResolvedValue({ items: [draft], nextCursor: null });
+    getRequestMock.mockResolvedValue(draft);
+    updateDraftMock.mockResolvedValue(draft);
+    const user = userEvent.setup();
+    render(<LeavePage />);
+
+    await user.click(await screen.findByText("round trip draft"));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Leave request",
+    });
+    await user.click(
+      await within(sheet).findByRole("button", { name: "Edit" }),
+    );
+
+    // Day → hour: the Monday–Wednesday range parks; the hourly date
+    // seeds from Monday and is never touched.
+    await user.click(within(sheet).getByRole("combobox", { name: "Type" }));
+    await user.click(await screen.findByRole("option", { name: /Comp off/ }));
+
+    // Hour → day: nothing about the hourly date was edited, so the
+    // original range must come back exactly.
+    await user.click(within(sheet).getByRole("combobox", { name: "Type" }));
+    await user.click(
+      await screen.findByRole("option", { name: /Annual leave/ }),
+    );
+
+    await user.click(within(sheet).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(updateDraftMock).toHaveBeenCalledWith(
+        "request-draft",
+        expect.objectContaining({
+          startDate: `${year}-11-02`,
+          endDate: `${year}-11-04`,
+          unit: "day",
+          hours: null,
+        }),
+      ),
+    );
+  });
+});
+
+describe("sheet handoff carries the parked day range", () => {
+  function hourly(id: string, name: string): EssLeaveBalanceEntry {
+    const base = balance(id, name);
+    return { ...base, type: { ...base.type, unit: "hour" } };
+  }
+
+  beforeEach(() => {
+    guardedNavigateMock.mockReset();
+    navigateMock.mockReset();
+    useGuardedNavigateMock
+      .mockReset()
+      .mockReturnValue((to: string, extras?: () => void) => {
+        guardedLeave(() => {
+          extras?.();
+          guardedNavigateMock(to);
+        });
+      });
+    balancesMock.mockReset().mockResolvedValue({
+      items: [
+        balance("annual", "Annual leave"),
+        balance("sick", "Sick leave"),
+        hourly("compoff", "Comp off"),
+      ],
+    });
+    listRequestsMock.mockReset();
+    getRequestMock.mockReset();
+    updateDraftMock.mockReset();
+    submitRequestMock.mockReset();
+    cancelRequestMock.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("expansion mid unit-switch hands the stash to the full page", async () => {
+    const year = new Date().getFullYear();
+    const draft = request(
+      "request-draft",
+      "annual",
+      `${year}-11-02`,
+      `${year}-11-04`,
+      "round trip draft",
+      "draft",
+    );
+    listRequestsMock.mockResolvedValue({ items: [draft], nextCursor: null });
+    getRequestMock.mockResolvedValue(draft);
+    const user = userEvent.setup();
+    render(<LeavePage />);
+
+    await user.click(await screen.findByText("round trip draft"));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Leave request",
+    });
+    await user.click(
+      await within(sheet).findByRole("button", { name: "Edit" }),
+    );
+    await user.click(within(sheet).getByRole("combobox", { name: "Type" }));
+    await user.click(await screen.findByRole("option", { name: /Comp off/ }));
+
+    await user.click(
+      within(sheet).getByRole("link", { name: "Open full page" }),
+    );
+
+    expect(navigateMock).toHaveBeenCalledWith(
+      "/leave/requests/request-draft/edit",
+      expect.objectContaining({
+        state: expect.objectContaining({
+          dayRangeStash: expect.objectContaining({
+            startDate: `${year}-11-02`,
+            endDate: `${year}-11-04`,
+            seededDate: `${year}-11-02`,
+          }),
+        }),
+      }),
+    );
+  });
+});

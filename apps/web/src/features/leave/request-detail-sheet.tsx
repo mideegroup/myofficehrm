@@ -61,8 +61,10 @@ import {
   useRequestDetail,
 } from "./request-detail-page";
 import {
+  leaveTypeUnitSwitch,
   stateFromRequest,
   type FormState,
+  type LeaveDayRangeStash,
   type LeaveRequestEditHandoff,
 } from "./request-form-page";
 
@@ -236,7 +238,14 @@ export function RequestDetailSheet({
   const [files, setFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  /** Replace-in-progress keeps the saved attachment in form state —
+   *  cancelling the picker must never detach it on save; only the
+   *  explicit Remove action or a successful upload changes the value. */
+  const [replacingAttachment, setReplacingAttachment] = useState(false);
   const uploadGeneration = useRef(0);
+  /** The parked day range while an hourly type is active — see
+   *  `leaveTypeUnitSwitch`; reseeding the baseline invalidates it. */
+  const dayRangeStash = useRef<LeaveDayRangeStash | null>(null);
 
   /** The loaded request's type may have left eligibility — synthesize
    *  its descriptor so the edit select can keep the stored value. */
@@ -278,9 +287,11 @@ export function RequestDetailSheet({
     setEditing(false);
     setErrors({});
     uploadGeneration.current += 1;
+    dayRangeStash.current = null;
     setFiles([]);
     setSaving(false);
     setUploading(false);
+    setReplacingAttachment(false);
   }, [request]);
 
   const selectedType =
@@ -306,28 +317,22 @@ export function RequestDetailSheet({
 
   const changeLeaveType = (leaveTypeId: string) => {
     const nextType = descriptors.get(leaveTypeId);
-    setForm((current) => {
-      if (current === null) return current;
-      const next = { ...current, leaveTypeId };
-      if (nextType?.unit === "hour" && selectedType?.unit !== "hour") {
-        return {
-          ...next,
-          date: current.startDate,
-          startHalf: false,
-          endHalf: false,
-        };
+    if (form !== null) {
+      const toHour = nextType?.unit === "hour" && selectedType?.unit !== "hour";
+      const toDay = nextType?.unit !== "hour" && selectedType?.unit === "hour";
+      const next = { ...form, leaveTypeId };
+      if (toHour || toDay) {
+        const switched = leaveTypeUnitSwitch(
+          next,
+          toHour ? "to-hour" : "to-day",
+          dayRangeStash.current,
+        );
+        dayRangeStash.current = switched.stash;
+        setForm(switched.form);
+      } else {
+        setForm(next);
       }
-      if (nextType?.unit !== "hour" && selectedType?.unit === "hour") {
-        return {
-          ...next,
-          startDate: current.date,
-          endDate: current.date,
-          startHalf: false,
-          endHalf: false,
-        };
-      }
-      return next;
-    });
+    }
     setErrors((current) => {
       const next = { ...current };
       delete next.leaveTypeId;
@@ -340,10 +345,12 @@ export function RequestDetailSheet({
 
   const resetEdit = () => {
     uploadGeneration.current += 1;
+    dayRangeStash.current = null;
     setForm(initial);
     setErrors({});
     setFiles([]);
     setUploading(false);
+    setReplacingAttachment(false);
     setEditing(false);
   };
 
@@ -387,6 +394,9 @@ export function RequestDetailSheet({
         form,
         initial,
         errors,
+        // The session continues on the full page — a parked day range
+        // must travel with it or the round trip collapses there.
+        dayRangeStash: dayRangeStash.current,
       };
       onClose();
       navigate(`/leave/requests/${requestId}/edit`, { state: handoff });
@@ -465,8 +475,10 @@ export function RequestDetailSheet({
     const generation = ++uploadGeneration.current;
     setFiles(incoming);
     if (incoming.length === 0) {
+      // An empty selection is the picker closing without a choice (or a
+      // transient chip clearing) — never a detach. Detaching is the
+      // explicit Remove action only.
       setUploading(false);
-      set("attachment", null);
       return;
     }
     setUploading(true);
@@ -483,6 +495,7 @@ export function RequestDetailSheet({
         originalName: uploaded.originalName,
         status: uploaded.status,
       });
+      setReplacingAttachment(false);
     } catch (e) {
       if (generation !== uploadGeneration.current) return;
       setFiles([]);
@@ -877,19 +890,39 @@ export function RequestDetailSheet({
                       className="mt-5 border-t border-border pt-5"
                     >
                       {form?.attachment === null ||
-                      form?.attachment === undefined ? (
-                        <FileUpload
-                          files={files}
-                          onFilesChange={(incoming) =>
-                            void onFilesChange(incoming)
-                          }
-                          multiple={false}
-                          hint={
-                            uploading
-                              ? t("leave.form.attachment.uploading")
-                              : undefined
-                          }
-                        />
+                      form?.attachment === undefined ||
+                      replacingAttachment ? (
+                        <div className="grid gap-2">
+                          <FileUpload
+                            files={files}
+                            onFilesChange={(incoming) =>
+                              void onFilesChange(incoming)
+                            }
+                            multiple={false}
+                            hint={
+                              uploading
+                                ? t("leave.form.attachment.uploading")
+                                : undefined
+                            }
+                          />
+                          {replacingAttachment &&
+                          form?.attachment !== null &&
+                          form?.attachment !== undefined ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="justify-self-start"
+                              onClick={() => {
+                                uploadGeneration.current += 1;
+                                setReplacingAttachment(false);
+                                setFiles([]);
+                                setUploading(false);
+                              }}
+                            >
+                              {t("leave.form.attachment.keepCurrent")}
+                            </Button>
+                          ) : null}
+                        </div>
                       ) : (
                         <div className="flex items-center gap-3 rounded-lg border border-border px-3.5 py-2.5">
                           <Paperclip
@@ -906,6 +939,13 @@ export function RequestDetailSheet({
                           <Button
                             variant="secondary"
                             size="sm"
+                            onClick={() => setReplacingAttachment(true)}
+                          >
+                            {t("leave.form.attachment.change")}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
                             onClick={() => {
                               uploadGeneration.current += 1;
                               set("attachment", null);
@@ -913,7 +953,7 @@ export function RequestDetailSheet({
                               setUploading(false);
                             }}
                           >
-                            {t("leave.form.attachment.change")}
+                            {t("leave.form.attachment.remove")}
                           </Button>
                         </div>
                       )}

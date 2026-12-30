@@ -1399,6 +1399,86 @@ versioning follows SemVer once tagged releases begin.
 
 ### Fixed
 
+- **Platform navigation guard extended to studio menu items and account
+  security sheets** (2026-12-30, `feature/leave-ui-refactor`, uncommitted
+  pending owner review; web + docs only, no spec/API change). The studio
+  menu-builder item sheet and the four account-security attribute sheets
+  each ran a private copy of the `pendingLeave` close-confirmation pattern
+  that only wrapped the sheet's own close button — sidebar links, the
+  command palette, the module rail, and browser Back/Forward all bypassed
+  them, silently discarding in-sheet edits against spec `18` §5. Both
+  surfaces now consume the shared `useUnsavedChangesGuard` while keeping
+  their existing close interception byte-for-byte local: close ≠ leave —
+  a clean sheet must close freely even while another editor underneath
+  holds unsaved changes. The migration required two correctness enablers
+  inside the guard infrastructure itself, because these are the first
+  compositions with several simultaneously-mounted guard consumers (the
+  item sheet is always mounted inside the hierarchy panel; the
+  account-security page mounts all four attribute sheets at once):
+  *(registry)* the consultative `navigationGuard` registry is now a
+  dirty-aware stack instead of a single slot — `guardedLeave` consults
+  the topmost DIRTY entry, so a clean nested editor never shadows the
+  dirty surface beneath it, and unregistration splices only the closing
+  entry instead of blanket-clearing the coverage of surfaces underneath;
+  *(blocker ownership)* the data router supports exactly one `useBlocker`
+  at a time (further registrations warn and are ignored), so the single
+  POP blocker is now owned by the bottom-most live registration through a
+  `useSyncExternalStore` subscription — ownership transfers automatically
+  when the owner unmounts — and its dirty consult reads the global
+  registry union rather than the owning instance's own flag, making
+  coverage independent of which mounted instance happens to hold the
+  blocker. Verification: 18 new regression tests — registry stack
+  semantics (dirty-aware walk, splice-out restoration, ownership order),
+  hook-level nested-editor compositions in a real data router (exactly
+  one dialog when both editors are dirty, no shadowing in either
+  direction, blocker-ownership transfer on unmount), menu-builder
+  composition tests (sheet-dirty navigation deferral, tree-dirty
+  anti-shadowing, close-interception preservation, the clean-sheet-over-
+  dirty-tree close, browser-Back interception on `/studio/menus`), and
+  the security-shell matrix (close interception, consultative deferral,
+  POP interception, clean pass-through). Behavior change is deliberate
+  per spec `18` §5: app navigation on these surfaces now interrupts with
+  the canonical dialog where it previously discarded silently.
+
+- **Leave editor defect round — attachment replace, browser-Back guard,
+  type round trip, picker accessibility** (2026-12-30,
+  `feature/leave-ui-refactor`, uncommitted pending owner review; web +
+  shared UI + docs only, no spec/API change). Four review findings on the
+  ESS leave editors, each fixed in both the `/leave` sheet and the
+  full-page form: *(attachments)* clicking "Replace file" nulled the
+  draft's attachment before a replacement existed, so abandoning the
+  picker and saving detached the stored file — replace is now a mode that
+  keeps the saved file in form state until an upload succeeds, with a
+  "Keep current file" escape and a separate explicit "Remove" action as
+  the only way to detach; an empty picker selection never clears the
+  value. *(navigation)* browser Back/Forward performed same-document POP
+  transitions no consultative `guardedLeave` click-path could see,
+  silently unmounting dirty editors against spec `18` §5 — the shared
+  `useUnsavedChangesGuard` now also mounts a data-router `useBlocker`
+  scoped to `historyAction === "POP"` (so the `RequireAuth` redirect, the
+  sheet→page edit handoff, and post-save redirects — all PUSH/REPLACE —
+  stay free, and non-data-router test trees degrade to the previous
+  behavior); the dialog's confirm-closes-then-cancels double fire is
+  absorbed by single-shot exit semantics so a blocked POP is never both
+  proceeded and reset. *(type switch)* switching a multi-day draft to an
+  hourly type and back collapsed the range to the seeded single date —
+  both editors now park the day range and half-day selections while the
+  hourly fields are active and restore them when the hourly date was
+  never edited, collapsing only when it was, and the parked range travels
+  inside the sheet→page expansion handoff so a round trip spanning the
+  expansion restores exactly as well. *(accessibility)* a labelled
+  `DatePicker` trigger exposed the field label as its accessible name but
+  the selected date nowhere — the trigger now references its rendered
+  value text in `aria-describedby` alongside any consumer error
+  description, so screen readers announce the date after the label.
+  Verification: 19 new regression tests (pure round-trip helper, both
+  editors' round trips, the cross-expansion round trip, attach/replace/
+  remove flows, hook-level memory router POP/PUSH matrix, real-router
+  sheet Back integration); turbo build/typecheck/lint 45/45, root test
+  31/31 (web 330/330), format PASS; Chromium run against the live vite
+  server: dirty-sheet Back intercepted with keep-editing/discard both
+  correct, replace/keep/remove anatomy — 6/6 checks pass.
+
 - **Menu Builder key collisions + reorder persistence** (2026-12-27,
   `bugfix/studio-menu-keys-and-reorder`, uncommitted pending owner review;
   web + docs only — no api, schema, or stored-data change). *Keys:* a new

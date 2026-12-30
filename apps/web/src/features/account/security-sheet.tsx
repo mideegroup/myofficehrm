@@ -6,6 +6,7 @@ import {
 } from "@myofficehrm/ui";
 import { useState, type ReactNode } from "react";
 
+import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
 import { t } from "../../i18n";
 import { ApiError, CLIENT_ERROR_CODES } from "../../services/api";
 import { AUTH_ERROR_CODES } from "@myofficehrm/contracts";
@@ -47,10 +48,26 @@ export function SecuritySheetShell({
 }) {
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
 
+  /* The sheet's own close stays this LOCAL interception: close ≠
+   *  leave — a clean sheet must close freely regardless of any other
+   *  dirty editor. App-level navigation and browser Back/Forward are
+   *  the platform guard's job below. */
   const requestClose = () => {
     if (dirty) setPendingLeave(() => onClose);
     else onClose();
   };
+
+  /* Platform leave protection (spec 18 §5): while the in-sheet form
+   *  is dirty, sidebar/command-palette navigation consults the shared
+   *  registry and browser Back/Forward is intercepted by the
+   *  POP-scoped blocker — both funnel into the same canonical dialog.
+   *  Every attribute sheet on the account-security page mounts this
+   *  shell at once; the registry's dirty-aware stack elects the
+   *  topmost dirty entry, so only the actually-dirty sheet ever
+   *  prompts, and exactly one data-router blocker exists across all
+   *  of them. Rendered at the shell root so the dialog node exists
+   *  even while this sheet is closed or clean. */
+  const guard = useUnsavedChangesGuard(dirty);
 
   return (
     <>
@@ -80,6 +97,7 @@ export function SecuritySheetShell({
         }}
         onCancel={() => setPendingLeave(null)}
       />
+      {guard}
     </>
   );
 }

@@ -550,6 +550,8 @@ export const en: TranslationDictionary = {
   "leave.form.pickType": "Pick a leave type to see the fields it needs.",
   "leave.form.attachment.uploading": "Uploading…",
   "leave.form.attachment.change": "Replace file",
+  "leave.form.attachment.remove": "Remove",
+  "leave.form.attachment.keepCurrent": "Keep current file",
   "leave.form.error.endBeforeStart": "End date can't be before the start date.",
   "leave.form.error.hoursRequired": "Enter the number of hours.",
   "leave.form.error.reasonRequired": "A reason is required to submit.",

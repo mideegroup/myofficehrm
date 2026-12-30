@@ -11,6 +11,7 @@ import { guardedLeave } from "../../lib/navigation-guard";
 import { essLeaveApi } from "../../services/ess-leave";
 import type { EssLeaveBalanceEntry, LeaveRequestDto } from "../../types/leave";
 import {
+  leaveTypeUnitSwitch,
   RequestFormPage,
   type FormState,
   type LeaveRequestEditHandoff,
@@ -110,6 +111,7 @@ function handoff(
   form: FormState,
   initial: FormState,
   errors: Record<string, string> = {},
+  dayRangeStash: LeaveRequestEditHandoff["dayRangeStash"] = null,
 ): LeaveRequestEditHandoff {
   return {
     kind: "leave-request-edit-handoff",
@@ -117,6 +119,7 @@ function handoff(
     form,
     initial,
     errors,
+    dayRangeStash,
   };
 }
 
@@ -340,5 +343,303 @@ describe("RequestFormPage field wiring and feedback", () => {
       "The server is unreachable — check your connection.",
     );
     expect(line.closest('[role="alert"]')).not.toBeNull();
+  });
+});
+
+describe("leaveTypeUnitSwitch", () => {
+  it("parks the day range and half days when switching to hourly", () => {
+    const current = formState({
+      startDate: "2026-11-02",
+      endDate: "2026-11-04",
+      startHalf: true,
+      endHalf: false,
+    });
+    const { form, stash } = leaveTypeUnitSwitch(current, "to-hour", null);
+
+    expect(form.date).toBe("2026-11-02");
+    expect(form.startHalf).toBe(false);
+    expect(form.endHalf).toBe(false);
+    expect(stash).toEqual({
+      startDate: "2026-11-02",
+      endDate: "2026-11-04",
+      startHalf: true,
+      endHalf: false,
+      seededDate: "2026-11-02",
+    });
+  });
+
+  it("restores the untouched range and half days on the way back", () => {
+    const original = formState({
+      startDate: "2026-11-02",
+      endDate: "2026-11-04",
+      startHalf: true,
+      endHalf: true,
+    });
+    const parked = leaveTypeUnitSwitch(original, "to-hour", null);
+    const restored = leaveTypeUnitSwitch(parked.form, "to-day", parked.stash);
+
+    // The full round trip is invisible — dirty detection sees no change.
+    for (const key of [
+      "startDate",
+      "endDate",
+      "startHalf",
+      "endHalf",
+    ] as const) {
+      expect(restored.form[key]).toBe(original[key]);
+    }
+    expect(restored.stash).toBeNull();
+  });
+
+  it("lets an edited hourly date win over the parked range", () => {
+    const original = formState({
+      startDate: "2026-11-02",
+      endDate: "2026-11-04",
+    });
+    const parked = leaveTypeUnitSwitch(original, "to-hour", null);
+    const edited = { ...parked.form, date: "2026-11-10" };
+    const back = leaveTypeUnitSwitch(edited, "to-day", parked.stash);
+
+    expect(back.form.startDate).toBe("2026-11-10");
+    expect(back.form.endDate).toBe("2026-11-10");
+    expect(back.form.startHalf).toBe(false);
+    expect(back.form.endHalf).toBe(false);
+    expect(back.stash).toBeNull();
+  });
+
+  it("collapses a genuinely hourly record switching to days", () => {
+    // No stash exists — the draft was never a day range in this session.
+    const hourly = formState({
+      date: "2026-11-05",
+      startDate: "2026-11-05",
+      endDate: "2026-11-05",
+      hours: "4",
+    });
+    const back = leaveTypeUnitSwitch(hourly, "to-day", null);
+
+    expect(back.form.startDate).toBe("2026-11-05");
+    expect(back.form.endDate).toBe("2026-11-05");
+  });
+});
+
+describe("RequestFormPage attachment replace flow", () => {
+  const attached = () => ({
+    ...request("request-draft", "stored reason"),
+    attachmentFileObjectId: "file-1",
+    attachment: {
+      fileObjectId: "file-1",
+      status: "clean",
+      originalName: "note.pdf",
+    },
+  });
+
+  beforeEach(() => {
+    guardedNavigateMock.mockReset();
+    useGuardedNavigateMock
+      .mockReset()
+      .mockReturnValue((to: string, extras?: () => void) => {
+        guardedLeave(() => {
+          extras?.();
+          guardedNavigateMock(to);
+        });
+      });
+    balancesMock
+      .mockReset()
+      .mockResolvedValue({ items: [balance("annual", "Annual leave")] });
+    getRequestMock.mockReset().mockResolvedValue(attached());
+    updateDraftMock.mockReset().mockResolvedValue(attached());
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("keeps the saved attachment when Replace is abandoned", async () => {
+    const user = userEvent.setup();
+    renderEdit(null);
+
+    await screen.findByDisplayValue("stored reason");
+    await user.click(screen.getByRole("button", { name: "Replace file" }));
+    // The picker opens and the employee walks away — no file chosen.
+    await user.click(screen.getByRole("button", { name: "Save draft" }));
+
+    await waitFor(() =>
+      expect(updateDraftMock).toHaveBeenCalledWith(
+        "request-draft",
+        expect.objectContaining({ attachmentFileObjectId: "file-1" }),
+      ),
+    );
+  });
+
+  it("returns to the file row unchanged from Keep current file", async () => {
+    const user = userEvent.setup();
+    renderEdit(null);
+
+    await screen.findByDisplayValue("stored reason");
+    await user.click(screen.getByRole("button", { name: "Replace file" }));
+    await user.click(screen.getByRole("button", { name: "Keep current file" }));
+
+    expect(await screen.findByText("note.pdf")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Replace file" })).toBeTruthy();
+  });
+
+  it("detaches only through the explicit Remove action", async () => {
+    const user = userEvent.setup();
+    renderEdit(null);
+
+    await screen.findByDisplayValue("stored reason");
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Save draft" }));
+
+    await waitFor(() =>
+      expect(updateDraftMock).toHaveBeenCalledWith(
+        "request-draft",
+        expect.objectContaining({ attachmentFileObjectId: null }),
+      ),
+    );
+  });
+});
+
+describe("RequestFormPage leave-type round trip", () => {
+  function hourly(id: string, name: string): EssLeaveBalanceEntry {
+    const base = balance(id, name);
+    return { ...base, type: { ...base.type, unit: "hour" } };
+  }
+
+  beforeEach(() => {
+    guardedNavigateMock.mockReset();
+    useGuardedNavigateMock
+      .mockReset()
+      .mockReturnValue((to: string, extras?: () => void) => {
+        guardedLeave(() => {
+          extras?.();
+          guardedNavigateMock(to);
+        });
+      });
+    balancesMock.mockReset().mockResolvedValue({
+      items: [balance("annual", "Annual leave"), hourly("compoff", "Comp off")],
+    });
+    getRequestMock
+      .mockReset()
+      .mockResolvedValue(request("request-draft", "stored reason"));
+    updateDraftMock
+      .mockReset()
+      .mockResolvedValue(request("request-draft", "stored reason"));
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("saves the original range after switching to hourly and back", async () => {
+    const user = userEvent.setup();
+    renderEdit(null);
+    await screen.findByDisplayValue("stored reason");
+
+    // The stored draft runs 2026-11-01 → 2026-11-02. Day → hour parks
+    // the range; the seeded hourly date is never edited.
+    await user.click(screen.getByRole("combobox", { name: "Leave type" }));
+    await user.click(await screen.findByRole("option", { name: /Comp off/ }));
+    await user.click(screen.getByRole("combobox", { name: "Leave type" }));
+    await user.click(
+      await screen.findByRole("option", { name: /Annual leave/ }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Save draft" }));
+
+    await waitFor(() =>
+      expect(updateDraftMock).toHaveBeenCalledWith(
+        "request-draft",
+        expect.objectContaining({
+          startDate: "2026-11-01",
+          endDate: "2026-11-02",
+          unit: "day",
+          hours: null,
+        }),
+      ),
+    );
+  });
+});
+
+describe("RequestFormPage handoff round trip", () => {
+  function hourly(id: string, name: string): EssLeaveBalanceEntry {
+    const base = balance(id, name);
+    return { ...base, type: { ...base.type, unit: "hour" } };
+  }
+
+  beforeEach(() => {
+    guardedNavigateMock.mockReset();
+    useGuardedNavigateMock
+      .mockReset()
+      .mockReturnValue((to: string, extras?: () => void) => {
+        guardedLeave(() => {
+          extras?.();
+          guardedNavigateMock(to);
+        });
+      });
+    balancesMock.mockReset().mockResolvedValue({
+      items: [balance("annual", "Annual leave"), hourly("compoff", "Comp off")],
+    });
+    getRequestMock
+      .mockReset()
+      .mockResolvedValue(request("request-draft", "stored reason"));
+    updateDraftMock
+      .mockReset()
+      .mockResolvedValue(request("request-draft", "stored reason"));
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("restores the parked range after the session crosses the expansion", async () => {
+    // The sheet session: Mon–Wed day draft switched to an hourly type,
+    // the hourly date never edited, then expanded mid-edit. The stash
+    // must travel with the handoff or the round trip collapses here.
+    const hourForm = formState({
+      leaveTypeId: "compoff",
+      date: "2026-11-01",
+      startHalf: false,
+      endHalf: false,
+    });
+    const state = handoff(
+      "request-draft",
+      hourForm,
+      formState({}),
+      {},
+      {
+        startDate: "2026-11-01",
+        endDate: "2026-11-02",
+        startHalf: false,
+        endHalf: false,
+        seededDate: "2026-11-01",
+      },
+    );
+    const user = userEvent.setup();
+    renderEdit(state);
+    // The handoff initializes the editor in the hourly type — wait for
+    // it rather than the canonical draft state.
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Leave type" }).textContent,
+      ).toContain("Comp off"),
+    );
+
+    await user.click(screen.getByRole("combobox", { name: "Leave type" }));
+    await user.click(
+      await screen.findByRole("option", { name: /Annual leave/ }),
+    );
+    await user.click(screen.getByRole("button", { name: "Save draft" }));
+
+    await waitFor(() =>
+      expect(updateDraftMock).toHaveBeenCalledWith(
+        "request-draft",
+        expect.objectContaining({
+          startDate: "2026-11-01",
+          endDate: "2026-11-02",
+          unit: "day",
+          hours: null,
+        }),
+      ),
+    );
   });
 });
