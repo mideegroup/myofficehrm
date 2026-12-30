@@ -496,9 +496,9 @@ describe("publishing and discarding", () => {
     await press(user, "Edit");
     await button("Add top-level item");
     reorder();
-    let lockTaken = (_: RecordLock) => {};
+    let lockTaken: (lock: RecordLock) => void = () => {};
     take.mockImplementationOnce(
-      () => new Promise((resolve) => (lockTaken = resolve)),
+      () => new Promise<RecordLock>((resolve) => (lockTaken = resolve)),
     );
     await press(user, "Save & publish");
     await confirm(user, "Publish this draft?", "Publish");
