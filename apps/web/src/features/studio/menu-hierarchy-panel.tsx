@@ -47,6 +47,7 @@ import {
   moveNode,
   treeToItems,
   type MenuTreeNode,
+  type WithMenuLock,
 } from "./menu-write-path";
 import {
   MenuConflictDialog,
@@ -144,7 +145,7 @@ export function MenuHierarchyPanel({
   /** Ends the edit session; the editing copy stays. */
   onStopEditing: () => void;
   /** Runs a publish or discard under the menu's record lock. */
-  withLock: (canonicalId: string, action: () => Promise<void>) => Promise<void>;
+  withLock: WithMenuLock;
   onLoaded: (detail: StudioMenuDefinition) => void;
   onChanged: () => void;
 }) {
@@ -190,6 +191,7 @@ export function MenuHierarchyPanel({
     recordId: null as string | null,
     itemsJson: "[]",
     dirty: false,
+    unsaved: false,
     jsonText: "",
   });
   useEffect(() => {
@@ -197,6 +199,7 @@ export function MenuHierarchyPanel({
       recordId: record?.id ?? null,
       itemsJson: JSON.stringify(items),
       dirty,
+      unsaved: dirty || jsonPending,
       jsonText: jsonBuffer.text,
     };
   });
@@ -226,15 +229,16 @@ export function MenuHierarchyPanel({
   };
 
   /** Reseed the working tree when a different record loads, or when the
-   *  same record refetches and nothing local is unsaved. A dirty tree
-   *  keeps its seed token (a save then meets the 409 + merge) — unless
+   *  same record refetches and nothing local is unsaved. A dirty tree —
+   *  and JSON not applied yet, which was typed against that seed — keeps
+   *  its seed token (a save then meets the 409 + merge) — unless
    *  the refetch moved only the token, never the content (e.g. a rename
    *  of the draft canonical), which rebases the token silently: the
    *  three-way merge of an unmoved field is the draft. */
   const seededRecordId = useRef<string | null>(null);
   useEffect(() => {
     const sameRecord = record !== null && record.id === seededRecordId.current;
-    if (sameRecord && liveState.current.dirty) {
+    if (sameRecord && liveState.current.unsaved) {
       const fresh = menuContentRecord(record);
       if (valuesEqual(fresh.items, seededRecord.current?.items))
         seedController(fresh);
@@ -306,7 +310,7 @@ export function MenuHierarchyPanel({
   /** Publishes or discards the version on screen. When it had changed
    *  first, the tree shows the latest one and nothing happened. */
   const act = async (
-    perform: (expectedRowversion: number) => Promise<StudioMenuDefinition>,
+    perform: () => Promise<StudioMenuDefinition>,
   ): Promise<boolean> => {
     const detail = await actOnMenu(
       content.controller,
@@ -316,6 +320,8 @@ export function MenuHierarchyPanel({
     if (detail === undefined) {
       const { baseline: current } = content.controller.getState();
       if (current !== undefined) installItems(current.items, current.items);
+      /* JSON typed against the old version must not outlive it either. */
+      setJsonBuffer(EMPTY_JSON_BUFFER);
       return false;
     }
     onLoaded(detail);
@@ -338,17 +344,28 @@ export function MenuHierarchyPanel({
     /* publish — PATCH the pending tree first when dirty, then publish.
      * A stale CONTENT save (§10.1) stops before publish: the conflict
      * modal resolves it and the user publishes again. */
+    const shownVersion = () =>
+      content.controller.getState().baseline?.rowversion ?? record.rowversion;
+    /* The version the user confirmed. A refetch landing while the lock is
+     * being taken must not swap in one they have not seen. */
+    const confirmed = shownVersion();
     const run = async (): Promise<boolean> => {
       if (kind === "discard-copy")
-        return act((version) => studioApi.cancelMenuEdit(record.id, version));
-      if (liveState.current.dirty && !(await saveItems())) return false;
-      return act((version) => studioApi.publishMenu(record.id, version));
+        return act(() => studioApi.cancelMenuEdit(record.id, confirmed));
+      const save = liveState.current.dirty;
+      if (save && !(await saveItems())) return false;
+      const version = save ? shownVersion() : confirmed;
+      return act(() => studioApi.publishMenu(record.id, version));
     };
     void persistItems(async () => {
       let done = false;
-      await withLock(record.canonicalId, async () => {
+      const action = async () => {
         done = await run();
-      });
+      };
+      /* Nobody can lock, or be editing, an archived menu. An import can
+       * still leave it a copy, which has to be discardable. */
+      if (live) await withLock(record.canonicalId, action);
+      else await action();
       return done;
     });
   };
@@ -755,7 +772,11 @@ export function MenuHierarchyPanel({
           ? t("studio.menuBuilder.publishOverwriteBody", {
               name: record?.name ?? "",
             })
-          : t("studio.menuBuilder.publishFresh");
+          : status === "suspended"
+            ? t("studio.menuBuilder.republishBody", {
+                name: record?.name ?? "",
+              })
+            : t("studio.menuBuilder.publishFresh");
         return {
           title: t("studio.menuBuilder.publishTitle"),
           description:
@@ -841,7 +862,7 @@ export function MenuHierarchyPanel({
                     {t("studio.menuBuilder.edit")}
                   </Button>
                 ) : null}
-                {live && isWorkspace && can("studio:write") ? (
+                {isWorkspace && can("studio:write") ? (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -852,14 +873,19 @@ export function MenuHierarchyPanel({
                   </Button>
                 ) : null}
                 {live &&
-                (isWorkspace || status === "draft") &&
+                (isWorkspace ||
+                  status === "draft" ||
+                  (status === "suspended" &&
+                    artifact?.workspace === undefined)) &&
                 can("studio:publish") ? (
                   <Button
                     size="sm"
                     disabled={saving || startingEdit || jsonPending}
                     onClick={publish}
                   >
-                    {t("studio.menuBuilder.publish")}
+                    {status === "suspended" && !isWorkspace
+                      ? t("studio.menuBuilder.republish")
+                      : t("studio.menuBuilder.publish")}
                   </Button>
                 ) : null}
               </div>

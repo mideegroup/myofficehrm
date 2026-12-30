@@ -934,10 +934,20 @@ by definition.
   stale one is refused with `current`. The canonical record's token is
   refused for publish and discard while a copy exists: it cannot vouch
   for content it does not hold.
-- **In the browser, publish and discard hold the lock while they run**,
-  so they do not take the copy away from someone who is editing it. A
-  user who may publish but not edit cannot take the lock and publishes
-  without it. As with saves, the API itself never requires the lock.
+  A save answers with the row exactly as it wrote it, read before its
+  row lock is released, so "Save & publish" can never carry along a write
+  that landed in between.
+- **In the browser, publish, discard and the labels-tab quick write hold
+  the lock while they run**, so they do not take the content away from
+  someone who is editing it. They take it even inside the user's own edit
+  session, which an administrator may have unlocked since. A user who may
+  publish but not edit cannot take the lock and publishes without it. As
+  with saves, the API itself never requires the lock.
+- **Publish and discard are decided on the content they affect.** The
+  versions grid shows identity and status only, so its actions bring the
+  content into view and the decision is made there.
+- **An archived menu cannot be locked or edited.** An import may still
+  leave it an editing copy, which can be discarded without a lock.
 - **Canonical content writes are workspace-scoped:** while a
   workspace exists, direct canonical content writes are blocked for
   everyone, because the workspace is then the artifact's only content

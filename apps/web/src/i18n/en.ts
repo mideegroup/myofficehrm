@@ -191,6 +191,12 @@ export const en: TranslationDictionary = {
   "studio.menuBuilder.edit": "Edit",
   "studio.menuBuilder.publish": "Publish",
   "studio.menuBuilder.republish": "Republish",
+  "studio.menuBuilder.reviewPublish": "Review and publish",
+  "studio.menuBuilder.reviewRepublish": "Review and republish",
+  "studio.menuBuilder.reviewDiscard": "Review and discard",
+  "studio.menuBuilder.contentRegion": "Menu content",
+  "studio.menuLabels.editingInBuilder":
+    "You are editing this menu in the Menu Builder tab. Save or cancel there before renaming items here.",
   "studio.menuBuilder.discardCopy": "Discard editing copy",
   "studio.menuBuilder.discardCopyTitle": "Discard this editing copy?",
   "studio.menuBuilder.discardCopyBody":

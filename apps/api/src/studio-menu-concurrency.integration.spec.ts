@@ -827,6 +827,93 @@ describe("the editing copy is guarded by rowversion, whoever writes it", () => {
   );
 });
 
+describe("imports meeting an editor", () => {
+  const importInto = (key: string, name: string, actor: AuthPrincipal) =>
+    repo.withTx((tx) =>
+      menus.applyImport(
+        tx,
+        { key, name, content: { items: [item("imported", "Imported", 1)] } },
+        actor,
+      ),
+    );
+
+  envIt(
+    "a save answers with exactly what it wrote, so publishing it cannot take along an import that landed right after",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Ada", "Bo");
+      const [ada, bo] = actors as [AuthPrincipal, AuthPrincipal];
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Race nav" }, ada);
+        await menus.publish(created.id, ada);
+        const copy = await menus.edit(created.id, ada);
+
+        /* The import commits between the save's commit and its answer. */
+        const withTx = repo.withTx.bind(repo);
+        const spy = vi.spyOn(repo, "withTx").mockImplementationOnce((async (
+          work: Parameters<typeof withTx>[0],
+        ) => {
+          const result = await withTx(work);
+          await importInto(created.key, "Race nav", bo);
+          return result;
+        }) as typeof repo.withTx);
+        const saved = await menus
+          .patch(
+            copy.id,
+            {
+              items: [item("ada", "Ada", 1)],
+              expectedRowversion: copy.rowversion,
+            },
+            ada,
+          )
+          .finally(() => spy.mockRestore());
+
+        expect(saved.rowversion).toBe(copy.rowversion + 1);
+        expect((saved.items as { key: string }[]).map((i) => i.key)).toEqual([
+          "ada",
+        ]);
+        const { current } = await expectConflict(
+          menus.publish(copy.id, ada, { expectedRowversion: saved.rowversion }),
+        );
+        expect((current.items as { key: string }[]).map((i) => i.key)).toEqual([
+          "imported",
+        ]);
+      });
+    },
+  );
+
+  envIt(
+    "a copy imported into an archived menu is discardable by version, though the menu cannot be locked",
+    { timeout: TEST_TIMEOUT },
+    async () => {
+      const { tenantId, actors } = await freshTenant("Ada");
+      const [ada] = actors as [AuthPrincipal];
+      await run(tenantId, async () => {
+        const created = await menus.create({ name: "Archived nav" }, ada);
+        await menus.publish(created.id, ada);
+        await menus.unpublish(created.id, ada);
+        await menus.archive(created.id, ada);
+        const landed = await importInto(created.key, "Archived nav", ada);
+        expect(landed.action).toBe("import-to-workspace");
+
+        const refused = await app
+          .get(RecordLockService)
+          .take({ recordType: MENU_RECORD_TYPE, recordId: created.id }, ada, {})
+          .catch((e: unknown) => e);
+        expect(code(refused)).toBe("STUDIO_DEF_STATE_INVALID");
+
+        const copy = await menus.get(landed.definitionId, ada);
+        const left = await menus.cancelEdit(copy.id, ada, {
+          expectedRowversion: copy.rowversion,
+        });
+        expect(left.id).toBe(created.id);
+        expect(left.workspaceId).toBeNull();
+        expect(left.deletedAt).not.toBeNull();
+      });
+    },
+  );
+});
+
 describe("the menu's record lock", () => {
   let tenantId: string;
   let users: Record<LockUser, AuthPrincipal>;

@@ -53,10 +53,12 @@ import {
   groupArtifacts,
   listOverrides,
   publishedArtifact,
+  quickWriteTarget,
   renameItem,
   renameTenantItem,
   resetItem,
   savePublishedMenuItems,
+  type WithMenuLock,
 } from "./menu-write-path";
 
 const tileCx =
@@ -235,10 +237,15 @@ function TileView({
 export function MenuLabelsTab({
   rows,
   can,
+  editingId,
+  withLock,
   onChanged,
 }: {
   rows: MenuVersionSummary[] | null;
   can: (permission: string) => boolean;
+  /** The menu this user is editing in the builder tab, if any. */
+  editingId: string | null;
+  withLock: WithMenuLock;
   onChanged: () => void;
 }) {
   const session = useShell();
@@ -264,6 +271,14 @@ export function MenuLabelsTab({
       publishedArtifact(groupArtifacts(rows))?.workspace !== undefined,
     [rows],
   );
+  /** Writing here would publish the draft this user is still editing in
+   *  the builder tab, and end that edit with its unsaved changes. */
+  const editingTarget = useMemo(
+    () =>
+      editingId !== null &&
+      quickWriteTarget(groupArtifacts(rows ?? []))?.canonical.id === editingId,
+    [rows, editingId],
+  );
 
   // Read the published canonical — the override layer every rename
   // lands on. Nothing published yet → an empty override layer; the
@@ -285,7 +300,8 @@ export function MenuLabelsTab({
   const overrides = useMemo(() => listOverrides(items ?? []), [items]);
   /* The quick-write path always ends in a publish — checkout → patch
    *  the editing copy → publish — so it needs both keys. */
-  const editable = can("studio:write") && can("studio:publish") && !copyOpen;
+  const editable =
+    can("studio:write") && can("studio:publish") && !copyOpen && !editingTarget;
 
   /** The merged tile model — builtin nav plus the tenant override layer,
    *  matching how `resolveMenu` merges (display-only: the canonical
@@ -437,7 +453,7 @@ export function MenuLabelsTab({
   ) => {
     setSaving(true);
     try {
-      await savePublishedMenuItems(apply);
+      if (!(await savePublishedMenuItems(apply, withLock))) return;
       session.refreshMenu();
       onChanged();
       const fresh = await studioApi.listMenus({
@@ -498,9 +514,11 @@ export function MenuLabelsTab({
   return (
     <div className="space-y-4">
       <StudioErrorDetails error={error} />
-      {copyOpen ? (
+      {copyOpen || editingTarget ? (
         <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-          {t("studio.menuBuilder.copyOpenBanner")}
+          {copyOpen
+            ? t("studio.menuBuilder.copyOpenBanner")
+            : t("studio.menuLabels.editingInBuilder")}
         </div>
       ) : null}
       <Card>

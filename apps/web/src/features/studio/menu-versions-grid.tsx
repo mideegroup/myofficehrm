@@ -40,7 +40,6 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatInstant } from "../../i18n";
 import { t } from "../../i18n";
-import { guardedLeave } from "../../lib/navigation-guard";
 import { ApiError } from "../../services/api";
 import { precondition, studioApi } from "../../services/studio";
 import type {
@@ -55,14 +54,11 @@ import {
   isArchived,
   isLive,
   isPurged,
-  publishedArtifact,
   type MenuArtifact,
   type MenuView,
 } from "./menu-write-path";
 import {
   MenuConflictDialog,
-  MenuStaleActionDialog,
-  actOnMenu,
   menuIdentityRecord,
   useConcurrentController,
   viewWrite,
@@ -77,9 +73,7 @@ type DirectWrite = (
 ) => Promise<StudioMenuDefinition>;
 
 type PendingAction =
-  | { kind: "publish"; artifact: MenuArtifact; row: MenuVersionSummary }
   | { kind: "unpublish"; row: MenuVersionSummary }
-  | { kind: "discard-copy"; artifact: MenuArtifact; row: MenuVersionSummary }
   | { kind: "archive"; row: MenuVersionSummary }
   | { kind: "restore"; row: MenuVersionSummary }
   | { kind: "purge"; row: MenuVersionSummary }
@@ -187,10 +181,9 @@ export function MenuVersionsGrid({
   view,
   onViewChange,
   onLoad,
-  onLoaded,
+  onReview,
   onChanged,
   onEdit,
-  withLock,
 }: {
   rows: MenuVersionSummary[] | null;
   error: unknown;
@@ -199,12 +192,12 @@ export function MenuVersionsGrid({
   view: MenuView;
   onViewChange: (view: MenuView) => void;
   onLoad: (row: MenuVersionSummary) => void;
-  onLoaded: (detail: StudioMenuDefinition) => void;
+  /** Shows a row's content in the panel, where publishing and discarding
+   *  are decided: this grid does not show what they would affect. */
+  onReview: (row: MenuVersionSummary) => void;
   onChanged: () => void;
   /** Opens a menu for editing in the panel. */
   onEdit: (canonicalId: string) => void;
-  /** Runs a publish or discard under the menu's record lock. */
-  withLock: (canonicalId: string, action: () => Promise<void>) => Promise<void>;
 }) {
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [nameDialog, setNameDialog] = useState<NameDialogState | null>(null);
@@ -223,13 +216,11 @@ export function MenuVersionsGrid({
       .sort((a, b) => a.canonical.name.localeCompare(b.canonical.name));
   }, [rows, artifacts, view, artifactFilter]);
 
-  const incumbent = publishedArtifact(artifacts);
-
   /* `02` §10.1 — rename, unpublish, and the visibility flips are DIRECT
    * writes of the canonical row: each sends the token the grid loaded,
    * and a 409 opens the shared conflict modal for that row (the merge is
    * against the record the grid holds; keep-mine retries with the fresh
-   * token). Publish and discard are never merged or retried. */
+   * token). */
   const directTarget = useRef<{
     row: MenuVersionSummary;
     write: DirectWrite;
@@ -273,31 +264,6 @@ export function MenuVersionsGrid({
     try {
       if (pending.kind === "hardDelete") {
         await studioApi.deleteMenu(pending.row.id);
-      } else if (
-        pending.kind === "discard-copy" ||
-        pending.kind === "publish"
-      ) {
-        const { kind, artifact, row } = pending;
-        setPending(null);
-        await withLock(artifact.canonical.id, async () => {
-          directTarget.current = {
-            row,
-            write: () => studioApi.getMenu(row.id),
-          };
-          await direct.controller.load();
-          const detail = await actOnMenu(
-            direct.controller,
-            menuIdentityRecord,
-            (version) =>
-              kind === "publish"
-                ? studioApi.publishMenu(row.id, version)
-                : studioApi.cancelMenuEdit(row.id, version),
-          );
-          setActionError(null);
-          onChanged();
-          if (detail !== undefined) onLoaded(detail);
-        });
-        return;
       } else {
         const { row, kind } = pending;
         const outcome = await runDirect(row, (_draft, expectedRowversion) =>
@@ -377,11 +343,6 @@ export function MenuVersionsGrid({
     }
   };
 
-  /** Publish and discard end with another record in the panel, so its
-   *  unsaved edits are asked about before the confirmation, not after. */
-  const confirmLeaving = (action: PendingAction) =>
-    guardedLeave(() => setPending(action));
-
   /** The per-state row-action matrix — permission-gated; the server
    *  owns the lifecycle guards. */
   const actionsFor = (
@@ -413,13 +374,15 @@ export function MenuVersionsGrid({
       item("view", t("studio.menuBuilder.viewLoad"), () => onLoad(row)),
     );
 
-    /* The editing copy belongs to the menu, not to whoever opened it. */
+    /* The editing copy belongs to the menu, not to whoever opened it. An
+     * archived menu can have one too (an import), only to discard. */
     if (workspaceRow) {
-      if (can("studio:write")) items.push(editItem());
-      if (can("studio:publish")) {
+      const live = isLive(canonical);
+      if (live && can("studio:write")) items.push(editItem());
+      if (live && can("studio:publish")) {
         items.push(
-          item("publish", t("studio.menuBuilder.publish"), () =>
-            confirmLeaving({ kind: "publish", artifact, row }),
+          item("publish", t("studio.menuBuilder.reviewPublish"), () =>
+            onReview(row),
           ),
         );
       }
@@ -427,8 +390,8 @@ export function MenuVersionsGrid({
         items.push(
           item(
             "discard-copy",
-            t("studio.menuBuilder.discardCopy"),
-            () => confirmLeaving({ kind: "discard-copy", artifact, row }),
+            t("studio.menuBuilder.reviewDiscard"),
+            () => onReview(row),
             true,
           ),
         );
@@ -498,8 +461,8 @@ export function MenuVersionsGrid({
     if (can("studio:write")) items.push(editItem());
     if (status === "draft" && can("studio:publish")) {
       items.push(
-        item("publish", t("studio.menuBuilder.publish"), () =>
-          confirmLeaving({ kind: "publish", artifact, row }),
+        item("publish", t("studio.menuBuilder.reviewPublish"), () =>
+          onReview(row),
         ),
       );
     }
@@ -511,8 +474,8 @@ export function MenuVersionsGrid({
       can("studio:publish")
     ) {
       items.push(
-        item("republish", t("studio.menuBuilder.republish"), () =>
-          confirmLeaving({ kind: "publish", artifact, row }),
+        item("republish", t("studio.menuBuilder.reviewRepublish"), () =>
+          onReview(row),
         ),
       );
     }
@@ -554,47 +517,12 @@ export function MenuVersionsGrid({
   } | null => {
     if (pending === null) return null;
     switch (pending.kind) {
-      case "publish": {
-        const { artifact, row } = pending;
-        const suspends =
-          incumbent !== undefined &&
-          incumbent.canonical.id !== artifact.canonical.id
-            ? incumbent
-            : undefined;
-        const base = row.isWorkspace
-          ? t("studio.menuBuilder.publishOverwriteBody", {
-              name: artifact.canonical.name,
-            })
-          : artifact.canonical.status === "suspended"
-            ? t("studio.menuBuilder.republishBody", {
-                name: artifact.canonical.name,
-              })
-            : t("studio.menuBuilder.publishFresh");
-        return {
-          title: t("studio.menuBuilder.publishTitle"),
-          description:
-            suspends === undefined
-              ? base
-              : `${base} ${t("studio.menuBuilder.publishSuspends", {
-                  name: suspends.canonical.name,
-                })}`,
-          confirmLabel: t("studio.menuBuilder.publish"),
-          destructive: false,
-        };
-      }
       case "unpublish":
         return {
           title: t("studio.menuBuilder.unpublishTitle"),
           description: t("studio.menuBuilder.unpublishBody"),
           confirmLabel: t("studio.menuBuilder.unpublish"),
           destructive: false,
-        };
-      case "discard-copy":
-        return {
-          title: t("studio.menuBuilder.discardCopyTitle"),
-          description: t("studio.menuBuilder.discardCopyBody"),
-          confirmLabel: t("studio.menuBuilder.discardCopy"),
-          destructive: true,
         };
       case "archive":
         return {
@@ -771,7 +699,13 @@ export function MenuVersionsGrid({
                               <MoreHorizontal size={15} aria-hidden="true" />
                             </Button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
+                          {/* The menu is portaled, but React events still
+                           *  bubble to the row, whose click would load it
+                           *  over the chosen action. */}
+                          <DropdownMenuContent
+                            align="end"
+                            onClick={(event) => event.stopPropagation()}
+                          >
                             {actionsFor(artifact, false)}
                           </DropdownMenuContent>
                         </DropdownMenu>
@@ -811,7 +745,10 @@ export function MenuVersionsGrid({
                                 <MoreHorizontal size={15} aria-hidden="true" />
                               </Button>
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
+                            <DropdownMenuContent
+                              align="end"
+                              onClick={(event) => event.stopPropagation()}
+                            >
                               {actionsFor(artifact, true)}
                             </DropdownMenuContent>
                           </DropdownMenu>
@@ -874,10 +811,6 @@ export function MenuVersionsGrid({
           direct.controller.dismissConflict();
           onChanged();
         }}
-      />
-      <MenuStaleActionDialog
-        controller={direct.controller}
-        state={direct.state}
       />
     </Card>
   );

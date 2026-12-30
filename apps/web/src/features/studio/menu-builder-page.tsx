@@ -34,6 +34,7 @@ import {
   publishedArtifact,
   studioMenuApi,
   type MenuView,
+  type WithMenuLock,
 } from "./menu-write-path";
 
 function useRegistry() {
@@ -62,8 +63,11 @@ export function MenuBuilderPage() {
   const [record, setRecord] = useState<StudioMenuDefinition | null>(null);
   const [recordLoading, setRecordLoading] = useState(false);
   const [reload, setReload] = useState(0);
-  /** Someone else is editing the menu a publish or discard was meant for. */
+  /** Someone else is editing the menu a publish, discard or quick rename
+   *  was meant for. */
   const [blockedBy, setBlockedBy] = useState<RecordLock | undefined>();
+  const panel = useRef<HTMLDivElement>(null);
+  const [reveal, setReveal] = useState(0);
 
   useEffect(() => {
     fetchAllMenuVersions().then(
@@ -80,12 +84,13 @@ export function MenuBuilderPage() {
     );
   }, [reload]);
 
-  const fetchRow = (row: MenuVersionSummary) => {
+  const fetchRow = (row: MenuVersionSummary, show = false) => {
     setRecordLoading(true);
     studioApi.getMenu(row.id).then(
       (detail) => {
         setRecord(detail);
         setRecordLoading(false);
+        if (show) setReveal((n) => n + 1);
       },
       (err) => {
         setError(err);
@@ -156,15 +161,20 @@ export function MenuBuilderPage() {
     if (edit.status === "editing" && !(editing && editable)) edit.stop();
   }, [edit.status, editing, editable]);
 
-  /** Publishing or discarding takes the content away from whoever is editing
-   *  it, so both hold the lock while they run. Someone who may publish but
-   *  not edit cannot take it; `rowversion` still guards what they do. */
-  const withLock = async (
-    canonicalId: string,
-    action: () => Promise<void>,
-  ): Promise<void> => {
-    if ((editing && target.current === canonicalId) || !can("studio:write"))
-      return action();
+  /** Publishing, discarding and quick renames take the content away from
+   *  whoever is editing it, so they hold the lock while they run. Someone
+   *  who may publish but not edit cannot take it; `rowversion` still guards
+   *  what they do.
+   *
+   *  The lock is taken even in an edit session: an administrator may have
+   *  unlocked it since, and someone else may be editing. Taking one's own
+   *  lock again just resumes it, and the session releases it. */
+  const withLock: WithMenuLock = async (canonicalId, action) => {
+    if (!can("studio:write")) {
+      await action();
+      return true;
+    }
+    const inSession = editing && target.current === canonicalId;
     const lock = menuLock(canonicalId);
     try {
       await recordLocksApi.take(lock);
@@ -172,20 +182,29 @@ export function MenuBuilderPage() {
       const holder = lockedBy(err);
       if (holder === undefined) throw err;
       setBlockedBy(holder);
-      return;
+      return false;
     }
     try {
       await action();
     } finally {
-      void recordLocksApi.release(lock).catch(() => undefined);
+      if (!inSession) void recordLocksApi.release(lock).catch(() => undefined);
     }
+    return true;
   };
 
   /** Loading another row discards the panel's unsaved edits — ask first. */
-  const loadRow = (row: MenuVersionSummary) => {
-    if (row.id === record?.id) fetchRow(row);
-    else guardedLeave(() => fetchRow(row));
+  const loadRow = (row: MenuVersionSummary, show = false) => {
+    if (row.id === record?.id) fetchRow(row, show);
+    else guardedLeave(() => fetchRow(row, show));
   };
+  /** Publish and discard are decided in the panel, on the content they
+   *  affect: the grid only brings it into view. */
+  const review = (row: MenuVersionSummary) => loadRow(row, true);
+  useEffect(() => {
+    if (reveal === 0) return;
+    panel.current?.scrollIntoView({ block: "start" });
+    panel.current?.focus({ preventScroll: true });
+  }, [reveal]);
   const changeView = (next: MenuView) => {
     if (record === null || next === "all" || viewOf(record) === next)
       setView(next);
@@ -275,30 +294,43 @@ export function MenuBuilderPage() {
             can={can}
             view={view}
             onViewChange={changeView}
-            onLoad={loadRow}
-            onLoaded={loadDetail}
+            onLoad={(row) => loadRow(row)}
+            onReview={review}
             onChanged={changed}
             onEdit={startEditing}
-            withLock={withLock}
           />
-          <MenuHierarchyPanel
-            record={record}
-            loading={recordLoading}
-            rows={rows}
-            can={can}
-            registry={registry}
-            permissionOptions={permissionOptions}
-            editing={editing && editable}
-            startingEdit={edit.status === "starting"}
-            onStartEditing={startEditing}
-            onStopEditing={edit.stop}
-            withLock={withLock}
-            onLoaded={loadDetail}
-            onChanged={changed}
-          />
+          <div
+            ref={panel}
+            role="region"
+            aria-label={t("studio.menuBuilder.contentRegion")}
+            tabIndex={-1}
+            className="rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <MenuHierarchyPanel
+              record={record}
+              loading={recordLoading}
+              rows={rows}
+              can={can}
+              registry={registry}
+              permissionOptions={permissionOptions}
+              editing={editing && editable}
+              startingEdit={edit.status === "starting"}
+              onStartEditing={startEditing}
+              onStopEditing={edit.stop}
+              withLock={withLock}
+              onLoaded={loadDetail}
+              onChanged={changed}
+            />
+          </div>
         </TabsContent>
         <TabsContent value="labels" className="mt-4">
-          <MenuLabelsTab rows={rows} can={can} onChanged={changed} />
+          <MenuLabelsTab
+            rows={rows}
+            can={can}
+            editingId={editing ? target.current : null}
+            withLock={withLock}
+            onChanged={changed}
+          />
         </TabsContent>
       </Tabs>
       {edit.dialog}

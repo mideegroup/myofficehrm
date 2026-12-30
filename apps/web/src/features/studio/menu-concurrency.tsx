@@ -185,19 +185,19 @@ export function formatMenuValue(field: string, value: unknown): ReactNode {
   return defaultFormat(value);
 }
 
-/** Runs publish or discard against the version the user is looking at.
- *  Resolves with the resulting menu, or `undefined` when the record had
- *  changed first and nothing happened. */
+/** Runs publish or discard; `perform` sends the version the user
+ *  confirmed. Resolves with the resulting menu, or `undefined` when the
+ *  record had changed first and nothing happened. */
 export async function actOnMenu<T extends RowversionedView>(
   controller: ConcurrentRecordController<T>,
   view: (dto: StudioMenuDefinition) => T,
-  perform: (expectedRowversion: number) => Promise<StudioMenuDefinition>,
+  perform: () => Promise<StudioMenuDefinition>,
 ): Promise<StudioMenuDefinition | undefined> {
   let result: StudioMenuDefinition | undefined;
   controller.revertDraft();
-  const outcome = await controller.act((expectedRowversion) =>
+  const outcome = await controller.act(() =>
     viewWrite(
-      perform(expectedRowversion).then((dto) => (result = dto)),
+      perform().then((dto) => (result = dto)),
       view,
     ),
   );

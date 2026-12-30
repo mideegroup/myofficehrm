@@ -35,6 +35,7 @@ import {
   treeToItems,
   type MenuTreeNode,
   type MenuWriteApi,
+  type WithMenuLock,
 } from "./menu-write-path";
 
 const row = (
@@ -618,10 +619,56 @@ describe("persistToLiveNav", () => {
   };
 
   const applyNoop = (items: MenuItemInput[]) => items;
+  const lockFree: WithMenuLock = async (_, action) => {
+    await action();
+    return true;
+  };
+  const persist = (
+    api: MenuWriteApi,
+    rows: MenuVersionSummary[],
+    apply: (items: MenuItemInput[]) => MenuItemInput[],
+    withLock = lockFree,
+  ) => persistToLiveNav(api, rows, apply, withLock);
+
+  it.each([
+    ["published", ["edit:m", "patch:m-workspace", "publish:m-workspace@7"]],
+    ["draft", ["get:m", "patch:m", "publish:m@7"]],
+    ["suspended", ["edit:m", "patch:m-workspace", "publish:m-workspace@7"]],
+  ])(
+    "holds the menu's lock from reading a %s menu until it is live",
+    async (status, writes) => {
+      const { api, calls } = stub({ m: [detailRow("x")] });
+      const saved = await persist(
+        api,
+        [row("m", status)],
+        applyNoop,
+        async (id, action) => {
+          calls.push(`lock:${id}`);
+          await action();
+          calls.push(`release:${id}`);
+          return true;
+        },
+      );
+      expect(saved).toBe(true);
+      expect(calls).toEqual(["lock:m", ...writes, "release:m"]);
+    },
+  );
+
+  it("touches nothing while someone else holds the lock", async () => {
+    const { api, calls } = stub({ m: [detailRow("x")] });
+    const saved = await persist(
+      api,
+      [row("m", "draft")],
+      applyNoop,
+      async () => false,
+    );
+    expect(saved).toBe(false);
+    expect(calls).toEqual([]);
+  });
 
   it("published without a workspace → checkout → patch copy → publish exactly that", async () => {
     const { api, calls } = stub({ pub: [detailRow("existing")] });
-    await persistToLiveNav(api, [row("pub", "published")], applyNoop);
+    await persist(api, [row("pub", "published")], applyNoop);
     expect(calls).toEqual([
       "edit:pub",
       "patch:pub-workspace",
@@ -632,7 +679,7 @@ describe("persistToLiveNav", () => {
   it("published WITH a workspace → MenuEditingCopyOpenError, no writes", async () => {
     const { api, calls } = stub({});
     await expect(
-      persistToLiveNav(
+      persist(
         api,
         [
           row("pub", "published"),
@@ -646,13 +693,13 @@ describe("persistToLiveNav", () => {
 
   it("nothing published + one live draft → patch canonical in place, then publish", async () => {
     const { api, calls } = stub({ draft: [detailRow("x")] });
-    await persistToLiveNav(api, [row("draft", "draft")], applyNoop);
+    await persist(api, [row("draft", "draft")], applyNoop);
     expect(calls).toEqual(["get:draft", "patch:draft", "publish:draft@7"]);
   });
 
   it("nothing published + one live suspended → checkout → patch → publish", async () => {
     const { api, calls } = stub({ susp: [detailRow("x")] });
-    await persistToLiveNav(api, [row("susp", "suspended")], applyNoop);
+    await persist(api, [row("susp", "suspended")], applyNoop);
     expect(calls).toEqual([
       "edit:susp",
       "patch:susp-workspace",
@@ -663,7 +710,7 @@ describe("persistToLiveNav", () => {
   it("multiple live artifacts and none published → loud ambiguity, no writes", async () => {
     const { api, calls } = stub({});
     await expect(
-      persistToLiveNav(
+      persist(
         api,
         [
           row("d1", "draft", { key: "alpha" }),
@@ -677,7 +724,7 @@ describe("persistToLiveNav", () => {
 
   it("no artifacts at all → create → patch → publish bootstrap", async () => {
     const { api, calls } = stub({});
-    await persistToLiveNav(api, [], applyNoop);
+    await persist(api, [], applyNoop);
     expect(calls).toEqual([
       "create",
       "get:created",
@@ -689,7 +736,7 @@ describe("persistToLiveNav", () => {
   it("the apply callback receives the TARGET's own items", async () => {
     const { api } = stub({ pub: [detailRow("existing")] });
     let seen: MenuItemInput[] = [];
-    await persistToLiveNav(api, [row("pub", "published")], (items) => {
+    await persist(api, [row("pub", "published")], (items) => {
       seen = items;
       return items;
     });

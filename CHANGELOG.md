@@ -24,8 +24,10 @@ versioning follows SemVer once tagged releases begin.
   /studio/menus/:id/publish` and `/cancel-edit` take an optional
   `expectedRowversion`. No migration. In the Menu Builder, "Cancel editing"
   is now two actions: **Cancel** (keeps the copy) and **Discard editing
-  copy**. Specs: `config-engine` v0.13 §7.5, `02` v0.17 §10.1, `18` v0.3
-  §10.2.
+  copy**. The versions grid's publish and discard actions now open the
+  content for review first. Renaming items on the Custom Menu Name tab
+  takes the lock as well. Specs: `config-engine` v0.13 §7.5, `02` v0.17
+  §10.1, `18` v0.3 §10.2.
 - **One platform navigation guard** (2026-12-30,
   `feature/navigation-guard-and-studio-record-locks`; web, docs): a single
   `NavigationGuardHost` at the root of the route table owns the

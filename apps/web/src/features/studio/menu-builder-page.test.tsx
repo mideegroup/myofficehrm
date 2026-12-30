@@ -73,14 +73,17 @@ const menu = (id: string, over: Partial<Menu>): Menu =>
     ...over,
   }) as unknown as Menu;
 
-const openCopy = (rowversion = 1) => {
-  menus.set("live", menu("live", { name: "Live menu", workspaceId: "copy" }));
+const openCopy = (rowversion = 1, of = "live", over: Partial<Menu> = {}) => {
+  const canonical = { ...menus.get(of)!, workspaceId: "copy", ...over };
+  menus.set(of, canonical);
   const copy = menu("copy", {
-    name: "Live menu",
-    canonicalId: "live",
+    name: canonical.name,
+    status: canonical.status,
+    canonicalId: of,
     isWorkspace: true,
     baseVersion: 1,
     rowversion,
+    ...over,
   });
   menus.set("copy", copy);
   return copy;
@@ -92,6 +95,7 @@ const patch = vi.spyOn(studioApi, "patchMenu");
 const publish = vi.spyOn(studioApi, "publishMenu");
 const discard = vi.spyOn(studioApi, "cancelMenuEdit");
 const create = vi.spyOn(studioApi, "createMenu");
+vi.spyOn(studioApi, "validateMenu").mockResolvedValue({ valid: true });
 const take = vi.spyOn(recordLocksApi, "take");
 const release = vi.spyOn(recordLocksApi, "release");
 const forceUnlock = vi.spyOn(recordLocksApi, "forceUnlock");
@@ -109,7 +113,7 @@ beforeEach(() => {
     ["other", menu("other", { name: "Other menu", status: "suspended" })],
   ]);
   get.mockReset().mockImplementation(async (id) => menus.get(id)!);
-  checkout.mockReset().mockImplementation(async () => openCopy());
+  checkout.mockReset().mockImplementation(async (id) => openCopy(1, id));
   patch.mockReset().mockImplementation(async (id, body) => {
     const saved = {
       ...menus.get(id)!,
@@ -143,7 +147,7 @@ afterEach(cleanup);
 
 const ALL = ["studio:read", "studio:write", "studio:publish"];
 
-async function open(permissions = ALL) {
+async function open(permissions = ALL, heading = "Live menu") {
   const user = userEvent.setup();
   const session = {
     me: { user: { id: "u-1" } },
@@ -156,9 +160,30 @@ async function open(permissions = ALL) {
     </ShellSessionProvider>,
     { wrapper: GuardedRouter },
   );
-  await screen.findByRole("heading", { name: "Live menu" });
+  await screen.findByRole("heading", { name: heading });
   return { user, view };
 }
+
+const openRowMenu = async (
+  user: ReturnType<typeof userEvent.setup>,
+  row: string,
+) => {
+  const cells = within(screen.getByRole("table")).getByText(row);
+  await user.click(
+    within(cells.closest("tr")!).getByRole("button", { name: "Row actions" }),
+  );
+  return (await screen.findAllByRole("menuitem")).map(
+    (item) => item.textContent,
+  );
+};
+const rowAction = async (
+  user: ReturnType<typeof userEvent.setup>,
+  row: string,
+  action: string,
+) => {
+  await openRowMenu(user, row);
+  await user.click(screen.getByRole("menuitem", { name: action }));
+};
 
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 const press = async (user: ReturnType<typeof userEvent.setup>, name: string) =>
@@ -273,6 +298,52 @@ describe("editing a menu", () => {
     expect(release).toHaveBeenCalledWith(LOCK);
   });
 
+  it("a row action keeps its meaning when unsaved edits are discarded for it", async () => {
+    const { user } = await open();
+    await press(user, "Edit");
+    await button("Add top-level item");
+    reorder();
+
+    await rowAction(user, "Other menu", "Edit");
+    await confirm(user, "You have unsaved changes", "Discard");
+    await screen.findByRole("heading", { name: "Other menu" });
+    await button("Add top-level item");
+    expect(take).toHaveBeenLastCalledWith({ ...LOCK, recordId: "other" });
+  });
+
+  it("JSON not applied yet is saved against the version it was typed on", async () => {
+    openCopy(5);
+    const { user } = await open();
+    await press(user, "Edit");
+    await button("Add top-level item");
+    await press(user, "View JSON");
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
+    const typed = editor.value.replace("Alpha", "Alpha renamed");
+    fireEvent.change(editor, { target: { value: typed } });
+
+    /* An import adds an item to the copy; the row is then loaded again. */
+    const copy = menus.get("copy")!;
+    menus.set("copy", {
+      ...copy,
+      rowversion: 6,
+      items: [
+        ...copy.items,
+        { ...copy.items[0]!, id: "i", key: "custom-menu-new", position: 3 },
+      ],
+    });
+    get.mockClear();
+    await user.click(screen.getByText("Editing copy — Live menu"));
+    await waitFor(() => expect(get).toHaveBeenCalledWith("copy"));
+    expect(
+      (await screen.findByRole<HTMLTextAreaElement>("textbox")).value,
+    ).toBe(typed);
+
+    await press(user, "Apply to tree");
+    await press(user, "Save");
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    expect(patch.mock.calls[0]![1].expectedRowversion).toBe(5);
+  });
+
   it("gives the lock back when the menu cannot be opened", async () => {
     const { user } = await open();
     checkout.mockRejectedValue(new Error("offline"));
@@ -359,6 +430,51 @@ describe("when someone else holds the lock", () => {
   );
 });
 
+describe("renaming items on the Custom Menu Name tab", () => {
+  /** The tenant's only menu: a draft, so a rename would publish it. */
+  beforeEach(() => {
+    menus = new Map([
+      ["live", menu("live", { name: "Live menu", status: "draft" })],
+    ]);
+  });
+  const rename = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(screen.getByRole("tab", { name: "Custom Menu Name" }));
+    await user.click(
+      (await screen.findAllByRole("button", { name: "Edit name" }))[0]!,
+    );
+    await user.keyboard("Renamed{Enter}");
+  };
+
+  it("leaves a draft someone else is editing alone, and says who", async () => {
+    const { user } = await open();
+    take.mockRejectedValueOnce(locked());
+    await rename(user);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Someone else is editing this record",
+    });
+    expect(dialog.textContent).toContain("Dana");
+    expect(patch).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("holds the lock while it saves and publishes", async () => {
+    const { user } = await open();
+    await rename(user);
+    await waitFor(() => expect(publish).toHaveBeenCalledWith("live", 2));
+    await waitFor(() => expect(release).toHaveBeenCalledWith(LOCK));
+    expect(take).toHaveBeenCalledWith(LOCK);
+  });
+
+  it("is read-only while the same user edits that draft in the builder", async () => {
+    const { user } = await open();
+    await press(user, "Edit");
+    await button("Add top-level item");
+    await user.click(screen.getByRole("tab", { name: "Custom Menu Name" }));
+    await screen.findByText(/You are editing this menu/);
+    expect(screen.queryByRole("button", { name: "Edit name" })).toBeNull();
+  });
+});
+
 describe("publishing and discarding", () => {
   it("Save & publish publishes exactly the version it saved, then releases the lock", async () => {
     const { user } = await open();
@@ -369,8 +485,10 @@ describe("publishing and discarding", () => {
     await confirm(user, "Publish this draft?", "Publish");
 
     await waitFor(() => expect(publish).toHaveBeenCalledWith("copy", 2));
-    await waitFor(() => expect(release).toHaveBeenCalledTimes(1));
-    expect(take).toHaveBeenCalledTimes(1);
+    await button("Edit");
+    /* Taken again for the publish, but released once: by the session. */
+    expect(take).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it("a copy that changed since it was loaded is shown, not published", async () => {
@@ -407,6 +525,81 @@ describe("publishing and discarding", () => {
     await press(user, "Publish");
     await confirm(user, "Publish this draft?", "Publish");
     await waitFor(() => expect(publish).toHaveBeenLastCalledWith("copy", 4));
+  });
+
+  it.each(["Review and publish", "Review and discard"])(
+    "the grid's %s only shows the content it would affect",
+    async (action) => {
+      openCopy(3);
+      const { user } = await open();
+      await rowAction(user, "Editing copy — Live menu", action);
+      await button("Discard editing copy");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          screen.getByRole("region", { name: "Menu content" }),
+        ),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(publish).not.toHaveBeenCalled();
+      expect(discard).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["Publish", "Publish this draft?", "Publish"],
+    [
+      "Discard editing copy",
+      "Discard this editing copy?",
+      "Discard editing copy",
+    ],
+  ])(
+    "%s after a force-unlock does not take the copy from the new editor",
+    async (action, title, label) => {
+      const { user } = await open();
+      await press(user, "Edit");
+      await button("Add top-level item");
+      /* An administrator unlocked it, and Dana is editing now. */
+      take.mockRejectedValueOnce(locked());
+      await press(user, action);
+      await confirm(user, title, label);
+      await screen.findByRole("dialog", {
+        name: "Someone else is editing this record",
+      });
+      expect(publish).not.toHaveBeenCalled();
+      expect(discard).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a suspended menu is republished from its content", async () => {
+    const { user } = await open();
+    await rowAction(user, "Other menu", "Review and republish");
+    await screen.findByRole("heading", { name: "Other menu" });
+    await press(user, "Republish");
+    await confirm(user, "Publish this draft?", "Publish");
+    await waitFor(() => expect(publish).toHaveBeenCalledWith("other", 1));
+  });
+
+  it("an archived menu's imported copy can be discarded, and only that", async () => {
+    openCopy(3, "live", {
+      status: "suspended",
+      deletedAt: "2026-02-01T00:00:00Z",
+    });
+    const { user } = await open(ALL, "Other menu");
+    await user.click(screen.getByRole("combobox", { name: "View" }));
+    await user.click(await screen.findByRole("option", { name: "Archived" }));
+    await screen.findByText("Editing copy — Live menu");
+    expect(await openRowMenu(user, "Editing copy — Live menu")).toEqual([
+      "View",
+      "Review and discard",
+    ]);
+    await user.click(
+      screen.getByRole("menuitem", { name: "Review and discard" }),
+    );
+    await press(user, "Discard editing copy");
+    await confirm(user, "Discard this editing copy?", "Discard editing copy");
+    await waitFor(() => expect(discard).toHaveBeenCalledWith("copy", 3));
+    /* The server refuses to lock an archived menu. */
+    expect(take).not.toHaveBeenCalled();
   });
 
   it("Discard sends the version on screen and returns to the live menu", async () => {

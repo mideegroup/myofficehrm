@@ -646,7 +646,7 @@ export abstract class StudioCanonicalDefinitionService<
   /* ── content writes — workspace-scoped for ever-published artifacts ─ */
 
   async patch(id: string, input: PatchInput, actor: Actor): Promise<Detail> {
-    await this.repo.withTx(async (tx) => {
+    return this.repo.withTx(async (tx) => {
       const pair = await this.resolveArtifact(tx, id, true);
       const { canonical, workspace, requested } = pair;
       /* The target is always the addressed row. The editing copy belongs
@@ -697,8 +697,13 @@ export abstract class StudioCanonicalDefinitionService<
       await this.insertContent(tx, target, prepared, actor);
       /* §7.6 — NO audit rows for content edits: intermediate states never
        * affected the business; publish carries the snapshot history. */
+
+      /* Read back while the row is still locked: the returned token must
+       * name exactly what this call wrote. "Save & publish" publishes it
+       * unseen, so a write that lands after the commit has to make that
+       * publish stale. */
+      return this.readDetail(tx, requested.id);
     });
-    return this.get(id, actor);
   }
 
   async validateDraft(

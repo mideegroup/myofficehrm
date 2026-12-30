@@ -125,7 +125,7 @@ const panel = (items: MenuItemRow[]) => (
       startingEdit={false}
       onStartEditing={() => undefined}
       onStopEditing={() => undefined}
-      withLock={(_, action) => action()}
+      withLock={(_, action) => action().then(() => true)}
       onLoaded={() => undefined}
       onChanged={() => undefined}
     />
