@@ -1,4 +1,5 @@
 import {
+  Alert,
   Button,
   Card,
   CardContent,
@@ -18,7 +19,7 @@ import {
 } from "@myofficehrm/ui";
 import { Paperclip } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
@@ -33,13 +34,13 @@ import type {
 import { AttachmentStatusBadge } from "./components";
 
 /** One staged attachment — the FileObject descriptor the form binds. */
-interface StagedAttachment {
+export interface StagedAttachment {
   fileObjectId: string;
   originalName: string;
   status: string;
 }
 
-interface FormState {
+export interface FormState {
   leaveTypeId: string;
   startDate: string;
   endDate: string;
@@ -65,7 +66,7 @@ const EMPTY: FormState = {
 };
 
 /** A request's stored fields → the form's edit state. */
-function stateFromRequest(r: LeaveRequestDto): FormState {
+export function stateFromRequest(r: LeaveRequestDto): FormState {
   return {
     leaveTypeId: r.leaveTypeId,
     startDate: r.startDate,
@@ -83,6 +84,132 @@ function stateFromRequest(r: LeaveRequestDto): FormState {
             originalName: r.attachment.originalName,
             status: r.attachment.status,
           },
+  };
+}
+
+/** The day-range state parked while an hourly type is active. Without
+ *  it the round trip day → hour → day collapses a multi-day range onto
+ *  the seeded single date even when the employee never touched the
+ *  hourly date — silently shortening the leave on save. */
+export interface LeaveDayRangeStash {
+  startDate: string;
+  endDate: string;
+  startHalf: boolean;
+  endHalf: boolean;
+  /** The hourly date the to-hour transition seeded — the range is only
+   *  restored while this survives unedited; an edited hourly date is a
+   *  deliberate re-anchoring and wins instead. */
+  seededDate: string;
+}
+
+/** Unit-switch date/half-day transition shared by both editors (the
+ *  full-page form and the detail sheet must not drift). Pure: the
+ *  component owns the stash in a ref across renders and clears it
+ *  whenever the form reseeds from the server. */
+export function leaveTypeUnitSwitch(
+  current: FormState,
+  direction: "to-hour" | "to-day",
+  stash: LeaveDayRangeStash | null,
+): { form: FormState; stash: LeaveDayRangeStash | null } {
+  if (direction === "to-hour") {
+    return {
+      form: {
+        ...current,
+        date: current.startDate,
+        startHalf: false,
+        endHalf: false,
+      },
+      stash: {
+        startDate: current.startDate,
+        endDate: current.endDate,
+        startHalf: current.startHalf,
+        endHalf: current.endHalf,
+        seededDate: current.startDate,
+      },
+    };
+  }
+  if (stash !== null && current.date === stash.seededDate) {
+    return {
+      form: {
+        ...current,
+        startDate: stash.startDate,
+        endDate: stash.endDate,
+        startHalf: stash.startHalf,
+        endHalf: stash.endHalf,
+      },
+      stash: null,
+    };
+  }
+  // No stash (a genuinely hourly record switching to days) or an edited
+  // hourly date — the single date is all the employee ever expressed.
+  return {
+    form: {
+      ...current,
+      startDate: current.date,
+      endDate: current.date,
+      startHalf: false,
+      endHalf: false,
+    },
+    stash: null,
+  };
+}
+
+/** The `/leave` sheet's expansion handoff — the whole edit session
+ *  (unsaved fields, the clean baseline `initial` dirty detection
+ *  compares against, and the visible validation errors) travelling in
+ *  router location state so expanding mid-edit continues the session
+ *  on the full-page form instead of discarding it. */
+export interface LeaveRequestEditHandoff {
+  kind: "leave-request-edit-handoff";
+  requestId: string;
+  form: FormState;
+  initial: FormState;
+  errors: Record<string, string>;
+  /** The parked day range when the sheet is mid unit-switch — the
+   *  session continues on the full page, so the round-trip restoration
+   *  must survive the expansion too. */
+  dayRangeStash?: LeaveDayRangeStash | null;
+}
+
+/** Shape-checks are deliberately shallow — the producer is the in-app
+ *  sheet — but a missing/mismatched payload must fall back to the
+ *  canonical draft state, never crash or clone nonsense. */
+export function leaveEditHandoffFromState(
+  state: unknown,
+  requestId: string | undefined,
+): LeaveRequestEditHandoff | null {
+  if (typeof state !== "object" || state === null) return null;
+  const candidate = state as Partial<LeaveRequestEditHandoff>;
+  if (candidate.kind !== "leave-request-edit-handoff") return null;
+  if (typeof candidate.requestId !== "string") return null;
+  if (candidate.requestId !== requestId) return null;
+  if (typeof candidate.form !== "object" || candidate.form === null) {
+    return null;
+  }
+  if (typeof candidate.initial !== "object" || candidate.initial === null) {
+    return null;
+  }
+  // A malformed stash never poisons the handoff — worst case the round
+  // trip falls back to collapsing, exactly like a session without one.
+  const stash = candidate.dayRangeStash;
+  const validStash =
+    typeof stash === "object" &&
+    stash !== null &&
+    typeof stash.startDate === "string" &&
+    typeof stash.endDate === "string" &&
+    typeof stash.seededDate === "string"
+      ? stash
+      : null;
+  return {
+    kind: "leave-request-edit-handoff",
+    requestId: candidate.requestId,
+    form: candidate.form,
+    initial: candidate.initial,
+    errors:
+      typeof candidate.errors === "object" && candidate.errors !== null
+        ? candidate.errors
+        : {},
+    dayRangeStash: validStash,
   };
 }
 
@@ -104,7 +231,17 @@ function stateFromRequest(r: LeaveRequestDto): FormState {
 export function RequestFormPage({ edit = false }: { edit?: boolean }) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const guardedNav = useGuardedNavigate();
+  /** The sheet's expansion handoff is a mount-time input: captured once
+   *  so the consume-and-clear navigation below can't re-read it, and so
+   *  a re-render never re-applies it over the user's newer edits. */
+  const handoffRef = useRef<LeaveRequestEditHandoff | null>(null);
+  const handoffCaptured = useRef(false);
+  if (!handoffCaptured.current) {
+    handoffCaptured.current = true;
+    handoffRef.current = leaveEditHandoffFromState(location.state, id);
+  }
 
   const [descriptors, setDescriptors] = useState<Map<
     string,
@@ -127,6 +264,16 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
   );
   const [uploading, setUploading] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
+  /** Replace-in-progress keeps the saved attachment in form state —
+   *  cancelling the picker must never detach it on save; only the
+   *  explicit Remove action or a successful upload changes the value. */
+  const [replacingAttachment, setReplacingAttachment] = useState(false);
+  const uploadGeneration = useRef(0);
+  /** The parked day range while an hourly type is active — see
+   *  `leaveTypeUnitSwitch`. The ref starts null per editing session
+   *  (or carries the sheet's stash in through the expansion handoff);
+   *  saves/creates navigate away, so no mounted reseed can go stale. */
+  const dayRangeStash = useRef<LeaveDayRangeStash | null>(null);
   /** One key per logical create — retries replay, never double-mint
    *  (F-LEAVE-3); regenerated after each successful mutation. */
   const idempotencyKey = useRef(crypto.randomUUID());
@@ -170,14 +317,30 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
             });
           }
           if (r.status !== "draft") {
-            // A non-draft is immutable — bounce to the detail view.
+            // A non-draft is immutable — bounce to the detail view. A
+            // handoff dies here too: the record is no longer editable,
+            // so its unsaved state is correctly abandoned.
             guardedNav(`/leave/requests/${r.id}`);
             return;
           }
           setRequest(r);
-          const s = stateFromRequest(r);
-          setForm(s);
-          setInitial(s);
+          const handoff = handoffRef.current;
+          if (handoff !== null) {
+            handoffRef.current = null;
+            setForm(handoff.form);
+            setInitial(handoff.initial);
+            setErrors(handoff.errors);
+            dayRangeStash.current = handoff.dayRangeStash ?? null;
+            // Consume-and-clear: the payload must not survive in the
+            // history entry — a later reload or Back re-entry would
+            // otherwise re-apply state the user may have saved or
+            // discarded since.
+            navigate(".", { replace: true, state: null });
+          } else {
+            const s = stateFromRequest(r);
+            setForm(s);
+            setInitial(s);
+          }
         }
         setDescriptors(map);
       })
@@ -196,6 +359,32 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
     setErrors((e) => {
       const next = { ...e };
       delete next[key];
+      return next;
+    });
+  };
+
+  const changeLeaveType = (leaveTypeId: string) => {
+    const nextType = descriptors?.get(leaveTypeId);
+    const toHour = nextType?.unit === "hour" && type?.unit !== "hour";
+    const toDay = nextType?.unit !== "hour" && type?.unit === "hour";
+    const next = { ...form, leaveTypeId };
+    if (toHour || toDay) {
+      const switched = leaveTypeUnitSwitch(
+        next,
+        toHour ? "to-hour" : "to-day",
+        dayRangeStash.current,
+      );
+      dayRangeStash.current = switched.stash;
+      setForm(switched.form);
+    } else {
+      setForm(next);
+    }
+    setErrors((e) => {
+      const next = { ...e };
+      delete next.leaveTypeId;
+      delete next.date;
+      delete next.startDate;
+      delete next.endDate;
       return next;
     });
   };
@@ -301,7 +490,9 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
         navigate(`/leave/requests/${created.id}`);
       }
     } catch (e) {
-      const fields = fieldErrors(e);
+      const fields = fieldErrors(e, {
+        attachmentFileObjectId: "attachment",
+      });
       if (Object.keys(fields).length > 0) {
         setErrors((prev) => ({ ...prev, ...fields }));
       } else {
@@ -314,9 +505,13 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
   };
 
   const onFilesChange = async (incoming: File[]) => {
+    const generation = ++uploadGeneration.current;
     setFiles(incoming);
     if (incoming.length === 0) {
-      set("attachment", null);
+      // An empty selection is the picker closing without a choice (or a
+      // transient chip clearing) — never a detach. Detaching is the
+      // explicit Remove action only.
+      setUploading(false);
       return;
     }
     setUploading(true);
@@ -327,12 +522,21 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
     });
     try {
       const fo = await essLeaveApi.uploadAttachment(incoming[0]!);
+      if (generation !== uploadGeneration.current) return;
       set("attachment", {
         fileObjectId: fo.id,
         originalName: fo.originalName,
         status: fo.status,
       });
+      // The selection is spent once the descriptor holds the truth —
+      // leaving it in the controlled list makes the picker's
+      // name+size dedup keep the OLD File object when a replacement
+      // selection matches it, so a corrected same-name same-size file
+      // would silently re-upload the previous bytes.
+      setFiles([]);
+      setReplacingAttachment(false);
     } catch (e) {
+      if (generation !== uploadGeneration.current) return;
       setFiles([]);
       const { message, code } = friendlyErrorWithCode(e);
       setErrors((prev) => ({
@@ -340,7 +544,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
         attachment: code ? `${message} (${code})` : message,
       }));
     } finally {
-      setUploading(false);
+      if (generation === uploadGeneration.current) setUploading(false);
     }
   };
 
@@ -405,10 +609,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
               required
               error={errors["leaveTypeId"]}
             >
-              <Select
-                value={form.leaveTypeId}
-                onValueChange={(v) => set("leaveTypeId", v)}
-              >
+              <Select value={form.leaveTypeId} onValueChange={changeLeaveType}>
                 <SelectTrigger
                   id="leave-type"
                   aria-invalid={errors["leaveTypeId"] !== undefined}
@@ -449,12 +650,17 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
               <div className="grid gap-5 sm:grid-cols-2">
                 <Field
                   label={t("leave.form.field.date")}
+                  htmlFor="date"
                   required
                   error={errors["date"] ?? errors["startDate"]}
                 >
                   <DatePicker
+                    id="date"
                     value={form.date ? pickerDateFromBiz(form.date) : undefined}
                     onChange={(d) => set("date", d ? bizDateFromPicker(d) : "")}
+                    aria-invalid={
+                      (errors["date"] ?? errors["startDate"]) !== undefined
+                    }
                   />
                 </Field>
                 <Field
@@ -481,10 +687,12 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                 <div className="grid gap-5 sm:grid-cols-2">
                   <Field
                     label={t("leave.form.field.startDate")}
+                    htmlFor="startDate"
                     required
                     error={errors["startDate"]}
                   >
                     <DatePicker
+                      id="startDate"
                       value={
                         form.startDate
                           ? pickerDateFromBiz(form.startDate)
@@ -493,14 +701,17 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                       onChange={(d) =>
                         set("startDate", d ? bizDateFromPicker(d) : "")
                       }
+                      aria-invalid={errors["startDate"] !== undefined}
                     />
                   </Field>
                   <Field
                     label={t("leave.form.field.endDate")}
+                    htmlFor="endDate"
                     required
                     error={errors["endDate"]}
                   >
                     <DatePicker
+                      id="endDate"
                       value={
                         form.endDate
                           ? pickerDateFromBiz(form.endDate)
@@ -509,6 +720,7 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                       onChange={(d) =>
                         set("endDate", d ? bizDateFromPicker(d) : "")
                       }
+                      aria-invalid={errors["endDate"] !== undefined}
                     />
                   </Field>
                 </div>
@@ -562,17 +774,34 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                   }
                   error={errors["attachment"]}
                 >
-                  {form.attachment === null ? (
-                    <FileUpload
-                      files={files}
-                      onFilesChange={onFilesChange}
-                      multiple={false}
-                      hint={
-                        uploading
-                          ? t("leave.form.attachment.uploading")
-                          : undefined
-                      }
-                    />
+                  {form.attachment === null || replacingAttachment ? (
+                    <div className="grid gap-2">
+                      <FileUpload
+                        files={files}
+                        onFilesChange={onFilesChange}
+                        multiple={false}
+                        hint={
+                          uploading
+                            ? t("leave.form.attachment.uploading")
+                            : undefined
+                        }
+                      />
+                      {replacingAttachment && form.attachment !== null ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="justify-self-start"
+                          onClick={() => {
+                            uploadGeneration.current += 1;
+                            setReplacingAttachment(false);
+                            setFiles([]);
+                            setUploading(false);
+                          }}
+                        >
+                          {t("leave.form.attachment.keepCurrent")}
+                        </Button>
+                      ) : null}
+                    </div>
                   ) : (
                     <div className="flex items-center gap-3 rounded-lg border border-border px-3.5 py-2.5">
                       <Paperclip
@@ -587,12 +816,21 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
                       <Button
                         variant="secondary"
                         size="sm"
-                        onClick={() => {
-                          set("attachment", null);
-                          setFiles([]);
-                        }}
+                        onClick={() => setReplacingAttachment(true)}
                       >
                         {t("leave.form.attachment.change")}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          uploadGeneration.current += 1;
+                          set("attachment", null);
+                          setFiles([]);
+                          setUploading(false);
+                        }}
+                      >
+                        {t("leave.form.attachment.remove")}
                       </Button>
                     </div>
                   )}
@@ -605,14 +843,14 @@ export function RequestFormPage({ edit = false }: { edit?: boolean }) {
             )}
 
             {topError && (
-              <p role="alert" className="text-xs font-medium text-destructive">
+              <Alert tone="danger">
                 {topError.message}
                 {topError.code && (
                   <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
                     {topError.code}
                   </span>
                 )}
-              </p>
+              </Alert>
             )}
 
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-5">

@@ -297,8 +297,23 @@ const rowFor = (page: Page, reason: string) =>
  *  Polls rather than early-exits: right after `goto` the list itself
  *  is still loading, so "Load more" is absent without meaning "last
  *  page"; and the button's label flips to "Loading…" mid-fetch —
- *  `isEnabled` is the real click gate. */
+ *  `isEnabled` is the real click gate.
+ *
+ *  The period filter is first widened to "All periods": the list
+ *  default-filters to the CURRENT calendar year, and the seeded
+ *  spans run 10 weekdays forward — a run in the last days of
+ *  December seeds most of its requests in January of the next year,
+ *  where the default filter can never show them (the year dropdown
+ *  carries the current and past years only). Every lookup in this
+ *  spec is for a just-created request, so the widened filter is
+ *  always the correct vantage. */
 async function rowVisible(page: Page, reason: string) {
+  const period = page.getByRole("combobox", { name: "Period" });
+  await period.waitFor();
+  if ((await period.textContent())?.trim() !== "All periods") {
+    await period.click();
+    await page.getByRole("option", { name: "All periods" }).click();
+  }
   const row = rowFor(page, reason);
   const more = page.getByRole("button", { name: /^(Load more|Loading)/ });
   for (let i = 0; i < 30 && (await row.count()) === 0; i += 1) {
@@ -1054,9 +1069,10 @@ test("employee: draft save → edit patch → detail Submit lands `submitted`", 
 
   await page.waitForURL("**/leave/requests/*");
   await expect(page.getByText("Draft", { exact: true }).first()).toBeVisible();
-  // Draft amount is "—" (common.notApplicable) — computed at submit.
+  // Draft amount reads "Computed on submit" — a draft carries no
+  // frozen figure; the server computes it at the submit transition.
   const amountRow = page.locator("dt", { hasText: "Amount" }).locator("..");
-  await expect(amountRow.locator("dd")).toHaveText("—");
+  await expect(amountRow.locator("dd")).toHaveText("Computed on submit");
 
   // Edit → the PATCH leg (reason filled later — drafts allow empty).
   await page.getByRole("button", { name: "Edit", exact: true }).click();

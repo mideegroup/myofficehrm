@@ -7,6 +7,112 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Leave form/detail polish — truthful approval lane, invalid picker
+  treatment, label association** (2026-12-30, `feature/leave-ui-refactor`;
+  web, shared UI, and docs only, no spec/API change): the detail surfaces no
+  longer contradict themselves on decided requests — the routing lane in the
+  shared `RequestDetailExtras` now renders only while the bound approval
+  task is genuinely `pending`, since a decided or cancelled task kept
+  showing "Awaiting decision" copy next to the outcome rows; live pending
+  decisions keep the lane unchanged on both the standalone page and the
+  sheet. The shared `DatePicker` trigger now carries the same
+  `aria-invalid` destructive border/ring treatment as `Input`,
+  `Textarea`, and `Select` — previously invalid marking never rendered on
+  any picker even where consumers passed the attribute. The full-page leave
+  form wires its three date fields end-to-end (`Field htmlFor` + trigger
+  `id` + `aria-invalid`), so the labels are programmatically associated
+  with their picker buttons and failed validation visibly marks exactly the
+  offending pickers, and its form-level server error now uses the shared
+  danger `Alert` banner anatomy in place of a bare destructive line,
+  matching the detail page and sheet. No routes, validation logic, mutation
+  behavior, or API contracts changed. Verification: focused regression tests
+  (label association, per-field invalid marking, danger-banner surfacing,
+  pending/decided lane), rendered Chromium probes at 1280×900 and 390×844 in
+  light and dark confirming the lane absence/presence and the destructive
+  picker treatment, plus the standard gates.
+- **Sheet expansion continues unsaved leave draft edits full-page** (2026-12-30,
+  `feature/leave-ui-refactor`; web + docs only, no spec/API change): expanding
+  the `/leave` row sheet while editing a draft no longer interrupts the session
+  with the discard confirmation. The expand click now carries the whole edit
+  session — unsaved fields, the clean baseline dirty detection compares
+  against, and the visible validation errors — in React Router location state
+  to `/leave/requests/:id/edit`, bypassing the unsaved-changes guard only when
+  that payload exists; read-mode and not-ready expansions keep the previous
+  guarded path to `/leave/requests/:id`. The full-page form still runs its
+  canonical detail GET first: a valid handoff addressed to the loaded draft
+  initializes the form (re-arming the dirty guard exactly as it stood in the
+  sheet) and is then cleared from the history entry so a later reload or
+  Back re-entry cannot re-apply it, while missing, malformed, mismatched, or
+  non-draft handoffs fall back to the existing canonical initialization and
+  non-draft bounce. Scope is same-tab SPA expansion only — no rowversion,
+  locking, multi-tab, beforeunload, API, or shared-package changes; the
+  shared Sheet primitive already owned the generic expand contract and is
+  untouched. Verification: `pnpm turbo build typecheck lint` 45/45, root
+  `pnpm test` 31/31 (web 306/306 incl. focused sheet-transfer and
+  form-handoff regression tests, shared UI 118/118), format check PASS,
+  `git diff --check` PASS.
+- **ESS leave page UI refactor + responsive polish** (2026-12-29,
+  `feature/leave-ui-refactor`; web + docs only, no spec change): `/leave` now shows balance tiles in a two-column
+  mobile/tablet and four-column desktop grid, prioritizing entitled balances
+  when more than eight types exist and tucking the remainder behind a
+  responsive "+N more balances" toggle. Each tile keeps Available prominent,
+  wraps long type names instead of forcing overflow, summarizes
+  Entitled/Used/Pending, and exposes the full breakdown — Code, Entitled,
+  Adjusted, Used, Pending, Available — through an accessible details popover
+  with a non-zero-adjustment indicator. My Requests gains left-aligned period
+  and leave-type filters over already loaded records — the current calendar
+  year, the previous two years, or all periods — while the existing status
+  pills remain right-aligned on wide layouts and wrap cleanly on small
+  screens. The table keeps its full column set on wide desktop, stacks
+  multi-day ranges and carries the amount with the type on mobile, and hides
+  the low-priority Reason column below the `xl` breakpoint in favor of
+  row-detail navigation, keeping the table fully visible even when the shell
+  sidebars narrow the content column; the shared keyboard-scrollable table
+  overflow remains the fallback for unusual data. A filtered record counter
+  sits in the pagination footer. Balances and requests have shape-preserving
+  skeletons, contextual empty states, and retryable error states. Existing
+  BFF calls, server-side status filtering, validation, and 25-row cursor
+  pagination are unchanged; no API or contract changes. Verification:
+  `pnpm turbo build typecheck lint` 45/45, root `pnpm test` 31/31 (web
+  286/286), format check PASS, plus live Chromium probes at 1440×900
+  light/dark, 1280×800, 1196×860, 768×1024, and 390×844 — zero document
+  horizontal overflow, no console/page/request errors or small touch targets,
+  and passing overflow, details-popover, filter, load-more, keyboard, and
+  row-navigation interactions.
+- **ESS leave request detail sheet + shared Sheet expansion** (2026-12-29,
+  `feature/leave-ui-refactor`; web, shared UI, and docs only, no spec/API
+  change): `SheetContent`/`SheetHeader` accept opt-in
+  `expandHref`/`onExpand`/`expandLabel`; `SheetCloseButton` then renders an
+  accessible `Maximize2` control immediately left of Close with tooltip support,
+  leaving existing sheets unchanged. `/leave` rows now open a right slide-over
+  `RequestDetailSheet` that follows the `/studio/menus` record-sheet pattern —
+  read by default, Edit in the centered summary, fields flipping to controls in
+  place, sticky Cancel/Save only while editing, and the shared unsaved-changes
+  dialog guarding close, expansion, app-level navigation, and browser unload.
+  Mutations always land back on the canonical detail GET so mutation
+  responses cannot detach attachments or hide workflow tasks, and stale
+  completions update the list without replacing a different open request.
+  Day/hour type changes synchronize the inactive date representation,
+  attachment uploads ignore stale completions, and editable rows expose real
+  label/control/error associations.
+  Detail-experience polish keeps the sheet at record width, separates
+  day-range and hour/date facts, hides read-only requirement noise and
+  irrelevant half-day rows, explains draft amounts as computed on submit,
+  gives long reasons a full-width readable measure in read and edit modes,
+  aligns edit controls, form-error placement, scroll focus, and save
+  emphasis with the record-sheet pattern, and normalizes shared date-picker
+  labels plus single-file upload copy/state.
+  Request submit/cancel and attachment handling reuse the existing
+  detail/update/upload/download calls; changes update the loaded row and
+  balances without clearing active Period, Type, or Status filters. The expand icon is the only sheet path to
+  `/leave/requests/:id`; direct detail-page navigation keeps the existing
+  standalone read page and full-page edit route. Verification: `pnpm turbo
+  build typecheck lint` 45/45, root `pnpm test` 31/31 (web 299/299, shared UI
+  118/118), format check PASS, Impeccable detector clean, focused sheet/list
+  interaction tests PASS, and live Chromium probes at desktop, laptop,
+  tablet, and mobile widths covering row → sheet → expand navigation,
+  inline edit, dirty-close/dirty-expand, filter preservation, zero
+  horizontal overflow, and clean consoles.
 - **Record lock fixes** (2026-12-28, `feature/platform-record-concurrency`).
   Signing out or switching organization with an edit open now releases the
   lock before the credentials are dropped; until now the release was refused
@@ -1292,6 +1398,140 @@ versioning follows SemVer once tagged releases begin.
   npm/package catalog dependency changed; `pnpm-lock.yaml` is unchanged.
 
 ### Fixed
+
+- **e2e lane catches up with the leave UI refactor — three stale
+  expectations** (2026-12-30, `feature/leave-ui-refactor`; e2e specs only,
+  no product change). Three CI failures on the branch, each a test
+  expectation left behind by a deliberate product behavior, no product
+  defect found: *(year filter)* the `/leave` list default-filters to the
+  current calendar year, and the spec seeds its requests ten weekdays
+  ahead — a run in the last days of December lands most fixtures in
+  January of the next year, where the default filter can never show them
+  (the period dropdown carries only the current and two past years), so
+  the manager-reject leg's requester-side row lookup starved; the shared
+  `rowVisible` helper now widens the period filter to "All periods"
+  before paging, correct for every lookup in the spec since each targets
+  a just-created request. *(draft amount copy)* the detail surfaces render
+  a draft's amount as "Computed on submit" — the truthful state, since
+  the server freezes the figure at the submit transition — where the spec
+  still asserted the previous "—". *(picker locale)* the shared
+  `DatePicker` now renders in the platform locale `en` ("Jan 15, 2026")
+  consistently with every other date in the app, aligned from the stray
+  `en-AU` ("15 Jan 2026") in the in-place-details commit; the screen-
+  patterns spec's trigger-name regex still expected the day-first shape.
+  Verification: full `leave.spec.ts` + `screen-patterns.spec.ts` run
+  against the locally brought-up compose lane under the exact year-
+  boundary conditions (run date 2026-12-30, seeds in 2027-01) — 14/14
+  PASS, including all three previously failing tests.
+
+- **Closed sheets no longer keep blocking navigation + same-name/same-size
+  attachment replacement uploads the new file** (2026-12-30,
+  `feature/leave-ui-refactor`, uncommitted pending owner review; web +
+  docs only, no spec/API change). Two review findings on the surfaces
+  touched by the guard migration and the leave replace-mode round:
+  *(closed sheets)* the account-security shells and the studio menu-item
+  sheet stay mounted after closing — the parent flips only `open` — and
+  their field state resets on the next OPEN, so the dirty flag that fed
+  `useUnsavedChangesGuard` survived a confirmed discard close; the very
+  next sidebar or browser navigation then re-prompted for an editor
+  nobody could see. Both shells now register `open && dirty` — a closed
+  instance counts as clean — while rendering the shared guard
+  unconditionally as before, so a closed instance can still own the
+  single router blocker on behalf of other editors. *(attachment
+  replacement)* a successful upload in either leave editor left the
+  previous `File` object in the controlled picker list, and
+  `FileUpload`'s name+size dedup skips an incoming selection that
+  matches a listed file — re-picking a corrected file with the same
+  name and byte length therefore re-uploaded the PREVIOUS object's
+  bytes and the draft saved the stale version. Both editors now clear
+  the controlled selection when the upload succeeds (the staged
+  attachment descriptor is untouched — it is still replaced only by a
+  successful replacement or the explicit Remove). Verification: focused
+  regression tests — navigate-after-discard passes clean in both the
+  security-shell harness and the menu-builder composition, and both
+  leave editors receive a distinct same-name/same-size second `File`
+  object at the upload service, each proven failing against the
+  pre-fix code by mutation toggle.
+
+- **Platform navigation guard extended to studio menu items and account
+  security sheets** (2026-12-30, `feature/leave-ui-refactor`, uncommitted
+  pending owner review; web + docs only, no spec/API change). The studio
+  menu-builder item sheet and the four account-security attribute sheets
+  each ran a private copy of the `pendingLeave` close-confirmation pattern
+  that only wrapped the sheet's own close button — sidebar links, the
+  command palette, the module rail, and browser Back/Forward all bypassed
+  them, silently discarding in-sheet edits against spec `18` §5. Both
+  surfaces now consume the shared `useUnsavedChangesGuard` while keeping
+  their existing close interception byte-for-byte local: close ≠ leave —
+  a clean sheet must close freely even while another editor underneath
+  holds unsaved changes. The migration required two correctness enablers
+  inside the guard infrastructure itself, because these are the first
+  compositions with several simultaneously-mounted guard consumers (the
+  item sheet is always mounted inside the hierarchy panel; the
+  account-security page mounts all four attribute sheets at once):
+  *(registry)* the consultative `navigationGuard` registry is now a
+  dirty-aware stack instead of a single slot — `guardedLeave` consults
+  the topmost DIRTY entry, so a clean nested editor never shadows the
+  dirty surface beneath it, and unregistration splices only the closing
+  entry instead of blanket-clearing the coverage of surfaces underneath;
+  *(blocker ownership)* the data router supports exactly one `useBlocker`
+  at a time (further registrations warn and are ignored), so the single
+  POP blocker is now owned by the bottom-most live registration through a
+  `useSyncExternalStore` subscription — ownership transfers automatically
+  when the owner unmounts — and its dirty consult reads the global
+  registry union rather than the owning instance's own flag, making
+  coverage independent of which mounted instance happens to hold the
+  blocker. Verification: 18 new regression tests — registry stack
+  semantics (dirty-aware walk, splice-out restoration, ownership order),
+  hook-level nested-editor compositions in a real data router (exactly
+  one dialog when both editors are dirty, no shadowing in either
+  direction, blocker-ownership transfer on unmount), menu-builder
+  composition tests (sheet-dirty navigation deferral, tree-dirty
+  anti-shadowing, close-interception preservation, the clean-sheet-over-
+  dirty-tree close, browser-Back interception on `/studio/menus`), and
+  the security-shell matrix (close interception, consultative deferral,
+  POP interception, clean pass-through). Behavior change is deliberate
+  per spec `18` §5: app navigation on these surfaces now interrupts with
+  the canonical dialog where it previously discarded silently.
+
+- **Leave editor defect round — attachment replace, browser-Back guard,
+  type round trip, picker accessibility** (2026-12-30,
+  `feature/leave-ui-refactor`, uncommitted pending owner review; web +
+  shared UI + docs only, no spec/API change). Four review findings on the
+  ESS leave editors, each fixed in both the `/leave` sheet and the
+  full-page form: *(attachments)* clicking "Replace file" nulled the
+  draft's attachment before a replacement existed, so abandoning the
+  picker and saving detached the stored file — replace is now a mode that
+  keeps the saved file in form state until an upload succeeds, with a
+  "Keep current file" escape and a separate explicit "Remove" action as
+  the only way to detach; an empty picker selection never clears the
+  value. *(navigation)* browser Back/Forward performed same-document POP
+  transitions no consultative `guardedLeave` click-path could see,
+  silently unmounting dirty editors against spec `18` §5 — the shared
+  `useUnsavedChangesGuard` now also mounts a data-router `useBlocker`
+  scoped to `historyAction === "POP"` (so the `RequireAuth` redirect, the
+  sheet→page edit handoff, and post-save redirects — all PUSH/REPLACE —
+  stay free, and non-data-router test trees degrade to the previous
+  behavior); the dialog's confirm-closes-then-cancels double fire is
+  absorbed by single-shot exit semantics so a blocked POP is never both
+  proceeded and reset. *(type switch)* switching a multi-day draft to an
+  hourly type and back collapsed the range to the seeded single date —
+  both editors now park the day range and half-day selections while the
+  hourly fields are active and restore them when the hourly date was
+  never edited, collapsing only when it was, and the parked range travels
+  inside the sheet→page expansion handoff so a round trip spanning the
+  expansion restores exactly as well. *(accessibility)* a labelled
+  `DatePicker` trigger exposed the field label as its accessible name but
+  the selected date nowhere — the trigger now references its rendered
+  value text in `aria-describedby` alongside any consumer error
+  description, so screen readers announce the date after the label.
+  Verification: 19 new regression tests (pure round-trip helper, both
+  editors' round trips, the cross-expansion round trip, attach/replace/
+  remove flows, hook-level memory router POP/PUSH matrix, real-router
+  sheet Back integration); turbo build/typecheck/lint 45/45, root test
+  31/31 (web 330/330), format PASS; Chromium run against the live vite
+  server: dirty-sheet Back intercepted with keep-editing/discard both
+  correct, replace/keep/remove anatomy — 6/6 checks pass.
 
 - **Menu Builder key collisions + reorder persistence** (2026-12-27,
   `bugfix/studio-menu-keys-and-reorder`, uncommitted pending owner review;

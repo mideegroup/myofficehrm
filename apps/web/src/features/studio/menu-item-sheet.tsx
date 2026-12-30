@@ -20,6 +20,7 @@ import { BADGE_SOURCES, ESS_MODULES } from "@myofficehrm/studio-schemas";
 import { Check, ChevronsUpDown, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
+import { useUnsavedChangesGuard } from "../../hooks/use-unsaved-changes-guard";
 import { t } from "../../i18n";
 import type { StudioMenuDefinition, StudioRegistry } from "../../types/studio";
 import {
@@ -226,11 +227,33 @@ export function MenuItemSheet({
       badge !== badgeSeed);
 
   /** Prototype convention: closing mid-edit asks first — Discard runs
-   *  the close, Keep editing drops it. Apply/seeded fields stay clean. */
+   *  the close, Keep editing drops it. Apply/seeded fields stay clean.
+   *  The sheet's own close stays this LOCAL interception: close ≠
+   *  leave — a clean sheet must close freely even while the hierarchy
+   *  tree underneath holds unsaved edits. App-level navigation and
+   *  browser Back/Forward are the platform guard's job below. */
   const requestClose = () => {
     if (sheetDirty) setPendingLeave(() => onClose);
     else onClose();
   };
+
+  /* Platform leave protection (spec 18 §5): while this sheet is
+   *  dirty, sidebar/command-palette navigation consults the shared
+   *  registry and browser Back/Forward is intercepted by the
+   *  POP-scoped blocker — both funnel into the same canonical dialog.
+   *  Rendered here at the component root (outside the Sheet) so the
+   *  dialog node exists even when this sheet is closed or clean: the
+   *  single data-router blocker can be owned by this instance while
+   *  the dirty surface is the hierarchy panel underneath.
+   *
+   *  The dirty flag is masked by `open`: the sheet stays mounted after
+   *  closing and its fields reset only when reopened, so a discarded
+   *  close would otherwise leave the registration dirty forever —
+   *  every later navigation prompting for an editor nobody can see.
+   *  A closed sheet holds no protectable state by construction: the
+   *  close either ran through the Discard confirmation (edits
+   *  abandoned deliberately) or through Apply/Cancel. */
+  const guard = useUnsavedChangesGuard(open && sheetDirty);
 
   const keyValid = isNew
     ? isTenantMenuKey(effectiveKey)
@@ -681,6 +704,7 @@ export function MenuItemSheet({
         }}
         onCancel={() => setPendingLeave(null)}
       />
+      {guard}
     </>
   );
 }

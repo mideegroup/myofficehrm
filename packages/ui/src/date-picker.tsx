@@ -1,5 +1,5 @@
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { cn } from "./lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 
@@ -25,12 +25,12 @@ const sameDay = (a?: Date, b?: Date) =>
   a.getMonth() === b.getMonth() &&
   a.getDate() === b.getDate();
 
-const fmt = new Intl.DateTimeFormat("en-AU", {
+const fmt = new Intl.DateTimeFormat("en", {
   day: "numeric",
   month: "short",
   year: "numeric",
 });
-const fmtMonth = new Intl.DateTimeFormat("en-AU", {
+const fmtMonth = new Intl.DateTimeFormat("en", {
   month: "long",
   year: "numeric",
 });
@@ -121,15 +121,29 @@ export function DatePicker({
   placeholder = "Pick a date",
   disabled = false,
   className,
+  id,
+  "aria-label": ariaLabel,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedBy,
 }: {
   value?: Date | undefined;
   onChange: (d: Date | undefined) => void;
   placeholder?: string | undefined;
   disabled?: boolean | undefined;
   className?: string | undefined;
+  id?: string | undefined;
+  "aria-label"?: string | undefined;
+  "aria-invalid"?: boolean | undefined;
+  "aria-describedby"?: string | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const [month, setMonth] = useState(value ?? new Date());
+  // An associated label replaces the trigger's contents as its accessible
+  // name (native labelable-element semantics), so the selected date would
+  // otherwise never be announced. The value span joins the DESCRIPTION
+  // instead — merged ahead of any consumer error/hint ids.
+  const valueTextId = useId();
+  const describedBy = [valueTextId, ariaDescribedBy].filter(Boolean).join(" ");
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -137,8 +151,13 @@ export function DatePicker({
         <button
           type="button"
           disabled={disabled}
+          id={id}
+          aria-label={ariaLabel}
+          aria-invalid={ariaInvalid}
+          aria-describedby={describedBy}
           className={cn(
             "flex h-9 w-52 items-center gap-2 rounded-lg border border-input bg-background px-2.5 text-left text-sm tabular-nums shadow-sm transition-colors",
+            "aria-invalid:border-destructive aria-invalid:ring-destructive/30",
             "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
             "disabled:cursor-not-allowed disabled:opacity-50",
             className,
@@ -149,7 +168,10 @@ export function DatePicker({
             className="shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
-          <span className={value ? "text-foreground" : "text-muted-foreground"}>
+          <span
+            id={valueTextId}
+            className={value ? "text-foreground" : "text-muted-foreground"}
+          >
             {value ? fmt.format(value) : placeholder}
           </span>
         </button>

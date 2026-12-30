@@ -36,19 +36,36 @@ export function LeaveTypeChip({
   color,
   label,
   className,
+  multiline = false,
 }: {
   color: string | null;
   label: string;
   className?: string;
+  multiline?: boolean;
 }) {
   return (
-    <span className={cn("inline-flex min-w-0 items-center gap-2", className)}>
+    <span
+      className={cn(
+        "inline-flex min-w-0 gap-2",
+        multiline ? "items-start" : "items-center",
+        className,
+      )}
+    >
       <i
         aria-hidden="true"
-        className="size-2.5 shrink-0 rounded-full border border-border"
+        className={cn(
+          "size-2.5 shrink-0 rounded-full border border-border",
+          multiline && "mt-0.5",
+        )}
         style={color === null ? undefined : { backgroundColor: color }}
       />
-      <span className="truncate">{label}</span>
+      <span
+        className={
+          multiline ? "line-clamp-2 min-w-0 leading-tight" : "truncate"
+        }
+      >
+        {label}
+      </span>
     </span>
   );
 }

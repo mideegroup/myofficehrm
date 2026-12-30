@@ -12,7 +12,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  createMemoryRouter,
+  RouterProvider,
+  useLocation,
+  type DataRouter,
+} from "react-router";
+
 import { ShellSessionProvider } from "../../hooks/use-shell";
+import { guardedLeave } from "../../lib/navigation-guard";
 import type { ShellSession } from "../../hooks/use-shell-session";
 import { studioApi } from "../../services/studio";
 import type {
@@ -223,5 +231,199 @@ describe("MenuHierarchyPanel", () => {
       ["hr-menu", 2],
       ["people", 1],
     ]);
+  });
+});
+
+describe("MenuHierarchyPanel unsaved-changes guard composition", () => {
+  const dirtySheetViaNewItem = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Add top-level item" }));
+    fireEvent.change(labelInput(), { target: { value: "HR" } });
+    // The draft is mid-edit — Apply has not run, so the tree underneath
+    // is still clean and every unsaved character lives in the sheet.
+    await act(async () => undefined);
+  };
+
+  it("defers app-level navigation while the item sheet is dirty", async () => {
+    const user = userEvent.setup();
+    await renderPanel([]);
+    await dirtySheetViaNewItem();
+
+    let ran = false;
+    await act(async () =>
+      guardedLeave(() => {
+        ran = true;
+      }),
+    );
+
+    expect(ran).toBe(false);
+    expect(
+      await screen.findByRole("dialog", { name: "You have unsaved changes" }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(ran).toBe(true);
+  });
+
+  it("still consults the dirty tree when the never-dirtied sheet registration sits on top", async () => {
+    // The item sheet is ALWAYS mounted beneath the panel (open or not)
+    // — its clean registration must never shadow the dirty hierarchy
+    // tree underneath it. Before the dirty-aware stack this is exactly
+    // what a naive migration would have broken.
+    await renderPanel([
+      itemRow("alpha", "Alpha", 1),
+      itemRow("beta", "Beta", 2),
+    ]);
+    fireEvent.click(moveButton("Beta", "Move up"));
+    await act(async () => undefined);
+
+    let ran = false;
+    await act(async () =>
+      guardedLeave(() => {
+        ran = true;
+      }),
+    );
+
+    expect(ran).toBe(false);
+    expect(
+      await screen.findByRole("dialog", { name: "You have unsaved changes" }),
+    ).toBeTruthy();
+  });
+
+  it("keeps the sheet-close interception: dirty close asks first, Discard closes", async () => {
+    const user = userEvent.setup();
+    await renderPanel([]);
+    await dirtySheetViaNewItem();
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+
+    // The sheet is still open — the close was deferred into the
+    // canonical dialog.
+    expect(document.querySelector("#menu-item-label")).not.toBeNull();
+    expect(
+      await screen.findAllByRole("dialog", {
+        name: "You have unsaved changes",
+      }),
+    ).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() =>
+      expect(document.querySelector("#menu-item-label")).toBeNull(),
+    );
+  });
+
+  it("a discarded sheet close does not prompt again on the next navigation", async () => {
+    // Regression: the item sheet stays mounted after closing and its
+    // field state resets only on the next open — without the `open &&`
+    // mask, the discard that already closed the sheet left the guard
+    // registration dirty, so the very next navigation prompted again
+    // for an editor nobody could see.
+    const user = userEvent.setup();
+    await renderPanel([]);
+    await dirtySheetViaNewItem();
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(
+      await screen.findByRole("dialog", { name: "You have unsaved changes" }),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() =>
+      expect(document.querySelector("#menu-item-label")).toBeNull(),
+    );
+
+    let ran = false;
+    await act(async () =>
+      guardedLeave(() => {
+        ran = true;
+      }),
+    );
+    expect(ran).toBe(true);
+    expect(
+      screen.queryByRole("dialog", { name: "You have unsaved changes" }),
+    ).toBeNull();
+  });
+
+  it("a clean sheet closes freely even while the tree underneath is dirty", async () => {
+    // close ≠ leave: the sheet holds no edits of its own, and closing
+    // it discards nothing — the dirty tree state survives the close,
+    // so the local interception must not fire and the platform guard
+    // must not mistake a close for a navigation.
+    const user = userEvent.setup();
+    await renderPanel([
+      itemRow("alpha", "Alpha", 1),
+      itemRow("beta", "Beta", 2),
+    ]);
+    fireEvent.click(moveButton("Beta", "Move up"));
+    await act(async () => undefined);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add top-level item" }));
+    await act(async () => undefined);
+    expect(document.querySelector("#menu-item-label")).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Close" }));
+
+    await waitFor(() =>
+      expect(document.querySelector("#menu-item-label")).toBeNull(),
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "You have unsaved changes" }),
+    ).toBeNull();
+  });
+
+  it("intercepts a dirty browser Back in a data router", async () => {
+    const panel = (
+      <ShellSessionProvider session={session}>
+        <MenuHierarchyPanel
+          record={draft([])}
+          loading={false}
+          rows={[]}
+          can={() => true}
+          registry={registry}
+          permissionOptions={[]}
+          onLoaded={() => undefined}
+          onChanged={() => undefined}
+        />
+      </ShellSessionProvider>
+    );
+    const Probe = () => {
+      const location = useLocation();
+      return <output data-testid="path">{location.pathname}</output>;
+    };
+    const router: DataRouter = createMemoryRouter(
+      [
+        { path: "/", element: <output data-testid="home">home</output> },
+        {
+          path: "/studio/menus",
+          element: (
+            <>
+              {panel}
+              <Probe />
+            </>
+          ),
+        },
+      ],
+      { initialEntries: ["/", "/studio/menus"], initialIndex: 1 },
+    );
+    render(<RouterProvider router={router} />);
+    await act(async () => undefined);
+
+    await dirtySheetViaNewItem();
+
+    await act(async () => {
+      await router.navigate(-1);
+    });
+
+    // The POP is blocked: still on the menus route, and exactly one
+    // canonical dialog stands even though both the panel and the
+    // item sheet carry guard instances in this composition.
+    expect(screen.getByTestId("path").textContent).toBe("/studio/menus");
+    expect(
+      await screen.findAllByRole("dialog", {
+        name: "You have unsaved changes",
+      }),
+    ).toHaveLength(1);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(await screen.findByTestId("home")).toBeTruthy();
   });
 });
