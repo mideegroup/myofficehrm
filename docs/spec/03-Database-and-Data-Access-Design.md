@@ -2,13 +2,13 @@
 
 <!--
 status: normative
-version: 1.27
+version: 1.28
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D27), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity), adr/0010 (placement routing),
             adr/0011 (employment scoping)
-last-updated: 2027-01-01
+last-updated: 2027-01-02
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -1641,7 +1641,9 @@ lookup_data_values:
   label_normalized        -- GENERATED tenant-catalog-normalized form
                           -- (rule above); forever-unique per list across
                           -- active+inactive+archived
-  position                -- integer deterministic ordering
+  position                -- nullable integer dense rank; active values
+                          -- own contiguous positions 1..count(active), while
+                          -- inactive/archived values carry NULL
   is_seeded               -- provisioning provenance only
   idempotency_key?
   idempotency_fingerprint?
@@ -1652,6 +1654,14 @@ lookup_data_values:
   FOREIGN KEY (tenant_id, list_id)
     REFERENCES lookup_data_lists (tenant_id, id) ON DELETE RESTRICT
 ```
+
+`position` carries only the simple database CHECK that a stored rank is
+positive; it intentionally has no uniqueness or contiguity CHECK because
+dense ranking is a multi-row write invariant. The administration service
+maintains it inside one tenant transaction while holding the parent-list row
+lock; every shifted sibling is rowversioned and audited. Owner-tier/manual
+writes that bypass the service can therefore break the invariant and are
+outside the supported write path.
 
 Both tables carry the canonical §10 ownership/audit tail, composite
 actor FKs, RLS + `FORCE`, tenant-scoped policy coverage, and runtime
@@ -1701,6 +1711,10 @@ identically to lists and values:
 Additional lifecycle rules:
 
 - restore from Archived returns the row to Active;
+- value positions follow the dense-rank invariant above: deactivating or
+  archiving an Active value nulls its position and closes the active-rank
+  gap; Activate/restore appends at `count(active)+1`; rows already outside
+  Active hold no position;
 - archiving a list does not cascade archive its values, but values under
   an inactive/archived list are not editable or selectable;
 - creating values under an inactive/archived list is rejected;

@@ -7,6 +7,43 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Lookup Data dense active ordering** (2027-01-02,
+  `feature/lookup-data-rd-t1` — uncommitted pending owner review; api,
+  web, contracts, sdk, db-business, docs): migration `0094` is rewritten
+  in place before release so `lookup_data_values.position` is nullable and
+  positive; only active values own contiguous dense ranks
+  `1..count(active)`, while inactive and archived values store NULL. The
+  administration service serializes rank writes on the parent-list row:
+  omitted active creates append at `count(active)+1`, explicit creates
+  insert inside `1..count(active)+1`, active edits move inside
+  `1..count(active)`, deactivating or archiving an active value closes the
+  gap, and activating or restoring appends. A value created inactive stores
+  NULL even when a syntactically valid position was supplied. Every shifted
+  sibling is a real rowversioned mutation with its own
+  `lookup-data.value.position-shifted` audit row and `causedBy` reference;
+  create idempotency fingerprints the exact logical request but replay
+  returns the row's current receipt without repeating shifts. Reads order
+  by position NULLS LAST then label/id, nullable-position keyset cursors
+  cross into and continue inside the NULL tail, and the values page carries
+  filtered `total` so `state=active&limit=1` is the bounded whole-list
+  active-count read. Contracts and the SDK expose nullable administration
+  and resolution positions while runtime picker options keep non-null ranks
+  and treat a null rank on a selectable row as owner-tier data corruption. The
+  administration UI defaults values to Active, renders NULL as `—`, reads
+  the whole-list active count independently of the visible filter, bounds
+  create/edit positions to `count(active)+1`/`count(active)`, explains the
+  inactive no-position state, and treats an untouched create suggestion as
+  omission (append) rather than an explicit insertion rank. `02` v0.20 and
+  `03` v1.28 record the model; the employee rowset grant-matrix spec now
+  expects D27's documented universal `lookup-data:read` grant on the seeded
+  manager role. Verification: the reworked red suite failed as expected
+  before implementation (5 failed, 9 skipped in the filtered pre-fix run);
+  fresh scratch bootstrap/apply/status/coverage/isolation/compat/drift PASS
+  through `0094`; role-canonical lookup-schema 3/3, lookup integration
+  14/14, employee rowset integration 16/16, and lookup controller 10/10
+  PASS; package tests contracts 85/85, sdk 3/3, db-business 245/245, web
+  432/432; affected-package build/typecheck/lint, `pnpm format:check`, and
+  `git diff --check` PASS.
 - **Lookup Data review hardening — normalization parity, draft-safe
   recovery, server append positions, module vocabulary, long search**
   (2027-01-01, `feature/lookup-data-rd-t1` — uncommitted pending owner

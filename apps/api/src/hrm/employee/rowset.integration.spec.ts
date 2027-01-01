@@ -438,7 +438,7 @@ afterAll(async () => {
 
 describe("§8.3 grant matrix — the seeded `manager` role is the matrix", () => {
   envIt(
-    "seedTenant writes `manager` bound to exactly {team:read, org:read}; every matrix surface key is a seeded permission",
+    "seedTenant writes `manager` bound to exactly {team:read, org:read, lookup-data:read}; every matrix surface key is a seeded permission",
     { timeout: TEST_TIMEOUT },
     async () => {
       const seeded = await seeds.seedTenant(tenantB, {
@@ -453,7 +453,8 @@ describe("§8.3 grant matrix — the seeded `manager` role is the matrix", () =>
       expect(role!.isSystem).toBe(true);
 
       // A user bound to `manager` resolves exactly the matrix's manager
-      // keys — `base` ⇒ team:read (read:subtree), `org` ⇒ org:read.
+      // keys — `base` ⇒ team:read (read:subtree), `org` ⇒ org:read —
+      // plus D27's universal lookup-data read permission.
       const user = await seedUser(tenantB);
       await run(tenantB, () =>
         authRepo.assignUserRole({ userId: user.id, roleId: role!.id }),
@@ -461,7 +462,11 @@ describe("§8.3 grant matrix — the seeded `manager` role is the matrix", () =>
       const keys = await run(tenantB, () =>
         authRepo.permissionKeysForUser(user.id),
       );
-      expect([...keys].sort()).toEqual(["org:read", "team:read"]);
+      expect([...keys].sort()).toEqual([
+        "lookup-data:read",
+        "org:read",
+        "team:read",
+      ]);
 
       // Every surface key the matrix names is a seeded permission on
       // the real tenant — the matrix and the seed can't drift.

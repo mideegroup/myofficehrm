@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-import type { LookupDataReader } from "./lookup-data.js";
+import type { LookupDataReader, LookupDataValueView } from "./lookup-data.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SOURCE = join(HERE, "lookup-data.ts");
@@ -19,6 +19,28 @@ function importsOf(file: string): string[] {
 describe("LookupDataReader SDK contract", () => {
   it("imports only the published contracts package", () => {
     expect([...new Set(importsOf(SOURCE))]).toEqual(["@myofficehrm/contracts"]);
+  });
+
+  it("types retained inactive or archived value positions as nullable", () => {
+    /* Compile-time wire proof: resolution reads historical rows too, so only
+     * the active runtime option lane may treat a dense rank as non-null. */
+    const retained: LookupDataValueView = {
+      id: "22222222-2222-4222-8222-222222222222",
+      listCode: "SYS_EMPLOYMENT_TYPE",
+      label: "Archived label",
+      position: null,
+      listState: "active",
+      valueState: "archived",
+      selectable: false,
+    };
+    const active: LookupDataValueView = {
+      ...retained,
+      position: 1,
+      valueState: "active",
+      selectable: true,
+    };
+    expect(retained.position).toBeNull();
+    expect(active.position).toBe(1);
   });
 
   it("exposes no tenant id, query builder, transaction, or executor", () => {

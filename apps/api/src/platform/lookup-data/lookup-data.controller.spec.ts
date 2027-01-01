@@ -141,10 +141,12 @@ describe("LookupDataController wire mapping", () => {
     ).toThrow();
   });
 
-  it("bounds value positions to the int4 storage range on create and patch", () => {
+  it("accepts only positive int4 value positions on create and patch", () => {
     /* Migration 0094 stores `position` in a PostgreSQL `integer` column —
-     *  a value outside int4 must fail wire validation, not the insert. */
-    for (const position of [2147483647, -2147483648]) {
+     *  a value outside int4 must fail wire validation, not the insert. The
+     *  dense-rank wire additionally has no zero, negative, fractional, or
+     *  null position. */
+    for (const position of [1, 2147483647]) {
       expect(
         lookupDataValueCreateBody.parse({ label: "One", position }).position,
       ).toBe(position);
@@ -153,7 +155,14 @@ describe("LookupDataController wire mapping", () => {
           .position,
       ).toBe(position);
     }
-    for (const position of [2147483648, -2147483649, 1.5]) {
+    for (const position of [
+      0,
+      -1,
+      2147483648,
+      -2147483649,
+      1.5,
+      null,
+    ] as const) {
       expect(() =>
         lookupDataValueCreateBody.parse({ label: "One", position }),
       ).toThrow();

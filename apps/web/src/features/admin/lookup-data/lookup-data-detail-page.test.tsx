@@ -126,7 +126,7 @@ beforeEach(() => {
   getList.mockReset().mockResolvedValue(list());
   listValues
     .mockReset()
-    .mockResolvedValue({ items: [value()], nextCursor: null });
+    .mockResolvedValue({ items: [value()], nextCursor: null, total: 1 });
   createValue.mockReset();
   getValue.mockReset();
   patchValue.mockReset();
@@ -147,6 +147,63 @@ describe("Lookup Data detail administration", () => {
     expect(screen.getByText("Seeded")).toBeTruthy();
     expect(screen.queryByText(/purge/i)).toBeNull();
     expect(screen.queryByText(/hard delete/i)).toBeNull();
+  });
+
+  it("defaults the values table to Active and uses a bounded whole-list active count", async () => {
+    open();
+    expect(await screen.findByText("Permanent")).toBeTruthy();
+
+    await waitFor(() => {
+      expect(
+        listValues.mock.calls.some(
+          ([, query]) => query?.state === "active" && query.limit === undefined,
+        ),
+      ).toBe(true);
+      expect(listValues).toHaveBeenCalledWith(LIST_ID, {
+        state: "active",
+        limit: 1,
+      });
+    });
+    expect(screen.queryByText("All states")).toBeNull();
+  });
+
+  it("renders a NULL position as an em dash in the values table", async () => {
+    listValues.mockImplementation((_listId, query) => {
+      if (query?.limit === 1) {
+        return Promise.resolve({
+          items: [value()],
+          nextCursor: null,
+          total: 1,
+        });
+      }
+      if (query?.state === "inactive") {
+        return Promise.resolve({
+          items: [
+            value({
+              label: "Dormant",
+              active: false,
+              state: "inactive",
+              position: null,
+            }),
+          ],
+          nextCursor: null,
+          total: 1,
+        });
+      }
+      return Promise.resolve({
+        items: [value()],
+        nextCursor: null,
+        total: 1,
+      });
+    });
+    const user = open();
+    expect(await screen.findByText("Permanent")).toBeTruthy();
+
+    await user.click(screen.getByLabelText("State"));
+    await user.click(await screen.findByRole("option", { name: "Inactive" }));
+
+    expect(await screen.findByText("Dormant")).toBeTruthy();
+    expect(screen.getByText("—")).toBeTruthy();
   });
 
   it("hides value creation and mutation actions while the parent list is inactive", async () => {
@@ -231,7 +288,7 @@ describe("Lookup Data detail administration", () => {
     );
   });
 
-  it("omits position on create even when a filtered value slice made the suggestion mid-list", async () => {
+  it("uses the whole-list active count for the create suggestion while leaving an untouched suggestion omitted", async () => {
     const fullItems = Array.from({ length: 10 }, (_, index) =>
       value({
         id: `22222222-2222-4222-8222-2222222222${String(index).padStart(2, "0")}`,
@@ -242,8 +299,8 @@ describe("Lookup Data detail administration", () => {
     listValues.mockImplementation((_listId, query) =>
       Promise.resolve(
         query?.search === "two"
-          ? { items: [fullItems[1]!], nextCursor: null }
-          : { items: fullItems, nextCursor: null },
+          ? { items: [fullItems[1]!], nextCursor: null, total: 1 }
+          : { items: fullItems, nextCursor: null, total: fullItems.length },
       ),
     );
     createValue.mockResolvedValue(value({ label: "Server positioned" }));
@@ -254,9 +311,9 @@ describe("Lookup Data detail administration", () => {
     await waitFor(() => expect(screen.queryByText("Position 10")).toBeNull());
 
     await user.click(screen.getByRole("button", { name: "New value" }));
-    expect(screen.getByLabelText<HTMLInputElement>(/^Position/).value).toBe(
-      "3",
-    );
+    expect(
+      screen.getByLabelText<HTMLInputElement>(/^Display Order/).value,
+    ).toBe("11");
     await user.type(screen.getByLabelText(/^Label/), "Server positioned");
     await user.click(screen.getByRole("button", { name: "Create value" }));
 
@@ -320,6 +377,13 @@ describe("Lookup Data detail administration", () => {
 
   it("keeps a colliding rename and position edit open while refreshing the table after holder recovery", async () => {
     const edited = value();
+    listValues.mockImplementation((_listId, query) =>
+      Promise.resolve({
+        items: [value()],
+        nextCursor: null,
+        total: query?.limit === 1 ? 5 : 1,
+      }),
+    );
     const holder = {
       id: "55555555-5555-4555-8555-555555555555",
       state: "inactive" as const,
@@ -352,7 +416,7 @@ describe("Lookup Data detail administration", () => {
     const label = await screen.findByLabelText(/^Label/);
     await user.clear(label);
     await user.type(label, "Duplicate draft");
-    const position = screen.getByLabelText(/^Position/);
+    const position = screen.getByLabelText(/^Display Order/);
     await user.clear(position);
     await user.type(position, "5");
     await user.click(screen.getByRole("button", { name: "Save value" }));
@@ -382,9 +446,9 @@ describe("Lookup Data detail administration", () => {
     expect(screen.getByLabelText<HTMLInputElement>(/^Label/).value).toBe(
       "Duplicate draft",
     );
-    expect(screen.getByLabelText<HTMLInputElement>(/^Position/).value).toBe(
-      "5",
-    );
+    expect(
+      screen.getByLabelText<HTMLInputElement>(/^Display Order/).value,
+    ).toBe("5");
     expect(screen.getByRole("button", { name: "Save value" })).toBeTruthy();
 
     /* The draft is still governed by the dirty-close lane: abandonment is an

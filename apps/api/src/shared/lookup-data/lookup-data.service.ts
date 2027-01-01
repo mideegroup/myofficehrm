@@ -42,12 +42,20 @@ const isUuid = (value: string): boolean => UUID_SHAPE.test(value);
 const toOption = (row: {
   id: string;
   label: string;
-  position: number;
-}): LookupDataOption => ({
-  id: row.id,
-  label: row.label,
-  position: row.position,
-});
+  position: number | null;
+}): LookupDataOption => {
+  /* Selectable rows are active/non-archived, and the administration writer's
+   * dense-rank invariant gives every such row a position. Null here means
+   * owner-tier data corruption, not a runtime ordering mode. */
+  if (row.position === null) {
+    throw new Error("active lookup data value position invariant broken");
+  }
+  return {
+    id: row.id,
+    label: row.label,
+    position: row.position,
+  };
+};
 
 /**
  * Core implementation of `packages/sdk`'s framework-independent

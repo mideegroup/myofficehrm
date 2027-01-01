@@ -1,6 +1,8 @@
 import { Inject, Injectable } from "@nestjs/common";
 
 import {
+  countActiveLookupDataValues,
+  countLookupDataValues,
   findLookupDataListByCode,
   findLookupDataListById,
   findLookupDataListByIdempotencyKey,
@@ -14,13 +16,13 @@ import {
   insertLookupDataList,
   insertLookupDataValue,
   isUniqueViolation,
+  listActiveLookupDataValuesInPositionRangeForUpdate,
   listLookupDataLists,
   listLookupDataModules,
   listLookupDataValues,
   listSelectableLookupDataValues,
   lockLookupDataNamespaces,
   lookupDataLifecycleState,
-  maxLookupDataValuePosition,
   normalizeCatalogName,
   updateLookupDataListRecord,
   updateLookupDataValueRecord,
@@ -81,11 +83,32 @@ export class LookupDataRepository {
   listValues(tx: BusinessTx, query: LookupDataValueListQuery) {
     return listLookupDataValues(tx, query);
   }
+  countValues(
+    tx: BusinessTx,
+    query: {
+      listId: string;
+      state?: LookupDataLifecycleState | undefined;
+      search?: string | undefined;
+    },
+  ) {
+    return countLookupDataValues(tx, query);
+  }
+  countActiveValues(tx: BusinessTx, listId: string) {
+    return countActiveLookupDataValues(tx, listId);
+  }
+  listActiveValuesInPositionRangeForUpdate(
+    tx: BusinessTx,
+    listId: string,
+    range: { min?: number | undefined; max?: number | undefined },
+  ) {
+    return listActiveLookupDataValuesInPositionRangeForUpdate(
+      tx,
+      listId,
+      range,
+    );
+  }
   listSelectableValues(tx: BusinessTx, listId: string) {
     return listSelectableLookupDataValues(tx, listId);
-  }
-  maxValuePosition(tx: BusinessTx, listId: string) {
-    return maxLookupDataValuePosition(tx, listId);
   }
 
   findListById(tx: BusinessTx, id: string, forUpdate = false) {

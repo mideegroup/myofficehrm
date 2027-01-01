@@ -42,6 +42,16 @@ describe("D27 lookup-data migration posture", () => {
     expect(migration).toContain(
       "UNIQUE (tenant_id, list_id, label_normalized)",
     );
+    /* Dense-rank ownership is a service invariant, so the column itself is
+     * nullable: inactive/archived rows must be able to carry no position. */
+    expect(migration).toContain("position                integer,");
+    expect(migration).not.toContain("position                integer NOT NULL");
+    expect(migration).toContain(
+      "CONSTRAINT lookup_data_values_position_positive_check",
+    );
+    expect(migration).toContain(
+      "ON business.lookup_data_values (tenant_id, list_id, position, label, id)",
+    );
     expect(migration).not.toMatch(
       /code_normalized[^\n]*WHERE deleted_at IS NULL/i,
     );
@@ -118,11 +128,26 @@ describe("D27 lookup-data migration posture", () => {
           // Archived rows still reserve the normalized label forever.
           await runtime.query(
             `UPDATE business.lookup_data_values
-               SET deleted_at = now(), deleted_by = $3, active = false
+               SET deleted_at = now(), deleted_by = $3, active = false, position = NULL
              WHERE tenant_id = $1 AND id = $2`,
             [tenantId, valueId, SYSTEM_PRINCIPAL_ID],
           );
         });
+
+        // Rank positivity is a simple database invariant even though the
+        // multi-row dense/contiguous rule remains service-owned. The failing
+        // insert runs in its own transaction because PostgreSQL aborts all
+        // later statements in a transaction after a constraint error.
+        await expect(
+          tenantTx(runtime, tenantId, () =>
+            runtime.query(
+              `INSERT INTO business.lookup_data_values
+                 (tenant_id, list_id, label, position, created_by)
+               VALUES ($1, $2, 'Zero rank', 0, $3)`,
+              [tenantId, listId, SYSTEM_PRINCIPAL_ID],
+            ),
+          ),
+        ).rejects.toMatchObject({ code: "23514" });
 
         await expect(
           tenantTx(runtime, tenantId, () =>

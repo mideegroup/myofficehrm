@@ -62,12 +62,13 @@ export interface LookupDataList extends RowversionedView {
   deletedAt: string | null;
 }
 
-/** Central value administration read DTO. */
+/** Central value administration read DTO. Active values own dense ranks;
+ *  inactive/archived values carry `position:null`. */
 export interface LookupDataValue extends RowversionedView {
   id: string;
   listId: string;
   label: string;
-  position: number;
+  position: number | null;
   isSeeded: boolean;
   active: boolean;
   state: LookupDataLifecycleState;
@@ -92,6 +93,10 @@ export interface LookupDataModulesResult {
 export interface LookupDataValuePage {
   items: LookupDataValue[];
   nextCursor: string | null;
+  /** Rows matching the same list/state/search filters, independent of
+   *  cursor/limit. Administration uses `state=active&limit=1` as the
+   *  bounded whole-list dense-rank count. */
+  total: number;
 }
 
 export interface CreateLookupDataListBody {
@@ -112,16 +117,19 @@ export interface PatchLookupDataListBody extends ExpectedRowversion {
 
 export interface CreateLookupDataValueBody {
   label: string;
-  /** Optional server-side append default: when absent the API assigns
-   *  `max(position)+1` across the whole list in the tenant. Supplying a
-   *  number remains the explicit-ordering lane; there is still no
-   *  mass-reordering rule. */
+  /** Optional dense insertion rank for an active value. When absent the API
+   *  appends at `count(active)+1`; when present it must be inside
+   *  `1..count(active)+1` and active siblings at/after it shift up one. A
+   *  value created inactive always stores `position:null`. */
   position?: number | undefined;
   active?: boolean | undefined;
 }
 
 export interface PatchLookupDataValueBody extends ExpectedRowversion {
   label?: string | undefined;
+  /** Move an active value to dense rank `1..count(active)`; intervening
+   *  active siblings shift by one. Position is not writable while the value
+   *  is inactive or archived. */
   position?: number | undefined;
 }
 

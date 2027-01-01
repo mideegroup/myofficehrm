@@ -5694,7 +5694,7 @@ export const lookupDataValues = business.table(
       (): SQL =>
         sql`lower(btrim(regexp_replace(regexp_replace(${lookupDataValues.label}, '[!-/:-@\\[-\`{-~]+', ' ', 'g'), U&'[\\0009\\000A\\000B\\000C\\000D\\0020\\00A0\\1680\\2000-\\200A\\2028\\2029\\202F\\205F\\3000\\FEFF]+', ' ', 'g')))`,
     ),
-    position: integer("position").notNull(),
+    position: integer("position"),
     isSeeded: boolean("is_seeded").notNull().default(false),
     idempotencyKey: text("idempotency_key"),
     idempotencyFingerprint: text("idempotency_fingerprint"),
@@ -5726,11 +5726,16 @@ export const lookupDataValues = business.table(
       t.tenantId,
       t.listId,
       t.position,
+      t.label,
       t.id,
     ),
     check(
       "lookup_data_values_label_check",
       sql`${t.label} = btrim(${t.label}) AND char_length(${t.label}) BETWEEN 1 AND 100`,
+    ),
+    check(
+      "lookup_data_values_position_positive_check",
+      sql`${t.position} IS NULL OR ${t.position} > 0`,
     ),
     foreignKey({
       columns: [t.tenantId, t.listId],

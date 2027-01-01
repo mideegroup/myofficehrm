@@ -72,7 +72,7 @@ function open(
       <ValueEditorSheet
         listId="11111111-1111-4111-8111-111111111111"
         valueId={null}
-        nextPosition={3}
+        activeCount={2}
         onClose={onClose}
         onSaved={onSaved}
         onRecovered={onRecovered}
@@ -88,7 +88,7 @@ function openEdit(onSaved = vi.fn(), onClose = vi.fn(), onRecovered = vi.fn()) {
       <ValueEditorSheet
         listId="11111111-1111-4111-8111-111111111111"
         valueId="22222222-2222-4222-8222-222222222222"
-        nextPosition={3}
+        activeCount={6}
         onClose={onClose}
         onSaved={onSaved}
         onRecovered={onRecovered}
@@ -105,6 +105,154 @@ beforeEach(() => {
   patchValue.mockReset();
 });
 afterEach(cleanup);
+
+describe("lookup value dense-position editing", () => {
+  it("prefills the whole-list suggestion but omits it when untouched", async () => {
+    createValue.mockResolvedValue(valueDto({ label: "Casual" }));
+    const { user, onSaved } = open();
+
+    expect(
+      screen.getByLabelText<HTMLInputElement>(/^Display Order/).value,
+    ).toBe("3");
+    await user.type(screen.getByLabelText(/^Label/), "Casual");
+    await user.click(screen.getByRole("button", { name: "Create value" }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(createValue).toHaveBeenCalledWith(
+      "11111111-1111-4111-8111-111111111111",
+      { label: "Casual", active: true },
+      expect.any(String),
+    );
+  });
+
+  it("treats a blank create position as the API append default", async () => {
+    createValue.mockResolvedValue(valueDto({ label: "Blank append" }));
+    const { user, onSaved } = open();
+
+    await user.type(screen.getByLabelText(/^Label/), "Blank append");
+    await user.clear(screen.getByLabelText(/^Display Order/));
+    await user.click(screen.getByRole("button", { name: "Create value" }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(createValue).toHaveBeenCalledWith(
+      "11111111-1111-4111-8111-111111111111",
+      { label: "Blank append", active: true },
+      expect.any(String),
+    );
+  });
+
+  it("sends a typed insertion rank inside the create bound", async () => {
+    createValue.mockResolvedValue(valueDto({ label: "Inserted" }));
+    const { user, onSaved } = open();
+
+    await user.type(screen.getByLabelText(/^Label/), "Inserted");
+    const position = screen.getByLabelText(/^Display Order/);
+    await user.clear(position);
+    await user.type(position, "2");
+    await user.click(screen.getByRole("button", { name: "Create value" }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(createValue).toHaveBeenCalledWith(
+      "11111111-1111-4111-8111-111111111111",
+      { label: "Inserted", position: 2, active: true },
+      expect.any(String),
+    );
+  });
+
+  it("explains and enforces the create upper bound locally", async () => {
+    const { user } = open();
+
+    expect(screen.getByText(/Use 1–3/)).toBeTruthy();
+    await user.type(screen.getByLabelText(/^Label/), "Too far");
+    const position = screen.getByLabelText(/^Display Order/);
+    await user.clear(position);
+    await user.type(position, "4");
+    await user.click(screen.getByRole("button", { name: "Create value" }));
+
+    expect(
+      await screen.findByText("Enter a display order from 1 to 3."),
+    ).toBeTruthy();
+    expect(createValue).not.toHaveBeenCalled();
+  });
+
+  it("disables position for an inactive create and omits it from the wire body", async () => {
+    createValue.mockResolvedValue(
+      valueDto({
+        label: "Inactive create",
+        active: false,
+        state: "inactive",
+        position: null,
+      }),
+    );
+    const { user, onSaved } = open();
+
+    await user.type(screen.getByLabelText(/^Label/), "Inactive create");
+    await user.click(screen.getByRole("switch", { name: "Active" }));
+    expect(
+      (screen.getByLabelText(/^Display Order/) as HTMLInputElement).disabled,
+    ).toBe(true);
+    expect(
+      screen.getByText(/Inactive values have no display order/),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Create value" }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(createValue).toHaveBeenCalledWith(
+      "11111111-1111-4111-8111-111111111111",
+      { label: "Inactive create", active: false },
+      expect.any(String),
+    );
+  });
+
+  it("does not render a writable position for an inactive edit", async () => {
+    getValue.mockResolvedValue(
+      valueDto({
+        label: "Dormant",
+        active: false,
+        state: "inactive",
+        position: null,
+      }),
+    );
+    patchValue.mockResolvedValue(
+      valueDto({
+        label: "Dormant renamed",
+        active: false,
+        state: "inactive",
+        position: null,
+      }),
+    );
+    const { user, onSaved } = openEdit();
+
+    const label = await screen.findByLabelText(/^Label/);
+    expect(screen.queryByLabelText(/^Display Order/)).toBeNull();
+    expect(screen.getByText(/inactive and has no display order/i)).toBeTruthy();
+    await user.clear(label);
+    await user.type(label, "Dormant renamed");
+    await user.click(screen.getByRole("button", { name: "Save value" }));
+
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(patchValue).toHaveBeenCalledWith(
+      "22222222-2222-4222-8222-222222222222",
+      { label: "Dormant renamed", expectedRowversion: 3 },
+    );
+  });
+
+  it("enforces the whole-list edit upper bound locally", async () => {
+    getValue.mockResolvedValue(valueDto());
+    const { user } = openEdit();
+
+    const position = await screen.findByLabelText(/^Display Order/);
+    expect(screen.getByText(/Use 1–6/)).toBeTruthy();
+    await user.clear(position);
+    await user.type(position, "7");
+    await user.click(screen.getByRole("button", { name: "Save value" }));
+
+    expect(
+      await screen.findByText("Enter a display order from 1 to 6."),
+    ).toBeTruthy();
+    expect(patchValue).not.toHaveBeenCalled();
+  });
+});
 
 describe("lookup value duplicate-label recovery", () => {
   it("offers explicit restore of the archived holder instead of implicitly creating or restoring", async () => {
@@ -133,8 +281,8 @@ describe("lookup value duplicate-label recovery", () => {
     const { user, onSaved, onRecovered } = open();
 
     await user.type(screen.getByLabelText(/Label/), "Full time");
-    await user.clear(screen.getByLabelText(/Position/));
-    await user.type(screen.getByLabelText(/Position/), "3");
+    await user.clear(screen.getByLabelText(/Display Order/));
+    await user.type(screen.getByLabelText(/Display Order/), "3");
     await user.click(screen.getByRole("button", { name: "Create value" }));
 
     expect(createValue).toHaveBeenCalledWith(
@@ -242,7 +390,7 @@ describe("lookup value duplicate-label recovery", () => {
     const label = await screen.findByLabelText(/^Label/);
     await user.clear(label);
     await user.type(label, "Recovered draft");
-    const position = screen.getByLabelText(/^Position/);
+    const position = screen.getByLabelText(/^Display Order/);
     await user.clear(position);
     await user.type(position, "5");
     await user.click(screen.getByRole("button", { name: "Save value" }));
@@ -256,9 +404,9 @@ describe("lookup value duplicate-label recovery", () => {
     expect(screen.getByLabelText<HTMLInputElement>(/^Label/).value).toBe(
       "Recovered draft",
     );
-    expect(screen.getByLabelText<HTMLInputElement>(/^Position/).value).toBe(
-      "5",
-    );
+    expect(
+      screen.getByLabelText<HTMLInputElement>(/^Display Order/).value,
+    ).toBe("5");
     await waitFor(() =>
       expect(
         screen.queryByRole("button", { name: "Activate existing value" }),
@@ -394,9 +542,9 @@ describe("lookup value duplicate-label recovery", () => {
     expect(
       within(dialog).getByRole("radiogroup", { name: "Label" }),
     ).toBeTruthy();
-    expect(screen.getByLabelText<HTMLInputElement>(/^Position/).value).toBe(
-      "5",
-    );
+    expect(
+      screen.getByLabelText<HTMLInputElement>(/^Display Order/).value,
+    ).toBe("5");
 
     await user.click(
       screen.getByRole("button", { name: "Keep mine and save" }),

@@ -1074,7 +1074,7 @@ export const en: TranslationDictionary = {
   "lookupData.colState": "State",
   "lookupData.colOrigin": "Origin",
   "lookupData.colLabel": "Label",
-  "lookupData.colPosition": "Position",
+  "lookupData.colPosition": "Display Order",
   "lookupData.state.active": "Active",
   "lookupData.state.inactive": "Inactive",
   "lookupData.state.archived": "Archived",
@@ -1104,14 +1104,20 @@ export const en: TranslationDictionary = {
   "lookupData.form.activeHint":
     "Inactive lists and values cannot be selected for new writes.",
   "lookupData.form.label": "Label",
-  "lookupData.form.position": "Position",
-  "lookupData.form.positionHint":
-    "Lower positions appear first; ties use label order.",
+  "lookupData.form.position": "Display Order",
+  "lookupData.form.positionCreateHint":
+    "Use 1–{{max}}. Leave blank, or keep the suggestion untouched, to append at the end.",
+  "lookupData.form.positionEditHint":
+    "Use 1–{{max}}. Moving a value shifts the other active values.",
+  "lookupData.form.positionInactiveHint":
+    "Inactive values have no display order; one is assigned when the value is activated.",
+  "lookupData.form.positionInactiveEdit":
+    "This value is inactive and has no display order. Activating it appends it to the active order.",
   "lookupData.fields.name": "Name",
   "lookupData.fields.description": "Description",
   "lookupData.fields.module": "Module",
   "lookupData.fields.label": "Label",
-  "lookupData.fields.position": "Position",
+  "lookupData.fields.position": "Display Order",
   "lookupData.detailDescription": "List code {{code}}",
   "lookupData.backToLists": "All lists",
   "lookupData.loadingList": "Loading lookup list…",
@@ -1163,7 +1169,8 @@ export const en: TranslationDictionary = {
     "{{name}} will return directly to Active.",
   "lookupData.confirmList.restore.confirm": "Restore",
   "lookupData.valuesTitle": "Values",
-  "lookupData.valuesDescription": "Values are ordered by position, then label.",
+  "lookupData.valuesDescription":
+    "Active values are ordered by display order; inactive and archived have no order and appear last, by label.",
   "lookupData.valuesLockedDescription":
     "The list is not active, so its values are read-only here.",
   "lookupData.newValue": "New value",
@@ -1184,7 +1191,9 @@ export const en: TranslationDictionary = {
   "lookupData.saveValue": "Save value",
   "lookupData.valueCreated": "Lookup value created.",
   "lookupData.loadingValue": "Loading value…",
-  "lookupData.positionInvalid": "Enter a whole number.",
+  "lookupData.loadingPositionBounds": "Loading display order bounds…",
+  "lookupData.positionInvalid": "Enter a positive whole number.",
+  "lookupData.positionRange": "Enter a display order from {{min}} to {{max}}.",
   "lookupData.duplicateTitle": "That label is already in use",
   "lookupData.duplicateDescription":
     "Labels remain reserved in every lifecycle state. Choose another label or manage the existing value.",

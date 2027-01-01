@@ -152,9 +152,13 @@ function LookupDataListEditor({ listId }: { listId: string }) {
   const [valueError, setValueError] = useState<unknown>(null);
   const [valueSearch, setValueSearch] = useState("");
   const [valueQuery, setValueQuery] = useState("");
-  const [valueState, setValueState] = useState(ALL);
+  const [valueState, setValueState] = useState("active");
   const [loadingMore, setLoadingMore] = useState(false);
   const [valuesReload, setValuesReload] = useState(0);
+  /* Position bounds are list-wide, not a property of the visible filtered
+   *  slice. The values page carries `total` precisely so this bounded
+   *  `state=active&limit=1` read can count every active row. */
+  const [activeCount, setActiveCount] = useState<number | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingValueId, setEditingValueId] = useState<string | null>(null);
   const [confirmValue, setConfirmValue] = useState<LookupDataValue | null>(
@@ -172,6 +176,25 @@ function LookupDataListEditor({ listId }: { listId: string }) {
     );
     return () => clearTimeout(timer);
   }, [valueSearch]);
+
+  useEffect(() => {
+    if (listId === "") return;
+    let cancelled = false;
+    /* Keep the prior count while a post-write refresh is in flight. The
+     * count is only a client hint (the API revalidates), and blanking it
+     * would remount an open duplicate-recovery draft as a loading sheet. */
+    lookupDataApi.values(listId, { state: "active", limit: 1 }).then(
+      (next) => {
+        if (!cancelled) setActiveCount(next.total);
+      },
+      (failure: unknown) => {
+        if (!cancelled) setValueError(failure);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [listId, valuesReload]);
 
   useEffect(() => {
     if (listId === "") return;
@@ -217,6 +240,7 @@ function LookupDataListEditor({ listId }: { listId: string }) {
         setValuePage((shown) => ({
           items: [...(shown?.items ?? []), ...next.items],
           nextCursor: next.nextCursor,
+          total: next.total,
         }));
       }
     } catch (failure) {
@@ -315,12 +339,6 @@ function LookupDataListEditor({ listId }: { listId: string }) {
       </div>
     );
   }
-
-  const nextPosition =
-    (valuePage?.items ?? []).reduce(
-      (max, row) => Math.max(max, row.position),
-      0,
-    ) + 1;
 
   const lifecycleButtons: ReactNode[] = [];
   if (record.state === "active" && canWrite) {
@@ -742,7 +760,7 @@ function LookupDataListEditor({ listId }: { listId: string }) {
                           </div>
                         </TableCell>
                         <TableCell className="text-sm">
-                          {value.position}
+                          {value.position ?? "—"}
                         </TableCell>
                         <TableCell>
                           <StateBadge state={value.state} />
@@ -856,7 +874,7 @@ function LookupDataListEditor({ listId }: { listId: string }) {
         <ValueEditorSheet
           listId={listId}
           valueId={editingValueId}
-          nextPosition={nextPosition}
+          activeCount={activeCount}
           onClose={() => setEditorOpen(false)}
           onSaved={() => {
             setEditorOpen(false);

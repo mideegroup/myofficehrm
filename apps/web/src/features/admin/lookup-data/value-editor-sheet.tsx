@@ -35,8 +35,45 @@ interface ValueFormValues {
 }
 
 function parsePosition(position: string): number | undefined {
-  if (!/^-?\d+$/.test(position.trim())) return undefined;
-  return Number.parseInt(position.trim(), 10);
+  if (!/^\d+$/.test(position.trim())) return undefined;
+  const parsed = Number.parseInt(position.trim(), 10);
+  return parsed >= 1 ? parsed : undefined;
+}
+
+/** Create treats an empty position as the server-side append default — the
+ *  same wire omission as the untouched suggestion. A typed value is the
+ *  insertion rank and must stay inside the whole-list dense bound. */
+function parseCreatePosition(
+  position: string,
+  maximum: number,
+): { rank?: number | undefined; error?: string | undefined } {
+  if (position.trim() === "") return {};
+  const rank = parsePosition(position);
+  if (rank === undefined) {
+    return { error: t("lookupData.positionInvalid") };
+  }
+  if (rank > maximum) {
+    return {
+      error: t("lookupData.positionRange", { min: 1, max: maximum }),
+    };
+  }
+  return { rank };
+}
+
+function parseEditPosition(
+  position: string,
+  maximum: number,
+): { rank?: number | undefined; error?: string | undefined } {
+  const rank = parsePosition(position);
+  if (rank === undefined) {
+    return { error: t("lookupData.positionInvalid") };
+  }
+  if (rank > maximum) {
+    return {
+      error: t("lookupData.positionRange", { min: 1, max: maximum }),
+    };
+  }
+  return { rank };
 }
 
 /** The duplicate-label recovery lane. Activating/restoring the holder is an
@@ -167,22 +204,23 @@ function DuplicateValueNotice({
 
 function CreateValueSheet({
   listId,
-  nextPosition,
+  activeCount,
   onClose,
   onSaved,
   onRecovered,
 }: {
   listId: string;
-  nextPosition: number;
+  activeCount: number;
   onClose: () => void;
   onSaved: () => void;
   /** Holder lifecycle recovery is not completion of this create/edit: the
    *  parent refreshes its table but must keep this draft sheet mounted. */
   onRecovered: () => void;
 }) {
+  const suggestedPosition = activeCount + 1;
   const [form, setForm] = useState<ValueFormValues>({
     label: "",
-    position: String(nextPosition),
+    position: String(suggestedPosition),
   });
   const [active, setActive] = useState(true);
   const [positionTouched, setPositionTouched] = useState(false);
@@ -194,17 +232,16 @@ function CreateValueSheet({
   const idempotencyKey = useRef(crypto.randomUUID());
   const dirty =
     form.label !== "" ||
-    form.position !== String(nextPosition) ||
+    form.position !== String(suggestedPosition) ||
     active !== true;
   useUnsavedChangesGuard(dirty);
   const closeGuard = useDirtySheetClose(dirty, onClose, saving);
 
   const save = async () => {
     const local: Record<string, string> = {};
-    const position = parsePosition(form.position);
+    const parsed = parseCreatePosition(form.position, suggestedPosition);
     if (form.label.trim() === "") local["label"] = t("common.required");
-    if (position === undefined)
-      local["position"] = t("lookupData.positionInvalid");
+    if (active && parsed.error !== undefined) local["position"] = parsed.error;
     setErrors(local);
     if (Object.keys(local).length > 0) return;
     setSaving(true);
@@ -214,11 +251,12 @@ function CreateValueSheet({
         listId,
         {
           label: form.label.trim(),
-          /* The displayed maximum can come from a filtered page. An
-           *  untouched suggestion is therefore only a suggestion: the API
-           *  appends after the tenant-wide maximum when the admin did not
-           *  explicitly choose a position. */
-          ...(positionTouched ? { position: position! } : {}),
+          /* The prefilled whole-list suggestion is only a suggestion: an
+           *  untouched or blank field omits the wire property and lets the
+           *  API append at count(active)+1. A typed rank is explicit. */
+          ...(active && positionTouched && parsed.rank !== undefined
+            ? { position: parsed.rank }
+            : {}),
           active,
         },
         idempotencyKey.current,
@@ -276,14 +314,22 @@ function CreateValueSheet({
             <Field
               label={t("lookupData.form.position")}
               htmlFor="lookup-value-position"
-              required
-              description={t("lookupData.form.positionHint")}
+              description={
+                active
+                  ? t("lookupData.form.positionCreateHint", {
+                      max: suggestedPosition,
+                    })
+                  : t("lookupData.form.positionInactiveHint")
+              }
               error={errors["position"]}
             >
               <Input
                 id="lookup-value-position"
                 type="number"
                 inputMode="numeric"
+                min={1}
+                max={suggestedPosition}
+                disabled={!active}
                 value={form.position}
                 onChange={(event) => {
                   setPositionTouched(true);
@@ -327,11 +373,13 @@ function CreateValueSheet({
 
 function EditValueSheet({
   valueId,
+  activeCount,
   onClose,
   onSaved,
   onRecovered,
 }: {
   valueId: string;
+  activeCount: number;
   onClose: () => void;
   onSaved: () => void;
   onRecovered: () => void;
@@ -341,7 +389,7 @@ function EditValueSheet({
     load: () => lookupDataApi.value(valueId),
     toValues: (record) => ({
       label: record.label,
-      position: String(record.position),
+      position: record.position === null ? "" : String(record.position),
     }),
     save: ({ changed, expectedRowversion }) => {
       const body: Parameters<typeof lookupDataApi.patchValue>[1] = {
@@ -349,7 +397,8 @@ function EditValueSheet({
       };
       if (changed.label !== undefined) body.label = changed.label.trim();
       if (changed.position !== undefined) {
-        body.position = parsePosition(changed.position) ?? 0;
+        const parsed = parsePosition(changed.position);
+        if (parsed !== undefined) body.position = parsed;
       }
       return lookupDataApi.patchValue(valueId, body);
     },
@@ -363,13 +412,15 @@ function EditValueSheet({
     editor.status === "saving",
   );
   const values = editor.values;
+  const positionEditable = editor.record?.state === "active";
 
   const save = async () => {
     if (values === undefined) return;
     const local: Record<string, string> = {};
     if (values.label.trim() === "") local["label"] = t("common.required");
-    if (parsePosition(values.position) === undefined) {
-      local["position"] = t("lookupData.positionInvalid");
+    if (positionEditable) {
+      const parsed = parseEditPosition(values.position, activeCount);
+      if (parsed.error !== undefined) local["position"] = parsed.error;
     }
     setErrors(local);
     if (Object.keys(local).length > 0) return;
@@ -423,24 +474,34 @@ function EditValueSheet({
                     aria-invalid={errors["label"] !== undefined}
                   />
                 </Field>
-                <Field
-                  label={t("lookupData.form.position")}
-                  htmlFor="lookup-edit-value-position"
-                  required
-                  description={t("lookupData.form.positionHint")}
-                  error={errors["position"]}
-                >
-                  <Input
-                    id="lookup-edit-value-position"
-                    type="number"
-                    inputMode="numeric"
-                    value={values.position}
-                    onChange={(event) =>
-                      editor.setValues({ position: event.target.value })
-                    }
-                    aria-invalid={errors["position"] !== undefined}
-                  />
-                </Field>
+                {positionEditable ? (
+                  <Field
+                    label={t("lookupData.form.position")}
+                    htmlFor="lookup-edit-value-position"
+                    required
+                    description={t("lookupData.form.positionEditHint", {
+                      max: activeCount,
+                    })}
+                    error={errors["position"]}
+                  >
+                    <Input
+                      id="lookup-edit-value-position"
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      max={activeCount}
+                      value={values.position}
+                      onChange={(event) =>
+                        editor.setValues({ position: event.target.value })
+                      }
+                      aria-invalid={errors["position"] !== undefined}
+                    />
+                  </Field>
+                ) : (
+                  <div className="rounded-lg border border-border px-3 py-2.5 text-sm text-muted-foreground">
+                    {t("lookupData.form.positionInactiveEdit")}
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -479,7 +540,7 @@ function EditValueSheet({
 export function ValueEditorSheet({
   listId,
   valueId,
-  nextPosition,
+  activeCount,
   onClose,
   onSaved,
   onRecovered,
@@ -487,17 +548,38 @@ export function ValueEditorSheet({
   listId: string;
   /** null = create. */
   valueId: string | null;
-  nextPosition: number;
+  /** Whole-list count(active); null only while its bounded count read is in
+   *  flight. Never derive this from the visible filtered/paginated slice. */
+  activeCount: number | null;
   onClose: () => void;
   onSaved: () => void;
   onRecovered: () => void;
 }) {
+  if (activeCount === null) {
+    return (
+      <Sheet open onOpenChange={(open) => !open && onClose()}>
+        <SheetContent>
+          <SheetHeader>
+            <SheetTitle>
+              {valueId === null
+                ? t("lookupData.createValue.title")
+                : t("lookupData.editValue.title")}
+            </SheetTitle>
+            <SheetCloseButton />
+          </SheetHeader>
+          <div className="px-5 py-5 text-sm text-muted-foreground">
+            {t("lookupData.loadingPositionBounds")}
+          </div>
+        </SheetContent>
+      </Sheet>
+    );
+  }
   if (valueId === null) {
     return (
       <CreateValueSheet
         key={`create-${listId}`}
         listId={listId}
-        nextPosition={nextPosition}
+        activeCount={activeCount}
         onClose={onClose}
         onSaved={onSaved}
         onRecovered={onRecovered}
@@ -508,6 +590,7 @@ export function ValueEditorSheet({
     <EditValueSheet
       key={valueId}
       valueId={valueId}
+      activeCount={activeCount}
       onClose={onClose}
       onSaved={onSaved}
       onRecovered={onRecovered}

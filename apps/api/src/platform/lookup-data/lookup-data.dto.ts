@@ -74,12 +74,11 @@ export const lookupDataListPatchBody = z
   );
 export type LookupDataListPatchBody = z.infer<typeof lookupDataListPatchBody>;
 
-/** `position` is stored in a PostgreSQL `integer` (int4) column — migration
- *  0094. An out-of-range integer would pass a bare `z.number().int()` and
- *  then fail the insert with PG 22003 as an unexpected 500, so the wire
- *  schema carries the storage range. Negative positions are legitimate
- *  ordering before zero; the column itself has no tighter CHECK. */
-const position = z.number().int().min(-2147483648).max(2147483647);
+/** `position` is a positive dense rank stored in a PostgreSQL `integer`
+ *  (int4) column — migration 0094. The service additionally bounds it by
+ *  count(active) under the parent-list lock; the wire schema owns shape and
+ *  the storage ceiling so malformed input never becomes a database error. */
+const position = z.number().int().min(1).max(2147483647);
 
 export const lookupDataValueCreateBody = z.strictObject({
   label: z.string().trim().min(1).max(100),

@@ -2,10 +2,12 @@ import {
   and,
   asc,
   eq,
+  gte,
   ilike,
   inArray,
   isNotNull,
   isNull,
+  lte,
   or,
   sql,
   type SQL,
@@ -150,55 +152,130 @@ export interface LookupDataValueListQuery {
   /** Case-insensitive label substring; absent = All. */
   search?: string | undefined;
   limit: number;
-  after?: { position: number; label: string; id: string } | undefined;
+  after?: { position: number | null; label: string; id: string } | undefined;
 }
 
-/** Administration values — the same ordering the picker contract uses:
- *  `position`, then label/id. */
-export async function listLookupDataValues(
-  tx: BusinessTx,
-  query: LookupDataValueListQuery,
-): Promise<LookupDataValueRow[]> {
+/** Lexicographic keyset for `position ASC NULLS LAST, label, id`. Plain row
+ *  comparison cannot express the null boundary: inactive/archived rows sort
+ *  after every non-null position, while within the NULL rank only label/id
+ *  advance the cursor. */
+function valueCursorPredicate(after: {
+  position: number | null;
+  label: string;
+  id: string;
+}): SQL {
+  if (after.position === null) {
+    return sql`(${lookupDataValues.position} IS NULL AND (${lookupDataValues.label}, ${lookupDataValues.id}) > (${after.label}, ${after.id}::uuid))`;
+  }
+  return sql`((${lookupDataValues.position} IS NULL) OR ((${lookupDataValues.position}, ${lookupDataValues.label}, ${lookupDataValues.id}) > (${after.position}, ${after.label}, ${after.id}::uuid)))`;
+}
+
+function valueListFilters(query: {
+  listId: string;
+  state?: LookupDataLifecycleState | undefined;
+  search?: string | undefined;
+}): SQL[] {
   const pattern =
     query.search === undefined || query.search.trim() === ""
       ? undefined
       : containsPattern(query.search.trim());
+  const state = valueStateFilter(query.state);
+  return [
+    eq(lookupDataValues.listId, query.listId),
+    ...(state === undefined ? [] : [state]),
+    ...(pattern === undefined ? [] : [ilike(lookupDataValues.label, pattern)]),
+  ];
+}
+
+/** Administration values — `position NULLS LAST`, then label/id. Active rows
+ *  hold the dense ranks; inactive/archived rows sort together at the end by
+ *  label/id. */
+export async function listLookupDataValues(
+  tx: BusinessTx,
+  query: LookupDataValueListQuery,
+): Promise<LookupDataValueRow[]> {
   return tx
     .select()
     .from(lookupDataValues)
     .where(
       and(
-        eq(lookupDataValues.listId, query.listId),
-        valueStateFilter(query.state),
-        pattern === undefined
-          ? undefined
-          : ilike(lookupDataValues.label, pattern),
+        ...valueListFilters(query),
         query.after === undefined
           ? undefined
-          : sql`(${lookupDataValues.position}, ${lookupDataValues.label}, ${lookupDataValues.id}) > (${query.after.position}, ${query.after.label}, ${query.after.id}::uuid)`,
+          : valueCursorPredicate(query.after),
       ),
     )
     .orderBy(
-      asc(lookupDataValues.position),
+      sql`${lookupDataValues.position} ASC NULLS LAST`,
       asc(lookupDataValues.label),
       asc(lookupDataValues.id),
     )
     .limit(query.limit);
 }
 
-/** Highest position across the WHOLE tenant list — every lifecycle state,
- *  never the caller's searched/filtered/paginated slice. Returns null for an
- *  empty list. Callers that append serialize value creation on the parent
- *  list row before reading this. */
-export async function maxLookupDataValuePosition(
+/** Total rows in the same filtered administration set, independent of the
+ *  page cursor/limit. Administration uses the `state=active&limit=1` form as
+ *  its bounded whole-list dense-rank count. */
+export async function countLookupDataValues(
+  tx: BusinessTx,
+  query: {
+    listId: string;
+    state?: LookupDataLifecycleState | undefined;
+    search?: string | undefined;
+  },
+): Promise<number> {
+  const rows = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(lookupDataValues)
+    .where(and(...valueListFilters(query)));
+  return rows[0]?.count ?? 0;
+}
+
+/** Count of currently active/non-archived values — the dense ranks are
+ *  exactly `1..this count` under the service invariant. */
+export async function countActiveLookupDataValues(
   tx: BusinessTx,
   listId: string,
-): Promise<number | null> {
+): Promise<number> {
   const rows = await tx
-    .select({ max: sql<number | null>`max(${lookupDataValues.position})` })
+    .select({ count: sql<number>`count(*)::int` })
     .from(lookupDataValues)
-    .where(eq(lookupDataValues.listId, listId));
-  return rows[0]?.max ?? null;
+    .where(
+      and(
+        eq(lookupDataValues.listId, listId),
+        eq(lookupDataValues.active, true),
+        isNull(lookupDataValues.deletedAt),
+      ),
+    );
+  return rows[0]?.count ?? 0;
+}
+
+/** Active rows in an inclusive position range, row-locked in rank/id order
+ *  for one dense-rank rewrite under the caller's parent-list lock. */
+export async function listActiveLookupDataValuesInPositionRangeForUpdate(
+  tx: BusinessTx,
+  listId: string,
+  range: { min?: number | undefined; max?: number | undefined },
+): Promise<LookupDataValueRow[]> {
+  return tx
+    .select()
+    .from(lookupDataValues)
+    .where(
+      and(
+        eq(lookupDataValues.listId, listId),
+        eq(lookupDataValues.active, true),
+        isNull(lookupDataValues.deletedAt),
+        isNotNull(lookupDataValues.position),
+        range.min === undefined
+          ? undefined
+          : gte(lookupDataValues.position, range.min),
+        range.max === undefined
+          ? undefined
+          : lte(lookupDataValues.position, range.max),
+      ),
+    )
+    .orderBy(asc(lookupDataValues.position), asc(lookupDataValues.id))
+    .for("update");
 }
 
 /** Runtime selection rows for a list already proven active: active and
@@ -218,7 +295,7 @@ export async function listSelectableLookupDataValues(
       ),
     )
     .orderBy(
-      asc(lookupDataValues.position),
+      sql`${lookupDataValues.position} ASC NULLS LAST`,
       asc(lookupDataValues.label),
       asc(lookupDataValues.id),
     );
@@ -463,7 +540,7 @@ export interface InsertLookupDataValueInput {
   id?: string | undefined;
   listId: string;
   label: string;
-  position: number;
+  position: number | null;
   isSeeded?: boolean | undefined;
   active?: boolean | undefined;
   idempotencyKey?: string | undefined;
@@ -555,7 +632,7 @@ export function updateLookupDataListRecord(
 
 export interface UpdateLookupDataValuePatch {
   label?: string | undefined;
-  position?: number | undefined;
+  position?: number | null | undefined;
   active?: boolean | undefined;
   deletedAt?: Date | null | undefined;
   deletedBy?: string | null | undefined;

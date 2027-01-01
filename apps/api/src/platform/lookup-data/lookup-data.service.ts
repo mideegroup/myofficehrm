@@ -131,14 +131,16 @@ function decodeListCursor(
 
 function decodeValueCursor(
   cursor: string | undefined,
-): { position: number; label: string; id: string } | undefined {
+): { position: number | null; label: string; id: string } | undefined {
   if (cursor === undefined) return undefined;
   const values = decodeCursor(cursor);
   const [position, label, id] = values;
   if (
     values.length !== 3 ||
-    typeof position !== "number" ||
-    !Number.isInteger(position) ||
+    !(
+      position === null ||
+      (typeof position === "number" && Number.isInteger(position))
+    ) ||
     typeof label !== "string" ||
     typeof id !== "string" ||
     !UUID_SHAPE.test(id)
@@ -151,6 +153,49 @@ function decodeValueCursor(
 function listLabelNamespace(listId: string, labelNormalized: string): string {
   return `value:${listId}:${labelNormalized}`;
 }
+
+const MAX_POSITION = 2147483647;
+
+function invalidPosition(message: string): never {
+  throw validationFailed([{ path: "position", message }]);
+}
+
+function assertPositionShape(position: unknown): asserts position is number {
+  if (
+    typeof position !== "number" ||
+    !Number.isInteger(position) ||
+    position < 1 ||
+    position > MAX_POSITION
+  ) {
+    invalidPosition("position must be a positive integer");
+  }
+}
+
+function assertPositionAvailable(countActive: number): void {
+  if (countActive >= MAX_POSITION) {
+    invalidPosition("no position is available after the current maximum");
+  }
+}
+
+function assertPositionInRange(
+  position: number,
+  maximum: number,
+  message: string,
+): void {
+  if (position > maximum) invalidPosition(message);
+}
+
+function requiredActivePosition(row: LookupDataValueRow): number {
+  if (row.position === null) {
+    throw new Error("active lookup data value position invariant broken");
+  }
+  return row.position;
+}
+
+type LookupDataValuePatchPlan = {
+  patch: UpdateLookupDataValuePatch;
+  move?: { from: number; to: number } | undefined;
+};
 
 /**
  * Lookup Data administration (`02` §10.2/§10.1, D27). The service owns the
@@ -204,8 +249,19 @@ export class LookupDataService implements OnModuleInit {
   > = {
     recordType: LOOKUP_DATA_VALUE_RECORD_TYPE,
     errorPrefix: "LOOKUP_DATA_VALUE",
-    findForUpdate: ({ transaction }, id) =>
-      this.repo.findValueById(businessTxOf(transaction), id, true),
+    findForUpdate: async ({ transaction }, id) => {
+      const tx = businessTxOf(transaction);
+      /* Dense-rank writes touch siblings. Every value writer must therefore
+       *  take the parent-list lock BEFORE any value row lock; the inverse
+       *  order deadlocks when the parent holder tries to lock a sibling that
+       *  a second writer locked before waiting on the parent. `list_id` is
+       *  immutable, so the unlocked probe is only routing information — the
+       *  authoritative value row is re-read FOR UPDATE after the parent. */
+      const probe = await this.repo.findValueById(tx, id);
+      if (probe === undefined) return undefined;
+      await this.repo.findListById(tx, probe.listId, true);
+      return this.repo.findValueById(tx, id, true);
+    },
     notFound: () => lookupDataNotFound("Lookup data value"),
     authorizeEdit: (context) => {
       if (!context.actor.hasPermission("lookup-data:write")) {
@@ -365,13 +421,19 @@ export class LookupDataService implements OnModuleInit {
     return this.repo.withTx(async (tx) => {
       const list = await this.repo.findListById(tx, listId);
       if (list === undefined) throw lookupDataNotFound("Lookup data list");
-      const rows = await this.repo.listValues(tx, {
+      const filters = {
         listId,
         state: query.state,
         search: query.search,
+      };
+      /* One pg client cannot honestly run concurrent transaction queries;
+       *  keep the page read and its bounded count sequential. */
+      const rows = await this.repo.listValues(tx, {
+        ...filters,
         limit: limit + 1,
         after: decodeValueCursor(query.cursor),
       });
+      const total = await this.repo.countValues(tx, filters);
       const visible = rows.slice(0, limit);
       const last = visible.at(-1);
       return {
@@ -380,6 +442,7 @@ export class LookupDataService implements OnModuleInit {
           rows.length > limit && last !== undefined
             ? encodeCursor([last.position, last.label, last.id])
             : null,
+        total,
       };
     });
   }
@@ -502,6 +565,62 @@ export class LookupDataService implements OnModuleInit {
     });
   }
 
+  /** Rewrites one contiguous active range by ±1. Every shifted row is a real
+   *  rowversioned mutation with its own audit row; the parent-list lock is
+   *  what makes the range read and rewrite one dense-rank atom. */
+  private async shiftActivePositions(
+    tx: BusinessTx,
+    listId: string,
+    range: { min?: number | undefined; max?: number | undefined },
+    delta: 1 | -1,
+    actor: AuthPrincipal,
+    meta: LookupDataRequestMeta,
+    cause: {
+      action: "create" | "move" | "deactivate" | "archive";
+      valueId: string;
+    },
+  ): Promise<void> {
+    const rows = await this.repo.listActiveValuesInPositionRangeForUpdate(
+      tx,
+      listId,
+      range,
+    );
+    for (const row of rows) {
+      const from = requiredActivePosition(row);
+      const to = from + delta;
+      const outcome = await this.repo.updateValueRecord(
+        tx,
+        row.id,
+        { position: to },
+        { actorId: actor.userId, expectedRowversion: row.rowversion },
+      );
+      if (outcome.outcome !== "updated") {
+        throw new Error(
+          "lookup data sibling rowversion changed under its locks",
+        );
+      }
+      await this.audit.append(
+        tx,
+        this.tenantId(),
+        this.auditEntry(
+          "lookup-data.value.position-shifted",
+          "lookup_data_value",
+          row.id,
+          actor,
+          meta,
+          {
+            changedFields: ["position"],
+            previousValues: { position: from },
+            newValues: {
+              position: to,
+              causedBy: { action: cause.action, valueId: cause.valueId },
+            },
+          },
+        ),
+      );
+    }
+  }
+
   async createValue(
     listId: string,
     input: LookupDataValueCreateBody,
@@ -510,6 +629,11 @@ export class LookupDataService implements OnModuleInit {
     idempotencyKey: string | undefined,
   ): Promise<{ item: LookupDataValue }> {
     const active = input.active ?? true;
+    if (input.position !== undefined) assertPositionShape(input.position);
+    /* The receipt fingerprint remains the exact logical request. In
+     *  particular an explicit insertion rank is not rewritten to the rank the
+     *  row happens to hold later: later moves/gap-closes are separate writes
+     *  and must never turn the original retry into an idempotency conflict. */
     const requestSemantic = {
       listId,
       label: input.label,
@@ -537,25 +661,6 @@ export class LookupDataService implements OnModuleInit {
       if (this.repo.lifecycleState(list) !== "active") {
         throw lookupDataListNotActive();
       }
-      let position = input.position;
-      if (position === undefined) {
-        const maxPosition = await this.repo.maxValuePosition(tx, listId);
-        if (maxPosition === 2147483647) {
-          throw validationFailed([
-            {
-              path: "position",
-              message: "no position is available after the current maximum",
-            },
-          ]);
-        }
-        position = (maxPosition ?? 0) + 1;
-      }
-      const storedSemantic = {
-        listId,
-        label: input.label,
-        position,
-        active,
-      };
       const labelNormalized = this.repo.normalizeCatalogName(input.label);
       await this.repo.lockNamespaces(tx, [
         listLabelNamespace(listId, labelNormalized),
@@ -578,10 +683,40 @@ export class LookupDataService implements OnModuleInit {
         );
       }
 
+      const countActive = await this.repo.countActiveValues(tx, listId);
+      let position: number | null = null;
+      if (active) {
+        assertPositionAvailable(countActive);
+        position = input.position ?? countActive + 1;
+        assertPositionInRange(
+          position,
+          countActive + 1,
+          "position must be between 1 and count(active)+1",
+        );
+      }
+      const storedSemantic = {
+        listId,
+        label: input.label,
+        position,
+        active,
+      };
+      const id = randomUUID();
+      if (active && position !== null && position <= countActive) {
+        await this.shiftActivePositions(
+          tx,
+          listId,
+          { min: position },
+          1,
+          actor,
+          meta,
+          { action: "create", valueId: id },
+        );
+      }
+
       let row: LookupDataValueRow;
       try {
         row = await this.repo.insertValue(tx, {
-          id: randomUUID(),
+          id,
           listId,
           label: input.label,
           position,
@@ -704,7 +839,7 @@ export class LookupDataService implements OnModuleInit {
       validate: async (
         { transaction },
         row,
-      ): Promise<UpdateLookupDataValuePatch> => {
+      ): Promise<LookupDataValuePatchPlan> => {
         const tx = businessTxOf(transaction);
         const state = this.repo.lifecycleState(row);
         if (state === "archived") {
@@ -747,11 +882,41 @@ export class LookupDataService implements OnModuleInit {
         }
         const patch: UpdateLookupDataValuePatch = {};
         if (input.label !== undefined) patch.label = input.label;
-        if (input.position !== undefined) patch.position = input.position;
-        return patch;
+        let move: { from: number; to: number } | undefined;
+        if (input.position !== undefined) {
+          assertPositionShape(input.position);
+          if (state !== "active") {
+            invalidPosition(
+              "position is writable only while the value is active",
+            );
+          }
+          const countActive = await this.repo.countActiveValues(tx, row.listId);
+          assertPositionInRange(
+            input.position,
+            countActive,
+            "position must be between 1 and count(active)",
+          );
+          const from = requiredActivePosition(row);
+          patch.position = input.position;
+          if (input.position !== from) move = { from, to: input.position };
+        }
+        return { patch, move };
       },
-      write: async ({ transaction }, row, patch) => {
+      write: async ({ transaction }, row, plan) => {
         const tx = businessTxOf(transaction);
+        const patch = plan.patch;
+        if (plan.move !== undefined) {
+          const { from, to } = plan.move;
+          await this.shiftActivePositions(
+            tx,
+            row.listId,
+            to < from ? { min: to, max: from - 1 } : { min: from + 1, max: to },
+            to < from ? 1 : -1,
+            actor,
+            meta,
+            { action: "move", valueId: id },
+          );
+        }
         let outcome: Awaited<
           ReturnType<LookupDataRepository["updateValueRecord"]>
         >;
@@ -935,10 +1100,30 @@ export class LookupDataService implements OnModuleInit {
       write: async ({ transaction }, row) => {
         const tx = businessTxOf(transaction);
         const beforeState = this.repo.lifecycleState(row);
+        let position: number | null;
+        if (action === "activate" || action === "restore") {
+          const countActive = await this.repo.countActiveValues(tx, row.listId);
+          assertPositionAvailable(countActive);
+          position = countActive + 1;
+        } else {
+          position = null;
+          if (beforeState === "active") {
+            const from = requiredActivePosition(row);
+            await this.shiftActivePositions(
+              tx,
+              row.listId,
+              { min: from + 1 },
+              -1,
+              actor,
+              meta,
+              { action, valueId: id },
+            );
+          }
+        }
         const outcome = await this.repo.updateValueRecord(
           tx,
           id,
-          this.lifecyclePatch(action, actor),
+          { ...this.lifecyclePatch(action, actor), position },
           {
             actorId: actor.userId,
             expectedRowversion: input.expectedRowversion,
@@ -951,6 +1136,7 @@ export class LookupDataService implements OnModuleInit {
         }
         const updated = outcome.row;
         const afterState = this.repo.lifecycleState(updated);
+        const positionChanged = row.position !== updated.position;
         await this.audit.append(
           tx,
           this.tenantId(),
@@ -961,9 +1147,18 @@ export class LookupDataService implements OnModuleInit {
             actor,
             meta,
             {
-              changedFields: ["state"],
-              previousValues: { state: beforeState },
-              newValues: { state: afterState },
+              changedFields: [
+                "state",
+                ...(positionChanged ? ["position"] : []),
+              ],
+              previousValues: {
+                state: beforeState,
+                ...(positionChanged ? { position: row.position } : {}),
+              },
+              newValues: {
+                state: afterState,
+                ...(positionChanged ? { position: updated.position } : {}),
+              },
             },
           ),
         );

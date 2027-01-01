@@ -77,7 +77,10 @@ CREATE TABLE business.lookup_data_values (
   label_normalized        text GENERATED ALWAYS AS (
       lower(btrim(regexp_replace(regexp_replace(label, '[!-/:-@\[-`{-~]+', ' ', 'g'), U&'[\0009\000A\000B\000C\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF]+', ' ', 'g')))
     ) STORED,
-  position                integer NOT NULL,
+  -- Nullable by design: only active rows own a dense server-assigned rank
+  -- (1..count(active)); inactive/archived rows carry NULL. Contiguity is a
+  -- service invariant under the parent-list row lock, not a database CHECK.
+  position                integer,
   is_seeded               boolean NOT NULL DEFAULT false,
   idempotency_key         text,
   idempotency_fingerprint text,
@@ -93,6 +96,8 @@ CREATE TABLE business.lookup_data_values (
   PRIMARY KEY (tenant_id, id),
   UNIQUE (tenant_id, list_id, label_normalized),
   CHECK (label = btrim(label) AND char_length(label) BETWEEN 1 AND 100),
+  CONSTRAINT lookup_data_values_position_positive_check
+    CHECK (position IS NULL OR position > 0),
   FOREIGN KEY (tenant_id, list_id)
       REFERENCES business.lookup_data_lists (tenant_id, id)
       ON DELETE RESTRICT,
@@ -114,7 +119,7 @@ CREATE UNIQUE INDEX lookup_data_values_tenant_idempotency_key
   ON business.lookup_data_values (tenant_id, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
 CREATE INDEX lookup_data_values_tenant_list_position_idx
-  ON business.lookup_data_values (tenant_id, list_id, position, id);
+  ON business.lookup_data_values (tenant_id, list_id, position, label, id);
 
 ALTER TABLE business.lookup_data_values ENABLE ROW LEVEL SECURITY;
 ALTER TABLE business.lookup_data_values FORCE ROW LEVEL SECURITY;

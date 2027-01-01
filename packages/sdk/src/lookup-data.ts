@@ -28,7 +28,8 @@ export interface LookupDataValueView {
   id: string;
   listCode: string;
   label: string;
-  position: number;
+  /** Dense rank while active; null on retained inactive/archived rows. */
+  position: number | null;
   listState: LookupDataLifecycleState;
   valueState: LookupDataLifecycleState;
   selectable: boolean;

@@ -244,7 +244,7 @@ describe("D27 seed convergence and runtime selection", () => {
           male.id,
           {
             label: "Masculine",
-            position: 5,
+            position: 2,
             expectedRowversion: male.rowversion,
           },
           admin,
@@ -253,13 +253,17 @@ describe("D27 seed convergence and runtime selection", () => {
       );
       expect(renamedMale.item).toMatchObject({
         label: "Masculine",
-        position: 5,
+        position: 2,
       });
+      const femaleAfterShift = await run(
+        tenantA,
+        async () => (await service.getValue(female.id)).item,
+      );
       await run(tenantA, () =>
         service.transitionValue(
           female.id,
           "archive",
-          { expectedRowversion: female.rowversion },
+          { expectedRowversion: femaleAfterShift.rowversion },
           admin,
           META,
         ),
@@ -289,7 +293,10 @@ describe("D27 seed convergence and runtime selection", () => {
       }));
       expect(after.list.state).toBe("inactive");
       expect(after.value.state).toBe("archived");
-      expect(after.male).toMatchObject({ label: "Masculine", position: 5 });
+      /* Archiving Female closed the dense active gap, so Masculine is back
+       * at position 1; Female's archived row carries no position at all. */
+      expect(after.male).toMatchObject({ label: "Masculine", position: 1 });
+      expect(after.value.position).toBeNull();
       expect(after.options).toMatchObject({
         listState: "inactive",
         selectable: false,
@@ -542,7 +549,7 @@ describe("D27 administration semantics", () => {
           (
             await service.createValue(
               list.id,
-              { label: "En–dash Value", position: 4 },
+              { label: "En–dash Value", position: 2 },
               admin,
               META,
               undefined,
@@ -553,7 +560,7 @@ describe("D27 administration semantics", () => {
         run(tenantA, () =>
           service.createValue(
             list.id,
-            { label: "en–dash   value", position: 5 },
+            { label: "en–dash   value", position: 2 },
             admin,
             META,
             undefined,
@@ -791,7 +798,7 @@ describe("D27 administration semantics", () => {
   );
 
   envIt(
-    "defaults omitted positions after the tenant-wide maximum and audits the stored position",
+    "appends omitted positions after count(active), stores NULL on inactive rows, and audits the stored position",
     { timeout: TIMEOUT },
     async () => {
       const admin = actor(tenantA);
@@ -807,47 +814,83 @@ describe("D27 administration semantics", () => {
             )
           ).item,
       );
-      await run(tenantA, async () => {
-        await service.createValue(
+
+      const first = await run(tenantA, () =>
+        service.createValue(
           parent.id,
-          { label: "Explicit low", position: -2 },
+          { label: "Append first" },
           admin,
           META,
           undefined,
-        );
-        await service.createValue(
-          parent.id,
-          { label: "Inactive eight", position: 8, active: false },
-          admin,
-          META,
-          undefined,
-        );
-      });
-      const archivedNine = await run(
-        tenantA,
-        async () =>
-          (
-            await service.createValue(
-              parent.id,
-              { label: "Archived nine", position: 9 },
-              admin,
-              META,
-              undefined,
-            )
-          ).item,
+        ),
       );
+      expect(first.item.position).toBe(1);
+
+      /* A supplied position is not writable onto an inactive row — 999 is
+       * outside the active insertion range but still syntactically valid, so
+       * it is ignored rather than rejected. Dense-rank ownership starts only
+       * if the row is later activated; the stored value is NULL. */
+      const inactive = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Inactive ignored position", position: 999, active: false },
+          admin,
+          META,
+          undefined,
+        ),
+      );
+      expect(inactive.item).toMatchObject({
+        position: null,
+        state: "inactive",
+      });
+
+      const second = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Append second" },
+          admin,
+          META,
+          undefined,
+        ),
+      );
+      const third = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Append third" },
+          admin,
+          META,
+          undefined,
+        ),
+      );
+      expect(second.item.position).toBe(2);
+      expect(third.item.position).toBe(3);
+
       await run(tenantA, () =>
         service.transitionValue(
-          archivedNine.id,
+          second.item.id,
+          "deactivate",
+          { expectedRowversion: second.item.rowversion },
+          admin,
+          META,
+        ),
+      );
+      const thirdAfterGapClose = await run(
+        tenantA,
+        async () => (await service.getValue(third.item.id)).item,
+      );
+      expect(thirdAfterGapClose.position).toBe(2);
+      await run(tenantA, () =>
+        service.transitionValue(
+          third.item.id,
           "archive",
-          { expectedRowversion: archivedNine.rowversion },
+          { expectedRowversion: thirdAfterGapClose.rowversion },
           admin,
           META,
         ),
       );
 
-      /* Active, inactive, archived, and negative rows all participate in
-       * the maximum. No active/filtered/page slice is involved. */
+      /* Only ACTIVE rows count. The inactive and archived rows do not reserve
+       * positions, so the next append is 2 — not a maximum across all states. */
       const appended = await run(tenantA, () =>
         service.createValue(
           parent.id,
@@ -857,7 +900,7 @@ describe("D27 administration semantics", () => {
           "append-position-idem",
         ),
       );
-      expect(appended.item).toMatchObject({ position: 10, active: true });
+      expect(appended.item).toMatchObject({ position: 2, active: true });
       const replayed = await run(tenantA, () =>
         service.createValue(
           parent.id,
@@ -868,13 +911,13 @@ describe("D27 administration semantics", () => {
         ),
       );
       expect(replayed.item.id).toBe(appended.item.id);
-      expect(replayed.item.position).toBe(10);
+      expect(replayed.item.position).toBe(2);
       expect(
         await responseOf(
           run(tenantA, () =>
             service.createValue(
               parent.id,
-              { label: "Append defaulted", position: 10 },
+              { label: "Append defaulted", position: 2 },
               admin,
               META,
               "append-position-idem",
@@ -892,10 +935,10 @@ describe("D27 administration semantics", () => {
           undefined,
         ),
       );
-      expect(next.item.position).toBe(11);
+      expect(next.item.position).toBe(3);
 
       /* The parent-row lock is load-bearing: two concurrent appends must
-       * serialize rather than both reading position 11 as their maximum. */
+       * serialize rather than both reading count(active)=3. */
       const concurrent = await Promise.all([
         run(tenantA, () =>
           service.createValue(
@@ -917,8 +960,10 @@ describe("D27 administration semantics", () => {
         ),
       ]);
       expect(
-        concurrent.map((result) => result.item.position).sort((a, b) => a - b),
-      ).toEqual([12, 13]);
+        concurrent
+          .map((result) => result.item.position)
+          .sort((left, right) => (left ?? 0) - (right ?? 0)),
+      ).toEqual([4, 5]);
 
       const emptyParent = await run(
         tenantA,
@@ -956,26 +1001,514 @@ describe("D27 administration semantics", () => {
         newValues: {
           listId: parent.id,
           label: "Append defaulted",
-          position: 10,
+          position: 2,
           active: true,
         },
       });
+    },
+  );
 
-      await run(tenantA, () =>
+  envIt(
+    "inserts and moves values by dense rank, shifting siblings with per-row audits",
+    { timeout: TIMEOUT },
+    async () => {
+      const admin = actor(tenantA);
+      const parent = await run(
+        tenantA,
+        async () =>
+          (
+            await service.createList(
+              { code: "SHIFT_POSITION", name: "Shift Position" },
+              admin,
+              META,
+              undefined,
+            )
+          ).item,
+      );
+      const created = new Map<string, { id: string; rowversion: number }>();
+      for (const label of ["Shift A", "Shift B", "Shift C", "Shift D"]) {
+        const value = await run(tenantA, () =>
+          service.createValue(parent.id, { label }, admin, META, undefined),
+        );
+        created.set(label, {
+          id: value.item.id,
+          rowversion: value.item.rowversion,
+        });
+      }
+      const positions = async () =>
+        (
+          await run(tenantA, () =>
+            service.listValues(parent.id, { state: "active", limit: 20 }),
+          )
+        ).items.map((row) => ({ label: row.label, position: row.position }));
+
+      const inserted = await run(tenantA, () =>
         service.createValue(
           parent.id,
-          { label: "Integer ceiling", position: 2147483647 },
+          { label: "Shift inserted", position: 2 },
           admin,
           META,
-          undefined,
+          "shift-insert-idem",
         ),
       );
+      expect(inserted.item.position).toBe(2);
+      await expect(positions()).resolves.toEqual([
+        { label: "Shift A", position: 1 },
+        { label: "Shift inserted", position: 2 },
+        { label: "Shift B", position: 3 },
+        { label: "Shift C", position: 4 },
+        { label: "Shift D", position: 5 },
+      ]);
+
+      const auditsAfterInsert = await run(tenantA, () =>
+        repo.withTx(async (tx) => listAuditLogs(tx)),
+      );
+      const shiftB = created.get("Shift B")!;
+      const shiftAudit = auditsAfterInsert.find(
+        (row) =>
+          row.entityId === shiftB.id &&
+          row.action === "lookup-data.value.position-shifted",
+      );
+      expect(shiftAudit).toMatchObject({
+        changedFields: ["position"],
+        previousValues: { position: 2 },
+        newValues: expect.objectContaining({
+          position: 3,
+          causedBy: { action: "create", valueId: inserted.item.id },
+        }),
+      });
+      for (const label of ["Shift C", "Shift D"]) {
+        expect(
+          auditsAfterInsert.some(
+            (row) =>
+              row.entityId === created.get(label)!.id &&
+              row.action === "lookup-data.value.position-shifted",
+          ),
+        ).toBe(true);
+      }
+
+      /* A sibling shift is a real rowversioned write, not a hidden side
+       * effect: the pre-shift optimistic token stale-fails with the fresh
+       * row projection. */
+      const staleShifted = await run(tenantA, () =>
+        service
+          .patchValue(
+            shiftB.id,
+            {
+              label: "Stale shifted writer",
+              expectedRowversion: shiftB.rowversion,
+            },
+            admin,
+            META,
+          )
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          ),
+      );
+      expect(staleShifted).toBeInstanceOf(ConcurrentModificationException);
+      expect(
+        (
+          staleShifted as ConcurrentModificationException<{
+            position?: number | null;
+            rowversion?: number;
+          }>
+        ).current,
+      ).toMatchObject({ position: 3, rowversion: shiftB.rowversion + 1 });
+
+      /* Replay of the shifting create is receipt-based: it must not shift the
+       * siblings a second time. */
+      const replayed = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Shift inserted", position: 2 },
+          admin,
+          META,
+          "shift-insert-idem",
+        ),
+      );
+      expect(replayed.item.id).toBe(inserted.item.id);
+      await expect(positions()).resolves.toEqual([
+        { label: "Shift A", position: 1 },
+        { label: "Shift inserted", position: 2 },
+        { label: "Shift B", position: 3 },
+        { label: "Shift C", position: 4 },
+        { label: "Shift D", position: 5 },
+      ]);
       expect(
         await responseOf(
           run(tenantA, () =>
             service.createValue(
               parent.id,
-              { label: "Past the ceiling" },
+              { label: "Shift inserted", position: 3 },
+              admin,
+              META,
+              "shift-insert-idem",
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: "LOOKUP_DATA_IDEMPOTENCY_CONFLICT" });
+
+      /* Move down 2 → 4 closes the vacated rank before the target lands. */
+      const movedDown = await run(tenantA, () =>
+        service.patchValue(
+          inserted.item.id,
+          {
+            position: 4,
+            expectedRowversion: inserted.item.rowversion,
+          },
+          admin,
+          META,
+        ),
+      );
+      expect(movedDown.item.position).toBe(4);
+      await expect(positions()).resolves.toEqual([
+        { label: "Shift A", position: 1 },
+        { label: "Shift B", position: 2 },
+        { label: "Shift C", position: 3 },
+        { label: "Shift inserted", position: 4 },
+        { label: "Shift D", position: 5 },
+      ]);
+
+      /* Move up 4 → 1 shifts the whole intervening active range down. */
+      const movedUp = await run(tenantA, () =>
+        service.patchValue(
+          inserted.item.id,
+          {
+            position: 1,
+            expectedRowversion: movedDown.item.rowversion,
+          },
+          admin,
+          META,
+        ),
+      );
+      expect(movedUp.item.position).toBe(1);
+
+      /* The original create receipt survives later reordering: the replay is
+       * keyed to the logical request, never to the rank the row now holds. */
+      const beforeReplayedMove = await positions();
+      const replayedAfterMoves = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Shift inserted", position: 2 },
+          admin,
+          META,
+          "shift-insert-idem",
+        ),
+      );
+      expect(replayedAfterMoves.item.id).toBe(inserted.item.id);
+      expect(await positions()).toEqual(beforeReplayedMove);
+
+      const beforeLabelOnly = await positions();
+      expect(beforeLabelOnly).toEqual([
+        { label: "Shift inserted", position: 1 },
+        { label: "Shift A", position: 2 },
+        { label: "Shift B", position: 3 },
+        { label: "Shift C", position: 4 },
+        { label: "Shift D", position: 5 },
+      ]);
+
+      const renamed = await run(tenantA, () =>
+        service.patchValue(
+          inserted.item.id,
+          {
+            label: "Shift moved",
+            expectedRowversion: movedUp.item.rowversion,
+          },
+          admin,
+          META,
+        ),
+      );
+      expect(renamed.item.position).toBe(1);
+      expect(await positions()).toEqual(
+        beforeLabelOnly.map((row) =>
+          row.label === "Shift inserted"
+            ? { ...row, label: "Shift moved" }
+            : row,
+        ),
+      );
+
+      for (const position of [0, -1, 1.5, 6, 2147483648]) {
+        expect(
+          await responseOf(
+            run(tenantA, () =>
+              service.patchValue(
+                inserted.item.id,
+                {
+                  position,
+                  expectedRowversion: renamed.item.rowversion,
+                },
+                admin,
+                META,
+              ),
+            ),
+          ),
+        ).toMatchObject({ code: "VALIDATION_FAILED" });
+      }
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.patchValue(
+              inserted.item.id,
+              {
+                position: null,
+                expectedRowversion: renamed.item.rowversion,
+              } as never,
+              admin,
+              META,
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: "VALIDATION_FAILED" });
+    },
+  );
+
+  envIt(
+    "closes dense-rank gaps on deactivate/archive and appends on activate/restore",
+    { timeout: TIMEOUT },
+    async () => {
+      const admin = actor(tenantA);
+      const parent = await run(
+        tenantA,
+        async () =>
+          (
+            await service.createList(
+              { code: "LIFECYCLE_POSITION", name: "Lifecycle Position" },
+              admin,
+              META,
+              undefined,
+            )
+          ).item,
+      );
+      const values = new Map<string, { id: string; rowversion: number }>();
+      for (const label of ["Life A", "Life B", "Life C"]) {
+        const value = await run(tenantA, () =>
+          service.createValue(parent.id, { label }, admin, META, undefined),
+        );
+        values.set(label, {
+          id: value.item.id,
+          rowversion: value.item.rowversion,
+        });
+      }
+      const fresh = async (label: string) =>
+        (await run(tenantA, () => service.getValue(values.get(label)!.id)))
+          .item;
+      const positions = async () =>
+        (
+          await run(tenantA, () => service.listValues(parent.id, { limit: 20 }))
+        ).items.map((row) => ({
+          label: row.label,
+          position: row.position,
+          state: row.state,
+        }));
+
+      const b = values.get("Life B")!;
+      const deactivated = await run(tenantA, () =>
+        service.transitionValue(
+          b.id,
+          "deactivate",
+          { expectedRowversion: b.rowversion },
+          admin,
+          META,
+        ),
+      );
+      expect(deactivated.item).toMatchObject({
+        state: "inactive",
+        position: null,
+      });
+      expect((await fresh("Life C")).position).toBe(2);
+      await expect(positions()).resolves.toEqual([
+        { label: "Life A", position: 1, state: "active" },
+        { label: "Life C", position: 2, state: "active" },
+        { label: "Life B", position: null, state: "inactive" },
+      ]);
+
+      const bInactive = await fresh("Life B");
+      const archivedInactive = await run(tenantA, () =>
+        service.transitionValue(
+          bInactive.id,
+          "archive",
+          { expectedRowversion: bInactive.rowversion },
+          admin,
+          META,
+        ),
+      );
+      expect(archivedInactive.item).toMatchObject({
+        state: "archived",
+        position: null,
+      });
+      const restoredB = await run(tenantA, () =>
+        service.transitionValue(
+          archivedInactive.item.id,
+          "restore",
+          { expectedRowversion: archivedInactive.item.rowversion },
+          admin,
+          META,
+        ),
+      );
+      expect(restoredB.item).toMatchObject({ state: "active", position: 3 });
+
+      const cActive = await fresh("Life C");
+      const archivedC = await run(tenantA, () =>
+        service.transitionValue(
+          cActive.id,
+          "archive",
+          { expectedRowversion: cActive.rowversion },
+          admin,
+          META,
+        ),
+      );
+      expect(archivedC.item).toMatchObject({
+        state: "archived",
+        position: null,
+      });
+      expect((await fresh("Life B")).position).toBe(2);
+      const restoredC = await run(tenantA, () =>
+        service.transitionValue(
+          archivedC.item.id,
+          "restore",
+          { expectedRowversion: archivedC.item.rowversion },
+          admin,
+          META,
+        ),
+      );
+      expect(restoredC.item).toMatchObject({ state: "active", position: 3 });
+
+      const inactiveCreate = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Life D", active: false },
+          admin,
+          META,
+          undefined,
+        ),
+      );
+      expect(inactiveCreate.item).toMatchObject({
+        state: "inactive",
+        position: null,
+      });
+      const activatedD = await run(tenantA, () =>
+        service.transitionValue(
+          inactiveCreate.item.id,
+          "activate",
+          { expectedRowversion: inactiveCreate.item.rowversion },
+          admin,
+          META,
+        ),
+      );
+      expect(activatedD.item).toMatchObject({ state: "active", position: 4 });
+      await expect(positions()).resolves.toEqual([
+        { label: "Life A", position: 1, state: "active" },
+        { label: "Life B", position: 2, state: "active" },
+        { label: "Life C", position: 3, state: "active" },
+        { label: "Life D", position: 4, state: "active" },
+      ]);
+
+      const audits = await run(tenantA, () =>
+        repo.withTx(async (tx) => listAuditLogs(tx)),
+      );
+      const deactivateAudit = audits.find(
+        (row) =>
+          row.entityId === b.id &&
+          row.action === "lookup-data.value.deactivated",
+      );
+      expect(deactivateAudit).toMatchObject({
+        changedFields: ["position", "state"],
+        previousValues: expect.objectContaining({
+          state: "active",
+          position: 2,
+        }),
+        newValues: expect.objectContaining({
+          state: "inactive",
+          position: null,
+        }),
+      });
+      const activateAudit = audits.find(
+        (row) =>
+          row.entityId === inactiveCreate.item.id &&
+          row.action === "lookup-data.value.activated",
+      );
+      expect(activateAudit).toMatchObject({
+        changedFields: ["position", "state"],
+        previousValues: expect.objectContaining({
+          state: "inactive",
+          position: null,
+        }),
+        newValues: expect.objectContaining({ state: "active", position: 4 }),
+      });
+      const gapShiftAudit = audits.find(
+        (row) =>
+          row.entityId === values.get("Life C")!.id &&
+          row.action === "lookup-data.value.position-shifted",
+      );
+      expect(gapShiftAudit).toMatchObject({
+        changedFields: ["position"],
+        previousValues: { position: 3 },
+        newValues: expect.objectContaining({
+          position: 2,
+          causedBy: { action: "deactivate", valueId: b.id },
+        }),
+      });
+    },
+  );
+
+  envIt(
+    "rejects invalid ranks, position writes on inactive rows, and keeps concurrent gap-closes dense",
+    { timeout: TIMEOUT },
+    async () => {
+      const admin = actor(tenantA);
+      const parent = await run(
+        tenantA,
+        async () =>
+          (
+            await service.createList(
+              { code: "POSITION_VALIDATION", name: "Position Validation" },
+              admin,
+              META,
+              undefined,
+            )
+          ).item,
+      );
+      const first = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Valid one" },
+          admin,
+          META,
+          undefined,
+        ),
+      );
+      const inactive = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Valid inactive", active: false },
+          admin,
+          META,
+          undefined,
+        ),
+      );
+
+      for (const position of [0, -1, 1.5, 3, 2147483648]) {
+        expect(
+          await responseOf(
+            run(tenantA, () =>
+              service.createValue(
+                parent.id,
+                { label: `Invalid create ${position}`, position },
+                admin,
+                META,
+                undefined,
+              ),
+            ),
+          ),
+        ).toMatchObject({ code: "VALIDATION_FAILED" });
+      }
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.createValue(
+              parent.id,
+              { label: "Invalid null", position: null } as never,
               admin,
               META,
               undefined,
@@ -983,6 +1516,184 @@ describe("D27 administration semantics", () => {
           ),
         ),
       ).toMatchObject({ code: "VALIDATION_FAILED" });
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.createValue(
+              parent.id,
+              {
+                label: "Invalid inactive zero",
+                position: 0,
+                active: false,
+              },
+              admin,
+              META,
+              undefined,
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: "VALIDATION_FAILED" });
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.patchValue(
+              inactive.item.id,
+              {
+                position: 1,
+                expectedRowversion: inactive.item.rowversion,
+              },
+              admin,
+              META,
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: "VALIDATION_FAILED" });
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.patchValue(
+              first.item.id,
+              {
+                position: 2,
+                expectedRowversion: first.item.rowversion,
+              },
+              admin,
+              META,
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: "VALIDATION_FAILED" });
+
+      const concurrentParent = await run(
+        tenantA,
+        async () =>
+          (
+            await service.createList(
+              { code: "POSITION_CONCURRENCY", name: "Position Concurrency" },
+              admin,
+              META,
+              undefined,
+            )
+          ).item,
+      );
+      const seeded = new Map<string, { id: string; rowversion: number }>();
+      for (const label of ["Conc A", "Conc B", "Conc C", "Conc D"]) {
+        const value = await run(tenantA, () =>
+          service.createValue(
+            concurrentParent.id,
+            { label },
+            admin,
+            META,
+            undefined,
+          ),
+        );
+        seeded.set(label, {
+          id: value.item.id,
+          rowversion: value.item.rowversion,
+        });
+      }
+
+      /* Two insertions at the same rank serialize on the parent row: ranks
+       * never duplicate or skip, regardless of which transaction enters first. */
+      await Promise.all([
+        run(tenantA, () =>
+          service.createValue(
+            concurrentParent.id,
+            { label: "Conc insert one", position: 2 },
+            admin,
+            META,
+            undefined,
+          ),
+        ),
+        run(tenantA, () =>
+          service.createValue(
+            concurrentParent.id,
+            { label: "Conc insert two", position: 2 },
+            admin,
+            META,
+            undefined,
+          ),
+        ),
+      ]);
+      const activeRows = (
+        await run(tenantA, () =>
+          service.listValues(concurrentParent.id, {
+            state: "active",
+            limit: 20,
+          }),
+        )
+      ).items;
+      expect(activeRows.map((row) => row.position)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(new Set(activeRows.map((row) => row.position)).size).toBe(6);
+
+      /* The insert-at-rank writes above may themselves have shifted B/D, so
+       * refresh the optimistic tokens before racing the two gap-closes. */
+      for (const label of ["Conc B", "Conc D"]) {
+        const current = await run(
+          tenantA,
+          async () => (await service.getValue(seeded.get(label)!.id)).item,
+        );
+        seeded.set(label, { id: current.id, rowversion: current.rowversion });
+      }
+
+      /* Gap-closing two rows concurrently can legitimately 409 one optimistic
+       * token because the first shift is a real sibling mutation. Retry that
+       * conflict once against the fresh rowversion; the lock must never leave
+       * a deadlock, duplicate rank, or gap either way. */
+      const deactivate = (label: string) => {
+        const row = seeded.get(label)!;
+        return run(tenantA, () =>
+          service.transitionValue(
+            row.id,
+            "deactivate",
+            { expectedRowversion: row.rowversion },
+            admin,
+            META,
+          ),
+        ).then(
+          () => ({ conflict: false as const }),
+          (error: unknown) => ({ conflict: true as const, error }),
+        );
+      };
+      const outcomes = await Promise.all([
+        deactivate("Conc B"),
+        deactivate("Conc D"),
+      ]);
+      expect(outcomes.some((outcome) => !outcome.conflict)).toBe(true);
+      for (const [index, label] of ["Conc B", "Conc D"].entries()) {
+        const outcome = outcomes[index]!;
+        if (!outcome.conflict) continue;
+        expect(outcome.error).toBeInstanceOf(ConcurrentModificationException);
+        const id = seeded.get(label)!.id;
+        const current = await run(
+          tenantA,
+          async () => (await service.getValue(id)).item,
+        );
+        if (current.state === "active") {
+          await run(tenantA, () =>
+            service.transitionValue(
+              id,
+              "deactivate",
+              { expectedRowversion: current.rowversion },
+              admin,
+              META,
+            ),
+          );
+        }
+      }
+
+      const finalRows = (
+        await run(tenantA, () =>
+          service.listValues(concurrentParent.id, { limit: 20 }),
+        )
+      ).items;
+      const finalActive = finalRows.filter((row) => row.state === "active");
+      expect(finalActive.map((row) => row.position)).toEqual([1, 2, 3, 4]);
+      expect(new Set(finalActive.map((row) => row.position)).size).toBe(4);
+      for (const label of ["Conc B", "Conc D"]) {
+        const row = finalRows.find((candidate) => candidate.label === label);
+        expect(row).toMatchObject({ state: "inactive", position: null });
+      }
     },
   );
 
@@ -1092,6 +1803,15 @@ describe("D27 administration semantics", () => {
         ),
       ).toMatchObject({ code: "LOOKUP_DATA_IDEMPOTENCY_CONFLICT" });
 
+      await run(tenantA, () =>
+        service.createValue(
+          created.item.id,
+          { label: "Idempotent second" },
+          admin,
+          META,
+          undefined,
+        ),
+      );
       const firstValue = await run(tenantA, () =>
         service.patchValue(
           createdValue.item.id,
@@ -1108,7 +1828,7 @@ describe("D27 administration semantics", () => {
           .patchValue(
             createdValue.item.id,
             {
-              position: 3,
+              position: 1,
               expectedRowversion: createdValue.item.rowversion,
             },
             admin,
@@ -1125,8 +1845,11 @@ describe("D27 administration semantics", () => {
         "LOOKUP_DATA_VALUE_CONCURRENT_MODIFICATION",
       );
       expect(
-        (staleValue as ConcurrentModificationException<{ position?: number }>)
-          .current,
+        (
+          staleValue as ConcurrentModificationException<{
+            position?: number | null;
+          }>
+        ).current,
       ).toMatchObject({ position: 2 });
     },
   );
@@ -1219,27 +1942,15 @@ describe("D27 administration semantics", () => {
       ]);
 
       await run(tenantA, async () => {
-        await service.createValue(
-          parent.id,
-          { label: "Page Beta", position: 2 },
-          admin,
-          META,
-          undefined,
-        );
-        await service.createValue(
-          parent.id,
-          { label: "Page Alpha", position: 1 },
-          admin,
-          META,
-          undefined,
-        );
-        await service.createValue(
-          parent.id,
-          { label: "Page Gamma", position: 3 },
-          admin,
-          META,
-          undefined,
-        );
+        for (const label of ["Page Alpha", "Page Beta", "Page Gamma"]) {
+          await service.createValue(
+            parent.id,
+            { label },
+            admin,
+            META,
+            undefined,
+          );
+        }
       });
       const firstValues = await run(tenantA, () =>
         service.listValues(parent.id, { limit: 2 }),
@@ -1338,6 +2049,17 @@ describe("D27 administration semantics", () => {
           ),
         ),
       ).toMatchObject({ code: "VALIDATION_FAILED" });
+      const malformedPositionCursor = Buffer.from(
+        JSON.stringify(["1", "Page Alpha", lowValueId]),
+        "utf8",
+      ).toString("base64url");
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.listValues(parent.id, { cursor: malformedPositionCursor }),
+          ),
+        ),
+      ).toMatchObject({ code: "VALIDATION_FAILED" });
       const overlongValueCursor = Buffer.from(
         JSON.stringify([1, "Page Alpha", lowValueId, "extra"]),
         "utf8",
@@ -1400,11 +2122,15 @@ describe("D27 administration semantics", () => {
           META,
         ),
       );
+      const gammaAfterShift = await run(
+        tenantA,
+        async () => (await service.getValue(gamma.id)).item,
+      );
       await run(tenantA, () =>
         service.transitionValue(
           gamma.id,
           "archive",
-          { expectedRowversion: gamma.rowversion },
+          { expectedRowversion: gammaAfterShift.rowversion },
           admin,
           META,
         ),
@@ -1422,6 +2148,60 @@ describe("D27 administration semantics", () => {
       await expect(
         run(tenantA, () => labelsInState("archived")),
       ).resolves.toEqual(["Page Gamma"]);
+
+      /* NULLS LAST is part of the administration ordering. A cursor whose
+       * last visible row is active must continue into the inactive/archived
+       * NULL ranks, and a cursor already on a NULL rank must continue inside
+       * the label/id tie-breaker without restarting the active rows. */
+      const activeBoundary = await run(tenantA, () =>
+        service.listValues(parent.id, { limit: 3 }),
+      );
+      expect(activeBoundary.total).toBe(5);
+      expect(activeBoundary.items.map((row) => row.label)).toEqual([
+        "Page Alpha",
+        "Page Delta",
+        "Page Epsilon",
+      ]);
+      expect(activeBoundary.nextCursor).not.toBeNull();
+      const nullBoundary = await run(tenantA, () =>
+        service.listValues(parent.id, {
+          limit: 4,
+          cursor: activeBoundary.nextCursor!,
+        }),
+      );
+      expect(nullBoundary.items.map((row) => row.label)).toEqual([
+        "Page Beta",
+        "Page Gamma",
+      ]);
+      expect(nullBoundary.items.map((row) => row.position)).toEqual([
+        null,
+        null,
+      ]);
+      expect(nullBoundary.nextCursor).toBeNull();
+
+      const throughNull = await run(tenantA, () =>
+        service.listValues(parent.id, { limit: 4 }),
+      );
+      expect(throughNull.items.map((row) => row.label)).toEqual([
+        "Page Alpha",
+        "Page Delta",
+        "Page Epsilon",
+        "Page Beta",
+      ]);
+      expect(throughNull.items.at(-1)?.position).toBeNull();
+      const afterNull = await run(tenantA, () =>
+        service.listValues(parent.id, {
+          limit: 4,
+          cursor: throughNull.nextCursor!,
+        }),
+      );
+      expect(afterNull.items.map((row) => row.label)).toEqual(["Page Gamma"]);
+      expect(afterNull.nextCursor).toBeNull();
+      await expect(
+        run(tenantA, () =>
+          service.listValues(parent.id, { state: "active", limit: 1 }),
+        ),
+      ).resolves.toMatchObject({ total: 3 });
     },
   );
 
@@ -1808,35 +2588,15 @@ describe("D27 administration semantics", () => {
           ).item,
       );
       await run(tenantA, async () => {
-        await service.createValue(
-          custom.id,
-          { label: "Beta", position: 2 },
-          admin,
-          META,
-          undefined,
-        );
-        await service.createValue(
-          custom.id,
-          { label: "Alpha", position: 1 },
-          admin,
-          META,
-          undefined,
-        );
-        // Equal positions fall back to label order, never insertion order.
-        await service.createValue(
-          custom.id,
-          { label: "Tie Zulu", position: 1 },
-          admin,
-          META,
-          undefined,
-        );
-        await service.createValue(
-          custom.id,
-          { label: "Tie Alpha", position: 1 },
-          admin,
-          META,
-          undefined,
-        );
+        for (const label of ["Alpha", "Tie Alpha", "Tie Zulu", "Beta"]) {
+          await service.createValue(
+            custom.id,
+            { label },
+            admin,
+            META,
+            undefined,
+          );
+        }
         await service.createValue(
           unclassified.id,
           { label: "Unclassified", position: 1 },
@@ -2010,12 +2770,14 @@ describe("LookupDataReader validation and resolution", () => {
         id: inactive.id,
         listCode: list.code,
         label: "Inactive value",
+        position: null,
         listState: "active",
         valueState: "archived",
         selectable: false,
       });
       expect(resolved[2]).toMatchObject({
         id: active.id,
+        position: 1,
         selectable: true,
       });
       await expect(
@@ -2023,6 +2785,24 @@ describe("LookupDataReader validation and resolution", () => {
       ).resolves.toEqual([
         expect.objectContaining({ id: active.id, selectable: true }),
       ]);
+
+      /* Owner-tier corruption is fail-closed on the picker lane: resolution
+       * may retain a nullable historical position, but a row offered as a
+       * selectable active option must never silently order a NULL rank. */
+      await run(tenantA, () =>
+        repo.withTx(async (tx) => {
+          const outcome = await repo.updateValueRecord(
+            tx,
+            active.id,
+            { position: null },
+            { actorId: admin.userId, expectedRowversion: active.rowversion },
+          );
+          expect(outcome.outcome).toBe("updated");
+        }),
+      );
+      await expect(
+        run(tenantA, () => reader.getOptions(list.code)),
+      ).rejects.toThrow("active lookup data value position invariant broken");
     },
   );
 });
