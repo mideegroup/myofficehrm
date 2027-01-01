@@ -182,6 +182,11 @@ export const NAV_ROUTE_REGISTRY = [
     module: "leave",
   },
   {
+    routeId: "admin-lookup-data",
+    path: "/admin/lookup-data",
+    permission: "lookup-data:read",
+  },
+  {
     routeId: "admin-record-locks",
     path: "/admin/record-locks",
     permission: "record-locks:read",

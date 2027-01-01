@@ -467,6 +467,12 @@ export const BUILTIN_NAV: readonly {
             module: "leave",
           },
           {
+            key: "admin-lookup-data",
+            label: "Lookup Data",
+            routeId: "admin-lookup-data",
+            permission: "lookup-data:read",
+          },
+          {
             key: "admin-record-locks",
             label: "Locked records",
             routeId: "admin-record-locks",

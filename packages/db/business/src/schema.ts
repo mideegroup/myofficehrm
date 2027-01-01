@@ -5607,6 +5607,153 @@ export const webhookDeliveries = business.table(
   ],
 );
 
+/** D27 Lookup Data (03 §8) — simple tenant-owned selection lists. `code`
+ *  is immutable at the service layer; the normalized generated column is
+ *  forever-unique across every lifecycle state (unlike the live-only
+ *  search namespaces of the skills/scope-group catalogs). `childCode` is
+ *  deliberately a plain code value — service validation owns existence,
+ *  tenant ownership, and non-self-reference. */
+export const lookupDataLists = business.table(
+  "lookup_data_lists",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    code: text("code").notNull(),
+    codeNormalized: text("code_normalized").generatedAlwaysAs(
+      (): SQL =>
+        sql`lower(btrim(regexp_replace(regexp_replace(${lookupDataLists.code}, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))`,
+    ),
+    name: text("name").notNull(),
+    description: text("description"),
+    module: text("module"),
+    childCode: text("child_code"),
+    isBuiltin: boolean("is_builtin").notNull().default(false),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
+    active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("lookup_data_lists_tenant_id_code_normalized_key").on(
+      t.tenantId,
+      t.codeNormalized,
+    ),
+    uniqueIndex("lookup_data_lists_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
+    index("lookup_data_lists_tenant_module_idx").on(t.tenantId, t.module),
+    check(
+      "lookup_data_lists_code_check",
+      sql`${t.code} ~ '^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$' AND char_length(${t.code}) <= 100`,
+    ),
+    check(
+      "lookup_data_lists_name_check",
+      sql`${t.name} = btrim(${t.name}) AND char_length(${t.name}) BETWEEN 1 AND 100`,
+    ),
+    foreignKey({
+      name: "lookup_data_lists_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "lookup_data_lists_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "lookup_data_lists_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+/** D27 Lookup Data values — the UUID is the only public stable identity;
+ *  there is no user-facing value code. The normalized label is unique per
+ *  list across active, inactive, and archived rows forever. */
+export const lookupDataValues = business.table(
+  "lookup_data_values",
+  {
+    tenantId: uuid("tenant_id").notNull(),
+    id: uuid("id").notNull().defaultRandom(),
+    listId: uuid("list_id").notNull(),
+    label: text("label").notNull(),
+    labelNormalized: text("label_normalized").generatedAlwaysAs(
+      (): SQL =>
+        sql`lower(btrim(regexp_replace(regexp_replace(${lookupDataValues.label}, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))`,
+    ),
+    position: integer("position").notNull(),
+    isSeeded: boolean("is_seeded").notNull().default(false),
+    idempotencyKey: text("idempotency_key"),
+    idempotencyFingerprint: text("idempotency_fingerprint"),
+    active: boolean("active").notNull().default(true),
+    rowversion: bigint("rowversion", { mode: "number" }).notNull().default(1),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    deletedBy: uuid("deleted_by"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    purgedAt: timestamp("purged_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.tenantId, t.id] }),
+    unique("lookup_data_values_tenant_id_list_id_label_normalized_key").on(
+      t.tenantId,
+      t.listId,
+      t.labelNormalized,
+    ),
+    uniqueIndex("lookup_data_values_tenant_idempotency_key")
+      .on(t.tenantId, t.idempotencyKey)
+      .where(isNotNull(t.idempotencyKey)),
+    index("lookup_data_values_tenant_list_position_idx").on(
+      t.tenantId,
+      t.listId,
+      t.position,
+      t.id,
+    ),
+    check(
+      "lookup_data_values_label_check",
+      sql`${t.label} = btrim(${t.label}) AND char_length(${t.label}) BETWEEN 1 AND 100`,
+    ),
+    foreignKey({
+      columns: [t.tenantId, t.listId],
+      foreignColumns: [lookupDataLists.tenantId, lookupDataLists.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "lookup_data_values_created_by_actor_fkey",
+      columns: [t.tenantId, t.createdBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "lookup_data_values_updated_by_actor_fkey",
+      columns: [t.tenantId, t.updatedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "lookup_data_values_deleted_by_actor_fkey",
+      columns: [t.tenantId, t.deletedBy],
+      foreignColumns: [users.tenantId, users.id],
+    }).onDelete("restrict"),
+  ],
+);
+
 /** spec 03 §8 RecordLock — config-engine §7.5's optional edit lock. The
  *  row's existence IS the lock: taking inserts, releasing deletes, nothing
  *  updates (`app_runtime` holds no UPDATE). `recordType`/`recordId` are

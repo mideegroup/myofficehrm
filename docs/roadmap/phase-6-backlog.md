@@ -2,7 +2,7 @@
 
 <!--
 status: normative planning artifact — cards reference canon/spec; canon/spec wins on conflict
-version: 0.2
+version: 0.3
 owner: product owner
 last-updated: 2027-01-01
 -->
@@ -220,7 +220,56 @@ explicitly; permission/lifecycle/duplicate-label/child-list/module-filter
 matrices green; no direct module table access exists; full build,
 typecheck, lint, test, and format gates green.
 
-**Evidence:** _(on completion)_
+**Evidence:** completed uncommitted on `feature/lookup-data-rd-t1`
+(2027-01-01, working tree only — no commit/push). Migration
+`0094_business_lookup_data.sql` authors the two tenant-scoped tables
+with composite ownership/actor tails, generated catalog-normalized
+forever uniques, the composite value→list RESTRICT foreign key, RLS +
+FORCE, no runtime DELETE grant, and both platform concurrency record
+types; the Drizzle
+schema, coverage
+baseline, erasure manifest, and tenant fixture deletion order moved in
+the same change. The seven fixed `SYS_*` vocabularies seed
+convergently as insert-if-absent rows, provenance never changes later
+administration, and the exact `lookup-data:read|write|archive|restore`
+family is seeded with administrator grants plus read on every existing
+seeded role. `@myofficehrm/contracts` carries the public wire shapes
+and `@myofficehrm/sdk` carries the tenant-bound, read-only
+`LookupDataReader` boundary; the core implementation resolves retained
+archived labels by stable UUID and returns ordered machine-readable
+validation failures without exposing tenant selection, query builders,
+transactions, or executors. The platform API implements exactly the
+documented administration and two runtime picker surfaces with strict
+DTOs, independent read/write/archive/restore keys, idempotency
+fingerprint replay/conflict behavior, optimistic concurrency and
+no-merge conflict projections, duplicate-holder recovery details,
+audit rows, keyset pagination, lifecycle gates, and module-neutral
+filtering. `/admin/lookup-data` and its detail route are
+permission-gated in navigation and implement search/state/module
+filters, list/value editing, lifecycle actions, duplicate-label
+Activate/Restore recovery, dirty-close protection, skeleton/empty/
+error/forbidden states, and conflict review/merge handling; lifecycle
+states use the canonical AA-legible `StatusPill`, and the shared
+`PageIntro` action lane wraps narrow action sets.
+
+Verification: fresh scratch database `rdt1_verify_1798780245` (dropped
+after the run) — bootstrap PASS, apply `0001`–`0094` PASS, status
+converged at `0094` with none pending, coverage PASS, isolation PASS,
+compat PASS (15/15 replay files), drift PASS. Explicit role-canonical
+DB-gated lanes: `lookup-data.integration.spec.ts` 9/9 PASS,
+`studio-surface.integration.spec.ts` 7/7 PASS, and the business
+erasure-manifest plus migration checks lane 30/30 PASS. Affected
+package gates: contracts 85/85, sdk 2/2, studio-schemas 176/176,
+db-business 215 passed/29 environment-skipped, api 381 passed/690
+environment-skipped, ui 122/122, and web 416/416. The rebuilt canonical
+compose lane ran `lookup-data.spec.ts` 2/2 PASS: axe WCAG 2.2 AA,
+scoped to the Lookup Data work surface and portalled dialogs (stable
+shell chrome excluded), returned zero violations across the list,
+detail, create-list, create-value, and archive-confirmation states in
+both light and dark schemes; row Enter activation opened the detail route;
+and document reflow had no horizontal page overflow at 390px or 320px.
+Build, typecheck, and lint PASS for each affected package; e2e tooling
+typecheck/lint PASS. `pnpm format:check` PASS and `git diff --check` PASS.
 
 **Non-goals:** purge/unpurge or hard-delete implementation, dependent
 control UI (`child_code` is API-managed here), module ownership or

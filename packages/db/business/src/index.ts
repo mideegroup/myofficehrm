@@ -27,6 +27,7 @@ export * from "./consistency-queries.js";
 export * from "./workflow-queries.js";
 export * from "./report-queries.js";
 export * from "./webhook-queries.js";
+export * from "./lookup-data-queries.js";
 export * from "./studio-queries.js";
 export * from "./job-queries.js";
 export * from "./notification-queries.js";

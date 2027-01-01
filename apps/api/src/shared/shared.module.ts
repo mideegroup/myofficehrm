@@ -42,6 +42,11 @@ import { SensitiveRepository } from "./employee/sensitive.repository.js";
 import { JobRepository } from "./jobs/job.repository.js";
 import { PostureAuditService } from "./jobs/posture-audit.service.js";
 import { LeaveRepository } from "./leave/leave.repository.js";
+import { LookupDataRepository } from "./lookup-data/lookup-data.repository.js";
+import {
+  LookupDataReaderService,
+  lookupDataReaderProvider,
+} from "./lookup-data/lookup-data.service.js";
 import { NotificationRepository } from "./notifications/notification.repository.js";
 import { OrgRepository } from "./org/org.repository.js";
 import { OutboxService } from "./outbox/outbox.service.js";
@@ -143,6 +148,9 @@ import { StudioRepository } from "./studio/studio.repository.js";
     JobRepository,
     PostureAuditService,
     LeaveRepository,
+    LookupDataRepository,
+    LookupDataReaderService,
+    lookupDataReaderProvider,
     NotificationRepository,
     WorkflowRepository,
     WorkflowCoreService,
@@ -197,6 +205,9 @@ import { StudioRepository } from "./studio/studio.repository.js";
     JobRepository,
     PostureAuditService,
     LeaveRepository,
+    LookupDataRepository,
+    LookupDataReaderService,
+    lookupDataReaderProvider.provide,
     NotificationRepository,
     WorkflowRepository,
     WorkflowCoreService,

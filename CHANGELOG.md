@@ -7,6 +7,49 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Lookup Data platform foundation — RD-T1** (2027-01-01,
+  `feature/lookup-data-rd-t1` — uncommitted pending owner review; api,
+  web, ui, contracts, sdk, db-business, studio-schemas, e2e tooling,
+  docs): migration
+  `0094_business_lookup_data.sql` adds tenant-scoped
+  `lookup_data_lists`/`lookup_data_values` with composite ownership and
+  actor tails, shared tenant-catalog-normalized forever uniques,
+  the composite value→list RESTRICT foreign key, RLS + FORCE, no runtime
+  DELETE grant,
+  coverage/erasure registration, and both platform concurrency record
+  types. The seven fixed `SYS_*` vocabularies and the exact
+  `lookup-data:read|write|archive|restore` permission family seed
+  convergently (insert-if-absent; administrator roles receive all four
+  and every existing seeded role receives read). `@myofficehrm/contracts`
+  publishes the administration/runtime wire shapes and
+  `@myofficehrm/sdk` the tenant-bound read-only `LookupDataReader`; the
+  core shared implementation validates UUID/list/selectability state and
+  resolves retained inactive or archived labels without exposing tenant
+  selection, query builders, transactions, or executors. The platform
+  API implements exactly the documented central-administration routes
+  and two authenticated picker routes with strict DTOs, lifecycle and
+  permission separation, idempotency replay/conflict fingerprints,
+  rowversion preconditions and no-merge conflict projections,
+  duplicate-holder recovery details, audit rows, keyset pagination, and
+  module-neutral filtering. `/admin/lookup-data` plus
+  `/admin/lookup-data/:listId` provide permission-gated list and value
+  administration — All/state/module filters, editing, lifecycle actions,
+  duplicate-label Activate/Restore recovery, dirty-close protection,
+  accessible loading/empty/error/forbidden states, and conflict
+  review/merge handling. Lifecycle chips use the canonical AA-legible
+  `StatusPill`, the shared `PageIntro` action lane wraps narrow action
+  sets, and the compose-backed browser spec proves feature-scoped axe
+  WCAG 2.2 AA, keyboard row activation, and mobile reflow.
+  `phase-6-backlog` v0.3 carries the completion evidence. Verification:
+  fresh scratch bootstrap/apply/status/coverage/
+  isolation/compat/drift PASS through `0094`; explicit role-canonical
+  lookup integration 9/9, studio-surface integration 7/7, and business
+  erasure/migration checks 30/30 PASS; affected package tests contracts
+  85/85, sdk 2/2, studio-schemas 176/176, db-business 215 passed/29
+  environment-skipped, api 381 passed/690 environment-skipped, ui
+  122/122, web 416/416; rebuilt canonical compose `lookup-data.spec.ts`
+  2/2 PASS; affected-package build/typecheck/lint plus e2e-tooling
+  typecheck/lint, `pnpm format:check`, and `git diff --check` PASS.
 - **Spec: bounded tenant Lookup Data — D27 canon + pre-Phase-6 RD program**
   (2027-01-01, on `feature/lookup-data-rd-t0` — uncommitted pending owner
   review; docs only, no code, seed, test, schema, or migration change):

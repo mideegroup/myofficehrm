@@ -428,6 +428,12 @@ export const ERASURE_MANIFEST = {
       selfNull: ["manager_id"],
       subject: [{ scope: "employee", mode: "delete", via: { kind: "self" } }],
     },
+    // D27 Lookup Data is tenant configuration, never subject data. Values
+    // precede their parent list because the composite FK RESTRICTs; the
+    // pair sits after employee/employment rows so future UUID reference
+    // adoption can never invert the FK-safe order.
+    { table: "lookup_data_values", tenant: "delete" },
+    { table: "lookup_data_lists", tenant: "delete" },
     // ── Identity & access — the linked principal's tenant-owned access
     //    rows (`03` §3; credentials are catalog Account rows, adr/0008)
     {
