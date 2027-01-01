@@ -325,10 +325,8 @@ function CreateValueSheet({
             >
               <Input
                 id="lookup-value-position"
-                type="number"
+                type="text"
                 inputMode="numeric"
-                min={1}
-                max={suggestedPosition}
                 disabled={!active}
                 value={form.position}
                 onChange={(event) => {
@@ -486,10 +484,8 @@ function EditValueSheet({
                   >
                     <Input
                       id="lookup-edit-value-position"
-                      type="number"
+                      type="text"
                       inputMode="numeric"
-                      min={1}
-                      max={activeCount}
                       value={values.position}
                       onChange={(event) =>
                         editor.setValues({ position: event.target.value })

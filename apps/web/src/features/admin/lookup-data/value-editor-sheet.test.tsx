@@ -175,6 +175,21 @@ describe("lookup value dense-position editing", () => {
     expect(createValue).not.toHaveBeenCalled();
   });
 
+  it("rejects malformed display order text instead of silently appending", async () => {
+    const { user } = open();
+
+    await user.type(screen.getByLabelText(/^Label/), "Malformed");
+    const position = screen.getByLabelText(/^Display Order/);
+    await user.clear(position);
+    await user.type(position, "2e");
+    await user.click(screen.getByRole("button", { name: "Create value" }));
+
+    expect(
+      await screen.findByText("Enter a positive whole number."),
+    ).toBeTruthy();
+    expect(createValue).not.toHaveBeenCalled();
+  });
+
   it("disables position for an inactive create and omits it from the wire body", async () => {
     createValue.mockResolvedValue(
       valueDto({
