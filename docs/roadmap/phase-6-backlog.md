@@ -2,9 +2,9 @@
 
 <!--
 status: normative planning artifact — cards reference canon/spec; canon/spec wins on conflict
-version: 0.1
+version: 0.2
 owner: product owner
-last-updated: 2026-12-06
+last-updated: 2027-01-01
 -->
 
 Phase 6 (`09` §8, verbatim): **"Attendance core — clock events ·
@@ -26,6 +26,12 @@ Payroll implementation does **not** open here; payroll consumes the
 attendance segment contract only when its own authored spec and phase
 permit it. Biometric/device providers, geofencing, advanced rostering,
 and project time tracking remain non-goals.
+
+The owner-approved Lookup Data program (`00` §6 D27) is sequenced as a
+pre-Phase-6 gate: RD-T0…RD-T5 land before the first attendance
+implementation card opens. Phase-6 cards then consume only the published
+Lookup Data contracts where relevant; they never read `lookup_data_*`
+tables directly.
 
 ## Inherited gates — carried from earlier phases
 
@@ -49,6 +55,7 @@ provisional items follow the recorded default or stop and raise per
 | D14 | Transactional outbox | all attendance state-change events append in the same transaction | no — decided posture |
 | D-P4-8 | `checklists.md` authorship | none — attendance must not absorb checklist scope | no — separate card |
 | D-P5-11 | CLA enforcement bot wiring | none — public-launch item | no — not a Phase-6 gate |
+| D-RD-1 | Role administration must prevent removal of `lookup-data:read` | future RBAC administration hardening | no — recorded forward requirement; does not block RD-T1 seeding |
 
 ### Phase-5 closeout carry-forward
 
@@ -92,6 +99,343 @@ implementation evidence shows which authored resolutions proved correct.
 ---
 
 ## Task cards
+
+### RD-T0 — Lookup Data canon, contracts, and roadmap amendment (D27)
+
+**Objective:** record bounded tenant Lookup Data across canon/specs and
+insert the RD-T0…RD-T5 implementation series before the attendance cards.
+This is a documentation-only slice; no schema, seed, service, UI, test,
+or migration implementation ships here.
+
+**Context:** the owner approved Lookup Data as the narrow exception to
+concrete per-domain catalogs and approved the bounded pre-first-release
+migration/ESS cutover. Canon must therefore decide the boundary, data
+lifecycle, module-consumption contract, security grouping, reporting/API
+wire shapes, migration exception, and future RBAC guard before code opens.
+
+**Requirements:**
+
+1. Add D27 and amend `03` for the Lookup Data tables, lifecycle,
+   RLS/erasure posture, seed/provenance rules, permission family, and
+   narrowed concrete-catalog rule.
+2. Amend `employee-core.md`, `config-engine.md`, `leave.md`, and
+   `workflow-reporting.md` for employee attributes, relationships,
+   security grouping, imports, reports, v2 lookup field types, runtime
+   semantics, and UUID-based employment-type eligibility.
+3. Amend `02` §§10/14 for the platform REST administration/runtime
+   surfaces, exact consumption surfaces, no-direct-table rule, SDK
+   boundary, and dependency direction.
+4. Amend `13` for the one-time in-place pre-release ESS rowset cutover
+   (`ESS_CONTRACT_VERSION` stays `1`; no parallel v1/v2 shapes).
+5. Amend `08`/`14` and `architecture/migration-runner.md` for the
+   bounded migration rewrite exception; record D-RD-1 for the future
+   mandatory `lookup-data:read` role-administration guard.
+6. Insert RD-T1…RD-T5 here before P6-T1 and update version/date plus
+   both changelog surfaces.
+
+**Acceptance:** no implementation artifact changes; the canon names,
+wire fields, lifecycle states, permission keys, migration exception, and
+seeded vocabulary match the approved plan; every touched spec carries a
+version/date bump; `CHANGELOG.md` and `docs/README.md` rows exist;
+`pnpm format:check` is clean.
+
+**Evidence:** completed uncommitted on `feature/lookup-data-rd-t0`
+(2027-01-01, working tree only — no commit/push). Docs-only diff across
+17 documentation files; no code, schema, migration, seed, SDK, contract,
+or test artifacts. All 11 RD-T0 items landed: D27 and the amended data,
+module-consumption, field-grammar, employee/relationship, leave,
+reporting, ESS, migration-exception, roadmap, and future-RBAC canon are
+recorded; RD-T1…RD-T5 now precede P6-T1. The owner follow-up rulings are
+explicit: `config.listCode` is creation-validated then frozen (no rebind
+path, wrong-list drift case, or usage-check machinery), and Lookup Data
+normalized uniqueness reuses the tenant-catalog rule mirrored by
+`normalizeCatalogName` rather than a divergent rule. Touched specs carry
+version/date bumps; `CHANGELOG.md` and `docs/README.md` rows exist.
+Verification: targeted Prettier write exit 0, `pnpm format:check` PASS,
+`git diff --check` PASS, LF line endings confirmed.
+
+**Non-goals:** implementation, migration edits, seed constants, SDK or
+REST code, admin UI, tests beyond documentation formatting, dependent
+control UI, purge implementation, or D22 module-loader implementation.
+
+---
+
+### RD-T1 — Lookup Data schema, seed, service, APIs, and admin UI (D27; `02` §§10.2/14.1; `03` §§3/8)
+
+**Objective:** deliver the central tenant Lookup Data platform:
+`lookup_data_lists`/`lookup_data_values`, convergent seeding, permission
+family, shared validation/resolution primitives, public contracts, SDK
+reader, admin/runtime APIs, concurrency/audit registration, and the
+`/admin/lookup-data` administration UI.
+
+**Context:** RD-T0 fixes the data model and contract boundary. Lookup
+Data is platform-owned configuration with immutable list codes, stable
+value UUIDs, editable labels, Active/Inactive/Archived lifecycle, no
+purge surface, and exactly two runtime option endpoints. Values remain
+readable after rename/deactivation/archive; seeded and tenant-created
+rows administer identically.
+
+**Requirements:**
+
+1. Add `0094_business_lookup_data.sql` with tables, indexes, forever
+   uniques using the shared tenant-catalog normalization rule (no
+   divergent Lookup Data normalization), RLS/FORCE, runtime grants (no
+   DELETE), and minimal DB constraints; update Drizzle schema,
+   `policy-coverage.json`, and `ERASURE_MANIFEST` in the same change.
+2. Add fixed-UUID seed constants and convergent tenant provisioning/seed
+   refresh for the seven `SYS_*` lists/labels; seed refresh is
+   insert-if-absent only.
+3. Seed exactly `lookup-data:read|write|archive|restore`; administrator
+   roles receive all four and every existing seeded role receives
+   `lookup-data:read`.
+4. Add public wire types to `packages/contracts` and the
+   framework-independent `LookupDataReader` contract to `packages/sdk`;
+   implement the core reader in `apps/api/src/shared/lookup-data`
+   without leaking NestJS/Drizzle/repository/db implementation types
+   through the SDK.
+5. Implement the administration controller/service/DTOs/errors/module
+   wiring, list/value concurrency record types, idempotency,
+   `expectedRowversion` behavior, audit transitions, and duplicate-label
+   conflict details exactly as specified.
+6. Implement exactly
+   `GET /lookup-data/options/:listCode` and
+   `GET /lookup-data/child-options/:parentListCode` as authenticated
+   tenant-scoped runtime endpoints with the documented active/inactive/
+   archived/parent/child semantics.
+7. Build `/admin/lookup-data` and `/admin/lookup-data/:listId` with
+   permission-gated navigation, search/state/module filters including
+   All and unclassified visibility, list/value editing, lifecycle
+   actions, duplicate-label Activate/Restore affordances, and record
+   concurrency merge handling.
+8. Prove RLS isolation, lifecycle permissions/transitions, seed
+   convergence, idempotency/replay, concurrency conflicts, uniqueness
+   across active/inactive/archived holders including shared
+   tenant-catalog punctuation/whitespace/case normalization collisions,
+   child-list behavior, module classification neutrality, tenant
+   isolation, erasure coverage, and WCAG-clean admin states.
+
+**Acceptance:** fresh bootstrap/apply/status/coverage/isolation/drift
+green on role-canonical scratch roles; DB-gated integration suites run
+explicitly; permission/lifecycle/duplicate-label/child-list/module-filter
+matrices green; no direct module table access exists; full build,
+typecheck, lint, test, and format gates green.
+
+**Evidence:** _(on completion)_
+
+**Non-goals:** purge/unpurge or hard-delete implementation, dependent
+control UI (`child_code` is API-managed here), module ownership or
+entitlement coupling, D22 runtime module injection/loader/capability
+registration, conversion of behavior-bearing catalogs, and automatic
+creation of missing values.
+
+---
+
+### RD-T2 — Dynamic Form Configuration Engine lookup integration (`config-engine` §§3–5/8/12)
+
+**Objective:** add `lookup-data-ref` and `lookup-data-multi-ref` to the
+Dynamic Form Configuration Engine as additive field grammar v2, with
+server-side validation, runtime rendering, condition/evaluation support,
+portable import/export metadata, and report type mapping.
+
+**Context:** field grammar v1 is frozen. Lookup definitions bind a
+portable `config.listCode` that is validated at creation and frozen
+immediately thereafter; changing the lookup source requires a new field
+definition. They never embed list values. Stored values are stable UUIDs
+(scalar or unique array), tenant-created UUIDs are tenant-local, and
+non-selectable retained values remain readable through the shared
+resolution contract. `/studio/fields` receives no new product capability
+beyond compile/compatibility survival, while the underlying Custom
+Fields APIs remain supported.
+
+**Requirements:**
+
+1. Freeze v1 field grammar and add the two lookup types in v2 across
+   `packages/studio-schemas` schemas, decoders, versions, registry
+   metadata, import/export handling, and validation.
+2. Rewrite pre-release `0072_business_custom_field_definitions.sql` so
+   its final CHECK includes both lookup types; no legacy CHECK shim or
+   backfill exists.
+3. Validate `listCode` existence, tenant ownership, and active/
+   non-archived state at lookup field-definition creation; freeze the
+   binding immediately thereafter with no rebind path, stored-value
+   wrong-list drift case, or usage-check machinery. Keep list values out
+   of field config.
+4. Validate submitted scalar/array values through the shared resolver:
+   UUID shape, duplicates, existence, tenant/list membership, and
+   current selectability; stored inactive/archived values remain
+   readable.
+5. Extend condition validation/evaluation and host write paths for the
+   scalar/array UUID semantics; render single/multi controls through
+   `GET /lookup-data/options/:listCode` while preserving existing form
+   visibility/read-only/access rules.
+6. Resolve existing non-selectable labels through consumer-side shared
+   resolution and update report type mapping only as needed for lookup
+   custom fields.
+7. Cover malformed/missing/wrong-list/non-selectable writes, duplicate
+   arrays, inactive/archived readability, v1/v2 decoding, migration on
+   publish/import, frozen-`listCode` rebind rejection, portable
+   `listCode`, tenant-local UUID behavior, and permission/visibility
+   interactions.
+
+**Acceptance:** schema grammar/typecheck/unit/integration evidence green;
+Studio writes reject invalid/non-selectable UUIDs with machine-readable
+causes; stored retained values render current labels; no lookup table is
+queried directly; `/studio/fields` gains no new feature surface; full
+project gates green.
+
+**Evidence:** _(on completion)_
+
+**Non-goals:** parent/child enforcement or dependent-control UI in
+Studio, migration of inline select/radio options to Lookup Data,
+automatic creation of missing values, field-scoped lookup authorization,
+expansion of the legacy `/studio/fields` surface, or unrelated reporting
+work.
+
+---
+
+### RD-T3 — Employee title, gender, and marital-status adoption (`employee-core` §§2/7/8/10; `03` §§5/9)
+
+**Objective:** adopt Lookup Data for nullable employee `titleId`,
+`genderId`, and `maritalStatusId` attributes across schema, writes,
+reads, security grouping, Studio bindings, imports, and reporting.
+
+**Context:** title is base employee data; gender and marital status are
+`identity`-group data. Lookup lists carry no sensitivity classification.
+Canonical writes accept UUID fields only, while reads may pair UUIDs
+with current semantic labels. `jobTitle` remains free text and is not
+part of this adoption.
+
+**Requirements:**
+
+1. Rewrite pre-release `0040_business_employees.sql` to its final
+   nullable lookup UUID column shape and add post-lookup composite FK
+   constraints after `0094`; no backfill, dual-write, or legacy column.
+2. Update employee DTOs/services/repositories, hire/patch/host-value
+   write validation, audit metadata, security grouping, Studio bindings,
+   read projections, seeds/demo fixtures, and API documentation.
+3. Validate UUID shape, existence, tenant/list membership, and current
+   selectability through the shared Lookup Data service; wrong-list and
+   non-selectable writes reject.
+4. Update CSV import so `title`, `gender`, and `maritalStatus` accept a
+   UUID or the exact current label strictly against currently selectable
+   values in the correct list; never auto-create values and always store
+   UUIDs.
+5. Update report projections/filtering so stable UUID filtering remains
+   possible and labels resolve through the shared contract; inactive or
+   archived retained values remain readable.
+6. Prove identity-group enforcement for gender/marital status, base-data
+   treatment for title, import dry-run/per-row errors, audit shapes,
+   tenant isolation, and compatibility-probe updates.
+
+**Acceptance:** rewritten fresh-database migrations apply cleanly after
+reset; post-lookup FK ordering is correct; write/read/import/report
+matrix evidence green; old free-text writes reject; inactive/archived
+values display while rejecting new selection; full project gates green.
+
+**Evidence:** _(on completion)_
+
+**Non-goals:** job-title lookup adoption, changes to contacts/dependants
+or employment type/basis, purge machinery, legacy free-text readers, or
+widening contact/dependant field-group classification.
+
+---
+
+### RD-T4 — Emergency-contact and dependant relationship adoption (`employee-core` §§6/10; `13` §1)
+
+**Objective:** replace free-text relationship on emergency contacts and
+dependants with list-specific Lookup Data UUID references across admin
+rowsets, ESS/BFF contracts, validation, reads, fixtures, and API docs.
+
+**Context:** emergency contacts and dependants use separate lists:
+`SYS_EMERGENCY_CONTACT_RELATIONSHIP` and
+`SYS_DEPENDANT_RELATIONSHIP`. Canonical writes accept `relationshipId`
+UUIDs only. Reads may pair that UUID with the current `relationship`
+label; labels resolve through the shared contract and are never stored
+mirrors. The pre-release ESS rowset shapes amend in place with
+`ESS_CONTRACT_VERSION` still `1`.
+
+**Requirements:**
+
+1. Rewrite pre-release `0049_business_emergency_contacts.sql` and
+   `0050_business_employee_dependants.sql` to final
+   `relationship_value_id` UUID shapes; add post-lookup composite FK
+   constraints after `0094`; no backfill, dual-write, or legacy column.
+2. Update rowset DTOs/services/repositories, BFF mappings,
+   `packages/contracts` rowset wire shapes, OpenAPI/API documentation,
+   erasure behavior, seeds, and demo fixtures.
+3. Validate UUID shape, existence, tenant membership, correct semantic
+   list, and current selectability; reject cross-list ids and all legacy
+   free-text writes.
+4. Resolve current labels on reads through the shared Lookup Data
+   contract; renamed, inactive, and archived retained values remain
+   readable while rejecting new selection.
+5. Update rowset/BFF/integration fixtures and any affected compat probes
+   honestly; prove concurrent rowset behavior and audit/idempotency
+   semantics remain unchanged.
+
+**Acceptance:** admin and ESS create/patch paths accept UUIDs only;
+cross-list, malformed, missing, inactive, and archived inputs reject;
+reads expose stable id + current label; no parallel v1/v2 ESS rowset
+format exists; migration reset/apply evidence and full project gates
+green.
+
+**Evidence:** _(on completion)_
+
+**Non-goals:** merging the two relationship lists, relationship
+value-mapping tables, automatic creation of missing relationships,
+changes to skill/qualification catalogs, or contact/dependant field-group
+reclassification.
+
+---
+
+### RD-T5 — Employment type/basis and leave eligibility adoption (`employee-core` §§2/3/7/10; `leave` §§3/10; reporting)
+
+**Objective:** adopt Lookup Data for `employmentTypeId` and
+`employmentBasisId` across employment schema, hire/rehire/history,
+lifecycle payloads, Studio/imports/reports, and leave-policy eligibility.
+
+**Context:** employment type and basis become nullable UUID references to
+`SYS_EMPLOYMENT_TYPE` and `SYS_EMPLOYMENT_BASIS`. `jobTitle` remains free
+text. Leave-policy `employmentTypes` keeps its configuration key but its
+values become exact UUID arrays; labels are display-only.
+
+**Requirements:**
+
+1. Rewrite pre-release `0042_business_employments.sql` to final lookup
+   UUID type/basis column shapes and add post-lookup composite FK
+   constraints after `0094`; no backfill, dual-write, or legacy text.
+2. Update hire, rehire, historical employment reconstruction/import,
+   lifecycle payloads, active-employment update logic, employee DTOs,
+   Studio bindings, host values, CSV import, audit metadata, seeds, and
+   demo fixtures.
+3. Validate UUID shape, existence, tenant/list membership, and current
+   selectability through the shared resolver; read projections pair
+   stable UUIDs with current labels and retain inactive/archived
+   readability.
+4. Convert leave-policy eligibility `employmentTypes` to UUID arrays and
+   exact UUID comparisons; validate policy writes and replace the
+   comma-separated admin input with a lookup-backed multi-select.
+5. Update report registry and physical projections so employment type/
+   basis labels resolve through the shared contract while stable UUID
+   filtering remains possible.
+6. Update integration fixtures and compat probes affected by the removed
+   free-text shapes, retiring stale N−1 legs honestly under the documented
+   pre-release exception.
+
+**Acceptance:** every write path rejects free text and wrong-list/
+non-selectable UUIDs; read/import/report/leave fixtures prove stable UUID
+semantics and current-label resolution; eligibility comparison tests use
+exact UUID equality; migration reset/apply evidence and full project
+gates green.
+
+**Evidence:** _(on completion)_
+
+**Non-goals:** job-title adoption, employment-type behavior beyond the
+named leave eligibility use, leave-type conversion to Lookup Data,
+dependent-control UI, legacy free-text compatibility, or attendance
+implementation.
+
+---
 
 ### P6-T1 — Attendance schema foundation (spec §§3, 4, 7, 15, 16)
 
@@ -481,7 +825,24 @@ content authoring, attendance changes, canon edits.
 ## Deferred decisions — D-P6 cards
 
 Implementation cards must not silently absorb these. Each returns with
-its own eval before build.
+its own eval before build. D-RD-1 is recorded here as a cross-program
+carried deferral, not an attendance implementation card.
+
+### D-RD-1 — Future mandatory `lookup-data:read` role guard
+
+RD-T1 seeds `lookup-data:read` onto every existing seeded role as the
+compatibility floor for the central read contract and future consumers.
+Runtime picker APIs remain authenticated tenant endpoints and do not
+require that key. The seeding is deliberately not a baseline-permission
+or default-role architecture change.
+
+Future role administration must prevent removal of `lookup-data:read`
+from roles. The mandatory-permission guard is a separate RBAC enhancement
+requiring its own design for system/mandatory permission semantics,
+tenant-custom roles, upgrade behavior, and UX. Implementation cards must
+not improvise it inside Lookup Data; until that card lands, the seed is
+the compatibility floor and administrators remain able to edit role
+grants under the existing RBAC rules.
 
 ### D-P6-0 — Canon mirror batch for F-ATT-1…F-ATT-8
 

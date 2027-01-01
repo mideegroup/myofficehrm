@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.4
+version: 0.5
 owner: product owner
 class: process — build sequence + gates; scope lives in spec 05, order in spec 09
 depends-on: 00 (decision log), 02, 03, 05, 08, 09, 14, 15, 17,
             reviews/2026-11-architecture-readiness
-last-updated: 2026-11-28
+last-updated: 2027-01-01
 -->
 
 This roadmap operationalizes spec `09` into an executable plan: repo and
@@ -135,6 +135,12 @@ exit = spec'd acceptance met + decision-log state current.
   generalizes to the full engine and migrates all approvals onto it.
   One abstraction throughout (`06` §1); recorded as the reading to
   confirm in `modules/leave.md`.
+- **Lookup Data is the pre-Phase-6 insertion** — the owner-approved
+  RD-T0…RD-T5 program (`00` §6 D27, `phase-6-backlog`) lands before the
+  first attendance implementation card. It is a bounded
+  platform/data-contract program, not a renumbering of spec `09`'s phase
+  order: attendance remains Phase 6, and Phase-6 cards consume only the
+  published Lookup Data contracts.
 - **Attendance V1.1 leverages seams already in `03`** — `ShiftTemplate/
   ShiftAssignment` (roster), `AttendanceCorrection`, `Delegation`,
   `WorkSchedule` placeholders exist now; the V1.1 spec fills them, it

@@ -7,6 +7,50 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Spec: bounded tenant Lookup Data — D27 canon + pre-Phase-6 RD program**
+  (2027-01-01, on `feature/lookup-data-rd-t0` — uncommitted pending owner
+  review; docs only, no code, seed, test, schema, or migration change):
+  constitution `00` v0.8.0 adds **D27**, making tenant-scoped
+  `lookup_data_lists`/`lookup_data_values` the narrow permitted exception to
+  concrete per-domain catalogs for simple non-sensitive label/active
+  selection values — stable value UUIDs, editable labels, no user-facing
+  value code, no purge or physical-delete surface, and explicit exclusions
+  for behavior-bearing or invariant-bearing domain data. `03` v1.27 records
+  the table shapes, immutable uppercase-snake list codes, shared
+  tenant-catalog-normalized forever uniques, parent/child `child_code`
+  boundary, Active/Inactive/Archived lifecycle, seed/provenance rules,
+  exact `lookup-data:*` permission family, RLS/grants/erasure posture,
+  module-classification neutrality, seven seeded
+  `SYS_*` vocabularies, narrowed concrete-catalog rule, and lookup-backed
+  employee/employment/relationship references. `02` v0.18 specifies the
+  central administration API, exactly two authenticated runtime picker
+  endpoints, duplicate-label conflict behavior, and the two supported module
+  consumption surfaces — platform REST wire contracts plus the
+  framework-independent SDK `LookupDataReader` — with direct table access,
+  module-specific label resolvers, authorization bypasses, and reverse
+  module dependencies prohibited. `04` v0.6 and `config-engine` v0.14 freeze
+  field grammar v1 and add `lookup-data-ref`/`lookup-data-multi-ref` only in
+  additive v2, bound by portable creation-frozen `config.listCode` with
+  server-side UUID, list-membership, and selectability validation.
+  `employee-core` v0.9.8 adopts UUID writes/current-label reads for title,
+  gender, marital status, employment type/basis, and separate
+  contact/dependant relationship lists;
+  title stays base data while gender/marital status join the identity group,
+  and CSV accepts only UUIDs or exact current labels without auto-creation.
+  `leave` v0.9.5 converts employment-type eligibility to exact UUID arrays;
+  `workflow-reporting` v0.4 plus `06` v0.3 make report filtering/grouping
+  stable-UUID based with shared read-time labels and no direct lookup-table
+  access. `13` v0.16 records the bounded pre-first-release ESS rowset
+  cutover in place with `ESS_CONTRACT_VERSION` still `1` and no parallel
+  wire formats. `08` v0.9, `14` v0.14, and `migration-runner` v0.4 record
+  the owner-approved bounded rewrite of exactly the five named pre-release
+  migrations — no renumbering, backfill, dual-write, legacy columns,
+  readers, or write acceptance; disposable dev/test databases reset and
+  meaningful N/N−1 evidence resumes from the first tagged baseline.
+  `development-roadmap` v0.5 sequences the program before attendance, while
+  `phase-6-backlog` v0.2 inserts RD-T0…RD-T5 before P6-T1 and records
+  D-RD-1 for the future mandatory `lookup-data:read` role-administration
+  guard. Verification: `pnpm format:check` PASS; `git diff --check` PASS.
 - **Studio menus use the platform record lock** (2026-12-30,
   `feature/navigation-guard-and-studio-record-locks`; api, web, docs): a
   menu's editing copy no longer locks out everyone but its creator. It is a

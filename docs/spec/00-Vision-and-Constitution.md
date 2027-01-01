@@ -2,9 +2,9 @@
 
 <!--
 status: normative
-version: 0.7.0
+version: 0.8.0
 owner: product owner
-last-updated: 2026-12-18
+last-updated: 2027-01-01
 -->
 
 This is the read-first document — the product's constitution. Everything else in
@@ -207,6 +207,7 @@ must resolve by deadline.
 | D24 | Tenant placement routing seam | decided | `catalog.tenants.isolation_tier ∈ {shared, dedicated}` + logical `db_cluster_key` (connection strings env-only); `TENANT_EXECUTOR` = routing executor behind the unchanged `TenantExecutor` interface; unknown key fails closed; per-cluster migration iteration deferred | `02`,`03`,`adr/0010` |
 | D25 | Employment-stint-bound leave | decided — build deferred | employment-scoped leave rows (entitlements, balances, requests, adjustments) bind to `employment_id` via composite FK `(tenant_id, employment_id, employee_id)` → `employments`; balance unique per employment; `employee_id` CASCADE → RESTRICT; concurrent contracts remain undecided (`employments_one_active_per_employee_key` stands) — separate follow-up card; generalized by D26 without changing this leave ruling | `03`,`leave`,`adr/0009`,`adr/0011` |
 | D26 | Employment scoping + record ownership | decided | every employee-related record type classifies on exactly one axis — employment-scoped, person-scoped, configuration/reference, or exempt process machinery; the complete 14-category employment-scoped inventory lives in `03` §5; `employments` gains `UNIQUE (tenant_id, id, employee_id)` and every employment-scoped row uses composite FK `(tenant_id, employment_id, employee_id)`; writers default to the stint covering the effective/event date but MUST receive explicit `employment_id` in overlap/retro/future-dated cases; rehire writes a new `CompensationRecord(reason=hire)` and correction chains never cross stints; attendance shapes corrected pre-build; retirement/pension splits fund membership (person) from enrolments/contributions (employment) and scheme/plan definitions (configuration), with jurisdiction rules pack-owned | `03`,`employee-core`,`attendance`,`05`,`15`,`adr/0011` |
+| D27 | Bounded tenant Lookup Data | decided | tenant-scoped `lookup_data_lists`/`lookup_data_values` are the narrow permitted exception to concrete per-domain catalog tables: they may carry simple tenant-configurable label/active values with no behavior of their own. Lookup Data MUST NOT hold behavior-bearing entities, org master data, workflow/report definitions, skills/qualification catalogs requiring merge/reuse semantics, ISO reference data, fixed state machines, or entities with domain-specific invariants. `skills`, `qualification_types`, `leave_types`, ISO countries/subdivisions, positions, grades, org units, and workflow/report definitions remain outside Lookup Data. Values have stable UUID identities and editable labels; there is no user-facing value code. Lifecycle is exactly Active/Inactive/Archived, retained values remain readable, and no runtime/admin purge or physical-delete surface exists. Consumption is through the platform REST runtime APIs or the framework-independent `LookupDataReader` contract — never direct table access | `02`,`03`,`04`,`06`,`08`,`13`,`14`,`migration-runner`,`employee-core`,`config-engine`,`leave`,`workflow-reporting` |
 
 ### Superseded (kept so alternatives are never re-litigated blindly)
 
@@ -271,6 +272,7 @@ Read in order. Docs are **normative spec** (build to it), **strategy**
 | Employee | HR-domain person record; may link to a User, may exist without one |
 | Employment (stint) | One employment period of an Employee; rehire = a new row. Employment-scoped records bind to this stint, never merely to the person (D26) |
 | Custom field | Organisation-defined field attached to a core entity |
+| Lookup Data | Bounded tenant-configurable lists/values for selection controls (D27): stable UUID identities, editable labels, lifecycle without purge, consumed through platform contracts — never a general catalog for behavior-bearing domain data |
 | Workflow | Organisation-defined trigger→condition→action/approval chain |
 | Entitlement | What a deployment is licensed/allowed to use (plan + license token) |
 | Private packages | `myofficehrm-premium` — premium modules shipped outside the public repo, entitlement-gated, registered via `packages/sdk` (D3/D17) |

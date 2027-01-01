@@ -2,11 +2,11 @@
 
 <!--
 status: normative
-version: 0.3
+version: 0.4
 owner: product owner
 depends-on: 00 (§2 three-layer model, §3 non-negotiables, §4 boundaries,
             §5 permanent non-goals, §6 decision log — F6, F14, D2a,
-            D3, D14, D17, D18, §9 change control), 01 (§4 V1 scope),
+            D3, D14, D17, D18, D27, §9 change control), 01 (§4 V1 scope),
             02 (§2 buckets — platform/workflows + studio-schemas, §7
             outbox, §9 config cache, §10 API conventions), 03 (§3
             RBAC + scoped roles, §5 people + delegation, §6 leave
@@ -36,7 +36,7 @@ depends-on: 00 (§2 three-layer model, §3 non-negotiables, §4 boundaries,
             schemaVersion machinery, §14 assertions),
             roadmap/development-roadmap (§2 approval-core split, §3
             authoring rule), adr/0007 (conds 6–8, 11–12)
-last-updated: 2026-12-08
+last-updated: 2027-01-01
 -->
 
 Phase-5 build spec per `09` §7. `06` is the canon source for workflow,
@@ -904,6 +904,19 @@ registry amendment with tests, never tenant configuration. Attendance,
 payroll, workflow-runtime, and cross-module analytics sources are later
 cards (D-P5-5), not silent extensions.
 
+Lookup-backed employee attributes (`title`, `gender`, `maritalStatus`,
+`employmentType`, `employmentBasis`) are registry reference columns whose
+stable value is the Lookup Data UUID and whose display projection is the
+current label. `customFields.*` expansion maps `lookup-data-ref` and
+`lookup-data-multi-ref` definitions to the same reference semantics
+(scalar object / array of objects in cells). Report compilation resolves
+labels through the shared Lookup Data contract; reports never query
+`lookup_data_*` tables directly and never implement their own label
+resolution. Filtering and grouping use stable UUIDs, never label text;
+inactive or archived values retained on rows remain readable with their
+current labels. Tenant-created value UUIDs are tenant-local in exported
+report definitions and are never rewritten on import.
+
 ### 12.2 Definition payload [DECIDED]
 
 ```json
@@ -1148,6 +1161,10 @@ The returned `columns` are the caller-effective columns after §13.3
 omission. Cells use typed JSON values: dates/timestamps ISO strings,
 money the D18 object, arrays/objects as their canonical JSON value,
 references `{id,displayName}` where the registry declares a projection.
+Lookup-backed references use the same projection: `id` is the stable
+Lookup Data value UUID and `displayName` is the current label resolved
+through the shared contract, including labels of retained inactive or
+archived values. A multi-value lookup cell is an array of those objects.
 
 ### 15.3 CSV contract [DECIDED]
 
@@ -1164,8 +1181,10 @@ references `{id,displayName}` where the registry declares a projection.
   This is a security transformation of export text, not a mutation of
   stored data.
 - The CSV row set, ordering, effective columns, redactions, grouping, and
-  aggregates are exactly the table execution's semantics. CSV is never a
-  read-all path.
+  aggregates are exactly the table execution's semantics. Lookup-backed
+  cells follow the same typed canonical serialization as every other
+  object/array cell; no export-only label substitution creates a second
+  read shape. CSV is never a read-all path.
 
 ### 15.4 Navigation surface — the end-user Reports menu [DECIDED — 2026-12-08 owner ruling]
 

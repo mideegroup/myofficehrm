@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.2
+version: 0.3
 owner: product owner
-depends-on: 00 (D14 events), 03 (outbox, entities), 05 (§4 pipeline contracts)
-last-updated: 2026-11-19
+depends-on: 00 (D14, D27), 03 (outbox, entities), 05 (§4 pipeline contracts)
+last-updated: 2027-01-01
 -->
 
 ## 1. Workflow Engine
@@ -54,6 +54,10 @@ aggregation · permissions · output format.
 enforce a **query governor** (cost/time/row limits) and async execution for
 heavy exports. Report definitions are declarative — no arbitrary SQL
 (`00` §3), and field-group permissions apply to report columns (`03` §9).
+Lookup-backed columns are reference projections: filtering/grouping use the
+stable Lookup Data UUID while display labels resolve at read time through
+the shared contract. Reports never read `lookup_data_*` tables directly;
+detailed registry/cell semantics live in `modules/workflow-reporting.md`.
 
 ## 4. Notifications
 

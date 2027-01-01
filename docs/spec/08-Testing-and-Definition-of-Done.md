@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.8
+version: 0.9
 owner: product owner
 depends-on: 02 (NestJS mechanics), 03 (shared schema + RLS), 07 (§12 security testing),
             14 (single-schema migrations), 15 (golden vectors),
             adr/0008, adr/0009, adr/0010
-last-updated: 2026-12-12
+last-updated: 2027-01-01
 -->
 
 ## 1. Unit Tests
@@ -33,7 +33,12 @@ the default test path, and the shape the RLS isolation tests need.
 - **Migration compatibility** (`14` §3): business-schema migrations must
   be expand-contract — a test runs version N−1 code against the expanded
   version N schema (the rolling-deploy window on the shared schema is
-  real, not theoretical — expand first, old code keeps working).
+  real, not theoretical — expand first, old code keeps working). The
+  owner-approved pre-first-release Lookup Data cutover is the bounded
+  exception: compat probe legs covering the removed free-text shapes are
+  updated or retired honestly, never kept as a false compatibility claim;
+  meaningful N/N−1 compatibility evidence resumes from the first tagged
+  baseline.
 - **Capability degradation** (`13` §3): client behavior against lower
   contract versions — features hide, never crash.
 - **Config schemaVersion**: old definition versions load under new code
@@ -107,7 +112,8 @@ gating on premium routes.
 ## 7. Definition of Done
 
 A feature is complete only when: migration exists where required (and is
-expand-contract for the business schema) · API exists where required · input
+expand-contract for the business schema, except inside `14` §3's bounded
+pre-first-release Lookup Data cutover) · API exists where required · input
 validation · authorization + field-group enforcement · tenant context
 enforced · UI complete · loading/error states · accessibility check (focus
 order, ARIA labels, contrast — WCAG AA is the product target) · tests exist · docs updated ·

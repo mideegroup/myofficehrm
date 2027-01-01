@@ -2,14 +2,14 @@
 
 <!--
 status: explainer
-version: 0.3
+version: 0.4
 owner: product owner
 class: explainer — how the migration mechanism works (spec 10 §2);
        normative rules live in spec 03 §11 / 14 §3, cited throughout
 depends-on: 03 (schema sets + RLS rules), adr/0007 (placement + role
             conditions), 14 §3 (shared-schema migration ops), 08 §3
             (compat testing), roadmap §6
-last-updated: 2026-11-23
+last-updated: 2027-01-01
 prototype: tooling/migration-spike/ (P0-T7 — the dated Phase-0 proof,
            kept runnable)
 productized: packages/db/business (P1-T1 — runner + migrations/ +
@@ -39,7 +39,7 @@ now ship there.
 | D6 | `pg_advisory_lock` serializes applies; session-scoped, kill-safe | concurrency (`14` §3 deploy overlap) |
 | D7 | Each migration = one transaction; failure rolls back that migration only | PG transactional DDL; blast-radius control |
 | D8 | `app_migration` gets **no `BYPASSRLS`** — cross-tenant data migrations iterate tenant context | keeps "only superuser bypasses RLS" true |
-| D9 | Expand-contract is enforced by review + the N/N−1 CI check, not by the runner | stated plainly (`14` §3, `08` §3) |
+| D9 | Expand-contract is enforced by review + the N/N−1 CI check, not by the runner; the only rewrite exception is `14` §3's bounded pre-first-release Lookup Data cutover | stated plainly (`14` §3, `08` §3) |
 | D10 | Provisioning = `INSERT tenants` + tenant-scoped seed, one tx — never `CREATE DATABASE` | `03` §11, `adr/0007` |
 
 ## 1. Schema-set scoping — decided: PostgreSQL schemas
@@ -124,7 +124,11 @@ The runner, per apply:
 2. Computes a sha256 **checksum** per file.
 3. Reads the ledger's `applied` set; verifies each applied file's
    checksum is unchanged — editing an applied migration is a hard
-   error (immutability; fixes ship as new numbers).
+   error (immutability; fixes ship as new numbers). The bounded
+   pre-first-release Lookup Data cutover (`14` §3) is the sole approved
+   exception: the named pre-release migrations may be rewritten before
+   the first tagged baseline, and existing disposable ledgers are reset
+   rather than repaired because their checksums no longer match.
 4. Applies pending versions in order, each in its own transaction.
 5. Re-run = resume: versions with an `applied` row are skipped.
 
@@ -222,6 +226,13 @@ deploy the expanded schema lands first and the still-running vN−1 code
 keeps working; there is no window where vN code meets an older schema.
 "N/N−1" names the version gap between the two sides — vN−1 code, vN
 schema — never the reverse.
+
+**Lookup Data cutover honesty:** the owner-approved pre-first-release
+rewrite in `14` §3 does not preserve the old free-text N−1 query surface.
+Compat legs that asserted those shapes must be updated to the final UUID
+shapes or retired with the reason recorded; keeping them green would be
+a false compatibility claim. Meaningful N/N−1 evidence resumes from the
+first tagged baseline, after which this exception is closed.
 
 ## 8. Data migrations under RLS — decided: iterate tenant context
 
@@ -326,7 +337,8 @@ identity foundation), the schema-policy coverage check as hard
 assertions driven by `migrations/policy-coverage.json` (the reviewed
 allowlist config), the RLS isolation check (self-seeding `chk-`
 fixtures; adds a WITH-CHECK write-rejection assertion), the N/N−1
-`compat/` replay, and the `migrate` CLI + one-shot compose service +
+`compat/` replay (whose Lookup Data legs follow §7's cutover-honesty
+rule), and the `migrate` CLI + one-shot compose service +
 CI `integration` job — all under the SARGABLE policy predicate
 (`tenant_id = nullif(current_setting('app.current_tenant_id', true),
 '')::uuid`; §8's fixture note). The spike stays runnable as the dated

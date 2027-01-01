@@ -2,11 +2,11 @@
 
 <!--
 status: approved
-version: 0.17
+version: 0.18
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
-last-updated: 2026-12-30
+last-updated: 2027-01-01
 -->
 
 ## 1. Architecture Principles
@@ -178,7 +178,7 @@ Users (tenant security principals) · Roles · Permissions ·
 Employees · Organisation (entities, departments, positions, grades,
 locations, cost centers) · Documents · Leave · Attendance · Payroll
 (`15`) · Notifications · Audit · Configuration · Reporting · Workflows ·
-Files · Imports · Integrations/providers
+Files · Imports · Lookup Data · Integrations/providers
 
 Premium: private packages (`myofficehrm-premium`, `00` D3/D17) — **no `ee/`
 folder in the public repo**. The module registry in `shared/` loads
@@ -391,6 +391,96 @@ precondition, not a lock:
   leave decision moving an employee to `onLeave` — carry no token and
   still bump it.
 
+
+### 10.2 Lookup Data APIs [DECIDED — 2027-01-01, D27]
+
+Lookup Data is a tenant-scoped platform capability, not an HRM- or
+Studio-owned feature. Public wire shapes live in `packages/contracts` and
+are part of the platform OpenAPI surface; the tables and internal
+repositories are never module-consumable contracts. Implementation
+placement is fixed: `packages/db/business` owns schema, seed constants,
+and query primitives; `apps/api/src/shared/lookup-data` owns the internal
+validation/resolution implementation consumed by HRM, import, reporting,
+and Studio internals; `apps/api/src/platform/lookup-data` owns central
+administration and runtime controllers; `apps/web/src/features/admin/lookup-data`
+owns the administration UI; and `packages/studio-schemas` carries only
+the declarative field grammar for Studio consumption. The dependency
+direction is consumer → Lookup Data, never Lookup Data → consumer.
+
+**Runtime picker surface — exactly two endpoints:**
+
+```text
+GET /lookup-data/options/:listCode
+GET /lookup-data/child-options/:parentListCode
+```
+
+Both endpoints require authentication and run through tenant-scoped RLS.
+They intentionally do not require `lookup-data:read`, Studio permissions,
+consuming-field permissions, form context, module classification, or
+caller-specific business rules. The consuming application remains
+responsible for deciding whether the caller may see or edit the business
+field that uses the options.
+
+Response semantics:
+
+- unknown list in the tenant → `404`;
+- inactive or archived list → successful response with empty `items`,
+  the list state, and `selectable:false`;
+- active list → active, non-archived values ordered by `position`, then
+  label/id;
+- the child endpoint returns `childListCode:null` with empty items when
+  no child is configured;
+- the dependent path is selectable only when both parent and child lists
+  are active/non-archived. An inactive/archived parent never changes the
+  child list lifecycle or its independent availability through
+  `GET /lookup-data/options/:listCode` with the child code.
+
+These are selection endpoints, not label-resolution APIs for historical,
+inactive, or archived values. Stored references resolve through the
+shared Lookup Data resolution contract against retained rows (§14.1).
+
+**Central administration surface:**
+
+```text
+GET  /lookup-data/lists                         -- state/search/module filters
+POST /lookup-data/lists
+GET  /lookup-data/lists/:id
+PATCH /lookup-data/lists/:id                    -- name, description,
+                                                -- module, child list binding
+POST /lookup-data/lists/:id/activate
+POST /lookup-data/lists/:id/deactivate
+POST /lookup-data/lists/:id/archive
+POST /lookup-data/lists/:id/restore
+GET  /lookup-data/lists/:listId/values
+POST /lookup-data/lists/:listId/values
+GET  /lookup-data/values/:id
+PATCH /lookup-data/values/:id                   -- label, position
+POST /lookup-data/values/:id/activate
+POST /lookup-data/values/:id/deactivate
+POST /lookup-data/values/:id/archive
+POST /lookup-data/values/:id/restore
+```
+
+Administration uses the normal envelope, pagination, audit, idempotency,
+and optimistic-concurrency conventions. List and value record types
+register with the §10.1 machinery; mutating endpoints carry
+`expectedRowversion`. The permission family is exactly
+`lookup-data:read|write|archive|restore` (`03` §3): Active ↔ Inactive =
+`lookup-data:write`, → Archived = `lookup-data:archive`, Archived →
+Active = `lookup-data:restore`. No purge or hard-delete endpoint or
+permission exists.
+
+Value-label uniqueness uses the shared tenant-catalog normalization rule
+recorded in `03` §8 — the rule mirrored in code by
+`normalizeCatalogName`; Lookup Data defines no divergent normalization.
+It is forever-unique per list across active, inactive, and archived rows
+and is enforced identically on create and rename. A collision returns
+stable conflict error `LOOKUP_DATA_VALUE_LABEL_IN_USE`; when the caller
+is authorized to read the holder, the error includes the existing value
+id, state, label, and rowversion. The UI may offer explicit Activate or
+Restore actions — the API never automatically activates or restores the
+existing row.
+
 ## 11. Frontend Structure
 
 ```text
@@ -497,3 +587,95 @@ services.
 - **Dogfooding [DECIDED]:** core modules consume the same contract
   surfaces the sdk publishes — the contract cannot rot where the
   platform itself does not use it.
+
+### 14.1 Lookup Data consumption contract [DECIDED — 2027-01-01, D27]
+
+Lookup Data is a shared platform capability core, premium, partner, and
+customer-developed modules may consume without importing core-repository
+implementation details or reading Lookup Data tables directly. There are
+exactly two supported consumption surfaces:
+
+1. **The stable platform REST runtime APIs** — §10.2's
+   `GET /lookup-data/options/:listCode` and
+   `GET /lookup-data/child-options/:parentListCode`, with wire shapes
+   exported from `@myofficehrm/contracts`. These serve module UI,
+   out-of-process integrations, and other HTTP consumers.
+2. **The framework-independent `LookupDataReader` contract exported from
+   `@myofficehrm/sdk`** — the supported in-process backend-module
+   service contract. When supplied by the host it is tenant-bound: it
+   accepts no tenant id and offers no way to switch tenants.
+
+The SDK shape is small and explicit, conceptually:
+
+```ts
+type LookupDataLifecycleState = "active" | "inactive" | "archived";
+
+interface LookupDataValueView {
+  id: string;
+  listCode: string;
+  label: string;
+  position: number;
+  listState: LookupDataLifecycleState;
+  valueState: LookupDataLifecycleState;
+  selectable: boolean;
+}
+
+interface LookupDataValidationFailure {
+  id: string;
+  reason: "malformed" | "missing" | "wrong-list" | "not-selectable";
+}
+
+interface LookupDataReader {
+  getOptions(listCode: string): Promise<LookupDataOptionsResult>;
+  getChildOptions(
+    parentListCode: string,
+  ): Promise<LookupDataChildOptionsResult>;
+  validateSelectableValues(
+    listCode: string,
+    ids: readonly string[],
+  ): Promise<{
+    valid: boolean;
+    failures: readonly LookupDataValidationFailure[];
+  }>;
+  resolveValues(
+    ids: readonly string[],
+  ): Promise<readonly (LookupDataValueView | null)[]>;
+}
+```
+
+`resolveValues` preserves input order and returns `null` for a missing
+id. Exact exported names are documented in `packages/sdk` and versioned
+with that package. List codes are the portable cross-environment binding;
+tenant-created value UUIDs are tenant-local and are never rewritten to
+match another tenant. The contract imports only published contract/domain
+types — never NestJS, Drizzle, `apps/api`, `packages/db/business`,
+repository implementations, table names, query builders, transaction
+objects, or executor internals. Its surface is read-only: central
+list/value administration remains platform-owned through §10.2's
+authenticated APIs and UI.
+
+All consuming modules use the shared Lookup Data resolution contract to
+interpret stored UUID references and retrieve current labels and
+lifecycle/selectability metadata, including inactive and archived values.
+Module-specific lookup-label resolution implementations are prohibited.
+Core modules consume the same contract through the core implementation;
+independently packaged modules will receive an implementation through
+the future D22 host. Runtime injection into independently packaged
+modules and the broader module loader/capability-registration/publishing
+pipeline remain D22 platform work outside Lookup Data.
+
+Access boundaries stay explicit:
+
+- neither the REST APIs nor `LookupDataReader` decide whether a caller
+  may access a consuming business field;
+- each consuming module owns authentication, permission checks,
+  field-level security, and write authorization before exposing or
+  accepting lookup-backed values;
+- the runtime lookup reader is a data primitive, not an authorization
+  bypass;
+- Lookup Data never imports or depends on any consuming module, module
+  registry, module permission key, or module-specific behavior;
+- the optional `module` classification is administration-filter text
+  only. Even when it matches a registered module id it creates no
+  ownership, entitlement, access, validation, availability, lifecycle,
+  or cross-module-use relationship.

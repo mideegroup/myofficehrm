@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.9.7
+version: 0.9.8
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14,
-            D18, D19, D20, D23, D26), adr/0008, adr/0009, adr/0011,
+            D18, D19, D20, D23, D26, D27), adr/0008, adr/0009, adr/0011,
             01 (§4 V1 scope), 02 (§7 outbox, §8 primitives, §10
             conventions), 03 (§3 identity entities, §4–§5 organisation +
             people canon + employment-scoping framework, §8 platform entities,
@@ -15,7 +15,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13, D14
             security, §8 privacy), 08 (§4 security tests, §7 DoD), 09 (§4
             phase scope), 13 (§1 ESS surface, §5 conventions), 14 (§4
             metering, §5 portability), adr/0007 (conditions 10–12)
-last-updated: 2026-12-28
+last-updated: 2027-01-01
 -->
 
 Phase-2 build spec per `09` §4. Entity shapes live in `03` §§4–5 — they are
@@ -67,12 +67,34 @@ justified, **MAY** = permitted.
 ### 2.1 Employee (`03` §5 — canon fields stand)
 
 `id, tenant_id, employeeNumber, userId?, legalEntityId, firstName,
-middleName, lastName, preferredName, workEmail, personalEmail, phone,
-dateOfBirth, status, departmentId, positionId, locationId, managerId,
-workScheduleId, holidayCalendarId, createdAt, updatedAt` — the §10
+middleName, lastName, preferredName, titleId?, genderId?,
+maritalStatusId?, workEmail, personalEmail, phone, dateOfBirth, status,
+departmentId, positionId, locationId, managerId, workScheduleId,
+holidayCalendarId, createdAt, updatedAt` — the §10
 visibility layer (`deletedAt`, `purgedAt`, `createdBy`) on the domain-
 entity profile: `status` is domain-owned (§3.2 events only), so no
 `active` column exists and archive/purge/restore never write `status`.
+
+**Lookup-backed person/employment attributes — [DECIDED — D27,
+2027-01-01].** `Employee` carries nullable Lookup Data references
+`titleId` (`SYS_PERSON_TITLE`), `genderId` (`SYS_GENDER`), and
+`maritalStatusId` (`SYS_MARITAL_STATUS`); `Employment` carries nullable
+`employmentTypeId` (`SYS_EMPLOYMENT_TYPE`) and `employmentBasisId`
+(`SYS_EMPLOYMENT_BASIS`). Canonical writes use these UUID fields only:
+hire, rehire, historical employment reconstruction, lifecycle payloads,
+and employee PATCH/host-value writes never accept legacy free text. CSV
+import uses only §7.2's strict UUID-or-exact-current-label resolution.
+Every write validates UUID shape, existence, tenant/list membership, and
+currently selectable state through the shared Lookup
+Data resolution contract. Read projections may pair the stable UUID with
+the semantic current label (`title`, `gender`, `maritalStatus`,
+`employmentType`, `employmentBasis`); labels resolve at read time and are
+never denormalized mirrors. Renamed, inactive, or archived values remain
+readable on retained references, while new writes reject non-selectable
+values. `title` is base employee data; `gender` and `maritalStatus` are
+`identity`-group data; the lookup lists themselves carry no sensitivity
+classification. `jobTitle` remains free text and is not Lookup Data
+adoption.
 
 **Denormalized pointers.** `employeeNumber`, `legalEntityId`,
 `departmentId`, `positionId`, `locationId`, `managerId`, `workScheduleId`,
@@ -276,6 +298,10 @@ mutation + the outbox event + audit rows commit together or not at all
 | `resignation` | `Employment.endDate` + `status=ended`; `Employee.status=separated`; `Termination` row (voluntary class) | `{ noticeDate?, lastWorkingDate, reason }` |
 | `termination` | `Termination` row (terminationDate, lastWorkingDate, reasonCode, noticePeriodDays?); `Employment.endDate` + `status=ended`; `Employee.status=separated` | `{ reasonCode, noticePeriodDays? }` |
 | `rehire` | NEW `Employment` row — new `employeeNumber`, new period — plus the new stint's required `CompensationRecord(reason=hire)` (D26); `Employee.status=active`; mirrors updated | new employment snapshot + `priorEmploymentId` |
+
+Lookup-backed fields inside hire/rehire snapshots and later lifecycle
+payloads carry their stable UUID references. Display labels are resolved
+at read time; event payloads never become denormalized label mirrors.
 
 - `managerId` writes through `promotion`/`transfer`/`hire`/`rehire` run
   the §4.4 cycle check in the same transaction AND a temporal
@@ -531,13 +557,23 @@ a `03` §9 amendment (canon change), not a spec edit.
 - `EmployeeNote` — `id, tenant_id, employeeId, authorId, body, pinned,
   createdAt, updatedAt`. `notes` field group (`03` §9): content is
   restricted by default — own-record ESS never sees notes (§8.3).
-- `EmergencyContact` — `id, tenant_id, employeeId, name, relationship,
-  phone, altPhone?, email?, isPrimary, createdAt, updatedAt`; at most
-  one `isPrimary` per employee (same single-primary rule as
-  BankAccount).
-- `EmployeeDependent` — `id, tenant_id, employeeId, name, relationship,
-  dateOfBirth, coversFrom?, coversTo?, createdAt, updatedAt` (coverage
-  window feeds benefits/eligibility queries later).
+- `EmergencyContact` — `id, tenant_id, employeeId, name,
+  relationshipValueId, phone, altPhone?, email?, isPrimary, createdAt,
+  updatedAt`; at most one `isPrimary` per employee (same single-primary
+  rule as BankAccount).
+- `EmployeeDependent` — `id, tenant_id, employeeId, name,
+  relationshipValueId, dateOfBirth, coversFrom?, coversTo?, createdAt,
+  updatedAt` (coverage window feeds benefits/eligibility queries later).
+
+`relationshipValueId` is the stored Lookup Data UUID. Wire writes name it
+`relationshipId` and accept UUIDs only; emergency contacts validate
+against `SYS_EMERGENCY_CONTACT_RELATIONSHIP`, dependants against the
+separate `SYS_DEPENDANT_RELATIONSHIP` list, and a cross-list id rejects.
+Reads may pair `relationshipId` with the current `relationship` label
+through the shared resolution contract. Free-text relationship writes are
+never accepted; renamed, inactive, or archived values remain readable on
+existing rows.
+
 - `EmployeeSkill` — `id, tenant_id, employeeId, skillId, level,
   yearsOfExperience?, createdAt, updatedAt`; `level` ∈
   `beginner | intermediate | advanced | expert`; `skillId` → `Skill`
@@ -553,11 +589,15 @@ a `03` §9 amendment (canon change), not a spec edit.
   pipeline; `expiryDate` joins the `document.expiring` sweep's scope
   for credential-expiry notices.
 
-**The tenant-catalog pattern — [DECIDED], the V2 rule** for every
-curatable string-domain (skills + qualification_types are the two
-shipping instances; recruitment domains ride it later). Each domain
-owns a CONCRETE per-tenant catalog table — never a polymorphic
-catalog — shaped per `03` §5:
+**The tenant-catalog pattern — [DECIDED]** for behavior-bearing
+curatable string-domains requiring merge/reuse semantics (skills +
+qualification_types are the two shipping instances; recruitment domains
+ride it later). Each domain owns a CONCRETE per-tenant catalog table —
+never a polymorphic catalog — shaped per `03` §5. D27 Lookup Data is the
+separate bounded exception for simple label/active values with no
+behavior of their own; it does not convert skills, qualification types,
+leave types, ISO data, org entities, positions, grades, workflows, or
+reports into Lookup Data. The concrete catalog shape remains:
 
 - `name` (display, user-supplied) + `name_normalized` GENERATED as
   `lower(trim(collapse-ws(punct→space)))` — the app mirrors it exactly
@@ -653,14 +693,15 @@ named deliverable.
   `FIRST-NAME` all resolve `firstName`.
 - The importable column set is a **fixed registry** (person fields +
   primary employment + one home-address block): `firstName`,
-  `middleName`, `lastName`, `preferredName`, `workEmail`, `phone`,
-  `employeeNumber`, `legalEntity` (code), `department` (code or name),
-  `position`, `grade`, `costCenter`, `location`, `manager`
+  `middleName`, `lastName`, `preferredName`, `title`, `workEmail`,
+  `phone`, `employeeNumber`, `legalEntity` (code), `department` (code or
+  name), `position`, `grade`, `costCenter`, `location`, `manager`
   (employeeNumber or workEmail), `workSchedule`, `holidayCalendar`,
   `jobTitle`, `employmentType`, `employmentBasis`, `startDate`,
   `sendInvite`.
 - **`identity`-group columns import only under `identity:write`** —
-  `personalEmail`, `dateOfBirth`, `address.line1/2`, `address.city`,
+  `personalEmail`, `dateOfBirth`, `gender`, `maritalStatus`,
+  `address.line1/2`, `address.city`,
   `address.state`, `address.postalCode`, `address.country`: a mapped
   identity column while the import actor lacks `identity:write`
   rejects at `validating`. These carry scoped permissions, not column
@@ -677,6 +718,13 @@ named deliverable.
 - Org references resolve by normalized `code` (§4.2/4.3) then exact
   name; an unresolvable reference is a row error, never an auto-create
   (imports must not silently mint org structure).
+- Lookup-backed columns (`title`, `gender`, `maritalStatus`,
+  `employmentType`, `employmentBasis`) accept either a value UUID or the
+  exact current label as a human convenience. Resolution is strict
+  against currently selectable values in the correct `SYS_*` list through
+  the shared Lookup Data contract: malformed, missing, wrong-list,
+  inactive, or archived input is a row error; imports never auto-create a
+  missing lookup value. The stored value is always the UUID.
 - Cell formats are strict: dates are ISO-8601 `YYYY-MM-DD` only (the
   `02` §8 business-date primitives — display locale never leaks into
   stored data); booleans accept `true/yes/1` vs `false/no/0`
@@ -743,7 +791,10 @@ named deliverable.
 Field groups are `03` §9 canon; `07` §2 makes field-level control
 mandatory. Phase 2 makes them **live**: server-side enforcement on every
 read/write of grouped entities and on Employee's grouped columns
-(`personalEmail`, `dateOfBirth`).
+(`personalEmail`, `dateOfBirth`, `gender`, `maritalStatus`). `title` is
+base employee data; the lookup lists themselves carry no sensitivity
+classification, and access to lookup options never substitutes for the
+consuming field's group permission.
 
 ### 8.1 Permission keys — [DECIDED] (module specs name their keys)
 
@@ -894,6 +945,21 @@ Recorded rulings:
   Compensation reads expose `employmentId`; writes accept it as the
   explicit-stint discriminator whenever D26 resolution requires one and
   always verify that the supplied stint belongs to the path employee.
+- **Lookup-backed write/read shapes** [DECIDED — D27]: canonical writes
+  accept UUID fields only — `titleId`, `genderId`, `maritalStatusId`,
+  `employmentTypeId`, `employmentBasisId`, and row-set `relationshipId`.
+  They never accept legacy free text. Read projections may pair each UUID
+  with the current semantic label under `title`, `gender`,
+  `maritalStatus`, `employmentType`, `employmentBasis`, or
+  `relationship`; labels are shared-contract read-time projections, never
+  stored mirrors. Inactive or archived values remain readable on retained
+  rows but are rejected for new writes. Emergency contacts and dependants
+  use their separate relationship lists, so cross-list relationship ids
+  reject. Studio host values, ESS rowsets, CSV import, report filtering,
+  grouping, columns, and export use the same stored UUIDs and shared
+  label-resolution contract. The CSV exact-label convenience resolves to
+  a UUID before the write; it is not a legacy free-text storage or wire
+  mode.
 - **Employee editing is one guarded record** (`02` §10.1) —
   [DECIDED — 2026-12-28]. One `rowversion`, the employee's, covers the
   employee row and its addresses:
@@ -984,5 +1050,9 @@ Recorded rulings:
   grouped fields (Phase-3 approval core, §10), marketplace/premium
   employees modules (`12`), ESS contract endpoints outside the §10
   subset.
+- Job-title Lookup Data adoption (`jobTitle` stays free text),
+  `EmployeeQualification.title` lookup conversion, automatic creation of
+  missing lookup values, relationship value-mapping tables, and
+  conversion of skills/qualification types into Lookup Data.
 - Contradicting `00` §6 — open items stay open; deviations are
   stop-and-raise (`00` §9), not edits here.

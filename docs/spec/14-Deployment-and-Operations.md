@@ -2,14 +2,14 @@
 
 <!--
 status: normative
-version: 0.13
+version: 0.14
 class: normative
 owner: product owner
-depends-on: 00 (F3, F6–F8, F13, D4, D8, D19, D23, D24), 03 (catalog schema, §11 RLS/migration rules),
+depends-on: 00 (F3, F6–F8, F13, D4, D8, D19, D23, D24, D27), 03 (catalog schema, §11 RLS/migration rules),
             adr/0007 (placement + isolation tiers), adr/0008 (Accounts),
             adr/0009 (principals), adr/0010 (placement routing),
             12 (procurement assets)
-last-updated: 2026-12-15
+last-updated: 2027-01-01
 -->
 
 Deployment topology and the operations layer for all three modes. One
@@ -80,7 +80,8 @@ the **flow**:
 - `ProvisioningJob` steps (`03` §2): `insertTenant → seed → entitlement →
   welcome → activate` — resumable, retried, failure-stated. `seed` writes
   the system principal (`SYSTEM_PRINCIPAL_ID`) first, then RBAC, the
-  security policy, and the **invited** admin principal — no Account is
+  security policy, the Lookup Data vocabulary, and the **invited** admin
+  principal — no Account is
   created at provisioning; the admin creates or links their Account at
   invite acceptance (`adr/0008`). `registerStub` is removed.
   Shipped commit boundaries (P1-T5): tenant birth commits on
@@ -144,6 +145,22 @@ member may choose among all tenants.
   therefore business-schema migrations MUST be backward-compatible:
   expand-contract (add → migrate → drop across two releases). A breaking
   business-schema migration is a defect, not a trade-off.
+- **Bounded pre-first-release Lookup Data exception (owner-approved,
+  D27):** exactly the Lookup Data adoption migrations
+  `0040_business_employees.sql`, `0042_business_employments.sql`,
+  `0049_business_emergency_contacts.sql`,
+  `0050_business_employee_dependants.sql`, and
+  `0072_business_custom_field_definitions.sql` may be rewritten in place
+  to their final fresh-database shapes before the first tagged release.
+  Migration numbers do not change; lookup tables land later in the
+  sequence and consumer FK constraints are added only after those tables
+  exist. This is a dependency-order constraint, not an expand-contract
+  shim. There is no backfill, dual-write, legacy column, legacy reader,
+  or legacy write acceptance. Disposable development/test databases must
+  be reset because edited migration checksums no longer match their
+  ledgers; compatibility probes covering the old free-text shapes are
+  updated or retired honestly, and meaningful N/N−1 compatibility resumes
+  from the first tagged baseline.
 - **SaaS ordering**: expand step → rolling deploy → contract step next
   release; failed applies roll back in-transaction and pause the deploy
   (blast-radius control). Runbook owner reviews before resume.
@@ -155,9 +172,10 @@ member may choose among all tenants.
   skipping.
 - **Applied-migration immutability becomes absolute at the first tagged
   release:** the pre-release consolidation/renumbering landing with the
-  `rowversion` schema convention is the final sanctioned renumber; after
-  the first tagged release, applied migration bytes are immutable without
-  exception.
+  `rowversion` schema convention is the final sanctioned renumber, and
+  the Lookup Data exception above rewrites content without renumbering;
+  after the first tagged release, applied migration bytes are immutable
+  without exception.
 
 ## 4. Metering & Entitlement Ops
 

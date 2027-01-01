@@ -2,13 +2,13 @@
 
 <!--
 status: normative
-version: 1.26
+version: 1.27
 owner: product owner
-depends-on: 00 (F6–F8, F12–F14, D18, D23–D26), adr/0007 (placement + RLS
+depends-on: 00 (F6–F8, F12–F14, D18, D23–D27), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
             (principals + actor integrity), adr/0010 (placement routing),
             adr/0011 (employment scoping)
-last-updated: 2026-12-28
+last-updated: 2027-01-01
 -->
 
 Replaces the original doc 03. The tenancy model is **a shared business DB
@@ -564,6 +564,19 @@ UserRole:       id, tenant_id, userId, roleId,
                 --   DISTINCT — identical bindings collapse. (The
                 --   transitional six-column unique is gone — removed
                 --   in the pre-release consolidation.)
+```
+
+**Lookup Data permission family (D27):** exactly four keys —
+`lookup-data:read`, `lookup-data:write`, `lookup-data:archive`,
+`lookup-data:restore`. There are no purge or hard-delete keys. Seeded
+administrator roles receive the full family through the existing
+all-permissions pattern; `lookup-data:read` is explicitly added to every
+existing seeded role, including `manager` and `alumni`. This introduces
+no baseline-permission resolution, default employee role, or other RBAC
+architecture change. Future role administration must prevent removal of
+`lookup-data:read`; that mandatory-permission guard is a separate RBAC
+enhancement recorded as roadmap deferral D-RD-1, not part of this
+seeding rule.
 
 ### ScopeGroup / ScopeGroupMember   (named scope collections — P2-T8 ext)
 ```text
@@ -820,6 +833,12 @@ firstName
 middleName
 lastName
 preferredName
+titleId                 -- nullable composite FK → LookupDataValue
+                        -- (SYS_PERSON_TITLE), RESTRICT; base profile data
+genderId                -- nullable composite FK → LookupDataValue
+                        -- (SYS_GENDER), RESTRICT; field-group restricted
+maritalStatusId         -- nullable composite FK → LookupDataValue
+                        -- (SYS_MARITAL_STATUS), RESTRICT; field-group restricted
 workEmail
 personalEmail           -- field-group restricted
 phone
@@ -866,8 +885,10 @@ tenant_id
 employeeId
 legalEntityId
 employeeNumber          -- unique per (tenant_id, employeeNumber)
-employmentType
-employmentBasis
+employmentTypeId        -- nullable composite FK → LookupDataValue
+                        -- (SYS_EMPLOYMENT_TYPE), RESTRICT
+employmentBasisId       -- nullable composite FK → LookupDataValue
+                        -- (SYS_EMPLOYMENT_BASIS), RESTRICT
 startDate
 endDate
 probationEndDate
@@ -883,6 +904,14 @@ managerId
 createdAt
 updatedAt
 ```
+
+Lookup Data references store UUID value ids only. Semantic list
+membership (`SYS_PERSON_TITLE`, `SYS_GENDER`, `SYS_MARITAL_STATUS`,
+`SYS_EMPLOYMENT_TYPE`, `SYS_EMPLOYMENT_BASIS`) is validated by the shared
+Lookup Data service at write time; the composite FK proves tenant-scoped
+existence but cannot prove the intended list. Labels are read-time
+projections through the shared resolution contract, never denormalized
+columns. `jobTitle` remains free text — it is not Lookup Data adoption.
 
 `employeeNumber` lives per employment period (rehire = new number, same
 person); `unique (tenant_id, employeeNumber)` on Employment — number reuse
@@ -1024,6 +1053,16 @@ through the same AV pipeline, then an `EmployeeDocument` of a
 Shapes as in the original doc; all tenant-scoped. EmployeeNote content is
 field-group `notes`-restricted by default.
 
+`EmergencyContact` and `EmployeeDependent` carry
+`relationshipValueId` (physical column `relationship_value_id`) — a
+composite FK → `LookupDataValue`, RESTRICT — never free-text
+`relationship`. Emergency contacts validate against
+`SYS_EMERGENCY_CONTACT_RELATIONSHIP`; dependants validate against the
+separate `SYS_DEPENDANT_RELATIONSHIP` list. Cross-list ids reject. Wire
+writes name the UUID field `relationshipId`; read projections may pair it
+with the current `relationship` label resolved through the shared Lookup
+Data resolution contract.
+
 `EmployeeSkill`/`EmployeeQualification` type their free-text fields
 through **tenant catalogs** (the tenant-catalog pattern —
 `employee-core` §6 records it as the repeatable rule): `EmployeeSkill`
@@ -1033,9 +1072,15 @@ while `title` stays free text (type is the class, title is the
 specifics).
 
 ### Skill / QualificationType — tenant catalogs (reference entities)
-Curatable per-tenant vocabularies the §6 row set types through; the V2
-rule for every curatable string-domain — never a polymorphic catalog
-table, two concrete tables.
+Curatable per-tenant vocabularies the §6 row set types through. For
+behavior-bearing catalog domains requiring merge/reuse semantics the rule
+remains concrete per-domain tables — never a polymorphic catalog table,
+two concrete tables here. D27's Lookup Data is the bounded exception for
+simple tenant-configurable label/active values with no behavior of their
+own; it does not convert `skills`, `qualification_types`, `leave_types`,
+ISO reference data, org master data, positions, grades, org units,
+workflow/report definitions, fixed state machines, or invariant-bearing
+domain entities into Lookup Data.
 
 ```text
 id
@@ -1209,7 +1254,8 @@ accrualFrequency        -- none | monthly | yearly | perPeriod
 prorationRule
 carryoverCap
 carryoverExpiryMonths
-eligibility             -- JSONB criteria (entity, tenure, employmentType)
+eligibility             -- JSONB criteria; `employmentTypes` carries
+                        --   SYS_EMPLOYMENT_TYPE value UUIDs
 effectiveFrom
 effectiveTo
 ```
@@ -1288,6 +1334,11 @@ Carried over from the original doc — `CustomFieldDefinition`,
   satisfied semantically: `key`↔`fieldDefinitionId` is 1:1 and keys are
   unique per object); typed coercion is native to JSONB; values ride the
   host row for erasure/export. No `custom_field_values` table exists.
+- `CustomFieldDefinition`'s v1 field grammar is frozen. D27 adds
+  `lookup-data-ref` and `lookup-data-multi-ref` only in the additive v2
+  field grammar (config-engine §3/§8); `config.listCode` is the portable
+  binding, frozen when the definition is created with no rebind path, and
+  never an embedded copy of list values.
 
 ### WorkflowInstance / WorkflowTask (Phase-3 minimal approval core)
 
@@ -1539,15 +1590,186 @@ well-known keys (adr/0005): `entitlement.snapshot` (the cached feature
 snapshot every request-time check reads) and `entitlement.license`
 (the uploaded signed license token — self-hosted only).
 
+### LookupDataList / LookupDataValue — bounded tenant Lookup Data (D27)
+
+Lookup Data is tenant-owned configuration data for simple non-sensitive
+selection values. It is the narrow D27 exception to the concrete-catalog
+rule: a list or value carries no behavior of its own, no domain-specific
+invariant, and no module ownership. Sensitive personal data MUST never be
+placed in lookup values; sensitivity belongs to consuming business
+fields, never to lookup lists. The physical tables are
+`business.lookup_data_lists` and `business.lookup_data_values`; both are
+implementation details behind the platform contracts (`02` §10.2/§14.1).
+
+Both normalized columns reuse the existing tenant-catalog normalization
+rule verbatim — the generated-column rule used by the skills,
+qualification-type, and scope-group catalogs and mirrored app-side by
+`normalizeCatalogName`: ASCII punctuation becomes a space, whitespace
+runs collapse to one space, and the outcome is trimmed and lowercased.
+Non-ASCII punctuation is unchanged. Lookup Data defines no divergent
+normalization rule. The normalized forms are uniqueness keys only; they
+never rewrite the stored canonical code or display label.
+
+```text
+lookup_data_lists:
+  tenant_id
+  id
+  code                    -- immutable uppercase-snake business code;
+                          -- SYS_ is reserved for platform-seeded lists
+  code_normalized         -- GENERATED tenant-catalog-normalized form
+                          -- (rule above); forever-unique per tenant
+                          -- across every lifecycle state
+  name
+  description?
+  module?                 -- optional administration-filter text only
+  child_code?             -- optional child list code for dependent
+                          -- list resolution; service-validated, no FK
+  is_builtin              -- provisioning provenance only
+  idempotency_key?
+  idempotency_fingerprint?
+  active                  -- boolean NOT NULL DEFAULT true
+  purged_at               -- reserved schema metadata only; no purge surface
+  PRIMARY KEY (tenant_id, id)
+  UNIQUE (tenant_id, code_normalized)
+
+lookup_data_values:
+  tenant_id
+  id                      -- UUID is the only public stable identity;
+                          -- there is no user-facing value code
+  list_id
+  label                   -- editable display label
+  label_normalized        -- GENERATED tenant-catalog-normalized form
+                          -- (rule above); forever-unique per list across
+                          -- active+inactive+archived
+  position                -- integer deterministic ordering
+  is_seeded               -- provisioning provenance only
+  idempotency_key?
+  idempotency_fingerprint?
+  active                  -- boolean NOT NULL DEFAULT true
+  purged_at               -- reserved schema metadata only; no purge surface
+  PRIMARY KEY (tenant_id, id)
+  UNIQUE (tenant_id, list_id, label_normalized)
+  FOREIGN KEY (tenant_id, list_id)
+    REFERENCES lookup_data_lists (tenant_id, id) ON DELETE RESTRICT
+```
+
+Both tables carry the canonical §10 ownership/audit tail, composite
+actor FKs, RLS + `FORCE`, tenant-scoped policy coverage, and runtime
+grants `SELECT, INSERT, UPDATE` only — no runtime `DELETE` grant.
+`purged_at` is retained only for schema consistency. Lookup Data has no
+purge/unpurge endpoint, permission, administration view, UI, or
+runtime/physical-delete surface; owner-tier whole-tenant erasure remains
+the manifest-driven operational path. The rows are configuration data,
+not subject data: they register `ERASURE_MANIFEST` scope `tenant`, ride
+tenant export/delete, and have no subject-erasure behavior.
+
+`module` is optional plain classification text. It is validated only for
+basic shape/length, never membership in a hard-coded authoritative module
+registry. Administration UI suggestions may align with high-level product
+areas such as `hr`, `time-leave`, `payroll`, `reports`, and
+`administration` without making those suggestions restrictive; seeded HRM
+lists may use `hr`. Classification never affects permissions, business
+validation, lookup availability, references, ownership, entitlement,
+lifecycle, or cross-module use. Administration filtering is: no `module`
+query parameter = All; `module=<id>` filters one classification; an
+explicit unclassified filter may exist; unclassified lists remain visible
+under All.
+
+`child_code` is the approved simplified dependency model: a parent list
+may optionally identify one child list; multiple parent lists may share
+the same child; there are no value-level relationship or mapping tables,
+no fixed hierarchy, no exclusive ownership, and no transitive graph
+machinery. Ordinary lookup controls remain independent, and consuming
+fields perform no field-scoped dependency validation in this program. The
+service validates existence, tenant ownership, code shape, and
+non-self-reference when `child_code` is written; a hard self-referential
+FK is unnecessary because list codes are immutable and rows are never
+physically deleted at runtime. `child_code` is editable through list
+administration with `lookup-data:write`; the central UI may display it,
+while dependent parent/child control UI belongs to a future dedicated
+consuming control.
+
+Lifecycle state is represented by `active` plus `deleted_at` and applies
+identically to lists and values:
+
+| State | Meaning | New selections | Existing stored values | Available action |
+|---|---|---|---|---|
+| Active | `active=true`, `deleted_at IS NULL` | Allowed | Readable | Deactivate or Archive |
+| Inactive | `active=false`, `deleted_at IS NULL` | Not allowed | Readable | Activate or Archive |
+| Archived | `deleted_at IS NOT NULL` | Not allowed | Readable | Restore to Active |
+
+Additional lifecycle rules:
+
+- restore from Archived returns the row to Active;
+- archiving a list does not cascade archive its values, but values under
+  an inactive/archived list are not editable or selectable;
+- creating values under an inactive/archived list is rejected;
+- value edits and value lifecycle transitions are rejected while the
+  parent list is inactive/archived;
+- parent and child lifecycle states are independent. Deactivating or
+  archiving a parent never deactivates, archives, restores, or otherwise
+  changes the child. While the child itself is active it remains
+  independently available through
+  `GET /lookup-data/options/:listCode`, even when every parent referring
+  to it is inactive or archived;
+- seeded rows follow exactly the same administration and lifecycle rules
+  as tenant-created rows;
+- seed refresh is insert-if-absent only and never reactivates, restores,
+  renames, or reorders administrator-managed rows;
+- provenance (`is_builtin`/`is_seeded`) makes provisioning reliable and
+  auditable only; it never changes user-facing behavior.
+
+The lifecycle permission mapping is fixed: Active ↔ Inactive =
+`lookup-data:write`; Active/Inactive → Archived = `lookup-data:archive`;
+Archived → Active = `lookup-data:restore` (§3). Every transition is
+audited. List/value creates carry the normal idempotency-key/fingerprint
+configuration-atom protection; mutating writes carry `02` §10.1
+`expectedRowversion` concurrency.
+
+Normalized value labels are forever-unique per list across active,
+inactive, and archived rows. Creation and rename both apply the same
+tenant-catalog normalization rule and check every state before writing;
+the database unique index is the final integrity backstop. A collision
+is rejected with `LOOKUP_DATA_VALUE_LABEL_IN_USE` as specified in `02`
+§10.2 — never by creating a duplicate and never by implicitly activating
+or restoring the existing row.
+
+Correct list membership is validated by the shared Lookup Data service at
+write time. The database FK proves tenant-scoped existence; it cannot
+prove that a value belongs to the semantically intended list. Stored
+references remain readable after rename, deactivation, or archive through
+the shared resolution contract; the runtime picker endpoints expose only
+currently selectable values and are not historical-label-resolution APIs.
+
+Seeding happens through tenant provisioning/seed refresh, never through
+consumer-data migration. Seeded values use fixed committed UUID constants
+for deterministic tests and portable platform seeds; those UUIDs remain
+the only public identifiers and introduce no hidden user-facing value
+code. The initial vocabulary is:
+
+| List code | Seeded labels |
+|---|---|
+| `SYS_PERSON_TITLE` | Mr, Mrs, Ms, Miss, Dr, Prof |
+| `SYS_GENDER` | Male, Female |
+| `SYS_MARITAL_STATUS` | Single, Married, Divorced, Widowed, Separated |
+| `SYS_EMERGENCY_CONTACT_RELATIONSHIP` | Spouse, Parent, Child, Sibling, Relative, Friend, Guardian, Other |
+| `SYS_DEPENDANT_RELATIONSHIP` | Spouse, Child, Parent, Sibling, Other |
+| `SYS_EMPLOYMENT_TYPE` | Permanent, Contract, Temporary, Intern |
+| `SYS_EMPLOYMENT_BASIS` | Full-time, Part-time, Casual |
+
 ## 9. Sensitive Data & Field Groups
 
-Field groups are permission scopes beyond entity-level RBAC (`07`):
+Field groups are permission scopes beyond entity-level RBAC (`07`).
+Sensitivity belongs to the consuming business field, never to a Lookup
+Data list: `title` is base employee data; `gender` and `maritalStatus`
+are identity-group data regardless of the list that supplies their
+labels.
 
 | Group | Covers | Controls |
 |-------|--------|----------|
 | `compensation` | CompensationRecord, future payroll entities | scoped permission + full audit on read/write |
 | `financial` | BankAccount | scoped permission + column encryption |
-| `identity` | TaxIdentifier, dateOfBirth, personalEmail, Address | scoped permission; column encryption applies to `TaxIdentifier.value` only |
+| `identity` | TaxIdentifier, dateOfBirth, personalEmail, Address, gender, maritalStatus | scoped permission; column encryption applies to `TaxIdentifier.value` only |
 | `documents` | sensitive EmployeeDocument, FileObject | scoped permission + download audit |
 | `notes` | EmployeeNote | scoped permission |
 
@@ -1728,6 +1950,15 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
     only, never domain events (an employee archive writes no
     `lifecycle_events` row; hard delete may emit the entity's
     `*.deleted` outbox event where the domain defines one).
+  - **Lookup Data carve-out (D27):** `lookup_data_lists` and
+    `lookup_data_values` deliberately narrow this default lifecycle
+    surface. They retain `purgedAt` only for schema consistency but have
+    no purge/unpurge or hard-delete endpoint, permission,
+    administration view, UI, or runtime/physical-delete surface. Their
+    states are exactly Active/Inactive/Archived as §8 defines; restore
+    from Archived returns to Active. Owner-tier whole-tenant erasure is
+    the only physical removal path and is operational erasure, not a
+    runtime lifecycle feature.
 - FK delete postures: `ON DELETE RESTRICT` is the business-entity
   default — lifecycle entities are never disposable children.
   `CASCADE` is reserved for dependent children with no standalone
@@ -1742,8 +1973,10 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   disappears into the minor-unit convention.
 - All timestamps `timestamptz`; all business dates carry the owning
   entity's timezone context (Location/LegalEntity.timezone).
-- Enums as lookup tables where tenant-extensible (LeaveType), DB enums or
-  CHECK constraints where fixed (status values).
+- Enums as concrete domain lookup tables where tenant-extensible and
+  behavior/invariant-bearing (LeaveType), DB enums or CHECK constraints
+  where fixed (status values). D27 Lookup Data is only for simple
+  label/active selection values with no behavior of their own.
 
 ## 11. Data Access, RLS & Migration Rules
 
@@ -1806,10 +2039,18 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
   per deployment. Expand-contract is mandatory — one migration touches all
   tenants and has instance-wide blast radius; rolling deploys may run
   old/new code against the same shared schema (`14` §3). A breaking
-  business-schema migration is a defect.
+  business-schema migration is a defect. The only exception is the
+  owner-approved bounded pre-first-release Lookup Data cutover (`14` §3):
+  affected pre-release CREATE migrations may be rewritten to their final
+  shapes, disposable development/test databases must be reset because
+  checksums no longer match, and no backfill, dual-write, legacy columns,
+  legacy readers, or legacy write acceptance exists. Meaningful N/N−1
+  compatibility resumes from the first tagged baseline; after that baseline
+  applied-migration immutability is absolute again.
 - **Provisioning** = `INSERT tenants` + initial tenant-scoped seed
   (system principal `SYSTEM_PRINCIPAL_ID` first, then RBAC, security
-  policy, invited admin principal) + retryable external side effects via
+  policy, Lookup Data vocabulary, invited admin principal) + retryable
+  external side effects via
   `ProvisioningJob` (§2) — never `CREATE DATABASE`, never a template
   clone, never an Account (the admin's Account is created or linked at
   invite acceptance).

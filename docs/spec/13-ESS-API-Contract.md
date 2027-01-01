@@ -2,12 +2,12 @@
 
 <!--
 status: normative
-version: 0.15
+version: 0.16
 class: normative — this is a PUBLIC specification (00 F5), not an endpoint list
 owner: product owner
-depends-on: 00 (F5, F7, F8, F13, D7, D8, D13, D18, D19, D20, D21), 03 (entities it exposes),
+depends-on: 00 (F5, F7, F8, F13, D7, D8, D13, D18, D19, D20, D21, D27), 03 (entities it exposes),
             adr/0008 (Accounts + token exchange)
-last-updated: 2026-12-25
+last-updated: 2027-01-01
 -->
 
 The employee-self-service API contract — **the product wedge** (`00` F5).
@@ -35,8 +35,8 @@ Written as a public spec:
 | `GET /bff/v1/forms/{target}` | The axis-filtered resolved descriptor — §7.4's shape verbatim; `{target}` = `FORM_TARGETS` member. The ESS profile renders its `self`-readable fields from this — never a full descriptor to filter client-side. |
 | `me/profile` payload gains `customFields` | The subject's values the caller's axes + groups permit — keyed by field `key`, §3.1 shapes; grouped keys need the group read grant (omitted silently otherwise — §4.4's omit posture). |
 | `PATCH me/profile` gains `customFields` | Per-key merge under §4.2's write discipline — `self`-writable ungrouped fields only; a grouped or non-self field rejects per-field `422`. |
-| `GET/POST /bff/v1/me/emergency-contacts` · `PATCH/DELETE …/{id}` | Own emergency contacts (POST honors `Idempotency-Key` — §5) |
-| `GET/POST /bff/v1/me/dependants` · `PATCH/DELETE …/{id}` | Own dependants (POST honors `Idempotency-Key` — §5) |
+| `GET/POST /bff/v1/me/emergency-contacts` · `PATCH/DELETE …/{id}` | Own emergency contacts; writes accept `relationshipId` UUID only (POST honors `Idempotency-Key` — §5) |
+| `GET/POST /bff/v1/me/dependants` · `PATCH/DELETE …/{id}` | Own dependants; writes accept `relationshipId` UUID only (POST honors `Idempotency-Key` — §5) |
 | `GET /bff/v1/leave/balances` | Balances per type/period |
 | `GET/POST /bff/v1/leave/requests` · `GET/PATCH/DELETE …/{id}` · `POST …/{id}/submit` · `POST …/attachments` · `POST …/{id}/attachment/download` | Submit, view, cancel; PATCH = the owner-editable draft edit, POST …/{id}/submit = the saved draft's promote (leave.md §8.1/§10.2); `…/attachments` = the §11 upload mount (multipart `file` → bare FileObject for `attachmentFileObjectId`), `…/attachment/download` issues the request attachment's `/files/{id}/content` signed URL |
 | `GET /bff/v1/attendance/today` · `POST /clock-events` | Day status + clock in/out (attendance module enabled → advertised via capabilities) |
@@ -55,6 +55,24 @@ Announcements are not a feed — they arrive as `Notification` items with
 category `announcement` (one in-app channel for all categories; per-user
 channel prefs in `03` NotificationPreference).
 
+**Lookup Data pre-release cutover [DECIDED — D27, 2027-01-01]:** the v1
+contract is still pre-first-release with no live tenants or external ESS
+consumers, so Lookup Data adoption amends the v1 rowset wire shapes **in
+place**. `ESS_CONTRACT_VERSION` remains `1`; no parallel v1/v2 rowset
+formats, legacy free-text compatibility mode, dual-write shape, or
+legacy reader exists. Emergency-contact and
+dependant writes accept `relationshipId` UUIDs only — emergency contacts
+validate against `SYS_EMERGENCY_CONTACT_RELATIONSHIP`, dependants against
+the separate `SYS_DEPENDANT_RELATIONSHIP`, and cross-list ids reject.
+Reads may pair `relationshipId` with the current `relationship` label.
+Where the ESS profile or an employment projection exposes lookup-backed
+attributes, it likewise pairs lookup-backed UUID fields with current
+semantic labels resolved at read time through the shared Lookup Data
+contract; labels are never denormalized write input. Renamed, inactive,
+or archived values remain readable on retained rows, while new writes
+reject non-selectable values. After the first tagged baseline the §2
+versioning policy applies without this exception.
+
 **Life events** (named mutation class): employee-initiated profile changes —
 bank detail update, address change, dependant addition — flow through
 **approval-gated `PATCH`**: the request creates a workflow task; HR
@@ -66,7 +84,10 @@ config.
 - **URL-versioned**: `/bff/v{n}/…`. No header-versioning — discoverability
   beats elegance for a public contract.
 - **Additive within a version**: new optional fields/endpoints ship inside
-  v{n}; breaking changes = v{n+1}.
+  v{n}; breaking changes = v{n+1}. The only exception is the
+  owner-approved pre-first-release Lookup Data cutover in §1: v1 rowsets
+  are amended in place exactly once before the first tagged baseline,
+  with `ESS_CONTRACT_VERSION` unchanged and no parallel wire formats.
 - **Sunset**: minimum 2 major versions supported concurrently; deprecation
   announced via `capabilities` response + `Sunset`/`Deprecation` headers;
   self-hosted servers may lag the app by months — the deprecation window is
