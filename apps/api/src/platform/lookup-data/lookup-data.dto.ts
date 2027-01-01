@@ -31,7 +31,7 @@ const expectedRowversion = z.number().int().min(1);
 
 export const lookupDataListListQuery = z.strictObject({
   state: z.enum(["active", "inactive", "archived"]).optional(),
-  search: z.string().trim().min(1).max(100).optional(),
+  search: z.string().trim().min(1).max(1000).optional(),
   module: moduleName.optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   cursor: z.string().min(1).optional(),
@@ -83,7 +83,7 @@ const position = z.number().int().min(-2147483648).max(2147483647);
 
 export const lookupDataValueCreateBody = z.strictObject({
   label: z.string().trim().min(1).max(100),
-  position,
+  position: position.optional(),
   active: z.boolean().optional(),
 });
 export type LookupDataValueCreateBody = z.infer<

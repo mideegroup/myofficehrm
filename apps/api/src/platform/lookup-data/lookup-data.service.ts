@@ -5,6 +5,7 @@ import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import type {
   LookupDataList,
   LookupDataListPage,
+  LookupDataModulesResult,
   LookupDataValue,
   LookupDataValuePage,
 } from "@myofficehrm/contracts";
@@ -342,6 +343,12 @@ export class LookupDataService implements OnModuleInit {
     });
   }
 
+  async listModules(): Promise<LookupDataModulesResult> {
+    return this.repo.withTx(async (tx) => ({
+      items: await this.repo.listModules(tx),
+    }));
+  }
+
   async getList(id: string): Promise<{ item: LookupDataList }> {
     return this.repo.withTx(async (tx) => {
       const row = await this.repo.findListById(tx, id);
@@ -503,13 +510,13 @@ export class LookupDataService implements OnModuleInit {
     idempotencyKey: string | undefined,
   ): Promise<{ item: LookupDataValue }> {
     const active = input.active ?? true;
-    const semantic = {
+    const requestSemantic = {
       listId,
       label: input.label,
-      position: input.position,
+      ...(input.position === undefined ? {} : { position: input.position }),
       active,
     };
-    const requestFingerprint = fingerprint(semantic);
+    const requestFingerprint = fingerprint(requestSemantic);
     return this.repo.withTx(async (tx) => {
       if (idempotencyKey !== undefined) {
         await this.repo.lockNamespaces(tx, [`value-idem:${idempotencyKey}`]);
@@ -530,6 +537,25 @@ export class LookupDataService implements OnModuleInit {
       if (this.repo.lifecycleState(list) !== "active") {
         throw lookupDataListNotActive();
       }
+      let position = input.position;
+      if (position === undefined) {
+        const maxPosition = await this.repo.maxValuePosition(tx, listId);
+        if (maxPosition === 2147483647) {
+          throw validationFailed([
+            {
+              path: "position",
+              message: "no position is available after the current maximum",
+            },
+          ]);
+        }
+        position = (maxPosition ?? 0) + 1;
+      }
+      const storedSemantic = {
+        listId,
+        label: input.label,
+        position,
+        active,
+      };
       const labelNormalized = this.repo.normalizeCatalogName(input.label);
       await this.repo.lockNamespaces(tx, [
         listLabelNamespace(listId, labelNormalized),
@@ -558,7 +584,7 @@ export class LookupDataService implements OnModuleInit {
           id: randomUUID(),
           listId,
           label: input.label,
-          position: input.position,
+          position,
           isSeeded: false,
           active,
           ...(idempotencyKey === undefined
@@ -582,7 +608,7 @@ export class LookupDataService implements OnModuleInit {
           row.id,
           actor,
           meta,
-          { newValues: semantic },
+          { newValues: storedSemantic },
         ),
       );
       return { item: await this.valueDto(tx, row) };

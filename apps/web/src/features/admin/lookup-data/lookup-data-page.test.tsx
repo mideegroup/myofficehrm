@@ -42,6 +42,7 @@ function list(overrides: Partial<LookupDataList> = {}): LookupDataList {
 }
 
 const lists = vi.spyOn(lookupDataApi, "lists");
+const modules = vi.spyOn(lookupDataApi, "modules");
 
 function open(permissions = ["lookup-data:read", "lookup-data:write"]) {
   const session = {
@@ -69,6 +70,7 @@ beforeEach(() => {
     items: [list()],
     nextCursor: null,
   });
+  modules.mockReset().mockResolvedValue({ items: [] });
 });
 afterEach(cleanup);
 
@@ -87,7 +89,9 @@ describe("Lookup Data list administration", () => {
     const user = open(["lookup-data:read"]);
     await screen.findByText("Gender");
     expect(screen.queryByRole("button", { name: "New list" })).toBeNull();
-    await user.type(screen.getByLabelText("Search lookup lists"), "gender");
+    const search = screen.getByLabelText("Search lookup lists");
+    expect(search.hasAttribute("maxlength")).toBe(false);
+    await user.type(search, "gender");
     await waitFor(() =>
       expect(lists).toHaveBeenLastCalledWith(
         expect.objectContaining({ search: "gender" }),
@@ -114,6 +118,27 @@ describe("Lookup Data list administration", () => {
         expect.objectContaining({ state: undefined, module: undefined }),
       ),
     );
+  });
+
+  it("offers tenant module classifications from the vocabulary endpoint, not just built-ins", async () => {
+    modules.mockResolvedValue({ items: ["facilities", "operations"] });
+    const user = open();
+    await screen.findByText("Gender");
+    expect(modules).toHaveBeenCalled();
+
+    await user.click(screen.getByRole("combobox", { name: /Module/i }));
+    await user.click(await screen.findByRole("option", { name: "facilities" }));
+    await user.click(screen.getByRole("button", { name: "Apply filters" }));
+    await waitFor(() =>
+      expect(lists).toHaveBeenLastCalledWith(
+        expect.objectContaining({ module: "facilities" }),
+      ),
+    );
+
+    await user.click(screen.getByRole("combobox", { name: /Module/i }));
+    expect(
+      await screen.findByRole("option", { name: "operations" }),
+    ).toBeTruthy();
   });
 
   it("asks before closing a dirty create-list sheet", async () => {

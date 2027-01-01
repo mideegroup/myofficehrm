@@ -2,7 +2,7 @@
 
 <!--
 status: approved
-version: 0.18
+version: 0.19
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
@@ -443,6 +443,8 @@ shared Lookup Data resolution contract against retained rows (§14.1).
 
 ```text
 GET  /lookup-data/lists                         -- state/search/module filters
+GET  /lookup-data/modules                       -- distinct tenant module
+                                                -- classifications
 POST /lookup-data/lists
 GET  /lookup-data/lists/:id
 PATCH /lookup-data/lists/:id                    -- name, description,
@@ -469,6 +471,15 @@ register with the §10.1 machinery; mutating endpoints carry
 `lookup-data:write`, → Archived = `lookup-data:archive`, Archived →
 Active = `lookup-data:restore`. No purge or hard-delete endpoint or
 permission exists.
+
+Value creation accepts an optional `position`. When the caller omits it, the
+API serializes creation on the parent list row and appends at
+`max(position)+1` across the whole tenant list — active, inactive, and
+archived rows alike, never the caller's filtered or paginated slice. An empty
+list starts at `1`; exhausting the signed integer range is a validation
+failure. Supplying `position` remains the explicit-ordering lane, and neither
+form implies a mass-reordering rule. The stored position is the audited and
+idempotently replayed result.
 
 Value-label uniqueness uses the shared tenant-catalog normalization rule
 recorded in `03` §8 — the rule mirrored in code by

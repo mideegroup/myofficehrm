@@ -101,12 +101,33 @@ export function LookupDataPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [reload, setReload] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
+  const [tenantModules, setTenantModules] = useState<string[]>([]);
   const request = useRef(0);
+  const modulesRequest = useRef(0);
 
   useEffect(() => {
     const timer = setTimeout(() => setQuery(search.trim()), SEARCH_DELAY_MS);
     return () => clearTimeout(timer);
   }, [search]);
+
+  useEffect(() => {
+    const current = ++modulesRequest.current;
+    lookupDataApi.modules().then(
+      (result) => {
+        if (modulesRequest.current === current) {
+          setTenantModules(result.items);
+        }
+      },
+      () => {
+        /* The module vocabulary is a filter convenience. Keep the list
+         * usable and the built-in options available if this auxiliary read
+         * fails; list-load errors remain on the primary error surface. */
+      },
+    );
+    return () => {
+      modulesRequest.current += 1;
+    };
+  }, [reload]);
 
   useEffect(() => {
     const current = ++request.current;
@@ -158,12 +179,18 @@ export function LookupDataPage() {
 
   const moduleOptions = useMemo(() => {
     const values = new Set<string>(MODULE_SUGGESTIONS);
+    for (const module of tenantModules) values.add(module);
+    /* Rows already loaded are a useful fallback while the vocabulary read is
+     * in flight, but never the source of truth: they are only the current
+     * filtered/paginated slice. */
     for (const row of page?.items ?? []) {
       if (row.module !== null) values.add(row.module);
     }
+    /* A selected value must stay selectable even if its last list is later
+     * reclassified; otherwise the filter could never be reviewed or cleared. */
     if (moduleFilter !== undefined) values.add(moduleFilter);
     return [...values].sort();
-  }, [page?.items, moduleFilter]);
+  }, [tenantModules, page?.items, moduleFilter]);
 
   const applyFilters = () => {
     setStateFilter(stateDraft === ALL ? undefined : stateDraft);

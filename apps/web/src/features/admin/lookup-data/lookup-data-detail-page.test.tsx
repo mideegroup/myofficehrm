@@ -21,7 +21,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ShellSessionProvider } from "../../../hooks/use-shell";
 import type { ShellSession } from "../../../hooks/use-shell-session";
-import { ConcurrentModificationApiError } from "../../../services/api";
+import {
+  ApiError,
+  ConcurrentModificationApiError,
+} from "../../../services/api";
 import { lookupDataApi } from "../../../services/lookup-data";
 import "../../../testing/dom-polyfills";
 import { LookupDataDetailPage } from "./lookup-data-detail-page";
@@ -71,6 +74,9 @@ function value(overrides: Partial<LookupDataValue> = {}): LookupDataValue {
 
 const getList = vi.spyOn(lookupDataApi, "list");
 const listValues = vi.spyOn(lookupDataApi, "values");
+const createValue = vi.spyOn(lookupDataApi, "createValue");
+const getValue = vi.spyOn(lookupDataApi, "value");
+const patchValue = vi.spyOn(lookupDataApi, "patchValue");
 const patchList = vi.spyOn(lookupDataApi, "patchList");
 const transitionList = vi.spyOn(lookupDataApi, "transitionList");
 const transitionValue = vi.spyOn(lookupDataApi, "transitionValue");
@@ -121,6 +127,9 @@ beforeEach(() => {
   listValues
     .mockReset()
     .mockResolvedValue({ items: [value()], nextCursor: null });
+  createValue.mockReset();
+  getValue.mockReset();
+  patchValue.mockReset();
   patchList.mockReset();
   transitionList.mockReset();
   transitionValue.mockReset();
@@ -220,6 +229,170 @@ describe("Lookup Data detail administration", () => {
         expect.objectContaining({ search: "perm" }),
       ),
     );
+  });
+
+  it("omits position on create even when a filtered value slice made the suggestion mid-list", async () => {
+    const fullItems = Array.from({ length: 10 }, (_, index) =>
+      value({
+        id: `22222222-2222-4222-8222-2222222222${String(index).padStart(2, "0")}`,
+        label: index === 1 ? "Position two" : `Position ${index + 1}`,
+        position: index + 1,
+      }),
+    );
+    listValues.mockImplementation((_listId, query) =>
+      Promise.resolve(
+        query?.search === "two"
+          ? { items: [fullItems[1]!], nextCursor: null }
+          : { items: fullItems, nextCursor: null },
+      ),
+    );
+    createValue.mockResolvedValue(value({ label: "Server positioned" }));
+    const user = open();
+    await screen.findByText("Position 1");
+    await user.type(screen.getByLabelText("Search values"), "two");
+    await screen.findByText("Position two");
+    await waitFor(() => expect(screen.queryByText("Position 10")).toBeNull());
+
+    await user.click(screen.getByRole("button", { name: "New value" }));
+    expect(screen.getByLabelText<HTMLInputElement>(/^Position/).value).toBe(
+      "3",
+    );
+    await user.type(screen.getByLabelText(/^Label/), "Server positioned");
+    await user.click(screen.getByRole("button", { name: "Create value" }));
+
+    await waitFor(() => expect(createValue).toHaveBeenCalled());
+    const body = createValue.mock.calls[0]?.[1];
+    expect(body).toMatchObject({ label: "Server positioned", active: true });
+    expect(body).not.toHaveProperty("position");
+  });
+
+  it("keeps a duplicate-value create draft open while refreshing the table after holder recovery", async () => {
+    const holder = {
+      id: "44444444-4444-4444-8444-444444444444",
+      state: "inactive" as const,
+      label: "Duplicate draft",
+      rowversion: 12,
+    };
+    createValue.mockRejectedValue(
+      new ApiError({
+        code: "LOOKUP_DATA_VALUE_LABEL_IN_USE",
+        message: "A value with this label already exists in the list",
+        status: 409,
+        details: { existingValue: holder },
+      }),
+    );
+    transitionValue.mockResolvedValue(
+      value({
+        id: holder.id,
+        label: holder.label,
+        state: "active",
+        rowversion: 13,
+      }),
+    );
+    const user = open();
+    await screen.findByText("Permanent");
+    const initialValueReads = listValues.mock.calls.length;
+
+    await user.click(screen.getByRole("button", { name: "New value" }));
+    const label = await screen.findByLabelText(/^Label/);
+    await user.type(label, "Duplicate draft");
+    await user.click(screen.getByRole("button", { name: "Create value" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Activate existing value" }),
+    );
+
+    await waitFor(() =>
+      expect(transitionValue).toHaveBeenCalledWith(holder.id, "activate", 12),
+    );
+    await waitFor(() =>
+      expect(listValues.mock.calls.length).toBeGreaterThan(initialValueReads),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Activate existing value" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByLabelText<HTMLInputElement>(/^Label/).value).toBe(
+      "Duplicate draft",
+    );
+    expect(screen.getByRole("button", { name: "Create value" })).toBeTruthy();
+  });
+
+  it("keeps a colliding rename and position edit open while refreshing the table after holder recovery", async () => {
+    const edited = value();
+    const holder = {
+      id: "55555555-5555-4555-8555-555555555555",
+      state: "inactive" as const,
+      label: "Duplicate draft",
+      rowversion: 12,
+    };
+    getValue.mockResolvedValue(edited);
+    patchValue.mockRejectedValue(
+      new ApiError({
+        code: "LOOKUP_DATA_VALUE_LABEL_IN_USE",
+        message: "A value with this label already exists in the list",
+        status: 409,
+        details: { existingValue: holder },
+      }),
+    );
+    transitionValue.mockResolvedValue(
+      value({
+        id: holder.id,
+        label: holder.label,
+        state: "active",
+        rowversion: 13,
+      }),
+    );
+    const user = open();
+    await screen.findByText("Permanent");
+    const initialValueReads = listValues.mock.calls.length;
+
+    await user.click(screen.getByRole("button", { name: "Row actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    const label = await screen.findByLabelText(/^Label/);
+    await user.clear(label);
+    await user.type(label, "Duplicate draft");
+    const position = screen.getByLabelText(/^Position/);
+    await user.clear(position);
+    await user.type(position, "5");
+    await user.click(screen.getByRole("button", { name: "Save value" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Activate existing value" }),
+    );
+
+    await waitFor(() =>
+      expect(transitionValue).toHaveBeenCalledWith(holder.id, "activate", 12),
+    );
+    expect(patchValue).toHaveBeenCalledWith(
+      edited.id,
+      expect.objectContaining({
+        label: "Duplicate draft",
+        position: 5,
+        expectedRowversion: edited.rowversion,
+      }),
+    );
+    await waitFor(() =>
+      expect(listValues.mock.calls.length).toBeGreaterThan(initialValueReads),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Activate existing value" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByLabelText<HTMLInputElement>(/^Label/).value).toBe(
+      "Duplicate draft",
+    );
+    expect(screen.getByLabelText<HTMLInputElement>(/^Position/).value).toBe(
+      "5",
+    );
+    expect(screen.getByRole("button", { name: "Save value" })).toBeTruthy();
+
+    /* The draft is still governed by the dirty-close lane: abandonment is an
+     * explicit discard, never a side effect of recovering the holder. */
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("You have unsaved changes")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(screen.queryByLabelText(/^Label/)).toBeNull());
   });
 
   it("remounts the editor on a param-only navigation so writes target the newly opened list", async () => {

@@ -7,6 +7,37 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Lookup Data review hardening — normalization parity, draft-safe
+  recovery, server append positions, module vocabulary, long search**
+  (2027-01-01, `feature/lookup-data-rd-t1` — uncommitted pending owner
+  review; api, web, contracts, db-business, docs): migration `0094` and
+  the Drizzle mirror now enumerate the exact ASCII punctuation and
+  JavaScript whitespace classes used by `normalizeCatalogName`, so en/em
+  dashes, curly quotes, CJK punctuation, and non-ASCII whitespace no
+  longer diverge between the generated columns and the duplicate-label
+  precheck. Duplicate-holder Activate/Restore recovery now refreshes the
+  values table without closing the create/edit sheet or discarding the
+  in-flight draft, and the notice projects the returned active holder so its
+  stale lifecycle action cannot be retried. Value-create `position` is
+  optional: when omitted the API serializes on the parent list row and
+  stores/audits
+  `max(position)+1` across the whole tenant list, including inactive and
+  archived rows, while an untouched filtered UI suggestion is not sent as
+  an explicit mid-list position. `GET /lookup-data/modules` returns the
+  tenant's distinct non-null module classifications for the administration
+  dropdown independent of the filtered list page. List search accepts the
+  description-length 1000-character wire bound, and the web input imposes
+  no tighter limit. `02` v0.19 records the new administration endpoint and
+  server append rule. Verification: fresh scratch bootstrap/apply/status/
+  coverage/isolation/compat/drift PASS through `0094`; role-canonical
+  scratch lookup-schema tests 3/3 and lookup integration 11/11 PASS;
+  pre-fix and regression-mutation probes for normalization, draft-close,
+  stale-recovery-action, filtered-position, module-vocabulary, and
+  search-cap behavior each failed as expected; affected package tests
+  contracts 85/85, db-business
+  215 passed/30 environment-skipped, api 384 passed/692
+  environment-skipped, web 423/423; affected-package build/typecheck/lint,
+  `pnpm format:check`, and `git diff --check` PASS.
 - **Lookup Data platform foundation — RD-T1** (2027-01-01,
   `feature/lookup-data-rd-t1` — uncommitted pending owner review; api,
   web, ui, contracts, sdk, db-business, studio-schemas, e2e tooling,

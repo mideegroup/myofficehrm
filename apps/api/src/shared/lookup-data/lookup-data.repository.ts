@@ -15,10 +15,12 @@ import {
   insertLookupDataValue,
   isUniqueViolation,
   listLookupDataLists,
+  listLookupDataModules,
   listLookupDataValues,
   listSelectableLookupDataValues,
   lockLookupDataNamespaces,
   lookupDataLifecycleState,
+  maxLookupDataValuePosition,
   normalizeCatalogName,
   updateLookupDataListRecord,
   updateLookupDataValueRecord,
@@ -73,11 +75,17 @@ export class LookupDataRepository {
   listLists(tx: BusinessTx, query: LookupDataListListQuery) {
     return listLookupDataLists(tx, query);
   }
+  listModules(tx: BusinessTx) {
+    return listLookupDataModules(tx);
+  }
   listValues(tx: BusinessTx, query: LookupDataValueListQuery) {
     return listLookupDataValues(tx, query);
   }
   listSelectableValues(tx: BusinessTx, listId: string) {
     return listSelectableLookupDataValues(tx, listId);
+  }
+  maxValuePosition(tx: BusinessTx, listId: string) {
+    return maxLookupDataValuePosition(tx, listId);
   }
 
   findListById(tx: BusinessTx, id: string, forUpdate = false) {

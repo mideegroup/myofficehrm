@@ -533,6 +533,45 @@ describe("D27 administration semantics", () => {
         },
       });
 
+      /* Unicode punctuation survives both normalizers, so the precheck finds
+       * the holder instead of the DB unique fallback degrading the response
+       * to a detail-less conflict. */
+      const unicodeHolder = await run(
+        tenantA,
+        async () =>
+          (
+            await service.createValue(
+              list.id,
+              { label: "En–dash Value", position: 4 },
+              admin,
+              META,
+              undefined,
+            )
+          ).item,
+      );
+      const unicodeDuplicate = await responseOf(
+        run(tenantA, () =>
+          service.createValue(
+            list.id,
+            { label: "en–dash   value", position: 5 },
+            admin,
+            META,
+            undefined,
+          ),
+        ),
+      );
+      expect(unicodeDuplicate).toMatchObject({
+        code: "LOOKUP_DATA_VALUE_LABEL_IN_USE",
+        details: {
+          existingValue: {
+            id: unicodeHolder.id,
+            state: "active",
+            label: "En–dash Value",
+            rowversion: unicodeHolder.rowversion,
+          },
+        },
+      });
+
       /* Write without read still learns THAT the label is occupied, but not
        *  the readable holder projection (`02` §10.2's authorization-shaped
        *  conflict details). */
@@ -748,6 +787,202 @@ describe("D27 administration semantics", () => {
           ),
         ),
       ).toMatchObject({ code: "LOOKUP_DATA_LIST_NOT_ACTIVE" });
+    },
+  );
+
+  envIt(
+    "defaults omitted positions after the tenant-wide maximum and audits the stored position",
+    { timeout: TIMEOUT },
+    async () => {
+      const admin = actor(tenantA);
+      const parent = await run(
+        tenantA,
+        async () =>
+          (
+            await service.createList(
+              { code: "APPEND_POSITION", name: "Append Position" },
+              admin,
+              META,
+              undefined,
+            )
+          ).item,
+      );
+      await run(tenantA, async () => {
+        await service.createValue(
+          parent.id,
+          { label: "Explicit low", position: -2 },
+          admin,
+          META,
+          undefined,
+        );
+        await service.createValue(
+          parent.id,
+          { label: "Inactive eight", position: 8, active: false },
+          admin,
+          META,
+          undefined,
+        );
+      });
+      const archivedNine = await run(
+        tenantA,
+        async () =>
+          (
+            await service.createValue(
+              parent.id,
+              { label: "Archived nine", position: 9 },
+              admin,
+              META,
+              undefined,
+            )
+          ).item,
+      );
+      await run(tenantA, () =>
+        service.transitionValue(
+          archivedNine.id,
+          "archive",
+          { expectedRowversion: archivedNine.rowversion },
+          admin,
+          META,
+        ),
+      );
+
+      /* Active, inactive, archived, and negative rows all participate in
+       * the maximum. No active/filtered/page slice is involved. */
+      const appended = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Append defaulted" },
+          admin,
+          META,
+          "append-position-idem",
+        ),
+      );
+      expect(appended.item).toMatchObject({ position: 10, active: true });
+      const replayed = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Append defaulted" },
+          admin,
+          META,
+          "append-position-idem",
+        ),
+      );
+      expect(replayed.item.id).toBe(appended.item.id);
+      expect(replayed.item.position).toBe(10);
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.createValue(
+              parent.id,
+              { label: "Append defaulted", position: 10 },
+              admin,
+              META,
+              "append-position-idem",
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: "LOOKUP_DATA_IDEMPOTENCY_CONFLICT" });
+
+      const next = await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Append next" },
+          admin,
+          META,
+          undefined,
+        ),
+      );
+      expect(next.item.position).toBe(11);
+
+      /* The parent-row lock is load-bearing: two concurrent appends must
+       * serialize rather than both reading position 11 as their maximum. */
+      const concurrent = await Promise.all([
+        run(tenantA, () =>
+          service.createValue(
+            parent.id,
+            { label: "Concurrent append A" },
+            admin,
+            META,
+            undefined,
+          ),
+        ),
+        run(tenantA, () =>
+          service.createValue(
+            parent.id,
+            { label: "Concurrent append B" },
+            admin,
+            META,
+            undefined,
+          ),
+        ),
+      ]);
+      expect(
+        concurrent.map((result) => result.item.position).sort((a, b) => a - b),
+      ).toEqual([12, 13]);
+
+      const emptyParent = await run(
+        tenantA,
+        async () =>
+          (
+            await service.createList(
+              { code: "APPEND_EMPTY", name: "Append Empty" },
+              admin,
+              META,
+              undefined,
+            )
+          ).item,
+      );
+      await expect(
+        run(tenantA, () =>
+          service.createValue(
+            emptyParent.id,
+            { label: "First append" },
+            admin,
+            META,
+            undefined,
+          ),
+        ),
+      ).resolves.toMatchObject({ item: { position: 1 } });
+
+      const audits = await run(tenantA, () =>
+        repo.withTx(async (tx) => listAuditLogs(tx)),
+      );
+      const createAudit = audits.find(
+        (row) =>
+          row.entityId === appended.item.id &&
+          row.action === "lookup-data.value.created",
+      );
+      expect(createAudit).toMatchObject({
+        newValues: {
+          listId: parent.id,
+          label: "Append defaulted",
+          position: 10,
+          active: true,
+        },
+      });
+
+      await run(tenantA, () =>
+        service.createValue(
+          parent.id,
+          { label: "Integer ceiling", position: 2147483647 },
+          admin,
+          META,
+          undefined,
+        ),
+      );
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.createValue(
+              parent.id,
+              { label: "Past the ceiling" },
+              admin,
+              META,
+              undefined,
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: "VALIDATION_FAILED" });
     },
   );
 
@@ -1191,6 +1426,37 @@ describe("D27 administration semantics", () => {
   );
 
   envIt(
+    "searches description text beyond the former 100-character wire boundary",
+    { timeout: TIMEOUT },
+    async () => {
+      const admin = actor(tenantA);
+      const needle = ` ${"description-needle ".repeat(8)}end `.trim();
+      expect(needle.length).toBeGreaterThan(100);
+      expect(needle.length).toBeLessThanOrEqual(1000);
+      const created = await run(
+        tenantA,
+        async () =>
+          (
+            await service.createList(
+              {
+                code: "LONG_DESCRIPTION",
+                name: "Long description holder",
+                description: `prefix ${needle} suffix`,
+              },
+              admin,
+              META,
+              undefined,
+            )
+          ).item,
+      );
+      const found = await run(tenantA, () =>
+        service.listLists({ search: needle, limit: 20 }),
+      );
+      expect(found.items.map((row) => row.id)).toContain(created.id);
+    },
+  );
+
+  envIt(
     "enforces the exact write/archive/restore lifecycle permission split inside record saves",
     { timeout: TIMEOUT },
     async () => {
@@ -1590,6 +1856,18 @@ describe("D27 administration semantics", () => {
       expect(filtered.items.map((row) => row.id)).toContain(custom.id);
       expect(filtered.items.map((row) => row.id)).not.toContain(
         unclassified.id,
+      );
+
+      /* The administration vocabulary is tenant-wide rather than derived
+       * from whatever module/state/search slice is currently displayed. */
+      const moduleVocabulary = await run(tenantA, () => service.listModules());
+      expect(moduleVocabulary.items).toContain("custom-module");
+      expect(moduleVocabulary.items).not.toContain(null);
+      expect(new Set(moduleVocabulary.items).size).toBe(
+        moduleVocabulary.items.length,
+      );
+      expect(moduleVocabulary.items).toEqual(
+        [...moduleVocabulary.items].sort(),
       );
 
       const customOptions = await run(tenantA, () =>

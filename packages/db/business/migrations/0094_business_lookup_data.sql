@@ -2,9 +2,11 @@
 -- business.lookup_data_lists / business.lookup_data_values — D27's
 -- bounded tenant Lookup Data model (03 §8): simple non-sensitive
 -- selection configuration behind the platform contracts. Codes and
--- labels normalize through the SAME tenant-catalog expression the
--- skills/qualification/scope-group catalogs use — ASCII punctuation →
--- space, whitespace collapse, trim, lower. Unlike those search catalogs,
+-- labels normalize through the tenant-catalog rule — ASCII punctuation →
+-- space, JavaScript `\s` whitespace collapse, trim, lower. The regexes
+-- enumerate both classes explicitly: PostgreSQL's locale-sensitive
+-- `[[:punct:]]` and `\s` classes must not diverge from the application
+-- mirror. Unlike those search catalogs,
 -- the normalized namespace is reserved FOREVER across active, inactive,
 -- and archived rows: both uniques are full, never partial. Runtime holds
 -- SELECT, INSERT, UPDATE only — there is no delete surface.
@@ -13,7 +15,7 @@ CREATE TABLE business.lookup_data_lists (
   id                      uuid NOT NULL DEFAULT gen_random_uuid(),
   code                    text NOT NULL,
   code_normalized         text GENERATED ALWAYS AS (
-      lower(btrim(regexp_replace(regexp_replace(code, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))
+      lower(btrim(regexp_replace(regexp_replace(code, '[!-/:-@\[-`{-~]+', ' ', 'g'), U&'[\0009\000A\000B\000C\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF]+', ' ', 'g')))
     ) STORED,
   name                    text NOT NULL,
   description             text,
@@ -73,7 +75,7 @@ CREATE TABLE business.lookup_data_values (
   list_id                 uuid NOT NULL,
   label                   text NOT NULL,
   label_normalized        text GENERATED ALWAYS AS (
-      lower(btrim(regexp_replace(regexp_replace(label, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))
+      lower(btrim(regexp_replace(regexp_replace(label, '[!-/:-@\[-`{-~]+', ' ', 'g'), U&'[\0009\000A\000B\000C\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF]+', ' ', 'g')))
     ) STORED,
   position                integer NOT NULL,
   is_seeded               boolean NOT NULL DEFAULT false,

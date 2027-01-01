@@ -862,6 +862,10 @@ function LookupDataListEditor({ listId }: { listId: string }) {
             setEditorOpen(false);
             refreshValues();
           }}
+          /* Recovering the collision holder is not this editor's save.
+           * Refresh the parent table only; the sheet stays mounted and the
+           * admin's in-flight draft remains available to correct or discard. */
+          onRecovered={refreshValues}
         />
       )}
       {editor.dialogs}

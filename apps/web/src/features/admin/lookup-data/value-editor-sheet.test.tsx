@@ -61,7 +61,12 @@ const session = (
     },
   }) as unknown as ShellSession;
 
-function open(onSaved = vi.fn(), onClose = vi.fn(), permissions?: string[]) {
+function open(
+  onSaved = vi.fn(),
+  onClose = vi.fn(),
+  permissions?: string[],
+  onRecovered = vi.fn(),
+) {
   render(
     <ShellSessionProvider session={session(permissions)}>
       <ValueEditorSheet
@@ -70,13 +75,14 @@ function open(onSaved = vi.fn(), onClose = vi.fn(), permissions?: string[]) {
         nextPosition={3}
         onClose={onClose}
         onSaved={onSaved}
+        onRecovered={onRecovered}
       />
     </ShellSessionProvider>,
   );
-  return { user: userEvent.setup(), onSaved, onClose };
+  return { user: userEvent.setup(), onSaved, onClose, onRecovered };
 }
 
-function openEdit(onSaved = vi.fn(), onClose = vi.fn()) {
+function openEdit(onSaved = vi.fn(), onClose = vi.fn(), onRecovered = vi.fn()) {
   render(
     <ShellSessionProvider session={session()}>
       <ValueEditorSheet
@@ -85,10 +91,11 @@ function openEdit(onSaved = vi.fn(), onClose = vi.fn()) {
         nextPosition={3}
         onClose={onClose}
         onSaved={onSaved}
+        onRecovered={onRecovered}
       />
     </ShellSessionProvider>,
   );
-  return { user: userEvent.setup(), onSaved, onClose };
+  return { user: userEvent.setup(), onSaved, onClose, onRecovered };
 }
 
 beforeEach(() => {
@@ -115,8 +122,15 @@ describe("lookup value duplicate-label recovery", () => {
         details: { existingValue: holder },
       }),
     );
-    transitionValue.mockResolvedValue({} as never);
-    const { user, onSaved } = open();
+    transitionValue.mockResolvedValue(
+      valueDto({
+        id: holder.id,
+        label: holder.label,
+        state: "active",
+        rowversion: holder.rowversion + 1,
+      }),
+    );
+    const { user, onSaved, onRecovered } = open();
 
     await user.type(screen.getByLabelText(/Label/), "Full time");
     await user.clear(screen.getByLabelText(/Position/));
@@ -136,8 +150,18 @@ describe("lookup value duplicate-label recovery", () => {
     await user.click(
       screen.getByRole("button", { name: "Restore existing value" }),
     );
-    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    await waitFor(() => expect(onRecovered).toHaveBeenCalled());
+    expect(onSaved).not.toHaveBeenCalled();
     expect(transitionValue).toHaveBeenCalledWith(holder.id, "restore", 7);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Restore existing value" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByLabelText<HTMLInputElement>(/Label/).value).toBe(
+      "Full time",
+    );
+    expect(screen.getByRole("button", { name: "Create value" })).toBeTruthy();
   });
 
   it("offers explicit activation of an inactive holder without implicit mutation", async () => {
@@ -155,17 +179,93 @@ describe("lookup value duplicate-label recovery", () => {
         details: { existingValue: holder },
       }),
     );
-    transitionValue.mockResolvedValue({} as never);
-    const { user, onSaved } = open();
+    transitionValue.mockResolvedValue(
+      valueDto({
+        id: holder.id,
+        label: holder.label,
+        state: "active",
+        rowversion: holder.rowversion + 1,
+      }),
+    );
+    const { user, onSaved, onRecovered } = open();
 
     await user.type(screen.getByLabelText(/Label/), "Part time");
     await user.click(screen.getByRole("button", { name: "Create value" }));
+    expect(createValue).toHaveBeenCalledWith(
+      "11111111-1111-4111-8111-111111111111",
+      { label: "Part time", active: true },
+      expect.any(String),
+    );
     expect(transitionValue).not.toHaveBeenCalled();
     await user.click(
       await screen.findByRole("button", { name: "Activate existing value" }),
     );
-    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    await waitFor(() => expect(onRecovered).toHaveBeenCalled());
+    expect(onSaved).not.toHaveBeenCalled();
     expect(transitionValue).toHaveBeenCalledWith(holder.id, "activate", 4);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Activate existing value" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByLabelText<HTMLInputElement>(/Label/).value).toBe(
+      "Part time",
+    );
+  });
+
+  it("keeps an in-flight edit open after explicitly activating its duplicate holder", async () => {
+    const holder = {
+      id: "33333333-3333-4333-8333-333333333333",
+      state: "inactive" as const,
+      label: "Recovered draft",
+      rowversion: 9,
+    };
+    getValue.mockResolvedValue(valueDto());
+    patchValue.mockRejectedValue(
+      new ApiError({
+        code: "LOOKUP_DATA_VALUE_LABEL_IN_USE",
+        message: "A value with this label already exists in the list",
+        status: 409,
+        details: { existingValue: holder },
+      }),
+    );
+    transitionValue.mockResolvedValue(
+      valueDto({
+        id: holder.id,
+        label: holder.label,
+        state: "active",
+        rowversion: holder.rowversion + 1,
+      }),
+    );
+    const { user, onSaved, onRecovered } = openEdit();
+
+    const label = await screen.findByLabelText(/^Label/);
+    await user.clear(label);
+    await user.type(label, "Recovered draft");
+    const position = screen.getByLabelText(/^Position/);
+    await user.clear(position);
+    await user.type(position, "5");
+    await user.click(screen.getByRole("button", { name: "Save value" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Activate existing value" }),
+    );
+
+    await waitFor(() => expect(onRecovered).toHaveBeenCalled());
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(transitionValue).toHaveBeenCalledWith(holder.id, "activate", 9);
+    expect(screen.getByLabelText<HTMLInputElement>(/^Label/).value).toBe(
+      "Recovered draft",
+    );
+    expect(screen.getByLabelText<HTMLInputElement>(/^Position/).value).toBe(
+      "5",
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Activate existing value" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByText(/'Recovered draft' is Active/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save value" })).toBeTruthy();
   });
 
   it("withholds duplicate-holder lifecycle affordances without the matching permission", async () => {

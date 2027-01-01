@@ -13,6 +13,7 @@ import type { RequestWithId } from "../../shared/request-id/request-id.intercept
 import { LookupDataController } from "./lookup-data.controller.js";
 import {
   lookupDataListCreateBody,
+  lookupDataListListQuery,
   lookupDataListPatchBody,
   lookupDataValueCreateBody,
   lookupDataValuePatchBody,
@@ -72,6 +73,7 @@ describe("LookupDataController authorization metadata", () => {
   it("administration endpoints carry the exact D27 permission split", () => {
     const expected: Record<string, string[]> = {
       lists: ["lookup-data:read"],
+      modules: ["lookup-data:read"],
       list: ["lookup-data:read"],
       createList: ["lookup-data:write"],
       patchList: ["lookup-data:write"],
@@ -107,6 +109,21 @@ describe("LookupDataController wire mapping", () => {
       module: "Operations Team",
     });
     expect(parsed.module).toBe("Operations Team");
+  });
+
+  it("accepts description-length list searches and rejects only beyond the 1000-character wire bound", () => {
+    const sentence = ` ${"description-needle ".repeat(48)}end `;
+    expect(sentence.trim().length).toBeGreaterThan(100);
+    expect(sentence.trim().length).toBeLessThanOrEqual(1000);
+    expect(lookupDataListListQuery.parse({ search: sentence }).search).toBe(
+      sentence.trim(),
+    );
+    expect(
+      lookupDataListListQuery.parse({ search: "x".repeat(1000) }).search,
+    ).toHaveLength(1000);
+    expect(() =>
+      lookupDataListListQuery.parse({ search: "x".repeat(1001) }),
+    ).toThrow();
   });
 
   it("keeps immutable codes and lifecycle state out of metadata patch bodies", () => {
@@ -160,6 +177,16 @@ describe("LookupDataController wire mapping", () => {
     });
   });
 
+  it("wraps the tenant module classifications in the canon data envelope", async () => {
+    const c = controller({
+      listModules: async () => ({ items: ["facilities", "operations"] }),
+    });
+    await expect(c.modules(req())).resolves.toEqual({
+      data: { items: ["facilities", "operations"] },
+      requestId: REQUEST_ID,
+    });
+  });
+
   it("passes a trimmed idempotency key and parsed create body to the service", async () => {
     let seen: unknown;
     const c = controller({
@@ -182,24 +209,24 @@ describe("LookupDataController wire mapping", () => {
     expect(args[3]).toBe(id);
   });
 
-  it("requires position on value create and expectedRowversion on lifecycle", async () => {
-    let called = false;
+  it("accepts an omitted value-create position for the server append default and still requires lifecycle rowversions", async () => {
+    const seen: unknown[] = [];
     const c = controller({
-      createValue: async () => {
-        called = true;
+      createValue: async (...args: unknown[]) => {
+        seen.push(args);
         return { item: {} };
       },
       transitionList: async () => {
-        called = true;
-        return { item: {} };
+        throw new Error("must not be called");
       },
     });
     const id = randomUUID();
     await expect(
       c.createValue(principal(), id, { label: "One" }, undefined, req()),
-    ).rejects.toMatchObject({
-      response: expect.objectContaining({ code: "VALIDATION_FAILED" }),
-    });
+    ).resolves.toMatchObject({ requestId: REQUEST_ID });
+    expect(seen).toHaveLength(1);
+    expect((seen[0] as unknown[])[1]).toEqual({ label: "One" });
+
     await expect(
       c.createValue(
         principal(),
@@ -216,6 +243,6 @@ describe("LookupDataController wire mapping", () => {
     ).rejects.toMatchObject({
       response: expect.objectContaining({ code: "VALIDATION_FAILED" }),
     });
-    expect(called).toBe(false);
+    expect(seen).toHaveLength(1);
   });
 });

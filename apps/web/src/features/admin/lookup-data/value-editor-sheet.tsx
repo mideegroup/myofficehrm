@@ -51,7 +51,28 @@ function DuplicateValueNotice({
 }) {
   const permissions = useShell().nav.permissions;
   const [busy, setBusy] = useState(false);
-  const holder: DuplicateValueHolder | undefined = duplicateValueHolder(error);
+  const [recovered, setRecovered] = useState<{
+    conflictKey: string;
+    holder: DuplicateValueHolder;
+  } | null>(null);
+  const recoveryInFlight = useRef(false);
+  const recoveredConflictKey = useRef<string | null>(null);
+  const conflictHolder: DuplicateValueHolder | undefined =
+    duplicateValueHolder(error);
+  const conflictKey =
+    conflictHolder === undefined
+      ? undefined
+      : `${conflictHolder.id}:${conflictHolder.rowversion}`;
+  /* Recovery does not resolve the duplicate label — the admin still has to
+   * choose another one — so keep the notice, but project the holder returned
+   * by the successful transition. Its active state naturally removes the
+   * lifecycle affordance instead of leaving a stale rowversion clickable. */
+  const holder =
+    conflictHolder !== undefined &&
+    recovered !== null &&
+    recovered.conflictKey === conflictKey
+      ? recovered.holder
+      : conflictHolder;
   if (
     !(error instanceof ApiError) ||
     !error.is("LOOKUP_DATA_VALUE_LABEL_IN_USE")
@@ -72,10 +93,33 @@ function DuplicateValueNotice({
         : false;
 
   const recover = async () => {
-    if (holder === undefined || action === undefined) return;
+    if (
+      holder === undefined ||
+      action === undefined ||
+      conflictKey === undefined ||
+      recoveryInFlight.current ||
+      recoveredConflictKey.current === conflictKey
+    ) {
+      return;
+    }
+    recoveryInFlight.current = true;
     setBusy(true);
     try {
-      await lookupDataApi.transitionValue(holder.id, action, holder.rowversion);
+      const updated = await lookupDataApi.transitionValue(
+        holder.id,
+        action,
+        holder.rowversion,
+      );
+      recoveredConflictKey.current = conflictKey;
+      setRecovered({
+        conflictKey,
+        holder: {
+          id: updated.id,
+          state: updated.state,
+          label: updated.label,
+          rowversion: updated.rowversion,
+        },
+      });
       toast.success(t(`lookupData.value.${action}d`));
       onHandled();
     } catch (failure) {
@@ -83,6 +127,7 @@ function DuplicateValueNotice({
         description: friendlyError(failure),
       });
     } finally {
+      recoveryInFlight.current = false;
       setBusy(false);
     }
   };
@@ -125,17 +170,22 @@ function CreateValueSheet({
   nextPosition,
   onClose,
   onSaved,
+  onRecovered,
 }: {
   listId: string;
   nextPosition: number;
   onClose: () => void;
   onSaved: () => void;
+  /** Holder lifecycle recovery is not completion of this create/edit: the
+   *  parent refreshes its table but must keep this draft sheet mounted. */
+  onRecovered: () => void;
 }) {
   const [form, setForm] = useState<ValueFormValues>({
     label: "",
     position: String(nextPosition),
   });
   const [active, setActive] = useState(true);
+  const [positionTouched, setPositionTouched] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<unknown>(null);
   const [saving, setSaving] = useState(false);
@@ -164,7 +214,11 @@ function CreateValueSheet({
         listId,
         {
           label: form.label.trim(),
-          position: position!,
+          /* The displayed maximum can come from a filtered page. An
+           *  untouched suggestion is therefore only a suggestion: the API
+           *  appends after the tenant-wide maximum when the admin did not
+           *  explicitly choose a position. */
+          ...(positionTouched ? { position: position! } : {}),
           active,
         },
         idempotencyKey.current,
@@ -194,7 +248,7 @@ function CreateValueSheet({
             {t("lookupData.createValue.description")}
           </SheetDescription>
           <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
-            <DuplicateValueNotice error={error} onHandled={onSaved} />
+            <DuplicateValueNotice error={error} onHandled={onRecovered} />
             {error !== null && duplicateValueHolder(error) === undefined && (
               <Alert tone="danger" title={t("lookupData.saveFailed")}>
                 {friendlyError(error)}
@@ -231,12 +285,13 @@ function CreateValueSheet({
                 type="number"
                 inputMode="numeric"
                 value={form.position}
-                onChange={(event) =>
+                onChange={(event) => {
+                  setPositionTouched(true);
                   setForm((current) => ({
                     ...current,
                     position: event.target.value,
-                  }))
-                }
+                  }));
+                }}
                 aria-invalid={errors["position"] !== undefined}
               />
             </Field>
@@ -274,10 +329,12 @@ function EditValueSheet({
   valueId,
   onClose,
   onSaved,
+  onRecovered,
 }: {
   valueId: string;
   onClose: () => void;
   onSaved: () => void;
+  onRecovered: () => void;
 }) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const editor = useRecordEditor<LookupDataValue, ValueFormValues>({
@@ -334,7 +391,10 @@ function EditValueSheet({
             {t("lookupData.editValue.description")}
           </SheetDescription>
           <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5">
-            <DuplicateValueNotice error={editor.error} onHandled={onSaved} />
+            <DuplicateValueNotice
+              error={editor.error}
+              onHandled={onRecovered}
+            />
             {editor.error !== undefined &&
               duplicateValueHolder(editor.error) === undefined && (
                 <Alert tone="danger" title={t("lookupData.saveFailed")}>
@@ -422,6 +482,7 @@ export function ValueEditorSheet({
   nextPosition,
   onClose,
   onSaved,
+  onRecovered,
 }: {
   listId: string;
   /** null = create. */
@@ -429,6 +490,7 @@ export function ValueEditorSheet({
   nextPosition: number;
   onClose: () => void;
   onSaved: () => void;
+  onRecovered: () => void;
 }) {
   if (valueId === null) {
     return (
@@ -438,6 +500,7 @@ export function ValueEditorSheet({
         nextPosition={nextPosition}
         onClose={onClose}
         onSaved={onSaved}
+        onRecovered={onRecovered}
       />
     );
   }
@@ -447,6 +510,7 @@ export function ValueEditorSheet({
       valueId={valueId}
       onClose={onClose}
       onSaved={onSaved}
+      onRecovered={onRecovered}
     />
   );
 }

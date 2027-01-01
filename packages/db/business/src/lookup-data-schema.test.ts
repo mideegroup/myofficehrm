@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { normalizeCatalogName } from "./employee-catalog-queries.js";
 import { config } from "./migrate/config.js";
 import { connect, tx } from "./migrate/db.js";
 import { dropTenantFixtures, seedTenantFixture } from "./migrate/fixtures.js";
@@ -193,6 +194,78 @@ describe("D27 lookup-data migration posture", () => {
         await dropTenantFixtures(admin, [slug, otherSlug]).catch(() => {});
         await runtime.end().catch(() => {});
         await admin.end().catch(() => {});
+      }
+    },
+  );
+
+  envIt(
+    "matches normalizeCatalogName for ASCII punctuation, Unicode punctuation, and Unicode whitespace",
+    async () => {
+      const slug = `chk-lookup-parity-${randomUUID().slice(0, 8)}`;
+      const runtime = await connect(config.runtimeUrl);
+      try {
+        const fixture = await seedTenantFixture(
+          runtime,
+          slug,
+          "Lookup Normalization Parity",
+        );
+        const labels = [
+          "Full-time",
+          "Full–time",
+          "Full—time",
+          "“CURLY” ‘QUOTES’",
+          "\u65e5\u672c\u8a9e\u3001\u30c6\u30b9\u30c8",
+          "\u00a0Alpha\u1680Beta\u2003Gamma\ufeff",
+          "Tab\tseparated\r\nvalue",
+          "A!B@C#D$E%F^G&H*I(J)K_L-M+N=O[P]Q{R}S\\T;U:'V,W<X.Y/Z?`~",
+          /* Every printable non-space ASCII byte: the punctuation class and
+           * ASCII lowercasing are exercised together. (The label CHECK and
+           * wire DTO both reject untrimmed outer ASCII whitespace.) */
+          Array.from({ length: 94 }, (_, index) =>
+            String.fromCharCode(33 + index),
+          ).join(""),
+        ];
+        await tenantTx(runtime, fixture.id, async () => {
+          for (const [index, label] of labels.entries()) {
+            const code = `PARITY_${String(index + 1).padStart(3, "0")}`;
+            const list = await runtime.query<{
+              id: string;
+              code_normalized: string;
+            }>(
+              `INSERT INTO business.lookup_data_lists
+                 (tenant_id, code, name, created_by)
+               VALUES ($1, $2, $2, $3)
+               RETURNING id, code_normalized`,
+              [fixture.id, code, SYSTEM_PRINCIPAL_ID],
+            );
+            expect(list.rows[0]!.code_normalized).toBe(
+              normalizeCatalogName(code),
+            );
+            const inserted = await runtime.query<{ label_normalized: string }>(
+              `INSERT INTO business.lookup_data_values
+                 (tenant_id, list_id, label, position, created_by)
+               VALUES ($1, $2, $3, $4, $5)
+               RETURNING label_normalized`,
+              [
+                fixture.id,
+                list.rows[0]!.id,
+                label,
+                index + 1,
+                SYSTEM_PRINCIPAL_ID,
+              ],
+            );
+            expect(inserted.rows[0]!.label_normalized).toBe(
+              normalizeCatalogName(label),
+            );
+          }
+        });
+      } finally {
+        const admin = await connect(config.adminUrl).catch(() => undefined);
+        if (admin !== undefined) {
+          await dropTenantFixtures(admin, [slug]).catch(() => {});
+          await admin.end().catch(() => {});
+        }
+        await runtime.end().catch(() => {});
       }
     },
   );

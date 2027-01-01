@@ -83,6 +83,12 @@ export interface LookupDataListPage {
   nextCursor: string | null;
 }
 
+/** `GET /lookup-data/modules` — distinct tenant classifications for the
+ *  administration filter, independent of the currently filtered list page. */
+export interface LookupDataModulesResult {
+  items: string[];
+}
+
 export interface LookupDataValuePage {
   items: LookupDataValue[];
   nextCursor: string | null;
@@ -106,9 +112,11 @@ export interface PatchLookupDataListBody extends ExpectedRowversion {
 
 export interface CreateLookupDataValueBody {
   label: string;
-  /** Required: the central canon defines explicit ordering but no
-   *  implicit next-position or mass-reordering rule. */
-  position: number;
+  /** Optional server-side append default: when absent the API assigns
+   *  `max(position)+1` across the whole list in the tenant. Supplying a
+   *  number remains the explicit-ordering lane; there is still no
+   *  mass-reordering rule. */
+  position?: number | undefined;
   active?: boolean | undefined;
 }
 

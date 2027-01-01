@@ -5621,7 +5621,7 @@ export const lookupDataLists = business.table(
     code: text("code").notNull(),
     codeNormalized: text("code_normalized").generatedAlwaysAs(
       (): SQL =>
-        sql`lower(btrim(regexp_replace(regexp_replace(${lookupDataLists.code}, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))`,
+        sql`lower(btrim(regexp_replace(regexp_replace(${lookupDataLists.code}, '[!-/:-@\\[-\`{-~]+', ' ', 'g'), U&'[\\0009\\000A\\000B\\000C\\000D\\0020\\00A0\\1680\\2000-\\200A\\2028\\2029\\202F\\205F\\3000\\FEFF]+', ' ', 'g')))`,
     ),
     name: text("name").notNull(),
     description: text("description"),
@@ -5692,7 +5692,7 @@ export const lookupDataValues = business.table(
     label: text("label").notNull(),
     labelNormalized: text("label_normalized").generatedAlwaysAs(
       (): SQL =>
-        sql`lower(btrim(regexp_replace(regexp_replace(${lookupDataValues.label}, '[[:punct:]]+', ' ', 'g'), '\s+', ' ', 'g')))`,
+        sql`lower(btrim(regexp_replace(regexp_replace(${lookupDataValues.label}, '[!-/:-@\\[-\`{-~]+', ' ', 'g'), U&'[\\0009\\000A\\000B\\000C\\000D\\0020\\00A0\\1680\\2000-\\200A\\2028\\2029\\202F\\205F\\3000\\FEFF]+', ' ', 'g')))`,
     ),
     position: integer("position").notNull(),
     isSeeded: boolean("is_seeded").notNull().default(false),

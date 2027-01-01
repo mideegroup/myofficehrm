@@ -4,6 +4,7 @@ import type {
   LookupDataLifecycleBody,
   LookupDataList,
   LookupDataListPage,
+  LookupDataModulesResult,
   LookupDataValue,
   LookupDataValuePage,
   PatchLookupDataListBody,
@@ -57,6 +58,9 @@ export const lookupDataApi = {
         })}`,
       )
     ).data;
+  },
+  async modules(): Promise<LookupDataModulesResult> {
+    return (await api<LookupDataModulesResult>("/lookup-data/modules")).data;
   },
   async list(id: string): Promise<LookupDataList> {
     return (await api<Item<LookupDataList>>(`/lookup-data/lists/${id}`)).data

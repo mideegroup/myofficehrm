@@ -112,6 +112,12 @@ export class LookupDataController {
   }
 
   @RequiresPermissions("lookup-data:read")
+  @Get("modules")
+  async modules(@Req() request: RequestWithId) {
+    return envelope(request, await this.service.listModules());
+  }
+
+  @RequiresPermissions("lookup-data:read")
   @Get("lists")
   async lists(@Query() query: unknown, @Req() request: RequestWithId) {
     return envelope(

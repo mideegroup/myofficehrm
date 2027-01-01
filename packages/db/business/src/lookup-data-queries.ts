@@ -4,6 +4,7 @@ import {
   eq,
   ilike,
   inArray,
+  isNotNull,
   isNull,
   or,
   sql,
@@ -130,6 +131,19 @@ export async function listLookupDataLists(
     .limit(query.limit);
 }
 
+/** Distinct non-null administration classifications in the tenant. This
+ *  deliberately ignores the list-page filters: a selected module must not
+ *  make the tenant's other custom classifications disappear from the filter
+ *  vocabulary. */
+export async function listLookupDataModules(tx: BusinessTx): Promise<string[]> {
+  const rows = await tx
+    .selectDistinct({ module: lookupDataLists.module })
+    .from(lookupDataLists)
+    .where(isNotNull(lookupDataLists.module))
+    .orderBy(asc(lookupDataLists.module));
+  return rows.flatMap((row) => (row.module === null ? [] : [row.module]));
+}
+
 export interface LookupDataValueListQuery {
   listId: string;
   state?: LookupDataLifecycleState | undefined;
@@ -170,6 +184,21 @@ export async function listLookupDataValues(
       asc(lookupDataValues.id),
     )
     .limit(query.limit);
+}
+
+/** Highest position across the WHOLE tenant list — every lifecycle state,
+ *  never the caller's searched/filtered/paginated slice. Returns null for an
+ *  empty list. Callers that append serialize value creation on the parent
+ *  list row before reading this. */
+export async function maxLookupDataValuePosition(
+  tx: BusinessTx,
+  listId: string,
+): Promise<number | null> {
+  const rows = await tx
+    .select({ max: sql<number | null>`max(${lookupDataValues.position})` })
+    .from(lookupDataValues)
+    .where(eq(lookupDataValues.listId, listId));
+  return rows[0]?.max ?? null;
 }
 
 /** Runtime selection rows for a list already proven active: active and
