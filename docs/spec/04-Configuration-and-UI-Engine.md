@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.5
+version: 0.6
 owner: product owner
-depends-on: 00 (configuration boundaries, D11), 03 (§7 config entities incl. definition schemaVersion)
-last-updated: 2026-12-06
+depends-on: 00 (configuration boundaries, D11, D27), 03 (§7 config entities incl. definition schemaVersion)
+last-updated: 2027-01-01
 -->
 
 ## 1. Goal
@@ -24,6 +24,18 @@ department reference, location reference.
 Later: formula/calculated (bounded DSL only — `00` line on arbitrary code
 applies to calculated fields exactly as to payroll formulas, `15` §1) ·
 rich text · repeatable groups.
+
+**Lookup reference types (D27, decided 2027-01-01):** the initial list
+above is frozen as field grammar v1. `lookup-data-ref` and
+`lookup-data-multi-ref` join only in the additive v2 field grammar. They
+bind a Lookup Data list by portable `listCode` and store stable value
+UUIDs — never embedded copies of list values. `listCode` is validated
+when the field definition is created and frozen immediately thereafter;
+changing the lookup source requires creating a new custom-field
+definition, never rebinding the existing one. Because the binding cannot
+change, there is no stored-value wrong-list drift case or usage-check
+machinery. Detailed value, validation, rendering, and versioning
+semantics live in `modules/config-engine.md`.
 
 Sensitive field types (currency amount, bank-like) SHOULD support field-group
 assignment so custom fields can sit inside the `compensation`/`identity`

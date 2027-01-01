@@ -2,10 +2,10 @@
 
 <!--
 status: normative
-version: 0.9.4
+version: 0.9.5
 owner: product owner
 depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
-            D14, D18, D25, D26, §9 change control), adr/0009 (stint
+            D14, D18, D25, D26, D27, §9 change control), adr/0009 (stint
             binding), adr/0011 (employment scoping), 01 (§4 V1 scope),
             02 (§2 buckets, §7 outbox, §8 primitives, §10 conventions),
             03 (§3 scoped roles, §4 org + schedules + calendars, §5 people +
@@ -26,7 +26,7 @@ depends-on: 00 (§3 non-negotiables, §6 decision log — F7, F12, F14, D13,
             import, §8 permission model, §10 ESS subset),
             roadmap/development-roadmap (§2 approval-core split, §3
             authoring rule), adr/0007 (conds 6–8, 11–12)
-last-updated: 2026-12-18
+last-updated: 2027-01-01
 -->
 
 Phase-3 build spec per `09` §5. Entity shapes live in `03` §6 — they are
@@ -216,7 +216,7 @@ The four frequencies:
 {
   "legalEntityIds": ["<uuid>", "…"],
   "minTenureDays": 90,
-  "employmentTypes": ["permanent", "contract"]
+  "employmentTypes": ["<employment-type-value-uuid>", "…"]
 }
 ```
 
@@ -226,10 +226,15 @@ The four frequencies:
   must be a member.
 - `minTenureDays` — calendar days since the current active
   employment's `startDate` ≥ N.
-- `employmentTypes` — the active employment's `employmentType` must be
-  a member; compared normalized (`lower(trim)`) — `employment_type`
-  is free text (`03` §5), so the list carries tenant-verbatim values,
-  case-insensitive.
+- `employmentTypes` — carries Lookup Data value UUIDs from
+  `SYS_EMPLOYMENT_TYPE`. The active employment's `employmentTypeId` must
+  be a member; comparison is exact UUID equality — never label matching,
+  normalization, or case-insensitive free-text comparison. A new policy
+  version validates UUID shape, existence, tenant/list membership, and
+  currently selectable state at write. Once admitted, evaluation is pure
+  UUID equality against the stored employment reference: later lookup
+  lifecycle changes do not rewrite the immutable policy window or erase
+  retained references; changing eligibility means a new policy version.
 - Evaluation points: at **accrual** (an ineligible employee accrues
   nothing — §4) and at **submit** (ineligible → `422
   LEAVE_NOT_ELIGIBLE`). Eligibility evaluates against the policy live
@@ -979,6 +984,13 @@ Route shape follows the module-prefix precedent (`/org/legal-entities`,
 `/scope-groups`); the BFF keeps `13` §1's `/bff/v1/leave/*` verbatim —
 the two namespaces never collide.
 
+The policy editor's employment-type criterion is a lookup-backed
+multi-select over `SYS_EMPLOYMENT_TYPE`, populated through the shared
+Lookup Data runtime/resolution contract. Platform writes accept the UUID
+array only; the comma-separated free-text input does not exist in the
+final contract. Existing stored criteria render current labels while
+retaining the stable UUIDs.
+
 Conventions: canon envelope + cursor + `Idempotency-Key` + request IDs
 (`02` §10); keys per §9 enforced server-side on every route
 (`07` §2).
@@ -1234,7 +1246,15 @@ registry, never bespoke runners):
   locale)` (canon).
 - §10 visibility layer on every table; `active` ONLY on `leave_types`
   (the sole reference entity — policy/request/balance domain state is
-  windows/status/derived, never `active`).
+  windows/status/derived, never `active`). Leave types are
+  behavior-bearing reference entities and remain outside D27 Lookup
+  Data.
+- Employment-type eligibility is configuration inside JSONB, so the
+  bounded pre-first-release Lookup Data cutover changes the canonical
+  value grammar without a data migration, dual format, or legacy reader.
+  Disposable development/test databases reset under `14` §3; after the
+  first tagged baseline any further grammar change follows normal
+  expand-contract/versioning rules.
 
 ## 15. Cross-Cutting Rules
 

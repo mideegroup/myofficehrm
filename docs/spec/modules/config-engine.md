@@ -2,15 +2,15 @@
 
 <!--
 status: normative
-version: 0.13
+version: 0.14
 owner: product owner
 depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             boundaries, §5 permanent non-goals, §6 decision log — F6,
-            F14, D11, D14, D18, §9 change control), 01 (§4 V1 config
+            F14, D11, D14, D18, D27, §9 change control), 01 (§4 V1 config
             scope, §5 boundaries, §8 success criteria), 02 (§2 buckets
             — studio/, §7 outbox, §8 primitives + i18n, §9 config
-            cache, §10 conventions), 03 (§3 RBAC + scope bounds, §5
-            people — the employee host, §7 config entities +
+            cache, §10 conventions + §14 module consumption), 03 (§3
+            RBAC + scope bounds, §5 people — the employee host, §7 config entities +
             schemaVersion + the CustomFieldValue eval, §8 platform
             entities — TenantSetting, AuditLog, FileObject,
             NotificationTemplate, §9 field groups, §10 conventions +
@@ -33,7 +33,7 @@ depends-on: 00 (§3 non-negotiables — the declarative-JSON line, §4
             modules/leave (§6.4 assertion lane, §13 sweep posture),
             roadmap/development-roadmap (§3 authoring rule — the named
             resolutions), adr/0007
-last-updated: 2026-12-30
+last-updated: 2027-01-01
 -->
 
 Phase-4 build spec per `09` §6. `04` is the canon source — §1–§11 stand;
@@ -436,9 +436,11 @@ as **F-CONFIG-4** for `03` §7's next edit to mirror the posture.
 
 ### 3.1 The type table [DECIDED]
 
-`04` §2's initial list, verbatim, with each type's value shape (the
-JSONB-stored form), `config` grammar, and allowed §5.2 constraints —
-this is the bounded contract `studio-schemas` encodes:
+`04` §2's initial list is the **frozen v1 field grammar**. D27 adds
+two lookup types in the additive v2 field grammar — configuration-grammar
+versioning, not legacy-data compatibility machinery. The table gives each
+type's value shape (the JSONB-stored form), `config` grammar, and allowed
+§5.2 constraints — this is the bounded contract `studio-schemas` encodes:
 
 | `type` | Stored value (JSON) | `config` grammar | Constraints allowed |
 |---|---|---|---|
@@ -460,6 +462,15 @@ this is the bounded contract `studio-schemas` encodes:
 | `employee-ref` | `employee.id` string | — | required |
 | `department-ref` | `department.id` string | — | required |
 | `location-ref` | `location.id` string | — | required |
+| `lookup-data-ref` | Lookup Data value UUID string | `{listCode}` — the portable list binding; never embedded copies of list values | required |
+| `lookup-data-multi-ref` | unique Lookup Data value UUID array | `{listCode}` — the portable list binding; never embedded copies of list values | required |
+
+The two `lookup-data-*` rows exist only in field grammar v2. `listCode`
+must identify an existing active, non-archived Lookup Data list when a
+field definition is created. It is frozen immediately at creation: there
+is no post-creation rebind path, and changing the lookup source requires
+creating a new custom-field definition. The definition stores no label
+copies and no value snapshot.
 
 `04` §2's later list stays later: **formula/calculated** (a bounded DSL —
 `00` §3's line applies exactly, `15` §1 owns that machinery's grammar
@@ -486,6 +497,13 @@ when it lands), **rich text**, **repeatable groups** — all §18 non-goals.
   the old key as removed).
 - `label`/`help_text`/`config` display keys — freely mutable (the atom
   posture: live reads resolve them).
+- `config.listCode` is a frozen semantic binding, not mutable display
+  config: list existence, tenant ownership, and active/non-archived state
+  validate when the definition is created; after creation the binding is
+  immutable. There is no rebind path, no stored-value wrong-list drift
+  case, and no usage-check machinery — changing the lookup source means
+  creating a new field definition. Lookup field writes never copy labels
+  or values into `config`.
 
 ### 3.3 Field groups on custom fields [DECIDED]
 
@@ -562,8 +580,9 @@ exists):
      learns its data wasn't silently dropped);
   4. a submitted value for a `readOnly` field → `422` (`read-only-field`);
   5. the surviving set validates per §3.1 + §5.2 (type shape, required,
-     constraints, option membership, reference liveness per `03` §10's
-     reference-validation rule, file provenance per §4.3);
+     constraints, option/list membership, reference liveness per `03`
+     §10's reference-validation rule, Lookup Data current selectability,
+     file provenance per §4.3);
   6. the merged blob writes in the host row's tx — field-group +
      access-axis checks run inside it (§9).
 - **Writes are per-key merged** — a `customFields` patch touches only
@@ -589,6 +608,16 @@ exists):
   archived/purged/separated rows can never be newly referenced; stored
   refs stay valid as history). Resolved descriptors carry `{id,
   displayName}` pairs so renderers never re-fetch.
+- `lookup-data-ref` stores one UUID string; `lookup-data-multi-ref`
+  stores a unique UUID array. Writes validate UUID shape, existence,
+  tenant/list membership, and currently selectable state through the
+  shared Lookup Data service. Arrays reject non-array/non-string entries
+  and duplicates. Malformed, missing, wrong-list, inactive, or archived
+  ids reject for new writes; already-stored inactive or archived values
+  remain readable through the shared resolution contract with current
+  labels and lifecycle/selectability metadata. Studio performs no
+  parent/child enforcement for lookup fields — dependent control UI is a
+  future dedicated consuming control.
 - `file`/`image` values are `file_objects` refs — existence-validated at
   write + **filer-provenance** (the leave §11 precedent: the ref must
   name a file the WRITER uploaded — `file_objects.uploadedBy` = caller).
@@ -627,7 +656,7 @@ for the authoritative gate — one implementation, two consumers).
 
 ```json
 { "all": [ { "field": "employmentType", "op": "in",
-             "value": ["permanent","contract"] },
+             "value": ["<employment-type-uuid>"] },
            { "any": [ { "field": "isRemote", "op": "eq", "value": true },
                       { "field": "locationId", "op": "notEmpty" } ] } ] }
 ```
@@ -640,9 +669,10 @@ for the authoritative gate — one implementation, two consumers).
 - Op set (closed): `eq` · `neq` · `in` · `notIn` · `lt` · `lte` · `gt` ·
   `gte` · `empty` · `notEmpty`. Typed semantics: `lt`/`lte`/`gt`/`gte`
   accept number/date/date-time only; `in`/`notIn` take literal arrays —
-  scalar fields test membership, multi-select fields test non-empty
-  intersection; `empty` covers absent/null/`""`/`[]`; `eq` on `boolean`
-  is the only legal boolean comparison.
+  scalar fields (including `lookup-data-ref`) test membership, array
+  fields (including `multi-select` and `lookup-data-multi-ref`) test
+  non-empty intersection; `empty` covers absent/null/`""`/`[]`; `eq` on
+  `boolean` is the only legal boolean comparison.
 - **Cycles reject at publish** — the validator walks the field→field
   dependency graph; `A visible-if B ∧ B visible-if A` is `422
   VALIDATION_FAILED` (`condition-cycle`). Evaluation is topological —
@@ -710,6 +740,9 @@ allowlist — a def narrows it, never widens, `07` §5's gate is code).
   fields, address block; grouped fields carry their intrinsic `group`
   (a form never un-gates it — §2.3); `writable:false` bindings (system
   mirrors like `managerId`'s computed chain) render read-only always.
+  Lookup-backed builtin employee/employment bindings expose the stored
+  UUID value on writes and resolve display labels through the shared
+  Lookup Data contract; they never treat labels as write input.
   The registry also defines each target's **canonical default form** —
   the no-def fallback (§7.3).
 - `FORM_TARGETS` (`['employee']`) · `MENU_TARGETS` (`['main-nav']` —
@@ -1057,8 +1090,10 @@ events only, one row per event, same-tx as the state write:
 `schema_version` is the **grammar version** of the def's payload shape —
 `03` §7's required column: product upgrades may need to migrate
 *definitions*, not just tables. `studio-schemas` pins
-`SCHEMA_VERSIONS = {field:1, form:1, menu:1, dashboard:1, theme:1}` —
-Phase 4 ships every grammar at `1`.
+`SCHEMA_VERSIONS = {field:2, form:1, menu:1, dashboard:1, theme:1}`.
+Field grammar v1 is frozen exactly as §3.1's original non-lookup list;
+field grammar v2 is additive and adds only `lookup-data-ref` and
+`lookup-data-multi-ref`. The other grammars remain at `1`.
 
 - **Writes always store the current version.** Drafts mint/patch at
   current; publish normalizes to current (§7.2).
@@ -1069,8 +1104,9 @@ Phase 4 ships every grammar at `1`.
 - **Floor policy**: `floor = min(DECODERS[kind])`. A stored def below
   the floor is unreadable-by-contract → §14 finding + the resolved
   descriptor renders the "definition needs upgrade" state (§6.3's
-  tolerance — never a crash). Unreachable in Phase 4 (everything is
-  v1); the policy exists for the first v2 grammar.
+  tolerance — never a crash). For fields the floor is v1 and current is
+  v2; because v2 is additive, v1 definitions decode without a rewriting
+  migration and writes/publishes normalize to v2.
 - **Newer-than-current** (an import from a newer instance, a
   self-hosted downgrade) → `422 SCHEMA_VERSION_UNSUPPORTED` — the
   engine never guesses at a grammar it doesn't ship.
@@ -1125,6 +1161,14 @@ versioned step functions (expand-contract inside the payload — the `14`
   defs promote env-to-env key-stable (field `key`s, not uuids, are the
   cross-env identity — §4.1's keyed-by-`key` choice is what makes value
   rows promotable).
+- Lookup field definitions promote `config.listCode` as the portable
+  binding. Import validates that the target tenant has an active,
+  non-archived list with that code before a new definition can apply.
+  When the imported key already exists, the imported `listCode` must
+  match the existing frozen binding exactly; a different code is a
+  prohibited rebind, not a replacement. Tenant-created Lookup Data value
+  UUIDs are tenant-local and are never rewritten to match another tenant;
+  stored host values do not port as a side effect of definition import.
 
 ### 8.4 Graceful degradation — `04` §9 verbatim posture
 
@@ -1315,6 +1359,15 @@ with the consumer card per the leave.md `13`-v0.6/v0.7 precedent;
   sub-object under §4.2's discipline (the `hrm` write path reaches the
   validator through `shared/studio/` — §1's engine placement; no
   `hrm → studio` edge exists to violate).
+- **Lookup Data runtime consumption**: custom lookup renderers obtain
+  currently selectable options through
+  `GET /lookup-data/options/:listCode` (and a future dedicated dependent
+  control may use the documented child-options endpoint). Renderers and
+  read projections resolve stored UUIDs through the shared resolution
+  contract; they never query `lookup_data_*` tables and never implement
+  module-specific label resolvers. Studio's visibility/read-only/write
+  rules still govern the consuming field — lookup option access is a data
+  primitive, never field authorization.
 - **ESS profile** — §11's rows.
 - **Directory** (`/bff/v1/directory`) — custom fields are NOT on the
   §8.3 allowlist's directory surface in Phase 4 (a `manager`-axis
@@ -1370,7 +1423,7 @@ consumer (the P3-T6 domain lane; findings journal to
 | S2 | Published def references unresolvable registry members (`component_id`/`route_id`/`binding`/`icon`/`scheme` — the registry shrank under it) — §6.3's tolerance renders, the finding names it for repair | warning |
 | S3 | One-published invariant — >1 `published` per the kind's cardinality scope (`(tenant_id, key)` target-bound, tenant-wide for menus — §7.7; the partial unique is the guarantee, this is the belt) | error |
 | S4 | Orphaned values — `custom_fields` keys with no live `custom_field_definitions` row (def archived → warning; hard-deleted → the values are permanently orphaned) | warning |
-| S5 | Value-vs-def conformance — stored values failing the live def's current type/options (§3.2's shrink-safe drift; `type` can't drift — it's frozen) | warning |
+| S5 | Value-vs-def conformance — stored values failing the live def's type shape, option membership, or reference existence (§3.2's shrink-safe drift; `type` can't drift — it's frozen). A retained Lookup Data value that is merely inactive/archived is valid history, not drift; wrong-list drift has no design path because `config.listCode` is frozen at creation | warning |
 | S6 | Dangling settings — `studio.layout`/`studio.activeTheme` naming no enum member/published def (the §8.4 fallback engaged) | warning |
 | S7 | Def `schema_version` below the decode floor — "upgrade required" rendered (§8.1) | error |
 | S8 | File refs inside `custom_fields` blobs pointing at non-clean/deleted `file_objects` — §4.3's serving gate | warning |
@@ -1413,6 +1466,12 @@ leave §6.4/P3-T6 posture).
   admin content — no append-only ledgers; canonical frozen-between-publishes +
   workspace ephemerality are app-enforced, the `04` §9 audit trail is
   in `audit_logs`).
+- Under the bounded pre-first-release Lookup Data cutover, migration
+  `0072_business_custom_field_definitions.sql` rewrites its type CHECK in
+  place so the final fresh-database shape includes `lookup-data-ref` and
+  `lookup-data-multi-ref`. There is no CHECK-compatibility shim, backfill,
+  or legacy reader; disposable development/test databases reset rather
+  than preserve checksum history (`14` §3).
 - `schema_version NOT NULL` on every def table — `03` §7's rule,
   children included (they decode under their version row's grammar; the
   column is uniform).
@@ -1466,6 +1525,14 @@ leave §6.4/P3-T6 posture).
   recorded flag — a later card) · `studio.*` outbox event feed (§13) ·
   an eager schema-upgrade sweep (§8.2) · per-surface `studio-*:*` key
   splits (§9.1).
+- Lookup parent/child enforcement or dependent-control UI inside Studio,
+  migration of inline select/radio options into Lookup Data, automatic
+  creation of missing lookup values, field-scoped lookup authorization,
+  and any new capability on the legacy `/studio/fields` surface beyond
+  compile/compatibility survival. Lookup types belong to this Dynamic
+  Form Configuration Engine grammar; the underlying Custom Fields APIs
+  remain supported while the legacy surface's removal is handled
+  separately.
 - Generic page-builder architecture, unrestricted low-code, arbitrary
   CSS/JS/SQL/HTML — permanent (`00` §5), restated as the spec's floor.
 - Per-kind lifecycle migrations (§7.7 — forms await submission-time
