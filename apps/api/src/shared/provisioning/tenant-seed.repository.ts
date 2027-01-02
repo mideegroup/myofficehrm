@@ -5,6 +5,8 @@ import {
   deleteNotificationTemplates,
   deleteQualificationTypes,
   ensureLeaveType,
+  ensureLookupDataList,
+  ensureLookupDataValue,
   ensureNotificationTemplate,
   ensureSecurityPolicy,
   ensureRolePermission,
@@ -50,6 +52,7 @@ import {
   SEED_DEMO_ORG,
   SEED_QUALIFICATION_TYPES,
   SEED_LEAVE_TYPES,
+  SEED_LOOKUP_DATA_LISTS,
   SEED_LEAVE_YEAR_START,
   SEED_LEAVE_YEAR_START_KEY,
   SEED_NOTIFICATION_TEMPLATES,
@@ -226,7 +229,34 @@ export class TenantSeedRepository {
         });
       }
 
-      // 2c. The leave module's seed surface (P3-T1): the §2.1 starter
+      // 2c. D27 Lookup Data — the seven platform vocabularies. The
+      //     fixed committed UUIDs make convergence identity-based, not
+      //     label-based: an administrator may rename, deactivate, or
+      //     archive a seeded row and seed refresh still treats it as
+      //     present. Insert-if-absent only — never a reactivation,
+      //     restore, rename, reorder, or provenance rewrite.
+      for (const list of SEED_LOOKUP_DATA_LISTS) {
+        const listRow = await ensureLookupDataList(tx, tenantId, {
+          id: list.id,
+          code: list.code,
+          name: list.name,
+          module: list.module,
+          isBuiltin: true,
+          createdBy: SYSTEM_PRINCIPAL_ID,
+        });
+        for (const value of list.values) {
+          await ensureLookupDataValue(tx, tenantId, {
+            id: value.id,
+            listId: listRow.id,
+            label: value.label,
+            position: value.position,
+            isSeeded: true,
+            createdBy: SYSTEM_PRINCIPAL_ID,
+          });
+        }
+      }
+
+      // 2d. The leave module's seed surface (P3-T1): the §2.1 starter
       //     types + the §4.1 `leave.yearStart` default. The type ensure
       //     converges on the FOREVER-code unique (leave.md §2.1/§10 —
       //     an archived starter type still reserves its code, so a
@@ -254,7 +284,7 @@ export class TenantSeedRepository {
         SYSTEM_PRINCIPAL_ID,
       );
 
-      // 2d. The notification copy's starter set (P3-T8 — `03` §8 +
+      // 2e. The notification copy's starter set (P3-T8 — `03` §8 +
       //     leave.md §12.2): one `inapp`/`en` template per derivation
       //     type the consumer renders. The ensure is all-states like
       //     the leave-type pass — a tenant-edited or deleted template
@@ -272,7 +302,7 @@ export class TenantSeedRepository {
         });
       }
 
-      // 2e. P5-T3 — the built-in leave approval definition + published
+      // 2f. P5-T3 — the built-in leave approval definition + published
       //     v1 graph (workflow-reporting §7 step 2). Idempotent like the
       //     rest of seed refresh; existing tenants converge without a
       //     parallel code-native approval path.

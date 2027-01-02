@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   SEED_ADMIN_ROLE_KEY,
   SEED_ALUMNI_ROLE_KEY,
+  SEED_LOOKUP_DATA_LISTS,
   SEED_MANAGER_ROLE_KEY,
   SEED_MANAGER_ROLE_PERMISSIONS,
   SEED_PERMISSIONS,
@@ -93,6 +94,96 @@ describe("record-lock permission seeds", () => {
   });
 });
 
+describe("D27 lookup-data seeds", () => {
+  const KEYS = [
+    "lookup-data:read",
+    "lookup-data:write",
+    "lookup-data:archive",
+    "lookup-data:restore",
+  ] as const;
+
+  it("seeds exactly the four-key permission family on administrator roles and read on every seeded role", () => {
+    expect(
+      SEED_PERMISSIONS.filter((key) => key.startsWith("lookup-data:")).sort(),
+    ).toEqual([...KEYS].sort());
+    for (const key of KEYS) {
+      expect(SEED_ROLE_PERMISSIONS[SEED_ADMIN_ROLE_KEY]).toContain(key);
+      expect(SEED_ROLE_PERMISSIONS[SEED_SYSADMIN_ROLE_KEY]).toContain(key);
+    }
+    for (const grants of Object.values(SEED_ROLE_PERMISSIONS)) {
+      expect(grants).toContain("lookup-data:read");
+    }
+    expect(SEED_PERMISSIONS).not.toContain("lookup-data:purge");
+    expect(SEED_PERMISSIONS).not.toContain("lookup-data:hard-delete");
+    expect(SEED_ROLE_PERMISSIONS[SEED_MANAGER_ROLE_KEY]).not.toContain(
+      "lookup-data:write",
+    );
+  });
+
+  it("pins the initial vocabulary with unique fixed UUIDs and ordered labels", () => {
+    expect(SEED_LOOKUP_DATA_LISTS.map((list) => list.code)).toEqual([
+      "SYS_PERSON_TITLE",
+      "SYS_GENDER",
+      "SYS_MARITAL_STATUS",
+      "SYS_EMERGENCY_CONTACT_RELATIONSHIP",
+      "SYS_DEPENDANT_RELATIONSHIP",
+      "SYS_EMPLOYMENT_TYPE",
+      "SYS_EMPLOYMENT_BASIS",
+    ]);
+    const expectedLabels: Record<string, readonly string[]> = {
+      SYS_PERSON_TITLE: ["Mr", "Mrs", "Ms", "Miss", "Dr", "Prof"],
+      SYS_GENDER: ["Male", "Female"],
+      SYS_MARITAL_STATUS: [
+        "Single",
+        "Married",
+        "Divorced",
+        "Widowed",
+        "Separated",
+      ],
+      SYS_EMERGENCY_CONTACT_RELATIONSHIP: [
+        "Spouse",
+        "Parent",
+        "Child",
+        "Sibling",
+        "Relative",
+        "Friend",
+        "Guardian",
+        "Other",
+      ],
+      SYS_DEPENDANT_RELATIONSHIP: [
+        "Spouse",
+        "Child",
+        "Parent",
+        "Sibling",
+        "Other",
+      ],
+      SYS_EMPLOYMENT_TYPE: ["Permanent", "Contract", "Temporary", "Intern"],
+      SYS_EMPLOYMENT_BASIS: ["Full-time", "Part-time", "Casual"],
+    };
+    for (const list of SEED_LOOKUP_DATA_LISTS) {
+      expect(list.module).toBe("hr");
+      expect(list.values.map((value) => value.label)).toEqual(
+        expectedLabels[list.code],
+      );
+    }
+    const ids = SEED_LOOKUP_DATA_LISTS.flatMap((list) => [
+      list.id,
+      ...list.values.map((value) => value.id),
+    ]);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of ids) {
+      expect(id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+      );
+    }
+    for (const list of SEED_LOOKUP_DATA_LISTS) {
+      expect(list.values.map((value) => value.position)).toEqual(
+        list.values.map((_, index) => index + 1),
+      );
+    }
+  });
+});
+
 describe("adr/0009 seed principals and alumni self surface", () => {
   it("pins the constant tenant system principal id", () => {
     expect(SYSTEM_PRINCIPAL_ID).toBe("00000000-0000-0000-0000-000000000001");
@@ -100,7 +191,10 @@ describe("adr/0009 seed principals and alumni self surface", () => {
 
   it("seeds alumni as a system role with only the explicit self-service read surface", () => {
     expect(SEED_ROLE_PERMISSIONS[SEED_ALUMNI_ROLE_KEY]).toBeDefined();
-    expect(SEED_ROLE_PERMISSIONS[SEED_ALUMNI_ROLE_KEY]).toEqual(["leave:read"]);
+    expect(SEED_ROLE_PERMISSIONS[SEED_ALUMNI_ROLE_KEY]).toEqual([
+      "leave:read",
+      "lookup-data:read",
+    ]);
     expect(SEED_PERMISSIONS).toContain("leave:read");
     expect(SEED_ROLE_PERMISSIONS[SEED_ADMIN_ROLE_KEY]).not.toEqual(
       SEED_ROLE_PERMISSIONS[SEED_ALUMNI_ROLE_KEY],

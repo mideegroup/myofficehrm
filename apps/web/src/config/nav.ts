@@ -252,6 +252,12 @@ export const appNavGroups: AppNavGroup[] = [
             module: "leave",
           },
           {
+            key: "admin-lookup-data",
+            label: "Lookup Data",
+            to: "/admin/lookup-data",
+            permission: "lookup-data:read",
+          },
+          {
             key: "admin-record-locks",
             label: "Locked records",
             to: "/admin/record-locks",

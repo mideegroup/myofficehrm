@@ -7,6 +7,117 @@ versioning follows SemVer once tagged releases begin.
 ## [Unreleased]
 
 ### Features
+- **Lookup Data dense active ordering** (2027-01-02,
+  `feature/lookup-data-rd-t1` — uncommitted pending owner review; api,
+  web, contracts, sdk, db-business, docs): migration `0094` is rewritten
+  in place before release so `lookup_data_values.position` is nullable and
+  positive; only active values own contiguous dense ranks
+  `1..count(active)`, while inactive and archived values store NULL. The
+  administration service serializes rank writes on the parent-list row:
+  omitted active creates append at `count(active)+1`, explicit creates
+  insert inside `1..count(active)+1`, active edits move inside
+  `1..count(active)`, deactivating or archiving an active value closes the
+  gap, and activating or restoring appends. A value created inactive stores
+  NULL even when a syntactically valid position was supplied. Every shifted
+  sibling is a real rowversioned mutation with its own
+  `lookup-data.value.position-shifted` audit row and `causedBy` reference;
+  create idempotency fingerprints the exact logical request but replay
+  returns the row's current receipt without repeating shifts. Reads order
+  by position NULLS LAST then label/id, nullable-position keyset cursors
+  cross into and continue inside the NULL tail, and the values page carries
+  filtered `total` so `state=active&limit=1` is the bounded whole-list
+  active-count read. Contracts and the SDK expose nullable administration
+  and resolution positions while runtime picker options keep non-null ranks
+  and treat a null rank on a selectable row as owner-tier data corruption. The
+  administration UI defaults values to Active, renders NULL as `—`, reads
+  the whole-list active count independently of the visible filter, bounds
+  create/edit positions to `count(active)+1`/`count(active)`, explains the
+  inactive no-position state, and treats an untouched create suggestion as
+  omission (append) rather than an explicit insertion rank. `02` v0.20 and
+  `03` v1.28 record the model; the employee rowset grant-matrix spec now
+  expects D27's documented universal `lookup-data:read` grant on the seeded
+  manager role. Verification: the reworked red suite failed as expected
+  before implementation (5 failed, 9 skipped in the filtered pre-fix run);
+  fresh scratch bootstrap/apply/status/coverage/isolation/compat/drift PASS
+  through `0094`; role-canonical lookup-schema 3/3, lookup integration
+  14/14, employee rowset integration 16/16, and lookup controller 10/10
+  PASS; package tests contracts 85/85, sdk 3/3, db-business 245/245, web
+  432/432; affected-package build/typecheck/lint, `pnpm format:check`, and
+  `git diff --check` PASS.
+- **Lookup Data review hardening — normalization parity, draft-safe
+  recovery, server append positions, module vocabulary, long search**
+  (2027-01-01, `feature/lookup-data-rd-t1` — uncommitted pending owner
+  review; api, web, contracts, db-business, docs): migration `0094` and
+  the Drizzle mirror now enumerate the exact ASCII punctuation and
+  JavaScript whitespace classes used by `normalizeCatalogName`, so en/em
+  dashes, curly quotes, CJK punctuation, and non-ASCII whitespace no
+  longer diverge between the generated columns and the duplicate-label
+  precheck. Duplicate-holder Activate/Restore recovery now refreshes the
+  values table without closing the create/edit sheet or discarding the
+  in-flight draft, and the notice projects the returned active holder so its
+  stale lifecycle action cannot be retried. Value-create `position` is
+  optional: when omitted the API serializes on the parent list row and
+  stores/audits
+  `max(position)+1` across the whole tenant list, including inactive and
+  archived rows, while an untouched filtered UI suggestion is not sent as
+  an explicit mid-list position. `GET /lookup-data/modules` returns the
+  tenant's distinct non-null module classifications for the administration
+  dropdown independent of the filtered list page. List search accepts the
+  description-length 1000-character wire bound, and the web input imposes
+  no tighter limit. `02` v0.19 records the new administration endpoint and
+  server append rule. Verification: fresh scratch bootstrap/apply/status/
+  coverage/isolation/compat/drift PASS through `0094`; role-canonical
+  scratch lookup-schema tests 3/3 and lookup integration 11/11 PASS;
+  pre-fix and regression-mutation probes for normalization, draft-close,
+  stale-recovery-action, filtered-position, module-vocabulary, and
+  search-cap behavior each failed as expected; affected package tests
+  contracts 85/85, db-business
+  215 passed/30 environment-skipped, api 384 passed/692
+  environment-skipped, web 423/423; affected-package build/typecheck/lint,
+  `pnpm format:check`, and `git diff --check` PASS.
+- **Lookup Data platform foundation — RD-T1** (2027-01-01,
+  `feature/lookup-data-rd-t1` — uncommitted pending owner review; api,
+  web, ui, contracts, sdk, db-business, studio-schemas, e2e tooling,
+  docs): migration
+  `0094_business_lookup_data.sql` adds tenant-scoped
+  `lookup_data_lists`/`lookup_data_values` with composite ownership and
+  actor tails, shared tenant-catalog-normalized forever uniques,
+  the composite value→list RESTRICT foreign key, RLS + FORCE, no runtime
+  DELETE grant,
+  coverage/erasure registration, and both platform concurrency record
+  types. The seven fixed `SYS_*` vocabularies and the exact
+  `lookup-data:read|write|archive|restore` permission family seed
+  convergently (insert-if-absent; administrator roles receive all four
+  and every existing seeded role receives read). `@myofficehrm/contracts`
+  publishes the administration/runtime wire shapes and
+  `@myofficehrm/sdk` the tenant-bound read-only `LookupDataReader`; the
+  core shared implementation validates UUID/list/selectability state and
+  resolves retained inactive or archived labels without exposing tenant
+  selection, query builders, transactions, or executors. The platform
+  API implements exactly the documented central-administration routes
+  and two authenticated picker routes with strict DTOs, lifecycle and
+  permission separation, idempotency replay/conflict fingerprints,
+  rowversion preconditions and no-merge conflict projections,
+  duplicate-holder recovery details, audit rows, keyset pagination, and
+  module-neutral filtering. `/admin/lookup-data` plus
+  `/admin/lookup-data/:listId` provide permission-gated list and value
+  administration — All/state/module filters, editing, lifecycle actions,
+  duplicate-label Activate/Restore recovery, dirty-close protection,
+  accessible loading/empty/error/forbidden states, and conflict
+  review/merge handling. Lifecycle chips use the canonical AA-legible
+  `StatusPill`, the shared `PageIntro` action lane wraps narrow action
+  sets, and the compose-backed browser spec proves feature-scoped axe
+  WCAG 2.2 AA, keyboard row activation, and mobile reflow.
+  `phase-6-backlog` v0.3 carries the completion evidence. Verification:
+  fresh scratch bootstrap/apply/status/coverage/
+  isolation/compat/drift PASS through `0094`; explicit role-canonical
+  lookup integration 9/9, studio-surface integration 7/7, and business
+  erasure/migration checks 30/30 PASS; affected package tests contracts
+  85/85, sdk 2/2, studio-schemas 176/176, db-business 215 passed/29
+  environment-skipped, api 381 passed/690 environment-skipped, ui
+  122/122, web 416/416; rebuilt canonical compose `lookup-data.spec.ts`
+  2/2 PASS; affected-package build/typecheck/lint plus e2e-tooling
+  typecheck/lint, `pnpm format:check`, and `git diff --check` PASS.
 - **Spec: bounded tenant Lookup Data — D27 canon + pre-Phase-6 RD program**
   (2027-01-01, on `feature/lookup-data-rd-t0` — uncommitted pending owner
   review; docs only, no code, seed, test, schema, or migration change):

@@ -12,6 +12,8 @@ import { EmployeesPage } from "../features/employees/employees-page";
 import { AccountSecurityStandalone } from "../features/account/account-security-standalone";
 import { RequirePlatformSession } from "../features/auth/require-platform-session";
 import { LockedRecordsPage } from "../features/record-locks/locked-records-page";
+import { LookupDataDetailPage } from "../features/admin/lookup-data/lookup-data-detail-page";
+import { LookupDataPage } from "../features/admin/lookup-data/lookup-data-page";
 import { ProfilePage } from "../features/profile/profile-page";
 import {
   StudioDashboardsPage,
@@ -211,6 +213,22 @@ const routes: RouteObject[] = [
                 element: (
                   <RequireGate permission="workflow:read">
                     <WorkflowAdminPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "admin/lookup-data",
+                element: (
+                  <RequireGate permission="lookup-data:read">
+                    <LookupDataPage />
+                  </RequireGate>
+                ),
+              },
+              {
+                path: "admin/lookup-data/:listId",
+                element: (
+                  <RequireGate permission="lookup-data:read">
+                    <LookupDataDetailPage />
                   </RequireGate>
                 ),
               },

@@ -257,6 +257,15 @@ export const SEED_PERMISSIONS: readonly string[] = [
   // lock needs no key here — it follows the record's edit permission.
   "record-locks:read",
   "record-locks:unlock",
+  // RD-T1 / D27 — central Lookup Data administration. Exactly four keys:
+  // no purge or hard-delete key exists. The runtime picker APIs are
+  // authenticated tenant endpoints and intentionally require none of these;
+  // every seeded role receives read so existing stored labels can remain
+  // administratively inspectable.
+  "lookup-data:read",
+  "lookup-data:write",
+  "lookup-data:archive",
+  "lookup-data:restore",
 ];
 
 /**
@@ -270,6 +279,7 @@ export const SEED_PERMISSIONS: readonly string[] = [
 export const SEED_MANAGER_ROLE_PERMISSIONS: readonly string[] = [
   "team:read",
   "org:read",
+  "lookup-data:read",
 ];
 
 /**
@@ -278,7 +288,10 @@ export const SEED_MANAGER_ROLE_PERMISSIONS: readonly string[] = [
  * alumni posture requires it as an RBAC grant even though resolution
  * still narrows the rows to the linked employee.
  */
-export const SEED_ALUMNI_ROLE_PERMISSIONS: readonly string[] = ["leave:read"];
+export const SEED_ALUMNI_ROLE_PERMISSIONS: readonly string[] = [
+  "leave:read",
+  "lookup-data:read",
+];
 
 export const SEED_ROLE_PERMISSIONS: Readonly<
   Record<string, readonly string[]>
@@ -349,6 +362,242 @@ export const SEED_QUALIFICATION_TYPES: readonly string[] = [
   "Higher Diploma",
   "Diploma",
   "Certificate",
+];
+
+// ── Lookup Data (RD-T1, D27 — `03` §8) ───────────────────────────────
+
+export interface SeedLookupDataValue {
+  /** Fixed committed UUID — the seed's deterministic public identity. */
+  id: string;
+  label: string;
+  /** One-based deterministic ordering. */
+  position: number;
+}
+
+export interface SeedLookupDataList {
+  /** Fixed committed UUID — deterministic tests and portable seeds. */
+  id: string;
+  code: string;
+  name: string;
+  /** Administration classification only (never ownership/validation). */
+  module: "hr";
+  values: readonly SeedLookupDataValue[];
+}
+
+/**
+ * D27's initial tenant vocabulary. Every row is provenance-marked at
+ * insert (`is_builtin` / `is_seeded`) and stamped by the system principal;
+ * provenance never changes administration or lifecycle behavior. Seed
+ * refresh is insert-if-absent by these fixed ids only — a renamed,
+ * deactivated, or archived administrator-managed row is never resurrected
+ * or overwritten.
+ */
+export const SEED_LOOKUP_DATA_LISTS: readonly SeedLookupDataList[] = [
+  {
+    id: "7e1cf0fb-0749-4675-88a4-fc9203553ea5",
+    code: "SYS_PERSON_TITLE",
+    name: "Person Title",
+    module: "hr",
+    values: [
+      { id: "07f78db5-787f-43d4-a744-eb7d561cf9e0", label: "Mr", position: 1 },
+      { id: "c636a8af-aa62-4698-9cfb-d0c8ae09c09a", label: "Mrs", position: 2 },
+      { id: "eb19a4cb-f2ab-4d71-aa48-f53edc713d08", label: "Ms", position: 3 },
+      {
+        id: "5192d802-c8e5-4630-a324-58fb2d576b72",
+        label: "Miss",
+        position: 4,
+      },
+      { id: "97a4493c-99af-485a-b6b7-3f260fe59b5b", label: "Dr", position: 5 },
+      {
+        id: "81a54d6a-6e46-4079-a371-b2d0e9ca9e99",
+        label: "Prof",
+        position: 6,
+      },
+    ],
+  },
+  {
+    id: "941ad9d1-b52a-46e4-842e-f034c4fd3ef1",
+    code: "SYS_GENDER",
+    name: "Gender",
+    module: "hr",
+    values: [
+      {
+        id: "a50fb80e-8418-4298-8ad4-43dd9aba03f8",
+        label: "Male",
+        position: 1,
+      },
+      {
+        id: "787782ce-6378-40a2-8ea8-f6c03e46ee9d",
+        label: "Female",
+        position: 2,
+      },
+    ],
+  },
+  {
+    id: "9ac45813-a5fd-4049-a487-dc40eaec5a5e",
+    code: "SYS_MARITAL_STATUS",
+    name: "Marital Status",
+    module: "hr",
+    values: [
+      {
+        id: "65acf4d6-000e-4d1f-be7a-414b65d00617",
+        label: "Single",
+        position: 1,
+      },
+      {
+        id: "7ea236a1-69a9-487b-913f-877915c9a55b",
+        label: "Married",
+        position: 2,
+      },
+      {
+        id: "cd0dce68-0d30-4280-8e07-6432e1f8db0b",
+        label: "Divorced",
+        position: 3,
+      },
+      {
+        id: "1b70b663-6898-483e-b808-ff57f6051a29",
+        label: "Widowed",
+        position: 4,
+      },
+      {
+        id: "35fffb11-37d4-4cde-afa6-26a48f9ae443",
+        label: "Separated",
+        position: 5,
+      },
+    ],
+  },
+  {
+    id: "4d04f772-4489-47e4-9775-35ae5089990c",
+    code: "SYS_EMERGENCY_CONTACT_RELATIONSHIP",
+    name: "Emergency Contact Relationship",
+    module: "hr",
+    values: [
+      {
+        id: "9930b3a5-180e-4818-bcc8-dc4c6628a685",
+        label: "Spouse",
+        position: 1,
+      },
+      {
+        id: "ca625cce-e4a7-441b-8a86-e01db6c79138",
+        label: "Parent",
+        position: 2,
+      },
+      {
+        id: "d6645d0c-9f9b-4924-8deb-703af56af574",
+        label: "Child",
+        position: 3,
+      },
+      {
+        id: "b27753da-c264-4652-8a75-429e11f070bc",
+        label: "Sibling",
+        position: 4,
+      },
+      {
+        id: "71af0140-a9f1-40b7-8d1a-6550a8fe03b9",
+        label: "Relative",
+        position: 5,
+      },
+      {
+        id: "dec30540-2ab0-4e46-876c-fd6722d9727a",
+        label: "Friend",
+        position: 6,
+      },
+      {
+        id: "3aa13f47-0d72-438f-9168-f2ab4113ee44",
+        label: "Guardian",
+        position: 7,
+      },
+      {
+        id: "affc22f0-9b35-492e-a730-8d48f3910ade",
+        label: "Other",
+        position: 8,
+      },
+    ],
+  },
+  {
+    id: "8a0c0855-2ca4-4d44-9796-af2b00eca2c4",
+    code: "SYS_DEPENDANT_RELATIONSHIP",
+    name: "Dependant Relationship",
+    module: "hr",
+    values: [
+      {
+        id: "a30e5f93-2943-4261-805b-9d6b04d89772",
+        label: "Spouse",
+        position: 1,
+      },
+      {
+        id: "28c3cf64-9fda-43bb-a5ba-99e6c701febb",
+        label: "Child",
+        position: 2,
+      },
+      {
+        id: "9d30c54f-982c-45a3-b93f-df7f406b08a5",
+        label: "Parent",
+        position: 3,
+      },
+      {
+        id: "ed880855-0968-433e-b86c-8570acdc9577",
+        label: "Sibling",
+        position: 4,
+      },
+      {
+        id: "2ada4e63-2940-46b7-9cd0-2d6d4da31310",
+        label: "Other",
+        position: 5,
+      },
+    ],
+  },
+  {
+    id: "051a3c5a-fc8d-4356-a40e-14652e6c4c85",
+    code: "SYS_EMPLOYMENT_TYPE",
+    name: "Employment Type",
+    module: "hr",
+    values: [
+      {
+        id: "34130d21-80e2-497e-b3b7-23996162ca67",
+        label: "Permanent",
+        position: 1,
+      },
+      {
+        id: "c07ba496-77a8-4c50-a099-1838e923ef13",
+        label: "Contract",
+        position: 2,
+      },
+      {
+        id: "63134886-0740-4a09-8b8a-4af91b1945e0",
+        label: "Temporary",
+        position: 3,
+      },
+      {
+        id: "e3336f0b-7ba6-4450-96c3-16ce1bae1c36",
+        label: "Intern",
+        position: 4,
+      },
+    ],
+  },
+  {
+    id: "206cc765-0ef8-4399-9485-e2b191be858e",
+    code: "SYS_EMPLOYMENT_BASIS",
+    name: "Employment Basis",
+    module: "hr",
+    values: [
+      {
+        id: "89b65c6b-5278-41c1-ac0c-b25c003c7678",
+        label: "Full-time",
+        position: 1,
+      },
+      {
+        id: "01ac42dc-6b63-48b0-9967-aa919f53a334",
+        label: "Part-time",
+        position: 2,
+      },
+      {
+        id: "2649d205-f21e-456b-b4a9-7e3a66839aab",
+        label: "Casual",
+        position: 3,
+      },
+    ],
+  },
 ];
 
 // ── Leave module (P3-T1, leave.md §2.1 + §4.1) ────────────────────────

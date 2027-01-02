@@ -1579,8 +1579,8 @@ describe("leave policies — §3.1 succession + window writes", () => {
             .createPolicy(
               {
                 leaveTypeId: t.id,
-                name: "V-2027",
-                effectiveFrom: "2027-01-01",
+                name: "V-Near",
+                effectiveFrom: day(30),
               },
               a,
               META,
@@ -1593,8 +1593,8 @@ describe("leave policies — §3.1 succession + window writes", () => {
             .createPolicy(
               {
                 leaveTypeId: t.id,
-                name: "V-2028",
-                effectiveFrom: "2028-01-01",
+                name: "V-Far",
+                effectiveFrom: day(400),
               },
               a,
               META,
@@ -1648,12 +1648,13 @@ describe("leave policies — §3.1 succession + window writes", () => {
       ]);
       try {
         // The t1 succession queues behind the held lock.
+        const blockedFrom = day(30);
         const pending = run(tenantA, () =>
           leave.createPolicy(
             {
               leaveTypeId: t1.id,
               name: "Blocked",
-              effectiveFrom: "2027-01-01",
+              effectiveFrom: blockedFrom,
             },
             a,
             META,
@@ -1674,7 +1675,7 @@ describe("leave policies — §3.1 succession + window writes", () => {
         // A DIFFERENT type's POST doesn't queue — the key is per-type.
         const other = await run(tenantA, () =>
           leave.createPolicy(
-            { leaveTypeId: t2.id, name: "Free", effectiveFrom: "2027-01-01" },
+            { leaveTypeId: t2.id, name: "Free", effectiveFrom: day(60) },
             a,
             META,
           ),
@@ -1683,7 +1684,7 @@ describe("leave policies — §3.1 succession + window writes", () => {
 
         await owner!.query("ROLLBACK");
         const released = await pending;
-        expect(released.item.effectiveFrom).toBe("2027-01-01");
+        expect(released.item.effectiveFrom).toBe(blockedFrom);
       } finally {
         // Belt — an assertion failure above still frees the lock.
         await owner!.query("ROLLBACK").catch(() => {});
@@ -1707,7 +1708,7 @@ describe("leave policies — §3.1 succession + window writes", () => {
         ]);
         const pending = run(tenantA, () =>
           leave.createPolicy(
-            { leaveTypeId: t.id, name: "Queued", effectiveFrom: "2027-01-01" },
+            { leaveTypeId: t.id, name: "Queued", effectiveFrom: day(30) },
             a,
             META,
           ),

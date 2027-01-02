@@ -2,11 +2,11 @@
 
 <!--
 status: approved
-version: 0.18
+version: 0.20
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
-last-updated: 2027-01-01
+last-updated: 2027-01-02
 -->
 
 ## 1. Architecture Principles
@@ -426,8 +426,8 @@ Response semantics:
 - unknown list in the tenant → `404`;
 - inactive or archived list → successful response with empty `items`,
   the list state, and `selectable:false`;
-- active list → active, non-archived values ordered by `position`, then
-  label/id;
+- active list → active, non-archived values ordered by the dense `position`
+  ranks `1..count(active)`, then label/id;
 - the child endpoint returns `childListCode:null` with empty items when
   no child is configured;
 - the dependent path is selectable only when both parent and child lists
@@ -443,6 +443,8 @@ shared Lookup Data resolution contract against retained rows (§14.1).
 
 ```text
 GET  /lookup-data/lists                         -- state/search/module filters
+GET  /lookup-data/modules                       -- distinct tenant module
+                                                -- classifications
 POST /lookup-data/lists
 GET  /lookup-data/lists/:id
 PATCH /lookup-data/lists/:id                    -- name, description,
@@ -469,6 +471,56 @@ register with the §10.1 machinery; mutating endpoints carry
 `lookup-data:write`, → Archived = `lookup-data:archive`, Archived →
 Active = `lookup-data:restore`. No purge or hard-delete endpoint or
 permission exists.
+
+Administration value reads order by `position ASC NULLS LAST`, then label and
+id. The values page carries a `total` for the same list/state/search filters,
+independent of cursor and limit; `state=active&limit=1` is therefore the
+bounded whole-list active-count read used by administration when it derives
+position bounds. Keyset cursors carry the nullable position plus label/id and
+must continue correctly both from the last active row into the NULL-position
+tail and inside that tail.
+
+Value `position` is nullable. Active values own contiguous dense ranks
+`1..count(active)`; inactive and archived values always carry
+`position:null`. The dense active-only allocation is a service invariant
+serialized on the parent list row, not a database CHECK or partial uniqueness
+rule; rank positivity is the only simple database CHECK. Every position write
+validates a positive non-null integer in the signed-int4 storage range.
+
+Value creation accepts an optional `position`. For an active value, omission
+appends at `count(active)+1`; an explicit rank must lie in the same
+`1..count(active)+1` range and inserts at that rank, shifting active siblings
+at or after it up by one. An empty list starts at `1`, and exhausting the
+signed integer range is a validation failure. A value created inactive stores
+`position:null` even when a syntactically valid position was supplied, because
+position is not writable outside Active.
+
+Editing an active value may move it to a rank in `1..count(active)`; the API
+closes the vacated rank and shifts the intervening active siblings by one.
+Omitting `position` from an edit leaves ordering untouched. Position is not
+writable on an inactive or archived value. Deactivating or archiving an
+active value writes `position:null` and closes the gap; archiving an already
+inactive value causes no rank rewrite. Activating or restoring a value
+appends it at `count(active)+1`.
+
+Sibling rewrites are real rowversioned mutations, not hidden side effects:
+each shifted row increments rowversion and receives its own audit entry with
+the old/new position and a `causedBy` reference to the initiating write. The
+initiating create/edit/transition audit records the target row's stored
+position change. Creation idempotency fingerprints the logical create request
+(including whether a position was explicitly supplied), while replay returns
+the existing row's current receipt without repeating shifts; later reordering
+must not make that replay conflict.
+
+The web administration values table defaults its state filter to Active and
+renders a null position as `—`. It derives position bounds from the bounded
+whole-list active-count read above, never from the visible filtered or
+paginated slice. Create may prefill `count(active)+1` as a suggestion, but an
+untouched or blank suggestion is omitted from the wire body and therefore
+appends; only a typed position is an explicit insertion rank, locally bounded
+to `1..count(active)+1`. Editing an active value uses the `1..count(active)`
+bound. An inactive value editor has no writable position and explains that
+activation appends one.
 
 Value-label uniqueness uses the shared tenant-catalog normalization rule
 recorded in `03` §8 — the rule mirrored in code by
@@ -614,7 +666,7 @@ interface LookupDataValueView {
   id: string;
   listCode: string;
   label: string;
-  position: number;
+  position: number | null;
   listState: LookupDataLifecycleState;
   valueState: LookupDataLifecycleState;
   selectable: boolean;

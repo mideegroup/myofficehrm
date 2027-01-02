@@ -27,7 +27,9 @@ export function PageIntro({
           <p className="mt-1.5 text-sm text-muted-foreground">{description}</p>
         )}
       </div>
-      {action && <div className="flex items-center gap-2.5">{action}</div>}
+      {action && (
+        <div className="flex flex-wrap items-center gap-2.5">{action}</div>
+      )}
     </div>
   );
 }
