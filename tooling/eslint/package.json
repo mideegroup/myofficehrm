@@ -12,6 +12,6 @@
   },
   "dependencies": {
     "eslint-import-resolver-typescript": "^4.3.5",
-    "eslint-plugin-boundaries": "7.4.4"
+    "eslint-plugin-boundaries": "7.4.5"
   }
 }
