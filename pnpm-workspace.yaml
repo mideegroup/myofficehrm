@@ -23,7 +23,7 @@ catalog:
   rxjs: ^7.8.2
   zod: ^4.6.7
   tsx: ^4.23.15
-  vitest: ^5.1.1
+  vitest: ^5.1.2
 
 allowBuilds:
   # argon2 (P1-T4) — native binding; ships in-tarball prebuilds for
