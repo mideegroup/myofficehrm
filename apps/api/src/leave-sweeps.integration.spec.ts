@@ -508,7 +508,9 @@ describe("leave.accrual (§4.2 delta-posting)", () => {
       const balance = await run(tenantA, () =>
         leaveRepo.withTx((tx) => leaveRepo.findLeaveBalance(tx, key)),
       );
-      expect(Number(balance?.entitled)).toBe(2 * points);
+      // Zero due points ⇒ no posting AND no balance row (the sweep
+      // returns before ensureLeaveBalance) — absent row ≡ zero accrued.
+      expect(Number(balance?.entitled ?? 0)).toBe(2 * points);
       expect(
         await countEntitlements(tenantA, {
           ...key,
@@ -519,11 +521,13 @@ describe("leave.accrual (§4.2 delta-posting)", () => {
       // Double-run — delta 0 ⇒ no new posting.
       await markDue("leave.accrual");
       await runner.tickTenant(tenantA);
-      expect(await countEntitlements(tenantA, key)).toBe(1);
+      // One entitlement row only when points actually accrued; early in
+      // the year zero completed months ⇒ zero postings on both runs.
+      expect(await countEntitlements(tenantA, key)).toBe(points > 0 ? 1 : 0);
       const after = await run(tenantA, () =>
         leaveRepo.withTx((tx) => leaveRepo.findLeaveBalance(tx, key)),
       );
-      expect(Number(after?.entitled)).toBe(2 * points);
+      expect(Number(after?.entitled ?? 0)).toBe(2 * points);
     },
   );
 
@@ -540,7 +544,10 @@ describe("leave.accrual (§4.2 delta-posting)", () => {
         prorationRule: "daily",
       });
       const emp = await seedEmployee(tenantA, { legalEntityId: entity.id });
-      const start = `${year()}-07-01`;
+      // Start on the period's first day so the perPeriod accrual point
+      // is due on any run date — a mid-year start only accrues once the
+      // employment has begun, leaving no row for this assertion.
+      const start = `${year()}-01-01`;
       await seedEmployment(tenantA, emp.id, entity.id, { startDate: start });
       await markDue("leave.accrual");
       await runner.tickTenant(tenantA);
