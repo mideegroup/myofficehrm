@@ -226,6 +226,7 @@ export function ListCreateSheet({
               <Switch
                 checked={form.active}
                 onCheckedChange={(checked) => set("active", checked)}
+                disabled
                 aria-label={t("lookupData.form.active")}
               />
             </div>

@@ -2,7 +2,7 @@
 
 <!--
 status: approved
-version: 0.20
+version: 0.21
 owner: product owner
 depends-on: 00 (all F/D entries), 03 (catalog/business model), adr/0007,
             adr/0008, adr/0010
@@ -491,9 +491,11 @@ Value creation accepts an optional `position`. For an active value, omission
 appends at `count(active)+1`; an explicit rank must lie in the same
 `1..count(active)+1` range and inserts at that rank, shifting active siblings
 at or after it up by one. An empty list starts at `1`, and exhausting the
-signed integer range is a validation failure. A value created inactive stores
-`position:null` even when a syntactically valid position was supplied, because
-position is not writable outside Active.
+signed integer range is a validation failure. Lists and values are always
+created Active — an explicit `active:false` on a create is a validation
+failure, never a silent coercion, and position is therefore never supplied
+onto an inactive row at create time. Deactivation happens only through the
+lifecycle actions after creation.
 
 Editing an active value may move it to a rank in `1..count(active)`; the API
 closes the vacated rank and shifts the intervening active siblings by one.

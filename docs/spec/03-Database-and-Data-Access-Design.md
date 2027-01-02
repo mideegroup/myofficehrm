@@ -2,7 +2,7 @@
 
 <!--
 status: normative
-version: 1.28
+version: 1.29
 owner: product owner
 depends-on: 00 (F6–F8, F12–F14, D18, D23–D27), adr/0007 (placement + RLS
             conditions), adr/0008 (Accounts + token exchange), adr/0009
@@ -1970,7 +1970,10 @@ tenant's DEK) is the erasure floor for sensitive field groups (§11).
     no purge/unpurge or hard-delete endpoint, permission,
     administration view, UI, or runtime/physical-delete surface. Their
     states are exactly Active/Inactive/Archived as §8 defines; restore
-    from Archived returns to Active. Owner-tier whole-tenant erasure is
+    from Archived returns to Active. Creation always produces Active rows —
+    a create request carrying `active:false` is rejected rather than
+    coerced, and Inactive/Archived are reachable only through the lifecycle
+    actions. Owner-tier whole-tenant erasure is
     the only physical removal path and is operational erasure, not a
     runtime lifecycle feature.
 - FK delete postures: `ON DELETE RESTRICT` is the business-entity

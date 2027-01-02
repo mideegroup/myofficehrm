@@ -105,6 +105,7 @@ export interface CreateLookupDataListBody {
   description?: string | null | undefined;
   module?: string | null | undefined;
   childCode?: string | null | undefined;
+  /** Records are always created active — an explicit `false` is rejected. */
   active?: boolean | undefined;
 }
 
@@ -119,9 +120,9 @@ export interface CreateLookupDataValueBody {
   label: string;
   /** Optional dense insertion rank for an active value. When absent the API
    *  appends at `count(active)+1`; when present it must be inside
-   *  `1..count(active)+1` and active siblings at/after it shift up one. A
-   *  value created inactive always stores `position:null`. */
+   *  `1..count(active)+1` and active siblings at/after it shift up one. */
   position?: number | undefined;
+  /** Records are always created active — an explicit `false` is rejected. */
   active?: boolean | undefined;
 }
 

@@ -598,16 +598,25 @@ describe("D27 administration semantics", () => {
         details: {},
       });
 
+      const holderCreated = await run(tenantA, () =>
+        service.createValue(
+          list.id,
+          { label: "Whitespace   CASE", position: 2 },
+          admin,
+          META,
+          undefined,
+        ),
+      );
       const inactiveHolder = await run(
         tenantA,
         async () =>
           (
-            await service.createValue(
-              list.id,
-              { label: "Whitespace   CASE", position: 2, active: false },
+            await service.transitionValue(
+              holderCreated.item.id,
+              "deactivate",
+              { expectedRowversion: holderCreated.item.rowversion },
               admin,
               META,
-              undefined,
             )
           ).item,
       );
@@ -686,6 +695,20 @@ describe("D27 administration semantics", () => {
           run(tenantA, () =>
             service.createList(
               { code: "SYS_CUSTOM", name: "Reserved" },
+              admin,
+              META,
+              undefined,
+            ),
+          ),
+        ),
+      ).toMatchObject({ code: "VALIDATION_FAILED" });
+      /* Records are always created active — an explicit active:false is
+       * rejected, not coerced; deactivation is a lifecycle action. */
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.createList(
+              { code: "INACTIVE_CREATE", name: "Inactive", active: false },
               admin,
               META,
               undefined,
@@ -826,23 +849,27 @@ describe("D27 administration semantics", () => {
       );
       expect(first.item.position).toBe(1);
 
-      /* A supplied position is not writable onto an inactive row — 999 is
-       * outside the active insertion range but still syntactically valid, so
-       * it is ignored rather than rejected. Dense-rank ownership starts only
-       * if the row is later activated; the stored value is NULL. */
-      const inactive = await run(tenantA, () =>
-        service.createValue(
-          parent.id,
-          { label: "Inactive ignored position", position: 999, active: false },
-          admin,
-          META,
-          undefined,
+      /* Records are always created active: active:false is rejected rather
+       * than coerced, so a position can never be supplied onto an inactive
+       * row at create time. Dense-rank ownership starts only when a row is
+       * activated through the lifecycle. */
+      expect(
+        await responseOf(
+          run(tenantA, () =>
+            service.createValue(
+              parent.id,
+              {
+                label: "Inactive create rejected",
+                position: 999,
+                active: false,
+              },
+              admin,
+              META,
+              undefined,
+            ),
+          ),
         ),
-      );
-      expect(inactive.item).toMatchObject({
-        position: null,
-        state: "inactive",
-      });
+      ).toMatchObject({ code: "VALIDATION_FAILED" });
 
       const second = await run(tenantA, () =>
         service.createValue(
@@ -1374,24 +1401,33 @@ describe("D27 administration semantics", () => {
       );
       expect(restoredC.item).toMatchObject({ state: "active", position: 3 });
 
-      const inactiveCreate = await run(tenantA, () =>
+      const createdD = await run(tenantA, () =>
         service.createValue(
           parent.id,
-          { label: "Life D", active: false },
+          { label: "Life D" },
           admin,
           META,
           undefined,
         ),
       );
-      expect(inactiveCreate.item).toMatchObject({
+      const inactiveD = await run(tenantA, () =>
+        service.transitionValue(
+          createdD.item.id,
+          "deactivate",
+          { expectedRowversion: createdD.item.rowversion },
+          admin,
+          META,
+        ),
+      );
+      expect(inactiveD.item).toMatchObject({
         state: "inactive",
         position: null,
       });
       const activatedD = await run(tenantA, () =>
         service.transitionValue(
-          inactiveCreate.item.id,
+          inactiveD.item.id,
           "activate",
-          { expectedRowversion: inactiveCreate.item.rowversion },
+          { expectedRowversion: inactiveD.item.rowversion },
           admin,
           META,
         ),
@@ -1425,7 +1461,7 @@ describe("D27 administration semantics", () => {
       });
       const activateAudit = audits.find(
         (row) =>
-          row.entityId === inactiveCreate.item.id &&
+          row.entityId === createdD.item.id &&
           row.action === "lookup-data.value.activated",
       );
       expect(activateAudit).toMatchObject({
@@ -1478,13 +1514,22 @@ describe("D27 administration semantics", () => {
           undefined,
         ),
       );
-      const inactive = await run(tenantA, () =>
+      const createdInactive = await run(tenantA, () =>
         service.createValue(
           parent.id,
-          { label: "Valid inactive", active: false },
+          { label: "Valid inactive" },
           admin,
           META,
           undefined,
+        ),
+      );
+      const inactive = await run(tenantA, () =>
+        service.transitionValue(
+          createdInactive.item.id,
+          "deactivate",
+          { expectedRowversion: createdInactive.item.rowversion },
+          admin,
+          META,
         ),
       );
 
@@ -1522,8 +1567,7 @@ describe("D27 administration semantics", () => {
             service.createValue(
               parent.id,
               {
-                label: "Invalid inactive zero",
-                position: 0,
+                label: "Inactive create rejected",
                 active: false,
               },
               admin,
@@ -2696,16 +2740,25 @@ describe("LookupDataReader validation and resolution", () => {
             )
           ).item,
       );
+      const inactiveCreated = await run(tenantA, () =>
+        service.createValue(
+          list.id,
+          { label: "Inactive value", position: 2 },
+          admin,
+          META,
+          undefined,
+        ),
+      );
       const inactive = await run(
         tenantA,
         async () =>
           (
-            await service.createValue(
-              list.id,
-              { label: "Inactive value", position: 2, active: false },
+            await service.transitionValue(
+              inactiveCreated.item.id,
+              "deactivate",
+              { expectedRowversion: inactiveCreated.item.rowversion },
               admin,
               META,
-              undefined,
             )
           ).item,
       );

@@ -488,6 +488,13 @@ export class LookupDataService implements OnModuleInit {
         { path: "code", message: "SYS_ is reserved for platform-seeded lists" },
       ]);
     }
+    /* Records are always created active; deactivation happens only through
+     *  the lifecycle actions after creation. */
+    if (input.active === false) {
+      throw validationFailed([
+        { path: "active", message: "new records are always created active" },
+      ]);
+    }
     const active = input.active ?? true;
     const semantic = {
       code: input.code,
@@ -628,6 +635,13 @@ export class LookupDataService implements OnModuleInit {
     meta: LookupDataRequestMeta,
     idempotencyKey: string | undefined,
   ): Promise<{ item: LookupDataValue }> {
+    /* Records are always created active; deactivation happens only through
+     *  the lifecycle actions after creation. */
+    if (input.active === false) {
+      throw validationFailed([
+        { path: "active", message: "new records are always created active" },
+      ]);
+    }
     const active = input.active ?? true;
     if (input.position !== undefined) assertPositionShape(input.position);
     /* The receipt fingerprint remains the exact logical request. In

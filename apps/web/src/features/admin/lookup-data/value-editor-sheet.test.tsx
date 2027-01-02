@@ -190,31 +190,24 @@ describe("lookup value dense-position editing", () => {
     expect(createValue).not.toHaveBeenCalled();
   });
 
-  it("disables position for an inactive create and omits it from the wire body", async () => {
-    createValue.mockResolvedValue(
-      valueDto({
-        label: "Inactive create",
-        active: false,
-        state: "inactive",
-        position: null,
-      }),
-    );
+  it("renders the Active switch on and disabled so creates are always active", async () => {
+    createValue.mockResolvedValue(valueDto({ label: "Active create" }));
     const { user, onSaved } = open();
 
-    await user.type(screen.getByLabelText(/^Label/), "Inactive create");
-    await user.click(screen.getByRole("switch", { name: "Active" }));
+    const toggle = screen.getByRole("switch", { name: "Active" });
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(
       (screen.getByLabelText(/^Display Order/) as HTMLInputElement).disabled,
-    ).toBe(true);
-    expect(
-      screen.getByText(/Inactive values have no display order/),
-    ).toBeTruthy();
+    ).toBe(false);
+
+    await user.type(screen.getByLabelText(/^Label/), "Active create");
     await user.click(screen.getByRole("button", { name: "Create value" }));
 
     await waitFor(() => expect(onSaved).toHaveBeenCalled());
     expect(createValue).toHaveBeenCalledWith(
       "11111111-1111-4111-8111-111111111111",
-      { label: "Inactive create", active: false },
+      { label: "Active create", active: true },
       expect.any(String),
     );
   });

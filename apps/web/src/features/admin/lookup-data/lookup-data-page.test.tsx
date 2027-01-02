@@ -141,6 +141,16 @@ describe("Lookup Data list administration", () => {
     ).toBeTruthy();
   });
 
+  it("renders the create-list Active switch on and disabled", async () => {
+    const user = open();
+    await screen.findByText("Gender");
+    await user.click(screen.getByRole("button", { name: "New list" }));
+
+    const toggle = await screen.findByRole("switch", { name: "Active" });
+    expect((toggle as HTMLButtonElement).disabled).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("asks before closing a dirty create-list sheet", async () => {
     const user = open();
     await screen.findByText("Gender");
