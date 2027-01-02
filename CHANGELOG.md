@@ -6,6 +6,21 @@ versioning follows SemVer once tagged releases begin.
 
 ## [Unreleased]
 
+### Changed
+- **Lookup Data create always Active** (2027-01-02,
+  `feature/lookup-data-rd-t1-active-on-create` — uncommitted pending owner
+  review; api, web, contracts, docs): list and value creates are always
+  Active — an explicit `active:false` in either create body is rejected
+  with `VALIDATION_FAILED` at path `active` rather than coerced, so a
+  position can never be supplied onto an inactive row at create time (the
+  earlier silent-position-drop hole is removed with the path itself).
+  Deactivation remains lifecycle-only through the existing transitions,
+  and both administration create sheets render the Active switch on and
+  disabled. `02` v0.21 and `03` v1.29 record the contract. Verification:
+  role-canonical lookup-data integration 14/14, controller 10/10, web
+  lookup-data 34/34; api/web/contracts typecheck + lint and prettier
+  check PASS
+
 ### Features
 - **Lookup Data dense active ordering** (2027-01-02,
   `feature/lookup-data-rd-t1` — uncommitted pending owner review; api,

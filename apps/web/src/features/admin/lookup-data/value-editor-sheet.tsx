@@ -346,6 +346,7 @@ function CreateValueSheet({
               <Switch
                 checked={active}
                 onCheckedChange={setActive}
+                disabled
                 aria-label={t("lookupData.form.active")}
               />
             </div>
